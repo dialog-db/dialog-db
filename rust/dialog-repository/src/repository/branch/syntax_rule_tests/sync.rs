@@ -158,6 +158,32 @@ async fn it_settles_a_rule_withdrawn_here_and_written_there_whole() -> Result<()
     Ok(())
 }
 
+/// A rule saved again after a newer one that cannot stand beside it arrived is
+/// no newer for it: the replica that saved it and one that pulls that both set
+/// the other rule aside.
+#[dialog_common::test]
+async fn it_keeps_the_age_of_a_rule_saved_again_on_every_replica() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let main = repo.branch("main").open().perform(&session).await?;
+    let replica = repo.branch("other").open().perform(&session).await?;
+    let (older, newer) = joint()?;
+    commit(&main, &session, older.clone()).await?;
+    arrive(&main, &session, facts_of(&newer)).await?;
+    commit(&main, &session, older.clone()).await?;
+    replica.set_upstream(&main).perform(&session).await?;
+    replica
+        .pull(Download::MinimalRanges)
+        .perform(&session)
+        .await?;
+    let aside = vec![(newer.entity().clone(), "cycle")];
+    for branch in [&main, &replica] {
+        let (used, set_aside) = taken(branch, &session, &["app/pair"]).await?;
+        assert_eq!((used, &set_aside), (entities([&older]), &aside));
+    }
+    Ok(())
+}
+
 /// Two replicas each store a rule that is good beside what they hold, and the
 /// two rest on each other's absence. No commit was refused, so the merge holds
 /// both: every replica sets the same one aside, says so, and goes on using the

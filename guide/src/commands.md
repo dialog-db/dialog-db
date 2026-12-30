@@ -132,17 +132,7 @@ The verb and the command are separate choices. A deduction may have a command am
   (?item :grocery/name _))
 ```
 
-Dialog warns of it, since a fact about a command is more often meant to be kept:
-
-```
-(?item :grocery/tapped true) holds only while the command
-(_ :grocery/toggle! {:item ?item}) is there, which is for one turn, and
-nothing is stored. …
-```
-
-The message goes on to give the rule to write where the fact should be stored.
-
-That is what Bob means. During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
+During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
 
 No rule is a procedure that some code has to call. Every rule is stored in the repository with the data, and Dialog runs it where the data is.
 
@@ -214,6 +204,8 @@ Written before there is any milk, the same rule is accepted, since only a fact i
 
 (select (?rule :rule/set-aside* ?why :in :session))
 ```
+
+A command is not set aside in part for what it asks itself. Where it gives a place its collection cannot have, or a rule answers it in a layer nobody declared, the command is refused and nothing of it is stored. The error says what could not be written, and the `(uninstall …)` that takes the rule out, which is not refused. So a move to a place that the command gives does not take the value out and leave it nowhere, though two rules make it. A place that a stored fact or a deduction gives is still set aside, since it may be another person's. Write a move to such a place as one rule: it does both or neither.
 
 A rule can be finished by taking away what it read. One that moves a message from an inbox to a queue asserts it in the queue and retracts it from the inbox, and then there is no message left for it to move:
 

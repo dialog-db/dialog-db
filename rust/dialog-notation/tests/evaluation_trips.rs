@@ -21,7 +21,7 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_notation::live::Live;
 use dialog_notation::view::followed::Shown;
 use dialog_notation::{
-    Analyzer, ApplyError, Step, answer, apply, check, check_on, compiler, stage,
+    Analyzer, ApplyError, Did, Step, answer, apply, check, check_on, compiler, stage,
 };
 use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
@@ -78,6 +78,9 @@ enum Before {
     Names,
     /// Nothing, of a space the document was evaluated in elsewhere.
     Evaluated,
+    /// Nothing, of a space the document was evaluated in elsewhere and each
+    /// rule of it uninstalled after that.
+    Uninstalled,
     /// The document itself, evaluated here.
     Again,
 }
@@ -196,7 +199,8 @@ fn primitives() -> Vec<(&'static str, String)> {
     let read = |at: usize| {
         format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
     };
-    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})
+                                 (unless (:memory claim-one {:the :app.k99/v :of ?e :is _}))}
                          :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
     vec![
         ("one relation written", write(7)),
@@ -268,6 +272,19 @@ async fn device_of(
     layers: usize,
     ahead: bool,
 ) -> Result<Device> {
+    let brought = dialog_corpus::Changes::new();
+    device_with(stored, before, text, layers, ahead, brought).await
+}
+
+/// [`device_of`], of a space a peer's data `brought` something into.
+async fn device_with(
+    stored: Claims,
+    before: Before,
+    text: &str,
+    layers: usize,
+    ahead: bool,
+    brought: dialog_corpus::Changes,
+) -> Result<Device> {
     simulation::configure(None);
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -335,11 +352,28 @@ async fn device_of(
     author.applied(&told);
     let checked = check(&author, &upstream, &held, &operator).await?;
     apply(&mut author, &upstream, &checked, &operator).await?;
-    if matches!(before, Before::Evaluated | Before::Again) {
+    if matches!(
+        before,
+        Before::Evaluated | Before::Uninstalled | Before::Again
+    ) {
         upstream.refresh(&operator).await?;
         let checked = check_on(&author, &upstream, text, &operator).await?;
-        apply(&mut author, &upstream, &checked, &operator).await?;
+        let applied = apply(&mut author, &upstream, &checked, &operator).await?;
         upstream.refresh(&operator).await?;
+        if before == Before::Uninstalled {
+            let did = applied.report.forms.iter().flat_map(|form| &form.did);
+            let rules: String = did
+                .filter_map(|did| match did {
+                    Did::Installed(_, Some(rule)) => Some(format!("(uninstall {rule})\n")),
+                    _ => None,
+                })
+                .collect();
+            assert!(!rules.is_empty(), "a rule to uninstall");
+            let checked = check_on(&author, &upstream, &rules, &operator).await?;
+            assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+            apply(&mut author, &upstream, &checked, &operator).await?;
+            upstream.refresh(&operator).await?;
+        }
     }
     let mut facts = dialog_corpus::Changes::new();
     for at in 0..HELD {
@@ -399,6 +433,10 @@ async fn device_of(
             );
         }
         transaction.commit().publish().perform(&operator).await?;
+        upstream.refresh(&operator).await?;
+    }
+    if !brought.is_empty() {
+        dialog_repository::helpers::arrive(&upstream, &operator, brought).await?;
         upstream.refresh(&operator).await?;
     }
     upstream.push().perform(&operator).await?.context("push")?;
@@ -484,7 +522,7 @@ async fn cost_of(
         claims,
         ..
     } = device_of(stored, before, text, layers, ahead).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     if names == Names::Told {
         let told = compiler::check(&analyzer, &claims);
         analyzer.applied(&told);
@@ -506,7 +544,7 @@ async fn cost_of(
         assert_eq!(checked.refusals().next(), None);
     }
     if before == Before::Again {
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         if layers == 1 {
             let checked = check_on(&analyzer, &branch, text, &session).await?;
             apply(&mut analyzer, &branch, &checked, &session).await?;
@@ -685,7 +723,8 @@ async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
 /// The round trips each document of [`primitives`] waits for with the claims of
 /// its relations looked up, and what it waited for while nothing was looked up
 /// for it (#1296): on a replica that holds nothing and on one that read other
-/// claims, each over one layer and over three.
+/// claims, each over one layer and over three. The second number of the rules
+/// was counted before they had their `unless`, whose relation is read too.
 type RelationWaits = [[[u128; 2]; 2]; 2];
 const RELATION_WAITS: [(&str, RelationWaits); 8] = [
     ("one relation written", [[[4, 6], [7, 9]], [[3, 4], [3, 4]]]),
@@ -702,16 +741,70 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
         "one relation written, one name read",
         [[[4, 7], [7, 10]], [[2, 4], [2, 4]]],
     ),
-    ("a primitive rule", [[[8, 9], [10, 11]], [[6, 7], [5, 6]]]),
+    ("a primitive rule", [[[9, 9], [11, 11]], [[6, 7], [5, 6]]]),
     (
         "a primitive rule and a name",
-        [[[9, 12], [11, 14]], [[6, 9], [5, 8]]],
+        [[[9, 12], [11, 14]], [[5, 9], [4, 8]]],
     ),
     (
         "a relation that no claim is of",
         [[[4, 6], [7, 9]], [[3, 4], [3, 4]]],
     ),
 ];
+
+/// The first write to a relation a rule reads, on a replica that holds nothing
+/// of it, waits for no more round trips where the rule says no `:on` than where
+/// it says one: it runs for what the write changed, and does not look up what
+/// it wrote for the thousands of facts beside it (#2128), which took a round
+/// trip for each block of them.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_a_rule_with_no_trigger() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut costs = Vec::new();
+    for (on, unless) in [
+        (":on :g/parent ", "(unless (?t :g/up _))"),
+        ("", "(unless (?t :g/up _))"),
+        ("", ""),
+    ] {
+        let rule = format!(
+            "(concept :g/up :the app.g/up :as entity)
+             (induce {{{on}:when #{{(?t :g/parent ?x) {unless}}} :assert #{{(?t :g/up ?x)}}}})"
+        );
+        let device = device_of(Claims::AndTree, Before::Evaluated, &rule, 1, false).await?;
+        let Device {
+            session, branch, ..
+        } = &device;
+        let mut analyzer = Analyzer::new()?;
+        let write = "(assert (new:7 :g/parent g:3))";
+        simulation::lockstep(true);
+        let tally = simulation::tally();
+        let started = tokio::time::Instant::now();
+        let checked = check_on(&analyzer, branch, write, session).await?;
+        let applied = apply(&mut analyzer, branch, &checked, session).await?;
+        costs.push(Cost {
+            trips: started.elapsed().as_millis(),
+            requests: simulation::tally().since(&tally).total().0,
+        });
+        simulation::lockstep(false);
+        assert!(applied.saved.is_ok(), "{:?}", applied.saved);
+        branch.refresh(session).await?;
+        // The rule ran, here and where the facts were written.
+        for written in ["new:7", "g:7"] {
+            let read = format!("(select ({written} :g/up ?x))");
+            assert_eq!(answered_anew(&device, &read).await?, 1, "{written}: {rule}");
+        }
+    }
+    let [with, rest @ ..] = &costs[..] else {
+        unreachable!("three rules were run")
+    };
+    for without in rest {
+        assert!(
+            without.trips <= with.trips && without.requests <= with.requests,
+            "{costs:?}"
+        );
+    }
+    Ok(())
+}
 
 /// The claims of a relation a document names in the primitive form are
 /// looked up beside what its evaluation reads first, so it waits no longer
@@ -920,13 +1013,13 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "described claims, a rule",
             new(SAYS) + &was(SAYS) + RULE,
-            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
             [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "claims, a rule",
             new("") + &was("") + RULE,
-            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
             [[6, 5, 5, 0], [8, 4, 7, 0]],
         ),
         (
@@ -977,6 +1070,85 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
                     false => assert!(waits[at][of] <= waited[at][of], "{name}"),
                 }
             }
+        }
+    }
+    assert_eq!(wrong, []);
+    Ok(())
+}
+
+/// A rule this replica knows to be uninstalled is written again by the text
+/// that defines it, and the text waits no longer than it did when every
+/// definition was written each time (d1cfad063: 4 and 7).
+#[tokio::test(start_paused = true)]
+async fn it_writes_an_uninstalled_rule_again_and_waits_no_longer() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for name in ["described claims, a rule", "claims, a rule"] {
+        let table = storing();
+        let row = table.iter().find(|row| row.0 == name).context("the row")?;
+        for (layers, trips) in [(1, 4), (3, 7)] {
+            let cost =
+                cost_after(Before::Uninstalled, &row.1, Names::Stored, layers, false).await?;
+            // Seen with `--nocapture`.
+            println!("{layers} layers, uninstalled, {name}: {cost:?}");
+            assert_eq!(cost.trips, trips, "{layers} layers, {name}");
+        }
+    }
+    let text = claim(500) + RULE;
+    let Device {
+        session, branch, ..
+    } = device(Before::Uninstalled, &text, 1, false).await?;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, &branch, &text, &session).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+    let mut did = applied.report.forms.iter().flat_map(|form| &form.did);
+    assert!(
+        did.any(|did| matches!(did, Did::Installed(..))),
+        "{:?}",
+        applied.report
+    );
+    Ok(())
+}
+
+/// Views as an app's file holds them, each with the claim of what it draws.
+fn views(count: usize) -> String {
+    let mut text: String = (400..400 + count)
+        .map(|at| format!("(concept :k{at}/view :the app.k{at}/view :as {{:html any}})\n"))
+        .collect();
+    for at in 1..count {
+        let to = 400 + at;
+        text +=
+            &format!("(view/html (?t :k{to}/view [:p {{:lang \"v{at}\"}} ?v]) (?t :k{at}/v ?v))\n");
+    }
+    text + "(view/html (?t :k400/view [:h1 ?v]) (?t :k7/v ?v))"
+}
+
+/// A file of one view, and of several, waits for no more trips than it did
+/// when each view was written at each start (46a8bf80c, the last column), and
+/// for fewer where another replica has stored them.
+#[tokio::test(start_paused = true)]
+async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut wrong = Vec::new();
+    for (count, layers, before, trips, waited) in [
+        (1, 1, Before::Nothing, 5, 5),
+        (1, 1, Before::Evaluated, 3, 5),
+        (1, 1, Before::Again, 0, 0),
+        (1, 3, Before::Nothing, 8, 8),
+        (1, 3, Before::Evaluated, 6, 8),
+        (1, 3, Before::Again, 0, 0),
+        (8, 1, Before::Nothing, 6, 6),
+        (8, 1, Before::Evaluated, 3, 6),
+        (8, 1, Before::Again, 0, 1),
+        (8, 3, Before::Nothing, 9, 9),
+        (8, 3, Before::Evaluated, 6, 9),
+        (8, 3, Before::Again, 0, 1),
+    ] {
+        let cost = cost_after(before, &views(count), Names::Stored, layers, false).await?;
+        // Seen with `--nocapture`.
+        println!("{layers} layers, {before:?}, {count} views: {cost:?}");
+        assert!(trips <= waited, "{count} views");
+        if cost.trips != trips {
+            wrong.push((count, layers, before, cost.trips, trips));
         }
     }
     assert_eq!(wrong, []);
@@ -1466,6 +1638,54 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
     Ok(())
 }
 
+/// The body of the rule of the concept `at` (see [`RULES`]).
+fn body_of(at: usize) -> Result<dialog_query::DeductiveRule> {
+    let text = format!(
+        "(concept :k{at}/v :the app.k{at}/v :as text)
+         (concept :k{at}/card :the concept.k{at}/card :as {{:v text}})
+         (rule (deduce (?t :k{at}/card* {{:v ?x}})) (?t :k{at}/v ?x))"
+    );
+    let checked = compiler::check(&Analyzer::new()?, &text);
+    let mut steps = checked.steps().iter();
+    let rule = steps.find_map(|step| match step {
+        Step::Deduce(rule) => Some((**rule).clone()),
+        _ => None,
+    });
+    rule.context("one deduction")
+}
+
+/// An `uninstall` on a replica that holds no block waits for as many round
+/// trips whether or not a peer stored another body beside the rule's own: bytes
+/// that are no rule, or a copy of another rule's.
+#[tokio::test(start_paused = true)]
+async fn it_uninstalls_a_rule_in_as_many_trips_whatever_is_beside_it() -> Result<()> {
+    use dialog_corpus::{Cardinality, Changes, Update as _, Value};
+    let _alone = simulation::counting().await;
+    let (rule, other) = (body_of(9)?, body_of(200)?);
+    let text = format!("(uninstall {})", rule.this());
+    let mut counted = Vec::new();
+    for ahead in [false, true] {
+        for beside in [None, Some(b"no rule".to_vec()), Some(other.encode())] {
+            let mut brought = Changes::new();
+            if let Some(body) = beside {
+                let the = "dialog.rule/source".parse()?;
+                brought.associate(the, rule.this(), Value::Bytes(body), Cardinality::Many);
+            }
+            let device = device_with(Claims::All, Before::Nothing, "", 1, ahead, brought).await?;
+            let mut analyzer = Analyzer::new()?;
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let checked = check_on(&analyzer, &device.branch, &text, &device.session).await?;
+            assert_eq!(checked.refusals().next(), None);
+            apply(&mut analyzer, &device.branch, &checked, &device.session).await?;
+            counted.push(started.elapsed().as_millis());
+            simulation::lockstep(false);
+        }
+    }
+    assert_eq!(counted, [5; 6]);
+    Ok(())
+}
+
 /// A page that follows its view waits, on a replica that holds nothing, for
 /// the trips a page that keeps the view it was checked with does, where the
 /// program knows the view and where it reads it of the branch; and for none
@@ -1528,5 +1748,102 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
         assert!(waited[0][0] > 0, "{waited:?}");
         assert_eq!(waited[0], waited[1], "known: {known}");
     }
+    Ok(())
+}
+
+/// The first select of a value a rule builds waits no longer for what it
+/// gathers, by the program that wrote the rule: it knows which rules the select
+/// goes through and what they read, and asks for all of it at once. One that
+/// never saw the rule finds them one after the other.
+#[tokio::test(start_paused = true)]
+async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claim = "(concept :k400/loud :the app.k400/loud :as any)";
+    for (value, reads, held) in [
+        (
+            "{:v ?v :many (count ?x)}",
+            "(?t :k7/v ?v) (?t :k8/v ?x)",
+            "{:many 0 :v ",
+        ),
+        (
+            "{:v ?v :rows [... (distinct ?x)]}",
+            "(?t :k7/v ?v) (?t :k8/v ?x)",
+            "{:rows [] :v ",
+        ),
+        ("[... (distinct ?x)]", "(?t :k7/v _) (?t :k7/v ?x)", "["),
+    ] {
+        let text = format!("{claim}(rule (deduce (?t :k400/loud {value})) {reads})");
+        for ahead in [false, true] {
+            let Device {
+                session,
+                branch,
+                claims,
+                ..
+            } = device(Before::Evaluated, &text, 1, ahead).await?;
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            for told in [claims.as_str(), text.as_str()] {
+                let told = compiler::check(&analyzer, told);
+                analyzer.applied(&told);
+            }
+            let select = "(select (id:7-3 :k400/loud ?x))";
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let checked = check(&analyzer, &branch, select, &session).await?;
+            let answers = dialog_notation::answer(&branch, &checked, &session).await;
+            let trips = started.elapsed().as_millis();
+            simulation::lockstep(false);
+            let mut rows = Vec::new();
+            for form in answers.forms {
+                rows.extend(form.answered?.iter().map(ToString::to_string));
+            }
+            assert_eq!(rows.len(), 1, "{value}: {rows:?}");
+            assert!(
+                rows[0].starts_with(&format!("(id:7-3 :k400/loud {held}")),
+                "{value}: {rows:?}"
+            );
+            // The tree is three blocks deep.
+            assert!(trips <= 3, "{value}, ahead {ahead}: {trips} trips");
+        }
+    }
+    Ok(())
+}
+
+/// The warning on a value stored where a rule counts ([`TREE`]) is asked for
+/// beside what the commit waits for. A document that stores one waits no longer
+/// than with the warning taken out of the program, which was counted by hand
+/// and gives these same trips, whether its author is told the rule or only the
+/// database holds it.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let text = "(assert (g:17 :g/size 7))";
+    let mut wrong = Vec::new();
+    let waits = [[4, 5], [4, 5], [6, 7]];
+    for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
+        for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
+            let cost = cost_of(Claims::AndTree, Before::Nothing, text, names, layers, ahead);
+            let cost = cost.await?;
+            // Seen with `--nocapture`.
+            println!("{layers} layers, ahead {ahead}, {names:?}: {cost:?}");
+            if cost.trips != expected {
+                wrong.push((layers, ahead, names, cost.trips, expected));
+            }
+        }
+    }
+    assert_eq!(wrong, []);
+    let device = device_of(Claims::AndTree, Before::Nothing, text, 1, false).await?;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, &device.branch, text, &device.session).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "the rule is not known yet"
+    );
+    let applied = apply(&mut analyzer, &device.branch, &checked, &device.session).await?;
+    let mut said = applied.diagnostics.iter();
+    assert!(
+        said.any(|said| said.message.contains("(count ")),
+        "{:?}",
+        applied.diagnostics
+    );
     Ok(())
 }

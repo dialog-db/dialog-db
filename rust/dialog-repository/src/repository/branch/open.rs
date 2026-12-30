@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use super::shown::Shown;
 use crate::repository::archive::routes;
 use crate::repository::branch::induction::OwedCell;
+use crate::repository::branch::subscription::Walked;
 use crate::{Branch, BranchReference, Ephemeral, HeldCaches, ResolveError};
 use dialog_capability::Provider;
 use dialog_common::Holds;
@@ -88,10 +89,12 @@ impl OpenBranch {
             layer_metadata_cache: caches.metadata,
             overlay: Ephemeral::session_store(),
             shown,
+            walked: Walked::default(),
             answers: writer.tracked().answers().clone(),
             routes: held.routes(),
         };
         branch.load_dropped();
+        branch.load_held_nowhere();
         // From here on a miss of this repository's blocks through `env`
         // hydrates from what the branch tracks, for as long as a handle of
         // it is open.

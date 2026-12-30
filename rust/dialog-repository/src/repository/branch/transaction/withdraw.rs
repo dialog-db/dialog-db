@@ -8,7 +8,7 @@
 //! entity or under the one its identity was then: a rule naming a layer,
 //! or typing a variable, has another identity now than it had. Left
 //! behind, such a body is what
-//! [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) reads and
+//! [`Branch::migrate`](crate::Branch::migrate) reads and
 //! installs again, so a rule a user retracted would come back.
 //!
 //! What a commit promises, once every write is in, its rules' firings
@@ -25,15 +25,20 @@
 //! A retraction of a body that reads as the rule belonging under its
 //! entity withdraws every body stored for that rule, unless the commit
 //! writes a body of the rule there again. Such a body is looked for under
-//! the rule's entity and under every entity indexed as concluding what
-//! the rule concludes (`dialog.rule/conclusion`, or `dialog.rule/induces`
-//! for an inductive rule), by the name the concept has now or had in an
-//! earlier release, which is where an earlier release stored it
-//! with its indexes. A body that arrived without them (a sync cut short)
-//! is indexed nowhere and is not found: it stays, and `upgrade_rules`
-//! installs the retracted rule again from it. That is a known limit;
-//! finding such a body would mean reading every body stored on each
-//! commit that retracts a rule. A body that reads as another rule is
+//! the rule's entity, under every entity that holds the body this release
+//! writes, whatever else it holds, and under every entity indexed as
+//! concluding what the rule concludes (`dialog.rule/conclusion`, or
+//! `dialog.rule/induces` for an inductive rule), by the name the concept has
+//! now or had in an earlier release, which is where an earlier release stored
+//! it with its indexes. A body in the bytes of an earlier release, without
+//! them, is not found. An honest replica leaves one: 0.5.0 stored rules that
+//! differ only in a layer under one entity, and retracting one of them there
+//! took the index they shared. A peer can write one under any entity. It
+//! stays, and finding it would mean reading every body stored on each commit
+//! that retracts a rule. A migration reads every body, and withdraws it where
+//! the rule was uninstalled, which its own body says. Where the rule was
+//! retracted nothing says so, and it installs the rule again from it: that is
+//! a known limit. A body that reads as another rule is
 //! left, with the index facts it writes: an earlier release stored rules
 //! that differ only in a layer under one entity, and the upgrade moves
 //! such a body under its own identity.
@@ -47,9 +52,12 @@
 //! and a body left beside it is inert, as nothing upgrades a layer.
 //!
 //! An uninstall takes a rule's index facts and leaves its body
-//! ([`uninstalled_rules`]). A body that `upgrade_rules` would install again is
+//! ([`uninstalled_rules`]). A body that a migration would install again is
 //! withdrawn with them: one stored for the rule under another entity, one in an
-//! earlier format, and one that is not of the entity uninstalled.
+//! earlier format, and one that is not of the entity uninstalled. The body of
+//! another rule goes from the entity uninstalled alone: that rule's own entity
+//! keeps it. Withdrawing one body beside the rule's own puts no index fact
+//! back, unless a rule's firing installs the rule again.
 //!
 //! A commit that retracts no rule body pays for two passes over its
 //! writes, one before the rules run and one after, and allocates nothing
@@ -106,48 +114,64 @@ pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
     entities
 }
 
-/// Each entity `changes` may uninstall the rule of: it takes a fact the rule is
-/// indexed by ([`INDEXING`]) and puts none back, and writes nothing of the body.
+/// Each entity `changes` may uninstall the rule of: it takes a fact a rule is
+/// stored as there, an index fact or a body that is not the entity's own, and
+/// writes none. One whose own body it takes retracts the rule
+/// ([`retracted_rules`]).
 pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
     let mut taken: Vec<Entity> = Vec::new();
     let mut kept: HashSet<Entity> = HashSet::new();
     for (of, the, change) in changes.iter() {
-        let retracts = matches!(change, Change::Retract(_));
-        if INDEXING.contains(the) && retracts {
-            if !taken.contains(of) {
-                taken.push(of.clone());
-            }
-        } else if INDEXING.contains(the) || *the == *SOURCE {
+        if !is_rule_storage(the.as_str()) {
+            continue;
+        }
+        if !matches!(change, Change::Retract(_)) || (*the == *SOURCE && belongs(change, of)) {
             kept.insert(of.clone());
+        } else if !taken.contains(of) {
+            taken.push(of.clone());
         }
     }
     taken.retain(|of| !kept.contains(of));
     taken
 }
 
-/// Withdraw, beside the index facts `changes` takes from each of `entities`
-/// (see [`uninstalled_rules`]) that is left with none, every body `upgrade_rules` would install a rule
-/// of again: one under the entity that is not the rule's own as this release
-/// writes it, and one stored for a rule of the entity elsewhere.
+/// Whether the value `change` writes or takes is a body of the rule `entity`.
+fn belongs(change: &Change, entity: &Entity) -> bool {
+    let Value::Bytes(bytes) = change.value() else {
+        return false;
+    };
+    matches!(Decoded::read(bytes), Read::Rule(rule) if rule.identity() == *entity)
+}
+
+/// Withdraw, beside what `changes` takes from each of `entities`
+/// (see [`uninstalled_rules`]) that is left with no fact a rule is installed
+/// by ([`INDEXING`]), every body a migration would install a rule of again:
+/// one under the entity that is not the rule's own as this release writes it,
+/// and one stored for the entity's rule elsewhere. Answers the entities left
+/// with none, for [`settle_retracted_rules`].
 pub(crate) async fn withdraw_uninstalled_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
     env: &Erased<'_>,
-) -> Result<(), CommitError> {
+) -> Result<Vec<Entity>, CommitError> {
     let body: &Relation = &SOURCE;
+    let mut uninstalled = Vec::new();
     for entity in entities {
         let held = stored(source, env, Selector::new().of(entity.clone())).await?;
         // One index fact taken where others stay, as a caller clears one a peer
         // wrote, uninstalls nothing.
-        let taken = |the: &Relation, is: &Value| {
-            changes.iter().any(|(of, at, change)| {
-                of == entity && at == the && matches!(change, Change::Retract(was) if was == is)
-            })
-        };
+        let taken: Vec<(Relation, Value)> = changes
+            .iter()
+            .filter(|(of, _, change)| *of == entity && matches!(change, Change::Retract(_)))
+            .map(|(_, the, change)| (the.clone(), change.value().clone()))
+            .collect();
+        let taken =
+            |the: &Relation, is: &Value| taken.iter().any(|(at, was)| at == the && was == is);
         if (held.iter()).any(|(the, _, is)| INDEXING.contains(the) && !taken(the, is)) {
             continue;
         }
+        uninstalled.push(entity.clone());
         let bodies = held.into_iter().filter(|(the, _, _)| the == body);
         let mut withdraw = Vec::new();
         for (_, _, is) in bodies {
@@ -156,21 +180,24 @@ pub(crate) async fn withdraw_uninstalled_rules(
             };
             let own = match Decoded::read(&bytes) {
                 Read::Rule(rule) => {
-                    let identity = rule.identity();
-                    for place in places(source, env, &rule).await? {
-                        if place != *entity {
-                            withdraw_at(source, env, changes, &place, &identity).await?;
+                    // A body of another rule, as a peer may store here, says
+                    // nothing of where that rule is installed.
+                    if rule.identity() == *entity {
+                        for place in places(source, env, &rule).await? {
+                            if place != *entity {
+                                withdraw_at(source, env, changes, &place, entity).await?;
+                            }
                         }
                     }
                     moved_to(&bytes).as_ref() == Some(entity) && rule.encode() == bytes
                 }
                 // One of a newer release is not this one's to judge: it is no
                 // rule here, and no upgrade here installs it.
-                Read::Unmapped(_) | Read::Undecodable => {
+                Read::Unmapped(_) | Read::Undecodable(_) => {
                     format_of(&bytes).is_some_and(|format| format > FORMAT)
                 }
             };
-            if !own {
+            if !own && !taken(body, &Value::Bytes(bytes.clone())) {
                 withdraw.push(Change::Retract(Value::Bytes(bytes)));
             }
         }
@@ -180,23 +207,87 @@ pub(crate) async fn withdraw_uninstalled_rules(
             changes.put_cell(body.clone(), entity.clone(), withdraw);
         }
     }
-    Ok(())
+    Ok(uninstalled)
 }
 
-/// Where `rule` may be stored: its entity, and each entity indexed as
-/// concluding what it concludes, by the name its concept has now or had in an
-/// earlier release.
+/// Whether `changes` writes a body of the rule `entity` under it.
+fn installs(changes: &Changes, entity: &Entity) -> bool {
+    changes.iter().any(|(of, the, change)| {
+        of == entity
+            && *the == *SOURCE
+            && matches!(change, Change::Assert(..) | Change::AssertThrough(..))
+            && belongs(change, entity)
+    })
+}
+
+/// Where `rule` is stored: its entity, each entity that holds the body this
+/// release writes, and each indexed as concluding what it concludes
+/// ([`concludes`]) that holds another body of it. What it derives finds none
+/// more of these, and the bodies of the other rules that derive it, which may
+/// be many, would be read for it.
 async fn places(
     source: &Source,
     env: &Erased<'_>,
     rule: &Decoded,
 ) -> Result<Vec<Entity>, CommitError> {
-    let mut places = vec![rule.identity()];
+    let identity = rule.identity();
+    let mut probes = concludes(rule);
+    probes.retain(|(the, _)| *the != derives_attr());
+    probes.push((SOURCE.clone(), Value::Bytes(rule.encode())));
+    let found = try_join_all(
+        probes
+            .into_iter()
+            .map(|(the, is)| stored(source, env, Selector::new().the(the).is(is))),
+    )
+    .await?;
+    let mut others: Vec<Entity> = Vec::new();
+    for (_, of, _) in found.into_iter().flatten() {
+        if of != identity && !others.contains(&of) {
+            others.push(of);
+        }
+    }
+    // Every rule that concludes the concept is among them, so their bodies are
+    // read together, and those that hold another rule are left out.
+    let bodies = try_join_all(others.iter().map(|of| {
+        let bodies = Selector::new().the(SOURCE.clone()).of(of.clone());
+        stored(source, env, bodies)
+    }))
+    .await?;
+    let of_it = |bodies: Vec<(Relation, Entity, Value)>| {
+        bodies.iter().any(|(_, _, is)| {
+            matches!(is, Value::Bytes(bytes)
+                if matches!(Decoded::read(bytes), Read::Rule(held) if held.identity() == identity))
+        })
+    };
+    let mut places = vec![identity.clone()];
+    let held = others.into_iter().zip(bodies);
+    places.extend(held.filter_map(|(of, bodies)| of_it(bodies).then_some(of)));
+    Ok(places)
+}
+
+/// Whether `the` says of an entity that a rule is installed there
+/// ([`INDEXING`]).
+pub(crate) fn installs_by(the: &Relation) -> bool {
+    INDEXING.contains(the)
+}
+
+/// The index facts, each its relation and its value, that say what `rule`
+/// concludes: each relation it derives, and the concept it was written
+/// against, by the name that has now or had in an earlier release. A rule may
+/// be stored with either alone: a release before `dialog.rule/derives` wrote
+/// the concept, and one to come may write no more than the relations (#2358).
+/// An entity that holds a body of it and none of these holds the rule
+/// uninstalled.
+pub(crate) fn concludes(rule: &Decoded) -> Vec<(Relation, Value)> {
     let mut facts = Changes::new();
     rule.assert_into(&mut facts);
     let (conclusion, induces) = (conclusion_attr(), induces_attr());
+    let derives = derives_attr();
     let mut probes: Vec<(Relation, Value)> = Vec::new();
     for (_, the, change) in facts.iter() {
+        if *the == derives {
+            probes.push((the.clone(), change.value().clone()));
+        }
         if *the != conclusion && *the != induces {
             continue;
         }
@@ -207,18 +298,7 @@ async fn places(
             }
         }
     }
-    let found = try_join_all(
-        probes
-            .into_iter()
-            .map(|(the, is)| stored(source, env, Selector::new().the(the).is(is))),
-    )
-    .await?;
-    for (_, of, _) in found.into_iter().flatten() {
-        if !places.contains(&of) {
-            places.push(of);
-        }
-    }
-    Ok(places)
+    probes
 }
 
 /// The bodies `changes` retracts from and asserts under `entity`, each
@@ -457,16 +537,22 @@ async fn withdraw_at(
 /// firing retracted a body of, as [`withdraw_retracted_rules`] does for
 /// the commit's own, and then settle the index facts under every entity
 /// a body is retracted from, by the commit or by a firing, as the
-/// promise above says.
+/// promise above says. One of `uninstalled`
+/// (see [`withdraw_uninstalled_rules`]) that no firing installs again keeps
+/// the bodies left there, which need no index fact.
 pub(crate) async fn settle_retracted_rules(
     source: &Source,
     entities: &[Entity],
+    uninstalled: &[Entity],
     changes: &mut Changes,
     env: &Erased<'_>,
 ) -> Result<(), CommitError> {
-    withdraw_retracted_rules(source, entities, changes, env).await?;
+    let mut entities = entities.to_vec();
+    entities.retain(|of| !uninstalled.contains(of) || installs(changes, of));
+    withdraw_retracted_rules(source, &entities, changes, env).await?;
     for place in retracted_rules(changes) {
-        settle_at(source, env, changes, &place).await?;
+        let out = uninstalled.contains(&place) && !installs(changes, &place);
+        settle_at(source, env, changes, &place, out).await?;
     }
     Ok(())
 }
@@ -510,12 +596,14 @@ async fn withdraw_maps(
 /// Settle the index facts under `place` by the bodies left there once
 /// every write is in: those a readable body left writes are kept, the
 /// commit's retractions of them dropped, and, unless a body this release
-/// cannot read is left too, every other one is withdrawn.
+/// cannot read is left too, every other one is withdrawn. Where the rule there
+/// is `uninstalled`, no body needs one and the commit's own retractions stand.
 async fn settle_at(
     source: &Source,
     env: &Erased<'_>,
     changes: &mut Changes,
     place: &Entity,
+    uninstalled: bool,
 ) -> Result<(), CommitError> {
     let body: &Relation = &SOURCE;
     let (retracted, asserted) = written_bodies(changes, place);
@@ -535,12 +623,15 @@ async fn settle_at(
     for bytes in held.chain(asserted) {
         match Decoded::read(&bytes) {
             Read::Rule(decoded) => left.push(decoded),
-            Read::Unmapped(_) | Read::Undecodable => opaque = true,
+            Read::Unmapped(_) | Read::Undecodable(_) => opaque = true,
         }
     }
     // No body is left: the rule is gone, and its source maps with it.
     if left.is_empty() && !opaque {
         withdraw_maps(source, env, changes, place).await?;
+    }
+    if uninstalled && !left.is_empty() {
+        return Ok(());
     }
     // The index facts a body left under the entity writes, which stay.
     let mut kept: HashSet<(Relation, Value)> = HashSet::new();
@@ -576,7 +667,7 @@ async fn settle_at(
     let mut written: Vec<((Relation, Value), bool)> = Vec::new();
     // A fact under `dialog.rule/` that is no rule's storage, a peer's
     // `dialog.rule/x`, is no index of a rule: a commit does not withdraw
-    // it. What retires the entity whole, `Branch::upgrade_rules`,
+    // it. What retires the entity whole, `Branch::migrate`,
     // withdraws it as machinery.
     let index = |the: &Relation| is_rule_storage(the.as_str());
     for (of, the, change) in changes.iter() {

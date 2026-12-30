@@ -60,6 +60,8 @@ dialog-common = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
+# A space copied through a file (`tests/claimed_names.rs`).
+dialog-csv = { workspace = true }
 dialog-credentials = { workspace = true }
 # The second replica of `tests/syntax_rules_synced.rs` pulls through a folder,
 # as does a replica whose round trips are counted (`tests/key_range_trips.rs`,
@@ -83,6 +85,8 @@ axum.workspace = true
 dialog-remote-s3 = { workspace = true, features = ["helpers"] }
 dialog-capability = { workspace = true }
 dialog-effects = { workspace = true }
+# A replica `v0.5.0` wrote is packed (`tests/older_store.rs`).
+ruzstd = { workspace = true }
 tempfile = { workspace = true }
 # The `layered_todo` example's server listens on a port, natively only:
 # tokio's `net` does not build for wasm.

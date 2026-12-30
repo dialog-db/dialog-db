@@ -3,6 +3,7 @@
 //!
 //! - a space of data, rules, a command, a declared attribute and long values
 //!   answers in its copy as it did, through CSV;
+//! - a concept of the notation has its name in the copy;
 //! - the copy's history is its own, and a delegation or an asset in a file is
 //!   none in the copy;
 //! - a rule that a commit would refuse stays out with the error it is refused
@@ -13,14 +14,15 @@
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Error as IoError};
+use std::mem::take;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use anyhow::Result;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Exporter, Fact, InputError, Selector, Statement, Update,
-    Value,
+    Changes, Composite, DialogCorpusError, Entity, Exporter, Fact, InputError, Selector, Statement,
+    Update, Value,
 };
 use dialog_csv::{CsvExporter, CsvImporter};
 use dialog_peer::helpers::test_session_with_peer;
@@ -39,12 +41,12 @@ use tokio::io::{AsyncRead, ReadBuf, Result as IoResult};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, CommitError, ImportedFacts, LeftOut, RuleError, Transient};
+use crate::{Branch, CommitError, ImportedFacts, LeftOut, RuleError, Transaction, Transient};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::migrate_once_tests::{DEVICES, Store};
 use super::rule_layer_tests::rule_facts;
 use super::syntax_rule_tests::expands;
-#[cfg(not(target_arch = "wasm32"))]
-use super::upgrade_firing_tests;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -74,6 +76,32 @@ fn read(the: &str, is: &str) -> serde_json::Value {
     })
 }
 
+/// The claim that `:doc/title` is the relation `doc/title` of a text, as a
+/// `concept` of the notation is stored.
+struct Claimed;
+
+impl Claimed {
+    fn value() -> Value {
+        let the = Value::Symbol("doc/title".parse().unwrap());
+        let parts = [("the", the), ("type", text("text"))];
+        let parts = parts.map(|(part, is)| (text(part), is));
+        Value::Composite(Composite::map(parts).unwrap())
+    }
+}
+
+impl Statement for Claimed {
+    fn assert(self, update: &mut impl Update) {
+        let (the, of) = ("dialog.concept/value", "doc/title:");
+        let (the, of) = (the.parse().unwrap(), of.parse().unwrap());
+        update.record(the, of, Self::value(), Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let (the, of) = ("dialog.concept/value", "doc/title:");
+        update.unrecord(the.parse().unwrap(), of.parse().unwrap(), Self::value());
+    }
+}
+
 /// A deduction of a text under `to` from the one under `from`.
 fn deducing(to: &str, from: &str) -> Result<DeductiveRule> {
     Ok(serde_json::from_value(json!({
@@ -87,6 +115,16 @@ fn inducing(to: &str, from: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "text": { "the": to, "as": "text:" } } },
         "when": [read(from, "text")]
+    }))?)
+}
+
+/// [`inducing`], ended by what it writes: a commit that brings its facts with it
+/// takes it.
+fn inducing_once(to: &str, from: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "text": { "the": to, "as": "text:" } } },
+        "when": [read(from, "text")],
+        "unless": [read(to, "text")]
     }))?)
 }
 
@@ -246,10 +284,28 @@ async fn spaces<S: PeerSpace>(
     Ok((branches.pop().expect("two"), copy))
 }
 
-async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// How a file goes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Goes {
+    /// By itself, as [`Import::perform`](crate::Import::perform) commits it.
+    Alone,
+    /// In a branch's transaction, with a record of it.
+    Staged,
+    /// In a stack's, with a record of it.
+    Stacked,
+}
+
+async fn round_trip<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    goes: Goes,
+) -> Result<()> {
     let (space, copy) = spaces(session, peer).await?;
     let deduced = deducing("doc/label", "doc/title")?;
-    let effect = inducing("doc/copied", "doc/title")?;
+    let effect = match goes {
+        Goes::Alone => inducing("doc/copied", "doc/title")?,
+        _ => inducing_once("doc/copied", "doc/title")?,
+    };
     let command: Entity = "concept:ping".parse()?;
     let photo = Value::Bytes((0..1_000).map(|at| (at % 251) as u8).collect());
     let titled = AttributeDescriptor::new(
@@ -262,9 +318,14 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
     commit(&space, session, effect.clone()).await?;
     commit(&space, session, Transient(command.clone())).await?;
     commit(&space, session, Named(effect.this())).await?;
+    commit(&space, session, Claimed).await?;
     commit(&space, session, expands("app/twice", "app/made")?).await?;
     let declaring = space.transaction().declare(&titled)?;
     declaring.commit().publish().perform(session).await?;
+    let gone = AttributeDescriptor::new("doc/gone".parse()?, "", Cardinality::One, None);
+    space.refresh(session).await?;
+    let revoking = space.transaction().revoke(&gone)?;
+    revoking.commit().publish().perform(session).await?;
     space.refresh(session).await?;
     let data = Facts(vec![
         fact("doc/title", "doc:1", text("One"))?,
@@ -283,8 +344,29 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
 
     let file = exported(&space, session).await?;
     let rows = CsvImporter::from(Cursor::new(file));
-    let imported = copy.import(rows).perform(session).await?;
+    let record = Facts(vec![fact("seed/from", "seed:1", text("the file"))?]);
+    let imported = match goes {
+        Goes::Alone => copy.import(rows).perform(session).await?,
+        _ => {
+            let mut read = copy.import(rows).read().await?;
+            let left_out = take(&mut read.left_out);
+            assert_eq!(copy.revision(), None, "reading writes nothing");
+            if goes == Goes::Staged {
+                let staged = copy.transaction().import(read).assert(record);
+                staged.commit().publish().perform(session).await?;
+            } else {
+                let stack = copy.stack().perform(session).await?;
+                let staged = stack.transaction().import(read).assert(record);
+                staged.commit().publish().perform(session).await?;
+            }
+            copy.refresh(session).await?;
+            let revision = copy.revision();
+            ImportedFacts { revision, left_out }
+        }
+    };
     copy.refresh(session).await?;
+    let recorded = held(&copy, session, "seed/from").await?.len();
+    assert_eq!(recorded, usize::from(goes != Goes::Alone));
 
     for the in ["doc/title", "doc/label", "doc/copied"] {
         let texts_of_space = texts(&space, session, the).await?;
@@ -301,11 +383,13 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         "dialog.rule/induces",
         "dialog.rule/operator",
         "dialog.concept/transient",
+        "dialog.concept/value",
         "dialog.meta/name",
         "dialog.attribute/identifier",
         "dialog.attribute/type",
         "dialog.attribute/cardinality",
         "dialog.attribute/description",
+        "dialog.attribute/revoked",
     ] {
         let of_space = held(&space, session, the).await?;
         assert!(!of_space.is_empty(), "{the}");
@@ -336,7 +420,10 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
 #[dialog_common::test]
 async fn it_answers_in_the_copy_what_the_space_answered_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    Box::pin(round_trip(&session, &peer)).await
+    for goes in [Goes::Alone, Goes::Staged, Goes::Stacked] {
+        Box::pin(round_trip(&session, &peer, goes)).await?;
+    }
+    Ok(())
 }
 
 /// Native only: the filesystem provider is. The volatile one covers the web.
@@ -345,7 +432,251 @@ async fn it_answers_in_the_copy_what_the_space_answered_on_a_volatile_branch() -
 async fn it_answers_in_the_copy_what_the_space_answered_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    Box::pin(round_trip(&session, &peer)).await
+    for goes in [Goes::Alone, Goes::Staged, Goes::Stacked] {
+        Box::pin(round_trip(&session, &peer, goes)).await?;
+    }
+    Ok(())
+}
+
+/// What a file says and the branch does not take is missing, and the history of
+/// the space it came from is not. Reading writes nothing, so a caller that
+/// wants the whole file or none of it has written none of it.
+#[dialog_common::test]
+async fn it_says_what_is_missing_of_a_file_before_anything_is_written() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let title = fact("doc/title", "doc:1", text("One"))?;
+    let history = fact("dialog.db/revision", "db:1", text("of the space"))?;
+    let status = fact("dialog.rule/invalid", "rule:1", text("said"))?;
+    let read = async |facts: Vec<Fact>| {
+        let rows = stream::iter(facts.into_iter().map(Ok::<_, DialogCorpusError>));
+        copy.import(rows).read().await
+    };
+
+    let whole = read(vec![title.clone(), history.clone()]).await?;
+    assert_eq!(whole.left_out.len(), 1);
+    assert!(whole.missing().next().is_none());
+
+    let spoiled = read(vec![title, history, status.clone()]).await?;
+    let missing: Vec<_> = spoiled.missing().collect();
+    assert!(
+        matches!(missing[..], [LeftOut::Fact { fact, .. }] if *fact == status),
+        "{missing:?}"
+    );
+    copy.refresh(&session).await?;
+    assert_eq!(copy.revision(), None);
+    Ok(())
+}
+
+/// A staged file lands with what is staged beside it, or not at all: where the
+/// commit refuses the record, nothing of the file is written.
+#[dialog_common::test]
+async fn it_writes_nothing_of_a_file_whose_record_is_refused() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let mut facts = stored(deducing("doc/label", "doc/title")?);
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let rows = stream::iter(facts.into_iter().map(Ok::<_, DialogCorpusError>));
+    let read = copy.import(rows).read().await?;
+    assert!(read.left_out.is_empty(), "{:?}", read.left_out);
+    let record = Facts(vec![fact("dialog.db/revision", "db:1", text("mine"))?]);
+    let staged = copy.transaction().import(read).assert(record);
+    let refused = staged.commit().publish().perform(&session).await;
+    assert!(
+        matches!(
+            refused,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(_)))
+        ),
+        "{refused:?}"
+    );
+    copy.refresh(&session).await?;
+    assert_eq!(copy.revision(), None);
+    Ok(())
+}
+
+/// On a branch that holds something of what the file says, a staged file leaves
+/// what the file imported by itself does: a person's revocation, description
+/// and value all stand beside the file's.
+#[dialog_common::test]
+async fn it_stages_a_file_beside_what_the_branch_holds() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let described = |the: &str, said: &str| -> Result<AttributeDescriptor> {
+        let the = the.parse()?;
+        Ok(AttributeDescriptor::new(
+            the,
+            said,
+            Cardinality::Many,
+            Some(Type::String),
+        ))
+    };
+    let gone = described("doc/gone", "")?;
+    let (space, _) = spaces(&session, &peer).await?;
+    let transaction = space.transaction();
+    let transaction = transaction
+        .declare(&gone)?
+        .declare(&described("doc/kept", "theirs")?)?;
+    transaction.commit().publish().perform(&session).await?;
+    let rows = Collect::default();
+    space.export(rows.clone()).perform(&session).await?;
+    let mut declared = take(&mut *rows.0.lock());
+    declared.retain(|fact| fact.the.as_str().starts_with("dialog.attribute/"));
+    let of = declared
+        .iter()
+        .find(|fact| fact.is == text("doc/gone"))
+        .map(|fact| fact.of.clone())
+        .expect("the attribute was exported");
+    let revocation = Fact {
+        the: "dialog.attribute/revoked".parse()?,
+        of,
+        is: text("doc/gone"),
+    };
+
+    for revokes in [false, true] {
+        let mut facts = declared.clone();
+        facts.push(fact("doc/title", "doc:1", text("Theirs"))?);
+        facts.extend(revokes.then(|| revocation.clone()));
+        let mut left = Vec::new();
+        for goes in [Goes::Alone, Goes::Staged, Goes::Stacked] {
+            let (_, copy) = spaces(&session, &peer).await?;
+            let mine = copy.transaction().revoke(&gone)?;
+            let mine = mine.declare(&described("doc/kept", "mine")?)?;
+            mine.commit().publish().perform(&session).await?;
+            copy.refresh(&session).await?;
+            let title = Facts(vec![fact("doc/title", "doc:1", text("Mine"))?]);
+            commit(&copy, &session, title).await?;
+
+            let rows = stream::iter(facts.clone().into_iter().map(Ok::<_, DialogCorpusError>));
+            match goes {
+                Goes::Alone => {
+                    copy.import(rows).perform(&session).await?;
+                }
+                Goes::Staged => {
+                    let read = copy.import(rows).read().await?;
+                    let staged = copy.transaction().import(read).commit();
+                    staged.publish().perform(&session).await?;
+                }
+                Goes::Stacked => {
+                    let read = copy.import(rows).read().await?;
+                    let stack = copy.stack().perform(&session).await?;
+                    let staged = stack.transaction().import(read).commit();
+                    staged.publish().perform(&session).await?;
+                }
+            }
+            copy.refresh(&session).await?;
+            let mut stands = Vec::new();
+            for the in [
+                "doc/title",
+                "dialog.attribute/identifier",
+                "dialog.attribute/description",
+                "dialog.attribute/revoked",
+            ] {
+                let mut held: Vec<String> = held(&copy, &session, the)
+                    .await?
+                    .iter()
+                    .map(|fact| format!("{:?}", fact.is))
+                    .collect();
+                held.sort();
+                stands.push(held);
+            }
+            assert_eq!(stands[0].len(), 2, "{goes:?}: both titles");
+            assert_eq!(stands[1].len(), 2, "{goes:?}: both attributes declared");
+            assert_eq!(stands[2].len(), 2, "{goes:?}: both descriptions");
+            assert_eq!(stands[3].len(), 1, "{goes:?}: revocation stored");
+            left.push(stands);
+        }
+        assert_eq!(left[1], left[0], "staged, as by itself");
+        assert_eq!(left[2], left[0], "through a stack, as by itself");
+    }
+    Ok(())
+}
+
+/// A file declares an attribute beside what the transaction asked of it before,
+/// and takes nothing of that back; what is asked after the file wins over it.
+#[dialog_common::test]
+async fn it_declares_an_attribute_beside_what_was_asked_before() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let the = "doc/gone";
+    let attribute =
+        AttributeDescriptor::new(the.parse()?, "", Cardinality::Many, Some(Type::String));
+    let revoked = "dialog.attribute/revoked";
+    let identifier = "dialog.attribute/identifier";
+
+    for (declares, revokes) in [(true, false), (false, true), (true, true)] {
+        let (space, copy) = spaces(&session, &peer).await?;
+        // Declared, then revoked beside it, as two peers leave it.
+        let facts = {
+            let transaction = space.transaction().declare(&attribute)?;
+            transaction.commit().publish().perform(&session).await?;
+            let rows = Collect::default();
+            space.export(rows.clone()).perform(&session).await?;
+            let mut facts = take(&mut *rows.0.lock());
+            facts.retain(|fact| fact.the.as_str().starts_with("dialog.attribute/"));
+            let of = facts[0].of.clone();
+            if !declares {
+                facts.clear();
+            }
+            if revokes {
+                let the = revoked.parse()?;
+                let is = text("doc/gone");
+                facts.push(Fact { the, of, is });
+            }
+            facts
+        };
+        let rows = || stream::iter(facts.clone().into_iter().map(Ok::<_, DialogCorpusError>));
+        let left = async |transaction: Transaction<&Branch>, copy: &Branch| {
+            transaction.commit().publish().perform(&session).await?;
+            copy.refresh(&session).await?;
+            let declared = held(copy, &session, identifier).await?.len();
+            let revoked = held(copy, &session, revoked).await?.len();
+            anyhow::Ok((declared, revoked))
+        };
+
+        let read = copy.import(rows()).read().await?;
+        assert_eq!(read.missing().count(), 0);
+        let transaction = copy.transaction().revoke(&attribute)?.import(read);
+        let before = left(transaction, &copy).await?;
+        assert_eq!(before, (usize::from(declares), 1), "revoked, then the file");
+
+        let (_, copy) = spaces(&session, &peer).await?;
+        let read = copy.import(rows()).read().await?;
+        let transaction = copy.transaction().import(read).declare(&attribute)?;
+        assert_eq!(left(transaction, &copy).await?, (1, 0), "then declared");
+
+        let (_, copy) = spaces(&session, &peer).await?;
+        let read = copy.import(rows()).read().await?;
+        let transaction = copy.transaction().import(read).revoke(&attribute)?;
+        assert_eq!(left(transaction, &copy).await?, (0, 1), "then revoked");
+    }
+    Ok(())
+}
+
+/// An effect that nothing ends goes in by itself, where it does not run. Staged
+/// with the facts it matches it is refused, as a commit that installs it over
+/// them is, and nothing of the file is written.
+#[dialog_common::test]
+async fn it_refuses_a_staged_effect_that_does_not_end() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let mut facts = stored(inducing("doc/copied", "doc/title")?);
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let rows = || stream::iter(facts.clone().into_iter().map(Ok::<_, DialogCorpusError>));
+    let read = copy.import(rows()).read().await?;
+    assert!(read.left_out().is_empty(), "{:?}", read.left_out());
+    let staged = copy.transaction().import(read);
+    let refused = staged.commit().publish().perform(&session).await;
+    assert!(
+        matches!(refused, Err(CommitError::EffectHolds { .. })),
+        "{refused:?}"
+    );
+    copy.refresh(&session).await?;
+    assert_eq!(copy.revision(), None);
+
+    let imported = copy.import(rows()).perform(&session).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    copy.refresh(&session).await?;
+    assert_eq!(texts(&copy, &session, "doc/title").await?.len(), 1);
+    assert!(texts(&copy, &session, "doc/copied").await?.is_empty());
+    Ok(())
 }
 
 /// A file cannot write what Dialog-DB keeps of a space: each stays out with
@@ -372,6 +703,8 @@ async fn it_leaves_out_what_only_dialog_writes() -> Result<()> {
         "dialog.later/unknown",
         // Read as text, it marks no command.
         "dialog.concept/transient",
+        // Read as text, it claims no relation.
+        "dialog.concept/value",
         // What a rule is found by, where there is no rule.
         "dialog.rule/derives",
     ];
@@ -932,20 +1265,16 @@ async fn it_reads_a_file_the_exporter_of_the_release_before_wrote() -> Result<()
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_takes_the_data_of_a_file_the_release_before_wrote() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (space, session) = upgrade_firing_tests::written_by_the_release_before(root.path()).await?;
-    let file = exported(&space, &session).await?;
+    let store = Store::open(DEVICES).await?;
+    let file = exported(&store.branch("main").await?, &store.session).await?;
     let (session, peer) = test_session_with_peer().await;
     let (_, copy) = spaces(&session, &peer).await?;
     let rows = CsvImporter::from(Cursor::new(file));
     let imported = copy.import(rows).perform(&session).await?;
     copy.refresh(&session).await?;
     assert_eq!(
-        texts(&copy, &session, "out/label").await?,
-        [
-            ("user:ann".into(), "Edited".into()),
-            ("user:bob".into(), "Bob".into())
-        ]
+        texts(&copy, &session, "app.out/label").await?,
+        [("user:ann".into(), "Edited".into())]
     );
     let mut rules = 0;
     for left in &imported.left_out {

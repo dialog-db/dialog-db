@@ -487,6 +487,24 @@ fn is_command(tree: &Syntax) -> bool {
             if relation.as_label().is_some_and(|name| name.ends_with('!')))
 }
 
+/// Whether a variable or `_` stands anywhere in `tree`.
+fn open(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Variable(_) | Syntax::Blank => true,
+        Syntax::Constant(_) | Syntax::Reference(_) => false,
+        // What a quote holds is a value: a `?x` in it is a symbol.
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => false,
+        Syntax::Application(operator, operand) => {
+            open(operator) || operand.items.iter().chain(operand.terms.values()).any(open)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, value)| open(key) || open(value)),
+        Syntax::Tuple(items) => items.iter().any(open),
+        Syntax::Said(form, said) => {
+            open(form) || said.iter().flat_map(|said| &said.values).any(open)
+        }
+    }
+}
+
 /// The refusal of `form` where it stands as a form of its own, at the top
 /// level or as what a rule about syntax gives, and is not written so:
 ///
@@ -505,7 +523,7 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
     let bare = is_fact(form)
         || members(form).is_some_and(|facts| !facts.is_empty() && facts.into_iter().all(is_fact));
     if bare {
-        return (!is_command(form)).then(|| Error::Bare(form.to_string()));
+        return (!is_command(form)).then(|| Error::Bare(form.to_string(), open(form)));
     }
     let word = form.applies()?;
     match word {

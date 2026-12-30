@@ -225,6 +225,49 @@ async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<
     Ok(())
 }
 
+/// A row that comes and goes in two commits during one poll, and one a frame
+/// adds before a snapshot that does not hold it: the page holds neither, and
+/// goes on (#2464).
+#[dialog_common::test]
+async fn it_shows_no_row_that_came_and_went_within_a_frame() -> Result<()> {
+    let mut notebook = authored().await?;
+    let mut watched = watched(
+        &notebook,
+        &format!("{AUTHORED}\n(select (?t :todo/apart {{:html ?line}}))"),
+    )?;
+    let mut receiver = Receiver::new(&watched)?;
+    let before = receiver.step(&mut watched, &notebook).await?;
+    let comes = r#"(assert (todo:1 :todo/author* "Cy"))"#;
+    let goes = r#"(retract (todo:1 :todo/author* "Cy"))"#;
+
+    write(&mut notebook, comes).await?;
+    let operator = notebook.operator.clone();
+    let mut landed = None;
+    let frame = watched
+        .poll_between(&operator, async |chain| {
+            if chain == 0 && landed.is_none() {
+                landed = Some(write(&mut notebook, goes).await);
+            }
+        })
+        .await?;
+    landed.ok_or_else(|| anyhow::anyhow!("nothing landed"))??;
+    receiver.log.apply(&receiver.mount.apply(frame)?)?;
+    assert_eq!(receiver.log.render(), before);
+
+    write(&mut notebook, comes).await?;
+    let mut frame = watched.poll(&operator).await?;
+    write(&mut notebook, goes).await?;
+    watched.poll(&operator).await?;
+    frame.extend(watched.snapshot()?);
+    receiver.log.apply(&receiver.mount.apply(frame)?)?;
+    assert_eq!(receiver.log.render(), before);
+
+    write(&mut notebook, comes).await?;
+    let after = receiver.step(&mut watched, &notebook).await?;
+    assert_eq!(after.matches("Cy {name: Cy}").count(), 2);
+    Ok(())
+}
+
 /// A hole its row's key does not settle: the to-do's row shows a list's
 /// name, and the list is read beside the to-do and joined to nothing, so
 /// one to-do would hold one name per list. Data never fails a frame:

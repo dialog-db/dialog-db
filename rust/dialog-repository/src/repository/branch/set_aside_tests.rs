@@ -401,7 +401,7 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     assert_eq!(invalid.len(), 1, "{invalid:?}");
     assert!(invalid[0].1.contains("holds no 1.5"), "{invalid:?}");
     // An upgrade leaves it as it is, and lists it.
-    let upgraded = branch.upgrade_rules().perform(&session).await?;
+    let upgraded = branch.migrate().perform(&session).await?.rules;
     assert_eq!(upgraded.undecodable, [rule]);
     Ok(())
 }
@@ -490,7 +490,7 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             .contains("only the reads of x/email and of x/nick"),
         "{invalid:?}"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(upgraded.undecodable, [rule]);
     Ok(())
 }

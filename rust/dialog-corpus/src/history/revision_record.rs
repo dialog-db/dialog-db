@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use dialog_capability::Did;
+use ipld_core::ipld::Ipld;
 use serde::{Deserialize, Serialize};
 
 use crate::Revision;
@@ -36,6 +39,12 @@ use super::{Edition, Origin, REVISION_ATTRIBUTE, Version, verify_issuer_signatur
 /// inside that tree, so the root cannot appear inside itself. The head
 /// `Revision` published to the branch cell carries the root — and its own
 /// signature binding the root to the issuer.
+///
+/// The record can grow. A later release may sign a field this one does not
+/// know, and this one keeps it ([`rest`](RevisionRecord::rest)) and checks the
+/// signature over it, so the record verifies and is read for what it says
+/// here. A field a reader has to know, or a change to what is signed, takes a
+/// higher [`format`](RevisionRecord::format), which this release refuses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RevisionRecord {
     /// Encoding version of this record, for forward evolution
@@ -68,9 +77,13 @@ pub struct RevisionRecord {
     /// one the issuer DID names (`did:key`).
     #[serde(with = "serde_bytes")]
     pub signature: Vec<u8>,
+    /// The fields of a later release that this one does not know, as they
+    /// were read. They are signed with the others, and written as they are.
+    #[serde(flatten)]
+    pub rest: BTreeMap<String, Ipld>,
 }
 
-/// The current [`RevisionRecord::format`]
+/// The current [`RevisionRecord::format`], and the highest this release reads
 pub const REVISION_RECORD_FORMAT: u8 = 0;
 
 /// The domain tag opening every revision-record signing payload; the
@@ -91,9 +104,36 @@ impl RevisionRecord {
             .map_err(|error| DialogCorpusError::InvalidValue(format!("{error}")))
     }
 
+    /// The record of `version` in the bytes of a [`Value::Record`], verified
+    /// ([`verify`](Self::verify)).
+    ///
+    /// Bytes of a later format are another release's
+    /// ([`DialogCorpusError::OtherRelease`]), whether they decode or not: it
+    /// may read there what this one cannot, so they are not said to be
+    /// damaged. Nothing vouches for it.
+    pub fn read(bytes: &[u8], version: &Version) -> Result<Self, DialogCorpusError> {
+        if let Some(format) = Self::later_format(bytes) {
+            return Err(of_later_format(version, format));
+        }
+        let record = Self::try_from_bytes(bytes)?;
+        record.verify(version)?;
+        Ok(record)
+    }
+
+    /// The format `bytes` name, where that is above the one this release
+    /// reads. It is read by itself, since the rest may not decode.
+    fn later_format(bytes: &[u8]) -> Option<u64> {
+        #[derive(Deserialize)]
+        struct Format {
+            format: u64,
+        }
+        let Format { format } = serde_ipld_dagcbor::from_slice(bytes).ok()?;
+        (format > u64::from(REVISION_RECORD_FORMAT)).then_some(format)
+    }
+
     /// The canonical signing payload: the record signing domain tag
     /// followed by this record dag-cbor encoded with an empty signature
-    /// field. The tag makes the record and head payload spaces disjoint
+    /// field, the fields this release does not know included. The tag makes the record and head payload spaces disjoint
     /// by construction — the same session key signs both, and a
     /// signature over one kind must never verify as the other (see
     /// `crate::HEAD_SIGNING_DOMAIN`).
@@ -134,8 +174,13 @@ impl RevisionRecord {
     /// Verify this record against the version slot it was found at: the
     /// version derived from the record's own contents must be that slot
     /// (a valid record cannot be replayed at another revision entity), and
-    /// the signature must verify under the key the issuer DID names.
+    /// the signature must verify under the key the issuer DID names. A record
+    /// of a later format is refused as [`DialogCorpusError::OtherRelease`]:
+    /// this release does not know what it says.
     pub fn verify(&self, version: &Version) -> Result<(), DialogCorpusError> {
+        if self.format > REVISION_RECORD_FORMAT {
+            return Err(of_later_format(version, self.format.into()));
+        }
         let derived = self.version();
         if derived != *version {
             return Err(DialogCorpusError::InvalidSignature(format!(
@@ -237,8 +282,17 @@ impl RevisionRecord {
             parents,
             skips,
             signature: Vec::new(),
+            rest: BTreeMap::new(),
         }
     }
+}
+
+/// The refusal of the record of `version`, of a `format` this release does not
+/// read.
+fn of_later_format(version: &Version, format: u64) -> DialogCorpusError {
+    DialogCorpusError::OtherRelease(format!(
+        "the record of revision {version} is of format {format}"
+    ))
 }
 
 /// Pre-built tree entries to write outside the instruction path (revision

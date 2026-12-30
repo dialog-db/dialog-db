@@ -155,6 +155,7 @@ impl Page {
                 WireOp::Create {
                     id,
                     node: HtmlNode::Element { tag, events, .. },
+                    ..
                 } => {
                     if tag == "li" {
                         self.rows.insert(id);
@@ -189,7 +190,11 @@ impl Page {
     fn fired(&self, binding: u32) -> Result<String, Refused> {
         let wire = self.wire.as_ref().expect("a page that is drawn");
         let data = Vec::new();
-        let command = wire.fired(&Fired { binding, data })?;
+        let command = wire.fired(&Fired {
+            binding,
+            data,
+            command: None,
+        })?;
         Ok(command.text().expect("a command that can be written"))
     }
 
@@ -207,17 +212,19 @@ impl Page {
     }
 }
 
-/// `rows` as the list draws them.
-fn list(rows: [&str; 2]) -> String {
-    format!("<ul>{}</ul>", rows.concat())
+/// Whether `html` is a list of the two `rows`, which stand in the order of
+/// what each shows.
+fn drawn_as(html: &str, [one, other]: [&str; 2]) -> bool {
+    let list = |rows: [&str; 2]| format!("<ul>{}</ul>", rows.concat());
+    html == list([one, other]) || html == list([other, one])
 }
 
 /// Each view of `cases`, a row's markup, its premises, and the rows it draws
 /// where eggs have the note `rye` and where they have none, drawn by the
 /// program that wrote it and by one that did not, over a note asserted, taken
-/// back and asserted again. The rows' elements are the ones the first frame
-/// made throughout, a page opened afresh shows the same, and the fact its
-/// rule concludes holds the same markup for both programs.
+/// back and asserted again. Only the row that shows something else is made
+/// anew, a page opened afresh shows the same, and the fact its rule concludes
+/// holds the same markup for both programs.
 async fn drawn(cases: &[(&str, String, [&str; 2], &str)]) -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
@@ -251,15 +258,31 @@ async fn drawn(cases: &[(&str, String, [&str; 2], &str)]) -> Result<()> {
             let (markup, _, [milk, with], without) = &cases[*at];
             let moved = page.poll(&env).await?;
             let eggs = if there { with } else { without };
-            assert_eq!(page.html(), list([milk, eggs]), "{markup} after {step:?}");
+            let html = page.html();
+            assert!(
+                drawn_as(&html, [milk, eggs]),
+                "{markup} after {step:?}: {html}"
+            );
             // A row that is left out, or is back, is the one row that is.
-            let one = usize::from(without.is_empty() && !step.is_empty());
-            assert_eq!(moved, one, "{markup}: a row keeps its element, {step:?}");
+            // One comes or goes, or one goes and another comes in its place.
+            let few = match (step, *without) {
+                ("", _) => 0,
+                (_, "") => 1,
+                _ => 2,
+            };
+            assert!(moved <= few, "{markup}: the other row stays, {step:?}");
         }
         for (at, (markup, _, [milk, with], without)) in cases.iter().enumerate() {
             let fresh = Page::open(&reader, at).await?;
             let eggs = if there { with } else { without };
-            assert_eq!(fresh.html(), list([milk, eggs]), "{markup} opened afresh");
+            let html = fresh.html();
+            assert!(
+                drawn_as(&html, [milk, eggs]),
+                "{markup} opened afresh: {html}"
+            );
+            for (_, page) in pages.iter().filter(|(of, _)| *of == at) {
+                assert_eq!(page.html(), html, "{markup} after {step:?}");
+            }
             let asked = format!("(select (l:1 :list/view-{at} {{:html ?page}}))");
             let told = author.ask(&asked).await?;
             assert_eq!(told.len(), 1, "{markup}: {told:?}");
@@ -534,8 +557,8 @@ async fn it_sends_without_a_marked_field_and_binds_no_marked_handler() -> Result
         assert_eq!(silent(&held), (1, 1));
 
         writer.write(assert).await?;
-        for page in [&mut sent, &mut bound, &mut held] {
-            assert_eq!(page.poll(&env).await?, 0, "a row keeps its element");
+        for (page, few) in [(&mut sent, 0), (&mut bound, 2), (&mut held, 2)] {
+            assert_eq!(page.poll(&env).await?, few, "what sends its item stays");
         }
         assert_eq!(
             sent.commands()?,
@@ -551,13 +574,43 @@ async fn it_sends_without_a_marked_field_and_binds_no_marked_handler() -> Result
             .context("a handler of the eggs' row")?;
 
         writer.write(retract).await?;
-        for page in [&mut sent, &mut bound, &mut held] {
-            assert_eq!(page.poll(&env).await?, 0, "a row keeps its element");
+        for (page, few) in [(&mut sent, 0), (&mut bound, 2), (&mut held, 2)] {
+            assert_eq!(page.poll(&env).await?, few, "what sends its item stays");
         }
         assert_eq!(sent.commands()?, without);
         assert_eq!(bound.commands()?, BTreeSet::from([need(1, "oat")]));
         assert_eq!(silent(&held), (1, 1));
         assert_eq!(bound.fired(eggs), Err(Refused::Stale(eggs)));
+    }
+    Ok(())
+}
+
+/// A row that shows its item is the item's, and stays the same element as
+/// what may be missing of it comes and goes.
+#[dialog_common::test]
+async fn it_keeps_the_element_of_a_row_that_shows_its_item() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author.write(FACTS).await?;
+    for (at, markup) in [
+        "[:li {:id ?i} ?name (option [:b ?note])]",
+        "[:li {:id ?i :title (option [\"of \" ?note])} ?name]",
+        "[:li {:id ?i} ?name [:b (option ?note)]]",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        author.write(&listed(at, markup, READ)).await?;
+        let mut page = Page::open(&author, at).await?;
+        let without = page.html();
+        author.write(r#"(assert (i:2 :item/note "rye"))"#).await?;
+        assert_eq!(page.poll(&env).await?, 0, "{markup}");
+        assert!(page.html().contains("rye"), "{markup}: {}", page.html());
+        author.write(r#"(retract (i:2 :item/note "rye"))"#).await?;
+        assert_eq!(page.poll(&env).await?, 0, "{markup}");
+        assert_eq!(page.html(), without, "{markup}");
     }
     Ok(())
 }

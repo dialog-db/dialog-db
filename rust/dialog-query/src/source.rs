@@ -169,6 +169,7 @@ pub(crate) mod test {
     use super::*;
     use crate::recall::{BodyMemo, Memo};
     use crate::session::RuleRegistry;
+    use crate::unmade::{LeavesOut, LeftOut};
     use dialog_capability::Provider;
     use dialog_capability::Resume;
     use dialog_corpus::selector::Constrained;
@@ -199,6 +200,11 @@ pub(crate) mod test {
         selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
+        /// Which read of several finds fewest, where that is not read: what
+        /// it says, and after how many polls. None for never.
+        narrowest: Option<Option<(usize, Option<usize>)>>,
+        /// How many times it was asked that.
+        compared: Arc<AtomicUsize>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -230,7 +236,16 @@ pub(crate) mod test {
                 streamed: Arc::default(),
                 selects: Arc::default(),
                 at_hand: true,
+                narrowest: None,
+                compared: Arc::default(),
             }
+        }
+
+        /// This env, saying of any reads that `told` finds fewest, once it
+        /// was polled so many times, or never saying it.
+        pub fn telling_narrowest(mut self, told: Option<(usize, Option<usize>)>) -> Self {
+            self.narrowest = Some(told);
+            self
         }
 
         /// This env, saying that nothing it reads is held locally.
@@ -252,11 +267,22 @@ pub(crate) mod test {
             self.selects.load(Ordering::SeqCst)
         }
 
+        /// How many times it was asked which read of several finds fewest.
+        pub fn compared(&self) -> usize {
+            self.compared.load(Ordering::Relaxed)
+        }
+
         /// Start counting streamed facts and selects from zero.
         pub fn reset(&self) {
             self.selects.store(0, Ordering::SeqCst);
             self.streamed.store(0, Ordering::SeqCst);
         }
+    }
+
+    /// A test of the evaluator alone reads its rows: what was left out is
+    /// tested where it is reported.
+    impl LeavesOut for TestEnv<'_> {
+        fn leave_out(&self, _row: LeftOut) {}
     }
 
     impl BodyMemo for TestEnv<'_> {
@@ -362,6 +388,29 @@ pub(crate) mod test {
                 .select(input)
                 .estimate_perform(self.operator)
                 .await
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Narrowest> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: Vec<Selector<Constrained>>,
+        ) -> Result<Option<usize>, DialogCorpusError> {
+            self.compared.fetch_add(1, Ordering::Relaxed);
+            match self.narrowest {
+                Some(Some((polls, told))) => {
+                    for _ in 0..polls {
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(told)
+                }
+                Some(None) => std::future::pending().await,
+                None => {
+                    let claims = self.branch.claims();
+                    claims.narrowest(input, self.operator).await
+                }
+            }
         }
     }
 

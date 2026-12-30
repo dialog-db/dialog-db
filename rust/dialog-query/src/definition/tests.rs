@@ -85,8 +85,13 @@ fn parse(rest: &mut &str) -> Value {
     if let Ok(natural) = word.parse::<u128>() {
         return Value::UnsignedInt(natural);
     }
-    if let Ok(float) = word.parse::<f64>() {
-        return Value::Float(float);
+    if word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+        if let Ok(integer) = word.parse::<i128>() {
+            return Value::SignedInt(integer);
+        }
+        if let Ok(float) = word.parse::<f64>() {
+            return Value::Float(float);
+        }
     }
     match word {
         "true" => Value::Boolean(true),
@@ -793,7 +798,7 @@ fn it_reads_or_refuses_any_value_put_in_any_place() {
 }
 
 /// Every value in `value`, itself first.
-fn collect(value: &Value, into: &mut Vec<Value>) {
+pub(super) fn collect(value: &Value, into: &mut Vec<Value>) {
     into.push(value.clone());
     if let Value::Composite(composite) = value {
         if composite.is_map() {
@@ -809,7 +814,7 @@ fn collect(value: &Value, into: &mut Vec<Value>) {
 
 /// `value` with `part` in the place [`collect`] gives as the `at`th. `None`
 /// where no composite holds it there.
-fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
+pub(super) fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
     if *at == 0 {
         *at = usize::MAX;
         return Some(part.clone());
@@ -855,6 +860,57 @@ fn it_shows_what_it_refused_and_no_more_than_a_line_of_it() {
         .expect_err("no definition")
         .to_string();
     assert!(refused.len() < 1_000, "{} bytes", refused.len());
+}
+
+/// The type of a record says its members, each of a type or of any, one that
+/// may be missing in an `option`, and reads back as it is written.
+#[dialog_common::test]
+fn it_reads_and_writes_the_type_of_a_record() {
+    let text = || TypeWord::new(ValueType::String).map(Kind::Type);
+    let member = |key: &str, kind, optional| RecordMember {
+        key: Value::String(key.into()),
+        kind,
+        optional,
+    };
+    let inner = Kind::Record(vec![member("a", None, false)]);
+    let members = vec![
+        member("x", text(), false),
+        member("y", text(), true),
+        member("z", Some(inner), false),
+    ];
+    let types = "{:z {:a any} :y (option text) :x text}";
+    for (is, term) in [
+        (
+            format!("({types} ?1)"),
+            Term::Variable {
+                name: "1".into(),
+                kind: Some(Kind::Record(members.clone())),
+            },
+        ),
+        (
+            format!("({types} _)"),
+            Term::Blank {
+                kind: Some(Kind::Record(members.clone())),
+            },
+        ),
+    ] {
+        let written = reading(&is);
+        assert_eq!(read_back(&written), Shape::Term(term), "{is}");
+        let definition = Definition::read(&written).expect("a definition");
+        assert_eq!(definition.write(), Ok(written), "{is}");
+    }
+    for is in [
+        "({} ?1)",
+        "({:x 1} ?1)",
+        "({:x ?2} ?1)",
+        "({:x text ... _} ?1)",
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { .. })),
+            "{is}: {refused:?}"
+        );
+    }
 }
 
 /// One definition has one value: what says it in another way is refused where
@@ -1098,6 +1154,36 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     let again = Definition::read(&canonical).expect("a canonical value is a definition");
     assert_eq!(again.canonical().as_ref(), Ok(&canonical), "{said}");
     canonical
+}
+
+/// A cell of the tree's own nodes that is asked for and named nowhere else says
+/// nothing, as one that is not asked for. So such a premise is one definition
+/// however it is said, and is said once.
+#[dialog_common::test]
+fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
+    let names = ["0", "1", "2", "3"].map(String::from);
+    let read = "({0} dialog/tree-node {:kind {1}}) (unless ({1} dialog/= \"index\"))";
+    let asked = |premises: &str| canonical_of(&format!("{read} {premises}"), &names);
+    let one = asked("({0} dialog/tree-value {})");
+    for same in [
+        "({0} dialog/tree-value {:bytes _})",
+        "({0} dialog/tree-value {:bytes {2}})",
+        "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {})",
+        "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
+    ] {
+        assert_eq!(asked(same), one, "{same}");
+    }
+    let kinds = "({0} dialog/tree-node {:kind {1}})";
+    assert_eq!(
+        asked(&format!("{kinds} ({{0}} dialog/tree-value {{}})")),
+        one
+    );
+    // Another cell is another question.
+    let two = |cell: &str| {
+        let premises = "({0} dialog/tree-node {:CELL {1}}) (unless ({1} dialog/= \"a\"))";
+        canonical_of(&premises.replace("CELL", cell), &names)
+    };
+    assert_ne!(two("kind"), two("version"));
 }
 
 /// A read of `is` of `of`, in the layer `layer`.

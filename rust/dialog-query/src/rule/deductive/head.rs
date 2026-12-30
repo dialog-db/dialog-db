@@ -10,14 +10,17 @@
 //!
 //! See `notes/attribute-heads.md`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter;
 
 use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality, TypeOf};
+use crate::corpus::Value;
 use crate::error::TypeError;
+use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
@@ -40,12 +43,38 @@ pub struct Head {
     pub rule: DeductiveRule,
 }
 
+/// Whether every row `query` yields plainly binds each of its terms to a
+/// value: no field may be missing, and no term is a pattern or says a type of
+/// its own that lists or could admit `Nothing`. `false` says only that the
+/// query's schema has to be asked.
+fn always_present(query: &ConceptQuery) -> bool {
+    let plain = |term: &Term<Any>| {
+        term.kind()
+            .is_none_or(|kind| !kind.is_optional() && !kind.lists())
+    };
+    !query.terms.has_shapes()
+        && query.terms.iter().all(|(_, term)| plain(term))
+        && query.predicate.with().iter().all(|(_, field)| {
+            !field.is_optional()
+                && field
+                    .content_type()
+                    .is_none_or(|ty| !Kind::from(ty).is_optional())
+        })
+}
+
 /// Whether `premise` binds a variable to a value that may be missing: an
 /// attribute or a field read where it may be, or a member of a record.
 fn may_leave_missing(premise: &Premise) -> bool {
-    let Premise::Assert(_) = premise else {
+    let Premise::Assert(proposition) = premise else {
         return false;
     };
+    // Most premises are concepts that say so themselves, and a schema is
+    // built anew each time it is asked for.
+    if let Proposition::Concept(query) = proposition
+        && always_present(query)
+    {
+        return false;
+    }
     let (schema, params) = (premise.schema(), premise.parameters());
     schema.iter().any(|(slot, field)| match params.slot(slot) {
         Some((_, Some(pattern))) => {
@@ -99,10 +128,12 @@ impl DeductiveRule {
     /// twice, an optional value and a fold each add to the head's body what
     /// the rule was never asked. A body that reads what may be missing is
     /// asked too: a head requires fewer variables than the rule does, and
-    /// what is required decides there what is present.
+    /// what is required decides there what is present. So is one that writes a
+    /// number into fields of several types, which the rule reads as none does.
     pub(super) fn splits_by_renaming(&self) -> bool {
         self.is_attribute_headed()
             || self.reduce().is_empty()
+                && self.analysis().several.is_none()
                 && self.writes().is_some_and(|writes| {
                     writes
                         .assert
@@ -282,6 +313,61 @@ impl DeductiveRule {
         })
     }
 
+    /// `key`, the key a head or a read names an entry by, and all that premises
+    /// of this rule equate it with: 0.5 stored a head's key as a variable of
+    /// its own, beside `?key == "a"` where it was a text (`{"a" ?t}`) and
+    /// `?key == ?k` where the body binds it (`{?k ?t}`).
+    pub(crate) fn equated<'a>(&'a self, key: &'a Term<Any>) -> Vec<&'a Term<Any>> {
+        let mut found = vec![key];
+        if key.name().is_none() {
+            return found;
+        }
+        let mut beside: HashMap<&str, Vec<&Term<Any>>> = HashMap::new();
+        for premise in self.analysis().premises() {
+            let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+            else {
+                continue;
+            };
+            let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is) else {
+                continue;
+            };
+            for (one, other) in [(this, is), (is, this)] {
+                if let Some(name) = one.name() {
+                    beside.entry(name).or_default().push(other);
+                }
+            }
+        }
+        let mut at = 0;
+        while let Some(name) = found.get(at).map(|term| term.name()) {
+            at += 1;
+            // Taken out, so each variable is followed once.
+            let others = name.and_then(|name| beside.remove(name));
+            found.extend(others.into_iter().flatten());
+        }
+        found
+    }
+
+    /// The text `key` is by a premise of this rule, and `key` itself where
+    /// none says one.
+    fn text_of<'a>(&'a self, key: &'a Term<Any>) -> &'a Term<Any> {
+        let text = |term: &&Term<Any>| matches!(term, Term::Constant(Value::String(_)));
+        self.equated(key).into_iter().find(text).unwrap_or(key)
+    }
+
+    /// The key this rule, a head of one, concludes its collection's entry at:
+    /// a text, or a variable where it may be any. `None` for a head of no
+    /// keyed collection.
+    pub(crate) fn concluded_key(&self) -> Option<Term<Any>> {
+        if let Some(origin) = self.origin() {
+            return origin.key.clone();
+        }
+        let (_, field) = self.conclusion().attribute_field()?;
+        matches!(field.the(), The::Collection { .. }).then(|| {
+            let key = Term::var(The::key_operand(ConceptDescriptor::VALUE));
+            self.text_of(&key).clone()
+        })
+    }
+
     /// The head concluding the write at `at` of this rule's writes: the
     /// rule concluding the write's attribute concept from this rule's
     /// body, its entity renamed `this`, its value `is` and its key
@@ -376,7 +462,7 @@ impl DeductiveRule {
                     at,
                     entity: write.of.clone(),
                     value: write.value().clone(),
-                    key: write.key.clone(),
+                    key: write.key.as_ref().map(|key| self.text_of(key).clone()),
                 }),
             })),
             Err(TypeError::RequiredHeadFromOptional { .. }) if write.optional => Ok(None),
@@ -420,6 +506,48 @@ mod tests {
             terms: parameters,
             predicate,
         }))
+    }
+
+    /// The key a head concludes at is the text it names, whether the head says
+    /// it or, as 0.5 stored it, a premise beside a variable key does. A key a
+    /// premise binds to anything else is the variable it is.
+    #[dialog_common::test]
+    fn it_concludes_at_the_key_a_premise_equates_with_a_text() -> anyhow::Result<()> {
+        let list = serde_json::json!({ "domain": "app.list", "keyed": "dictionary" });
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let from = serde_json::json!({
+            "assert": { "with": { "title": { "the": "app/title", "as": "text:" } } },
+            "where": { "this": var("this"), "title": var("title") }
+        });
+        let equal = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
+        let key = |premises: Vec<serde_json::Value>| -> anyhow::Result<Term<Any>> {
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": { "with": { "title": { "the": list, "as": "text:" } } },
+                "when": premises
+            }))?;
+            let heads = rule.compile()?.heads()?;
+            let origin = heads[0].rule.origin().expect("split from the rule");
+            Ok(origin.key.clone().expect("a key"))
+        };
+        let text = Term::Constant(Value::String("a".into()));
+        let named = equal("title/key", serde_json::json!("a"));
+        assert_eq!(key(vec![from.clone(), named])?, text);
+        let bound = key(vec![from.clone(), equal("title/key", var("title"))])?;
+        assert!(bound.name().is_some(), "{bound:?}");
+
+        let today: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": list, "as": "text:" },
+                "of": var("this"),
+                "key": "a",
+                "is": var("title")
+            }],
+            "when": [from]
+        }))?;
+        let heads = today.compile()?.heads()?;
+        let origin = heads[0].rule.origin().expect("split from the rule");
+        assert_eq!(origin.key, Some(text));
+        Ok(())
     }
 
     #[dialog_common::test]
@@ -477,6 +605,44 @@ mod tests {
                 .map(|head| head.field.the().to_string())
                 .collect();
             assert_eq!(concluded, vec!["out/text"], "{count} {done}");
+        }
+        Ok(())
+    }
+
+    /// A premise that may leave a value missing is told from one that never
+    /// does: by a field that may be, by a term that takes nothing, and not by
+    /// a term that is no variable.
+    #[dialog_common::test]
+    fn it_tells_a_premise_that_may_leave_a_value_missing() -> anyhow::Result<()> {
+        use serde_json::{Value as Json, json};
+        let nothing =
+            json!({ "?": { "name": "v", "type": { "type": { "text": {}, "option": {} } } } });
+        let read = |field: Json, term: Json| -> anyhow::Result<Premise> {
+            // A concept has one field at least that is never missing, and one
+            // of a single field takes a term that takes nothing as a left join.
+            let with = match field.get("optional") {
+                Some(_) => json!({ "there": { "the": "doc/there", "as": "text:" }, "v": field }),
+                None => json!({ "v": field }),
+            };
+            Ok(Premise::Assert(serde_json::from_value(json!({
+                "assert": { "with": with },
+                "where": { "this": { "?": { "name": "this" } }, "v": term }
+            }))?))
+        };
+        let named = json!({ "?": { "name": "v" } });
+        let there = json!({ "the": "doc/v", "as": "text:" });
+        let untyped = json!({ "the": "doc/v" });
+        let missing = json!({ "the": "doc/v", "as": "text:", "optional": true });
+        for (field, term, may) in [
+            (&there, &named, false),
+            (&untyped, &named, false),
+            (&there, &json!("a"), false),
+            (&missing, &named, true),
+            (&missing, &json!("a"), false),
+            (&there, &nothing, true),
+        ] {
+            let premise = read(field.clone(), term.clone())?;
+            assert_eq!(may_leave_missing(&premise), may, "{field} {term}");
         }
         Ok(())
     }

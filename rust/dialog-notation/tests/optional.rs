@@ -137,9 +137,9 @@ const RETIRED_RULE: &str = "(concept :account/retired :the xyz.account/retired :
        (?a :account/retired-at (option ?r)))";
 
 /// A stored rule's head that says a variable only optional fields bind
-/// would conclude nothing where the field is absent, and Dialog-DB
-/// refuses such a rule (`RequiredHeadFromOptional`): it is refused when
-/// the document is checked, naming the variable, and nothing is kept. A
+/// would conclude nothing where the field is absent, which its concept says
+/// is always there: it is refused when the document is checked, naming the
+/// variable, and nothing is kept. A
 /// concept so written keeps the answer instead
 /// (`it_keeps_the_answer_of_a_concept_saying_an_absent_value`).
 #[dialog_common::test]
@@ -148,9 +148,8 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
     let refused: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refused.as_slice(), [refusal]
-            if matches!(refusal.refusal, Some(dialog_notation::Error::Refused(_)))
-                && refusal.message.contains("?r")
-                && refusal.message.contains("optional")),
+            if matches!(refusal.refusal, Some(dialog_notation::Error::WritesUnmarked(_)))
+                && refusal.message.contains("add the premise `(text ?r)`")),
         "{refused:?}"
     );
     assert!(checked.steps().is_empty(), "nothing is kept");
@@ -342,6 +341,7 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
     let command = page.html.fired(&dialog_html::Fired {
         binding: 1,
         data: Vec::new(),
+        command: None,
     })?;
     assert_eq!(command.text()?, "(:blk/untag! {:block blk:2})");
     // Tagged, the second row gains its `small`, and its button the tag
@@ -357,6 +357,7 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
     let command = page.html.fired(&dialog_html::Fired {
         binding: 1,
         data: Vec::new(),
+        command: None,
     })?;
     assert_eq!(
         command.text()?,
@@ -438,7 +439,7 @@ async fn it_leaves_out_a_row_whose_premises_need_an_absent_field() -> Result<()>
     notebook.frame(&mut page).await?;
     assert_eq!(
         page.html.host().html(),
-        "<ul><li>red<small>red</small></li><li>blue<small>blue</small></li></ul>"
+        "<ul><li>blue<small>blue</small></li><li>red<small>red</small></li></ul>"
     );
     Ok(())
 }

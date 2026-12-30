@@ -11,9 +11,10 @@ pub use conclusion::Conclusion;
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::{Needs, categorize};
+use fit::Fit;
+pub(crate) use fit::Given;
 pub use fit::{Check, PlanChecks};
-use fit::{Fit, Given};
-use order::{Costs, Order, Taken};
+use order::{Costs, Order, Ordered, Taken};
 pub use plan::*;
 pub(crate) use plan::{apply_types, field_kind};
 
@@ -34,6 +35,7 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use core::mem;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Greedily orders a rule's premises into an execution plan.
@@ -142,17 +144,18 @@ impl Planner {
     /// A premise that can run once some variables are bound can run once
     /// more are, and then leaves all of its own bound. So what the whole
     /// binds is the same in every order that runs, and it is found here
-    /// without choosing the cheapest. Only a body that has no order, or
-    /// that holds a formula, whose outputs planning may read through a type,
-    /// is planned.
+    /// without choosing the cheapest. A formula's outputs may be read through
+    /// a type, by premises that planning adds, so a body that holds one is
+    /// [narrowed](Self::narrow) first, as a plan of it is. Only a body that
+    /// has no order is planned, for its error.
     pub(crate) fn binds(
         premises: &[Premise],
         types: &Arc<TypeEnv>,
     ) -> Result<Environment, TypeError> {
+        let planner = || Planner::with_types(premises.to_vec(), types.clone());
         let planned = || {
-            Planner::with_types(premises.to_vec(), types.clone())
-                .plan(&Environment::new())
-                .map(|plan| plan.binds)
+            let plan = planner().plan(&Environment::new());
+            plan.map(|plan| plan.binds)
         };
         let formulas = premises.iter().any(|premise| {
             matches!(
@@ -161,9 +164,16 @@ impl Planner {
                     | Premise::Unless(Negation(Proposition::Formula(_)))
             )
         });
-        if formulas {
-            return planned();
-        }
+        let narrowed = match formulas {
+            true => {
+                let mut planner = planner();
+                planner.premises = pattern::lower(planner.premises);
+                planner.narrow()?;
+                Some(planner.premises)
+            }
+            false => None,
+        };
+        let premises = narrowed.as_deref().unwrap_or(premises);
         let mut bound = Environment::new();
         let mut waiting: Vec<Needs> = premises.iter().map(Needs::of).collect();
         while !waiting.is_empty() {
@@ -237,9 +247,6 @@ impl Planner {
         let shared = Ranges::of(self.proved.take(), self.relative.take());
         let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
-        let mut steps = Vec::with_capacity(premises.len());
-        let mut cost: usize = 0;
-        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         let costs = Costs {
             planner: &self,
             premises: &premises,
@@ -247,63 +254,76 @@ impl Planner {
             proved,
             relative,
         };
-        let (order, mut bound) = Order::new(costs, scope).plan()?;
-        let mut waiting: Vec<Option<Premise>> = premises.into_iter().map(Some).collect();
-
-        for Taken {
-            index,
-            cost: step_cost,
-            scope: step_env,
-            binds,
-        } in order
-        {
-            let Some(premise) = waiting[index].take() else {
-                continue;
-            };
-            // A premise with no estimate costs `usize::MAX`.
-            cost = cost.saturating_add(step_cost);
-            let narrowing = match &premise {
-                Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
-                // Under `unless` too a read chooses among values of the type
-                // its variable has, by its own term or by the premises
-                // outside.
-                Premise::Unless(Negation(Proposition::Concept(query))) => query.narrowing(),
-                _ => None,
-            };
-            fit.step(&premise, |name| step_env.contains(name));
-            steps.push(Plan::lower(
-                premise,
-                Header {
-                    cost: step_cost,
-                    binds,
-                    env: step_env,
-                    ranges: shared.clone(),
-                    narrowing,
-                },
-            ));
-        }
-
-        for conclusion in &conclusions {
-            bound.add(conclusion.field());
-        }
-        let mut binds = Environment::new();
-        for var_name in bound.iter() {
-            if !env.contains(var_name) {
-                binds.add(var_name);
+        let assemble = |ordered: Ordered| {
+            let mut steps = Vec::with_capacity(premises.len());
+            let mut cost: usize = 0;
+            let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
+            for Taken {
+                index,
+                cost: step_cost,
+                scope: step_env,
+                binds,
+            } in ordered.order
+            {
+                let premise = premises[index].clone();
+                // A premise with no estimate costs `usize::MAX`.
+                cost = cost.saturating_add(step_cost);
+                let narrowing = match &premise {
+                    Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                    // Under `unless` too a read chooses among values of the type
+                    // its variable has, by its own term or by the premises
+                    // outside.
+                    Premise::Unless(Negation(Proposition::Concept(query))) => query.narrowing(),
+                    _ => None,
+                };
+                fit.step(&premise, |name| step_env.contains(name));
+                steps.push(Plan::lower(
+                    premise,
+                    Header {
+                        cost: step_cost,
+                        binds,
+                        env: step_env,
+                        ranges: shared.clone(),
+                        narrowing,
+                        maker: None,
+                    },
+                ));
             }
-        }
 
-        let repeats =
-            steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
-        Ok(Conjunction {
-            steps,
-            cost,
-            binds,
-            env,
-            checks: fit.finish(concludes),
-            conclusions: (!conclusions.is_empty()).then(|| Arc::new(conclusions)),
-            repeats,
-        })
+            let mut bound = ordered.bound;
+            for conclusion in &conclusions {
+                bound.add(conclusion.field());
+            }
+            let mut binds = Environment::new();
+            for var_name in bound.iter() {
+                if !env.contains(var_name) {
+                    binds.add(var_name);
+                }
+            }
+
+            let repeats =
+                steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
+            Conjunction {
+                steps,
+                cost,
+                binds,
+                env: env.clone(),
+                checks: fit.finish(concludes),
+                conclusions: (!conclusions.is_empty()).then(|| Arc::new(conclusions.clone())),
+                repeats,
+                others: None,
+            }
+        };
+        let order = Order::new(costs, scope);
+        let first = order.plan()?;
+        let others = first
+            .rivals
+            .iter()
+            .map(|start| order.plan_from(Some(*start)).map(assemble))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut plan = assemble(first);
+        plan.others = (!others.is_empty()).then(|| Arc::new(others));
+        Ok(plan)
     }
 
     /// The cost of a scan whose value a caller narrows by a range, where
@@ -364,11 +384,13 @@ impl Planner {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
-        let negated = self
-            .premises
-            .iter()
-            .any(|premise| matches!(premise, Premise::Unless(_)));
-        let tied = match negated {
+        let asks = self.premises.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Unless(_) | Premise::Assert(Proposition::Formula(_))
+            )
+        });
+        let tied = match asks {
             true => plan::tied_numbers(&self.premises, &types),
             false => Vec::new(),
         };
@@ -376,7 +398,7 @@ impl Planner {
         for premise in self.premises.drain(..) {
             let premise = match tied.is_empty() {
                 true => premise,
-                false => plan::unless_tied(premise, &tied),
+                false => plan::operands_tied(plan::unless_tied(premise, &tied), &tied),
             };
             match within_keys(apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))
@@ -455,62 +477,41 @@ fn awaited_layers(premises: &[Premise]) -> Vec<Option<&str>> {
     if premises.len() < 2 || premises.iter().all(|it| widened_layer(it).is_none()) {
         return Vec::new();
     }
-    let names = |other: &Premise, layer: &str| {
-        if matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer) {
-            return false;
+    // What the premises name, each but for the layer it widens by itself.
+    let mut named: HashSet<String> = HashSet::new();
+    for premise in premises {
+        if matches!(premise, Premise::Unless(_)) {
+            continue;
         }
         let (binds, requires) = categorize(
-            &other.schema(),
-            &other.parameters(),
+            &premise.schema(),
+            &premise.parameters(),
             false,
             &Environment::new(),
         );
-        binds.contains(layer) || requires.contains(layer)
-    };
+        let own = widened_layer(premise);
+        let names = binds.iter().chain(requires.iter());
+        named.extend(names.filter(|name| Some(*name) != own).map(String::from));
+    }
     let layers = premises.iter().map(widened_layer);
     layers
-        .map(|layer| layer.filter(|layer| premises.iter().any(|other| names(other, layer))))
+        .map(|layer| layer.filter(|layer| named.contains(*layer)))
         .collect()
 }
 
-/// How many comparisons among `remaining`, other than the premise at
-/// `at`, cannot run under `bound` and can once that premise adds `binds`.
-fn enabled_filters(
-    remaining: &[Premise],
-    at: usize,
-    bound: &Environment,
-    binds: &Environment,
-) -> usize {
-    if binds.is_empty() {
-        return 0;
-    }
-    remaining
-        .iter()
-        .enumerate()
-        .filter(|(index, premise)| {
-            if *index == at {
-                return false;
-            }
-            let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
-                return false;
-            };
-            let (of, with) = match constraint {
-                Constraint::LessThan(compare) => (&compare.of, &compare.with),
-                Constraint::AtMost(compare) => (&compare.of, &compare.with),
-                Constraint::GreaterThan(compare) => (&compare.of, &compare.with),
-                Constraint::AtLeast(compare) => (&compare.of, &compare.with),
-                _ => return false,
-            };
-            // A comparison runs once both its sides are bound.
-            let names = [of.name(), with.name()];
-            let unbound = |name: &&str| !bound.contains(name);
-            names.iter().flatten().any(unbound)
-                && names
-                    .iter()
-                    .flatten()
-                    .all(|name| bound.contains(name) || binds.contains(name))
-        })
-        .count()
+/// The sides of the comparison `premise` is, where it is one that must hold.
+fn compared(premise: &Premise) -> Option<[Option<&str>; 2]> {
+    let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
+        return None;
+    };
+    let (of, with) = match constraint {
+        Constraint::LessThan(compare) => (&compare.of, &compare.with),
+        Constraint::AtMost(compare) => (&compare.of, &compare.with),
+        Constraint::GreaterThan(compare) => (&compare.of, &compare.with),
+        Constraint::AtLeast(compare) => (&compare.of, &compare.with),
+        _ => return None,
+    };
+    Some([of.name(), with.name()])
 }
 
 /// The cost of a concept read that a comparison with a constant narrows: one

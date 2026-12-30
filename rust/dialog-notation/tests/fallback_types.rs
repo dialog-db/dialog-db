@@ -356,17 +356,12 @@ fn it_takes_what_two_give_where_one_of_them_fits() -> Result<()> {
 fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
     let listed = ["(?t :c/z _)", "(?t :c/r {:m (option ?u) :n _})"];
     let records = ["(?t :c/z _)", "(?t :rec/a* (option ?u))"];
-    let rings: [&[&str]; 6] = [
+    let rings: [&[&str]; 4] = [
         &["({:source ?v :fallback @} coalesce ?v)"],
-        &["({:source ?v :fallback ?v} coalesce ?v)"],
         &["({:source ?v :fallback @} coalesce ?w)", "(?w = ?v)"],
         &[
             "({:source ?v :fallback @} coalesce ?w)",
             "({:source ?w :fallback @} coalesce ?v)",
-        ],
-        &[
-            "({:source ?w :fallback ?w} coalesce ?v)",
-            "({:source ?v :fallback ?v} coalesce ?w)",
         ],
         &[
             "({:source ?v :fallback @} coalesce ?w)",
@@ -407,6 +402,39 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
                     ),
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A ring whose fallbacks are their own sources is refused for that, where
+/// what else gives the value fits the claim (#2046).
+#[dialog_common::test]
+fn it_refuses_a_ring_that_falls_back_to_itself() -> Result<()> {
+    for ring in [
+        &["({:source ?v :fallback ?v} coalesce ?v)"][..],
+        &[
+            "({:source ?w :fallback ?w} coalesce ?v)",
+            "({:source ?v :fallback ?v} coalesce ?w)",
+        ],
+    ] {
+        let mut premises = vec![
+            "(?t :c/z _)",
+            "(?t :c/r {:m (option ?u) :n _})",
+            "({:source ?u :fallback :todo} coalesce ?v)",
+        ];
+        premises.extend(ring);
+        let turned: Vec<&str> = premises.iter().rev().copied().collect();
+        for premises in [premises, turned] {
+            let text = format!(
+                "{RECORDS} (rule (deduce (?t :out/v* ?v)) {})",
+                premises.join(" ")
+            );
+            let error = refused(&text)?;
+            assert!(
+                matches!(&error, Some(Error::OwnFallback(..))),
+                "{text}: {error:?}"
+            );
         }
     }
     Ok(())
@@ -454,20 +482,21 @@ fn it_refuses_a_key_that_names_no_member() -> Result<()> {
 }
 
 /// Each variable of a chain is asked of once, however often it is named: a
-/// chain whose every step names the one before twice is no more work than
-/// its length.
+/// chain whose every variable is named by the two steps before it is no more
+/// work than its length.
 #[dialog_common::test]
 fn it_checks_a_long_chain_of_coalesces() -> Result<()> {
     for (last, fits) in [(":huge", false), (":done", true)] {
         let steps: String = (0..60)
             .map(|at| {
-                let next = at + 1;
-                format!("({{:source ?v{next} :fallback ?v{next}}} coalesce ?v{at})")
+                let (next, after) = (at + 1, at + 2);
+                format!("({{:source ?v{next} :fallback ?v{after}}} coalesce ?v{at})")
             })
             .collect();
         let text = format!(
             "(rule (deduce (?t :out/v* ?v0)) (?t :c/z _) (?t :c/r {{:m (option ?u) :n _}}) {steps}
-               ({{:source ?u :fallback {last}}} coalesce ?v60))"
+               ({{:source ?u :fallback :todo}} coalesce ?v60)
+               ({{:source ?u :fallback {last}}} coalesce ?v61))"
         );
         let error = refused(&format!("{RECORDS} {text}"))?;
         assert_eq!(error.is_none(), fits, "{error:?}");
@@ -496,7 +525,7 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             record("(?f = {:a \"fb\"}) ({:source ?u :fallback ?f} coalesce ?v)"),
             vec!["{:a \"fb\"}", "{:a \"kept\"}"],
         ),
-        // As a source and as a fallback.
+        // A source read as any is narrowed, and a fallback is not.
         (
             record("(?t :rec/any* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
             "read ?f by its members and the type of each, `{:a (text ?a)}`, and tie a record of \
@@ -504,15 +533,6 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             record(
                 "(?t :rec/any* {:a (text ?a)}) (?f = {:a ?a}) \
                  ({:source ?u :fallback ?f} coalesce ?v)",
-            ),
-            vec!["{:a \"word\"}"],
-        ),
-        (
-            record("(?t :rec/any* ?s) ({:source ?s :fallback ?u} coalesce ?v)"),
-            "read ?s by its members",
-            record(
-                "(?t :rec/any* {:a (text ?a)}) (?s = {:a ?a}) (?f = {:a \"fb\"}) \
-                 ({:source ?s :fallback ?f} coalesce ?v)",
             ),
             vec!["{:a \"word\"}"],
         ),

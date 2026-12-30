@@ -192,16 +192,14 @@ const EVERY: &[&str] = &[
 /// Every form but `assert`, the one that lifts a number tied in its body.
 const NUMBERS: &[&str] = &["deduce, core", "effect", "induce, core"];
 
-/// What is several rules, by case and form. The number rows wait for
-/// #1592, with which a number written in a read is seen through the
-/// claim's type as a stored one is: until then a number written in a read
-/// and a variable tied to it answer differently, so they are two rules.
-/// That an `assert` makes them one already is #1281.
+/// What is several rules, by case and form. That an `assert` makes one
+/// already of a number concluded is #1281. A number read is one in every
+/// form, for it is seen through the claim's type however it is written
+/// (#1592).
 const APART: &[(&str, &[&str])] = &[
     ("an order turned", EVERY),
     ("an order of two reads turned", EVERY),
     ("a number concluded", NUMBERS),
-    ("a number read", NUMBERS),
 ];
 
 /// The entity of the rule `text` is, beside [`CLAIMS`].
@@ -711,9 +709,9 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let nested = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/s ?y) (?t :c/other* ?x) (?y = "x")}
         :assert #{(?t :o/page {:title ?b :items [... (distinct {:kind ?y :of [... (distinct {:text ?x})]})]})}})"#;
     let listed: &[&str] = &[
-        r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
-        r#"(t:2 :o/page {:title "x" :items []})"#,
-        r#"(t:3 :o/page {:title "q" :items []})"#,
+        r#"(t:1 :o/page {:items [{:text "x"}] :title "x"})"#,
+        r#"(t:2 :o/page {:items [] :title "x"})"#,
+        r#"(t:3 :o/page {:items [] :title "q"})"#,
     ];
     let cases: Vec<(String, &str, &[&str])> = vec![
         (
@@ -725,9 +723,9 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
             nested.into(),
             "(select (?t :o/page ?r))",
             &[
-                r#"(t:1 :o/page {:title "x" :items [{:kind "x" :of [{:text "x"} {:text "y"}]}]})"#,
-                r#"(t:2 :o/page {:title "x" :items []})"#,
-                r#"(t:3 :o/page {:title "q" :items []})"#,
+                r#"(t:1 :o/page {:items [{:kind "x" :of [{:text "x"} {:text "y"}]}] :title "x"})"#,
+                r#"(t:2 :o/page {:items [] :title "x"})"#,
+                r#"(t:3 :o/page {:items [] :title "q"})"#,
             ],
         ),
         (alone.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
@@ -737,18 +735,18 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
             gathered.replace("FOLD", "distinct"),
             "(select (?t :k/all ?r))",
             &[
-                r#"(t:1 :k/all {:k "x" :all #{"x"}})"#,
-                r#"(t:2 :k/all {:k "x" :all #{}})"#,
-                r#"(t:3 :k/all {:k "q" :all #{}})"#,
+                r#"(t:1 :k/all {:all #{"x"} :k "x"})"#,
+                r#"(t:2 :k/all {:all #{} :k "x"})"#,
+                r#"(t:3 :k/all {:all #{} :k "q"})"#,
             ],
         ),
         (
             gathered.replace("FOLD", "count"),
             "(select (?t :k/all ?r))",
             &[
-                r#"(t:1 :k/all {:k "x" :all 1})"#,
-                r#"(t:2 :k/all {:k "x" :all 0})"#,
-                r#"(t:3 :k/all {:k "q" :all 0})"#,
+                r#"(t:1 :k/all {:all 1 :k "x"})"#,
+                r#"(t:2 :k/all {:all 0 :k "x"})"#,
+                r#"(t:3 :k/all {:all 0 :k "q"})"#,
             ],
         ),
         (tied.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),

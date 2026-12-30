@@ -267,8 +267,9 @@ async fn many_premises<S: PeerSpace>(
         .perform(session)
         .try_vec()
         .await?;
-    // The first commit the rule meets fires it for what was there too.
-    assert_eq!(things(&rows), named(&["thing:1", "thing:3"]));
+    // The branch committed nothing before: what it held then counts as what its
+    // rules ran over, and the rule writes for what the commit brings.
+    assert_eq!(things(&rows), named(&["thing:3"]));
     Ok(())
 }
 

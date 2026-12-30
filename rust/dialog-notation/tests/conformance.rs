@@ -9,8 +9,9 @@
 //! the shape, each over premises, an identity and an order the test
 //! writes by hand (`Level`), with no level, mount or host of the fold in
 //! it and nothing of how the shape reads its premises (`Oracle`).
-//! A select of a shaped rule is answered by the fold, so it is the
-//! oracle that checks the fold against something else.
+//! A select of a view is answered by the fold, so it is the oracle that
+//! checks the fold against something else; one of a list or a record is
+//! answered from what the rule is stored as.
 //!
 //! A view is such a rule, its value markup: it is drawn on a page by the
 //! same edits, and after every change the page drawn from them is the
@@ -24,7 +25,7 @@ use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount, RowKey};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Checked, Step, Syntax, parse, stage};
+use dialog_notation::{Analyzer, Checked, Syntax, parse, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]
@@ -660,17 +661,17 @@ const BOARDS: &str = r#"
 "#;
 
 /// [`BOARDS`] of `b:1` as the test means it: each row told apart by its
-/// entity, an item's in the order of its key.
+/// what it shows, an item in the order of its key by the item.
 const BOARD_LEVELS: &[Level] = &[
     root("(b:1 :board/name ?bn)"),
-    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
-    rows("(?c :card/list ?l) (?c :card/title ?ct)", &["c"]),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["ln"]),
+    rows("(?c :card/list ?l) (?c :card/title ?ct)", &["ct"]),
     ordered(
         "(?c :card/items {?k ?i}) (?i :item/text ?it) (?i :item/done ?id)",
         &["i"],
         &["k"],
     ),
-    rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["g"]),
+    rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["gt"]),
 ];
 
 /// Each change to the boards, as `(label, notation, the value after)`:
@@ -753,32 +754,32 @@ const CARD_REMOVED: &str = "a card removed with what is under it";
 const BOARD_EDITS: [&[&str]; 10] = [
     &[
         r#"(set [:name] "Home")"#,
-        r#"(add [:lists (... l:todo)] {:name "To do"} :after nil)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)"#,
+        r#"(add [:lists (... "To do")] {:name "To do"} :after nil)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk")] {:title "Milk"} :after nil)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... i:1)] {:text "2 L" :done false} :after nil)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :tags (... "shop")] {:tag "shop"} :after nil)"#,
     ],
     &[
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... i:2)] {:text "eggs" :done false} :after i:1)"#,
     ],
     &[
-        r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after i:2)"#,
-        r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :text] "milk 2 L")"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... i:1)] :after i:2)"#,
+        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:1) :text] "milk 2 L")"#,
     ],
-    &[r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)"#],
+    &[r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:1) :done] true)"#],
     &[
-        r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after nil)"#,
-        r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:2)] :after i:1)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:3)] {:text "m tea" :done false} :after i:1)"#,
-        r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :text] "a milk")"#,
-        r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:2) :text] "z eggs")"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... i:1)] :after nil)"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... i:2)] :after i:1)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... i:3)] {:text "m tea" :done false} :after i:1)"#,
+        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:1) :text] "a milk")"#,
+        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:2) :text] "z eggs")"#,
     ],
-    &["(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])"],
-    &[r#"(add [:lists (... l:done)] {:name "Done"} :after nil)"#],
+    &[r#"(remove [:lists (... "To do") :cards (... "Milk") :tags (... "shop")])"#],
+    &[r#"(add [:lists (... "Done")] {:name "Done"} :after nil)"#],
     &[
-        "(move [:lists (... l:todo) :cards (... c:1)] [:lists (... l:done) :cards (... c:1)] :after nil)",
+        r#"(move [:lists (... "To do") :cards (... "Milk")] [:lists (... "Done") :cards (... "Milk")] :after nil)"#,
     ],
-    &["(remove [:lists (... l:done) :cards (... c:1)])"],
+    &[r#"(remove [:lists (... "Done") :cards (... "Milk")])"#],
     &[r#"(set [:name] "Work")"#],
 ];
 
@@ -1130,6 +1131,22 @@ impl Oracle {
 /// The value of each variable one row binds.
 type Binding = std::collections::BTreeMap<String, Syntax>;
 
+/// `value` with the members of each record in it in the order of their names.
+fn by_name(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Map(entries) => {
+            let mut entries: Vec<(Syntax, Syntax)> = entries
+                .iter()
+                .map(|(key, value)| (key.clone(), by_name(value)))
+                .collect();
+            entries.sort_by_key(|(key, _)| key.to_string());
+            Syntax::Map(entries)
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(by_name).collect()),
+        other => other.clone(),
+    }
+}
+
 /// A select of a shaped rule's value, subscribed on one stack, its edits
 /// folded into a value.
 struct Kept<'a, E> {
@@ -1164,13 +1181,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         let (transaction, _) = stage(stack.transaction(), &analyzer, &installed, env).await?;
         transaction.commit().publish().perform(env).await?;
         analyzer.applied(&installed);
-        let subscription = checked(&mut analyzer.clone(), select)?
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Subscribed(subscription) => Some((**subscription).clone()),
-                _ => None,
-            })
+        let asked = accepted(&analyzer, select)?;
+        let subscription = Subscription::edits(&analyzer, &asked)?
+            .into_iter()
+            .next()
             .with_context(|| format!("{select} is kept by a subscription"))?;
         let (leveled, mount, host) = Self::subscribe(&stack, &subscription)?;
         let oracle = Oracle::of(&subscription, levels)?;
@@ -1286,8 +1300,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
                 shown(fresh.as_ref())
             );
         }
+        // A select says a record's members by their names, as every device
+        // does, and the edits as the rule wrote them.
         let selected = self.selected().await?;
-        if held != selected {
+        if held.as_ref().map(by_name) != selected.as_ref().map(by_name) {
             bail!(
                 "{step}: the edits fold to\n  {}\nand the select answers\n  {}",
                 shown(held.as_ref()),
@@ -1407,15 +1423,15 @@ const DEEP: &str = r#"
   (?e :n/parent ?d) (?e :n/name ?en))
 "#;
 
-/// [`DEEP`] of `n:r` as the test means it: each row told apart by its
-/// entity.
+/// [`DEEP`] of `n:r` as the test means it: each row told apart by the name
+/// it shows.
 const DEEP_LEVELS: &[Level] = &[
     root("(n:r :n/name ?rn)"),
-    rows("(?a :n/parent n:r) (?a :n/name ?an)", &["a"]),
-    rows("(?b :n/parent ?a) (?b :n/name ?bn)", &["b"]),
-    rows("(?c :n/parent ?b) (?c :n/name ?cn)", &["c"]),
-    rows("(?d :n/parent ?c) (?d :n/name ?dn)", &["d"]),
-    rows("(?e :n/parent ?d) (?e :n/name ?en)", &["e"]),
+    rows("(?a :n/parent n:r) (?a :n/name ?an)", &["an"]),
+    rows("(?b :n/parent ?a) (?b :n/name ?bn)", &["bn"]),
+    rows("(?c :n/parent ?b) (?c :n/name ?cn)", &["cn"]),
+    rows("(?d :n/parent ?c) (?d :n/name ?dn)", &["dn"]),
+    rows("(?e :n/parent ?d) (?e :n/name ?en)", &["en"]),
 ];
 
 /// The six levels built, changed at the deepest, and cut in the middle.
@@ -1431,12 +1447,12 @@ const DEEP_STEPS: [(&str, &str, &str); 4] = [
         r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "e"}]}]}]}]}]}"#,
     ),
     (
-        "a sibling at the sixth level, after the other, whose entity is first",
+        "a sibling at the sixth level, before the other, whose entity is first",
         r#"(assert (n:e2 :n/parent n:d :n/name "a e"))"#,
-        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "e"} {:name "a e"}]}]}]}]}]}"#,
+        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "a e"} {:name "e"}]}]}]}]}]}"#,
     ),
     (
-        "the deepest renamed where it stands",
+        "the deepest renamed, which stands first then",
         r#"(assert (n:e :n/name "0 e"))"#,
         r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "0 e"} {:name "a e"}]}]}]}]}]}"#,
     ),
@@ -1515,10 +1531,10 @@ const CALLED: &str = r#"
 "#;
 
 /// [`CALLED`]'s page of `b:1` as the test means it: the lists it calls
-/// in, each told apart by its entity.
+/// in, each told apart by its name.
 const CALLED_LEVELS: &[Level] = &[
     root("(b:1 :board/name ?bn) (b:1 :board/open true)"),
-    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["ln"]),
 ];
 
 /// The page through its callee's answer and its absence: a part with no
@@ -1576,8 +1592,7 @@ async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Resul
 }
 
 /// Example (i) with each row a record alone: each repeat is one row per
-/// entity it reads, found by what it shows, its rows told apart, and
-/// ordered, by that entity.
+/// thing it shows, its rows told apart, and ordered, by that.
 const RECORDS: &str = r#"
 (concept :board/name :the app.board/name :as text)
 (concept :list/board :the app.list/board :as entity)
@@ -1604,10 +1619,10 @@ const RECORDS: &str = r#"
 /// [`RECORDS`] of `b:1` as the test means it.
 const RECORD_LEVELS: &[Level] = &[
     root("(b:1 :board/name ?bn)"),
-    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
-    rows("(?c :card/list ?l) (?c :card/title ?ct)", &["c"]),
-    rows("(?i :item/card ?c) (?i :item/text ?it)", &["i"]),
-    rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["g"]),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["ln"]),
+    rows("(?c :card/list ?l) (?c :card/title ?ct)", &["ct"]),
+    rows("(?i :item/card ?c) (?i :item/text ?it)", &["it"]),
+    rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["gt"]),
 ];
 
 /// Each change to the boards of records, and the value the rule means after:
@@ -1628,22 +1643,22 @@ const RECORDS_STEPS: [(&str, &str, &str); 5] = [
            (assert (i:2 :item/card c:1 :item/text "oat"))
            (assert (g:1 :tag/card c:1 :tag/text "shop"))
            (assert (g:2 :tag/card c:1 :tag/text "cold"))"#,
-        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}]}]}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L"} {:text "oat"}] :tags [{:tag "cold"} {:tag "shop"}]}]}]}"#,
     ),
     (
-        "a second list, after the first",
+        "a second list, before the first by its name",
         r#"(assert (l:2 :list/board b:1 :list/name "Done"))"#,
-        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}]}]} {:name "Done" :cards []}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards []} {:name "To do" :cards [{:title "Milk" :items [{:text "2 L"} {:text "oat"}] :tags [{:tag "cold"} {:tag "shop"}]}]}]}"#,
     ),
     (
         "an item's text changed",
         r#"(assert (i:1 :item/text "3 L"))"#,
-        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}]}]} {:name "Done" :cards []}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards []} {:name "To do" :cards [{:title "Milk" :items [{:text "3 L"} {:text "oat"}] :tags [{:tag "cold"} {:tag "shop"}]}]}]}"#,
     ),
     (
         "a tag removed",
         r#"(retract (g:2 :tag/card c:1))"#,
-        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"}]}]} {:name "Done" :cards []}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards []} {:name "To do" :cards [{:title "Milk" :items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"}]}]}]}"#,
     ),
 ];
 
@@ -1676,7 +1691,7 @@ const OWNED: &str = r#"
 /// and the items are joined on it.
 const OWNED_LEVELS: &[Level] = &[
     root("(b:1 :board/owner ?o) (?o :user/name ?n)"),
-    rows("(?i :item/owner ?o) (?i :item/text ?it)", &["i"]),
+    rows("(?i :item/owner ?o) (?i :item/text ?it)", &["it"]),
 ];
 
 /// Each change to the owned board, and the value the rule means after.

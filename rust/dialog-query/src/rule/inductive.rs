@@ -32,6 +32,7 @@ use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
+use crate::unmade::Maker;
 use crate::{Environment, Parameters, Proposition, Term, Value};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
@@ -122,10 +123,19 @@ impl InductiveRule {
     /// Plan this rule's premises against a scope, producing a concrete
     /// execution plan ([`Conjunction`]) ordered for the given bindings.
     /// Reuses the analysis-inferred types; planning never re-infers.
+    /// It begins as planned, whatever is stored: a save waits for all it reads,
+    /// and one that began with the rarer value has waited longer.
     pub fn plan(&self, scope: &Environment) -> Conjunction {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
             .plan(scope)
             .expect("an analyzed rule is plannable by construction")
+            .as_planned()
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are.
+    pub fn maker(&self) -> Maker {
+        Maker::held_as([self.this()], &self.analysis)
     }
 
     /// Required operand names of the head.
@@ -187,8 +197,8 @@ impl InductiveRule {
             if !read.is_some_and(|read| when.contains(&read)) {
                 return Err(TypeError::TypeInference {
                     reason: format!(
-                        "an effect fires on `{trigger}`, which no premise of it reads where \
-                         it must hold"
+                        "`:on` names `{trigger}`, which no premise of the rule reads where it \
+                         must hold"
                     ),
                 });
             }
@@ -329,7 +339,7 @@ impl InductiveRule {
     /// `entity` is its identity. Bytes stored under any other entity
     /// are forged, corrupt, or a rule an earlier release stored under
     /// another identity, which stays inert until
-    /// `Branch::upgrade_rules` re-installs it under its identity.
+    /// `Branch::migrate` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
         self.this() == *entity
     }

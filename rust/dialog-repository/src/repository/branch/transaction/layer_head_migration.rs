@@ -110,34 +110,36 @@ async fn upgraded(head: &str) -> Result<(Entity, String, RulesUpgraded, Branch, 
     };
     assert_eq!(*of, rule, "{head}");
     let said = said.clone();
-    let upgraded = branch.upgrade_rules().perform(&operator).await?;
+    let upgraded = branch.migrate().perform(&operator).await?.rules;
     branch.refresh(&operator).await?;
     Ok((rule, said, upgraded, branch, operator))
 }
 
 /// What is said of a rule the upgrade moves.
-const REWRITTEN: &str = "older: the body is in format 3, which `upgrade_rules` rewrites to 6";
+const REWRITTEN: &str = "older: the body is in format 3, which `migrate` rewrites to 6";
 
 /// A rule the upgrade cannot carry says that it has to be written again, and
 /// why, before the upgrade and after it: that is no advice to run what was
 /// just run. The upgrade writes nothing for it.
 #[dialog_common::test]
 async fn it_says_to_write_a_rule_again_that_the_upgrade_leaves() -> Result<()> {
-    let variable = "it holds no rule this release can store";
+    let variable = "the head names its layer by `?l`, and which premise binds that was not \
+                    stored: write the rule again as it was, where a premise binds it";
     for (head, why) in [
         ("mail:box", "it names mail:box, which is no layer"),
         ("the variable a premise binds", variable),
         ("a variable a fact names", variable),
     ] {
         let expected = format!(
-            "older: the body is in format 3, and `upgrade_rules` leaves it as it is ({why}): \
+            "older: the body is in format 3, and `migrate` leaves it as it is ({why}): \
              uninstall the rule and write it again"
         );
         let (rule, before, upgraded, branch, operator) = upgraded(head).await?;
         assert_eq!(before, expected, "{head}");
         assert_eq!(upgraded.revision, None, "{head}: {upgraded:?}");
         let unknown = upgraded.unknown_layers.iter().map(|(rule, _)| rule);
-        let left: Vec<_> = upgraded.undecodable.iter().chain(unknown).collect();
+        let unmapped = upgraded.unmapped.iter().map(|(rule, _)| rule);
+        let left: Vec<_> = unknown.chain(unmapped).collect();
         assert_eq!(left, [&rule], "{head}: {upgraded:?}");
         let after = read(&branch, &operator, "dialog.rule/error").await?;
         assert_eq!(after, [(rule, expected)], "{head}");

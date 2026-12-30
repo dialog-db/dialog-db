@@ -44,7 +44,7 @@ const CARD: &str = r#"
     (concept :todo/item :the app.todo/item :as {:html any})
     (view/html (?t :todo/item ?item)
       (?t :todo/title ?title :todo/state ?s)
-      (?item = [:li {:class ?s} ?title]))
+      (?item = [:li {:class ?s :id ?t} ?title]))
     (concept :list/card :the app.list/card :as {:html any})
     (view/html (?l :list/card ?card)
       (?l :list/name ?name)
@@ -356,7 +356,8 @@ fn shown_items(html: &str) -> Vec<(String, String)> {
     html.split("<li class=\"")
         .skip(1)
         .filter_map(|rest| {
-            let (state, rest) = rest.split_once("\">")?;
+            let (attributes, rest) = rest.split_once("\">")?;
+            let (state, _) = attributes.split_once('"')?;
             let (title, _) = rest.split_once("</li>")?;
             Some((state.to_string(), title.to_string()))
         })
@@ -450,7 +451,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     assert_eq!(added.edits, ["insert list:home/todo:1"]);
     assert_eq!(
         card.html(),
-        r#"<article><h2>Home</h2><ul><li class="open">Buy milk</li></ul></article>"#
+        r#"<article><h2>Home</h2><ul><li class="open" id="todo:1">Buy milk</li></ul></article>"#
     );
     if asked {
         let mut shown = shown_items(&card.html());
@@ -504,7 +505,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     .await?;
     let completed = card.step(&notebook).await?;
     assert_eq!(completed.edits, ["set list:home/todo:1"]);
-    assert_eq!(completed.ops, ["attributes li class=done"]);
+    assert_eq!(completed.ops, ["attributes li class=done id=todo:1"]);
     if asked {
         let mut shown = shown_items(&card.html());
         shown.sort();
@@ -525,7 +526,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     assert_eq!(second.edits, ["insert list:home/todo:2"]);
     assert_eq!(
         card.html(),
-        r#"<article><h2>Chores</h2><ul><li class="done">Buy oat milk</li><li class="open">Call mum</li></ul></article>"#,
+        r#"<article><h2>Chores</h2><ul><li class="done" id="todo:1">Buy oat milk</li><li class="open" id="todo:2">Call mum</li></ul></article>"#,
         "the second after the first"
     );
     if asked {
@@ -611,6 +612,160 @@ async fn it_maintains_the_card_from_subscriptions() -> Result<()> {
             ["remove"],
         ]
     );
+    Ok(())
+}
+
+/// The page of a list whose rows are `row`, over [`CONCEPTS`].
+fn rows_of(row: &str) -> String {
+    format!(
+        "(concept :todo/check :the app.todo/check :as {{:item entity}})
+        (concept :list/rows :the app.list/rows :as {{:html any}})
+        (view/html (?l :list/rows [:ul ... (distinct {row})])
+          (?l :list/name _) (?t :todo/list ?l) (?t :todo/title ?title))"
+    )
+}
+
+/// What a list of `row` draws first, and the operations each of the writes
+/// gives a page that is open.
+async fn drawn_through(row: &str) -> Result<(String, Vec<Vec<String>>)> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (list:home :list/name "Home"))
+           (assert (todo:1 :todo/list list:home :todo/title "Milk"))
+           (assert (todo:2 :todo/list list:home :todo/title "Milk"))"#,
+    )
+    .await?;
+    let mut page = Page::new(
+        &notebook,
+        &[CONCEPTS, &rows_of(row)],
+        "(select (list:home :list/rows {:html ?h}))",
+    )?;
+    page.step(&notebook).await?;
+    let first = page.html();
+    let mut given = Vec::new();
+    for change in [
+        r#"(assert (todo:2 :todo/title "Oats"))"#,
+        r#"(assert (todo:2 :todo/title "Milk"))"#,
+        "(retract (todo:1 :todo/list list:home))",
+        "(retract (todo:2 :todo/list list:home))",
+    ] {
+        write(&mut notebook, change).await?;
+        given.push(page.step(&notebook).await?.edits);
+    }
+    assert_eq!(page.html(), "<ul></ul>");
+    Ok((first, given))
+}
+
+/// Two to-dos of one title are one row of a list that shows the title alone.
+/// One of them called something else gives a row and takes none, and the row
+/// they share goes with the last.
+#[dialog_common::test]
+async fn it_draws_two_things_that_show_the_same_once() -> Result<()> {
+    let (first, given) = drawn_through("[:li ?title]").await?;
+    assert_eq!(first, "<ul><li>Milk</li></ul>");
+    assert_eq!(
+        given,
+        [
+            vec!["insert list:home/Oats"],
+            vec!["remove list:home/Oats"],
+            vec![],
+            vec!["remove list:home/Milk"],
+        ]
+    );
+    Ok(())
+}
+
+/// A row that sends its to-do is one of the to-do: two of one title are both
+/// drawn, and one that is called something else stays the element it is, so
+/// that who types in it goes on typing.
+#[dialog_common::test]
+async fn it_keeps_the_element_of_a_row_that_sends_its_item() -> Result<()> {
+    let row = "[:li ?title [:button {:onclick (:todo/check! {:item ?t})} \"Done\"]]";
+    let (first, given) = drawn_through(row).await?;
+    assert_eq!(first.matches("<li>Milk").count(), 2, "{first}");
+    assert_eq!(
+        given,
+        [
+            ["set list:home/todo:2"],
+            ["set list:home/todo:2"],
+            ["remove list:home/todo:1"],
+            ["remove list:home/todo:2"],
+        ]
+    );
+    Ok(())
+}
+
+/// A card that another view draws, with a list in it, is one of what it is
+/// drawn for: two lists of one name are two cards, each with its own to-dos
+/// and never with the other's, also where the page of them is drawn in
+/// another. A list written in the row itself is one of what the row shows, and
+/// has the to-dos of both.
+#[dialog_common::test]
+async fn it_draws_a_placed_card_with_a_list_for_each_thing() -> Result<()> {
+    const CARDS: &str = r#"
+        (concept :list/items :the app.list/items :as {:html any})
+        (concept :page/lists :the app.page/lists :as {:html any})
+        (concept :page/whole :the app.page/whole :as {:html any})
+        (concept :page/merged :the app.page/merged :as {:html any})
+        (view/html (?l :list/items [:p ?n ... (distinct [:b ?title])])
+          (?l :list/name ?n) (?t :todo/list ?l) (?t :todo/title ?title))
+        (view/html (page:1 :page/lists [:div ... (distinct ?card)])
+          (?l :list/items {:html ?card}))
+        (view/html (page:1 :page/whole [:main ?lists]) (page:1 :page/lists {:html ?lists}))
+        (view/html (page:1 :page/merged [:div ... (distinct [:p ?n ... (distinct [:b ?title])])])
+          (?l :list/name ?n) (?t :todo/list ?l) (?t :todo/title ?title))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (list:1 :list/name "Corner"))
+           (assert (list:2 :list/name "Corner"))
+           (assert (todo:1 :todo/list list:1 :todo/title "Milk"))
+           (assert (todo:2 :todo/list list:2 :todo/title "Air"))"#,
+    )
+    .await?;
+    let mut pages = Vec::new();
+    for page in ["lists", "whole", "merged"] {
+        let select = format!("(select (page:1 :page/{page} {{:html ?h}}))");
+        pages.push(Page::new(&notebook, &[CONCEPTS, CARDS], &select)?);
+    }
+    for (change, cards, merged) in [
+        (
+            "",
+            "<p>Corner<b>Milk</b></p><p>Corner<b>Air</b></p>",
+            "<p>Corner<b>Air</b><b>Milk</b></p>",
+        ),
+        (
+            r#"(assert (todo:3 :todo/list list:2 :todo/title "Zinc"))"#,
+            "<p>Corner<b>Milk</b></p><p>Corner<b>Air</b><b>Zinc</b></p>",
+            "<p>Corner<b>Air</b><b>Milk</b><b>Zinc</b></p>",
+        ),
+        (
+            "(retract (todo:1 :todo/list list:1))",
+            "<p>Corner</p><p>Corner<b>Air</b><b>Zinc</b></p>",
+            "<p>Corner<b>Air</b><b>Zinc</b></p>",
+        ),
+        // Alike to the last to-do, and drawn twice: a limit, #2332.
+        (
+            "(retract (todo:2 :todo/list list:2)) (retract (todo:3 :todo/list list:2))",
+            "<p>Corner</p><p>Corner</p>",
+            "<p>Corner</p>",
+        ),
+    ] {
+        write(&mut notebook, change).await?;
+        for page in &mut pages {
+            page.step(&notebook).await?;
+        }
+        let drawn: Vec<String> = pages.iter().map(Page::html).collect();
+        let expected = [
+            format!("<div>{cards}</div>"),
+            format!("<main><div>{cards}</div></main>"),
+            format!("<div>{merged}</div>"),
+        ];
+        assert_eq!(drawn, expected, "{change}");
+    }
     Ok(())
 }
 
@@ -821,7 +976,7 @@ const BOARD_VIEWS: &str = r#"
     (view/html (?t :task/line ?line)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
-      (?line = [:li ?title ... (distinct [:span {:class "tag"} ?g])]))
+      (?line = [:li {:id ?t} ?title ... (distinct [:span {:class "tag"} ?g])]))
     (concept :shelf/card :the app.shelf/card :as {:html any})
     (view/html (?l :shelf/card ?card)
       (?l :shelf/name ?name)
@@ -852,7 +1007,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
     card.step(&notebook).await?;
     assert_eq!(
         card.html(),
-        r#"<section><h2>Home</h2><ul><li>Buy milk<span class="tag">errand</span></li></ul></section>"#
+        r#"<section><h2>Home</h2><ul><li id="task:1">Buy milk<span class="tag">errand</span></li></ul></section>"#
     );
     // Each insert where it was at d778d09bb: `shop` after `errand`, and
     // task:2 after task:1.
@@ -886,7 +1041,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
     }
     assert_eq!(
         card.html(),
-        r#"<section><h2>Home</h2><ul><li>Buy oat milk<span class="tag">shop</span></li><li>Call mum</li></ul></section>"#
+        r#"<section><h2>Home</h2><ul><li id="task:1">Buy oat milk<span class="tag">shop</span></li><li id="task:2">Call mum</li></ul></section>"#
     );
     Ok(())
 }
@@ -1239,6 +1394,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let command = one.html.fired(&dialog_html::Fired {
         binding: rename.binding,
         data,
+        command: None,
     })?;
     assert_eq!(
         command.text()?,
@@ -1325,7 +1481,7 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
     assert_eq!(
         report,
         [
-            r#"(list:home :list/card {:html [:article [:h2 "Home"] [:ul [:li {:class :open} "Buy milk"]]]})"#
+            r#"(list:home :list/card {:html [:article [:h2 "Home"] [:ul [:li {:class :open :id todo:1} "Buy milk"]]]})"#
         ]
     );
     let subscription = subscription_of(
@@ -1337,7 +1493,7 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
         .await?;
     assert_eq!(
         dialog_html::render(places, frame)?,
-        r#"<article><h2>Home</h2><ul><li class="open">Buy milk</li></ul></article>"#
+        r#"<article><h2>Home</h2><ul><li class="open" id="todo:1">Buy milk</li></ul></article>"#
     );
     Ok(())
 }
@@ -1753,11 +1909,11 @@ async fn people(text: &str) -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// Two authors, each an entity with its own name: two `span`s, each
-/// with its author's name, never every name under every author. The
-/// repeat is of the author, so two authors of one name are two `span`s.
+/// Authors, each an entity with its own name: a `span` for each name, never
+/// every name under every author. The repeat shows the name alone, so two
+/// authors of one name are one `span`.
 #[dialog_common::test]
-async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
+async fn it_repeats_a_span_for_each_name_the_authors_have() -> Result<()> {
     let notebook = people(
         r#"(assert (todo:1 :todo/title "Buy milk"))
            (assert (todo:1 :todo/by* person:1))
@@ -1776,7 +1932,7 @@ async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
     view.step(&notebook).await?;
     assert_eq!(
         view.html(),
-        "<li>Buy milk<span>Ann</span><span>Bob</span><span>Ann</span></li>"
+        "<li>Buy milk<span>Ann</span><span>Bob</span></li>"
     );
     Ok(())
 }
@@ -1811,7 +1967,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 #[dialog_common::test]
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
-        r#"(induce {:when   #{(todo:1 :todo/label* "home")}
+        r#"(induce {:when   #{(todo:1 :todo/label* "home")
+                              (unless (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"}))}
                     :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
                               (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
@@ -2099,7 +2256,7 @@ async fn it_keeps_a_spread_of_an_entity_it_shows() -> Result<()> {
     Ok(())
 }
 
-/// A set of what an entity the view shows holds draws every row of it,
+/// A set of what an entity the view shows holds draws every row of it once,
 /// also where a row shows only what is further away. The root has one row,
 /// so a variable that it took and its subject leaves open showed one of
 /// them alone.
@@ -2109,11 +2266,11 @@ async fn it_spreads_every_row_of_a_set_of_an_entity_it_shows() -> Result<()> {
     for (premises, expected) in [
         (
             vec!["(?c :room/message* ?m)", "(?m :message/text ?x)"],
-            r#"<ul of="room:1"><li>one</li><li>two</li><li>two</li></ul>"#,
+            r#"<ul of="room:1"><li>one</li><li>two</li></ul>"#,
         ),
         (
             vec!["(?c :room/log {?k ?m})", "(?m :message/text ?x)"],
-            r#"<ul of="room:1"><li>one</li><li>two</li><li>two</li></ul>"#,
+            r#"<ul of="room:1"><li>one</li><li>two</li></ul>"#,
         ),
         (
             vec![
@@ -2121,7 +2278,6 @@ async fn it_spreads_every_row_of_a_set_of_an_entity_it_shows() -> Result<()> {
                 "(?m :message/by ?a)",
                 "(?a :room/name ?x)",
             ],
-            // Bob wrote two, and stands once.
             r#"<ul of="room:1"><li>Ann</li><li>Bob</li></ul>"#,
         ),
     ] {
@@ -2148,7 +2304,7 @@ async fn it_spreads_what_the_entity_of_an_entry_holds() -> Result<()> {
         (
             "(?c :room/message* ?m)",
             "... (distinct [:li ?x])",
-            "<li>one</li><li>two</li><li>two</li>",
+            "<li>one</li><li>two</li>",
         ),
     ] {
         for (shown, first, second) in [
@@ -2289,7 +2445,7 @@ async fn it_keeps_two_repeats_of_one_entity_apart() -> Result<()> {
             "(?b :s/name ?x)",
             "(?view = [:main ?n [:div ... (distinct [:p ?t])] [:div ... (distinct [:p {:of ?b} ?x])]])",
         ],
-        "<main>C<div><p>blue</p><p>red</p><p>red</p></div>\
+        "<main>C<div><p>blue</p><p>red</p></div>\
          <div><p of=\"m:1\">one</p><p of=\"m:2\">two</p></div></main>",
     )
     .await?;
@@ -2681,10 +2837,10 @@ async fn it_groups_things_under_the_text_they_have_in_common() -> Result<()> {
     .await
 }
 
-/// A value that a formula or an equality gives is told apart by what holds
-/// the value it is given.
+/// A value that a formula or an equality gives stands once, however many
+/// things hold what it is given.
 #[dialog_common::test]
-async fn it_draws_a_computed_value_for_each_holder_of_what_gives_it() -> Result<()> {
+async fn it_draws_a_computed_value_once() -> Result<()> {
     for (gives, drawn) in [("(?t text-length ?n)", "3"), ("(?n = ?t)", "red")] {
         finds_in(
             NAMESAKES,
@@ -2695,17 +2851,17 @@ async fn it_draws_a_computed_value_for_each_holder_of_what_gives_it() -> Result<
                 gives,
                 "(?view = [:main [:div ... (distinct [:p ?n])]])",
             ],
-            &format!("<main><div><p>{drawn}</p><p>{drawn}</p></div></main>"),
+            &format!("<main><div><p>{drawn}</p></div></main>"),
         )
         .await?;
     }
     Ok(())
 }
 
-/// Where two reads give one value, what holds it in each tells the rows
-/// apart: one for each pair, whichever read is written first.
+/// Where two reads give one value it stands once, however many pairs of
+/// things hold it, and as long as one does, whichever read is written first.
 #[dialog_common::test]
-async fn it_draws_a_value_of_two_reads_for_each_pair_that_holds_it() -> Result<()> {
+async fn it_draws_a_value_of_two_reads_once() -> Result<()> {
     let body = [
         "(?p :s/title _)",
         "(?p :s/has* ?a)",
@@ -2714,10 +2870,12 @@ async fn it_draws_a_value_of_two_reads_for_each_pair_that_holds_it() -> Result<(
         "(?b :s/name ?t)",
         "(?view = [:main [:div ... (distinct [:p ?t])]])",
     ];
-    let drawn = |rows: usize| format!("<main><div>{}</div></main>", "<p>red</p>".repeat(rows));
-    finds_in(NAMESAKES, &body, &drawn(4)).await?;
+    let drawn = "<main><div><p>red</p></div></main>";
+    finds_in(NAMESAKES, &body, drawn).await?;
     let fewer = NAMESAKES.replace("(assert (page:1 :s/to* e:4))", "");
-    finds_in(&fewer, &body, &drawn(2)).await
+    finds_in(&fewer, &body, drawn).await?;
+    let none = fewer.replace("(assert (page:1 :s/to* e:3))", "");
+    finds_in(&none, &body, "<main><div></div></main>").await
 }
 
 /// What gives a value that a row shows is read by the row that shows its
@@ -4269,7 +4427,9 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
 
 /// What an element that may be left out shows tells the rows of its list
 /// apart, as it does where the value is always there: two items of one text
-/// are two rows, each with its own element, and never one row with two.
+/// and two notes are two rows, each with its own element, and never one row
+/// with two. The rows stand in the order of what they show, in the row's own
+/// order, and one without the element before one with it.
 #[dialog_common::test]
 async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() -> Result<()> {
     let page = |row: &str, name: &str| -> Vec<String> {
@@ -4346,9 +4506,23 @@ async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() ->
         if row.contains("?g") {
             continue;
         }
+        // A row that writes the item is one of the item while the element that
+        // does is there, and one that does not is one of the text and the note.
+        let of_item = row.contains("?i");
         let drawn = |[one, two, three]: [&str; 3]| {
-            let rows = format!("<li>Milk{one}</li><li>Milk{two}</li><li>Eggs{three}</li>");
-            model::canon(&format!("<main>{rows}</main>"))
+            let mut rows = vec![("Milk", one), ("Milk", two), ("Eggs", three)];
+            match of_item {
+                true => rows.sort_by_key(|(text, element)| match element.is_empty() {
+                    true => (false, *text),
+                    false => (true, ""),
+                }),
+                false => rows.sort(),
+            }
+            rows.dedup();
+            let rows = rows
+                .iter()
+                .map(|(text, note)| format!("<li>{text}{note}</li>"));
+            model::canon(&format!("<main>{}</main>", rows.collect::<String>()))
         };
         let [one, two, three] = elements;
         for (change, elements) in [
@@ -4357,6 +4531,8 @@ async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() ->
             ("(retract (a:3 :s/name \"big\"))", ["", two, ""]),
             ("(assert (a:1 :s/name \"fat\"))", [one, two, ""]),
             ("(retract (a:2 :s/name \"oat\"))", [one, "", ""]),
+            ("(retract (a:1 :s/name \"fat\"))", ["", "", ""]),
+            ("(assert (a:2 :s/name \"oat\"))", ["", two, ""]),
         ] {
             write(&mut notebook, change).await?;
             for page in &mut pages {
@@ -4535,6 +4711,151 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
         &["<li>e:1<u>x</u></li>", "<li>e:1<u>y</u></li>"],
     )
     .await
+}
+
+/// A list draws a value of a record once, whatever list stands beside it, in
+/// either order, and whichever other member that one shows. One member of a
+/// record does not hold another, so records that agree in it are one row, as
+/// two things with one name are.
+#[dialog_common::test]
+async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let (both, shared) = ("<p>A</p>", "<q>B</q><q>D</q>");
+    for (cards, field) in [
+        ("(?p :s/full* {:t _ :n ?n :m ?m})", "s/full"),
+        (
+            "(?p :s/cards* {:t _ :n (option ?n) :m (option ?m)})",
+            "s/cards",
+        ),
+    ] {
+        let record = |m: &str| format!(r#"(page:1 :{field}* {{:t "T" :n "A" :m "{m}"}})"#);
+        let writes = [
+            format!("(assert {})", record("B")),
+            format!("(assert {})", record("D")),
+            format!("(assert {})", record("E")),
+            format!("(retract {})", record("E")),
+        ];
+        let writes = writes.each_ref().map(String::as_str);
+        // What may be missing is marked.
+        let marked = |view: &str| match cards.contains("option") {
+            true => view
+                .replace(
+                    "[:p ?n ... (distinct [:q ?m])]",
+                    "(option [:p ?n ... (distinct [:q ?m])])",
+                )
+                .replace("[:p ?n])", "(option [:p ?n]))")
+                .replace("{?t [:p ?n]}", "{?t (option [:p ?n])}")
+                .replace("[:q ?m]", "(option [:q ?m])"),
+            false => view.to_string(),
+        };
+        for (view, drawn) in [
+            (
+                "[:main ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+                format!("{both}{shared}"),
+            ),
+            (
+                "[:main ... (distinct [:q ?m]) ... (distinct [:p ?n])]",
+                format!("{shared}{both}"),
+            ),
+            (
+                "[:main ... (distinct [:p ?n ... (distinct [:q ?m])])]",
+                format!("<p>A{shared}</p>"),
+            ),
+            (
+                "[:main (count ?n) ... (distinct [:q ?m])]",
+                format!("1{shared}"),
+            ),
+            // Not a set, and a row for each title all the same.
+            (
+                "[:main ... {?t [:p ?n]} ... (distinct [:q ?m])]",
+                format!("{both}{shared}"),
+            ),
+            (
+                "[:main ... (distinct [:q ?m]) ... {?t [:p ?n]}]",
+                format!("{shared}{both}"),
+            ),
+            ("[:main ... {?t [:p ?n]} (count ?m)]", format!("{both}2")),
+        ] {
+            let view = marked(view);
+            let cards = match view.contains("?t") {
+                true => cards.replace(":t _", ":t ?t"),
+                false => cards.to_string(),
+            };
+            draws_in_every_order(&[title, &cards], &view, &writes, &[&drawn]).await?;
+        }
+        let titled = cards.replace(":t _", ":t ?t");
+        draws_in_every_order(
+            &[title, &titled],
+            &marked(
+                "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]",
+            ),
+            &writes,
+            &[&format!("<li>T{both}{shared}</li>")],
+        )
+        .await?;
+    }
+    draws_in_every_order(
+        &[title, "(?p :s/has* ?a)", "(?a :s/name ?n)", "(?a :s/at ?m)"],
+        "[:main ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+        &[
+            r#"(assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))"#,
+            r#"(assert (e:1 :s/name "A" :s/at "B")) (assert (e:2 :s/name "A" :s/at "D"))"#,
+        ],
+        &["<p>A</p><q>B</q><q>D</q>"],
+    )
+    .await
+}
+
+/// A keyed list has a row for each thing that shows a value, and for each
+/// layer, where the record names the thing or the layer as a member too.
+#[dialog_common::test]
+async fn it_draws_a_row_for_each_thing_that_is_a_member_of_its_record() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let things = [
+        r#"(assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))"#,
+        r#"(assert (e:1 :s/rec {:id e:1 :n "A" :m "B"}))"#,
+        r#"(assert (e:2 :s/rec {:id e:2 :n "A" :m "B"}))"#,
+    ];
+    let layers = [
+        r#"(assert (page:1 :s/lay* {:id memory: :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/lay* {:id session: :n "A" :m "B"} :in :session))"#,
+    ];
+    let thing = [title, "(?p :s/has* ?a)", "(?a :s/rec {:id ?a :n ?n :m ?m})"];
+    let layer = [title, "(?p :s/lay* {:id ?l :n ?n :m ?m} :in ?l)"];
+    let twice = |row: &str| format!("{row}{row}");
+    for (view, drawn) in [
+        ("[:main ... {?n [:p ?n]}]", twice("<p>A</p>")),
+        ("[:main ... {?m [:p ?n]}]", twice("<p>A</p>")),
+        ("[:main ... {?n [:p ?n ?m]}]", twice("<p>AB</p>")),
+        (
+            "[:main ... {?n [:p ?n]} ... (distinct [:q ?m])]",
+            format!("{}<q>B</q>", twice("<p>A</p>")),
+        ),
+        (
+            "[:main ... {?n [:p ?n]} (count ?m)]",
+            format!("{}1", twice("<p>A</p>")),
+        ),
+    ] {
+        draws_in_every_order(&thing, view, &things, &[&drawn]).await?;
+        draws_in_every_order(&layer, view, &layers, &[&drawn]).await?;
+    }
+    // One that names another thing is a member as any is: two rows where they
+    // show it, and one where they show the same.
+    let others = [
+        r#"(assert (page:1 :s/lay* {:id e:1 :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/lay* {:id e:2 :n "A" :m "B"}))"#,
+    ];
+    let other = [title, "(?p :s/lay* {:id ?a :n ?n :m ?m})"];
+    for (view, drawn) in [
+        ("[:main ... {?n [:p ?n]}]", "<p>A</p>"),
+        (
+            "[:main ... {?n [:p {:title ?a} ?n]}]",
+            r#"<p title="e:1">A</p><p title="e:2">A</p>"#,
+        ),
+    ] {
+        draws_in_every_order(&other, view, &others, &[drawn]).await?;
+    }
+    Ok(())
 }
 
 /// A row is told apart by what it shows, and not by what a row inside it shows
