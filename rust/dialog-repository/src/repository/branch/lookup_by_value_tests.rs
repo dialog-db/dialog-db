@@ -323,9 +323,9 @@ async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
     for (kinds, stored, one, many) in [
         (0, false, 6, 7),
         (0, true, 6, 7),
-        (1, false, 7, 9),
-        (1, true, 7, 8),
-        (2, false, 10, 14),
+        (1, false, 5, 7),
+        (1, true, 5, 6),
+        (2, false, 9, 13),
     ] {
         for (asking, expected) in [(1, one), (400, many)] {
             for order in Order::ALL {
