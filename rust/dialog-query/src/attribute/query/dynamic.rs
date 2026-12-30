@@ -8,7 +8,7 @@ use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
 use crate::proposition::slots::Slot;
-use crate::query::{Application, Restriction};
+use crate::query::{Alone, Application, Restriction};
 use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
@@ -1132,6 +1132,28 @@ impl Application for DynamicAttributeQuery {
             DynamicAttributeQuery::All(q) => q.binds(),
             DynamicAttributeQuery::Only(q) => q.binds(),
         }
+    }
+
+    fn alone(&self) -> Option<Alone> {
+        // A name that no other slot has: sharing one would join the two.
+        let taken = self.binds().unwrap_or_default();
+        let mut head = String::from("this");
+        while taken.contains(&head.as_str()) {
+            head.push('_');
+        }
+        let of_all = DynamicAttributeQuery::new(
+            self.the().clone(),
+            Term::var(head.as_str()),
+            self.is().clone(),
+            self.cause().clone(),
+            Some(self.cardinality()),
+        )
+        .with_layer(self.layer().clone());
+        let of = match self.of() {
+            Term::Constant(Value::Entity(of)) => Some(of.clone()),
+            _ => None,
+        };
+        Some(Alone::new(of_all.into(), head, of))
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {
