@@ -3226,6 +3226,23 @@ What this changes for you:
 
 Why: a rule is to be stored as its definition, and what is stored has to run.
 
+### A view refuses an `unless` over a key that no entry can have
+
+[#2484](https://github.com/dialog-db/dialog-db/pull/2484), for [#2090](https://github.com/dialog-db/dialog-db/issues/2090).
+`(unless (?n :n/k* {?k _})) (?k = 3)` leaves nothing out, as a key is text or a keyword.
+A select, a rule and an effect refused it, and a view took it.
+
+What this changes for you:
+
+- A view with such an `unless` is refused by the check, which names the key. Take the
+  `unless` out, or correct the key.
+
+Why: an `unless` that never leaves anything out is a mistake, whichever form it stands in.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and a view stored before is read as before.
+
 ### Breaking: a peer whose directory was moved or copied opens its own spaces
 
 [#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
