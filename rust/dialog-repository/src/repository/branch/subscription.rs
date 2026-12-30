@@ -930,6 +930,25 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
     }
 }
 
+/// How many of the cells a change touched are read at once.
+const CELLS_TOGETHER: usize = 64;
+
+/// Every claim `cell` holds, each with the layer it is read from.
+async fn claims_of(
+    env: &QueryEnv<'_>,
+    cell: Selector<Constrained>,
+) -> Result<Vec<(Fact, LayerIndex)>, EvaluationError> {
+    let failed = |error| EvaluationError::Store(format!("cell read: {error}"));
+    Provider::<dialog_corpus::SelectIn<'_>>::execute(env, cell)
+        .await
+        .map_err(failed)?
+        .rows
+        .map(|row| row.and_then(|(view, layer)| Ok((view.to_owned()?, layer))))
+        .try_collect()
+        .await
+        .map_err(failed)
+}
+
 /// `asserted` and `retracted` widened to the readable change under
 /// `elected`: for each touched cell of an attribute read as
 /// single-valued, every claim the cell holds now, read through `env`,
@@ -976,18 +995,13 @@ async fn widened<'a>(
     let raw_asserted: BTreeSet<_> = asserted.iter().map(identity).collect();
     let mut have_asserted = raw_asserted.clone();
     let mut have_retracted: BTreeSet<_> = retracted.iter().map(identity).collect();
+    // No cell's read waits for another's, so they are made together.
+    let mut reads = Vec::with_capacity(cells.len());
     for (of, the) in cells {
-        let selector = Selector::new().the(the).of(of);
-        let failed = |error| EvaluationError::Store(format!("cell read: {error}"));
-        let claims: Vec<(Fact, LayerIndex)> =
-            Provider::<dialog_corpus::SelectIn<'_>>::execute(env, selector)
-                .await
-                .map_err(failed)?
-                .rows
-                .map(|row| row.and_then(|(view, layer)| Ok((view.to_owned()?, layer))))
-                .try_collect()
-                .await
-                .map_err(failed)?;
+        reads.push(claims_of(env, Selector::new().the(the).of(of)));
+    }
+    let mut reads = stream::iter(reads).buffered(CELLS_TOGETHER);
+    while let Some(claims) = reads.try_next().await? {
         let several = claims.windows(2).any(|pair| pair[0].1 != pair[1].1);
         for (claim, _) in claims {
             let key = identity(&claim);
@@ -2314,6 +2328,10 @@ where
             //
             // The discovery evaluates against the demand-recording
             // environment, so the reads it depends on join the cover.
+            // What it looks up ahead is fetched while it runs, as a full
+            // evaluation's is: it reads something of each thing a change
+            // reaches, and one after another those reads cost a round trip
+            // each on a replica that holds none of it.
             // The things a row was left out of for a value past a limit, which
             // the search did not find for it, and the rules whose missing rows
             // are of the thing that is derived again.
@@ -2329,7 +2347,8 @@ where
                 // on `QueryEnv::branches`.
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
-                    .with_demand(self.demand.clone());
+                    .with_demand(self.demand.clone())
+                    .driving(Provider::<Speculation>::execute(env, ()).await);
                 // A concept of one field that picks moves for an entity
                 // exactly when the relation it picks from does, so what
                 // a change touches is discovered over that relation, one
@@ -2431,7 +2450,7 @@ where
                 let found = affected_entities(&read, asserted, retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 });
-                let Some(entities) = found.await? else {
+                let Some(entities) = query_env.drive(found).await? else {
                     return Ok(None);
                 };
                 let before = before.get().and_then(Option::as_ref);
@@ -2447,7 +2466,8 @@ where
                 // Named env lifetime, as for a concept above.
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
-                    .with_demand(self.demand.clone());
+                    .with_demand(self.demand.clone())
+                    .driving(Provider::<Speculation>::execute(env, ()).await);
                 // One premise asked by itself moves only at the changed facts'
                 // own entities, unless a rule derives what it reads and reads
                 // others for it.
@@ -2486,7 +2506,7 @@ where
                             affected_by_body(body, &asserted, &retracted, &query_env, || {
                                 before.get_or_init(view).as_ref()
                             });
-                        let Some(entities) = found.await? else {
+                        let Some(entities) = query_env.drive(found).await? else {
                             return Ok(None);
                         };
                         let before = before.get().and_then(Option::as_ref);

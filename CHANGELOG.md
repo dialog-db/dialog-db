@@ -33,7 +33,13 @@ What this changes for you:
   own that implements `restrict` and gives neither `concept` nor `body` should
   give it: otherwise a rule that reads other entities is not followed for it.
 
-Why: a live query must answer what the same query asked anew does.
+- Following a change into other entities takes a few round trips on a replica
+  that holds none of what it reads, however many entities the change reaches. A
+  live concept query and a live `select` took one for nearly every block: ten for
+  a title that 200 documents link to, and now three, for the same blocks.
+
+Why: a live query must answer what the same query asked anew does, and reads that
+do not wait for one another are asked for together.
 
 Compatibility and migration: nothing stored changes.
 
