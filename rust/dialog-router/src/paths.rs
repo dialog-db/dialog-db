@@ -224,8 +224,9 @@ where
     Ok(kept)
 }
 
-/// The page called `name`, where `branch` declares one and a rule concludes
-/// it: a page that was taken away leaves its paths behind.
+/// The page called `name`, where `branch` declares one. A view was taken away
+/// where no rule concludes it any more, and its paths stay behind. A page that
+/// is a concept with a view of its own beside it may never have had a rule.
 async fn page<E>(branch: &Branch, name: &Entity, env: &E) -> Result<Option<Page>, RouterError>
 where
     E: Reader + StackEnv,
@@ -239,23 +240,25 @@ where
     let Some(Value::Symbol(the)) = field(&concept.is, "the") else {
         return Ok(None);
     };
+    let kind = field(&concept.is, "type").and_then(|kind| field(&kind, "record"));
+    let view = kind.and_then(|kind| field(&kind, "html")).is_some();
     let (Ok(is), Ok(concluded)) = (
         format!("{the}:").parse::<Entity>(),
         format!("on:{the}").parse::<Entity>(),
     ) else {
         return Ok(None);
     };
-    let rules = Selector::new().the(relation(CONCLUDES)?);
-    let rules = rules.is(Value::Entity(concluded));
-    if kept(branch, rules, env).await?.is_empty() {
-        return Ok(None);
+    if view {
+        let rules = Selector::new().the(relation(CONCLUDES)?);
+        let rules = rules.is(Value::Entity(concluded));
+        if kept(branch, rules, env).await?.is_empty() {
+            return Ok(None);
+        }
     }
-    let kind = field(&concept.is, "type").and_then(|kind| field(&kind, "record"));
-    let html = kind.and_then(|kind| field(&kind, "html"));
     Ok(Some(Page {
         name: name.clone(),
         concept: is,
-        view: html.is_some(),
+        view,
     }))
 }
 

@@ -191,6 +191,25 @@ async fn it_leaves_out_a_page_that_was_taken_away() -> Result<()> {
     Ok(())
 }
 
+/// A page may be a concept that no rule concludes, with the view of it apart.
+/// One the branch does not declare is no page.
+#[dialog_common::test]
+async fn it_opens_a_page_that_no_rule_concludes() -> Result<()> {
+    let paths = paths(
+        "(concept :shelf/page :the app.shelf/page :as text)
+(assert (:shelf/page :page/path '[:shelf (text ?rest)]))
+(assert (:shelf/none :page/path '[:none]))
+",
+    )
+    .await?;
+    let opened = paths.open("/shelf/a/b").expect("a page").page;
+    assert_eq!(opened.name.as_str(), "shelf/page:");
+    assert_eq!(opened.concept.as_str(), "app.shelf/page:");
+    assert!(!opened.view);
+    assert_eq!(page(&paths, "/none"), None);
+    Ok(())
+}
+
 /// The most literal path wins, whichever was written first.
 #[dialog_common::test]
 async fn it_opens_the_most_literal_path() -> Result<()> {
