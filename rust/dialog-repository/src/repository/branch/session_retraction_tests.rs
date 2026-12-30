@@ -276,7 +276,7 @@ async fn replaced_beside_the_overlay<S: PeerSpace>(
 }
 
 /// A rule copying the `doc/title` it reads in `layer`, or in every layer
-/// for `None`, into `doc/copy` in the primary.
+/// for `None`, into `doc/copy` in the primary, where it is not there.
 fn copy_rule(layer: Option<&Entity>) -> Result<InductiveRule> {
     let mut title = json!({ "the": "doc/title", "as": "text:" });
     if let Some(layer) = layer {
@@ -291,6 +291,13 @@ fn copy_rule(layer: Option<&Entity>) -> Result<InductiveRule> {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "copy" } }
+            }
+        }],
+        "unless": [{
+            "assert": { "with": { "copy": { "the": "doc/copy", "as": "text:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "copy": { "?": { "name": "copy" } }
             }
         }]
     }))?)

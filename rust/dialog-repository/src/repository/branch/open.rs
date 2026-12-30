@@ -94,6 +94,7 @@ impl OpenBranch {
             routes: held.routes(),
         };
         branch.load_dropped();
+        branch.load_held_nowhere();
         // From here on a miss of this repository's blocks through `env`
         // hydrates from what the branch tracks, for as long as a handle of
         // it is open.

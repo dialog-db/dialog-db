@@ -217,36 +217,16 @@ impl Provider<List> for FileSystem {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::super::native::slow;
+    use super::super::native::slow::{self, give_up};
     use super::*;
     use crate::helpers::{unique_did, unique_name};
     use crate::resource::Resource;
     use dialog_effects::memory::Version;
     use dialog_effects::prelude::*;
     use dialog_effects::storage::{Directory, Location as StorageLocation};
-    use std::future::poll_fn;
     use std::path::PathBuf;
-    use std::pin::pin;
-    use std::task::Poll;
     use std::time::Duration;
     use tokio::time::sleep;
-
-    /// Poll `future` up to `polls` times, then drop it where it stands.
-    async fn give_up<T>(future: impl Future<Output = T>, polls: usize) -> Option<T> {
-        let mut future = pin!(future);
-        let mut polled = 0;
-        poll_fn(|cx| match future.as_mut().poll(cx) {
-            Poll::Ready(answer) => Poll::Ready(Some(answer)),
-            Poll::Pending => {
-                polled += 1;
-                match polled < polls {
-                    true => Poll::Pending,
-                    false => Poll::Ready(None),
-                }
-            }
-        })
-        .await
-    }
 
     /// A write is given up at each of its steps, over a file system that takes
     /// a while to finish it, and another write follows. What the second one

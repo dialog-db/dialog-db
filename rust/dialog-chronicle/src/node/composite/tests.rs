@@ -68,7 +68,7 @@ fn key_of(form: Form, fact: &Fact, manifest: &Manifest) -> Key {
         Form::Attribute => AttributeKey::from_fact(fact, manifest).0,
         Form::Value => ValueKey::from_fact(fact, manifest).0,
         Form::History => history_key(&version(1), &fact.of, &fact.the, &fact.is, manifest),
-        Form::Coverage => coverage_key(&version(1), &fact.of, &fact.the, &fact.is),
+        Form::Coverage => coverage_key(&version(1), &fact.of, &fact.the, &fact.is, manifest),
     }
 }
 
