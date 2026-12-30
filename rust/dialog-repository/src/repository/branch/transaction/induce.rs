@@ -3128,8 +3128,7 @@ impl<'a> Dispatch<'a> {
         while let Some(row) = rows.try_next().await.map_err(probed)? {
             let standing = Standing::new(row.first_standing());
             let Fact { of, is, .. } = row.to_owned().map_err(probed)?;
-            let Value::Bytes(body) = is else { continue };
-            if of != *rule || judge_body(rule, &body).is_err() {
+            if of != *rule || judge_body(rule, &is).is_err() {
                 continue;
             }
             since = Some(match since {
@@ -3355,8 +3354,9 @@ impl<'a> Dispatch<'a> {
             let Premise::Assert(Proposition::Concept(query)) = premise else {
                 continue;
             };
-            let marked = self.transients(&commands_of(query), overlay, env).await?;
-            if !marked.contains(&true) {
+            let marked = self.transients(&commands_of(query), overlay, env).await;
+            let marked: Result<Vec<bool>, _> = marked.into_iter().collect();
+            if !marked?.contains(&true) {
                 continue;
             }
             let planned = || {

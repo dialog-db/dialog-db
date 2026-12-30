@@ -234,7 +234,7 @@ async fn places(
     let identity = rule.identity();
     let mut probes = concludes(rule);
     probes.retain(|(the, _)| *the != derives_attr());
-    probes.push((SOURCE.clone(), Value::Bytes(rule.encode())));
+    probes.push((SOURCE.clone(), rule.stored()));
     let found = try_join_all(
         probes
             .into_iter()
@@ -256,8 +256,7 @@ async fn places(
     .await?;
     let of_it = |bodies: Vec<(Relation, Entity, Value)>| {
         bodies.iter().any(|(_, _, is)| {
-            matches!(is, Value::Bytes(bytes)
-                if matches!(Decoded::read(bytes), Read::Rule(held) if held.identity() == identity))
+            matches!(Decoded::read(is), Read::Rule(held) if held.identity() == identity)
         })
     };
     let mut places = vec![identity.clone()];

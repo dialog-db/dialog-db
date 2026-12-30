@@ -23,7 +23,7 @@ use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::text::named;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::TERMS_FORMAT;
-use dialog_query::rule::DeduceDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term, TypeError};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;

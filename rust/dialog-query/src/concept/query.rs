@@ -1111,6 +1111,7 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
+            let partial = descent.is_partial();
             // The rules may be a round trip away, and what is stored is read
             // whichever they are: it is set out on meanwhile.
             let rules = async {
@@ -1122,7 +1123,7 @@ impl ConceptQuery {
                 }
                 rules().await
             };
-            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), env);
+            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), partial, env);
             let (rules, under_way) = setting_out(rules, stored).await;
             let mut rules = rules?;
             let Some(query) = app.as_ref() else {
@@ -1623,12 +1624,14 @@ impl ConceptQuery {
 
     /// The stored facts that this read of one relation reads for `row`,
     /// whatever rules there are beside them. `None` for a read of more than one
-    /// relation, and for one that picks.
+    /// relation, and for one that picks. Its rows may be left before the last
+    /// where it is `partial`.
     fn stored<'a, Env>(
         &self,
         row: &Match,
         ranges: Option<&Ranges>,
         narrowing: Option<&ConceptNarrowing>,
+        partial: bool,
         env: &'a Env,
     ) -> Option<Pin<Box<dyn Selection + 'a>>>
     where
@@ -1646,7 +1649,7 @@ impl ConceptQuery {
             return None;
         };
         let row = extract_parameters(row, &seeds).ok()?;
-        Some(scan.as_ref().clone().scan(env, stream::iter([Ok(row)])))
+        Some(scan.as_ref().clone().scan(env, stream::iter([Ok(row)]), partial))
     }
 
     /// The one range of stored facts that answers this read of an attribute
