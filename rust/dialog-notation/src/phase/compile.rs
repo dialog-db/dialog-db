@@ -1467,6 +1467,49 @@ mod tests {
     use crate::parse::parse;
     use dialog_query::rule::DeductiveRuleDescriptor;
 
+    /// Of the rules that read a rule, only those that its new text comes to
+    /// are laid out again: an edit costs nothing for each of the others.
+    #[dialog_common::test]
+    fn it_lays_out_only_the_rules_an_edit_comes_to() -> Result<(), Error> {
+        let mut analyzer = crate::Analyzer::new()?;
+        let mut document = String::new();
+        for name in ["a", "b", "c", "d"] {
+            document += &format!(
+                "(concept :{name}/value :the app.{name}/value :as any)
+                 (concept :{name}/of :the app.{name}/of :as entity)"
+            );
+        }
+        // `b` and `c` read `a`, `d` reads `c`.
+        document += "(concept :a/name :the app.a/name :as text)
+            (rule (deduce (?x :a/value {:r (distinct ?t)}))
+              (?x :a/name _) (?i :a/of ?x) (?i :a/name ?t))";
+        for (name, read) in [("b", "a"), ("c", "a"), ("d", "c")] {
+            document += &format!(
+                "(rule (deduce (?x :{name}/value {{:r (distinct ?t) :up ?v}}))
+                   (?x :{name}/of ?o) (?o :{read}/value ?v)
+                   (?i :a/of ?x) (?i :a/name ?t))"
+            );
+        }
+        let checked = crate::check::check(&analyzer, &document);
+        assert_eq!(checked.refusals().next(), None);
+        analyzer.applied(&checked);
+        let shapes = analyzer.shapes();
+        assert_eq!(shapes.len(), 4);
+
+        let after = |premise: &str| -> Vec<String> {
+            let premises = crate::parse_document(premise).trees;
+            let known = without("app.a/value", &premises, shapes);
+            known.into_keys().collect()
+        };
+        assert_eq!(after("(?y :app.a/value _)"), Vec::<String>::new());
+        assert_eq!(after("(?y :app.b/value ?v)"), ["app.b/value"]);
+        assert_eq!(
+            after("(?y :app.d/value ?v)"),
+            ["app.c/value", "app.d/value"]
+        );
+        Ok(())
+    }
+
     /// The check refuses a rule whose stored body is another rule's, or no
     /// rule's, and takes one whose body is its own.
     #[dialog_common::test]
