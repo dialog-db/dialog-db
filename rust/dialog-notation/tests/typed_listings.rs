@@ -131,8 +131,9 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
 }
 
 /// A listing filters, whatever the claims of the attribute: another claim
-/// that lists more stores a case the first does not, which a bare read
-/// answers and the listing does not.
+/// that lists more stores a case the first does not, which a read through the
+/// first answers no more than one that writes the listing, and a read through
+/// a concept of `any` answers.
 #[dialog_common::test]
 async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -140,7 +141,10 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
         "(concept :x/a :the xyz.x/a :as [:done :todo])",
         "(concept :out/v :the xyz.out/v :as any)",
         "(concept :out/w :the xyz.out/w :as any)",
-        "(rule (deduce (?t :out/v* ?v)) (?t :x/a* ?v))",
+        "(concept :out/u :the xyz.out/u :as any)",
+        "(concept :x/every :the xyz.x/a :as any)",
+        "(rule (deduce (?t :out/v* ?v)) (?t :x/every* ?v))",
+        "(rule (deduce (?t :out/u* ?v)) (?t :x/a* ?v))",
         "(rule (deduce (?t :out/w* ?v)) (?t :x/a* ([:done :todo] ?v)))",
         "(concept :x/b :the xyz.x/a :as [:done :huge])",
         "(assert (t:1 :x/b* :huge))",
@@ -153,6 +157,8 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     assert_eq!(bare, ["(t:1 :out/v* :done)", "(t:1 :out/v* :huge)"]);
     for asked in [
         "(select (?t :out/w* ?v))",
+        "(select (?t :out/u* ?v))",
+        "(select (?t :x/a* ?v))",
         "(select (?t :x/a* ([:done :todo] ?v)))",
     ] {
         let answers = notebook.submit(asked).await?.0;
@@ -330,6 +336,54 @@ fn it_refuses_a_listing_that_cannot_hold() -> Result<()> {
         said.push(refused);
     }
     assert_eq!(said[0], said[1], "the order of the premises is not said");
+    Ok(())
+}
+
+/// Where every read of a variable may be missing, listings that share no case
+/// still share that: a subject that has none of them is a match, and one that
+/// has one is not. In any order of the premises, for two listings and three.
+#[dialog_common::test]
+async fn it_matches_what_is_missing_from_listings_that_share_no_case() -> Result<()> {
+    let mut notebook = open(&[
+        "(concept :m/ab :the xyz.m/a :as [:a :b])
+         (concept :m/cd :the xyz.m/c :as [:c :d])
+         (concept :m/ef :the xyz.m/e :as [:e :f])",
+        "(assert (s:none :c/text \"none\"))",
+        "(assert (s:one :c/text \"one\"))",
+        "(assert (s:one :m/ab :a))",
+        "(assert (s:two :c/text \"two\"))",
+        "(assert (s:two :m/ab :b))",
+        "(assert (s:two :m/cd :c))",
+    ])
+    .await?;
+    let reads = [
+        "(?s :m/ab* (option ?v))",
+        "(?s :m/cd* (option ?v))",
+        "(?s :m/ef* (option ?v))",
+    ];
+    for order in [
+        vec![0, 1],
+        vec![1, 0],
+        vec![0, 1, 2],
+        vec![2, 1, 0],
+        vec![1, 2, 0],
+    ] {
+        let body: Vec<&str> = order.iter().map(|at| reads[*at]).collect();
+        let body = body.join(" ");
+        let selected = notebook
+            .submit(&format!("(select (?s :c/text ?u) {body})"))
+            .await?
+            .0;
+        assert_eq!(selected, ["(s:none :c/text \"none\")"], "{body}");
+    }
+    notebook
+        .submit(
+            "(rule (deduce (?s :out/v* ?u))
+                 (?s :c/text ?u) (?s :m/ab* (option ?v)) (?s :m/cd* (option ?w)) (?v = ?w))",
+        )
+        .await?;
+    let derived = notebook.submit("(select (?s :out/v* ?u))").await?.0;
+    assert_eq!(derived, ["(s:none :out/v* \"none\")"]);
     Ok(())
 }
 
