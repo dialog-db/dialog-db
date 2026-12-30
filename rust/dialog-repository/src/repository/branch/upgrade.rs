@@ -198,8 +198,7 @@ use dialog_query::migration::{
     EarlierReads, Rewritten, Unmapped, concept_identity_v0, concept_identity_v1,
     concept_identity_v1_of, holds_single_float, rewrite_body,
 };
-use dialog_query::rule::body::BodyError;
-use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
+use dialog_query::rule::body::{BodyError, Stamp, TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
