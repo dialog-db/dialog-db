@@ -15,6 +15,8 @@ mod left_rule_migration;
 #[cfg(test)]
 mod migration;
 #[cfg(test)]
+mod named_key_migration;
+#[cfg(test)]
 mod oracle;
 #[cfg(test)]
 mod pick_migration;
