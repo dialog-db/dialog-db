@@ -223,9 +223,10 @@ pub(crate) fn look_ahead<'a>(
     env: &'a Erased<'a>,
 ) -> Resume<'a, ()> {
     Resume::later(async move {
-        let line = QueryEnv::over(composite, overlay, env).keeping_judged();
         let primary = memory_layer();
         let layer = staged.layer().unwrap_or(&primary);
+        let held = composite.memory(layer).is_some();
+        let line = QueryEnv::over(composite, overlay, env).keeping_judged();
         let line = &line;
         let bodies = &Box::pin(bodies_read(line)).shared();
         let parent = async {
@@ -246,10 +247,9 @@ pub(crate) fn look_ahead<'a>(
                 continue;
             }
             cells.push(Resume::later(async move {
-                if staged.layer().is_some() {
-                    // The commit reads the cell last, past its rounds: the
-                    // rules are here in time where they are asked for once
-                    // it is known that they matter.
+                if held {
+                    // The cell of a memory layer is held: whether the rules
+                    // matter is known with no wait.
                     asks_rules(line, the, of, change, layer).await?;
                 } else {
                     let asks = async {
