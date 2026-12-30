@@ -15,6 +15,7 @@
 - [Queries](./queries.md)
 - [Commands](./commands.md)
 - [The View](./view.md)
+- [Pages by Address](./routes.md)
 - [Sharing the List](./sharing.md)
 - [Layers](./layers.md)
 - [Channels](./channels.md)

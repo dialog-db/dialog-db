@@ -923,6 +923,43 @@ What this changes for you:
 
 Why: what a rule answers does not depend on which program wrote it.
 
+### A page has an address: the crate `dialog-router`
+
+[#2566](https://github.com/dialog-db/dialog-db/pull/2566), for
+[#2501](https://github.com/dialog-db/dialog-db/issues/2501).
+
+`dialog-router` says which page of a space an address opens. A page and its
+path are one form:
+
+```clj
+(view/route (?tab :notes/page ?view)
+  (?tab :route/path [:notes (entity ?note)])
+  (?note :note/title ?title)
+  (?view = [:h1 ?title]))
+```
+
+What this changes for you:
+
+- An embedder that wants addresses adds the crate, applies its `DOCUMENT` to the
+  space once, and asks `Paths::of(branch, env)` and `Paths::open(address)`. One
+  that doesn't sees no change.
+- A path is one flat list of what stands between the slashes. `?day` takes one
+  part, a variable with a type a whole value of it, slashes included,
+  `(entity ?note)` or `(text ?name)`, `... ?rest` takes the parts that are left,
+  and a text stands beside its neighbours with no slash,
+  `[?item "@" ?model]`. The most literal path wins, then the one stored later.
+- A route without a path, or with two, is refused where it is written.
+
+Why: each embedder wrote its own patterns as text, apart from the page they led
+to, and matched them with code of its own.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten. A space whose pages use the form holds three new
+relations, `router.dialog/path`, `router.dialog/route` and, in the
+session alone, `router.dialog/at`. A release without the crate syncs them
+as any other facts.
+
 ### A fact about a keyword is accepted in a later document
 
 [#2528](https://github.com/dialog-db/dialog-db/pull/2528), for [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
