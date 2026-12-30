@@ -2087,6 +2087,9 @@ What this changes for you:
   One that knew the rule before it could take it, and answered an empty list.
 - One that reads its own value and builds none of these takes the place of the
   rule before it. Some were refused where that rule was known.
+- A rule saved again with a variable renamed is the same rule and stays stored.
+  To rename it back in the same session warns, as the first rename does, that the
+  rule supersedes the one before it.
 
 Why: a rule's identity follows from its text and the concepts in scope, so that
 one rule is one everywhere.
