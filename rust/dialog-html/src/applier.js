@@ -228,14 +228,27 @@ export function mount(root, fire) {
       sent.some(({ target, texts }) => target === held || texts.has(held)));
   }
 
-  /** Give `element` its attributes, and what it holds with them unless `kept`. */
-  function attributes(element, given, kept = false) {
-    write(element, given, kept);
+  /**
+   * Give `element` its attributes, and what it holds with them unless `kept`.
+   * `before` is what the host last said they are, empty of a new element.
+   */
+  function attributes(element, given, before, kept = false) {
+    write(element, given, before, kept);
     if (element.hasAttribute(UNSAVED) && element.value === says(element)) mark(element, false);
   }
 
-  function write(element, given, kept) {
+  /** Whether `name` says what a control holds, which is the host's to say. */
+  function holds(element, name) {
+    return ["INPUT", "TEXTAREA", "SELECT", "OPTION"].includes(element.tagName)
+      && ["value", "checked", "selected"].includes(name);
+  }
+
+  function write(element, given, before, kept) {
+    // One the host says again as it did is not written: what a script of the
+    // page made of it since stays.
+    const said = new Map(before);
     for (const [name, value] of given) {
+      if (said.has(name) && said.get(name) === value && !holds(element, name)) continue;
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }
@@ -314,7 +327,7 @@ export function mount(root, fire) {
         const [said, says] = [before.told.get(old.get(was)), told.get(id)];
         nodes.set(id, was);
         if (said.said !== says.said) {
-          if (says.given) attributes(was, says.given, awaited(was));
+          if (says.given) attributes(was, says.given, said.given, awaited(was));
           else was.textContent = says.text;
         }
         bind(id, was, says.events);
@@ -481,14 +494,15 @@ export function mount(root, fire) {
       ? root.ownerDocument.createElementNS(SVG, tag)
       : root.ownerDocument.createElement(tag);
     nodes.set(id, element);
-    attributes(element, given);
+    attributes(element, given, []);
     bind(id, element, events);
   }
 
   function set(id, node) {
     const held = nodes.get(id);
     if (!held) throw new Error(`no node ${id} to set`);
-    told.set(id, { ...saying(node), row: told.get(id).row });
+    const before = told.get(id);
+    told.set(id, { ...saying(node), row: before.row });
     if ("Text" in node) {
       held.textContent = node.Text;
       return;
@@ -499,7 +513,7 @@ export function mount(root, fire) {
     if ((held.namespaceURI === SVG) !== svg) {
       throw new Error(`node ${id} is not in the namespace its Set says`);
     }
-    attributes(held, node.Element.attributes);
+    attributes(held, node.Element.attributes, before.given);
     unseen.delete(held);
     bind(id, held, node.Element.events);
   }

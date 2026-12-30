@@ -1070,14 +1070,7 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        let branch = self.commit.line;
-        let names = CellBeside {
-            owed: branch.owed(),
-            mark: branch.induction_cell(),
-            base: branch.revision().map(|head| head.tree),
-            env,
-        };
-        let staging: Untyped<'_, _> = Box::pin(self.commit.stage(Some(&names), env));
+        let staging: Untyped<'_, _> = Box::pin(self.commit.stage_to_publish(env));
         let batch = staging.await?;
         batch.publish().perform(env).await
     }
@@ -1186,6 +1179,46 @@ impl TransactionCommit<&Branch> {
         batch.snapshot.stage_on(branch);
         batch.read_session();
         Ok(batch)
+    }
+
+    /// Stage the commit for a caller that publishes it at once. What its rules
+    /// ran over is written beside its blocks, and the publish then has only the
+    /// head and the watermark to write.
+    pub(crate) async fn stage_to_publish<Env>(
+        self,
+        env: &Env,
+    ) -> Result<TransactionBatch, CommitError>
+    where
+        Env: Provider<BlobSize>
+            + Provider<BlobImport>
+            + Provider<Get>
+            + Provider<BlobRead>
+            + Provider<Put>
+            + Provider<Import>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<Resolve>
+            + Provider<Publish>
+            + Provider<Identify>
+            + Provider<Attest>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let branch = self.line;
+        let names = CellBeside {
+            owed: branch.owed(),
+            mark: branch.induction_cell(),
+            base: branch.revision().map(|head| head.tree),
+            env,
+        };
+        Box::pin(self.stage(Some(&names), env)).await
     }
 
     /// [`perform`](Self::perform), without handing the batch its branch: a
@@ -2081,8 +2114,8 @@ pub(in crate::repository::branch) fn refuse_unwritable_value(
 /// Asked to `tell`, it puts there what it found of the facts the link's own
 /// writes retract, once it has minted them.
 ///
-/// Where the link woke or installed a rule, `names` is told the revision it mints beside
-/// its blocks: that of a link published at once, not of one staged, which may
+/// Where the link woke or installed a rule, or is the first of its branch, `names`
+/// is told the revision it mints beside its blocks: that of a link published at once, not of one staged, which may
 /// never be a head.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn mint_link<Env>(
@@ -2469,6 +2502,7 @@ where
                     state: stack.map(|stack| &*stack.state),
                     asleep,
                     declarations: written.declarations(),
+                    sent: &dispatched,
                     restates: written.restates(),
                     report: written.report(),
                 },
@@ -2724,17 +2758,19 @@ where
                     .map(|deferred| (deferred, &mut aside)),
                 rebuild: None,
                 keeps_level: false,
-                entry: names.filter(|_| writes).map(|names| Before {
-                    names,
-                    owing: owing.clone(),
-                    wrote: durables
-                        .iter()
-                        .filter_map(|stood| {
-                            let revision = stood.revision.as_ref()?;
-                            Some((stood.layer.clone(), revision.tree.clone()))
-                        })
-                        .collect(),
-                }),
+                entry: names
+                    .filter(|names| writes || names.inherits())
+                    .map(|names| Before {
+                        names,
+                        owing: owing.clone(),
+                        wrote: durables
+                            .iter()
+                            .filter_map(|stood| {
+                                let revision = stood.revision.as_ref()?;
+                                Some((stood.layer.clone(), revision.tree.clone()))
+                            })
+                            .collect(),
+                    }),
             }
             .perform(env, |_, _| line)
         ),

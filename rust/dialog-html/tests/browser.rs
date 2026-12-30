@@ -3301,6 +3301,122 @@ fn element(tag: &str, attributes: serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "Element": { "tag": tag, "attributes": attributes, "events": [] } })
 }
 
+/// What a page's script sets on an element stays until the host gives that
+/// attribute another value: a `Set` writes only what differs from what the
+/// host said last, in the `Create` or in the `Set` before, a value taken away
+/// too.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_leaves_what_a_script_set_until_the_host_says_another_value() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let row = |class: &str, title: Option<&str>, hidden: Option<&str>| {
+        element(
+            "div",
+            serde_json::json!([["class", class], ["title", title], ["hidden", hidden]]),
+        )
+    };
+    let set = |node| page.apply(serde_json::json!([{ "Set": { "id": 0, "node": node } }]));
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": row("row", Some("one"), None) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let div = page.at("div")?;
+    div.set_attribute("class", "row open")?;
+    div.set_attribute("hidden", "")?;
+
+    set(row("row", Some("two"), None))?;
+    assert_eq!(div.get_attribute("title").as_deref(), Some("two"));
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row open"));
+    assert!(
+        div.has_attribute("hidden"),
+        "the host said nothing new of it"
+    );
+
+    set(row("row", None, None))?;
+    assert!(!div.has_attribute("title"), "taken away by the host");
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row open"));
+
+    set(row("row done", None, None))?;
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row done"));
+    div.set_attribute("class", "row done open")?;
+    set(row("row done", Some("three"), None))?;
+    assert_eq!(
+        div.get_attribute("class").as_deref(),
+        Some("row done open"),
+        "compared with the last `Set`, not with the `Create`"
+    );
+    set(row("row", Some("three"), None))?;
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row"));
+    Ok(())
+}
+
+/// The same of a row kept where the stream starts over: only what differs from
+/// the stream before is written, and a `Set` that follows is compared with what
+/// the new stream drew.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_leaves_what_a_script_set_on_a_row_a_new_stream_draws() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let row = |class: &str, title: &str| {
+        element(
+            "div",
+            serde_json::json!([["class", class], ["title", title]]),
+        )
+    };
+    let drawn = |node: serde_json::Value| {
+        serde_json::json!([
+            { "Begin": { "version": 5 } },
+            { "Create": { "id": 0, "node": node, "row": "a" } },
+            { "Place": { "id": 0, "parent": null, "before": null } },
+        ])
+    };
+    page.apply(drawn(row("row", "one")))?;
+    let div = page.at("div")?;
+    div.set_attribute("class", "row open")?;
+
+    page.apply(drawn(row("row", "two")))?;
+    assert!(page.at("div")?.is_same_node(Some(&div)));
+    assert_eq!(div.get_attribute("title").as_deref(), Some("two"));
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row open"));
+
+    page.apply(drawn(row("row done", "two")))?;
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row done"));
+    div.set_attribute("class", "row done open")?;
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": row("row done", "three") } }
+    ]))?;
+    assert_eq!(div.get_attribute("title").as_deref(), Some("three"));
+    assert_eq!(div.get_attribute("class").as_deref(), Some("row done open"));
+    Ok(())
+}
+
+/// What a control holds stays the host's to say with every `Set`: a value it
+/// says again is what the field shows, though a script wrote over it.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_says_again_what_a_control_holds() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let field = |title: &str| {
+        element(
+            "input",
+            serde_json::json!([["value", "milk"], ["title", title]]),
+        )
+    };
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": field("one") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+    input.set_attribute("value", "scripted")?;
+    input.set_value("typed");
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": field("two") } }]))?;
+    assert_eq!(input.value(), "milk");
+    assert_eq!(input.get_attribute("value").as_deref(), Some("milk"));
+    Ok(())
+}
+
 /// `Begin` names the version: a stream in another is refused whole,
 /// nothing of it applied, and one in this version empties the root and
 /// forgets every node it held.
