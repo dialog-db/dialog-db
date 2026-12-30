@@ -2019,8 +2019,17 @@ impl Type {
         meet: fn(Primitive, Primitive) -> Option<Primitive>,
     ) -> Option<Type> {
         let p = meet(self.primitive_part(), other.primitive_part())?;
+        // A refinement says nothing of a value that is missing.
+        if p == Primitive::NOTHING {
+            return Some(Type::nothing());
+        }
         let refinement = match (self.refinement(), other.refinement()) {
-            (Some(a), Some(b)) => Some(a.meet(b)?),
+            (Some(a), Some(b)) => match a.meet(b) {
+                Some(met) => Some(met),
+                // No value satisfies both, but where each may be missing
+                // that is in both.
+                None => return p.contains_nothing().then(Type::nothing),
+            },
             (Some(r), None) | (None, Some(r)) => Some(r.clone()),
             (None, None) => None,
         };
@@ -2486,6 +2495,29 @@ mod tests {
             Some(Type::from(ValueType::String)),
             "an empty prefix is no refinement"
         );
+    }
+
+    /// Two refinements that no value satisfies leave nothing in both types,
+    /// but where each admits a missing value that is in both. The order they
+    /// are met in is not told, nor what a third refines.
+    #[dialog_common::test]
+    fn refinements_that_exclude_each_other_meet_where_both_may_be_missing() {
+        let named = |prefix: &str| Type::from(ValueType::Entity).with_prefix(prefix).unwrap();
+        let (a, b, c) = (named("a:"), named("b:"), named("c:"));
+        let missing = |it: &Type| it.clone().optional();
+        for meet in [Type::intersect, Type::meet_values] {
+            assert_eq!(meet(&a, &b), None);
+            assert_eq!(meet(&missing(&a), &b), None);
+            assert_eq!(meet(&a, &missing(&b)), None);
+            let met = meet(&missing(&a), &missing(&b));
+            assert_eq!(met, Some(Type::nothing()));
+            assert_eq!(meet(&missing(&b), &missing(&a)), met);
+            for third in [&a, &b, &c] {
+                let third = missing(third);
+                assert_eq!(meet(&Type::nothing(), &third), met);
+                assert_eq!(meet(&third, &Type::nothing()), met);
+            }
+        }
     }
 
     /// The meet of two refined types takes the stronger prefix;
