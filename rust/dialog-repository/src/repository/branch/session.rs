@@ -303,6 +303,15 @@ impl Composite {
         }
     }
 
+    /// Read each durable layer as a query does
+    /// ([`DurableLayer::read`]): at its tree also where a commit missed a
+    /// block of it.
+    pub(crate) fn read_missed(&mut self, durables: &[DurableLayer]) {
+        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
+            *source = durable.read();
+        }
+    }
+
     /// Read none of `layers`, durable layers of a stack's composite: as the
     /// stack does once it holds them no more.
     pub(crate) fn drop_durables(&mut self, layers: &[Entity]) {
@@ -536,7 +545,7 @@ impl<'a> QueryLayer<'a> {
                     .map(|_| None)
                     .chain(durables.layers().iter().cloned().map(Some))
                     .collect();
-                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::read));
                 names
             }
             _ => Vec::new(),
