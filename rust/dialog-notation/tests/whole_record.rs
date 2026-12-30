@@ -350,7 +350,7 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
                 ("deduce", "(rule (deduce (?x :OUT ?v)) READ)"),
                 (
                     "induce",
-                    "(induce {:when #{READ} :assert #{(?x :OUT ?v)}} @name :app.n/i)",
+                    "(induce {:when #{READ (unless (?x :OUT _))} :assert #{(?x :OUT ?v)}} @name :app.n/i)",
                 ),
                 (
                     "effect",
