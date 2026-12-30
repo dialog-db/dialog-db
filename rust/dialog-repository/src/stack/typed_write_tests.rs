@@ -888,8 +888,9 @@ async fn writes_over_a_peers<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) 
         ours.push().perform(env).await?;
         theirs.refresh(env).await?;
         for branch in [&ours, &theirs] {
-            let query = branch.query().select(read("any", None)?);
-            let rows: Vec<PremiseRow> = query.perform(env).try_vec().await?;
+            let query = branch.query();
+            let read = query.select(read("any", None)?).perform(env);
+            let rows: Vec<PremiseRow> = read.try_vec().await?;
             assert_eq!(values(&rows), from_ref(&one), "over {other:?}");
         }
     }
