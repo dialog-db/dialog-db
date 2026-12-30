@@ -24,8 +24,10 @@ pub mod rules;
 mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
-pub use rules::{ConceptRules, Exact, Installed};
+pub use rules::{ConceptRules, Exact, Installed, RuleSource};
+use rules::{Rank, Ranks, newer_ranked};
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::iter;
 
@@ -35,9 +37,9 @@ use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
-use crate::matching;
+use crate::matching::{self, by_places};
 use crate::pattern::{self, Pattern};
-use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
+use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
@@ -58,9 +60,10 @@ use crate::{
     Requirement, Schema, Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
+use dialog_corpus::selector::Constrained;
+use dialog_corpus::{Holding, LayerId, Lookahead, Selector, encode_value_owned};
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, try_join};
+use futures_util::future::{Either, FutureExt, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -87,10 +90,12 @@ use std::task::{Context, Poll};
 fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
     let mut matched = Match::for_scope_of(source);
 
-    // A number written out, a constant here or one the caller's row holds
-    // written, enters the scope written: compared by the number it is
-    // wherever a read in the scope meets it (#1145). It is bound after the
-    // rest, into a frame of its own, which a scope of none never makes.
+    // A number written out enters the scope bound, as one tied to a
+    // variable does: each read in the scope meets it by what its own type
+    // reads (#1592). A decimal written with its places, a constant here or
+    // one the caller's row holds written, enters written: every read meets
+    // it through those places (R69). It is bound after the rest, into a
+    // frame of its own, which a scope of none never makes.
     let mut writes = false;
     let holds = source.writes();
     for (param_name, user_param) in terms.iter() {
@@ -110,9 +115,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
                 }
                 matched.bind_param(param_name, source, name)?;
             }
-            Term::Constant(
-                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
-            ) => writes = true,
+            Term::Constant(value) if by_places(value) => writes = true,
             Term::Constant(value) => {
                 matched.bind_variable(param_name, None, value.clone())?;
             }
@@ -122,7 +125,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     if writes {
         matched.bind_written(terms.iter().filter_map(|(param_name, term)| {
             let value = match term {
-                Term::Constant(value) if value.data_type().is_number() => value.clone(),
+                Term::Constant(value) if by_places(value) => value.clone(),
                 Term::Variable {
                     name: Some(name), ..
                 } if source.written(name) => source.value_of(name)?.clone(),
@@ -227,9 +230,11 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
         .map(Kind::from)
 }
 
-/// The number written out that `row`, a caller of a read over `terms`, asks
-/// its attribute for, if any: it is met by the number stored or concluded,
-/// not by what the field's type reads that as ([`matching::Asked`]).
+/// The decimal written with its places that `row`, a caller of a read over
+/// `terms`, asks its attribute for, if any: it is met by the number stored or
+/// concluded, read through those places, not by what the field's type reads
+/// that as ([`matching::Asked`]). Any other number is met by what the type
+/// reads (#1592).
 fn written_out(terms: &Parameters, row: &Match) -> Option<Value> {
     written_as(terms.get(ConceptDescriptor::VALUE)?, row)
 }
@@ -243,7 +248,7 @@ fn written_as(term: &Term<Any>, row: &Match) -> Option<Value> {
         } if row.written(name) => row.value_of(name)?,
         Term::Variable { .. } => return None,
     };
-    value.data_type().is_number().then(|| value.clone())
+    by_places(value).then(|| value.clone())
 }
 
 /// `value` as `kind` reads it, in place, as a scan reads a stored
@@ -655,6 +660,10 @@ impl ConceptQuery {
     /// an entity. A constant written bare reads as the first type its
     /// payload fits, so it may name the field's value under another type,
     /// which no claim of the field would match.
+    ///
+    /// A natural past the greatest `i64` stays the natural it is under an
+    /// `integer` field: a stored body holds no integer that wide, and the
+    /// field's type reads the one number either way.
     pub fn conformed(mut self) -> Self {
         let mut conformed = Vec::new();
         for (name, term) in self.terms.iter() {
@@ -672,12 +681,48 @@ impl ConceptQuery {
             };
             if let Some(kind) = kind {
                 let fitted = value.clone().conform(kind);
+                if matches!(fitted, Value::SignedInt(integer) if i64::try_from(integer).is_err()) {
+                    continue;
+                }
                 if &fitted != value || matches!(kind, Type::DecimalPlaces(_)) {
                     conformed.push((name.clone(), fitted));
                 }
             }
         }
         for (name, value) in conformed {
+            self.terms.insert(name, Term::Constant(value));
+        }
+        self
+    }
+
+    /// This application with each number written out that its field, a
+    /// `float`, does not hold exactly as the float nearest it: what the
+    /// field reads the stored number as, so that `9007199254740993` finds
+    /// the one stored (#1592). For evaluation alone. A rule keeps the
+    /// number it was written with, which is part of its identity.
+    pub(crate) fn asking_floats(mut self) -> Self {
+        let mut nearest = Vec::new();
+        for (name, term) in self.terms.iter() {
+            let Term::Constant(value) = term else {
+                continue;
+            };
+            if !value.data_type().is_number() || by_places(value) {
+                continue;
+            }
+            let Some(kind) = (self.predicate.with().iter())
+                .find(|(field, _)| field == name)
+                .and_then(|(_, field)| field.content_type())
+                .filter(|kind| kind.storage() == Type::Float)
+            else {
+                continue;
+            };
+            if let Some(read) = value.clone().viewed_as(kind)
+                && !read.same_number(value)
+            {
+                nearest.push((name.clone(), read));
+            }
+        }
+        for (name, value) in nearest {
             self.terms.insert(name, Term::Constant(value));
         }
         self
@@ -954,7 +999,7 @@ impl ConceptQuery {
     {
         if !self.terms.has_shapes() {
             let narrowing = self.narrowed_to_shapes(narrowing);
-            return self.conformed().evaluate_erased(
+            return self.conformed().asking_floats().evaluate_erased(
                 Box::pin(selection),
                 env,
                 false,
@@ -987,6 +1032,7 @@ impl ConceptQuery {
         let narrowing = query.narrowed_to_shapes(narrowing);
         query
             .conformed()
+            .asking_floats()
             .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
@@ -1367,16 +1413,15 @@ impl ConceptQuery {
                     let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
                     app.read_each_row(rules, rows, env, ranges, narrowing, descent)
                 } else {
-                    let plan = app.ranged_plan(
-                        &rules,
-                        &seeds,
-                        &first,
-                        &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
-                        narrowing.as_deref(),
-                    );
-                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
-                    let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    let bounds = app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen);
+                    if bounds.is_empty() {
+                        let plan = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+                        let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                        let rows = stream::iter([Ok(first)]).chain(selection);
+                        app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    } else {
+                        app.read_compared(rules, first, Box::pin(selection), bounds, env, narrowing, descent)
+                    }
                 };
                 for await merged in read {
                     yield merged?;
@@ -1539,6 +1584,47 @@ impl ConceptQuery {
         !self.entry_bounds().is_empty()
     }
 
+    /// The one range of stored facts that answers this read of an attribute
+    /// for `row`, or `None` where there is not one: some rule derives the
+    /// attribute, or the read is none of a single relation.
+    pub(crate) async fn stored_range<'a, Env>(
+        &self,
+        row: &Match,
+        ranges: Option<&Ranges>,
+        narrowing: Option<&ConceptNarrowing>,
+        env: &'a Env,
+    ) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.predicate.attribute_field()?;
+        if self.widens() || self.predicate.picked_relation().is_some() {
+            return None;
+        }
+        let read = self.clone().canonical();
+        let rules = Provider::<SelectRules>::execute(env, read.predicate.clone())
+            .await
+            .ok()?;
+        let derived = !rules.installed().is_empty()
+            || rules.recursion().is_some()
+            || rules.reducing().next().is_some()
+            || rules.exact().is_some();
+        if derived {
+            return None;
+        }
+        let seeds = read.seeds(false);
+        let bounds = read.proved_bounds(row, ranges, true);
+        let plan = read.ranged_plan(&rules, &seeds, row, &bounds, narrowing);
+        let [only] = plan.conjunctions()[..] else {
+            return None;
+        };
+        let [Plan::Scan(_, scan)] = &only.steps[..] else {
+            return None;
+        };
+        let row = extract_parameters(row, &seeds).ok()?;
+        scan.resolved_selector(&row).ok()
+    }
+
     /// The rows of this read for each of `rows`, each read by a plan of its
     /// own that ranges its collections' scans by the bounds that row binds
     /// ([`relative_bounds`](Self::relative_bounds), with the constant ones of
@@ -1575,6 +1661,92 @@ impl ConceptQuery {
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
+            }
+        })
+    }
+
+    /// The rows of this read for `first` and for those of `rest`, where a
+    /// comparison with a constant bounds a field ([`bounds`](Self::bounds)).
+    ///
+    /// Read by the range of its values, or whole where the range leaves many
+    /// rows ([`Disjunction::ranges_widely`]): the comparison filters them
+    /// either way. The range is begun beside the question, so that one few
+    /// rows are in waits for no answer.
+    ///
+    /// A read that elects or widens does not come here.
+    #[allow(clippy::too_many_arguments)]
+    fn read_compared<'a, Env>(
+        &self,
+        rules: ConceptRules,
+        first: Match,
+        rest: Pin<Box<dyn Selection + 'a>>,
+        bounds: Vec<(String, Kind)>,
+        env: &'a Env,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let app = self.clone();
+        Box::pin(try_stream! {
+            let seeds = app.seeds(false);
+            let ranged = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+            let whole = app.ranged_plan(&rules, &seeds, &first, &[], narrowing.as_deref());
+            let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+            let reading = || Reading { elect: None, widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None };
+
+            let asking = extract_parameters(&first, &seeds)
+                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let rows = stream::iter([Ok(first)]).chain(rest);
+            if !ranged.may_range_widely(&whole, &asking) {
+                for await merged in app.through(&ranged, rows, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            // What the range takes of the rows is kept for the other read.
+            let (rows, kept) = fork_stream(rows);
+            let mut begun = app.through(&ranged, rows, env, reading(), descent.clone());
+            let mut found = Vec::new();
+            let wide = {
+                let mut asked = Box::pin(ranged.ranges_widely(&whole, &asking, env));
+                // Both are polled each time, the range first: it is read on
+                // while the question waits, and held no longer than that.
+                future::poll_fn(|context| {
+                    while found.len() < LOOKED_UP {
+                        let row = begun.poll_next_unpin(context);
+                        if let Poll::Ready(None) = row {
+                            return Poll::Ready(false);
+                        }
+                        if let Poll::Ready(wide) = asked.poll_unpin(context) {
+                            if let Poll::Ready(Some(row)) = row {
+                                found.push(row);
+                            }
+                            return Poll::Ready(wide);
+                        }
+                        match row {
+                            Poll::Ready(Some(row)) => found.push(row),
+                            _ => return Poll::Pending,
+                        }
+                    }
+                    asked.poll_unpin(context)
+                })
+                .await
+            };
+            if wide {
+                drop((begun, found));
+                for await merged in app.through(&whole, kept, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            drop(kept);
+            for merged in found {
+                yield merged?;
+            }
+            for await merged in begun {
+                yield merged?;
             }
         })
     }
@@ -1799,6 +1971,7 @@ impl ConceptQuery {
                 let standing = result.stand_derived(&derived);
                 groups.entry(key).or_default().push(Entry {
                     standing,
+                    installed: Rank::STORED,
                     value,
                     identity,
                     joined: false,
@@ -1971,6 +2144,14 @@ impl ConceptQuery {
                 .filter(|rule| rule.reduce().is_empty())
                 .map(HeadLayer::of)
                 .collect();
+            // Since when each of them is in force, in that order.
+            let installs: Vec<Rank> = rules
+                .installed()
+                .iter()
+                .zip(rules.ranks())
+                .filter(|(rule, _)| rule.reduce().is_empty())
+                .map(|(_, rank)| *rank)
+                .collect();
             let layers = LayersRead::of(&app.predicate, Some(&app.terms));
             let slot = reads.as_ref().and_then(|reads| reads.slot.as_deref());
             let declared = declared(&app.predicate);
@@ -2133,6 +2314,7 @@ impl ConceptQuery {
                 // stored scan.
                 for (at, conjunction, found) in alternatives {
                     let head = at.map(|at| &heads[at]);
+                    let installed = at.and_then(|at| installs.get(at).copied());
                     #[cfg(test)]
                     let before = candidates.len();
                     #[cfg(test)]
@@ -2186,6 +2368,7 @@ impl ConceptQuery {
                                     value,
                                     key,
                                     standing,
+                                    installed: installed.unwrap_or(Rank::STORED),
                                     deduced: true,
                                     layer,
                                     met: true,
@@ -2228,6 +2411,7 @@ impl ConceptQuery {
                                     value,
                                     key,
                                     standing,
+                                    installed: installed.unwrap_or(Rank::STORED),
                                     deduced: head.is_some(),
                                     layer,
                                     met: true,
@@ -2267,6 +2451,7 @@ impl ConceptQuery {
                         // as the row it chose; one that computed a
                         // value, as the newest of those it folded.
                         standing: folded.standing.clone(),
+                        installed: rules.ranked().rank(folded.installed.as_ref()),
                         deduced: true,
                         layer: Some(layer),
                         met: true,
@@ -3402,6 +3587,9 @@ struct Candidate {
     value: Value,
     key: Option<Value>,
     standing: Option<Standing>,
+    /// Where the rule that deduced it ranks among the rules of its
+    /// relation, [`Rank::STORED`] of a stored one.
+    installed: Rank,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
     /// The layer it is in: of one deduced always, of a stored one where the
@@ -3549,6 +3737,9 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
+    /// Where the rule that gave it ranks among those the election may
+    /// meet, [`Rank::STORED`] where none did.
+    installed: Rank,
     /// Whether it stands as several derivations of its value do together,
     /// and not as the carrier alone.
     joined: bool,
@@ -3570,6 +3761,11 @@ trait Derivation {
     fn stand(&mut self, standing: Standing);
     /// What tells the fact it derives from every other the read finds.
     fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
+    /// Where the rule that gave it ranks, [`Rank::STORED`] of what is
+    /// stored.
+    fn installed(&self) -> Rank;
+    /// Count as given by `installed`.
+    fn install(&mut self, installed: Rank);
 }
 
 impl<T> Derivation for Entry<T> {
@@ -3589,6 +3785,14 @@ impl<T> Derivation for Entry<T> {
     fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
         Ok(cell(&encode_value(&self.value)?, &self.identity))
     }
+
+    fn installed(&self) -> Rank {
+        self.installed
+    }
+
+    fn install(&mut self, installed: Rank) {
+        self.installed = installed;
+    }
 }
 
 impl Derivation for Candidate {
@@ -3606,6 +3810,14 @@ impl Derivation for Candidate {
 
     fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
         Ok(cell(&self.entity, &encode_value(&self.value)?))
+    }
+
+    fn installed(&self) -> Rank {
+        self.installed
+    }
+
+    fn install(&mut self, installed: Rank) {
+        self.installed = installed;
     }
 }
 
@@ -3636,6 +3848,17 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 let mut standing = together.take().or_else(|| held.standing().cloned());
                 fixpoint::raise(&mut standing, derivation.standing());
                 *together = standing;
+                // A fact several derivations give counts as given by the
+                // source of the newest, and of those that stand equal by
+                // the one that ranks first: what an election between them
+                // would keep.
+                let source = match newer_ranked(
+                    (derivation.standing(), derivation.installed()),
+                    (held.standing(), held.installed()),
+                ) {
+                    true => derivation.installed(),
+                    false => held.installed(),
+                };
                 let (one, other) = (
                     (derivation.value(), derivation.standing()),
                     (held.value(), held.standing()),
@@ -3643,6 +3866,7 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 if Cardinality::newer(one, other) || (one.0 == other.0 && one.1 > other.1) {
                     *held = derivation;
                 }
+                held.install(source);
             }
         }
     }
@@ -3700,6 +3924,19 @@ impl Election {
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
             best = Some(match best {
+                // Two that stand equal: where they come from decides before
+                // the hash of the value does, also between two sources of one
+                // value, so that the one kept is the same in whatever order
+                // the candidates are met.
+                Some(incumbent)
+                    if entry.standing.cmp(&incumbent.standing) == Ordering::Equal
+                        && entry.installed != incumbent.installed =>
+                {
+                    match entry.installed.cmp(&incumbent.installed) {
+                        Ordering::Greater => entry,
+                        _ => incumbent,
+                    }
+                }
                 Some(incumbent)
                     if !Cardinality::newer(
                         (&entry.value, entry.standing.as_ref()),
@@ -3779,6 +4016,9 @@ impl Election {
         let key_operand = The::key_operand(field);
         let mut order: Vec<Vec<u8>> = Vec::new();
         let mut groups: HashMap<Vec<u8>, Vec<Entry<fixpoint::Answer>>> = HashMap::new();
+        // The rows' own sources ranked among themselves, each held once:
+        // nothing is allocated where every row is stored.
+        let ranks = Ranks::of(rows.iter().filter_map(|answer| answer.installed.clone()));
         for answer in rows {
             let row = &answer.row;
             let (Some(this), Some(value)) = (row.get("this"), row.get(field)) else {
@@ -3798,6 +4038,7 @@ impl Election {
             }
             let entry = Entry {
                 standing: answer.standing.clone(),
+                installed: ranks.rank(answer.installed.as_ref()),
                 joined: false,
                 value,
                 identity,
@@ -3820,6 +4061,11 @@ impl Election {
 /// candidates, in the order the entities were first seen. Where they hold
 /// their numbers as stored, `declared` is the type that reads them to be
 /// ranked.
+///
+/// A pick (`last`, `max`, `min`) goes by the standing and then the hash of
+/// the value, whatever gave each: where two stand equal it does not ask
+/// their sources, as [`Election::resolve`] does for a relation of one value
+/// (#2426).
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
     // Where each entity's candidate lies among `candidates`, in the order
     // the entities were first seen. An entity is hashed once a candidate,
@@ -3931,6 +4177,7 @@ fn elect(
         }
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
+            installed: candidate.installed,
             joined: false,
             value: candidate.value.clone(),
             identity,
@@ -3946,6 +4193,7 @@ fn elect(
                 .into_iter()
                 .map(|entry| Candidate {
                     standing: entry.standing,
+                    installed: entry.installed,
                     ..entry.carrier
                 }),
         );
@@ -4127,7 +4375,7 @@ where
     let mut seed = Match::new();
     for group in &reducer.groups {
         if let Some(Term::Constant(value)) = terms.get(group) {
-            if held && value.data_type().is_number() {
+            if held && by_places(value) {
                 seed.bind_written([(group.as_str().into(), value.clone())]);
             } else {
                 seed.bind(&Term::var(group.as_str()), value.clone())?;
@@ -4175,11 +4423,20 @@ where
         }
     }
     let head = HeadLayer::of(rule);
+    // Since when the rule is in force, for a row of it that stands equal
+    // with another's.
+    let this = rule.this();
+    let at = rules
+        .installed()
+        .iter()
+        .position(|held| held.this() == this);
+    let installed = at.and_then(|at| rules.sources().get(at).cloned());
     let answers = folded
         .iter()
         .filter_map(|matched| {
             let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
-            let answer = fixpoint::Answer::new(row, matched.standing());
+            let mut answer = fixpoint::Answer::new(row, matched.standing());
+            answer.installed = installed.clone();
             match own {
                 true => Some(answer),
                 false => Some(answer.in_layer(head.at(matched)?)),
@@ -4235,6 +4492,9 @@ fn entry_key() -> &'static str {
 }
 
 #[cfg(test)]
+mod tie_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::premise::reading;
     use crate::query::Application as _;
@@ -4254,6 +4514,7 @@ mod tests {
                 value: Value::UnsignedInt(value),
                 key: None,
                 standing: None,
+                installed: super::super::Rank::STORED,
                 deduced: false,
                 met: false,
                 source: Source::Owned(Match::new()),

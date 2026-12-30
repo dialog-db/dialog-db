@@ -148,7 +148,7 @@ pub fn quarantined_attr() -> CorpusRelation {
 
 /// The `dialog.rule/invalid` attribute: a stored rule body a branch does
 /// not read, valued with why. A rule in a format older than this
-/// release reads is waiting for `Branch::upgrade_rules`; one in a newer
+/// release reads is waiting for `Branch::migrate`; one in a newer
 /// format, for a newer release; one that does not decode, or is stored
 /// under an identity it does not hash to, is not a rule. None of them
 /// is evaluated, and no query fails over one. Where such a body stands
@@ -218,7 +218,7 @@ pub fn on_entity(attribute: &CorpusRelation) -> Option<Entity> {
 /// (symbols begin with a letter, positions with an uppercase one). A
 /// touched attribute probes both its own key and its half's cover
 /// key, so a rule reading a collection wakes for any member write.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reach {
     /// One relation.
     Relation(CorpusRelation),

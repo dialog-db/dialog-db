@@ -6,8 +6,11 @@
 //! [`arrive`](dialog_repository::helpers::arrive), the path a peer's data
 //! takes, which refuses nothing.
 
+use std::io::Cursor;
+
 use anyhow::{Result, anyhow};
 use dialog_corpus::{Changes, Composite, Entity, Value};
+use dialog_csv::{CsvExporter, CsvImporter};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::{
@@ -1778,5 +1781,134 @@ fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
             checked.diagnostics()
         );
     }
+    Ok(())
+}
+
+/// A space copied through a file answers by the names it had, and a value of
+/// the file that is no claim this release reads is set aside in the copy, as
+/// a peer's is.
+#[dialog_common::test]
+async fn it_reads_the_claims_of_a_copied_space() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+        branches.push(repo.branch("main").open().perform(&operator).await?);
+    }
+    let [space, copy] = &branches[..] else {
+        unreachable!("two are opened");
+    };
+    let operator = &operator;
+    let desk = |branch| Desk { branch, operator };
+    desk(space)
+        .submit(&format!("{CLAIMS} {LOUD} {MILK}"))
+        .await?;
+    // Of a type no release has: a peer of a later one may write such.
+    let mut later = stored("(concept :todo/shape :the app.todo/shape :as text)")?;
+    let parts = [
+        ("the", Value::Symbol("app.todo/shape".parse()?)),
+        ("type", Value::UnsignedInt(7)),
+    ];
+    let parts = parts.map(|(part, is)| (Value::String(part.into()), is));
+    later.value = Value::Composite(Composite::map(parts)?);
+    desk(space).arrive(|changes| later.assert(changes)).await?;
+
+    let mut file = Vec::new();
+    let export = space.export(CsvExporter::from(&mut file));
+    export.perform(operator).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(operator).await?;
+    let left: Vec<String> = imported.left_out.iter().map(ToString::to_string).collect();
+    assert!(
+        left.iter()
+            .all(|left| left.starts_with("dialog.db/revision of ")),
+        "{left:?}"
+    );
+    copy.refresh(operator).await?;
+
+    assert_eq!(
+        desk(copy).submit(TITLES).await?,
+        ["(todo:1 :todo/title \"milk\")"]
+    );
+    assert_eq!(
+        desk(copy).submit("(select (?t :todo/loud ?x))").await?,
+        ["(todo:1 :todo/loud \"milk\")"]
+    );
+    let shape = desk(copy).check("(select (?t :todo/shape ?x))").await?;
+    let aside: Vec<_> = shape.set_aside().iter().map(|aside| &aside.why).collect();
+    assert_eq!(aside, [&Aside::Unread]);
+    Ok(())
+}
+
+/// Every kind of fact a document stores goes through a file: what the copy
+/// leaves out is the history of the space alone.
+#[dialog_common::test]
+async fn it_copies_every_form_a_document_stores() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+        branches.push(repo.branch("main").open().perform(&operator).await?);
+    }
+    let [space, copy] = &branches[..] else {
+        unreachable!("two are opened");
+    };
+    let operator = &operator;
+    let desk = |branch| Desk { branch, operator };
+    desk(space).submit(CLAIMS).await?;
+    let titled = word("app/titled", "?t ?x", "(assert (?t :todo/title ?x))");
+    let forms = [
+        "(concept :todo/state :the app.todo/state :as [:open :done])",
+        "(concept :todo/close :the app.todo/close :as {:todo entity})",
+        "(concept :todo/card :the app.todo/card :as {:title text} @description \"One.\")",
+        LOUD,
+        "(rule (deduce (?t :todo/card {:title ?x})) @name :app/card (?t :todo/title ?x))",
+        "(rule (_ :todo/close! {:todo ?t}) @name :app/closes
+           (assert (?t :todo/state :done)))",
+        &titled,
+        MILK,
+        "(assert (todo:1 :todo/state :open))",
+    ];
+    for form in forms {
+        desk(space).submit(form).await?;
+    }
+
+    let written = async |branch: &Branch| -> Result<Vec<String>> {
+        let mut file = Vec::new();
+        let export = branch.export(CsvExporter::from(&mut file));
+        export.perform(operator).await?;
+        let rows = String::from_utf8(file)?;
+        let mut rows: Vec<_> = rows.lines().map(ToString::to_string).collect();
+        rows.retain(|row| !row.starts_with("dialog.db/revision,"));
+        rows.sort();
+        Ok(rows)
+    };
+    let mut file = Vec::new();
+    let export = space.export(CsvExporter::from(&mut file));
+    export.perform(operator).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(operator).await?;
+    for left in &imported.left_out {
+        let left = left.to_string();
+        assert!(left.starts_with("dialog.db/revision of "), "{left}");
+    }
+    copy.refresh(operator).await?;
+    assert_eq!(written(copy).await?, written(space).await?);
+
+    // The copy runs what it holds: the macro, and the rules by their names.
+    let desk = desk(copy);
+    desk.submit("(app/titled todo:2 \"bread\")").await?;
+    assert_eq!(
+        desk.submit("(select (?t :todo/card {:title ?x}))").await?,
+        [
+            "(todo:1 :todo/card {:title \"milk\"})",
+            "(todo:2 :todo/card {:title \"bread\"})"
+        ]
+    );
+    desk.submit("(:todo/close! {:todo todo:1})").await?;
+    assert_eq!(
+        desk.submit("(select (?t :todo/state ?s))").await?,
+        ["(todo:1 :todo/state :done)"]
+    );
     Ok(())
 }

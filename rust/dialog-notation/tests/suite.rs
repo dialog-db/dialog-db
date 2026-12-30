@@ -40,6 +40,8 @@ mod asked_of_a_cycle;
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
+#[path = "begun_with_the_rarer.rs"]
+mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -128,6 +130,8 @@ mod display;
 mod display_macro;
 #[path = "distinct_spread.rs"]
 mod distinct_spread;
+#[path = "each_conclusion.rs"]
+mod each_conclusion;
 #[path = "effect.rs"]
 mod effect;
 #[path = "effect_after_pull.rs"]
@@ -136,6 +140,8 @@ mod effect_after_pull;
 mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_fields.rs"]
+mod elected_fields;
 #[path = "elected_shapes.rs"]
 mod elected_shapes;
 #[path = "election.rs"]
@@ -154,6 +160,8 @@ mod equalities;
 mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
+#[path = "failed_frames.rs"]
+mod failed_frames;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -218,6 +226,10 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "imported_library.rs"]
+mod imported_library;
+#[path = "induce_kept_edits.rs"]
+mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
 #[path = "inferred.rs"]
@@ -324,6 +336,8 @@ mod missing_in_markup;
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "moving_reads.rs"]
+mod moving_reads;
 #[path = "mutual_concepts.rs"]
 mod mutual_concepts;
 #[path = "narrowing.rs"]
@@ -348,20 +362,29 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+mod number_reads;
 #[path = "number_verdicts.rs"]
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_apart.rs"]
+mod numbers_apart;
 #[path = "numbers_as_written.rs"]
 mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "older_store.rs"]
+mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_identity.rs"]
+mod one_identity;
 #[path = "one_name.rs"]
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "one_text.rs"]
+mod one_text;
 #[path = "opened_again.rs"]
 mod opened_again;
 #[path = "option_select.rs"]
@@ -386,6 +409,8 @@ mod optional_through_concept;
 mod optional_two_types;
 #[path = "optional_written.rs"]
 mod optional_written;
+#[path = "overlapping_claims.rs"]
+mod overlapping_claims;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
@@ -427,6 +452,10 @@ mod query;
 mod query_word;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "record_reads.rs"]
+mod record_reads;
+#[path = "record_trips.rs"]
+mod record_trips;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
 #[path = "recursive_retraction.rs"]
@@ -477,6 +506,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "saved_again.rs"]
+mod saved_again;
 #[path = "select_orders.rs"]
 mod select_orders;
 #[path = "select_trips.rs"]
@@ -597,6 +628,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_number_trips.rs"]
+mod written_number_trips;
 #[path = "written_through.rs"]
 mod written_through;
 #[path = "written_types.rs"]

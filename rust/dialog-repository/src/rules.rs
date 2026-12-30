@@ -29,7 +29,7 @@
 //! - `dialog.rule/conclusion` `of` rule-entity `is` the concept entity the
 //!   rule was written against. It is kept for tooling; resolution does
 //!   not read it, and a rule installed without the `derives` index is
-//!   inert until [`Branch::upgrade_rules`](crate::Branch::upgrade_rules).
+//!   inert until [`Branch::migrate`](crate::Branch::migrate).
 //! - `dialog.rule/reads` `of` rule-entity `is` `on:<domain>/<name>`, one
 //!   claim per attribute the rule's body names: the reverse index
 //!   commit-time dispatch closes its trigger footprint over.
@@ -73,6 +73,8 @@ use crate::report::Entry;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+#[cfg(any(test, feature = "helpers"))]
+use std::mem;
 use std::ops::RangeInclusive;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
@@ -1398,6 +1400,26 @@ impl RuleCache {
             content,
             ..Self::default()
         }
+    }
+
+    /// Forget what was found over the facts of any head: a value that was
+    /// held nowhere is here since, and a rule or a declaration it is part of
+    /// reads now, with no head having moved.
+    pub(crate) fn forget(&self) {
+        let mut inner = self.inner.write();
+        let mut fresh = RuleCacheInner {
+            rules_root: inner.rules_root,
+            ..RuleCacheInner::default()
+        };
+        #[cfg(any(test, feature = "helpers"))]
+        {
+            fresh.hidden = mem::take(&mut inner.hidden);
+            fresh.failing = mem::take(&mut inner.failing);
+        }
+        // A key is not named twice, whatever was kept under it.
+        fresh.settled_next = inner.settled_next;
+        *inner = fresh;
+        self.learned_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// A fresh cache that shares with this one what it remembers of rules

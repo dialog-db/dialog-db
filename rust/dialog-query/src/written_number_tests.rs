@@ -1,6 +1,6 @@
 //! A number written out in a rule's body, through the engine's own API,
-//! held against the definition of how it matches (#1174): the stored
-//! numbers that are that number, exactly, whatever type the read declares.
+//! held against the definition of how it matches (#1592): the stored
+//! numbers that the type the read declares reads as that number, exactly.
 //!
 //! Two bodies that spell one number two ways are one rule by identity, so
 //! they must answer alike in every premise order, over what is stored and
@@ -24,7 +24,7 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{
     AttributeQuery, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Entity,
-    Environment, Match, Parameters, Planner, Premise, Proposition, Query, Term, Value,
+    Environment, Match, Negation, Parameters, Planner, Premise, Proposition, Query, Term, Value,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::stream;
@@ -74,6 +74,20 @@ const DECLARED: [(Option<&str>, Option<Type>); 4] = [
     (Some("integer:"), Some(Type::SignedInt)),
     (Some("float:"), Some(Type::Float)),
 ];
+
+/// Whether a read of the type `by` that names `constant` finds `stored`: a
+/// number the type reads as the one named. A `float` that does not hold the
+/// one named reads it as it reads a stored one, as the float nearest it.
+fn finds(by: Option<Type>, constant: &Value, stored: &Value) -> bool {
+    let read = |value: &Value, by: Option<Type>| match by {
+        Some(by) => value.clone().viewed_as(by),
+        None => Some(value.clone()),
+    };
+    let named = read(constant, by.filter(|by| *by == Type::Float));
+    stored.data_type().is_number()
+        && read(stored, by)
+            .is_some_and(|read| named.is_some_and(|named| read.number() == named.number()))
+}
 
 fn concept(the: &str, declared: Option<&str>, cardinality: &str) -> ConceptDescriptor {
     let mut field = serde_json::json!({ "the": the, "cardinality": cardinality });
@@ -143,8 +157,8 @@ async fn answered(source: &TestEnv<'_>, query: ConceptQuery) -> anyhow::Result<B
 }
 
 /// Every spelling of a number is one rule by identity, and answers the
-/// entities that hold that number, in either premise order, whatever the
-/// read declares, stored and concluded alike.
+/// entities whose number the read's type reads as it, in either premise
+/// order, stored and concluded alike.
 #[dialog_common::test]
 async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -182,21 +196,7 @@ async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> any
                         let expected: BTreeSet<Entity> = held
                             .iter()
                             .filter(|(the, _, _)| concluded || *the == the!("cell/value"))
-                            .filter(|(the, _, value)| {
-                                let read = match by {
-                                    Some(by) => value.clone().viewed_as(by),
-                                    None => Some(value.clone()),
-                                };
-                                // A head of a type gives it to the body's
-                                // variable: the rule concludes what that
-                                // type reads.
-                                let fact = match *the == the!("cell/value") {
-                                    true => read.as_ref().map(|_| value),
-                                    false => read.as_ref(),
-                                };
-                                value.data_type().is_number()
-                                    && fact.is_some_and(|fact| fact.number() == constant.number())
-                            })
+                            .filter(|(_, _, value)| finds(by, constant, value))
                             .map(|(_, of, _)| of.clone())
                             .collect();
                         for cell_first in [false, true] {
@@ -231,6 +231,80 @@ async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> any
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// A whole number that no `float` holds finds itself, and the float nearest
+/// it, where a field of `float` is given it: in a query by itself, in a rule,
+/// and under `unless`, as the number tied to a variable does (#1592).
+#[dialog_common::test]
+async fn a_float_field_given_a_number_no_float_holds_finds_the_one_stored() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let large = [EXACT + 1, i64::MAX as u128, u64::MAX as u128, u128::MAX].map(Value::UnsignedInt);
+    let mut transaction = branch.transaction();
+    let mut held = Vec::new();
+    for value in large.iter().chain([&Value::UnsignedInt(4)]) {
+        let of = Entity::new()?;
+        for (the, is) in [
+            (the!("cell/value"), value.clone()),
+            (the!("mark/value"), Value::Boolean(true)),
+        ] {
+            transaction = transaction.assert(AttributeStatement {
+                the,
+                of: of.clone(),
+                is,
+                cardinality: None,
+            });
+        }
+        held.push(of);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let all: BTreeSet<Entity> = held.iter().cloned().collect();
+
+    for declared in ["float:", "float:64", "float:32"] {
+        for cardinality in ["one", "many"] {
+            for (number, of) in large.iter().zip(&held) {
+                let case = format!("{number:?} of {declared}, {cardinality}");
+                let one = BTreeSet::from([of.clone()]);
+                let cell = concept("cell/value", Some(declared), cardinality);
+                let named = read(cell, Term::Constant(number.clone()));
+                let bare = TestEnv::new(&branch, &operator, RuleRegistry::new());
+                assert_eq!(answered(&bare, named.clone()).await?, one, "{case}");
+                // A rule is stored with no whole number past 64 bits.
+                if *number == Value::UnsignedInt(u128::MAX) {
+                    continue;
+                }
+
+                for (unless, expected) in [(false, one.clone()), (true, &all - &one)] {
+                    let named = Proposition::Concept(named.clone());
+                    let rule = DeductiveRule::new(
+                        concept("head/value", None, "many"),
+                        vec![
+                            Premise::Assert(Proposition::Concept(read(
+                                concept("mark/value", None, "one"),
+                                Term::var("value"),
+                            ))),
+                            match unless {
+                                true => Premise::Unless(Negation::not(named)),
+                                false => Premise::Assert(named),
+                            },
+                        ],
+                    )?;
+                    let mut registry = RuleRegistry::new();
+                    registry.register(rule)?;
+                    let source = TestEnv::new(&branch, &operator, registry);
+                    let head = read(concept("head/value", None, "many"), Term::var("value"));
+                    assert_eq!(
+                        answered(&source, head).await?,
+                        expected,
+                        "{case}, unless: {unless}"
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -661,10 +735,9 @@ fn read_pair(predicate: ConceptDescriptor, this: &str, value: Term<Any>) -> Conc
 }
 
 /// A concept of several fields on a cycle of rules answers a number written
-/// out as one off a cycle does: by the number stored or concluded, and not
-/// by what the field's type reads it as.
+/// out as one off a cycle does: by what the field's type reads.
 #[dialog_common::test]
-async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_held() -> anyhow::Result<()> {
+async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_read() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -697,18 +770,7 @@ async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_held() -> anyho
                     let expected: BTreeSet<Entity> = held
                         .iter()
                         .filter(|(the, _, _)| field == Field::Derived || *the == the!("cell/value"))
-                        .filter(|(the, _, value)| {
-                            let read = match by {
-                                Some(by) => value.clone().viewed_as(by),
-                                None => Some(value.clone()),
-                            };
-                            let fact = match *the == the!("cell/value") {
-                                true => read.as_ref().map(|_| value),
-                                false => read.as_ref(),
-                            };
-                            value.data_type().is_number()
-                                && fact.is_some_and(|fact| fact.number() == constant.number())
-                        })
+                        .filter(|(_, _, value)| finds(by, &constant, value))
                         .map(|(_, of, _)| of.clone())
                         .collect();
                     let mut registry = RuleRegistry::new();
@@ -1019,7 +1081,8 @@ fn picked(declared: Option<&str>, pick: &str) -> anyhow::Result<ConceptDescripto
 /// field's type reads. So a concept on a cycle of rules answers the number
 /// that it answers off the cycle and that the relation answers alone, meets
 /// the same numbers written out, and swapping which source holds which
-/// number changes no answer, whether the read elects or picks. Under many
+/// number changes no answer, whether the read elects or picks, except where
+/// the read elects between two sources: there the source decides. Under many
 /// both stand.
 async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -1152,6 +1215,17 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                         if head.is_some() && sources == Sources::StoredAndConcluded {
                             continue;
                         }
+                        // Where the two stand equal and come from two sources,
+                        // the source decides before the numbers do: what is
+                        // stored over what a rule concludes, and the later
+                        // rule over the earlier (`tie_tests`). Swapped, the
+                        // other number is that source's. A pick, `last`, asks
+                        // no source (#2426), so swapping changes nothing there.
+                        let by_source =
+                            matches!(sources, Sources::StoredAndConcluded | Sources::TwoRules);
+                        if by_source && policy == "one" {
+                            continue;
+                        }
                         let (swapped, _, _) = &held[beside * numbers.len() + at];
                         for (what, cycle, found) in &answers {
                             if found.get(of) != found.get(swapped) {
@@ -1202,12 +1276,12 @@ async fn a_field_elects_alike_between_two_numbers_of_a_covering_rule() -> anyhow
     elects_alike(Sources::Covered).await
 }
 
-/// A pick beside another number field of the concept: each is met by the
-/// number held where it is written out, one field, the other or both, and
-/// is given as its type reads it where it is not. Two numbers of the other
-/// field that read as one are one answer.
+/// A pick beside another number field of the concept: each is met by what
+/// its type reads where it is written out, one field, the other or both,
+/// and is given so where it is not. Two numbers of the other field that
+/// read as one are one answer.
 #[dialog_common::test]
-async fn a_pick_beside_another_number_meets_the_numbers_held() -> anyhow::Result<()> {
+async fn a_pick_beside_another_number_meets_the_numbers_read() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1239,15 +1313,16 @@ async fn a_pick_beside_another_number_meets_the_numbers_held() -> anyhow::Result
     let written = |number: Value| Term::Constant(number);
     for (size, value, expected) in [
         (None, None, vec![(2, 1), (7, 1)]),
-        // The least is the 1.5, which is no 1.
-        (None, Some(natural(1)), vec![]),
-        (None, Some(Value::Float(1.5)), vec![(2, 1), (7, 1)]),
+        // The least is the 1.5, which a natural reads as 1.
+        (None, Some(natural(1)), vec![(2, 1), (7, 1)]),
+        (None, Some(Value::Float(1.0)), vec![(2, 1), (7, 1)]),
+        (None, Some(Value::Float(1.5)), vec![]),
         (Some(natural(2)), None, vec![(2, 1)]),
-        (Some(Value::Float(2.5)), None, vec![(2, 1)]),
-        (Some(natural(7)), None, vec![]),
-        (Some(natural(2)), Some(Value::Float(1.5)), vec![(2, 1)]),
-        (Some(natural(7)), Some(Value::Float(1.5)), vec![]),
-        (Some(natural(2)), Some(natural(1)), vec![]),
+        (Some(Value::Float(2.5)), None, vec![]),
+        (Some(natural(7)), None, vec![(7, 1)]),
+        (Some(natural(2)), Some(Value::Float(1.5)), vec![]),
+        (Some(natural(7)), Some(natural(1)), vec![(7, 1)]),
+        (Some(natural(2)), Some(natural(1)), vec![(2, 1)]),
     ] {
         let mut terms = Parameters::new();
         terms.insert("this".into(), Term::var("this"));

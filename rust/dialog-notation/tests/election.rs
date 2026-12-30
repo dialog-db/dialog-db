@@ -1976,7 +1976,9 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
 /// value a subject in every read, where every premise reads every layer.
 /// One commit writes both values, so they stand level, and one rule cites
 /// a second fact of that commit, in this layer or another durable one: the
-/// tie is broken by the value alone, and not by which came first. A fact of
+/// tie is broken by the rules, and not by the values: the two are stored
+/// in one commit, so the one whose entity sorts later gives every subject
+/// its value (#2149). A fact of
 /// the session stands newer than any commit, so the rule that cites one
 /// there is the newer and wins. The order of the rules and the names of
 /// their variables change nothing, asked once and kept current.
@@ -2034,7 +2036,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
     answers.dedup();
     assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
     let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
-    assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    assert!(
+        (of('N'), of('A')) == (8, 0) || (of('N'), of('A')) == (0, 8),
+        "one rule wins every tie: {answers:?}"
+    );
     beside_session.dedup();
     assert_eq!(beside_session.len(), 1, "{beside_session:?}");
     let newer = |row: &String| row.contains('N');
@@ -3406,5 +3411,55 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A rule that closes a cycle is set aside, and a live query says so at the
+/// poll after the commit, as a query asked anew does (#2119): also where no
+/// fact matches, so that it never read the relation the rule concludes. The
+/// rows are the same and are not told again. Taken back, the rule is no longer
+/// named.
+#[dialog_common::test]
+async fn a_live_query_names_a_rule_set_aside_before_any_fact_matches() -> Result<()> {
+    let reads = [
+        "(select (?a :t/val* ?v))",
+        "(select (?a :t/val ?v))",
+        "(select (?a :t/val* ?v :in :memory))",
+        "(select (?a :t/val* ?v :in memory:a))",
+        "(select (x:1 :t/val* ?v))",
+        "(select (?a :t/out* ?v))",
+        "(select (?a :t/above* ?z))",
+    ];
+    for select in reads {
+        let mut replica = Replica::open(
+            "(concept :t/parent :the xyz.t/parent :as entity)
+             (concept :t/above :the xyz.t/above :as entity)
+             (concept :t/val :the xyz.t/val :as any)
+             (concept :t/out :the xyz.t/out :as any)
+             (rule (deduce (?a :t/val* ?v)) (?a :t/above ?b) (?b :t/val* ?v))
+             (rule (deduce (?a :t/out* ?v)) (?a :t/val* ?v))",
+        )
+        .await?;
+        let mut kept = Kept::open(&replica, select).await?;
+        assert_eq!(kept.standing.left_out().len(), 0, "{select}");
+
+        replica
+            .write("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
+            .await?;
+        let told = kept.standing.poll(&replica.operator).await?;
+        assert!(told.is_none(), "{select}: no row moved: {told:?}");
+        let (rows, warned) = replica.warned(select).await?;
+        assert_eq!((rows.len(), warned.len()), (0, 1), "{select}: {warned:?}");
+        let left = kept.standing.left_out();
+        let [LeftOut::Rule { rule, .. }] = left.as_slice() else {
+            bail!("{select}: the rule is left out: {left:?}");
+        };
+
+        replica.write(&format!("(uninstall {rule})")).await?;
+        kept.poll(&replica).await?;
+        let left = kept.standing.left_out();
+        assert!(left.is_empty(), "{select}: {left:?}");
+        assert_eq!(replica.warned(select).await?.1.len(), 0, "{select}");
+    }
     Ok(())
 }

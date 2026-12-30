@@ -64,7 +64,7 @@ use crate::Value;
 use crate::history::{
     Context, Edition, Origin, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version,
 };
-use crate::key::value_reference;
+use crate::key::ValueReference;
 use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
 use crate::tree::Corpus;
@@ -134,6 +134,23 @@ pub fn written_scope(
     let mut hi = bound(last);
     hi.extend(repeat_n(u8::MAX, KEY_SPAN_FILLER));
     Key::from(lo)..=Key::from(hi)
+}
+
+/// [`written_scope`] with the range that mirrors those of its records that
+/// cover claims.
+pub fn written_scopes(
+    origin: &Origin,
+    after: Option<Edition>,
+    last: Edition,
+) -> [RangeInclusive<Key>; 2] {
+    let written = written_scope(origin, after, last);
+    let mirrored = |key: &Key| {
+        let mut key = key.as_ref().to_vec();
+        key[0] = COVERAGE_KEY_TAG;
+        Key::from(key)
+    };
+    let mirror = mirrored(written.start())..=mirrored(written.end());
+    [written, mirror]
 }
 
 /// The entire key space as one range, for computing an unscoped tree
@@ -436,8 +453,8 @@ fn is_of_record(record_key: &Key, key: &Key) -> bool {
     if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
         key.as_ref().get(1..) == record_key.as_ref().get(RECORDED_CLAIM..)
     } else {
-        // A coverage record holds the hash of the value alone.
-        value_reference(record_key).is_some_and(|value| value_reference(key) == Some(value))
+        // Of the value, a coverage record holds its hash, marked with its type.
+        ValueReference::of(key).is_some_and(|value| value.is_covered_by(record_key))
     }
 }
 
@@ -483,9 +500,10 @@ where
 /// entity-ordered key of the claim holds after its tag.
 const RECORDED_CLAIM: usize = 1 + VERSION_LENGTH;
 
-/// The claims retracted in the cell of the coverage record at `key` by the
-/// revision that made it, each as the bytes its keys share
-/// ([`RECORDED_CLAIM`]).
+/// The claim that the coverage record at `key` retracts, as the bytes its keys
+/// share ([`RECORDED_CLAIM`]), by the record it mirrors. For one of a release
+/// that did not say of which type the value is, every claim of the cell that
+/// the same revision retracted.
 async fn retractions_beside<Backend>(
     key: &Key,
     tree: &Corpus,
@@ -512,7 +530,11 @@ where
     while let Some(entry) = futures_util::StreamExt::next(&mut records).await {
         let entry = entry?;
         if matches!(&entry.value, State::Added(record) if record.retraction) {
-            retracted.push(entry.key.as_ref()[RECORDED_CLAIM..].to_vec());
+            let claim = entry.key.as_ref()[RECORDED_CLAIM..].to_vec();
+            if ValueReference::of(&entry.key).is_some_and(|value| value.is_named_by(key)) {
+                return Ok(vec![claim]);
+            }
+            retracted.push(claim);
         }
     }
     Ok(retracted)
@@ -755,9 +777,15 @@ impl Retired {
 /// unscreened: that is what makes a first contact between
 /// independently seeded replicas cost the integrate's reads and no
 /// screening scans of the other tree.
+///
+/// Where either gave a claim up ([`Context::gave_up`]), it may have seen a
+/// writer its context leaves out, and the two are not told apart so.
 pub fn unacquainted(ours: &Context, theirs: &Context) -> bool {
-    ours.iter()
-        .all(|(origin, _)| !theirs.observes_origin(origin))
+    !ours.gave_up()
+        && !theirs.gave_up()
+        && ours
+            .iter()
+            .all(|(origin, _)| !theirs.observes_origin(origin))
 }
 
 /// Screen the **data-region** slice of an incoming merge differential
@@ -966,6 +994,12 @@ where
             yield change;
         }
     })
+}
+
+/// Whether `key` is that of a revision's signed record.
+pub fn is_revision_record(key: &Key) -> bool {
+    parse_key_ref(key.as_ref())
+        .is_some_and(|parts| parts.attribute.as_ref() == REVISION_ATTRIBUTE.as_bytes())
 }
 
 /// Which source a key span of a three-way merge is taken from.

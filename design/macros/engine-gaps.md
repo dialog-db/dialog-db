@@ -467,6 +467,16 @@ matcher's, for the maintainer.
   Engine: it fits. Inverted: no rule takes it. Here the inversion differs
   from the meaning; see "for the maintainer".
 
+### 16. Two rules of one value stored together (1 entry)
+
+- Two rules that conclude `:t/kind "a"` and `:t/kind "b"` of the same form,
+  written in one document. Engine: of two rules that stand equal and were
+  stored in one commit, the one whose entity sorts later gives the value
+  (#2149). Inverted: each rule is lowered to another rule, of another
+  entity, so the other one may sort later. Two rules stored in different
+  commits agree both ways, since the later one wins. What it takes: the
+  lowered rule ranked by the entity of the rule it was lowered from.
+
 ### 12. Both refuse, in different words (8 entries)
 
 Seven rules that can take no form or fill no template are refused by the
@@ -2060,10 +2070,10 @@ piece:
   to `{... {?k ?v}}`: the inversion writes it, the engine alone and a rule
   over data refuse it as not supported yet.
 - **A set of many alike variables linked in a chain or a ring**,
-  `#{[?1 ?2] [?2 ?3] …}` with every one read by one relation: past eight
-  or nine links the rule is refused where it is written, "too symmetric to
-  name canonically" (`TypeError::Unlabellable`), under every naming. It is
-  the limit premises of that shape already have.
+  `#{[?1 ?2] [?2 ?3] …}` with every one read by one relation, was refused past
+  eight or nine links as too symmetric to name. It is taken since #2249, which
+  numbers alike variables part by part; `one_identity.rs` has rings and a chain
+  of twelve.
 - **One variable for a set's rest and for another thing**, `?r #{... ?r}`:
   refused under both, though a form could fit it.
 - **`...` inside a pattern written after `...`**, `#{... [?a ... ?r]}`: the

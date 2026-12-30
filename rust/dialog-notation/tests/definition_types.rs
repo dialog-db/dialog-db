@@ -359,9 +359,58 @@ async fn outcome(
     Ok(Some((held, answers)))
 }
 
+/// The relation a rule of `text` concludes, where it is a rule that deduces.
+fn concluded(text: &str) -> Option<&str> {
+    let head = text.strip_prefix("(rule (deduce (?x ")?;
+    head.split_whitespace().next()
+}
+
+/// Which of the definitions of `set` that conclude one relation arrive
+/// before, with or after each other in `documents`. Where the relation holds
+/// one value and two of its rules conclude from facts of one commit, the
+/// rule stored later gives the value, and of two stored together the one
+/// whose entity sorts later (#2149): so the answers follow this, and nothing
+/// else of how the definitions arrive.
+fn stored_in_order(set: &[String], documents: &[Vec<usize>]) -> Vec<std::cmp::Ordering> {
+    let document = |definition: usize| {
+        documents
+            .iter()
+            .position(|document| document.contains(&definition))
+    };
+    let mut order = Vec::new();
+    for (one, text) in set.iter().enumerate() {
+        for (other, against) in set.iter().enumerate().skip(one + 1) {
+            if concluded(text).is_some() && concluded(text) == concluded(against) {
+                order.push(document(one).cmp(&document(other)));
+            }
+        }
+    }
+    order
+}
+
+/// That every arrival of `outcomes` gave each definition the one identity,
+/// and that those which stored the rules of one relation in the same order
+/// answer alike: every arrival, where the relations hold many values.
+fn assert_one_outcome(
+    set: &[String],
+    one: bool,
+    outcomes: &BTreeSet<(Vec<std::cmp::Ordering>, Vec<String>, Vec<String>)>,
+) {
+    let identities: BTreeSet<_> = outcomes.iter().map(|(_, held, _)| held).collect();
+    assert_eq!(identities.len(), 1, "{set:?}: {outcomes:#?}");
+    let answers: BTreeSet<_> = outcomes
+        .iter()
+        .map(|(stored, _, answers)| (one.then_some(stored), answers))
+        .collect();
+    let orders: BTreeSet<_> = answers.iter().map(|(stored, _)| stored).collect();
+    assert_eq!(answers.len(), orders.len(), "{set:?}: {outcomes:#?}");
+}
+
 /// Every order and every split into documents of a set of definitions gives
 /// each one identity, the same when it is written again, and the same
-/// answers, whether the concepts hold many values or one.
+/// answers where the concepts hold many values. Where they hold one, the
+/// answers are the same for every arrival that stores the rules of one
+/// relation in the same order ([`stored_in_order`]).
 async fn one_outcome_in_every_arrival(sets: &[&[&str]]) -> Result<()> {
     for set in sets {
         for one in [false, true] {
@@ -378,9 +427,11 @@ async fn one_outcome_in_every_arrival(sets: &[&[&str]]) -> Result<()> {
             let claims = if one { "" } else { MANY };
             let mut outcomes = BTreeSet::new();
             for documents in arrivals(set.len()) {
-                outcomes.extend(outcome(claims, &set, &documents).await?);
+                let stored = stored_in_order(&set, &documents);
+                let outcome = outcome(claims, &set, &documents).await?;
+                outcomes.extend(outcome.map(|(held, answers)| (stored, held, answers)));
             }
-            assert_eq!(outcomes.len(), 1, "{set:?}: {outcomes:#?}");
+            assert_one_outcome(&set, one, &outcomes);
         }
     }
     Ok(())
@@ -414,11 +465,12 @@ async fn it_reads_a_claimed_concept_alike_in_every_arrival() -> Result<()> {
             let claims = claimed(CLAIMS, one);
             let mut outcomes = BTreeSet::new();
             for documents in arrivals(set.len()) {
+                let stored = stored_in_order(&set, &documents);
                 let outcome = outcome(&claims, &set, &documents).await?;
                 assert!(outcome.is_some(), "{set:?}: {documents:?} is refused");
-                outcomes.extend(outcome);
+                outcomes.extend(outcome.map(|(held, answers)| (stored, held, answers)));
             }
-            assert_eq!(outcomes.len(), 1, "{set:?}: {outcomes:#?}");
+            assert_one_outcome(&set, one, &outcomes);
             compared += 1;
         }
     }
@@ -496,6 +548,62 @@ const SHAPES: [&[&str]; 7] = [
 #[dialog_common::test]
 async fn it_reads_records_of_other_members_alike_in_every_arrival() -> Result<()> {
     one_outcome_in_every_arrival(&SHAPES).await
+}
+
+/// Two replicas that write a reader of a concept nobody claims, one after
+/// both definitions of what it reads and one between them, wrote one rule:
+/// the reader says no type found of the definitions held, which another
+/// order of arrival gives another of. Synced both ways, each writes it again
+/// as the rule it has, and both answer alike.
+#[dialog_common::test]
+async fn it_writes_one_reader_on_two_replicas_in_two_orders() -> Result<()> {
+    let wide = "(rule (deduce (?x :app.k/b {:m ?v :n ?v})) (?x :c/any ?v))";
+    let one = "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/k ?v))";
+    for reader in [
+        "(rule (deduce (?x :app.k/r {:m ?v})) (?x :app.k/b ?v))",
+        "(rule (deduce (?x :out/a* 1)) (?x :c/any _) (unless (?x :app.k/b _)))",
+        "(induce {:on :c/go :when #{(_ :c/go ?y) (?y :app.k/b ?v)} :assert #{(?y :out/f* ?v)}} @name :app.k/fires)",
+    ] {
+        let (mut here, mut there) = Notebook::open_two().await?;
+        let mut written = BTreeSet::new();
+        for (notebook, order) in [
+            (&mut here, [wide, one, reader]),
+            (&mut there, [one, reader, wide]),
+        ] {
+            notebook.submit(BASE).await?;
+            for text in order {
+                let checked = notebook.check(text);
+                if text == reader {
+                    written.extend(identities(&checked));
+                }
+                notebook.submit(text).await?;
+            }
+        }
+        assert_eq!(written.len(), 1, "{reader}: {written:?}");
+        for (into, from) in [(&here, &there), (&there, &here)] {
+            (into.branch.set_upstream(&from.branch))
+                .perform(&into.operator)
+                .await?;
+            (into.branch.pull(dialog_repository::Download::MinimalRanges))
+                .perform(&into.operator)
+                .await?;
+            into.branch.refresh(&into.operator).await?;
+        }
+        let mut answers = Vec::new();
+        for notebook in [&mut here, &mut there] {
+            written.extend(identities(&notebook.check(reader)));
+            let mut rows = Vec::new();
+            for read in ["(?x :app.k/b ?v)", "(?x :out/a* ?v)", "(?x :out/f* ?v)"] {
+                rows.extend(notebook.submit(&format!("(select {read})")).await?.0);
+            }
+            rows.sort();
+            answers.push(rows);
+        }
+        assert_eq!(written.len(), 1, "{reader}: {written:?}");
+        assert!(!answers[0].is_empty());
+        assert_eq!(answers[0], answers[1], "{reader}");
+    }
+    Ok(())
 }
 
 /// Two definitions of one concept that give it other members are both

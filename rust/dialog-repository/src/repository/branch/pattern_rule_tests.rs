@@ -998,7 +998,7 @@ async fn invalid<S: PeerSpace>(
         .collect())
 }
 
-/// `Branch::upgrade_rules` rewrites a body in an earlier format, stored
+/// `Branch::migrate` rewrites a body in an earlier format, stored
 /// under the rule's identity, into the format this release writes, a set
 /// of writes, and leaves a body in that format as it is. A format 3 body
 /// of a rule of terms is rewritten, the bytes the rule encodes to now,
@@ -1058,7 +1058,7 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
         Some(3)
     );
 
-    let upgraded = branch.upgrade_rules().perform(&session).await?;
+    let upgraded = branch.migrate().perform(&session).await?.rules;
     assert_eq!(upgraded.rewritten, vec![earlier.this()]);
     assert!(upgraded.reinstalled.is_empty());
     assert!(upgraded.undecodable.is_empty());
@@ -1076,7 +1076,7 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
         pattern.encode()
     );
     branch.refresh(&session).await?;
-    let again = branch.upgrade_rules().perform(&session).await?;
+    let again = branch.migrate().perform(&session).await?.rules;
     assert!(again.rewritten.is_empty(), "{:?}", again.rewritten);
     assert_eq!(
         derived(&repo, "main", &session).await?,
@@ -1641,7 +1641,7 @@ fn stamped<T: serde::Serialize>(format: Option<u64>, rule: &T) -> Result<Vec<u8>
 /// `deduce`. A format 4 body holds only keys this release knows, so the
 /// inductive reading refuses the deductive body's `deduce` rather than
 /// reading past it to a missing head. Under an older format, or bare, it is judged older, for
-/// `upgrade_rules` to read. The same rule under format 5 is judged the
+/// `migrate` to read. The same rule under format 5 is judged the
 /// rule it is. Pinned as it stands so that reading each body's format
 /// once changes none of it.
 #[dialog_common::test]

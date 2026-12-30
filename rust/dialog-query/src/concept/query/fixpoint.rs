@@ -57,7 +57,7 @@ use super::growth::{
 };
 use super::lookup::Lookup;
 use super::nesting::Descent;
-use super::rules::Installed;
+use super::rules::{Installed, RuleSource, newer_source};
 use super::turn::Turn;
 use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
@@ -221,11 +221,22 @@ impl Deref for Folded {
 /// as the facts it was bound from. `None` for a row no derivation bound
 /// from a fact, as for a value a formula computed.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Answer {
     /// The derived conclusion.
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
+    /// The rule that gave the row: of several, the one that ranks first
+    /// where candidates stand equal ([`newer_source`]). `None` of a row that
+    /// is stored.
+    pub installed: Option<RuleSource>,
+    /// What the newest single derivation of the row stands as, the one
+    /// `installed` is the source of, where that is not what the row stands
+    /// as: derivations raised together may stand above each of them, and
+    /// the source of the row is asked of them one by one, so that it is the
+    /// same in whatever order they are found.
+    pub newest: Option<Box<Standing>>,
     /// Which reads of its concept find the row, where not all of those that
     /// find what is in the primary layer do.
     pub found: Option<Arc<Found>>,
@@ -279,6 +290,8 @@ impl Answer {
         Answer {
             row,
             standing,
+            installed: None,
+            newest: None,
             found: None,
             given: false,
             fields: Vec::new(),
@@ -344,10 +357,54 @@ impl Answer {
     /// find this one: the row stands as the newer, itself and in each field,
     /// and displaces what is displaced by either.
     fn take(&mut self, derived: Answer) {
+        let sourced = self.newer_of(derived.sourced().cloned(), derived.installed);
         self.raise_fields(&derived.fields);
         raise(&mut self.standing, derived.standing.as_ref());
         self.displaced.extend(derived.displaced);
         self.given |= derived.given;
+        self.source_at(sourced);
+    }
+
+    /// What the derivation `installed` is the source of stands as: the
+    /// newest single one of the row.
+    fn sourced(&self) -> Option<&Standing> {
+        self.newest.as_deref().or(self.standing.as_ref())
+    }
+
+    /// Note that the derivation `installed` is the source of stands as
+    /// `sourced`, once the row stands as it will.
+    fn source_at(&mut self, sourced: Option<Standing>) {
+        self.newest = match sourced {
+            Some(sourced) if Some(&sourced) != self.standing.as_ref() => Some(Box::new(sourced)),
+            _ => None,
+        };
+    }
+
+    /// Count as given by `installed`, the source of another derivation of
+    /// the row that stands as `standing`, where that one is newer than the
+    /// newest counted so far, or stands equal and ranks first
+    /// ([`newer_source`]). Answers what the one counted stands as, for
+    /// [`source_at`](Self::source_at).
+    fn newer_of(
+        &mut self,
+        standing: Option<Standing>,
+        installed: Option<RuleSource>,
+    ) -> Option<Standing> {
+        let held = self.sourced().cloned();
+        let one = (standing.as_ref(), installed.as_ref());
+        match newer_source(one, (held.as_ref(), self.installed.as_ref())) {
+            true => {
+                self.installed = installed;
+                standing
+            }
+            false => held,
+        }
+    }
+
+    /// [`newer_of`](Self::newer_of) for a row that stands as it did.
+    fn take_source(&mut self, standing: Option<&Standing>, installed: Option<RuleSource>) {
+        let sourced = self.newer_of(standing.cloned(), installed);
+        self.source_at(sourced);
     }
 }
 
@@ -534,11 +591,19 @@ fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
         rest.push(other);
     }
     let mut answer = chosen.clone();
+    let mut sourced = answer.sourced().cloned();
+    answer.newest = None;
     for other in rest {
+        // The source of the newest of them all, as one read's derivations
+        // are counted ([`Answer::take`]).
+        answer.newest = sourced.take().map(Box::new);
+        sourced = answer.newer_of(other.sourced().cloned(), other.installed.clone());
+        answer.newest = None;
         raise(&mut answer.standing, other.standing.as_ref());
         answer.displaced.extend(other.displaced.iter().cloned());
         answer.raise_fields(&other.fields);
     }
+    answer.source_at(sourced);
     Some(answer)
 }
 
@@ -820,15 +885,21 @@ impl InMemoryAnswerTable {
                     made.gives(concept, &held.first.row);
                 }
             }
-            // What a held row displaces grows in place, below.
+            // What a held row displaces grows in place, below, and another
+            // rule may become its source.
+            let known = held.at(at);
+            let sourced =
+                known.installed != answer.installed || known.sourced() != answer.sourced();
             if let Some(carried) = &mut self.carried
-                && !answer.displaced.is_empty()
+                && (sourced || !answer.displaced.is_empty())
             {
                 carried.note(concept, &key[..].into(), Some(held));
             }
             let known = held.at(at);
             if !known.gains(&answer) {
+                let sourced = answer.sourced().cloned();
                 known.displaced.extend(answer.displaced);
+                known.take_source(sourced.as_ref(), answer.installed);
                 return false;
             }
             let mut raised = known.clone();
@@ -1105,9 +1176,14 @@ impl AnswerTable for InMemoryAnswerTable {
                                 Some(known) => {
                                     let given = known.given || answer.given;
                                     let displaced = mem::take(&mut known.displaced);
+                                    // And another derivation may have
+                                    // become its source.
+                                    let sourced = known.sourced().cloned();
+                                    let source = known.installed.take();
                                     *known = answer.clone();
                                     known.given = given;
                                     known.displaced.extend(displaced);
+                                    known.take_source(sourced.as_ref(), source);
                                 }
                                 None => held.others.push(answer.clone()),
                             }
@@ -1413,7 +1489,8 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
 /// `occurrence` with each number field read through the type its concept
 /// declares: the table holds a number as it was stored or concluded, and
 /// a premise reads it as the stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    let mut occurrence = occurrence.asking_floats();
     for (name, declared) in number_fields(&occurrence.predicate) {
         let Some(term) = occurrence.terms.get(&name) else {
             continue;
@@ -1587,7 +1664,8 @@ pub(super) fn meeting(
     Ok(merged)
 }
 
-/// The numbers written out that `input` asks `terms` for, by operand.
+/// The decimals written with their places that `input` asks `terms` for, by
+/// operand.
 pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Value)> {
     terms
         .iter()
@@ -1599,10 +1677,7 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
                 } if input.written(name) => input.value_of(name)?,
                 Term::Variable { .. } => return None,
             };
-            value
-                .data_type()
-                .is_number()
-                .then(|| (operand.clone(), value.clone()))
+            matching::by_places(value).then(|| (operand.clone(), value.clone()))
         })
         .collect()
 }
@@ -1616,6 +1691,10 @@ struct SplitRule {
     /// Since when the rule is in force. `None` for the concept's own reading
     /// of what is stored.
     installed: Option<Installed>,
+    /// The rule as the source of its rows, by its own install: what ranks
+    /// them where they stand equal with another rule's, as a read off the
+    /// cycle ranks them.
+    source: Option<RuleSource>,
     /// The identities the rule is held under, sorted.
     held: Vec<Entity>,
     occurrences: Vec<ConceptQuery>,
@@ -1730,6 +1809,7 @@ impl SplitRule {
                 .collect(),
             rule: rule.clone(),
             installed: None,
+            source: None,
             held: Vec::new(),
             occurrences,
             reads,
@@ -2061,6 +2141,11 @@ where
             // The concept's own rule comes first.
             let stored = at == 0;
             let identity = rule.compiled_identity();
+            // As the bundle names it ([`ConceptRules::sources`]), so a read
+            // on a cycle and one off it rank a rule's rows alike.
+            let source = at
+                .checked_sub(1)
+                .and_then(|at| bundle.sources().get(at).cloned());
             let since = installed.map(|installed| match &identity {
                 Some(rule) => analysis.in_force_since(rule, &installed).clone(),
                 None => installed,
@@ -2080,6 +2165,7 @@ where
                 split.found = Some(Arc::new(Found::Read(layers.clone(), None)));
             }
             split.installed = since;
+            split.source = source;
             split.held = identity.map_or_else(Vec::new, |rule| bundle.held_as(&rule));
             let reads = split.occurrences.iter().zip(&split.layers);
             queue.extend(reads.map(|(read, layers)| (read.predicate.clone(), layers.clone())));
@@ -2569,9 +2655,8 @@ where
     let mut next = Vec::new();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
-        let rows = plan
-            .clone()
-            .evaluate_within(partial.seed(), env, descent.clone());
+        let plan = plan.clone().as_planned();
+        let rows = plan.evaluate_within(partial.seed(), env, descent.clone());
         let Some(held) = held else {
             let rows: Vec<Match> = rows.try_collect().await?;
             next.extend(rows);
@@ -2806,7 +2891,7 @@ pub(crate) fn project_complete(
 fn conclude(types: &TypeEnv, mut row: Match) -> Option<Match> {
     for (name, kind) in types.concluded() {
         if let Some(value) = row.value_of(name) {
-            let read = kind.view(value.clone())?;
+            let read = kind.concluding(value.clone())?;
             row.rebind(name, read);
         }
     }
@@ -2827,6 +2912,8 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         fields: fields_of(&member.descriptor, &row, matched),
         row,
         standing: standing_of(&member.descriptor, matched),
+        installed: split.source.clone(),
+        newest: None,
         found: split.found(matched)?,
         given: false,
         displaced: displaced_by(member, split, matched),
@@ -3308,7 +3395,9 @@ where
             if !split.occurrences.is_empty() {
                 continue;
             }
-            let plan = split.reading(split.rule.plan(&Environment::new()));
+            let plan = split
+                .reading(split.rule.plan(&Environment::new()))
+                .as_planned();
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
@@ -3330,6 +3419,7 @@ where
                 let answer = seed_answer(&member.descriptor, &member.operands, &matched);
                 if let Some(mut answer) = answer {
                     answer.found = found;
+                    answer.installed = split.source.clone();
                     table.give(&ProgramAnalysis::node(&member.descriptor), answer);
                 }
             }
@@ -4891,6 +4981,69 @@ mod tests {
     use futures_util::TryStreamExt;
     use std::sync::atomic::Ordering;
 
+    /// A row three rules give counts as from the newest single derivation,
+    /// in whatever order they are found, though raised together the first
+    /// two already stand as the third does: by one read's derivations
+    /// (`take`), by one that says no more than is known (`take_source`), and
+    /// by several reads' rows (`stands_by`). Joining them off a cycle
+    /// (`join_derivations`) comes to the same source.
+    #[dialog_common::test]
+    fn it_counts_a_row_as_from_its_newest_derivation_in_every_order() -> anyhow::Result<()> {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let rule = |nth: u64| -> anyhow::Result<_> {
+            let entity = format!("rule:{nth}").parse()?;
+            Ok(Some(RuleSource::new(Installed::Registered(nth), entity)))
+        };
+        let row = || {
+            [("this", Value::String("x".into()))]
+                .into_iter()
+                .collect::<Row>()
+        };
+        let derived = |standing: Standing, source: Option<RuleSource>| {
+            let mut answer = Answer::new(row(), Some(standing));
+            answer.installed = source;
+            answer
+        };
+        // Drawn from the third commit and as new as the fifth, by the rule
+        // that ranks first; of the fourth; and drawn from the fourth and as
+        // new as the fifth, by the rule that ranks last: the newest.
+        let derivations = [
+            derived(at(3).beside(&at(5)), rule(3)?),
+            derived(at(4), rule(2)?),
+            derived(at(4).beside(&at(5)), rule(1)?),
+        ];
+        let newest = rule(1)?;
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let mut stood = Vec::new();
+        for order in orders {
+            let [first, rest @ ..] = order.map(|at| derivations[at].clone());
+            let mut taken = first.clone();
+            let mut noted = first;
+            for derivation in rest {
+                taken.take(derivation.clone());
+                let sourced = derivation.sourced().cloned();
+                noted.take_source(sourced.as_ref(), derivation.installed.clone());
+            }
+            assert_eq!(taken.installed, newest, "taken in {order:?}");
+            assert_eq!(noted.installed, newest, "noted in {order:?}");
+            let apart = order.map(|at| derivations[at].clone());
+            let together = stands_by(apart.iter()).expect("three rows");
+            assert_eq!(together.installed, newest, "together in {order:?}");
+            assert_eq!(together.standing, taken.standing, "{order:?}");
+            stood.push(taken.standing);
+        }
+        assert!(stood.windows(2).all(|pair| pair[0] == pair[1]), "{stood:?}");
+        Ok(())
+    }
+
     /// The `ancestor` concept: `this` plus one entity-valued
     /// `ancestor` field.
     fn ancestor_concept() -> ConceptDescriptor {
@@ -6390,6 +6543,91 @@ mod derived_edge_tests {
         )
         .expect("step rule compiles");
         vec![base, step]
+    }
+
+    /// The rules of a recursion begin with the read they were planned with,
+    /// and nothing is compared to begin with another. The same join outside of
+    /// one is compared.
+    #[dialog_common::test]
+    async fn it_compares_no_reads_to_begin_a_recursions_rule() -> anyhow::Result<()> {
+        use crate::query::Application as _;
+        use crate::rule::DeductiveRuleDescriptor;
+        use serde_json::json;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        let link = |at: usize| format!("id:{at}").parse::<Entity>();
+        for at in 0..4 {
+            transaction = transaction
+                .assert(the!("link/to").of(link(at)?).is(link(at + 1)?))
+                .assert(the!("link/kind").of(link(at)?).is("open".to_string()))
+                .assert(the!("link/state").of(link(at)?).is("kept".to_string()));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let variable = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: &str, of: &str, is: serde_json::Value| {
+            json!({
+                "assert": { "with": { "is": { "the": the, "pick": "all" } } },
+                "where": { "this": variable(of), "is": is }
+            })
+        };
+        let body = |of: &str| {
+            vec![
+                read("link/to", of, variable("to")),
+                read("link/kind", of, json!("open")),
+                read("link/state", of, json!("kept")),
+            ]
+        };
+        let rule = |the: &str, when: Vec<serde_json::Value>| {
+            let rule = json!({
+                "deduce": { "with": { "to": { "the": the, "pick": "all" } } },
+                "when": when
+            });
+            anyhow::Ok(serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile()?)
+        };
+        let mut onward = body("on");
+        onward.push(read("link/reaches", "this", variable("on")));
+        for (the, rules, found) in [
+            ("link/open", vec![rule("link/open", body("this"))?], 4),
+            (
+                "link/reaches",
+                vec![
+                    rule("link/reaches", body("this"))?,
+                    rule("link/reaches", onward)?,
+                ],
+                10,
+            ),
+        ] {
+            let recursive = rules.len() > 1;
+            let mut registry = RuleRegistry::new();
+            for rule in rules {
+                registry.register(rule)?;
+            }
+            let predicate: ConceptDescriptor = serde_json::from_value(json!({
+                "with": { "to": { "the": the, "pick": "all" } }
+            }))?;
+            assert_eq!(
+                registry.is_recursive(&predicate.this())?,
+                recursive,
+                "{the}"
+            );
+            let mut terms = Parameters::new();
+            for name in ["this", "to"] {
+                terms.insert(name.to_string(), Term::<Any>::var(name));
+            }
+            let env = TestEnv::new(&branch, &operator, registry);
+            let rows: Vec<Match> = ConceptQuery { terms, predicate }
+                .evaluate(Match::new().seed(), &env)
+                .try_collect()
+                .await?;
+            assert_eq!(rows.len(), found, "{the}");
+            let compared = env.compared();
+            assert_eq!(compared == 0, recursive, "{the} compared {compared} times");
+        }
+        Ok(())
     }
 
     #[dialog_common::test]

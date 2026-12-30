@@ -55,7 +55,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
     Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
-    StackTransaction, Transaction, Transient,
+    StackTransaction, Transaction, TransactionBatch, Transient,
 };
 
 use crate::claimed::Owed;
@@ -158,18 +158,53 @@ pub enum ApplyError {
          ?n))`: it is not uninstalled by itself; uninstall the definitions that read the fold"
     )]
     Generated(Entity),
+    /// A rule cannot write what it answers a command of the document with
+    /// ([`CommitError::CommandUnanswered`]), be it one another replica
+    /// stored: nothing of the document was applied. A document that
+    /// uninstalls the rule is not refused for it.
+    // `reason` is no `source`: it names the rule by its bare identity, which
+    // a caller that prints the chain would show beside the form to run.
+    #[error(
+        "nothing of this was stored, as a rule that acts on a command it sends cannot write what \
+         it is to: {}. `(uninstall {rule})` takes that rule out",
+        unwritable(.reason)
+    )]
+    Unanswered {
+        /// The rule.
+        rule: Entity,
+        /// Why it cannot write.
+        reason: Box<CommitError>,
+    },
+}
+
+/// What a rule cannot write, for `reason`, without the rule's identity.
+fn unwritable(reason: &CommitError) -> String {
+    match reason {
+        CommitError::Key { error, .. } => error.to_string(),
+        CommitError::HeadKeyNotText {
+            attribute, value, ..
+        } => format!("an entry of {attribute} is keyed by {value}, and a key is text"),
+        CommitError::HeadLayerNotEntity {
+            attribute, value, ..
+        } => format!("{attribute} goes into the layer {value}, which is no entity"),
+        reason => reason.to_string(),
+    }
 }
 
 mod sealed {
     /// What only the crate implements [`Stage`](super::Stage) for.
     pub trait Sealed {}
     impl Sealed for dialog_repository::Transaction<&dialog_repository::Branch> {}
+    impl Sealed for dialog_repository::Transaction<dialog_repository::TransactionBatch> {}
     impl Sealed for dialog_repository::StackTransaction<&dialog_repository::Branch> {}
 }
 
 /// What a document is staged into: a transaction the caller builds, on a
-/// branch or through a stack. Implemented for [`Transaction`] and
-/// [`StackTransaction`] on a branch, and for nothing else. What is staged
+/// branch, through a stack, or of a chain of commits, which is how an
+/// application stores its rules anew in a migration
+/// ([`Branch::migration`]). Implemented for [`Transaction`] and
+/// [`StackTransaction`] on a branch and for a [`Transaction`] of a
+/// [`TransactionBatch`], and for nothing else. What is staged
 /// is read back through [`Read`], which both implement: a stage that
 /// cannot read what is staged in it could not read a write's premises.
 pub trait Stage: sealed::Sealed + Sized {
@@ -184,6 +219,21 @@ pub trait Stage: sealed::Sealed + Sized {
 }
 
 impl Stage for Transaction<&Branch> {
+    fn assert<S: Statement>(self, statement: S) -> Self {
+        Transaction::assert(self, statement)
+    }
+    fn retract<S: Statement>(self, statement: S) -> Self {
+        Transaction::retract(self, statement)
+    }
+    fn dispatch<S: Statement>(self, statement: S) -> Self {
+        Transaction::dispatch(self, statement)
+    }
+    fn is_empty(&self) -> bool {
+        Transaction::is_empty(self)
+    }
+}
+
+impl Stage for Transaction<TransactionBatch> {
     fn assert<S: Statement>(self, statement: S) -> Self {
         Transaction::assert(self, statement)
     }
@@ -219,7 +269,8 @@ pub struct DocumentReport {
     /// A report for each form read, in the order written.
     pub forms: Vec<FormReport>,
     /// What is to be said of what the reads left out, a warning at each
-    /// form whose write read less than the store holds.
+    /// form whose write read less than the store holds; and at a claim, that
+    /// the store holds another of its name nothing tells it from.
     pub diagnostics: Vec<Diagnostic>,
     /// The claims of earlier documents that no commit has stored
     /// ([`Analyzer::applied_unsaved`]), staged with this one: once it has
@@ -610,7 +661,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
         transaction
     };
-    let mut left: Vec<Diagnostic> = standing.competing;
+    let mut left: Vec<Diagnostic> = standing.overlapping;
+    left.extend(standing.competing);
     // One the branch stores is not written again: a text that is applied at
     // each start says nothing new, and a write would stand after an
     // uninstall this replica has not heard of.
@@ -1324,6 +1376,9 @@ pub async fn apply<E: Writer>(
         }
         Err(ApplyError::Commit(CommitError::EffectHolds { effect, held })) => {
             return Err(unending(analyzer, checked, effect, held));
+        }
+        Err(ApplyError::Commit(CommitError::CommandUnanswered { rule, reason })) => {
+            return Err(ApplyError::Unanswered { rule, reason });
         }
         Err(error) => return Err(error),
     };

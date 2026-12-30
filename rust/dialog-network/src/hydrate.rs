@@ -82,8 +82,11 @@ pub enum HydrationLane {
     Blob,
 }
 
-/// The per-site priority window and digest-keyed single-flight a
-/// sharing [`Hydrate`] provider runs concurrent hydrations through.
+/// The per-site priority window and single-flight a sharing [`Hydrate`]
+/// provider runs concurrent hydrations through.
+///
+/// A flight is of one block at one repository of one site: another that holds
+/// the same block may be asked while this one answers that it does not.
 ///
 /// Held weakly by the provider (an operator field): the strong shared
 /// futures live only in active joiners — `.perform` calls currently
@@ -93,4 +96,8 @@ pub enum HydrationLane {
 /// shared as it is, so that every joiner can tell a site that did not answer
 /// from one that did; nothing is cached, so retry semantics are unchanged.
 pub type HydrationScheduler =
-    Scheduler<NetworkAddress, Blake3Hash, Result<Option<Arc<Vec<u8>>>, ArchiveError>>;
+    Scheduler<NetworkAddress, Hydration, Result<Option<Arc<Vec<u8>>>, ArchiveError>>;
+
+/// What a [`HydrationScheduler`] shares a flight of: a block, and the
+/// repository and site it is asked of.
+pub type Hydration = (NetworkAddress, Did, Blake3Hash);

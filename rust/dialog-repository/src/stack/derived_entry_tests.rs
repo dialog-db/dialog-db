@@ -26,6 +26,7 @@ use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 use std::ops::Range;
 use std::result::Result as StdResult;
+use std::slice::from_ref;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::time::Instant as TokioInstant;
 
@@ -979,9 +980,23 @@ fn ring(layer: &str) -> Result<Vec<InductiveRule>> {
         .collect()
 }
 
+/// Of the rules of a ring, after the one a command fires, which is set aside
+/// and what the tag is then: installed by one commit, the one of the greater
+/// identity goes ([`InductiveRule::this`]), and the tag is what the other
+/// writes.
+fn left_by(rules: &[InductiveRule]) -> (&InductiveRule, Vec<Value>) {
+    let [_, over_w, over_v] = rules else {
+        panic!("a command's rule and the two of a ring");
+    };
+    match over_w.this() > over_v.this() {
+        true => (over_w, text("w")),
+        false => (over_v, text("v")),
+    }
+}
+
 /// Rules that write over each other without end are judged alike whether or
 /// not the layer holds the values they write: the commit that fires them
-/// lands with one set aside, and one that installs them where they fire at
+/// lands with one set aside, the same one, and one that installs them where they fire at
 /// once is refused.
 async fn judges_a_ring_alike_over_held_values<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
@@ -994,8 +1009,14 @@ async fn judges_a_ring_alike_over_held_values<S: PeerSpace>(
             stack.assert(installing(&rules)).perform(env).await?;
             let line = Line::Stack(stack.clone());
             line.dispatch(env, command("w")).await?;
+            let (goes, tag) = left_by(&rules);
             assert_eq!(set_aside(&stack, &rules), 1, "{layer} holding {held:?}");
-            assert_eq!(line.read(env, Cell::Attribute).await?, text("w"));
+            assert_eq!(
+                set_aside(&stack, from_ref(goes)),
+                1,
+                "{layer} holding {held:?}"
+            );
+            assert_eq!(line.read(env, Cell::Attribute).await?, tag);
         }
         for held in [["w", "v"], ["v", "w"]] {
             let stack = holding(&peers, layer, &held).await?;
@@ -1078,8 +1099,8 @@ impl Rewriting {
 }
 
 /// Rules that write a held, older value again end their commit in a session
-/// layer as in the primary: with the same answer, as many rules set aside
-/// and no more rounds of reads, whatever the rules are named.
+/// layer as in the primary: with the answer the rules that stay give, as many
+/// rules set aside and no more rounds of reads, whatever the rules are named.
 async fn ends_a_commit_that_rewrites_held_values<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
@@ -1112,7 +1133,7 @@ async fn ends_a_commit_that_rewrites_held_values<S: PeerSpace>(
                     if !refused {
                         installed?;
                     }
-                    let mut left = (refused, Vec::new(), 0);
+                    let mut left = (refused, 0);
                     let mut rounds = 0;
                     if !refused {
                         HeldCaches::of(env).release(&stack.primary().of().clone());
@@ -1127,12 +1148,22 @@ async fn ends_a_commit_that_rewrites_held_values<S: PeerSpace>(
                         landed?;
                         rounds = read.len();
                         let line = Line::Stack(stack.clone());
-                        left.1 = newest(&line, env, (json!(the), "Text")).await?;
-                        left.2 = set_aside(&stack, &rules);
-                        assert_eq!(left.1, text("w"), "{case}");
+                        let tag = newest(&line, env, (json!(the), "Text")).await?;
+                        left.1 = set_aside(&stack, &rules);
+                        // The layer is part of a rule's identity, so which of
+                        // the ring goes can differ between two layers.
+                        let stays = match rewriting {
+                            Rewriting::Ring => {
+                                let (goes, tag) = left_by(&rules);
+                                assert_eq!(set_aside(&stack, from_ref(goes)), 1, "{case}");
+                                tag
+                            }
+                            Rewriting::EachRound => text("w"),
+                        };
+                        assert_eq!(tag, stays, "{case}");
                         assert!(rounds > 0, "{case}: a cold commit reads");
                     }
-                    let (as_primary, trips) = primary.get_or_insert((left.clone(), rounds));
+                    let (as_primary, trips) = primary.get_or_insert((left, rounds));
                     assert_eq!(left, *as_primary, "{case}");
                     if layer.starts_with("session:") {
                         assert!(rounds <= *trips, "{case}: {rounds} rounds, primary {trips}");
@@ -2749,11 +2780,13 @@ async fn it_yields_a_save_that_changes_nothing_on_the_filesystem() -> Result<()>
 }
 
 /// A stored value written again under one a rule concludes is a change once.
-/// The write makes it the newest, and an effect that reads the relation fires
-/// once, on each of two replicas that both make the write. Written a hundred
-/// times more it makes no revision and fires nothing, so what the relation
-/// stores does not grow with how often it is written. (That a sync which
-/// brings the other replica's write fires the effect again is #1439.)
+/// The write makes it the newest, on each of two replicas that both make it. An
+/// effect that reads the relation runs where that changes what a read returns,
+/// from the value concluded to the one written, and not where the rule concludes
+/// the value written. Written a hundred times more it makes no revision and runs
+/// nothing, so what the relation stores does not grow with how often it is
+/// written. (That a sync which brings the other replica's write runs the effect
+/// again is #1439.)
 async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     let out: Entity = "channel:out".parse()?;
@@ -2795,12 +2828,13 @@ async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Resu
         }
         for (name, stack) in ["ours", "theirs"].iter().zip(&replicas) {
             let context = format!("{name}, a rule concludes {concluded}");
+            let runs = u64::from(concluded != "w");
             let channel = stack.channel(&out)?;
             let (told, held) = (channel.sequence(), stack.primary().revision());
             stack.assert(one("doc/tag", "w")?).perform(env).await?;
             let landed = stack.primary().revision();
             assert_ne!(landed, held, "{context}: the write is a change");
-            assert_eq!(channel.sequence(), told + 1, "{context}: it fires once");
+            assert_eq!(channel.sequence(), told + runs, "{context}: it runs");
             for _ in 0..100 {
                 stack.assert(one("doc/tag", "w")?).perform(env).await?;
             }
@@ -2809,7 +2843,7 @@ async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Resu
                 landed,
                 "{context}: written again"
             );
-            assert_eq!(channel.sequence(), told + 1, "{context}: fires no more");
+            assert_eq!(channel.sequence(), told + runs, "{context}: runs no more");
             let line = Line::Stack(stack.clone());
             assert_eq!(
                 line.read(env, Cell::Attribute).await?,

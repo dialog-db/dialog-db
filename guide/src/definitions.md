@@ -67,10 +67,10 @@ All the forms in one source text are applied together. If one is refused, none i
 Three rules hold for every definition, and the steps below exist to keep them.
 
 - **A definition is named by what it means.** Its name is a hash of its canonical form. Variable names, the order of premises, a comment and an `@name` are no part of that. Two people who write the same rule have one rule.
-- **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica.
+- **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica. A definition has an age, as a fact has: the commit that first stored it. Storing it again does not make it younger, and every replica that holds it reads the same age.
 - **A type comes from the rule itself.** A variable has the type that the concepts it is read through give it, and no type at all if none does. What other rules a replica happens to hold does not change it. If two uses in one rule cannot agree, the rule is refused before anything is stored.
 
-A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts.
+A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts. The newest fact wins, whichever definition answers from it. Where two definitions answer from facts of the same age, the definition stored later gives the value, so a rule written to replace another is the one that is read, and of two stored in one commit the one whose name sorts later. A stored value wins over a concluded one of the same age. A pick, `(last ?v)`, `(max ?v)` or `(min ?v)`, does not ask which definition a value came from: between two of the same age and rank it goes by a hash of the value.
 
 ## The way down
 
@@ -178,6 +178,8 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
 The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the rule reads. Where a rule that writes reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 A name is looked up in the text's own concepts first, and then among the concepts the repository stores. Two people may have declared one name. Where their concepts differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two concepts is refused, and the error lists them, with the concept to write in the text. Once resolved, the choice is part of the rule. A concept that arrives later cannot change it.
+
+Two concepts of one name must differ in more than their attribute. `1` is a `natural` and an `integer`, so with a concept of each nothing could say which of them a written `1` is of. The second is refused where it is written, and the error says how to take the first one back.
 
 Beside the form, resolving keeps a list of **uses**: for each short name, the concept it referred to and the part of the form it produced.
 

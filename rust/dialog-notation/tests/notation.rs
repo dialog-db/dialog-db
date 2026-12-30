@@ -276,7 +276,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
                (rule (deduce (?x :block/placed* {:at ?p})) (?b :notebook/entry* {?p ?x}))
                (induce {:when   #{(?x :move/to ?b)
                                   (?x :move/at ?p)}
-                        :assert #{(?b :notebook/entry* {?p ?x})}})
+                        :assert #{(?b :notebook/entry* {?p ?x})}
+                        :retract #{(?x :move/at ?p)}})
                (assert (block:c :move/to notebook:1))
                (assert (block:c :move/at "N3"))"#,
         )
@@ -632,7 +633,8 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         .submit(
             r#"(concept :todo/request :the xyz.todo/request :as entity)
                        (induce {:when   #{(?t :todo/request ?l)}
-                                :assert #{(?t :todo/add! {:list ?l :text "fourth"})}})
+                                :assert #{(?t :todo/add! {:list ?l :text "fourth"})}
+                                :retract #{(?t :todo/request ?l)}})
                        (assert (todo:9 :todo/request list:home))"#,
         )
         .await?;
@@ -680,7 +682,8 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         ),
         (
             r#"(induce {:when   #{(?t :todo/list ?l)}
-                        :assert #{(?t :todo/request {:list ?l :text "rule"} :in :channel)}})
+                        :assert #{(?t :todo/request {:list ?l :text "rule"} :in :channel)}
+                        :retract #{(?t :todo/list ?l)}})
              (assert (todo:9 :todo/list list:work))"#,
             "rule",
         ),
@@ -896,7 +899,8 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     notebook
         .submit(
             "(induce {:when   #{(?t :k/raw ?r)
-                                    (?l = :mid)}
+                                    (?l = :mid)
+                                    (unless (?t :k/lvl ?l))}
                           :assert #{(?t :k/lvl ?l)}})",
         )
         .await?;
@@ -2823,7 +2827,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     notebook
         .submit(
             "(concept :signed/by :the xyz.signed/by :as text)
-             (induce {:when   #{(?n :note/about {:author ?who})}
+             (induce {:when   #{(?n :note/about {:author ?who})
+                                 (unless (?n :signed/by _))}
                       :assert #{(?n :signed/by ?who)}})",
         )
         .await?;
@@ -4262,7 +4267,8 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         vec!["(x:1 :k/lvl :high)"]
     );
     // `:huge` stored past the notation, as a peer or an older release
-    // would have, is read, and taken back.
+    // would have, is none of the cases: a concept of `any` reads it, and it
+    // is taken back by that.
     notebook
         .branch
         .transaction()
@@ -4282,12 +4288,16 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         .publish()
         .perform(&notebook.operator)
         .await?;
+    notebook
+        .submit("(concept :k/every :the xyz.k/lvl :as any)")
+        .await?;
+    let every = "(select (?t :k/every ?l))";
     assert_eq!(
-        report(&mut notebook, lvl).await?,
-        vec!["(x:1 :k/lvl :huge)"]
+        report(&mut notebook, every).await?,
+        vec!["(x:1 :k/every :huge)"]
     );
-    notebook.submit("(retract (x:1 :k/lvl :huge))").await?;
-    assert_eq!(report(&mut notebook, lvl).await?, Vec::<String>::new());
+    notebook.submit("(retract (x:1 :k/every :huge))").await?;
+    assert_eq!(report(&mut notebook, every).await?, Vec::<String>::new());
     Ok(())
 }
 
@@ -5402,10 +5412,18 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let select = "(select (?t :todo/home ?v))";
+    // The concept says a record, which a text is none of.
+    assert_eq!(
+        report(&mut notebook, "(select (?t :todo/home ?v))").await?,
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#]
+    );
+    notebook
+        .submit("(concept :todo/every :the xyz.todo/home :as any)")
+        .await?;
+    let select = "(select (?t :todo/every ?v))";
     assert_eq!(
         report(&mut notebook, select).await?,
-        vec![r#"(todo:1 :todo/home "written by a peer")"#]
+        vec![r#"(todo:1 :todo/every "written by a peer")"#]
     );
     notebook
         .submit(
@@ -5414,7 +5432,7 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
         .await?;
     assert_eq!(
         report(&mut notebook, select).await?,
-        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        vec![r#"(todo:1 :todo/every {:name "Tea"})"#],
         "the row answers again"
     );
     Ok(())
@@ -5950,9 +5968,10 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
 }
 
 /// A claim that would take the place of a claim of its name and value
-/// naming another attribute is refused at the check, `Error::Supplants`,
-/// and nothing is written; what read the name before answers as before
-/// (#1180). Whether the claim it would replace was inferred by a view,
+/// naming another attribute is refused at the check, `Error::Supplants` of a
+/// view's and `Error::Overlapping` of an author's, and nothing is written; what
+/// read the name before answers as before (#1180, #1187). Whether the claim it
+/// would replace was inferred by a view,
 /// declared by an earlier document, or declared earlier in the same one,
 /// by a claim written or one a rule about syntax holds. Declaring a claim
 /// again as it was declared is no replacement.
@@ -6024,7 +6043,10 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::Supplants(_, _, by))) if *by == concept),
+            match concept {
+                true => matches!(&refused, Err(Ok(Error::Supplants(..)))),
+                false => matches!(&refused, Err(Ok(Error::Overlapping(..)))),
+            },
             "{case}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{case}");

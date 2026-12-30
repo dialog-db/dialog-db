@@ -14,21 +14,38 @@
 //! contract never guesses.
 //!
 //! - **`Begin { version }`**: forget every node, and empty the mount
-//!   root.
-//! - **`Create { id, node }`**: make a detached node under `id`. A text
-//!   node's text is set as text; an element is made by its tag, in the
-//!   SVG namespace where its `namespace` is `Svg` (`createElementNS`) and
-//!   as a page's own element otherwise, each
+//!   root. An applier may keep a node that stands there for one the ops
+//!   that follow draw: of the same row, in the same place in it, an
+//!   element of the same tag, namespace and attribute names, with the same
+//!   `id`, `name` and `type`, and with events that post the same. It gives
+//!   the node its new `id` and events, and what differs as a `Set` would,
+//!   but a control whose event still waits keeps what it holds. One whose
+//!   event isn't known to have done anything by then is given what the
+//!   stream draws it with,
+//!   unless somebody typed after it, or its text may not have been saved:
+//!   that text stays, and is marked.
+//! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
+//!   on the outermost node of each row, says which row under the one above it
+//!   this is, alike in every stream of one view: two rows may be drawn the
+//!   same, and nothing somebody typed for one may be kept for another. It
+//!   means nothing else, and an applier that keeps nothing over a `Begin`
+//!   ignores it. A text node's text is set as text; an element is made by
+//!   its tag, in the SVG namespace where its `namespace` is `Svg`
+//!   (`createElementNS`) and as a page's own element otherwise, each
 //!   attribute with a value set with `setAttribute`, never written as
 //!   markup, one with none (`null`) left out, and each of its `events`
 //!   attached as below.
 //! - **`Set { id, node }`**: give the node `id` new content: a text its
-//!   text; an element each of its attributes, set where it has a value
-//!   and removed where it has none, and its events, the listeners it had
-//!   taken off first. It lists the attribute names its `Create` did;
-//!   touch no other, since one not listed was set by the element or the
-//!   page and is theirs. Its tag never changes, and its children are not
-//!   touched.
+//!   text; an element its attributes, each set where it has a value and
+//!   removed where it has none, and its events, the listeners it had
+//!   taken off first. It lists the attribute names its `Create` did, also
+//!   those that did not change: one whose value is what the `Create` or
+//!   the `Set` before said is not written, since a script of the page may
+//!   have changed it, and that stays until the host says another value.
+//!   Only a control's `value`, `checked` and `selected` are written each
+//!   time. Touch no attribute that is not listed: it was set by the
+//!   element or the page and is theirs. Its tag never changes, and its
+//!   children are not touched.
 //! - Of a form control that is not focused, nor in a focused one: the
 //!   `value` property of an input, a text area or a select is set to its
 //!   `value`, an input's `checked` property to whether `checked` has a
@@ -39,10 +56,14 @@
 //!   these properties focused or not, while the control still holds what
 //!   it held when the event fired: a host answers an event that changed
 //!   nothing the element shows with a `Set` of it as the data draws it,
-//!   so what was typed or ticked is put back, and what was typed after
-//!   the event stays. The event is forgotten once its answer was applied,
-//!   whether or not it set the element (the promise the page's `fire`
-//!   gives back settles), so no later `Set` is taken for its answer.
+//!   so what was ticked is put back, and what was typed after the event
+//!   stays. A `Set` of text that an event sent waits until the event is
+//!   answered. A refused text stays in its field, marked `data-unsaved`,
+//!   whatever the data says by then, until it is sent again; so does each
+//!   text field of a form that a refused event of the form read. The
+//!   event is forgotten once its answer was applied, whether or not it
+//!   set the element (the promise the page's `fire` gives back settles),
+//!   so no later `Set` is taken for its answer.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is
@@ -60,8 +81,21 @@
 //! calls `preventDefault` and `stopPropagation` where the binding says.
 //! A binding's id is of the stream it was given in, and the next stream
 //! gives the same ids to others: an event is sent as one of the stream it
-//! was fired under, however long it waited, and a host refuses it once
-//! that stream is gone.
+//! was fired under, however long it waited, and never by its id to
+//! another. It also sends back the binding's `command`, a digest of what it
+//! posts. A host that is told an event of a stream before its own, as one
+//! that started after a browser stopped the last, takes it where a binding
+//! of its own posts exactly that
+//! ([`HtmlMount::posting`](crate::HtmlMount::posting)), and refuses it
+//! otherwise. An event that was sent once is never sent again, answered or
+//! not: it may have been done. Until the page hears from a host again, it
+//! doesn't show that, so an event that posts the same and reads nothing the
+//! person entered is sent without its `command`, for another stream to
+//! refuse: `move up` would be done twice. While an event waits, its control
+//! keeps what it holds, over a new stream too. A page that is going sends
+//! what waits at once and says that it is going. It is behind by what it
+//! sent itself and can't be told the rest, so a host takes those events by
+//! what they post.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,
 //! and ends with it. The page is given no command, no field name and no
@@ -88,6 +122,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use dialog_notation::view::mount::RowKey;
+
+use super::event::digest;
 use super::{HtmlError, HtmlHost, HtmlNode};
 
 /// The version of the contract a stream is in: what [`WireOp::Begin`]
@@ -109,7 +146,7 @@ pub const VERSION: u32 = 5;
 /// serve as a module: `mount(root, fire)` gives an applier whose
 /// `apply(ops)` applies a stream of ops, as serde writes them in JSON,
 /// to `root`, and which calls `fire` with each [`Fired`](crate::Fired),
-/// `{binding, data}`, a bound event sends back. It keeps the contract
+/// `{binding, data, command}`, a bound event sends back. It keeps the contract
 /// above and nothing else: it knows no view, command or row value, and
 /// evaluates nothing it is given.
 ///
@@ -173,6 +210,12 @@ pub enum WireOp {
         id: u32,
         /// What it is.
         node: HtmlNode,
+        /// Of the outermost node of a row, which row it is: a digest of
+        /// its repeat's chain and its key, the same from every host of the
+        /// view. It holds no value, though a short key could be guessed
+        /// from it. None of a node within a row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
     /// Give a node new content, not its children.
     Set {
@@ -263,7 +306,19 @@ impl HtmlHost for WireHost {
             .next
             .checked_add(1)
             .ok_or_else(|| HtmlError::Host("number a node past u32::MAX".into()))?;
-        self.ops.push(WireOp::Create { id, node: value });
+        self.ops.push(WireOp::Create {
+            id,
+            node: value,
+            row: None,
+        });
+        Ok(id)
+    }
+
+    fn create_row(&mut self, value: HtmlNode, chain: &str, key: &RowKey) -> Result<u32, HtmlError> {
+        let id = self.create(value)?;
+        if let Some(WireOp::Create { row, .. }) = self.ops.last_mut() {
+            *row = Some(digest([chain.as_bytes(), key.bytes()]));
+        }
         Ok(id)
     }
 
