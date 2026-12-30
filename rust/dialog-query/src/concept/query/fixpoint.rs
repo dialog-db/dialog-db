@@ -2204,6 +2204,7 @@ fn plan_stage(
         false => split.rule.analysis().types.clone(),
     };
     let plan = Planner::with_types(premises, types)
+        .for_each_row()
         .plan_about(scope, Given::Fitting, false)
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
@@ -5006,6 +5007,80 @@ mod tests {
         );
         let premises = vec![pair("this", "p"), link, pair("q", "ancestor")];
         DeductiveRule::new(concept.clone(), premises).expect("the rule compiles")
+    }
+
+    /// What a recursion reads grows with the things there are and not with
+    /// their square, where its rule names a value that many of them have, and
+    /// whichever end of the link the value is of. That value says nothing of
+    /// the row a round is at, so begun with it each row went through all
+    /// that have it (#2630).
+    #[dialog_common::test]
+    async fn it_reads_no_relation_whole_for_each_row_of_a_round() -> anyhow::Result<()> {
+        for known in ["this", "p"] {
+            let mut read = Vec::new();
+            for families in [16, 32] {
+                let (operator, profile) = test_session_with_peer().await;
+                let repo = test_repo(&operator, &profile).await;
+                let branch = repo.branch("main").open().perform(&operator).await?;
+                let person = |family: usize, at: usize| -> Entity {
+                    format!("id:{family}-{at}").parse().expect("an entity")
+                };
+                let mut seed = branch.transaction();
+                for family in 0..families {
+                    for at in 0..3 {
+                        let kind = "known".to_string();
+                        seed = seed.assert(the!("family/kind").of(person(family, at)).is(kind));
+                    }
+                    for at in 1..3 {
+                        let parent = person(family, at - 1);
+                        seed = seed.assert(the!("family/parent").of(person(family, at)).is(parent));
+                    }
+                }
+                seed.commit().publish().perform(&operator).await?;
+
+                let concept = ancestor_concept();
+                let mut registry = RuleRegistry::new();
+                let mut rules = ancestor_rules(&concept);
+                rules.pop().expect("the step, written here with the kind");
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), Term::<Any>::var("p"));
+                terms.insert("ancestor".to_string(), Term::<Any>::var("ancestor"));
+                let premises = vec![
+                    reading(
+                        the!("family/parent"),
+                        Term::<Entity>::var("this"),
+                        Term::var("p"),
+                        Some(Cardinality::Many),
+                    ),
+                    reading(
+                        the!("family/kind"),
+                        Term::<Entity>::var(known),
+                        Term::constant("known".to_string()),
+                        Some(Cardinality::Many),
+                    ),
+                    Premise::Assert(Proposition::Concept(ConceptQuery {
+                        terms,
+                        predicate: concept.clone(),
+                    })),
+                ];
+                rules.push(DeductiveRule::new(concept.clone(), premises)?);
+                for rule in rules {
+                    registry.register(rule)?;
+                }
+                let source = TestEnv::new(&branch, &operator, registry);
+                let pairs = ancestor_pairs(&source, query_terms()).await?;
+                assert_eq!(pairs.len(), families * 3, "each pair of a chain of three");
+                read.push((source.selects(), source.streamed()));
+            }
+            let [few, twice] = read[..] else {
+                anyhow::bail!("two sizes: {read:?}");
+            };
+            assert!(
+                twice.0 <= 2 * few.0 && twice.1 <= 2 * few.1,
+                "selects and facts by {known}: {read:?}"
+            );
+        }
+        Ok(())
     }
 
     /// How many held rows one link more and one link fewer read, and how many

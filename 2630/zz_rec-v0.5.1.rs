@@ -179,6 +179,9 @@ fn shapes(concept: bool) -> Vec<(&'static str, Vec<Rule>)> {
         ("both", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("d/p", "y", v("z"))])]),
         ("mutual", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), rule("d/q", vec![c("g/kind", "a", Is::Text(1)), c("g/link0", "a", v("y")), c("d/p", "y", v("z"))]), rule("d/p", vec![c("g/kind", "a", Is::Text(2)), c("g/link1", "a", v("y")), c("d/q", "y", v("z"))])]),
         ("unless", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), Rule { head: "d/p", when: vec![c("g/link1", "a", v("y")), c("g/kind", "a", Is::Text(1)), c("d/p", "y", v("z"))], unless: vec![c("g/kind", "z", Is::Text(3))] }]),
+        ("rare", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/kind", "y", v("k")), c("g/kind", "z", v("k")), c("g/text", "z", Is::Text(777))])]),
+        ("folder", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/hub", "z", v("y")), c("g/text", "z", Is::Text(777))])]),
+        ("rarest", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("g/hub", "a", v("y")), c("g/text", "z", Is::Text(777)), c("g/hub", "z", v("y")), c("d/p", "z", v("w"))])]),
     ]
 }
 
@@ -197,7 +200,7 @@ async fn zz_time() -> Result<()> {
             for rule in &rules { let rule = serde_json::from_value::<DeductiveRuleDescriptor>(deduced(rule))?.compile()?; transaction = transaction.assert(&rule); }
             for one in 0..size {
                 let up = one / 2;
-                for (the, is) in [("g/kind", kind(rng.below(5))), ("g/text", format!("text {one}")), ("g/link0", thing(rng.below(size))), ("g/link1", thing(rng.below(size))), ("g/up", thing(up))] {
+                for (the, is) in [("g/kind", kind(rng.below(5))), ("g/text", if one == 5 { kind(777) } else { format!("text {one}") }), ("g/link0", thing(rng.below(size))), ("g/link1", thing(rng.below(size))), ("g/up", thing(up)), ("g/hub", thing(one % 3))] {
                     if the == "g/up" && one == 0 { continue }
                     transaction = transaction.assert(stated(the, &(thing(one), is))?);
                 }

@@ -1,0 +1,10 @@
+[package]
+name = "scope"
+version = "0.0.0"
+edition = "2024"
+[features]
+helpers = []
+[workspace]
+[profile.release]
+debug-assertions = true
+overflow-checks = true

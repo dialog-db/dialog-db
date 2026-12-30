@@ -70,6 +70,9 @@ pub struct Planner {
     /// number type reads from what they bind. See
     /// [`concluding`](Self::concluding).
     conclusions: Vec<Conclusion>,
+    /// Whether the plan runs anew for each row its scope is bound from. See
+    /// [`for_each_row`](Self::for_each_row).
+    for_each_row: bool,
 }
 
 impl Planner {
@@ -86,6 +89,7 @@ impl Planner {
             proved: None,
             relative: None,
             conclusions: Vec::new(),
+            for_each_row: false,
         }
     }
 
@@ -101,6 +105,15 @@ impl Planner {
     /// range. See [`ranged`](Self::ranged).
     pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
         self.ranged = ranged.filter(|ranged| !ranged.is_empty());
+        self
+    }
+
+    /// This planner, its plan one that runs anew for each row a round of a
+    /// recursion found. Of reads that cost the same it takes first one that
+    /// holds a variable already bound: any other finds the same for every row,
+    /// and is read again, and multiplied, for each.
+    pub(crate) fn for_each_row(mut self) -> Self {
+        self.for_each_row = !crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst);
         self
     }
 
@@ -1074,6 +1087,7 @@ impl From<Vec<Premise>> for Planner {
             proved: None,
             relative: None,
             conclusions: Vec::new(),
+            for_each_row: false,
         }
     }
 }

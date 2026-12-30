@@ -165,7 +165,8 @@ fn pairs(rows: &[ConceptConclusion]) -> Vec<Pair> {
 
 async fn random(seed: u64) -> Result<()> {
     let mut rng = Rng(seed.wrapping_mul(7919) + 5);
-    let things = rng.pick(&[4, 8, 14, 40]);
+    let big = std::env::var("ZBIG").is_ok();
+    let things = if big { rng.pick(&[300, 800, 2000]) } else { rng.pick(&[4, 8, 14, 40]) };
     let rules = program(&mut rng);
     let (session, peer) = test_session_with_peer().await;
     let repo = peer.space(dialog_peer::helpers::unique_name("rec")).open().perform(&session).await?;
@@ -173,13 +174,13 @@ async fn random(seed: u64) -> Result<()> {
     let mut world = World::new();
     let mut changes = Changes::new();
     for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
-    for _ in 0..things * rng.pick(&[2, 4, 6]) { let (the, pair) = draw(&mut rng, things); change(&mut changes, the, &pair, true)?; world.entry(the).or_default().insert(pair); }
+    for _ in 0..things * if big { rng.pick(&[1, 2]) } else { rng.pick(&[2, 4, 6]) } { let (the, pair) = draw(&mut rng, things); change(&mut changes, the, &pair, true)?; world.entry(the).or_default().insert(pair); }
     if rng.one_in(2) { for at in 0..1500 { changes.associate("b/fill".parse()?, thing(at).parse()?, Value::String(format!("{at:0>80}")), Cardinality::Many); } }
     branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
     let mut live = Vec::new();
     for the in ["d/p", "d/q"] { for off in [true, false] { live.push((the, off, branch.subscribe(every(the, None, None)?), BTreeSet::new())); } }
     let mut wrong = 0; let mut rows = 0;
-    for turn in 0..6 {
+    for turn in 0..if big { 0 } else { 6 } {
         if turn > 0 {
             let mut changes = Changes::new();
             for _ in 0..rng.pick(&[1, 1, 2, 5]) {
@@ -213,12 +214,12 @@ async fn random(seed: u64) -> Result<()> {
     }
     ZB_OFF.store(false, Ordering::SeqCst);
     println!("ZR {seed} things={things} rules={} rows={rows} wrong={wrong}", rules.len());
-    if wrong > 0 { for rule in &rules { println!("ZR-RULE {rule:?}"); } }
+    if wrong > 0 || std::env::var("ZSHOW").is_ok() { for rule in &rules { println!("ZR-RULE {rule:?}"); } }
     let head = branch.revision().expect("a head");
     let queue = Provider::<Speculation>::execute(&session, ()).await;
     for ahead in [true, false] {
         queue.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
-        for op in ["all", "of", "is", "poll", "save"] { for order in [Order::Together, Order::Alone] {
+        for op in if big { vec!["all", "of", "save"] } else { vec!["all", "of", "is", "poll", "save"] } { for order in if big { vec![Order::Together] } else { vec![Order::Together, Order::Alone] } {
             let mut line = Vec::new();
             for off in [true, false] {
                 let name = format!("{op}-{ahead}-{order:?}-{off}");
@@ -274,6 +275,9 @@ fn shapes(concept: bool) -> Vec<(&'static str, Vec<Rule>)> {
         ("both", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("d/p", "y", v("z"))])]),
         ("mutual", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), rule("d/q", vec![c("g/kind", "a", Is::Text(1)), c("g/link0", "a", v("y")), c("d/p", "y", v("z"))]), rule("d/p", vec![c("g/kind", "a", Is::Text(2)), c("g/link1", "a", v("y")), c("d/q", "y", v("z"))])]),
         ("unless", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), Rule { head: "d/p", when: vec![c("g/link1", "a", v("y")), c("g/kind", "a", Is::Text(1)), c("d/p", "y", v("z"))], unless: vec![c("g/kind", "z", Is::Text(3))] }]),
+        ("rare", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/kind", "y", v("k")), c("g/kind", "z", v("k")), c("g/text", "z", Is::Text(777))])]),
+        ("folder", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/hub", "z", v("y")), c("g/text", "z", Is::Text(777))])]),
+        ("rarest", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("g/hub", "a", v("y")), c("g/text", "z", Is::Text(777)), c("g/hub", "z", v("y")), c("d/p", "z", v("w"))])]),
     ]
 }
 
@@ -292,7 +296,7 @@ async fn zz_time() -> Result<()> {
             for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
             for one in 0..size {
                 let up = one / 2;
-                for (the, is) in [("g/kind", kind(rng.below(5))), ("g/text", format!("text {one}")), ("g/link0", thing(rng.below(size))), ("g/link1", thing(rng.below(size))), ("g/up", thing(up))] {
+                for (the, is) in [("g/kind", kind(rng.below(5))), ("g/text", if one == 5 { kind(777) } else { format!("text {one}") }), ("g/link0", thing(rng.below(size))), ("g/link1", thing(rng.below(size))), ("g/up", thing(up)), ("g/hub", thing(one % 3))] {
                     if the == "g/up" && one == 0 { continue }
                     change(&mut changes, the, &(thing(one), is), true)?;
                 }
