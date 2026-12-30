@@ -189,12 +189,16 @@ impl Commanded {
                 if of.is_empty() {
                     continue;
                 }
-                let concluded = of.iter().all(|name| concluded.contains(*name));
+                let of_conclusion = of.iter().all(|name| concluded.contains(*name));
                 for name in names.iter().filter(|name| !bound.contains(*name)) {
                     let carried = || value(matched, name).is_some_and(|value| self.carries(&value));
-                    if !(concluded && carried()) {
-                        kept.insert(name.clone());
+                    if of_conclusion && carried() {
+                        continue;
                     }
+                    if of_conclusion {
+                        concluded.insert(name.clone());
+                    }
+                    kept.insert(name.clone());
                 }
             }
             if kept.len() == before {
@@ -266,16 +270,16 @@ impl Commanded {
     }
 
     /// Whether a row is of `the`, of the entity `of` where the premise says
-    /// one, in a layer it reads.
+    /// one, in a layer it reads. What a rule concludes of a row is read in the
+    /// layer the premise reads, whichever that is, not in the row's channel.
     fn holds(&self, the: &Reach, of: Option<&Entity>, layer: Option<&Term<Any>>) -> Reading {
-        if let Some(Term::Constant(Value::Entity(layer))) = layer
-            && *layer != channel_layer()
-            && !is_channel(layer)
-        {
-            return Reading::Not;
-        }
+        let elsewhere = matches!(
+            layer,
+            Some(Term::Constant(Value::Entity(layer)))
+                if *layer != channel_layer() && !is_channel(layer)
+        );
         let mut rows = self.rows.iter();
-        if rows.any(|(at, wrote)| of.is_none_or(|of| of == at) && the.covers(wrote)) {
+        if !elsewhere && rows.any(|(at, wrote)| of.is_none_or(|of| of == at) && the.covers(wrote)) {
             Reading::Rows
         } else if self.derived.iter().any(|derived| derived.overlaps(the)) {
             Reading::Derived
