@@ -60,6 +60,8 @@ pub const DOC: &str = r#"
     (concept :s/cards :the xyz.s/cards
       :as {:t text :n (option text) :m (option text)})
     (concept :s/full :the xyz.s/full :as {:t text :n text :m text})
+    (concept :s/rec :the xyz.s/rec :as {:id entity :n text :m text})
+    (concept :s/lay :the xyz.s/lay :as {:id entity :n text :m text})
     (concept :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.

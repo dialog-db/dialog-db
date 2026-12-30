@@ -31,6 +31,8 @@ tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
 futures-util = { workspace = true }
+ruzstd = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 tempfile = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

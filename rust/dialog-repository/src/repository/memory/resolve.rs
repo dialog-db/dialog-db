@@ -5,9 +5,24 @@ use crate::ResolveError;
 use dialog_capability::{Capability, Fork, Provider, Site, SiteAddress};
 use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_effects::memory;
+use dialog_effects::memory::prelude::ResolveExt as _;
 use dialog_storage::Encoder;
 use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
+
+/// The cell `effect` resolves, as `space/cell`.
+fn name(effect: &Capability<memory::Resolve>) -> String {
+    format!("{}/{}", effect.space(), effect.cell())
+}
+
+/// `error`, met taking what the cell `name` holds here: damage, where its
+/// content does not decode.
+fn damaged(cell: String, error: ResolveError) -> ResolveError {
+    match error {
+        ResolveError::Decode(reason) => ResolveError::Damaged { cell, reason },
+        error => error,
+    }
+}
 
 /// Command to resolve (fetch) a cell value.
 ///
@@ -32,8 +47,10 @@ where
         Env: Provider<memory::Resolve>,
     {
         let request = self.cache.request();
+        let said = name(&self.effect);
         let edition = self.effect.perform(env).await?;
-        self.cache.apply(request, edition).await
+        let applied = self.cache.apply(request, edition).await;
+        applied.map_err(|error| damaged(said, error))
     }
 
     /// [`perform`](Self::perform), taking only content `check` accepts: what
@@ -52,8 +69,10 @@ where
         Env: Provider<memory::Resolve>,
     {
         let request = self.cache.request();
+        let said = name(&self.effect);
         let edition = self.effect.perform(env).await?;
-        let edition = self.cache.accept(edition, check).await?;
+        let accepted = self.cache.accept(edition, check).await;
+        let edition = accepted.map_err(|error| damaged(said, error))?;
         let mut answer = Some((request, edition));
         show(&mut || {
             if let Some((request, edition)) = answer.take() {

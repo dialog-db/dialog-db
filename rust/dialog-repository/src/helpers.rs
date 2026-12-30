@@ -8,14 +8,14 @@ use dialog_search_tree::nodes;
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, poll_fn};
+use std::future::{Future, pending, poll_fn};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use dialog_capability::{Capability, Command, Provider, Resume, Subject};
+use dialog_capability::{Capability, Command, Policy as _, Provider, Resume, Subject};
 use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -360,6 +360,9 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    /// Where a read of the local store says that a remote is asked, if it
+    /// stands for one ([`Counting::as_remote`]).
+    remote: Option<crate::Routes>,
     gate: Arc<Gate>,
     fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     /// How many block reads were asked for, where some are answered late
@@ -527,6 +530,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            remote: None,
             gate: Arc::default(),
             fetched: Arc::new(Mutex::new(Vec::new())),
             late: None,
@@ -623,6 +627,19 @@ impl<P> Counting<P> {
     /// nothing in a round of its own, which counts a trip too many.
     pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
         self.gate.rounds(order, work).await
+    }
+
+    /// Take each read of a block from the local store for one of a remote, in
+    /// what [`rounds`](Self::rounds) counts, and say so ([`Routes::ask`]): the
+    /// replica has a store beside it and still reads as a cold one does.
+    ///
+    /// [`Routes::ask`]: crate::Routes::ask
+    pub fn as_remote(mut self) -> Self
+    where
+        P: dialog_common::Holds,
+    {
+        self.remote = Some(crate::Routes::of(&self.inner));
+        self
     }
 
     /// How many rounds the [`rounds`](Self::rounds) that is under way has
@@ -762,7 +779,12 @@ impl<P> Counting<P> {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
         let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
-        let fetched = fetched.map(|request| request.digest.clone());
+        let fetched = fetched.map(|request| request.digest.clone()).or_else(|| {
+            let remote = self.remote.as_ref()?;
+            let read = (&input as &dyn Any).downcast_ref::<Capability<Get>>()?;
+            remote.ask();
+            Some(Get::of(read).digest.clone())
+        });
 
         // What costs a round trip, and what does not.
         //
@@ -1068,6 +1090,9 @@ pub enum Fault {
     /// The local archive does not hold the block and the remote answers
     /// bytes that are not it.
     Tampered,
+    /// The read is never answered: a remote that took the request and says
+    /// nothing.
+    Silent,
 }
 
 /// What a read says of the block `name` that is not held here while the remote
@@ -1106,6 +1131,7 @@ pub struct Failing<P> {
     failed: Arc<AtomicU64>,
     fetched: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+    slow: Arc<Mutex<Option<crate::Routes>>>,
     refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
 }
 
@@ -1126,6 +1152,7 @@ impl<P: Clone> Clone for Failing<P> {
             failed: Arc::clone(&self.failed),
             fetched: Arc::clone(&self.fetched),
             asked: Arc::clone(&self.asked),
+            slow: Arc::clone(&self.slow),
             refusing: Arc::clone(&self.refusing),
         }
     }
@@ -1141,6 +1168,7 @@ impl<P> Failing<P> {
             failed: Arc::new(AtomicU64::new(0)),
             fetched: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
+            slow: Arc::default(),
             refusing: Arc::new(Mutex::new(None)),
         }
     }
@@ -1148,6 +1176,16 @@ impl<P> Failing<P> {
     /// The env this one wraps.
     pub fn inner(&self) -> &P {
         &self.inner
+    }
+
+    /// Answer every read of a tree node no sooner than the second time it is
+    /// polled, from now, and say a remote is asked: what reads one beside other
+    /// work lets that go on, as a read of a remote does.
+    pub fn slowly(&self)
+    where
+        P: dialog_common::Holds,
+    {
+        *self.slow.lock() = Some(crate::Routes::of(&self.inner));
     }
 
     /// Fail every read of the tree node `node` from now.
@@ -1227,6 +1265,7 @@ where
     P: Provider<C> + ConditionalSync,
 {
     fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let read = (&input as &dyn Any).is::<nodes::Read<CorpusNode>>();
         let hit = (&input as &dyn Any)
             .downcast_ref::<nodes::Read<CorpusNode>>()
             .and_then(|read| {
@@ -1239,6 +1278,10 @@ where
             .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
         if let Some((fault, local, name)) = hit {
             use dialog_storage::DialogStorageError;
+            if fault == Fault::Silent {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::later(pending());
+            }
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
             let unverified = || {
                 DialogStorageError::Verification(
@@ -1248,9 +1291,8 @@ where
             let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
-                (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
-                    Ok(None)
-                }
+                (Fault::Absent | Fault::Silent | Fault::Unheld, _)
+                | (Fault::Away | Fault::Tampered, true) => Ok(None),
                 (Fault::Away, false) => storage(DialogStorageError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
@@ -1268,15 +1310,18 @@ where
             })
             .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
         if let Some((fault, local, name)) = hit {
+            if fault == Fault::Silent {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::later(pending());
+            }
             let storage = |text: String| Err(ArchiveError::Storage(text));
             let answer: Result<Option<Buffer>, ArchiveError> = match (fault, local) {
                 (Fault::Fails, _) => storage("the disk failed".into()),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => {
                     storage("Retrieved bytes did not match the provided hash".into())
                 }
-                (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
-                    Ok(None)
-                }
+                (Fault::Absent | Fault::Silent | Fault::Unheld, _)
+                | (Fault::Away | Fault::Tampered, true) => Ok(None),
                 (Fault::Away, false) => Err(ArchiveError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
@@ -1316,6 +1361,14 @@ where
                     output
                 });
             }
+        }
+        let slow = self.slow.lock().clone();
+        if let Some(remote) = slow.filter(|_| read) {
+            return Resume::later(async move {
+                remote.ask();
+                yield_once().await;
+                self.inner.execute(input).await
+            });
         }
         self.inner.execute(input)
     }

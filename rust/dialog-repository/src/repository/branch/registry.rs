@@ -13,12 +13,13 @@
 //! it goes through the same [`machinery`](super::Commit::machinery)
 //! scope, beside the delegation records that already use it.
 
+use base58::FromBase58 as _;
 use dialog_capability::{Capability, Fork, Provider, Subject};
 use dialog_common::{Blake3Hash as NodeHash, ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Index, Statement, history_claim_range, history_key_version,
-    history_region_range,
+    Changes, DialogCorpusError, Entity, Index, Instruction, Statement, Value, history_claim_range,
+    history_key_version, history_region_range,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -30,6 +31,7 @@ use dialog_query::{Output as _, Query, Term};
 use dialog_search_tree::nodes;
 use futures_util::{TryStreamExt as _, stream};
 use std::sync::Arc;
+use thiserror::Error;
 
 use crate::schema::{ActiveBranch, Branch as BranchConcept, BranchPull, BranchPush, Replica};
 use crate::{
@@ -337,12 +339,21 @@ async fn relations<Env: RegistryEnv>(
 /// A machinery-scope write with no capability check of its own, as
 /// [`record`] is: whether the caller may switch the replica is decided
 /// by the `branch` capability providers that call this.
+///
+/// An entity that is no branch's identity is refused
+/// ([`SwitchError::NotABranch`]) and nothing is written. Every branch's is a
+/// key worked out from its replica and name. An earlier release reads another
+/// kind of entity otherwise, a label such as `A:`, or not at all, and then
+/// can neither tell the branch it is on nor switch (#2401).
 pub async fn switch<Env: RegistryEnv>(
     registry: &Branch,
     operator: &Capability<Operator>,
     branch: &Entity,
     env: &Env,
-) -> Result<(), CommitError> {
+) -> Result<(), SwitchError> {
+    if !identifies_a_branch(branch) {
+        return Err(SwitchError::NotABranch(branch.clone()));
+    }
     let replica = Replica::new(operator.profile().clone(), registry.of().clone());
     let active = ActiveBranch {
         this: replica.this,
@@ -352,7 +363,27 @@ pub async fn switch<Env: RegistryEnv>(
     let mut changes = Changes::new();
     active.assert(&mut changes);
 
-    apply(registry, changes, env).await
+    Ok(apply(registry, changes, env).await?)
+}
+
+/// Whether `entity` has the form every branch's identity has: `did:key:z6Mk`
+/// and the base58 of 32 bytes, the hash of what the branch is known by.
+fn identifies_a_branch(entity: &Entity) -> bool {
+    let hash = entity.as_str().strip_prefix("did:key:z6Mk");
+    let hash = hash.and_then(|hash| hash.from_base58().ok());
+    hash.is_some_and(|hash| hash.len() == 32)
+}
+
+/// Why the replica was not switched to a branch.
+#[derive(Debug, Error)]
+pub enum SwitchError {
+    /// What was to be switched to is no branch's identity.
+    #[error("{0} is not the identity of a branch")]
+    NotABranch(Entity),
+
+    /// The switch was not recorded.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
 }
 
 pub(crate) fn pull(branch: &BranchConcept, upstream: &BranchConcept) -> BranchPull {
@@ -373,6 +404,18 @@ pub(crate) fn push(branch: &BranchConcept, upstream: &BranchConcept) -> BranchPu
 /// branch head between its read and its publish.
 const MOVED_HEAD_RETRIES: usize = 4;
 
+/// Whether a release that reads format level 0 alone reads all of `changes`
+/// as they are meant: every value is text, an entity or bytes, as it stores
+/// them itself.
+fn at_level_0(changes: &[Instruction]) -> bool {
+    changes.iter().all(|instruction| {
+        matches!(
+            instruction.fact().is,
+            Value::String(_) | Value::Entity(_) | Value::Bytes(_)
+        )
+    })
+}
+
 /// Commit `changes` to the registry under the machinery scope, which
 /// is what lets them write the reserved `dialog.` namespace.
 ///
@@ -391,6 +434,18 @@ const MOVED_HEAD_RETRIES: usize = 4;
 /// repository an earlier release left fails on every attempt. A registry
 /// holds facts only, so the storage rewrite is the whole move: it has no
 /// rules for [`Branch::upgrade_rules`] to re-install.
+///
+/// A [`REGISTRY`] at format level 0 stays there, and an empty one begins
+/// there (#2401). It lists the branches of a space on this device, so a
+/// release that reads level 0 alone could open no branch of the space once
+/// the list were past it, not even one this release never wrote to. An empty
+/// one does not tell a new space from one an earlier release wrote: a branch
+/// that is opened and written, and never created, is not recorded. What the registry holds is read
+/// alike by both: names and entities, under attributes of its own. A record
+/// of what a commit replaced says which value that was, which the earlier
+/// release passes over; it matters to a merge of commits that wrote several
+/// values of one cell, and a registry is never merged. The other branches
+/// written through here hold a peer's state and move on as any branch does.
 pub(crate) async fn apply<Env: RegistryEnv>(
     registry: &Branch,
     changes: Changes,
@@ -404,16 +459,18 @@ pub(crate) async fn apply<Env: RegistryEnv>(
         return Ok(());
     }
 
+    let keeps_level = registry.name() == REGISTRY && at_level_0(&instructions);
     let mut attempt = 0;
     loop {
-        let committed = Box::pin(
-            registry
-                .commit(stream::iter(instructions))
-                .machinery()
-                .allow_empty()
-                .perform(env),
-        )
-        .await;
+        let commit = registry
+            .commit(stream::iter(instructions))
+            .machinery()
+            .allow_empty();
+        let commit = match keeps_level {
+            true => commit.keeping_level(),
+            false => commit,
+        };
+        let committed = Box::pin(commit.perform(env)).await;
         match committed {
             Ok(_) => return Ok(()),
             Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
