@@ -290,6 +290,12 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         prevent_default: false,
         stop_propagation: false,
     };
+    // The row's outermost node alone says which row it is.
+    let row = ops.iter().find_map(|op| match op {
+        WireOp::Create { id: 0, row, .. } => row.clone(),
+        _ => None,
+    });
+    assert!(row.is_some(), "{ops:?}");
     assert_eq!(
         ops,
         [
@@ -302,6 +308,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     attributes: Vec::new(),
                     events: Vec::new(),
                 },
+                row,
             },
             WireOp::Create {
                 id: 1,
@@ -314,6 +321,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     ],
                     events: vec![change],
                 },
+                row: None,
             },
             WireOp::Place {
                 id: 1,
@@ -323,6 +331,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
             WireOp::Create {
                 id: 2,
                 node: HtmlNode::Text("milk".into()),
+                row: None,
             },
             WireOp::Place {
                 id: 2,
