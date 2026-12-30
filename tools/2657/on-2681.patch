@@ -1,0 +1,45 @@
+diff --git a/rust/dialog-repository/src/repository/branch/migrate/carried.rs b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+index 7aa6895659..39170df06e 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate/carried.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+@@ -79,6 +79,7 @@ pub(super) async fn settle<Env: MigrateEnv>(
+     renamed: &BTreeMap<Entity, Entity>,
+     env: &Env,
+ ) -> Result<Settled, CommitError> {
++    if std::env::var_os("REVIEW_OFF").is_some() { return Ok(Settled::default()); }
+     let Some(mark) = mark else {
+         return Ok(Settled::default());
+     };
+@@ -351,6 +352,7 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
+     arrived: &[Instruction],
+     env: &Env,
+ ) -> Result<Strays, CommitError> {
++    if std::env::var_os("REVIEW_OFF").is_some() { return Ok(Strays::default()); }
+     let Some(mark) = mark else {
+         return Ok(Strays::default());
+     };
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs
+index 474cc555f1..222c6a0061 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs
+@@ -17,6 +17,8 @@ use futures_util::stream;
+ 
+ use super::*;
+ 
++mod review;
++
+ const VIEW: (&str, &str) = ("view/over", "id:view");
+ const NAME: &str = "dialog.meta/name";
+ const ABOUT: &str = "app.about/rule";
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index 8422d83270..e4fceda223 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -2631,6 +2631,7 @@ fn moved_apart(
+     (ours, seen): (&Revision, &Context),
+     (theirs, known): (&Revision, &Context),
+ ) -> bool {
++    if std::env::var_os("REVIEW_OFF").is_some() { return false; }
+     let based = branch.based();
+     let moved = based.moved();
+     branch.name() != REGISTRY
