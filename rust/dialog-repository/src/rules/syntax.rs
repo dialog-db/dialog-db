@@ -70,24 +70,11 @@ use crate::{Branch, CommitError, Select};
 /// rule stored as bytes is under `rule:`.
 const DEFINITION: &str = "deduce:";
 
-/// What the entity of every ordinary rule begins with, an effect among them.
-const RULE: &str = "rule:";
-
 /// How many blocks the bodies of definitions may lie in for a first lookup to
 /// ask for them all. Beyond it a lookup reads only the blocks of the rules it
 /// finds: a rule that is not used is not to be replicated, but by a few blocks
 /// that save every lookup a round trip.
 const BODY_BLOCKS: usize = 4;
-
-/// How many blocks what a branch says of its ordinary rules may lie in to be
-/// read beside a lookup that finds some of them ([`Branch::beside_rules`]).
-///
-/// Measured over 24 trees each of 100, 200 and 400 rules, for a word that
-/// makes a rule, as the trees where it waited a trip longer than a check that
-/// asks for less: with 4 blocks 12, 22 and 10; with 8 none, none and 10, for at
-/// most 5 and 9 blocks more at 100 and 200. With 12 none, for 13 blocks more
-/// at 400, over ten for the one trip.
-const RULE_BLOCKS: usize = 8;
 
 /// A place in an index: the attribute and the key.
 type Place = (Relation, Entity);
@@ -124,28 +111,6 @@ impl Branch {
     /// none read yet.
     pub fn syntax_rules(&self) -> SyntaxRules {
         SyntaxRules::of(Some(Source::from(self.clone())))
-    }
-
-    /// What `looking` answers, which finds rules of the branch that are then
-    /// to be read. Where it waits for a remote, the blocks that hold what the
-    /// branch says of each ordinary rule, its body and its name among them,
-    /// are read beside it if they are few: what it finds is then read with no
-    /// wait of its own. Where they are more, no such block is read.
-    ///
-    /// A block that cannot be read is left to the read that needs it.
-    pub async fn beside_rules<T, Env>(&self, looking: impl Future<Output = T>, env: &Env) -> T
-    where
-        Env: Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync,
-    {
-        alongside(looking, || async {
-            let at = Source::from(self.clone());
-            let rules = Selector::new().of_starting_with(RULE);
-            let rules = Select::from_view(at.as_view(), rules);
-            let _ = rules.read_few(RULE_BLOCKS, env).await;
-        })
-        .await
     }
 }
 
@@ -287,17 +252,11 @@ impl SyntaxRules {
         self
     }
 
-    /// These rules, but none of `rules`, whether read already or not: those a
-    /// document being checked uninstalls, or that are tried without.
+    /// These rules, but none of `rules`, which the document being checked
+    /// uninstalls.
     pub fn without(mut self, rules: impl IntoIterator<Item = Entity>) -> Self {
-        for rule in rules {
-            self.rules.remove(&rule);
-            self.parted.remove(&rule);
-            self.set_aside.remove(&rule);
-            self.read.insert(rule.clone());
-            self.without.insert(rule);
-        }
-        self.part_joint();
+        self.without.extend(rules);
+        self.read.extend(self.without.iter().cloned());
         self
     }
 
@@ -342,8 +301,8 @@ impl SyntaxRules {
 
     /// Takes `written`, rules a commit is about to write, beside those of the
     /// branch, and reads what each leads on to. One the branch does not store
-    /// is the newest. One it stores keeps the place it has there: a document
-    /// that is applied again says nothing new. One of them that cannot be used
+    /// is the newest. One it stores keeps the place it has there: a rule
+    /// saved again says nothing new. One of them that cannot be used
     /// beside the older ones is set aside ([`set_aside`]), and the commit is
     /// refused.
     ///
@@ -634,7 +593,7 @@ impl SyntaxRules {
             let mut facts = Vec::with_capacity(rows.len());
             for row in rows {
                 match row.to_owned() {
-                    Ok(fact) => facts.push((fact, Standing::new(row.standing()))),
+                    Ok(fact) => facts.push((fact, Standing::new(row.first_standing()))),
                     Err(DialogCorpusError::CorruptEntry(reason)) => {
                         pass_over(row.key(), reason);
                     }
@@ -653,16 +612,15 @@ impl SyntaxRules {
 /// beside them ([`RuleError::ReadsGathered`]): a peer's is set aside,
 /// and the commit's own is refused where its author can act.
 ///
-/// Gives those of `written` that `at` holds already. A rule is as old as the
-/// claim that stores it, so the commit writes no claim of these: one written
-/// again would become the newest, and be set aside for a rule it was older
-/// than.
+/// A rule counts from the first write of its body that still stands, so one
+/// written again is no newer for it. Uninstalling one keeps its body, so one
+/// installed again counts from before that.
 pub(crate) async fn refuse_joint<Env>(
     at: Source,
     written: Vec<SyntaxRule>,
     withdrawn: BTreeSet<Entity>,
     env: &Env,
-) -> Result<Vec<Entity>, CommitError>
+) -> Result<(), CommitError>
 where
     Env: Provider<Get>
         + Provider<ArchiveLoad>
@@ -685,8 +643,6 @@ where
         .map(|(entity, reason)| (entity.clone(), reason.clone()));
     match refused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok((own.into_iter())
-            .filter(|entity| rules.installed.contains_key(entity))
-            .collect()),
+        None => Ok(()),
     }
 }

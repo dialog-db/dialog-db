@@ -261,7 +261,7 @@ const STATUS: &str = r#"
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}}))
+(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s :in _))"
@@ -287,7 +287,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     watched.poll(&replica).await?;
     assert_eq!(
         watched.value(),
-        format!(r#"{{:name "Home" :todos [{{:status "{won}"}}]}}"#)
+        format!(r#"{{:name "Home" :todos [{{:id t:1 :status "{won}"}}]}}"#)
     );
     replica
         .write(&format!(
@@ -302,7 +302,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     assert!(set_in_place(&edits), "{edits:?}");
     assert_eq!(
         watched.value(),
-        r#"{:name "Home" :todos [{:status "later"}]}"#
+        r#"{:name "Home" :todos [{:id t:1 :status "later"}]}"#
     );
     Ok(())
 }
@@ -322,7 +322,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}})) (?b :board/name ?n) {body})"
+            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}})) (?b :board/name ?n) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -331,7 +331,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?t :todo/route ?layer)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
+            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -349,7 +349,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         assert!(refused.is_none(), "{text}: {refused:?}");
     }
     let starred = refusal(&format!(
-        "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
+        "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;
     assert!(starred.is_none(), "{starred:?}");
     Ok(())
@@ -469,7 +469,7 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
 async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}}))
+(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/route ?layer)
@@ -496,14 +496,14 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
     watched.poll(&replica).await?;
     assert_eq!(
         watched.value(),
-        r#"{:name "Home" :todos [{:status "todo"}]}"#
+        r#"{:name "Home" :todos [{:id t:1 :status "todo"}]}"#
     );
     replica.write("(assert (t:1 :todo/route memory:b))").await?;
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
     assert_eq!(
         watched.value(),
-        r#"{:name "Home" :todos [{:status "done"}]}"#
+        r#"{:name "Home" :todos [{:id t:1 :status "done"}]}"#
     );
     Ok(())
 }
@@ -516,7 +516,7 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
 async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -> Result<()> {
     let view = format!(
         "{STATUS}
-(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}}))
+(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -1037,7 +1037,7 @@ async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Res
 (concept :todo/card :the app.todo/card :as {:done boolean :title text})
 (rule (deduce (?t :todo/card {:title ?title :done ?done}))
   (?t :todo/title ?title :todo/done ?done))
-(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:title ?title :done ?done})]}))
+(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:id ?t :title ?title :done ?done})]}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/card {:title ?title :done ?done}))
@@ -1084,7 +1084,7 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
 (concept :doc/card :the app.doc/card :as {:title text})
 (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/imported-title ?t))
 (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/edited-title ?t))
-(rule (deduce (?b :board/view {:name ?n :docs [... (distinct {:title ?t})]}))
+(rule (deduce (?b :board/view {:name ?n :docs [... (distinct {:id ?d :title ?t})]}))
   (?b :board/name ?n)
   (?b :board/doc* ?d)
   (?d :doc/card {:title ?t}))
@@ -1103,7 +1103,10 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
         .await?;
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
-    assert_eq!(watched.value(), r#"{:name "Home" :docs [{:title "B"}]}"#);
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :docs [{:id doc:1 :title "B"}]}"#
+    );
     let rows = replica
         .rows("(select (doc:1 :doc/card {:title ?t}))")
         .await?;
@@ -1162,7 +1165,7 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 (concept :todo/title :the app.todo/title :as text)
 (concept :todo/note :the app.todo/note :as text)
 (concept :board/view :the app.board/view :as any)
-(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:title ?title :note (option ?note)})]}))
+(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:id ?t :title ?title :note (option ?note)})]}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/title ?title :todo/note (option ?note)))
@@ -3427,5 +3430,55 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A rule that closes a cycle is set aside, and a live query says so at the
+/// poll after the commit, as a query asked anew does (#2119): also where no
+/// fact matches, so that it never read the relation the rule concludes. The
+/// rows are the same and are not told again. Taken back, the rule is no longer
+/// named.
+#[dialog_common::test]
+async fn a_live_query_names_a_rule_set_aside_before_any_fact_matches() -> Result<()> {
+    let reads = [
+        "(select (?a :t/val* ?v))",
+        "(select (?a :t/val ?v))",
+        "(select (?a :t/val* ?v :in :memory))",
+        "(select (?a :t/val* ?v :in memory:a))",
+        "(select (x:1 :t/val* ?v))",
+        "(select (?a :t/out* ?v))",
+        "(select (?a :t/above* ?z))",
+    ];
+    for select in reads {
+        let mut replica = Replica::open(
+            "(concept :t/parent :the xyz.t/parent :as entity)
+             (concept :t/above :the xyz.t/above :as entity)
+             (concept :t/val :the xyz.t/val :as any)
+             (concept :t/out :the xyz.t/out :as any)
+             (rule (deduce (?a :t/val* ?v)) (?a :t/above ?b) (?b :t/val* ?v))
+             (rule (deduce (?a :t/out* ?v)) (?a :t/val* ?v))",
+        )
+        .await?;
+        let mut kept = Kept::open(&replica, select).await?;
+        assert_eq!(kept.standing.left_out().len(), 0, "{select}");
+
+        replica
+            .write("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
+            .await?;
+        let told = kept.standing.poll(&replica.operator).await?;
+        assert!(told.is_none(), "{select}: no row moved: {told:?}");
+        let (rows, warned) = replica.warned(select).await?;
+        assert_eq!((rows.len(), warned.len()), (0, 1), "{select}: {warned:?}");
+        let left = kept.standing.left_out();
+        let [LeftOut::Rule { rule, .. }] = left.as_slice() else {
+            bail!("{select}: the rule is left out: {left:?}");
+        };
+
+        replica.write(&format!("(uninstall {rule})")).await?;
+        kept.poll(&replica).await?;
+        let left = kept.standing.left_out();
+        assert!(left.is_empty(), "{select}: {left:?}");
+        assert_eq!(replica.warned(select).await?.1.len(), 0, "{select}");
+    }
     Ok(())
 }

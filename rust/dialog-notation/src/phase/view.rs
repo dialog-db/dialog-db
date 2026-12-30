@@ -613,13 +613,15 @@ impl Bound {
                 Syntax::Constant(Value::Boolean(_)) => "boolean",
                 Syntax::Constant(Value::UnsignedInt(_)) => "natural",
                 Syntax::Constant(Value::SignedInt(_)) => "integer",
-                Syntax::Constant(Value::Float(_)) => "float",
+                Syntax::Constant(Value::Float(_) | Value::Decimal(_)) => "float",
                 Syntax::Constant(Value::Bytes(_)) => "bytes",
                 Syntax::Constant(Value::Symbol(_)) => "symbol",
                 Syntax::Constant(Value::Entity(_)) if value.as_label().is_some() => "keyword",
                 Syntax::Constant(Value::Entity(_)) => "entity",
                 Syntax::Tuple(_) => "a list",
                 Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                // `(natural 1)`.
+                _ if let Some((word, _)) = super::typed_number(value) => word,
                 _ => "a record",
             }
             .into(),
@@ -870,9 +872,10 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" | "collection-concatenate" | "collection-firsts" => {
-            Some(Bound::Typed(Type::Any))
-        }
+        "collection-member"
+        | "collection-concatenate"
+        | "collection-firsts"
+        | "collection-whole" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -1032,7 +1035,7 @@ fn numeric(value: &dialog_corpus::Value) -> bool {
     use dialog_corpus::Value;
     matches!(
         value,
-        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)
+        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
     )
 }
 
@@ -1742,6 +1745,23 @@ fn mixed(
             break;
         }
     }
+    // Equality classes tied to a numeric constant by a positive `=`. When a
+    // variable in such a class stands as an arithmetic formula's result,
+    // another relation's read of it (`any` or another number type) does not
+    // widen the formula's result type in the main pass (#2163); the tied
+    // constant check below verifies each constant against the formula's shape.
+    let tied_to_number: BTreeSet<String> = premises
+        .iter()
+        .filter_map(|premise| match formula_parts(premise)? {
+            (Syntax::Variable(tied), "=", Syntax::Constant(value))
+            | (Syntax::Constant(value), "=", Syntax::Variable(tied))
+                if numeric(value) =>
+            {
+                Some(class_of(&root, tied))
+            }
+            _ => None,
+        })
+        .collect();
     let mut inferred: BTreeMap<String, Made> = BTreeMap::new();
     let mut waits = true;
     loop {
@@ -1751,12 +1771,21 @@ fn mixed(
             let Some((input, name, is)) = formula_parts(formula) else {
                 continue;
             };
+            let result_tied = matches!(
+                is,
+                Syntax::Variable(made) if tied_to_number.contains(&class_of(&root, made))
+            );
             let mut terms: Vec<&Syntax> = operands(input)
                 .into_iter()
                 .map(|(_, operand)| operand)
                 .collect();
-            terms.push(is);
-            let of = &terms[..terms.len() - 1];
+            if !result_tied {
+                terms.push(is);
+            }
+            let of = match result_tied {
+                true => terms.as_slice(),
+                false => &terms[..terms.len() - 1],
+            };
             for reads in choices(&terms, |variable| {
                 let mut each = read(variable, &inferred);
                 if name == "math-quotient" {
@@ -1778,7 +1807,7 @@ fn mixed(
                 if waits && waiting {
                     continue;
                 }
-                match shape(formula, &reads) {
+                match shape_with(formula, &reads, result_tied.then_some(Read::Open)) {
                     Err(mismatch) => found.push(((*written).clone(), mismatch)),
                     Ok(Some((Syntax::Variable(made), word))) => {
                         learned
@@ -2113,6 +2142,14 @@ fn shape<'a>(
     formula: &'a Syntax,
     reads: &BTreeMap<String, Read>,
 ) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
+    shape_with(formula, reads, None)
+}
+
+fn shape_with<'a>(
+    formula: &'a Syntax,
+    reads: &BTreeMap<String, Read>,
+    result_override: Option<Read>,
+) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
@@ -2152,7 +2189,7 @@ fn shape<'a>(
         .map(|(_, operand)| (operand, read(operand)))
         .collect();
     let same = matches!(name, "math-sum" | "math-product" | "math-modulo");
-    let result = read(is);
+    let result = result_override.unwrap_or_else(|| read(is));
     // How many are what the formula is computed of.
     let of = operands.len();
     if same {
@@ -2539,6 +2576,15 @@ pub(crate) fn compared_nearest(
         // Of what several premises bind it to, the one type, as of a
         // variable read as it and tied to the others.
         let bound = types.get(variable)?;
+        // Arithmetic makes no number of more digits than a float holds but a
+        // whole one, so what it makes is compared with the float nearest one
+        // that is no whole number, as a float claim's value is.
+        if matches!(bound, Bound::Number | Bound::Float)
+            && matches!(constant, Syntax::Constant(dialog_corpus::Value::Decimal(_)))
+        {
+            let near = super::resolve::nearest(constant, &Type::Word("float".into()));
+            return (near != *constant).then_some(near);
+        }
         let mut kinds = match bound {
             Bound::Tied(each) => each.as_slice(),
             one => std::slice::from_ref(one),
@@ -3636,9 +3682,9 @@ fn constant_kind(value: &Syntax) -> &'static str {
     match value {
         Syntax::Constant(Value::String(_)) => "text",
         Syntax::Constant(Value::Boolean(_)) => "a boolean",
-        Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)) => {
-            "a number"
-        }
+        Syntax::Constant(
+            Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
+        ) => "a number",
         Syntax::Constant(Value::Entity(_)) => "a keyword or an entity",
         _ => "a value",
     }

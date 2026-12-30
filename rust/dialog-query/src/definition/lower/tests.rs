@@ -963,6 +963,56 @@ async fn it_reads_and_writes_one_of_the_cases() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A record's type reads the records of it, wherever it stands, and what is
+/// written under one is such a record.
+#[dialog_common::test]
+async fn it_reads_and_writes_the_records_of_a_type() -> anyhow::Result<()> {
+    let written = |is: &str| concluding("(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})", is);
+    let facts = [
+        value("{:x \"a\" :y 1}"),
+        value("{:x \"a\" :y 1 :z :b}"),
+        value("{:x \"a\"}"),
+        value("{:x 1 :y 1}"),
+        value("{:y 1}"),
+        value(":a"),
+    ];
+    for (types, held) in [
+        ("{:x text :y any}", vec![0, 1]),
+        ("{:x text :y (option natural)}", vec![0, 1, 2]),
+        ("{:x text :z [:b :c]}", vec![1]),
+        ("{:x text :z (option {:k text})}", vec![0, 2]),
+    ] {
+        let held: Vec<_> = held.into_iter().map(|at: usize| &facts[at]).collect();
+        for form in [
+            concluding(
+                &format!("(_ dialog/claim-one {{:the :a/n :of ?0 :is ({types} ?1)}})"),
+                "?1",
+            ),
+            concluding(
+                &format!("(_ dialog/claim-one {{:the :a/n :of ?0 :is ?1}}) ({types} ?1)"),
+                "?1",
+            ),
+            written(&format!("({types} ?1)")),
+        ] {
+            let found = answers(&form, &facts).await?;
+            assert_eq!(found.len(), held.len(), "{form}: {found:?}");
+            assert!(
+                held.iter().all(|one| found.contains(one)),
+                "{form}: {found:?}"
+            );
+        }
+    }
+    let mut empty = definition(&written("?1"));
+    if let Definition::Deduce(rule) = &mut empty {
+        rule.when = vec![Member::Holds(Premise::Typed(Term::Variable {
+            name: "1".into(),
+            kind: Some(Said::Record(Vec::new())),
+        }))];
+    }
+    assert!(matches!(empty.lower(), Err(LowerError::NoMember)));
+    Ok(())
+}
+
 /// An `unless` that takes a value apart or reads by key is of one premise to
 /// the engine too, and what reads the tree's nodes is no formula.
 #[dialog_common::test]
@@ -1619,5 +1669,141 @@ async fn it_lowers_a_coalesce_of_two_types_of_number() -> anyhow::Result<()> {
             assert_eq!(back.canonical(), form.canonical(), "{placed}");
         }
     }
+    Ok(())
+}
+
+/// The type a `coalesce` gives its value through drops the rows of another, of
+/// what must hold and of what must not, so it is part of what the rule is: two
+/// rules that say another type there, or none, are two definitions, and each is
+/// the one its lowered rule has.
+#[dialog_common::test]
+async fn it_keeps_the_type_a_coalesce_gives_its_value_through() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?3})
+               (_ dialog/claim-one {:the :a/none :of ?0 :is (option ?4)})";
+    let (todo, other) = ("todo:".parse()?, "other:".parse()?);
+    let (todo, other) = (Value::Entity(todo), Value::Entity(other));
+    let (three, x) = (Value::UnsignedInt(3), Value::String("x".into()));
+    let facts = [three.clone(), x.clone(), todo.clone(), other.clone()];
+    let mut named = BTreeSet::new();
+    for (given, held) in [
+        ("", vec![&three, &x, &todo, &other]),
+        ("natural", vec![&three]),
+        ("text", vec![&x]),
+        ("entity", vec![&todo, &other]),
+        ("[:todo]", vec![&todo]),
+    ] {
+        let typed = |of: &str| match given {
+            "" => of.to_string(),
+            kind => format!("({kind} {of})"),
+        };
+        let coalesce = |of: &str| {
+            format!(
+                "({{:source ?4 :fallback ?3}} dialog/coalesce {})",
+                typed(of)
+            )
+        };
+        let holds = concluding(&format!("{one} {}", coalesce("?1")), "?1");
+        let not = concluding(&format!("{one} (unless {})", coalesce("_")), "?3");
+        for (text, must) in [(holds, true), (not, false)] {
+            let form = definition(&text);
+            let answered = answers(&text, &facts).await?;
+            for fact in &facts {
+                let is = answered.contains(fact);
+                assert_eq!(
+                    is,
+                    held.contains(&fact) == must,
+                    "{text}: {fact:?}: {answered:?}"
+                );
+            }
+            let name = form.canonical()?;
+            let back = Definition::try_from(&rule(&form))?;
+            assert_eq!(back.canonical()?, name, "{text}");
+            assert!(named.insert(format!("{name:?}")), "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// A `coalesce` built in Rust may say the type of any of its cells. The rule of
+/// its definition answers as it does, whichever say one and whether it must
+/// hold or must not, and two that answer differently are two definitions.
+#[dialog_common::test]
+async fn it_answers_by_the_types_of_the_cells_of_a_coalesce() -> anyhow::Result<()> {
+    let facts = [
+        Value::UnsignedInt(3),
+        Value::SignedInt(-3),
+        Value::Float(3.5),
+        Value::String("x".into()),
+        Value::Boolean(true),
+    ];
+    let natural = Kind::from(crate::Type::UnsignedInt);
+    let text = Kind::from(crate::Type::String);
+    let kinds = [
+        None,
+        Some(natural.clone()),
+        Some(text.clone()),
+        Some(natural.optional()),
+        Some(text.optional()),
+    ];
+    let cell = |name: &str, kind: &Option<Kind>| match kind {
+        Some(kind) => EngineTerm::<Any>::typed_var(name, kind.clone()),
+        None => EngineTerm::var(name),
+    };
+    let one = json!([read("a/n", "one", var("?0"), var("b"))]);
+    let absent: Proposition = serde_json::from_value(json!({
+        "assert": { "the": { "symbol:": "a/none" }, "cardinality": "one", "optional": true },
+        "where": { "of": var("?0"), "is": var("a") }
+    }))?;
+    let mut answered: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let (mut holds, mut not) = (0, 0);
+    for must in [true, false] {
+        for source in &kinds {
+            for fallback in &kinds {
+                for is in &kinds {
+                    // Nothing else binds what it gives under `unless`.
+                    let gives = match (must, is) {
+                        (true, is) => cell("?1", is),
+                        (false, None) => EngineTerm::blank(),
+                        (false, Some(is)) => EngineTerm::blank().with_kind(is.clone()),
+                    };
+                    let coalesce = Coalesce::new(cell("a", source), cell("b", fallback), gives);
+                    let coalesce =
+                        Proposition::Constraint(constraint::Constraint::Coalesce(coalesce));
+                    let mut descriptor: DeduceDescriptor = serde_json::from_value(json!({
+                        "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"),
+                                     "is": var(if must { "?1" } else { "b" }) }],
+                        "when": one,
+                    }))?;
+                    descriptor.deduce.when.push(absent.clone());
+                    match must {
+                        true => descriptor.deduce.when.push(coalesce),
+                        false => descriptor.deduce.unless.push(coalesce),
+                    }
+                    let said = format!("{must} {source:?} {fallback:?} {is:?}");
+                    let Ok(rule) = descriptor.compile() else {
+                        continue;
+                    };
+                    *if must { &mut holds } else { &mut not } += 1;
+                    let form = Definition::try_from(&rule)?;
+                    let Lowered::Deduce(lowered) = form.lower()? else {
+                        panic!("a deduction");
+                    };
+                    let rows = concluded(vec![rule], &facts).await?;
+                    let name = form.canonical()?;
+                    assert_eq!(
+                        Definition::try_from(&*lowered)?.canonical()?,
+                        name,
+                        "{said}"
+                    );
+                    assert_eq!(concluded(vec![*lowered], &facts).await?, rows, "{said}");
+                    let same = answered.entry(format!("{name:?}"));
+                    assert_eq!(same.or_insert_with(|| rows.clone()), &rows, "{said}");
+                }
+            }
+        }
+    }
+    // What must hold is compiled where the source may be missing, the types
+    // agree and what it gives is always there.
+    assert_eq!((holds, not), (23, 125));
     Ok(())
 }

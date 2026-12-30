@@ -4,12 +4,13 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
-use crate::repository::branch::induction::Inherited;
+use crate::repository::branch::transaction::succession::Deferred;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
     Snapshot, TreeReference, origin_of,
 };
+use dialog_capability::identity::Fields;
 use dialog_capability::{Did, Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -55,6 +56,7 @@ pub struct Commit<'a, Changes> {
     entries: Vec<(Key, State<Datum>)>,
     merge: bool,
     rebuild: Option<Index>,
+    keeps_level: bool,
 }
 
 impl<'a, Changes> Commit<'a, Changes> {
@@ -68,7 +70,20 @@ impl<'a, Changes> Commit<'a, Changes> {
             entries: Vec::new(),
             merge: false,
             rebuild: None,
+            keeps_level: false,
         }
+    }
+
+    /// Leave a head at format level 0 there, and begin a line with no head
+    /// there, where this release would mint its own level
+    /// ([`MINTS`](dialog_capability::identity::MINTS)): a release that reads
+    /// level 0 alone goes on reading the line. A head past it stays there.
+    ///
+    /// For a commit that writes nothing such a release would misread, which
+    /// is the caller's to know (see [`registry::apply`](super::registry)).
+    pub(crate) fn keeping_level(mut self) -> Self {
+        self.keeps_level = true;
+        self
     }
 
     /// Build on `tree` in place of the base revision's own: the revision
@@ -318,6 +333,7 @@ where
             entries,
             merge,
             rebuild,
+            keeps_level,
         } = self;
         let instructions: Vec<Instruction> = changes.collect().await;
         let mut attempts = 0;
@@ -331,6 +347,7 @@ where
                 entries: entries.clone(),
                 merge,
                 rebuild: rebuild.clone(),
+                keeps_level,
             };
             match Box::pin(attempt.attempt_on_branch(branch, env)).await {
                 Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
@@ -441,7 +458,9 @@ where
                 canonicalize: self.canonicalize,
                 amend: None,
                 told: None,
+                deferred: None,
                 rebuild: self.rebuild,
+                keeps_level: self.keeps_level,
                 entry: None,
             }
             .perform(env, |profile, issuer| {
@@ -500,7 +519,7 @@ where
         // CAS is re-minted under the same version with a different
         // parent, and a memo entry from the losing attempt would be wrong.
         let version = revision.version();
-        branch.records().insert(version, record);
+        branch.records().insert(version, Arc::new(record));
         if let Some(context) = context {
             branch.contexts().insert(version, context);
         }
@@ -574,7 +593,9 @@ where
             canonicalize: self.canonicalize,
             amend: None,
             told: None,
+            deferred: None,
             rebuild: self.rebuild,
+            keeps_level: self.keeps_level,
             entry: None,
         }
         .perform(env, |_, issuer| {
@@ -602,7 +623,7 @@ where
         // and the context memo answers the successor's context without
         // an ancestry walk.
         let version = revision.version();
-        snapshot.caches().records.insert(version, record);
+        snapshot.caches().records.insert(version, Arc::new(record));
         if let Some(context) = context {
             snapshot.caches().contexts.insert(version, context);
         }
@@ -631,17 +652,9 @@ where
     if standing != built_on {
         return Ok(());
     }
-    let inherited = Inherited::before(Some(&standing), None);
     branch
         .owed()
-        .record(
-            Some(standing.edition),
-            revision,
-            owed,
-            false,
-            inherited,
-            env,
-        )
+        .record(Some(standing.edition), revision, owed, false, env)
         .await?;
     // The head is already published, so this commit stands whatever happens
     // here. A watermark another writer moved in the meantime is left where
@@ -716,9 +729,14 @@ pub(crate) struct Mint<'a, Changes> {
     /// held it: what a transaction asked with
     /// [`Transaction::tell`](crate::Transaction::tell) is answered from.
     pub(crate) told: Option<&'a mut Vec<(Fact, bool)>>,
+    /// The writes left to the tree, asked of those it did nothing for, and
+    /// where the rules set aside in finding out go.
+    pub(crate) deferred: Option<(&'a Deferred<'a>, &'a mut Vec<(Entity, String)>)>,
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
+    /// Mint at format level 0 where the line is not past it. See [`Commit::keeping_level`].
+    pub(crate) keeps_level: bool,
     /// What says beside the induction watermark that the rules ran up to the
     /// revision this mints, written with its blocks.
     pub(crate) entry: Option<Before<'a>>,
@@ -887,62 +905,66 @@ where
             Some(amended) => take(&mut amended.replaced),
             None => Replaced::default(),
         };
-        let batch = match (self.told, &self.amend) {
-            (Some(told), amend) => {
-                let stamp = match amend {
-                    Some(_) => Stamp::Amend(version),
-                    None => Stamp::Fresh(version),
-                };
-                dialog_corpus::BufferedBatch::apply_telling(
-                    source.spine(),
-                    &tree,
+        let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+        // Whether the version stands in the tree already.
+        let stamp = match &self.amend {
+            Some(_) => Stamp::Amend(version),
+            None => Stamp::Fresh(version),
+        };
+        let deferring = self.deferred.is_some();
+        let mut batch = dialog_corpus::BufferedBatch::apply_telling(
+            source.spine(),
+            &tree,
+            &store,
+            stamp,
+            replaced,
+            changes,
+            self.scope,
+            dialog_corpus::tree::Told {
+                retracted: self.told,
+                unchanged: deferring.then_some(&mut unchanged),
+                recorded: deferring.then_some(&mut recorded),
+            },
+        )
+        .await?;
+        // What the tree did nothing for is a change after all where a rule
+        // concludes another value over the one stored: it lands in this
+        // batch, under its version. The batch is large: it stays where it is
+        // unless more is written to it.
+        if let Some((deferred, aside)) = self.deferred
+            && !unchanged.is_empty()
+        {
+            let (landing, without) = Box::pin(deferred.judge(unchanged)).await?;
+            aside.extend(without);
+            if !landing.is_empty() {
+                batch = Box::pin(batch.then_apply_telling(
                     &store,
                     stamp,
-                    replaced,
-                    changes,
+                    stream::iter(landing),
                     self.scope,
-                    told,
-                )
-                .await?
+                    dialog_corpus::tree::Told {
+                        recorded: Some(&mut recorded),
+                        ..Default::default()
+                    },
+                ))
+                .await?;
             }
-            (None, Some(_)) => {
-                dialog_corpus::BufferedBatch::amend_reusing(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    version,
-                    replaced,
-                    changes,
-                    self.scope,
-                )
-                .await?
-            }
-            (None, None) => {
-                dialog_corpus::BufferedBatch::apply_reusing(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    Some(version),
-                    changes,
-                    self.scope,
-                )
-                .await?
-            }
-        };
-        let mut batch = if self.machinery.is_empty() {
-            batch
-        } else {
+        }
+        if !self.machinery.is_empty() {
             // Boxed: the second pass over the write path is a large future.
-            // It writes under the version the first pass just used, so it
-            // amends that version.
-            Box::pin(batch.then_apply(
+            // It writes under the version the first pass just used.
+            let stamp = match &self.amend {
+                Some(_) => Stamp::Amend(version),
+                None => Stamp::Continue(version),
+            };
+            batch = Box::pin(batch.then_apply(
                 &store,
-                Stamp::Amend(version),
+                stamp,
                 stream::iter(self.machinery),
                 WriteScope::Machinery,
             ))
-            .await?
-        };
+            .await?;
+        }
         // Machinery entries count as changes: a commit carrying only a
         // blob-index tombstone still advances the head.
         let changed = batch.changed() || !self.entries.is_empty();
@@ -1074,6 +1096,15 @@ where
                 .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
+        if self.keeps_level && base_revision.is_none_or(|base| matches!(base.format.level(), Ok(0)))
+        {
+            revision.format = Fields::at_level(0);
+        } else if source.migrates() {
+            revision.format = revision
+                .format
+                .migrated()
+                .map_err(DialogCorpusError::from)?;
+        }
         debug_assert_eq!(revision.version(), version);
         // Sign the record before it enters the tree: the issuer's signature
         // covers everything the revision states about itself, and readers

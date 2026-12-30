@@ -38,7 +38,7 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
-use crate::repository::branch::upgrade::Left;
+use crate::repository::branch::transaction::Withdrawn;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -52,7 +52,7 @@ pub enum RuleError {
     /// no rule here as it stands: it does not decode, or it decodes to a
     /// rule whose identity is not the entity it is stored under (a rule
     /// of format 4 or 5, whose identity moved when this release began
-    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it,
+    /// hashing a rule's writes). `Branch::migrate` rewrites it,
     /// but one it leaves as it is, which its author has to write again:
     /// `dialog.rule/error` says which, and why.
     Older {
@@ -706,16 +706,16 @@ impl RuleError {
     }
 
     /// This, of a body of an earlier release, as `dialog.rule/error` says it:
-    /// with what `Branch::upgrade_rules` does with the body, which it leaves
-    /// for `left`. Any other reads as it is displayed.
-    pub(crate) fn advised(&self, left: Option<&Left>) -> String {
+    /// with what `Branch::migrate` does with the body, which it leaves
+    /// for the reason `left`. Any other reads as it is displayed.
+    pub(crate) fn advised(&self, left: Option<&str>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
-                "{}: the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}",
+                "{}: the body is in format {format}, which `migrate` rewrites to {FORMAT}",
                 self.code()
             ),
             (RuleError::Older { format }, Some(why)) => format!(
-                "{}: the body is in format {format}, and `upgrade_rules` leaves it as it is \
+                "{}: the body is in format {format}, and `migrate` leaves it as it is \
                  ({why}): uninstall the rule and write it again",
                 self.code()
             ),
@@ -748,7 +748,7 @@ impl Display for RuleError {
             RuleError::Older { format } => write!(
                 f,
                 "the body is in format {format}, of an earlier release, and `dialog.rule/error` \
-                 says what `upgrade_rules` does with it"
+                 says what `migrate` does with it"
             ),
             RuleError::Newer { format } => write!(
                 f,
@@ -1077,7 +1077,7 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         // A body in an earlier format that decodes but is not stored
         // under its identity is, on a replica the previous release
         // wrote, a rule whose identity moved when this release began
-        // hashing its writes: `upgrade_rules` reinstalls it under its
+        // hashing its writes: `migrate` reinstalls it under its
         // identity. Only a body in the current format, whose identity is
         // the one this release gives it, is forged.
         (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
@@ -1109,6 +1109,12 @@ pub(crate) mod judged {
     /// The bodies judged since the last take.
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
+    }
+
+    /// Count from `bodies` on: what a test judges to compare with an answer
+    /// is none of what the answer judged.
+    pub(crate) fn set(bodies: usize) {
+        COUNT.with(|count| count.set(bodies));
     }
 }
 
@@ -1563,16 +1569,32 @@ pub fn set_aside_attr() -> Relation {
 /// earlier reports replaced by this commit's, so the same bad rule firing
 /// over many commits leaves one row per reason, not one a commit, and the
 /// store holds no more of a rule's reports than one commit gave. A rule
-/// the commit did not set aside keeps what it had. Built only when
-/// something was set aside: a commit that set nothing aside reads no
+/// the commit did not set aside keeps what it had, but for a report that it
+/// did not settle beside a rule that is `withdrawn`. Built only when
+/// something was set aside or a rule was withdrawn: any other commit reads no
 /// report.
-pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral) -> Changes {
+pub(crate) fn set_aside_report(
+    aside: Vec<(Entity, String)>,
+    withdrawn: &Withdrawn,
+    session: &Ephemeral,
+) -> Changes {
     let attribute = set_aside_attr();
     let mut said: BTreeMap<Entity, BTreeSet<String>> = BTreeMap::new();
     for (rule, reason) in aside {
         said.entry(rule).or_default().insert(reason);
     }
     let mut report = Changes::new();
+    if !withdrawn.is_empty() {
+        for fact in session.scan(&Selector::new().the(attribute.clone())) {
+            let over = match &fact.is {
+                Value::String(reason) => withdrawn.ends(&fact.of, reason),
+                _ => false,
+            };
+            if over && !said.contains_key(&fact.of) {
+                report.unrecord(attribute.clone(), fact.of, fact.is);
+            }
+        }
+    }
     for (rule, reasons) in said {
         let selector = Selector::new().the(attribute.clone()).of(rule.clone());
         let mut kept = BTreeSet::new();
@@ -1647,8 +1669,7 @@ pub(crate) fn set_aside_cell(
         None => crate::MEMORY.to_string(),
     };
     if let (Some(layer), Some(held)) = (layer, held)
-        && !held.layers.contains(layer)
-        && !(held.creates && (is_session(layer) || is_channel(layer)))
+        && !held.lands(layer)
     {
         let holder = if held.creates {
             "this stack"
@@ -1714,6 +1735,13 @@ pub(crate) struct Held<'a> {
     /// The durable layers of `layers`. What a rule asserts into one is
     /// noted ([`Derived`]), since the commit may turn out to withdraw it.
     pub(crate) durable: &'a [Entity],
+}
+
+impl Held<'_> {
+    /// Whether a write named for `layer` lands in one, or creates it.
+    pub(crate) fn lands(&self, layer: &Entity) -> bool {
+        self.layers.contains(layer) || self.creates && (is_session(layer) || is_channel(layer))
+    }
 }
 
 /// An assertion a rule derived into a durable layer.
@@ -1979,7 +2007,7 @@ mod tests {
     /// A body the previous release wrote (format 4, or 5 holding a
     /// pattern) that decodes, stored under an entity that is not its
     /// identity on this release, is older, not forged: on a replica that
-    /// release wrote, that is every rule until `upgrade_rules` reinstalls
+    /// release wrote, that is every rule until `migrate` reinstalls
     /// it. The same body under its identity is the rule, and a body in
     /// the current format under another entity is forged.
     #[dialog_common::test]

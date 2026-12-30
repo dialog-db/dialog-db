@@ -27,11 +27,15 @@ use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
+use futures_util::FutureExt as _;
+use futures_util::future::join;
+use tokio::sync::oneshot;
 
 use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Interposing, Order, Under, connect};
+use crate::repository::branch::twin::Doubted;
 use crate::stack::durable::context_of;
 use crate::{
     Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
@@ -179,11 +183,12 @@ impl Served {
     }
 
     /// Let `peer` reach the repository, and answer its `main` branch, which
-    /// tracks the remote's and holds nothing.
+    /// tracks the remote's and holds nothing. The replica's name and key are
+    /// `seed`'s: its key stands in every revision it writes.
     async fn joined<S: PeerSpace>(
         &self,
-        session: &Peer<S, Session>,
-        peer: &Peer<S>,
+        seed: &Seed,
+        (session, peer): (&Peer<S, Session>, &Peer<S>),
     ) -> Result<Branch> {
         peer.access()
             .save(
@@ -197,8 +202,9 @@ impl Served {
             .perform(session)
             .await?;
         let replica = peer
-            .space(unique_name("replica"))
-            .open()
+            .space(seed.name("replica"))
+            .create()
+            .with_credential(seed.signer("replica").await?)
             .perform(session)
             .await?;
         let did = self.repository.did();
@@ -231,7 +237,9 @@ async fn sync_over<S: PeerSpace>(
     upstream.refresh(operator).await?;
     write(&upstream, many(0..size), operator).await?;
 
-    let branch = served.joined(&session, &peer).await?;
+    // Its own for each size: they may share a filesystem.
+    let replica = Seed::new(size as u64);
+    let branch = served.joined(&replica, (&session, &peer)).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -306,10 +314,14 @@ async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Resu
     cost_of_syncs(|| filesystem_session_with_peer(root.path())).await
 }
 
-/// The round trips of a cold replica's first four syncs over `count` layers
-/// of 60 notes, where both sides wrote over another held note of each layer
-/// before every one.
-async fn trips_over(count: usize) -> Result<Vec<usize>> {
+/// The blocks each round trip brings, of a cold replica's first four syncs over
+/// `count` layers of 60 notes, where both sides wrote over another held note of
+/// each layer before every one.
+///
+/// Every key and name is seeded, the replica's by `reader`, so the trees are the
+/// same in every run: which leaves their keys fall in says how often a sync
+/// waits.
+async fn trips_over(count: usize, reader: u64) -> Result<Vec<Vec<usize>>> {
     let seed = Seed::new(1655);
     let _entropy: entropy::Seeded = seed.entropy();
     let served = Served::new(&seed).await?;
@@ -341,8 +353,9 @@ async fn trips_over(count: usize) -> Result<Vec<usize>> {
     };
     write(&upstream, each(0..60, ""), operator).await?;
 
-    let (session, peer) = test_session_with_peer().await;
-    let branch = served.joined(&session, &peer).await?;
+    let reader = Seed::new(reader);
+    let (session, peer) = reader.session_with_peer().await;
+    let branch = served.joined(&reader, (&session, &peer)).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -367,24 +380,36 @@ async fn trips_over(count: usize) -> Result<Vec<usize>> {
         let sync = stack.sync(Download::MinimalRanges).perform(&env);
         let (synced, rounds) = env.rounds(Order::Together, sync).await;
         synced?;
-        took.push(rounds.len());
+        took.push(rounds);
     }
     Ok(took)
 }
 
 /// Layers that each lack a block their merge reads are waited for together: a
-/// sync takes 3 round trips at first and 2 later, 4 where its blocks part so,
-/// with one layer as with ten. Merged one after another, ten layers took 12 at
-/// the first.
+/// sync takes 3 round trips at first and 2 later, 3 where the primary's tree
+/// falls into several blocks, with one layer as with ten. Merged one after
+/// another, ten layers took 12 at the first.
+///
+/// Over ten layers each of these readers has one later sync with such a tree:
+/// `[1, 2, 10]` and `[1, 3, 10]` blocks, and `[1, 10]` in the others. The last
+/// sync of the first reader took 5 round trips while a merge asked for what it
+/// reads only once the upstream's context was known.
 #[dialog_common::test]
 async fn it_waits_for_the_merges_of_all_layers_at_once() -> Result<()> {
-    let mut took = Vec::new();
-    for count in [1, 3, 10] {
-        took.push(trips_over(count).await?);
+    let mut later = Vec::new();
+    for reader in [10_183, 18] {
+        for count in [1, 3, 10] {
+            let took = trips_over(count, reader).await?;
+            assert!(
+                took.iter().all(|rounds| rounds.len() <= 3),
+                "the blocks of each round trip, reader {reader}, {count} layers: {took:?}"
+            );
+            later.extend(took.into_iter().skip(1).map(|rounds| rounds.len()));
+        }
     }
     assert!(
-        took.iter().flatten().all(|trips| *trips <= 4),
-        "round trips of each sync over 1, 3 and 10 layers: {took:?}"
+        later.contains(&2) && later.contains(&3),
+        "trees of one block and of several: {later:?}"
     );
     Ok(())
 }
@@ -403,7 +428,8 @@ async fn merge_cold(
     rooted: bool,
 ) -> Result<(Blake3Hash, (u64, usize))> {
     let (session, peer) = test_session_with_peer().await;
-    let replica = served.joined(&session, &peer).await?;
+    let seed = Seed::new(1655);
+    let replica = served.joined(&seed, (&session, &peer)).await?;
     let env = Counting::new(session);
     let subject = replica.subject();
     let [ours, theirs] = [ours, theirs].map(|root| Index::at(subject.clone(), root.clone()));
@@ -417,7 +443,7 @@ async fn merge_cold(
         (nothing.as_ref(), &theirs, ours),
         own.clone(),
         false,
-        None,
+        Doubted::default(),
         ArchiveScope::new(subject),
         erased(&env),
     );
@@ -557,7 +583,7 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
         write(&upstream, many(0..60), operator).await?;
 
         let (session, peer) = test_session_with_peer().await;
-        let branch = served.joined(&session, &peer).await?;
+        let branch = served.joined(&seed, (&session, &peer)).await?;
         branch
             .pull(Download::MinimalRanges)
             .perform(&session)
@@ -574,16 +600,53 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
 
         let env = Interposing::new(session.clone());
         let (racing, writer) = (upstream.clone(), operator.clone());
+        // The sync may give up the read this runs under. The other replica
+        // does not notice, and goes on beside the sync: held still, it would
+        // read on from a file the sync has since replaced, which a browser
+        // refuses. Answers whether the remote took it.
+        let published = async move {
+            match write(&racing, noted(["racing".into()]), &writer).await {
+                Ok(()) => true,
+                Err(error) => match error.downcast_ref() {
+                    Some(PushError::NonFastForward { .. }) => false,
+                    _ => panic!("the other replica publishes: {error:?}"),
+                },
+            }
+        }
+        .shared();
+        let publishing = published.clone();
+        let (begin, begun) = oneshot::channel();
         env.under(Under::NodeRead, at, move |_| {
             Box::pin(async move {
-                write(&racing, noted(["racing".into()]), &writer)
-                    .await
-                    .expect("the other replica publishes");
+                let _ = begin.send(());
+                publishing.await;
             })
         });
-        let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
-        if !env.fired() {
+        // The action is dropped unrun where the sync takes fewer reads.
+        let other = async {
+            match begun.await {
+                Ok(()) => Some(published.await),
+                Err(_) => None,
+            }
+        };
+        let sync = async {
+            let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
+            env.disarm();
+            synced
+        };
+        let (synced, published) = join(sync, other).await;
+        let Some(published) = published else {
             break;
+        };
+        if !published {
+            // This sync landed before the other replica pushed, which has to
+            // sync then.
+            assert!(synced.is_ok(), "read {at}: {synced:?}");
+            let other = upstream.stack().perform(operator).await?;
+            other
+                .sync(Download::MinimalRanges)
+                .perform(operator)
+                .await?;
         }
         match synced {
             Ok(()) => landed += 1,

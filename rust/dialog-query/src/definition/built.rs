@@ -26,7 +26,8 @@ use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
+    Member, Names, Pick, Premise, RecordMember, Shape, Term, The, TypeWord, Write, Written, word,
+    write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read};
@@ -264,6 +265,12 @@ impl Body {
             }
         }
         let mut beside = Vec::new();
+        for premise in premises {
+            beside.extend(fallback(premise).map_err(|why| BuildError::Premise {
+                premise: premise.to_string(),
+                why,
+            })?);
+        }
         for room in [true, false] {
             for (member, premise) in members.iter_mut().zip(&of) {
                 let held = match member {
@@ -890,8 +897,27 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
     };
     match refined.among.as_deref() {
         Some(Among::Entities(cases)) => return Ok((Some(Kind::Cases(cases.clone())), absent)),
-        // No term is written with a shape: a plan's own.
-        Some(Among::Shapes(_)) => return Err(unsaid()),
+        Some(Among::Shapes(shapes)) => {
+            // A shape that states no record is a plan's own: no term is
+            // written with one.
+            let mut shapes = shapes.iter();
+            let (Some(record), None) = (shapes.next(), shapes.next()) else {
+                return Err(unsaid());
+            };
+            if record.stated().is_empty() {
+                return Err(unsaid());
+            }
+            let members = record.stated().iter().map(|(key, held)| {
+                let (kind, optional) = said(Some(held))?;
+                Ok(RecordMember {
+                    key: key.clone(),
+                    kind,
+                    optional,
+                })
+            });
+            let members = members.collect::<Said<Vec<_>>>()?;
+            return Ok((Some(Kind::Record(members)), absent));
+        }
         None => {}
     }
     // A sized number type is every number, seen through it.
@@ -924,6 +950,32 @@ fn value<T: Typed>(term: &EngineTerm<T>) -> Said<Shape> {
     Ok(match absent {
         true => optional(Shape::Term(held)),
         false => Shape::Term(held),
+    })
+}
+
+/// What a `coalesce` gives, with the type it is read through: a row it gives a
+/// value of another type is no match, so two rules that say another type here
+/// answer differently.
+fn given_as(is: &EngineTerm<Any>) -> Said<Shape> {
+    Ok(match value(is)? {
+        // It always gives a value.
+        Shape::Optional(held) => *held,
+        held => held,
+    })
+}
+
+/// The type the cell of a `coalesce` says its fallback is of, as the premise of
+/// it that stands beside: a row whose fallback is of another is no match, whether
+/// or not the source has a value. None under `unless`, where such a row answers
+/// alike either way.
+fn fallback(premise: &EnginePremise) -> Said<Option<Term>> {
+    let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) = premise
+    else {
+        return Ok(None);
+    };
+    Ok(match given_as(&held.fallback)? {
+        Shape::Term(typed @ Term::Variable { kind: Some(_), .. }) => Some(typed),
+        _ => None,
     })
 }
 
@@ -1015,8 +1067,9 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         None => None,
         // `natural32` is a natural, as `natural` says.
         Some(Kind::Type(carried)) if same_values(carried.value_type(), declared) => None,
-        // Cases narrow what a type admits, so they are what the read says.
-        Some(Kind::Cases(_)) => {
+        // Cases and a record narrow what a type admits, so they are what the
+        // read says.
+        Some(Kind::Cases(_) | Kind::Record(_)) => {
             *kind = carried;
             None
         }
@@ -1231,7 +1284,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("fallback", &held.fallback)?,
                 ]),
                 name: full_of(COALESCE),
-                output: Shape::Term(bare(&held.is)?),
+                output: given_as(&held.is)?,
             })))
         }
         EngineConstraint::TypeOf(held) => type_said(held),

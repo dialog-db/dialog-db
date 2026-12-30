@@ -32,6 +32,7 @@ use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::matching::reads_several;
+use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
@@ -40,6 +41,7 @@ use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::type_system::{Among, Primitive};
 use crate::types::Any;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::slice::from_ref;
@@ -547,7 +549,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        let mut concluded = Self::concluded_apart(premises, head, decimals);
+        let mut concluded = Self::concluded_apart(premises, head, required, decimals);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
@@ -1727,11 +1729,31 @@ impl TypeEnv {
     fn concluded_apart(
         premises: &[Premise],
         head: &[(String, Kind)],
+        required: &dyn Fn(&str) -> bool,
         decimals: bool,
     ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
+        let concludes = |name: &str| required(name) || head.iter().any(|(field, _)| field == name);
+        let making = Self::made_for(premises, &concludes);
+        let mut giving = Cow::Borrowed(premises);
+        if !making.is_empty() {
+            let mut at = 0..;
+            let made = |at| making.iter().any(|(made, ..)| Some(*made) == at);
+            giving.to_mut().retain(|_| !made(at.next()));
+        }
+        for (_, field, pattern) in making {
+            let mut members = pattern.terms().into_iter();
+            let read = members.any(|term| {
+                let typed = term.name().zip(term.kind());
+                typed.is_some_and(|(name, kind)| Self::meets_before(&giving, name, &kind))
+            });
+            if let Some(kind) = read.then(|| Kind::shaped(pattern)).flatten() {
+                concluded.insert(field.to_string(), kind);
+            }
+        }
         for (field, declared) in head {
-            if declared.sized_view().is_none() {
+            let sized = declared.sized_view().is_some();
+            if !sized && !Self::meets_before(&giving, field, declared) {
                 continue;
             }
             // One written into two fields is read through both types.
@@ -1750,6 +1772,9 @@ impl TypeEnv {
         concluded.retain(|field, kind| {
             let names = Self::tied_names(premises, field);
             let ways = || names.iter().filter_map(|name| reads.get(*name)).flatten();
+            if kind.sized_view().is_none() {
+                return true;
+            }
             let own = kind.number_reading();
             if ways().any(|way| Some(way) == own.as_ref()) {
                 return false;
@@ -1772,6 +1797,64 @@ impl TypeEnv {
             mentions != 1 || !read || sized || fraction
         });
         concluded
+    }
+
+    /// The records and lists that `premises` make for the head alone, each by
+    /// its place among them, its variable and what it is made of: an equality
+    /// with a pattern of a variable that the head `concludes` and no other
+    /// premise names. A number in the pattern is concluded, not read. A write
+    /// that holds a pattern declares no type of its variable: the pattern has
+    /// them.
+    fn made_for<'a>(
+        premises: &'a [Premise],
+        concludes: &dyn Fn(&str) -> bool,
+    ) -> Vec<(usize, &'a str, &'a Pattern)> {
+        let made = |at: usize| {
+            let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = &premises[at]
+            else {
+                return None;
+            };
+            let name = tie.this.as_term()?.name()?;
+            if !tie.is.is_composite() || !concludes(name) {
+                return None;
+            }
+            let mut others = (premises.iter().enumerate()).filter(|(other, _)| *other != at);
+            let named = others.any(|(_, premise)| {
+                let parameters = premise.parameters();
+                parameters.leaves().any(|term| term.name() == Some(name))
+            });
+            (!named).then_some((at, name, &tie.is))
+        };
+        (0..premises.len()).filter_map(made).collect()
+    }
+
+    /// Whether more than one of `premises` gives the number that a head writes
+    /// as `field`, of the type `declared` of no size, and one of them gives it
+    /// as it is stored: they meet in that number, and the head's type sees it
+    /// only once they have, with no say in whether they do (#1807). `3.5` read
+    /// twice is `3` in an integer, and `3.5` beside `3` is nothing there. A read
+    /// or a formula under `unless` is met with the others too.
+    ///
+    /// A number one premise alone gives is taken through the head's type where
+    /// it is given, and so is one that all give in the way the head reads it.
+    fn meets_before(premises: &[Premise], field: &str, declared: &Kind) -> bool {
+        let Some(own) = declared.number_reading() else {
+            return false;
+        };
+        let names = Self::tied_names(premises, field);
+        let given: Vec<Kind> = premises
+            .iter()
+            .map(|premise| match premise {
+                Premise::Assert(given) | Premise::Unless(Negation(given)) => given,
+            })
+            .flat_map(|given| Self::numbers_given(given, true))
+            .filter(|(name, _)| names.contains(name.as_str()))
+            .map(|(_, way)| way)
+            .collect();
+        given.len() > 1
+            && given.iter().any(|way| !reads_several(way))
+            && given.iter().chain([&own]).any(reads_several)
+            && given.iter().any(|way| *way != own)
     }
 
     /// The variables a concept read of `premises` binds through `float:`, or
@@ -1851,6 +1934,61 @@ impl TypeEnv {
         Self::number_ways(premises, head, false)
     }
 
+    /// Each number `premise` gives, as the variable it gives it to and the way
+    /// it does: what it reads, and with `made` what a formula makes.
+    fn numbers_given(premise: &Proposition, made: bool) -> Vec<(String, Kind)> {
+        let mut given = Vec::new();
+        let mut add = |name: Option<&str>, kind: Option<Kind>| {
+            let way = match kind {
+                Some(kind) => kind.number_reading(),
+                None => Some(Kind::from(Primitive::NUMBERS)),
+            };
+            given.extend(name.map(str::to_string).zip(way));
+        };
+        match premise {
+            Proposition::Attribute(query) => add(query.is().name(), query.is().kind()),
+            Proposition::OptionalAttribute(query) => add(query.is().name(), query.is().kind()),
+            Proposition::Concept(query) => {
+                for (field, term) in query.terms.iter() {
+                    if field != "this" {
+                        add(term.name(), field_kind(&query.predicate, field));
+                    }
+                }
+                for (_, shape) in query.terms.shapes() {
+                    for term in shape.terms() {
+                        add(term.name(), term.kind());
+                    }
+                }
+            }
+            Proposition::Formula(formula) if made => {
+                let parameters = formula.parameters();
+                for (name, cell) in formula.cells().iter() {
+                    if matches!(cell.requirement(), Requirement::Optional) {
+                        let term = parameters.get(name).and_then(Term::name);
+                        add(term, cell.content_type().clone());
+                    }
+                }
+            }
+            // What is there, or the fallback, each as it is: a fold's count.
+            Proposition::Constraint(Constraint::Coalesce(coalesce)) if made => {
+                add(coalesce.is.name(), coalesce.is.kind());
+            }
+            // A member of a record is read where the record is taken
+            // apart, by an equality of it with a pattern.
+            Proposition::Constraint(Constraint::Equality(taken)) => {
+                for side in [&taken.this, &taken.is] {
+                    if side.is_composite() {
+                        for term in side.terms() {
+                            add(term.name(), term.kind());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        given
+    }
+
     /// [`Self::number_reads`], and where `made` says so the types formulas of
     /// `premises` make their numbers in: what one makes is compared by value
     /// with a read of the variable, as another read is.
@@ -1860,63 +1998,16 @@ impl TypeEnv {
         made: bool,
     ) -> HashMap<String, Vec<Kind>> {
         let mut read: HashMap<String, Vec<Kind>> = HashMap::new();
-        let add = |name: Option<&str>, kind: Option<Kind>, read: &mut HashMap<_, Vec<Kind>>| {
-            let way = match kind {
-                Some(kind) => kind.number_reading(),
-                None => Some(Kind::from(Primitive::NUMBERS)),
-            };
-            let Some((name, way)) = name.zip(way) else {
-                return;
-            };
-            let ways = read.entry(name.to_string()).or_default();
+        let of_head =
+            (head.iter()).filter_map(|(field, kind)| Some((field.clone(), kind.number_reading()?)));
+        let of_body = premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(given) => Some(Self::numbers_given(given, made)),
+            Premise::Unless(_) => None,
+        });
+        for (name, way) in of_head.chain(of_body.flatten()) {
+            let ways = read.entry(name).or_default();
             if !ways.contains(&way) {
                 ways.push(way);
-            }
-        };
-        for (field, kind) in head {
-            add(Some(field), Some(kind.clone()), &mut read);
-        }
-        for premise in premises {
-            match premise {
-                Premise::Assert(Proposition::Attribute(query)) => {
-                    add(query.is().name(), query.is().kind(), &mut read)
-                }
-                Premise::Assert(Proposition::OptionalAttribute(query)) => {
-                    add(query.is().name(), query.is().kind(), &mut read)
-                }
-                Premise::Assert(Proposition::Concept(query)) => {
-                    for (field, term) in query.terms.iter() {
-                        if field != "this" {
-                            add(term.name(), field_kind(&query.predicate, field), &mut read);
-                        }
-                    }
-                    for (_, shape) in query.terms.shapes() {
-                        for term in shape.terms() {
-                            add(term.name(), term.kind(), &mut read);
-                        }
-                    }
-                }
-                Premise::Assert(Proposition::Formula(formula)) if made => {
-                    let parameters = formula.parameters();
-                    for (name, cell) in formula.cells().iter() {
-                        if matches!(cell.requirement(), Requirement::Optional) {
-                            let term = parameters.get(name).and_then(Term::name);
-                            add(term, cell.content_type().clone(), &mut read);
-                        }
-                    }
-                }
-                // A member of a record is read where the record is taken
-                // apart, by an equality of it with a pattern.
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(taken))) => {
-                    for side in [&taken.this, &taken.is] {
-                        if side.is_composite() {
-                            for term in side.terms() {
-                                add(term.name(), term.kind(), &mut read);
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
@@ -2314,7 +2405,7 @@ impl TypeEnv {
                         (false, false) => scheme.operands.push(var),
                     }
                 } else if let Term::Constant(value) = param
-                    && let Ok(value) = Numeric::try_from(value.clone())
+                    && let Some(value) = Numeric::literal(value)
                 {
                     // A numeric constant is a polymorphic literal: `1` is
                     // of whichever type its scheme is, `1.5` a float. (At
@@ -2394,8 +2485,10 @@ impl TypeEnv {
         self.tied.get(name)
     }
 
-    /// The variables the head reads through a sized number type, each with
-    /// that type, where the body does more with the number than read it once.
+    /// The variables the head reads through a number type, each with that
+    /// type, where the body does more with the number than read it once, and
+    /// those it makes a record or a list of such a number for, each with the
+    /// type of what it makes.
     /// The body compares numbers by value and is typed without the head's type:
     /// `0.5` is not the `0` a `natural:8` reads of it (#1785). So who
     /// concludes from a row of the body reads these through their types,

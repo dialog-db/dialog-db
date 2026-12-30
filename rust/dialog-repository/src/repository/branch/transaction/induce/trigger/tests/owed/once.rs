@@ -37,7 +37,7 @@ const PLACES: [(&str, Option<&str>); 2] = [(PRIMARY, None), (NOTES, Some(NOTES))
 
 /// The branch `name` with the effect read `on` a layer, stored there too, and
 /// titles for three documents.
-async fn effected<S: PeerSpace>(
+pub(super) async fn effected<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,

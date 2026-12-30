@@ -248,6 +248,9 @@ pub enum LowerError {
     /// A listing of no case.
     #[error("a listing names at least one case")]
     NoCase,
+    /// A type of the records that hold no member.
+    #[error("a record a term is of names at least one member")]
+    NoMember,
     /// A quotient in an `(unless …)` whose divisor is not known and whose
     /// result could be an infinity.
     #[error(
@@ -1310,7 +1313,19 @@ impl Body {
         };
         let source = given("source", source)?;
         let fallback = given("fallback", fallback)?;
-        let is = self.operand(&formula.output, Place::Coalesced)?;
+        // The engine reads what it gives through the type said there and drops
+        // a row whose value is of another. A premise of the type beside it
+        // would hold the source and the fallback to it as well.
+        let is = match &formula.output {
+            Shape::Term(Term::Variable {
+                name,
+                kind: Some(kind),
+            }) => EngineTerm::<Any>::typed_var(named(name), kind_of(kind)?),
+            Shape::Term(Term::Blank { kind: Some(kind) }) => {
+                EngineTerm::<Any>::blank().with_kind(kind_of(kind)?)
+            }
+            output => self.operand(output, Place::Coalesced)?,
+        };
         Ok(constraint::Constraint::Coalesce(Coalesce::new(source, fallback, is)).into())
     }
 
@@ -1437,10 +1452,14 @@ impl Body {
                         None => None,
                         Some(Said::Type(word)) => Some(word.value_type()),
                         // The type a write says is one the engine has a name
-                        // for, so that it is one of the cases is a premise.
-                        Some(cases) => {
-                            self.when.push(typed(of.clone(), kind_of(cases)?));
-                            Some(ValueType::Entity)
+                        // for, so that it is one of the cases, or such a
+                        // record, is a premise.
+                        Some(said @ (Said::Cases(_) | Said::Record(_))) => {
+                            self.when.push(typed(of.clone(), kind_of(said)?));
+                            Some(match said {
+                                Said::Record(_) => ValueType::Map,
+                                _ => ValueType::Entity,
+                            })
                         }
                     };
                     (Pattern::from(of), kind)
@@ -1545,6 +1564,22 @@ fn kind_of(said: &Said) -> Result<Kind, LowerError> {
         Said::Cases(cases) => Kind::from(ValueType::Entity)
             .with_among(cases.iter().cloned())
             .ok_or(LowerError::NoCase),
+        Said::Record(members) if members.is_empty() => Err(LowerError::NoMember),
+        Said::Record(members) => {
+            let members = members.iter().map(|member| {
+                let held = match &member.kind {
+                    Some(said) => kind_of(said)?,
+                    None => Kind::Primitive(Primitive::ALL),
+                };
+                let held = match member.optional {
+                    true => held.optional(),
+                    false => held,
+                };
+                Ok((member.key.clone(), held))
+            });
+            let members = members.collect::<Result<Vec<_>, LowerError>>()?;
+            Ok(Kind::record(members)?)
+        }
     }
 }
 

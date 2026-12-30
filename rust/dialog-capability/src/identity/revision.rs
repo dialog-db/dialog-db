@@ -467,8 +467,8 @@ impl Revision {
     /// that field too.
     pub fn read(bytes: &[u8]) -> Result<Self, HistoryError> {
         let error = match serde_ipld_dagcbor::from_slice::<Self>(bytes) {
-            Ok(head) => match head.verify() {
-                Ok(()) => return Ok(head),
+            Ok(head) => match head.verified() {
+                Ok(head) => return Ok(head),
                 Err(error) => error,
             },
             Err(error) => {
@@ -479,6 +479,30 @@ impl Revision {
             return Err(error);
         }
         Err(written_by_another_release(bytes).unwrap_or(error))
+    }
+
+    /// This head as its issuer signed it, if it [verifies](Self::verify). One
+    /// that dialog 0.5.0 copied lacks its format fields: they are put back.
+    pub fn verified(self) -> Result<Self, HistoryError> {
+        match self.verify() {
+            Ok(()) => Ok(self),
+            Err(error) => self.with_lost_format().ok_or(error),
+        }
+    }
+
+    /// This head with the format fields its issuer signed, when it carries none
+    /// and its signature holds only with them. The signature covers the fields,
+    /// so what is answered is what the issuer minted, and nothing else is.
+    fn with_lost_format(&self) -> Option<Self> {
+        if !self.format.is_empty() {
+            return None;
+        }
+        Fields::every_stated()
+            .map(|format| Self {
+                format,
+                ..self.clone()
+            })
+            .find(|head| head.verify().is_ok())
     }
 
     /// Verify that the signature is the issuer's Ed25519 signature over
@@ -679,6 +703,7 @@ mod tests {
 
     use super::*;
     use crate::history::{Origin, Version};
+    use crate::identity::READS_UP_TO;
 
     fn key(seed: u8) -> ed25519_dalek::SigningKey {
         ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
@@ -724,6 +749,71 @@ mod tests {
         decoded
             .verify()
             .expect("the decoded head still carries a valid signature");
+    }
+
+    /// 0.5.0 leaves the format fields out of a head it copies to a remote. Such
+    /// a head is read as the one its issuer signed, and nothing else is.
+    #[test]
+    fn it_reads_a_head_whose_format_was_left_out() {
+        let read = |head: &Revision| Revision::read(&serde_ipld_dagcbor::to_vec(head).unwrap());
+        let stripped = |head: &Revision| Revision {
+            format: Fields::default(),
+            ..head.clone()
+        };
+        for level in 0..=READS_UP_TO {
+            let head = signed_head(&key(1), |head| head.format = Fields::at_level(level));
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "level {level}");
+        }
+        for format in Fields::every_stated() {
+            let head = signed_head(&key(1), |head| head.format = format.clone());
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "{format:?}");
+        }
+        // One minted over a head of 0.5.0 says that a migration is due.
+        let due = Fields::minted([&Fields::default()]).unwrap();
+        let head = signed_head(&key(1), |head| head.format = due.clone());
+        let kept = read(&stripped(&head)).unwrap().format;
+        assert!(kept.await_migration() && kept == due, "{kept:?}");
+
+        let sent = stripped(&signed_head(&key(1), |_| {}));
+
+        type Edit = fn(&mut Revision);
+        let edits: [(&str, Edit); 7] = [
+            ("tree", |head| head.tree = TreeReference::from([8; 32])),
+            ("edition", |head| head.edition = head.edition.successor()),
+            ("branch", |head| {
+                head.branch = "branch:other".parse().unwrap()
+            }),
+            ("issuer", |head| head.issuer = did_of(&key(2))),
+            ("context", |head| head.context = None),
+            ("region", |head| head.region = true),
+            ("another level", |head| {
+                head.format = Fields::at_level(READS_UP_TO)
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut forged = sent.clone();
+            edit(&mut forged);
+            assert!(
+                matches!(read(&forged), Err(HistoryError::InvalidSignature(_))),
+                "{what}"
+            );
+        }
+        for bit in 0..512 {
+            let mut forged = sent.clone();
+            forged.signature[bit / 8] ^= 1 << (bit % 8);
+            assert!(read(&forged).is_err(), "bit {bit}");
+        }
+        // Signed by another key in the issuer's name.
+        let mut forged = sent.clone();
+        let whole = Revision {
+            format: Fields::at_level(MINTS),
+            ..sent
+        };
+        forged.signature = key(2).sign(&whole.payload()).to_bytes().to_vec();
+        assert!(matches!(
+            read(&forged),
+            Err(HistoryError::InvalidSignature(_))
+        ));
     }
 
     /// A validly SIGNED head whose edition sits at the protocol ceiling is

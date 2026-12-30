@@ -27,7 +27,9 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::mem;
 use std::ops::{Bound, RangeBounds};
+use std::sync::Arc;
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_util::future::try_join_all;
@@ -44,10 +46,12 @@ use rkyv::{
 };
 
 use crate::nodes::{Preload, Read};
+use crate::tree::{seam_cut_dissolves, value_in};
 use crate::{
-    Delta, DialogSearchTreeError, Distribution, Entry, Geometric, Key, Manifest, Node, NodeBody,
-    NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, TransientIndex,
-    TransientNode, TransientRootParts, TransientSegment, TransientTree, Value, link_bounds,
+    Delta, DialogSearchTreeError, Distribution, Entry, Geometric, Key, Link, Manifest, Node,
+    NodeBody, NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, SegmentEntry,
+    Separator, TransientIndex, TransientNode, TransientRootParts, TransientSegment, TransientTree,
+    Value, link_bounds,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -218,6 +222,16 @@ enum HitchhikerRoot<Key, Value> {
     Loaded(TransientNode<Key, Value>),
 }
 
+impl<Key, Value> From<TransientRootParts<Key, Value>> for HitchhikerRoot<Key, Value> {
+    fn from(root: TransientRootParts<Key, Value>) -> Self {
+        match root {
+            TransientRootParts::Empty => HitchhikerRoot::Empty,
+            TransientRootParts::Loaded(node) => HitchhikerRoot::Loaded(node),
+            TransientRootParts::Unloaded(hash) => HitchhikerRoot::Unloaded(hash),
+        }
+    }
+}
+
 /// A write-buffered search tree.
 ///
 /// Like [`PersistentTree`] it is backed by content-addressed storage, read
@@ -298,6 +312,37 @@ where
             manifest,
             distribution: PhantomData,
         }
+    }
+
+    /// The buffered tree over what `edit` holds, its live spine and the ops
+    /// buffered in it included.
+    pub(crate) fn from_edit(edit: TransientTree<Key, Value, D>) -> Self {
+        let reading = edit.reading().clone();
+        let (root, manifest) = edit.into_parts();
+        Self {
+            root: root.into(),
+            reading,
+            op_buf_size: env_op_buf_size(),
+            op_buf_bytes: env_op_buf_bytes(),
+            policy: FlushPolicy::default(),
+            trigger: FlushTrigger::default(),
+            manifest,
+            distribution: PhantomData,
+        }
+    }
+
+    /// The edit batch over what this tree holds, the ops buffered in it left
+    /// where they are.
+    pub(crate) fn into_edit(self) -> Result<TransientTree<Key, Value, D>, DialogSearchTreeError> {
+        Ok(match self.root {
+            HitchhikerRoot::Empty => {
+                TransientTree::empty_reading(self.reading, Self::format(&self.manifest)?)
+            }
+            HitchhikerRoot::Unloaded(hash) => TransientTree::new_reading(self.reading, hash),
+            HitchhikerRoot::Loaded(node) => {
+                TransientTree::from_loaded(self.reading, node, Self::format(&self.manifest)?)
+            }
+        })
     }
 
     /// Opens a new, empty buffered tree reading `subject`'s nodes, under
@@ -435,7 +480,7 @@ where
                 op: NoveltyOp::Assert(value),
             }],
             storage,
-            false,
+            Settle::Later,
         )
         .await
     }
@@ -458,7 +503,7 @@ where
                 op: NoveltyOp::Retract,
             }],
             storage,
-            false,
+            Settle::Later,
         )
         .await
     }
@@ -477,7 +522,7 @@ where
             // Nothing buffered in memory: nothing to settle. (A persisted
             // root's stored buffers settle when a write next loads it.)
             HitchhikerRoot::Empty | HitchhikerRoot::Unloaded(_) => Ok(self),
-            HitchhikerRoot::Loaded(_) => self.write_with(Vec::new(), storage, true).await,
+            HitchhikerRoot::Loaded(_) => self.write_with(Vec::new(), storage, Settle::Now).await,
         }
     }
 
@@ -499,19 +544,19 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        self.write_with(msgs, storage, true).await
+        self.write_with(msgs, storage, Settle::Now).await
     }
 
-    /// [`write`](Self::write) with the flush policy made optional: `settle`
-    /// false routes the ops and returns (deferred batch writing), true is
-    /// the classic behavior. Leaf-bound ops (an empty or segment-rooted
-    /// tree, the `Immediate` policy) always go to the canonical edit path
-    /// immediately — a leaf has no buffer to defer into.
-    async fn write_with<Env>(
+    /// [`write`](Self::write) with the flush policy made optional:
+    /// [`Settle::Later`] routes the ops and returns (deferred batch
+    /// writing), [`Settle::Now`] is the classic behavior. Leaf-bound ops (an
+    /// empty or segment-rooted tree, the `Immediate` policy) always go to the
+    /// canonical edit path immediately — a leaf has no buffer to defer into.
+    pub(crate) async fn write_with<Env>(
         mut self,
         msgs: Vec<NoveltyEntry<Value>>,
         storage: &Env,
-        settle: bool,
+        settle: Settle,
     ) -> Result<Self, DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
@@ -597,15 +642,37 @@ where
         // stable last-wins fold reproduces sequential application. History
         // independence makes the bottom-up build byte-identical to the
         // per-op replay's canonical outcome, which converge_check pins.
+        //
+        // The leaves the ops land on are opened first, together: the replay
+        // reads each of them, and the scan every leaf there is. Where they
+        // hold more than the limit already, nothing is scanned.
+        let held = match &node {
+            Some(live) if deferred.len() > 1 => {
+                let manifest = Self::format(&self.manifest)?;
+                Box::pin(open_targets::<Key, Value, D, Env>(
+                    live, &deferred, &manifest, env, reading,
+                ))
+                .await
+            }
+            _ => 0,
+        };
         const PLANT_MIN: usize = 64;
         const PLANT_DOMINANCE: usize = 8;
-        let node = if deferred.len() >= PLANT_MIN && node.is_some() {
+        let limit = deferred.len() / PLANT_DOMINANCE;
+        // The spine in memory mostly tells a tree that is not dwarfed, and
+        // then nothing is read to find it out.
+        let dwarfed = |node: &TransientNode<Key, Value>| entries_in_sight(node) <= limit;
+        let node = if deferred.len() >= PLANT_MIN && node.as_ref().is_some_and(dwarfed) {
             let Some(live) = node else { unreachable!() };
             self.root = HitchhikerRoot::Loaded(live);
-            let limit = deferred.len() / PLANT_DOMINANCE;
-            let existing = {
-                let stream = self.stream_range(.., storage);
-                futures_util::pin_mut!(stream);
+            let existing = if held > limit {
+                None
+            } else {
+                // Boxed, as the plant and the replay below are: most writes
+                // run none of them, and a future is as large as the largest
+                // it may run. Held in place, their room is copied with every
+                // write, and with every future above it.
+                let mut stream = Box::pin(self.stream_range(.., storage));
                 let mut entries: Vec<Entry<Key, Value>> = Vec::new();
                 let mut small = true;
                 while let Some(entry) = futures_util::StreamExt::next(&mut stream).await {
@@ -630,14 +697,9 @@ where
                     let edit = TransientTree::<Key, Value, D>::empty_reading(
                         self.reading.clone(),
                         Self::format(&self.manifest)?,
-                    )
-                    .plant(oplist, storage)
-                    .await?;
-                    self.root = match edit.into_root() {
-                        TransientRootParts::Empty => HitchhikerRoot::Empty,
-                        TransientRootParts::Loaded(node) => HitchhikerRoot::Loaded(node),
-                        TransientRootParts::Unloaded(hash) => HitchhikerRoot::Unloaded(hash),
-                    };
+                    );
+                    let edit = Box::pin(edit.plant(oplist, storage)).await?;
+                    self.root = edit.into_root().into();
                     return Ok(self);
                 }
                 None => match std::mem::replace(&mut self.root, HitchhikerRoot::Empty) {
@@ -678,11 +740,7 @@ where
             }
         };
         let edit = replay_ops(edit, deferred, storage).await?;
-        self.root = match edit.into_root() {
-            TransientRootParts::Empty => HitchhikerRoot::Empty,
-            TransientRootParts::Loaded(node) => HitchhikerRoot::Loaded(node),
-            TransientRootParts::Unloaded(hash) => HitchhikerRoot::Unloaded(hash),
-        };
+        self.root = edit.into_root().into();
         Ok(self)
     }
 
@@ -892,10 +950,7 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        let mut ahead = Ahead {
-            asked: vec![0; ranges.len()],
-            ..Ahead::default()
-        };
+        let mut ahead = Ahead::of(ranges.len());
         for (at, range) in ranges.iter().enumerate() {
             match &self.root {
                 HitchhikerRoot::Empty => return,
@@ -904,41 +959,9 @@ where
             }
         }
 
-        let reading = &self.reading;
-        let mut reads = FuturesUnordered::new();
-        loop {
-            reads.extend(ahead.queue.drain(..).map(|hash| async move {
-                let node = reading.read(&hash).perform(storage).await.ok().flatten();
-                (hash, node)
-            }));
-            let Some((hash, node)) = reads.next().await else {
-                break;
-            };
-            let waiting = ahead.stopped.remove(&hash).unwrap_or_default();
-            let node: Option<PersistentNode<Key, Value>> = node;
-            let Some(node) = node else {
-                continue;
-            };
-            let NodeBody::Index(index) = node.body() else {
-                continue;
-            };
-            for at in waiting {
-                let (start, end) = &ranges[at];
-                let Ok(first) = index.route(start.as_ref()) else {
-                    continue;
-                };
-                let last = if start == end {
-                    first
-                } else {
-                    index.route(end.as_ref()).unwrap_or(first)
-                };
-                for child in first..=last {
-                    if let Ok(hash) = index.hash_at(child) {
-                        ahead.stop(at, hash);
-                    }
-                }
-            }
-        }
+        ahead
+            .read::<_, Key, Value, _>(ranges, storage, &self.reading)
+            .await;
     }
 
     /// Streams `range` over this tree's stored entries, ignoring every buffer.
@@ -995,9 +1018,10 @@ where
         }
     }
 
-    /// Delegates a point lookup over a fully persistent subtree to
-    /// [`PersistentTree::get`], so reads of an untouched subtree match the
-    /// persistent read exactly.
+    /// The value the stored subtree under `hash` holds at `key`, as
+    /// [`PersistentTree::get`] finds it. It ends at the first buffer with a
+    /// write of `key` and reads no leaf then, as a look-up through the nodes
+    /// in memory does.
     async fn persistent_get<Env>(
         &self,
         hash: &Blake3Hash,
@@ -1009,9 +1033,26 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        let subtree: PersistentTree<Key, Value, D> =
-            PersistentTree::seal(self.reading.clone(), hash.clone());
-        subtree.get(key, storage).await
+        let mut hash = hash.clone();
+        loop {
+            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
+            let NodeBody::Index(index) = node.body() else {
+                return value_in(&node, key);
+            };
+            if index.is_empty() {
+                return Ok(None);
+            }
+            let at = index.route(key.as_ref())?;
+            if let Some(buffer) = index.buffer_for(at)
+                && let Some(op) = buffer.resolve::<Key>(key.as_ref())?
+            {
+                return Ok(match op {
+                    NoveltyOp::Assert(value) => Some(value),
+                    NoveltyOp::Retract => None,
+                });
+            }
+            hash = index.hash_at(at)?.clone();
+        }
     }
 
     /// Serializes the buffered tree as-is (buffers intact) into `delta`,
@@ -1087,7 +1128,56 @@ struct EnqueueConfig {
     manifest: Manifest,
     policy: FlushPolicy,
     trigger: FlushTrigger,
-    settle: bool,
+    settle: Settle,
+}
+
+/// How many entries the leaves below `node` hold at least, by what is in
+/// memory: those of the leaves that are, and one for each node that is not.
+/// What the buffers above them retract is not taken off.
+fn entries_in_sight<Key: self::Key, Value: self::Value>(node: &TransientNode<Key, Value>) -> usize {
+    match node {
+        TransientNode::Segment(segment) => segment.entries().len(),
+        TransientNode::Index(index) => index
+            .children
+            .iter()
+            .map(|child| match child {
+                Node::Persistent(_) => 1,
+                Node::Transient(child) => entries_in_sight(child),
+            })
+            .sum(),
+    }
+}
+
+/// When a write evaluates the flush policy, and which children a node that
+/// flushes hands its ops to first.
+#[derive(Clone, Debug)]
+pub(crate) enum Settle {
+    /// Not in this write: the ops stay where routing puts them.
+    Later,
+    /// In this write, the heaviest buffers first.
+    Now,
+    /// In this write, the buffers over these keys (sorted) first, and
+    /// another one only while the node is still over its capacity.
+    ///
+    /// The writer has read the paths to these keys, so a flush into them
+    /// waits for no node. One into another child reads it, which on a
+    /// replica that holds part of the tree is a round trip.
+    Along(Arc<[Vec<u8>]>),
+}
+
+impl Settle {
+    /// Which of the children divided by `bounds` cover one of the keys to
+    /// flush along; `None` when any child is as good as another.
+    fn along(&self, bounds: &[&[u8]]) -> Option<Vec<bool>> {
+        let Settle::Along(keys) = self else {
+            return None;
+        };
+        let mut covers = vec![false; bounds.len() + 1];
+        for key in keys.iter() {
+            covers[bounds.partition_point(|bound| *bound <= key.as_slice())] = true;
+        }
+        Some(covers)
+    }
 }
 
 /// Puts `ops` after those of `deferred`. Where it has none it takes the list
@@ -1151,14 +1241,16 @@ where
         // Route the arriving ops to their links up front: this is the one
         // grouping the design has, shared by reads, flushes, and the stored
         // form, so it happens exactly once per op.
-        {
+        let along = {
             let bounds = link_bounds(&index.children)?;
+            let along = config.settle.along(&bounds);
             index.novelty.route::<Key>(&bounds, msgs)?;
-        }
+            along
+        };
 
         // Deferred batch mode: the ops stay routed and the flush decision
         // waits for the caller's single `settle` pass over the whole batch.
-        if !config.settle {
+        if matches!(config.settle, Settle::Later) {
             return Ok(node);
         }
 
@@ -1210,7 +1302,8 @@ where
         // dialog-db-59). Provenance is the cheap, exact signal here — store
         // identity is not observable at persist time.
         let mut measures = index.novelty.link_measures::<Key>(&config.manifest)?;
-        measures.sort_by_key(|&(_, weight, ops)| std::cmp::Reverse((weight, ops)));
+        let near = |at: usize| along.as_ref().is_none_or(|along| along[at]);
+        measures.sort_by_key(|&(at, weight, ops)| std::cmp::Reverse((near(at), weight, ops)));
         let mut buffered_weight = index.novelty.weight::<Key>(&config.manifest)?;
         let mut buffered_ops = index.novelty.len();
         let weight_target = if over_bytes {
@@ -1226,7 +1319,13 @@ where
         let mut shed = Vec::new();
         for (at, link_weight, link_ops) in measures {
             let batch_worth = per_child_threshold.is_some_and(|threshold| link_ops >= threshold);
-            if !batch_worth && buffered_weight <= weight_target && buffered_ops <= count_target {
+            // A child off the writer's paths is read to be flushed into, so
+            // it takes a flush only to bring the node within its capacity.
+            let within = !near(at)
+                && buffered_weight <= config.op_buf_bytes
+                && buffered_ops <= config.op_buf_size;
+            let drained = buffered_weight <= weight_target && buffered_ops <= count_target;
+            if !batch_worth && (drained || within) {
                 continue;
             }
             buffered_weight -= link_weight;
@@ -1256,9 +1355,9 @@ where
                     FlushPolicy::Recursive => 0,
                     _ => config.op_buf_size,
                 },
-                // A cascade always settles the child it flushes into: the
-                // deferral applies only to the arriving batch's routing.
-                settle: true,
+                // A cascade always settles the child it flushes into, along
+                // the same keys where the write names some.
+                settle: config.settle.clone(),
                 ..config.clone()
             };
             cascades.push(async move {
@@ -1591,13 +1690,311 @@ fn collect_stored_plan<Key, Value, R>(
     }
 }
 
+/// Reads together what applying `ops` to the tree under `root` will read, one
+/// round trip for each level: the stored leaves the ops land on, and then what
+/// those leaves and the live ones are joined with ([`Joins`]). Applied one by
+/// one, each op would wait for its own.
+///
+/// Answers how many entries the leaves the ops land on hold. It is advisory as
+/// [`HitchhikerTree::open_ahead`] is: a node that fails to load is left to the
+/// op that needs it.
+async fn open_targets<Key, Value, D, Env>(
+    root: &TransientNode<Key, Value>,
+    ops: &[NoveltyEntry<Value>],
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> usize
+where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    D: Distribution,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    let mut ahead = Ahead::of(ops.len());
+    // Ops are in the order of their keys only within the buffer each came from.
+    // Sorted, those of one leaf are together, up to the separator to its right.
+    let mut order: Vec<usize> = (0..ops.len()).collect();
+    order.sort_by(|left, right| ops[*left].key.cmp(&ops[*right].key));
+    let mut live = Vec::new();
+    let mut rest = &order[..];
+    while let Some(at) = rest.first() {
+        let landing = Landing::of(root, &ops[*at].key);
+        let end = match &landing {
+            Ok(landing) => landing.end,
+            Err(waits) => waits.and_then(|(_, end)| end),
+        };
+        let beyond = |at: &usize| end.is_some_and(|end| ops[*at].key[..] >= *end);
+        let count = rest.iter().skip(1).position(beyond);
+        let (landed, after) = rest.split_at(count.map_or(rest.len(), |count| count + 1));
+        rest = after;
+        match landing {
+            Ok(landing) => live.push((landing, landed)),
+            Err(Some((link, end))) => {
+                for at in landed {
+                    ahead.land(*at, link, end);
+                }
+            }
+            Err(None) => {}
+        }
+    }
+
+    let mut held = 0;
+    let mut joins = Joins::default();
+    for (landing, landed) in &live {
+        held += landing.leaf.entries().len();
+        joins.judge::<_, _, D>(
+            landing.leaf,
+            landing.end,
+            &landing.run,
+            ops,
+            landed,
+            manifest,
+        );
+    }
+    let points: Vec<_> = ops.iter().map(|op| (&op.key[..], &op.key[..])).collect();
+    for stored in ahead.read::<_, Key, Value, _>(&points, env, reading).await {
+        if let Ok(TransientNode::Segment(leaf)) = TransientNode::open(&stored.leaf, stored.start) {
+            held += leaf.entries().len();
+            let end = stored.end.as_deref();
+            joins.judge::<_, _, D>(&leaf, end, &(&[], 0), ops, &stored.ops, manifest);
+        }
+    }
+
+    // Twice at most: what lies left of an emptied leaf is known to be needed
+    // once the leaf to its right is read.
+    while !joins.is_empty() {
+        let Joins { beside, pieces } = mem::take(&mut joins);
+        let mut ahead = Ahead::of(beside.len() + pieces.len());
+        for (at, (beside, emptied)) in beside.iter().enumerate() {
+            match Landing::of(root, beside) {
+                Ok(landing) => joins.reveal::<_, _, D>(landing.leaf, emptied, manifest),
+                Err(Some((link, end))) => ahead.land(at, link, end),
+                Err(None) => {}
+            }
+        }
+        for (at, piece) in pieces.iter().enumerate() {
+            ahead.stop(beside.len() + at, piece);
+        }
+        let points = beside.iter().map(|(key, _)| (&key[..], &key[..]));
+        let points: Vec<_> = points
+            .chain(pieces.iter().map(|_| (&[][..], &[][..])))
+            .collect();
+        for stored in ahead.read::<_, Key, Value, _>(&points, env, reading).await {
+            if let Ok(TransientNode::Segment(leaf)) =
+                TransientNode::open(&stored.leaf, stored.start)
+            {
+                for (_, emptied) in stored.ops.iter().filter_map(|at| beside.get(*at)) {
+                    joins.reveal::<_, _, D>(&leaf, emptied, manifest);
+                }
+            }
+        }
+    }
+    held
+}
+
+/// A live leaf that an op lands on.
+struct Landing<'a, Key, Value> {
+    /// The leaf.
+    leaf: &'a TransientSegment<Key, Value>,
+    /// The separator to its right, if anything is there.
+    end: Option<&'a [u8]>,
+    /// Its parent's children, itself among them, and its place there.
+    run: (&'a [Node<Key, Value>], usize),
+}
+
+/// The node an op waits for, and the separator to that node's right.
+type Waits<'a> = (&'a Link, Option<&'a [u8]>);
+
+impl<'a, Key, Value> Landing<'a, Key, Value>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    /// The live leaf under `root` that `key` lands on, whatever is buffered on
+    /// the way, or the stored node it first comes to.
+    fn of(root: &'a TransientNode<Key, Value>, key: &[u8]) -> Result<Self, Option<Waits<'a>>> {
+        let (mut node, mut end) = (root, None);
+        let mut run: (&[Node<Key, Value>], usize) = (&[], 0);
+        loop {
+            let index = match node {
+                TransientNode::Index(index) => index,
+                TransientNode::Segment(leaf) => return Ok(Self { leaf, end, run }),
+            };
+            let at = child_index::<Key, Value>(&index.children, key).map_err(|_| None)?;
+            if let Some(Ok(next)) = index.children.get(at + 1).map(Node::separator) {
+                end = Some(next);
+            }
+            run = (&index.children, at);
+            match &index.children[at] {
+                Node::Persistent(link) => return Err(Some((link, end))),
+                Node::Transient(child) => node = child,
+            }
+        }
+    }
+}
+
+/// What the leaves that ops land on are joined with as the ops are applied.
+#[derive(Default)]
+struct Joins {
+    /// A key in the leaf beside each one that loses its first or last entry,
+    /// and the left edge of one that loses all: it goes to the leaf after it.
+    beside: Vec<(Vec<u8>, Option<Separator>)>,
+    /// The stored pieces of the runs that a live leaf is a piece of.
+    pieces: Vec<Blake3Hash>,
+}
+
+impl Joins {
+    /// Whether there is nothing to read.
+    fn is_empty(&self) -> bool {
+        self.beside.is_empty() && self.pieces.is_empty()
+    }
+
+    /// Adds the leaf left of `edge` where the cut there goes as the leaf to its
+    /// right comes to begin with `start`.
+    fn move_edge<D: Distribution>(&mut self, edge: &Separator, start: &[u8], manifest: &Manifest) {
+        let moved = Separator::from(D::reseparate(start, edge));
+        if seam_cut_dissolves::<D>(edge.hashed(), moved.hashed(), manifest) {
+            self.beside.extend(just_below(edge).map(|key| (key, None)));
+        }
+    }
+
+    /// Adds what lies left of the leaf that `leaf` takes the place of, the
+    /// emptied one that began at `emptied`.
+    fn reveal<Key, Value, D>(
+        &mut self,
+        leaf: &TransientSegment<Key, Value>,
+        emptied: &Option<Separator>,
+        manifest: &Manifest,
+    ) where
+        Key: self::Key,
+        Value: self::Value,
+        D: Distribution,
+    {
+        if let (Some(edge), Some(first)) = (emptied, leaf.entries().first()) {
+            self.move_edge::<D>(edge, first.key.as_ref(), manifest);
+        }
+    }
+
+    /// Adds what `leaf` is joined with once the ops at `landed`, in the order of
+    /// their keys, are applied.
+    /// It looks at the ops as a whole, where the edits go one after the other:
+    /// a join that only the state between two of them brings about is not
+    /// seen, and is left to the edit.
+    fn judge<Key, Value, D>(
+        &mut self,
+        leaf: &TransientSegment<Key, Value>,
+        end: Option<&[u8]>,
+        run: &(&[Node<Key, Value>], usize),
+        ops: &[NoveltyEntry<Value>],
+        landed: &[usize],
+        manifest: &Manifest,
+    ) where
+        Key: self::Key,
+        Value: self::Value + Clone,
+        D: Distribution,
+    {
+        let entries = leaf.entries();
+        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+            return;
+        };
+        let goes = |key: &Key| {
+            let key = key.as_ref();
+            let from = landed.partition_point(|at| ops[*at].key[..] < *key);
+            let of_key = landed[from..].iter().map(|at| &ops[*at]);
+            let mut of_key = of_key.take_while(|op| op.key[..] == *key);
+            of_key.any(|op| matches!(op.op, NoveltyOp::Retract))
+        };
+        let landed = || landed.iter().map(|at| &ops[*at]);
+
+        // The last entry goes, or one that earns no cut comes after it.
+        if let Some(end) = end {
+            let joined = goes(&last.key)
+                || landed().any(|op| match &op.op {
+                    NoveltyOp::Assert(value) if op.key[..] > *last.key.as_ref() => {
+                        Key::try_from_bytes(&op.key).is_ok_and(|key| {
+                            let entry = SegmentEntry::from(Entry::new(key, value.clone()));
+                            !D::leaf_cut(entry.hashed(), entry.weight(manifest), manifest)
+                        })
+                    }
+                    _ => false,
+                });
+            if joined {
+                let emptied = entries.iter().all(|entry| goes(&entry.key));
+                let emptied = emptied.then(|| leaf.separator.clone());
+                self.beside.push((end.to_vec(), emptied));
+            }
+        }
+
+        // The first entry goes, or another comes before it, and the cut to its
+        // left with it.
+        let before = landed()
+            .filter(|op| matches!(op.op, NoveltyOp::Assert(_)) && op.key[..] < *first.key.as_ref())
+            .map(|op| &op.key[..])
+            .min();
+        let start = before.or_else(|| {
+            let mut left = entries.iter().filter(|entry| !goes(&entry.key));
+            let start = goes(&first.key).then(|| left.next())??;
+            Some(start.key.as_ref())
+        });
+        if let Some(start) = start {
+            self.move_edge::<D>(&leaf.separator, start, manifest);
+        }
+
+        // A leaf cut by force is one piece of a run, and is cut anew with the
+        // others where an entry comes or goes.
+        let (children, at) = *run;
+        let forced = |at: usize| {
+            let separator = children[at].separator();
+            separator.is_ok_and(|separator| separator.len() > manifest.max_separator as usize)
+        };
+        let (mut low, mut high) = (at, at);
+        while low > 0 && forced(low) {
+            low -= 1;
+        }
+        while high + 1 < children.len() && forced(high + 1) {
+            high += 1;
+        }
+        if low < high
+            && landed().any(|op| {
+                let found = entries.binary_search_by(|entry| entry.key.as_ref().cmp(&op.key[..]));
+                found.is_ok() == matches!(op.op, NoveltyOp::Retract)
+            })
+        {
+            self.pieces
+                .extend(children[low..=high].iter().filter_map(|piece| match piece {
+                    Node::Persistent(link) => Some(link.node.clone()),
+                    Node::Transient(_) => None,
+                }));
+        }
+    }
+}
+
+/// A key that sorts below `separator` and above what a tree holds below it, or
+/// none for the least separator there is.
+fn just_below(separator: &[u8]) -> Option<Vec<u8>> {
+    let mut key = separator.to_vec();
+    let last = key.pop()?;
+    if last > 0 {
+        key.push(last - 1);
+        key.extend([u8::MAX; 8]);
+    }
+    Some(key)
+}
+
 /// How many nodes [`HitchhikerTree::open_ahead`] reads for one range: the
 /// path to its first key, and what a cell of a few values more than a leaf
 /// holds spreads over.
 const RANGE_NODES: usize = 16;
 
 /// The stored nodes that some ranges still have to go through, as
-/// [`HitchhikerTree::open_ahead`] reads them.
+/// [`HitchhikerTree::open_ahead`] and [`open_targets`] read them.
 #[derive(Default)]
 struct Ahead {
     /// The ranges, by position, that wait for each node.
@@ -1606,9 +2003,130 @@ struct Ahead {
     queue: Vec<Blake3Hash>,
     /// How many nodes each range has waited for, by position.
     asked: Vec<usize>,
+    /// The separators to the left and to the right of each node that ops wait
+    /// for, where anything is there. Look-ups keep none.
+    spans: HashMap<Blake3Hash, Span>,
+}
+
+/// The separators to the left and to the right of a node.
+type Span = (Vec<u8>, Option<Vec<u8>>);
+
+/// A stored leaf that ops land on.
+struct Stored<Key, Value> {
+    /// The leaf.
+    leaf: PersistentNode<Key, Value>,
+    /// The separator to its left.
+    start: Vec<u8>,
+    /// The separator to its right, if anything is there.
+    end: Option<Vec<u8>>,
+    /// The ops that land on it, by position.
+    ops: Vec<usize>,
 }
 
 impl Ahead {
+    /// The reads of `count` look-ups or ops.
+    fn of(count: usize) -> Self {
+        Self {
+            asked: vec![0; count],
+            ..Self::default()
+        }
+    }
+
+    /// Op `at` waits for the node `link` names, which ends at `end`.
+    fn land(&mut self, at: usize, link: &Link, end: Option<&[u8]>) {
+        if !self.spans.contains_key(&link.node) {
+            let span = (link.separator.to_vec(), end.map(<[u8]>::to_vec));
+            self.spans.insert(link.node.clone(), span);
+        }
+        self.stop(at, &link.node);
+    }
+
+    /// Reads the nodes the ranges wait for, and those below them, each level's
+    /// together. Answers the leaves that ops land on.
+    async fn read<Point, Key, Value, Env>(
+        mut self,
+        ranges: &[(Point, Point)],
+        env: &Env,
+        reading: &Reading,
+    ) -> Vec<Stored<Key, Value>>
+    where
+        Point: AsRef<[u8]> + PartialEq + ConditionalSync,
+        Key: self::Key + ConditionalSync + 'static,
+        Value: self::Value + ConditionalSync + 'static,
+        Value::Archived: for<'a> CheckBytes<
+                Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+            > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+            + ConditionalSync,
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut leaves = Vec::new();
+        let mut reads = FuturesUnordered::new();
+        loop {
+            reads.extend(self.queue.drain(..).map(|hash| async move {
+                let node = reading.read(&hash).perform(env).await.ok().flatten();
+                (hash, node)
+            }));
+            let Some((hash, node)) = reads.next().await else {
+                break;
+            };
+            let waiting = self.stopped.remove(&hash).unwrap_or_default();
+            let span = self.spans.remove(&hash);
+            let node: Option<PersistentNode<Key, Value>> = node;
+            let Some(node) = node else {
+                continue;
+            };
+            let NodeBody::Index(index) = node.body() else {
+                if let Some((start, end)) = span {
+                    let (leaf, ops) = (node.clone(), waiting);
+                    leaves.push(Stored {
+                        leaf,
+                        start,
+                        end,
+                        ops,
+                    });
+                }
+                continue;
+            };
+            for at in waiting {
+                let (start, end) = &ranges[at];
+                let Ok(first) = index.route(start.as_ref()) else {
+                    continue;
+                };
+                let point = start == end;
+                // A look-up ends at a write buffered here, as `follow` has it.
+                // An op goes on to its leaf whatever is buffered on the way.
+                if point
+                    && span.is_none()
+                    && let Some(buffer) = index.buffer_for(first)
+                    && !matches!(buffer.resolve::<Key>(start.as_ref()), Ok(None))
+                {
+                    continue;
+                }
+                let last = if point {
+                    first
+                } else {
+                    index.route(end.as_ref()).unwrap_or(first)
+                };
+                for child in first..=last {
+                    let Ok(hash) = index.hash_at(child) else {
+                        continue;
+                    };
+                    if let Some((_, end)) = &span
+                        && !self.spans.contains_key(hash)
+                        && let Ok(start) = index.separator(child)
+                    {
+                        let end = index.separator(child + 1).ok().or_else(|| end.clone());
+                        self.spans.insert(hash.clone(), (start, end));
+                    }
+                    self.stop(at, hash);
+                }
+            }
+        }
+        leaves
+    }
+
     /// Range `at` waits for the node `hash` names, which is queued if nobody
     /// waits for it yet.
     fn stop(&mut self, at: usize, hash: &Blake3Hash) {
@@ -1721,17 +2239,18 @@ where
     // per op — history independence guarantees the same bytes, and
     // converge_check's single-commit arm pins that equality.
     if edit.is_unplanted() && !ops.is_empty() {
-        return edit.plant(ops, storage).await;
+        return Box::pin(edit.plant(ops, storage)).await;
     }
     // Most writes buffer every op and replay none: return before building
     // the replay, whose future is large enough that setting it up costs
-    // a measurable share of a write that does nothing else here.
+    // a measurable share of a write that does nothing else here. It is boxed
+    // for the same reason: its room is not part of a write that replays none.
     if ops.is_empty() {
         return Ok(edit);
     }
     // The ops in order through the canonical edit path, which takes the
     // ops that land on one force-split run together.
-    edit.replay(ops, storage).await
+    Box::pin(edit.replay(ops, storage)).await
 }
 
 /// Whether any node in the stored subtree rooted at `hash` carries buffered
@@ -1831,18 +2350,22 @@ where
 mod tests {
     #![allow(unexpected_cfgs)]
 
-    use crate::helpers::{Blocks, Holding, ObservingBlocks};
+    use crate::helpers::{Blocks, Holding, ObservingBlocks, ReadEvent};
     use anyhow::Result;
+    use dialog_capability::{Provider, Resume};
     use dialog_common::Blake3Hash;
     use futures_util::TryStreamExt as _;
+    use parking_lot::Mutex;
+    use std::collections::HashSet;
 
-    use super::{FlushPolicy, FlushTrigger, HitchhikerTree, RANGE_NODES};
+    use super::{FlushPolicy, FlushTrigger, HitchhikerTree, RANGE_NODES, Settle};
     use crate::helpers::{
         DistributionSimulator, SpecKey, TestStorage as SpecStorage, encode_key, test_storage,
     };
+    use crate::nodes::{Preload, Read};
     use crate::{
-        Change, Delta, Manifest, Node, NodeBody, NoveltyEntry, NoveltyOp, PersistentNode,
-        PersistentTree, TransientNode, TransientTree, tree_spec,
+        Change, Delta, DialogSearchTreeError, Manifest, Node, NodeBody, NoveltyEntry, NoveltyOp,
+        PersistentNode, PersistentTree, TransientNode, TransientTree, tree_spec,
     };
 
     /// The three flush policies, so an oracle can assert behavior is identical
@@ -1977,7 +2500,8 @@ mod tests {
 
     /// Opening ranges ahead reads each node their look-ups need once, a whole
     /// level of them at a time, and leaves the look-ups nothing to read. It
-    /// reads nothing else: not the path of a key whose write is buffered.
+    /// reads nothing else: not the path of a key whose write is buffered, in
+    /// memory or in a stored node.
     #[dialog_common::test]
     async fn it_opens_ranges_ahead_a_level_at_a_time() -> Result<()> {
         let blocks = ObservingBlocks::new();
@@ -2006,11 +2530,33 @@ mod tests {
         // The same path again, for which nothing more is read.
         ranges.push(ranges[0]);
 
-        for loaded in [false, true] {
+        // The same tree with writes of two of the points in its stored root.
+        let mut held = HitchhikerTree::open(&tree);
+        held = held
+            .insert_deferred(800u32.to_be_bytes(), vec![3; 4], &blocks)
+            .await?;
+        held = held.delete_deferred(1200u32.to_be_bytes(), &blocks).await?;
+        // And of two keys inside wider ranges, which still read all their leaves.
+        held = held
+            .insert_deferred(650u32.to_be_bytes(), vec![3; 4], &blocks)
+            .await?;
+        held = held.delete_deferred(1050u32.to_be_bytes(), &blocks).await?;
+        let root = held.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+        let written = PersistentTree::seal(tree.reading().clone(), root);
+
+        let mut plain = 0;
+        // With how many of the leaves a buffered write spares.
+        for (tree, loaded, spared) in [
+            (&tree, false, 0),
+            (&tree, true, 1),
+            (&written, false, 2),
+            (&written, true, 3),
+        ] {
             let mut read = Vec::new();
             for ahead in [false, true] {
                 let storage = Holding::new(&blocks);
-                let mut live = HitchhikerTree::open(&tree);
+                let mut live = HitchhikerTree::open(tree);
                 if loaded {
                     live = live
                         .insert_deferred(400u32.to_be_bytes(), vec![2; 4], &storage)
@@ -2019,7 +2565,8 @@ mod tests {
                 blocks.reset();
                 if ahead {
                     live.open_ahead(&ranges, &storage).await;
-                    assert!(blocks.peak_reads_in_flight() >= 39, "leaves go together");
+                    let peak = blocks.peak_reads_in_flight();
+                    assert!(peak >= 40 - spared, "leaves go together");
                 }
                 let opened = blocks.read_log().len();
                 let mut found = Vec::new();
@@ -2034,6 +2581,210 @@ mod tests {
                 read.push((log, found));
             }
             assert_eq!(read[0], read[1], "the same nodes, each once");
+            let held = |at: usize| read[0].1[at].len();
+            let gone = usize::from(spared >= 2);
+            assert_eq!([held(3), held(5)], [131, 131 - gone], "a range is whole");
+            let nodes = read[0].0.len();
+            plain = plain.max(nodes);
+            // The root is read already where a write went into it.
+            let read = nodes + usize::from(loaded);
+            assert_eq!(read, plain - spared, "no leaf of a buffered write");
+        }
+        Ok(())
+    }
+
+    /// A remote store, and which of its nodes this replica holds: those it has
+    /// read. A read of only what is held finds no other.
+    struct Remote<'a> {
+        nodes: Holding<'a, ObservingBlocks>,
+        held: Mutex<HashSet<Blake3Hash>>,
+    }
+
+    type TestNode = PersistentNode<[u8; 4], Vec<u8>>;
+
+    impl Provider<Read<TestNode>> for Remote<'_> {
+        fn execute(
+            &self,
+            read: Read<TestNode>,
+        ) -> Resume<'_, Result<Option<TestNode>, DialogSearchTreeError>> {
+            Resume::later(async move {
+                if read.local && !self.held.lock().contains(&read.name) {
+                    return Ok(None);
+                }
+                let name = read.name.clone();
+                let node = read.perform(&self.nodes).await;
+                self.held.lock().insert(name);
+                node
+            })
+        }
+    }
+
+    impl Provider<Preload<TestNode>> for Remote<'_> {
+        fn execute(&self, _: Preload<TestNode>) -> Resume<'_, ()> {
+            Resume::now(())
+        }
+    }
+
+    /// How often a read began with none under way.
+    fn waited(blocks: &ObservingBlocks) -> usize {
+        let (mut under_way, mut waited) = (0, 0);
+        for (_, event) in blocks.events() {
+            if event == ReadEvent::Requested {
+                waited += usize::from(under_way == 0);
+                under_way += 1;
+            } else {
+                under_way -= 1;
+            }
+        }
+        waited
+    }
+
+    /// Writes of keys that a stored node on the way holds an earlier write of
+    /// go on to their leaves, and wait for those together all the same.
+    #[dialog_common::test]
+    async fn it_reads_the_leaves_past_what_is_buffered_on_the_way() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+        let key = |at: u32| (at * 200 + 7).to_be_bytes();
+        let lookup = async |live: &HitchhikerTree<[u8; 4], Vec<u8>>, at: u32| {
+            blocks.reset();
+            live.get(&key(at), &blocks).await?;
+            Ok::<_, DialogSearchTreeError>(blocks.read_log().len())
+        };
+        let levels = lookup(&HitchhikerTree::open(&tree), 0).await?;
+
+        let mut held = HitchhikerTree::open(&tree).with_op_buf_size(8);
+        for at in 0..40 {
+            held = held.insert_deferred(key(at), vec![2; 4], &blocks).await?;
+        }
+        let held = held.settle(&blocks).await?;
+        let root = held.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+        let written = PersistentTree::seal(tree.reading().clone(), root);
+        let mut below = 0;
+        for at in 0..40 {
+            let read = lookup(&HitchhikerTree::open(&written), at).await?;
+            below += usize::from(read > 1 && read < levels);
+        }
+        assert!(below > 3, "{below} are held in a node below the root");
+
+        let remote = Remote {
+            nodes: Holding::new(&blocks),
+            held: Mutex::default(),
+        };
+        let writes = (0..40).map(|at| NoveltyEntry {
+            key: key(at).to_vec(),
+            op: NoveltyOp::Assert(vec![3; 4]),
+        });
+        blocks.reset();
+        let live = HitchhikerTree::open(&written).with_flush_policy(FlushPolicy::Immediate);
+        let live = live
+            .write_with(writes.collect(), &remote, Settle::Now)
+            .await?;
+        let waited = waited(&blocks);
+        assert!(waited <= levels, "{waited} for {levels} levels");
+        for at in 0..40 {
+            let found = live.get(&key(at), &blocks).await?;
+            assert_eq!(found, Some(vec![3; 4]));
+        }
+        Ok(())
+    }
+
+    /// Writes that go to leaves a replica does not hold wait for them once:
+    /// they are read together, and no other is.
+    #[dialog_common::test]
+    async fn it_reads_the_leaves_a_batch_writes_to_together() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+
+        let reading = crate::Reading::new(crate::helpers::test_subject());
+        let root: TestNode = reading.node(&blocks, tree.root()).await?;
+        let root = TransientNode::<_, Vec<u8>>::open(&root, Vec::new())?;
+        // The first key of each root's child but the first, and the last key of
+        // the one before it: a leaf begins with the one and ends with the other.
+        let edges = super::link_bounds::<[u8; 4], _>(&root.as_index()?.children)?;
+        let edges = edges.into_iter().skip(1).map(|bound| {
+            let mut key = [0; 4];
+            key[..bound.len()].copy_from_slice(bound);
+            u32::from_be_bytes(key)
+        });
+        let first: Vec<u32> = edges.collect();
+        assert!(first.len() > 3);
+        let last = first.iter().map(|key| key - 1).collect();
+        // New values of keys the tree holds, which move no leaf's edge.
+        let within: Vec<u32> = (0..40).map(|at| at * 200 + 7).collect();
+        // How many levels a look-up waits for: the ops wait for as many, and
+        // once more for the leaves on either side of one that is emptied.
+        blocks.reset();
+        let live = HitchhikerTree::open(&tree);
+        let found = live.get(&within[0].to_be_bytes(), &blocks).await?;
+        assert!(found.is_some());
+        let levels = blocks.read_log().len();
+        for (keys, op, most) in [
+            (within, NoveltyOp::Assert(vec![2; 4]), levels),
+            (last, NoveltyOp::Retract, 3 * levels),
+            (first, NoveltyOp::Retract, 3 * levels),
+        ] {
+            let mut written = Vec::new();
+            for together in [true, false] {
+                let remote = Remote {
+                    nodes: Holding::new(&blocks),
+                    held: Mutex::default(),
+                };
+                let mut live =
+                    HitchhikerTree::open(&tree).with_flush_policy(FlushPolicy::Immediate);
+                let mut writes = Vec::new();
+                for key in &keys {
+                    writes.push(NoveltyEntry {
+                        key: key.to_be_bytes().to_vec(),
+                        op: op.clone(),
+                    });
+                }
+                blocks.reset();
+                if together {
+                    live = live.write_with(writes, &remote, Settle::Now).await?;
+                    // At most once a level, and once more for what lies beside.
+                    let waited = waited(&blocks);
+                    assert!(waited <= most, "{waited}");
+                } else {
+                    for write in writes {
+                        live = live.write_with(vec![write], &remote, Settle::Now).await?;
+                    }
+                    assert_eq!(blocks.peak_reads_in_flight(), 1);
+                }
+                let mut read = blocks.read_log();
+                read.sort();
+                let mut delta = Delta::zero();
+                let tree = live.canonicalize(&remote, &mut delta).await?;
+                written.push((tree.root().clone(), read));
+            }
+            assert_eq!(written[0], written[1], "one tree, of the same nodes");
         }
         Ok(())
     }
@@ -3126,7 +3877,8 @@ mod tests {
 
     /// Reconciles `local` toward `other` relative to their common `base`, the way
     /// the repository pull path does: differentiate base against other, integrate
-    /// those changes into an edit over local. Returns the merged root tree.
+    /// those changes into an edit over local. Returns the canonical form of the
+    /// merged tree, which what the merge left buffered does not tell apart.
     async fn reconcile(
         base: &TestTree,
         local: &TestTree,
@@ -3141,7 +3893,7 @@ mod tests {
             .await?
             .persist(&mut delta)?;
         flush(&mut delta, storage).await?;
-        Ok(merged)
+        canonicalize_flushed(TestHitchhiker::open(&merged), storage).await
     }
 
     /// Builds a hitchhiker tree over `base` applying `ops` (true = insert key as

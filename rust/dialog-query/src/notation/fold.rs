@@ -139,6 +139,7 @@ mod tests {
     use crate::rule::DeduceDescriptor;
     use anyhow::Result;
     use serde_json::{Value as Json, json};
+    use std::collections::BTreeSet;
 
     /// The fold concluding `the` of what `premises` read, by `word`.
     fn folding(the: &str, word: &str, premises: Json) -> Result<DeductiveRule> {
@@ -254,6 +255,90 @@ mod tests {
         folds.sort();
         folds.dedup();
         assert_eq!(folds.len(), several, "{folds:?}");
+        Ok(())
+    }
+
+    /// Two pairs of variables, each pair one equality of a typed side and an
+    /// untyped one, are told apart by which is typed alone: whichever
+    /// variable is called what, the fold has one name, and its body read back
+    /// has it. With one key for both sides, which side is typed was lost, and
+    /// the writings had several names, some refused by the branch that stored
+    /// them.
+    #[dialog_common::test]
+    fn it_names_a_fold_of_a_typed_and_an_untyped_side_one_way() -> Result<()> {
+        let var = |name: &str| json!({"?": {"name": name}});
+        let entity = |name: &str| json!({"?": {"name": name, "type": {"type": {"entity": {}}}}});
+        let reads = |the: &str, of: Json, is: Json| {
+            json!({
+                "assert": {"the": {"symbol:": the}, "cardinality": "many"},
+                "where": {"of": of, "is": is}
+            })
+        };
+        let all = ["a", "b", "c", "d"];
+        let mut orders: Vec<Vec<&str>> = vec![Vec::new()];
+        for name in all {
+            orders = orders
+                .iter()
+                .flat_map(|order| {
+                    (0..=order.len()).map(move |at| {
+                        let mut order = order.clone();
+                        order.insert(at, name);
+                        order
+                    })
+                })
+                .collect();
+        }
+        assert_eq!(orders.len(), 24);
+        for relation in 0..20 {
+            let mut given = BTreeSet::new();
+            for order in &orders {
+                let mut when = vec![read("log/v", "many", var("v"))];
+                for (one, other) in [(0, 2), (2, 0), (1, 3), (3, 1)] {
+                    let the = format!("log/to{relation}");
+                    when.push(reads(&the, var(order[one]), var(order[other])));
+                }
+                for (at, number) in [json!(1), json!(1), json!(1.0), json!(1.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    when.push(reads("log/n", var(order[at]), number));
+                }
+                for (one, other) in [(0, 1), (2, 3)] {
+                    when.push(json!({
+                        "assert": "==",
+                        "where": {"this": entity(order[one]), "is": var(order[other])}
+                    }));
+                }
+                let rule = own(json!(when))?;
+                let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+                assert!(names(&stored), "log/to{relation}, {order:?}");
+                given.insert(name(&rule));
+            }
+            assert_eq!(given.len(), 1, "log/to{relation}: {given:?}");
+        }
+        Ok(())
+    }
+
+    /// A fold whose body holds an equality of one variable, or of two that
+    /// nothing tells apart, keeps the name it had before sides had keys of
+    /// their own: a branch takes a stored fold under no other.
+    #[dialog_common::test]
+    fn it_names_a_fold_with_an_equality_as_it_did() -> Result<()> {
+        let var = |name: &str| json!({"?": {"name": name}});
+        let equal = |is: Json| json!({"assert": "==", "where": {"this": var("b"), "is": is}});
+        let mut given = Vec::new();
+        for is in [json!(1), json!("a"), var("v")] {
+            let read = read("app.w/v", "many", var("v"));
+            given.push(name(&own(json!([read, equal(is)]))?).unwrap_or_default());
+        }
+        assert_eq!(
+            given,
+            [
+                "dialog.n.f.7r2qilrtqktnxx7ycah35l5bau/count",
+                "dialog.n.f.56w3ltkzqpyfx7cmn4crui2xfq/count",
+                "dialog.n.f.4bdgywcldn3nzzuw5bxelxvixq/count",
+            ]
+        );
         Ok(())
     }
 

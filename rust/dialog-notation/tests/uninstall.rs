@@ -708,40 +708,35 @@ on_both!(
 
 /// Two rules whose bodies a peer stored each under the other as well. The
 /// `uninstall` of one takes both copies and leaves the other installed with
-/// every fact of its own, and an upgrade puts back neither. Where they conclude
-/// different relations, nothing finds the copy under the other, which stays
-/// until an upgrade takes it.
+/// every fact of its own, and an upgrade puts back neither and finds nothing
+/// left to take, whether they conclude one relation or two.
 async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     const ALIKE: &str = "(rule (deduce (?i :x/loud ?t)) (?i :x/log ?t))";
     const APART: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/log ?t))";
     desk.apply(CLAIMS).await?;
     desk.apply("(assert (item:1 :x/title \"milk\")) (assert (item:2 :x/log \"on\"))")
         .await?;
-    for (text, head, found) in [(ALIKE, "loud", true), (APART, "quiet", false)] {
+    for (text, head) in [(ALIKE, "loud"), (APART, "quiet")] {
         let sound = desk.install(RULE).await?.remove(0);
         let other = desk.install(text).await?.remove(0);
         let own = desk.body(&sound).await?;
         let copied = desk.body(&other).await?;
         let before = desk.facts(&other).await?;
-        let mut held = before.clone();
         arrive(&desk, &sound, vec![("source", copied)]).await?;
         arrive(&desk, &other, vec![("source", own.clone())]).await?;
-        if !found {
-            held = desk.facts(&other).await?;
-        }
 
         desk.apply(&format!("(uninstall {sound})")).await?;
         assert!(!desk.in_force(&sound).await?, "{head}");
         assert_eq!(desk.body(&sound).await?, own, "{head}");
-        assert_eq!(desk.facts(&other).await?, held, "{head}");
+        assert_eq!(desk.facts(&other).await?, before, "{head}");
         let answered = desk.rows(&format!("(select (?i :x/{head} ?t))")).await?;
         assert!(
             matches!(answered.as_slice(), [one] if one.contains("item:2")),
             "{head}: {answered:?}"
         );
-        let upgraded = desk.branch.upgrade_rules().perform(desk.env).await?;
+        let upgraded = desk.branch.migrate().perform(desk.env).await?.rules;
         assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
-        assert_eq!(upgraded.uninstalled.is_empty(), found, "{upgraded:?}");
+        assert!(upgraded.uninstalled.is_empty(), "{upgraded:?}");
         assert!(!desk.in_force(&sound).await?, "{head}");
         assert_eq!(desk.facts(&other).await?, before, "{head}");
     }
@@ -859,7 +854,7 @@ async fn uninstalls_once_whatever_is_beside<E: Writer>(desk: Desk<'_, E>) -> Res
             let mut faults = Vec::new();
             for step in ["uninstalled", "upgraded"] {
                 if step == "upgraded" {
-                    desk.branch.upgrade_rules().perform(desk.env).await?;
+                    desk.branch.migrate().perform(desk.env).await?;
                 }
                 let mut left = desk.facts(&rule).await?;
                 left.retain(|(name, _)| name.starts_with("dialog.rule/"));
