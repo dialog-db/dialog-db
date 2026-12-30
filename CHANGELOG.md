@@ -1781,6 +1781,11 @@ What this changes for you:
   with this release, and go on using the other branches with 0.5.1.
 - A branch this release has written to is still at level 1. 0.5.1 refuses that
   branch with `NewerFormat`, and goes on opening the others of the space.
+  A pull with this release puts the branch at level 1 too where it takes a head
+  this release wrote, on another device say, and where it merges: the branch and
+  the upstream each hold a commit the other lacks, also when this device made
+  none itself. One that merges nothing and takes a head 0.5.1 wrote leaves the
+  branch as it was for 0.5.1.
 - That holds while this release opens a space 0.5.1 made. Making a new space,
   saving a delegation and adding a contact write the peer's own state, which
   still moves to level 1, and then 0.5.1 opens no space of that peer
