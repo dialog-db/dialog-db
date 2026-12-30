@@ -194,16 +194,27 @@ async fn with_no_trigger<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>
             branch.refresh(&operator).await?;
             assert_ne!(branch.revision(), before, "{case}: it landed");
         }
+        let waits = waiting(&repo, &operator, case, &faults).await?;
+        let named: Vec<_> = waits
+            .into_iter()
+            .filter(|it| it.effect == Some(rule.this()))
+            .map(|it| (it.held_in, it.layers))
+            .collect();
         HeldCaches::of(&operator).clear();
         branch.refresh(&operator).await?;
-        let mut fires = fired(&branch, &operator).await?;
-        fires.extend(after_two(&branch, &operator).await?);
-        // Where nothing was away it fired for `doc:3` while that was done.
-        let mut once = vec![row("doc:2", "a")];
+        let before = fired(&branch, &operator).await?;
+        let then = after(&branch, &operator).await?;
         if faults.is_empty() {
-            once.push(row("doc:3", "a"));
+            // It fired as each came, for `doc:3` while that was done.
+            assert_eq!(named, [], "{case}: nothing waits");
+            assert_eq!(before, [row("doc:2", "a"), row("doc:3", "a")], "{case}");
+            assert_eq!(then, [NONE, NONE], "{case}: once");
+        } else {
+            let waits = [(PRIMARY.parse()?, vec![OTHER.parse()?])];
+            assert_eq!(named, waits, "{case}: it waits");
+            assert_eq!(before, NONE, "{case}: until the next save");
+            assert_eq!(then, [vec![row("doc:2", "a")], vec![]], "{case}: once");
         }
-        assert_eq!(fires, once, "{case}");
         assert_eq!(waiting(&repo, &operator, case, &[]).await?, [], "{case}");
     }
     Ok(())
