@@ -243,10 +243,8 @@ async fn never_holds_scenario<S: PeerSpace>(
         );
     }
     assert_eq!(read("mail/matching").await?, both);
-    // A `3.5` stored all the same is found by one of them, the one it is
-    // written in: read as an integer it is 3, which the ties compare (#1592).
-    // All four are told of as before, since the warning does not say what a
-    // rule leaves out.
+    // A `3.5` stored all the same is found by none of them: read as an integer
+    // it is 3, whether the `3.5` asked for is tied or written in (#1592).
     let count = dialog_query::the!("doc/count")
         .of("doc:2".parse::<Entity>()?)
         .is(3.5);
@@ -260,11 +258,10 @@ async fn never_holds_scenario<S: PeerSpace>(
     let expected = [
         ("mail/unread", 2),
         ("mail/through", 2),
-        ("mail/written", 1),
+        ("mail/written", 2),
         ("mail/subject", 2),
     ];
     assert_eq!(left, expected);
-    assert_eq!(read("mail/written").await?, both[..1]);
     let told = warned(&mut live, &local, session).await?;
     let mut expected: Vec<Entity> = mistyped.iter().map(|(_, rule)| rule.this()).collect();
     expected.sort();

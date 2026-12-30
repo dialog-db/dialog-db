@@ -2370,8 +2370,8 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("float")),
-        Some((other, _)) => Err(not(other)),
-        None => Ok(match syntax::number(text)? {
+        Some((other, _)) if other != crate::primitive::NUMBER => Err(not(other)),
+        _ => Ok(match syntax::number(text)? {
             Value::UnsignedInt(natural) => match u64::try_from(natural) {
                 Ok(natural) => Json::from(natural),
                 Err(_) => decimal(natural),
@@ -2980,6 +2980,14 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
             )));
         }
     })
+}
+
+/// The engine's type of the claim type `word`, written out.
+fn engine_type(word: &str) -> Result<Json, Error> {
+    let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(word)))
+        .map_err(|error| refused("the type", error))?;
+    serde_json::to_value(dialog_query::type_system::Type::from(corpus))
+        .map_err(|error| refused("the type", error))
 }
 
 /// The engine's type of `word` where it is a sized number type, `natural8` to
@@ -3829,12 +3837,16 @@ impl Scope {
             }
             // What must not hold is one proposition, whose record is the
             // pattern in its cell.
-            Term::Struct(form) if self.negated => self.unmatched(form, true),
+            Term::Struct(form) if self.negated => {
+                let form = self.members_tied(form)?;
+                self.unmatched(&form, true)
+            }
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
                 // say it.
-                let pattern = shape(form, true, &mut |name| match name {
+                let tied = self.members_tied(form)?;
+                let pattern = shape(&tied, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::var(self.fresh()),
                 })?;
@@ -4000,11 +4012,15 @@ impl Scope {
             (Term::Variable(_) | Term::Blank, kind) if kind.is_some() || field.only.is_some() => {
                 self.typed(&field.term, kind, field.only.as_ref())?
             }
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
+                self.tied(&field.term, kind)?
+            }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity-from`)
             // is closed.
             (Term::Struct(form), _) => {
+                let form = &self.members_tied(form)?;
                 let pattern = shape(form, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::blank(),
@@ -4039,6 +4055,59 @@ impl Scope {
             }
         }
         Ok(json!({ "assert": head, "where": terms }))
+    }
+
+    /// `number`, a number written out in a read of a claim of `kind`, as the
+    /// variable of that type an `==` ties to it: `(?p :a/i 4)` is the rule
+    /// `(?p :a/i ?x) (?x = 4)`, which finds every stored number `kind` reads
+    /// as 4 (#1592). The `==` stands among the premises that must hold, a
+    /// read under `unless` included, whose variables they bind.
+    fn tied(&mut self, number: &Term, kind: &str) -> Result<Json, Error> {
+        let mut place = variable(&self.tie(number)?);
+        if let Some(variable) = place.get_mut("?").and_then(Json::as_object_mut) {
+            variable.insert("type".into(), engine_type(kind)?);
+        }
+        Ok(place)
+    }
+
+    /// The variable of the compile's own an `==` ties to `number`.
+    fn tie(&mut self, number: &Term) -> Result<String, Error> {
+        let place = self.fresh();
+        let is = self.term(number, None)?;
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": variable(&place), "is": is }
+        }));
+        Ok(place)
+    }
+
+    /// `form`, a record read, with each number typed by its member, `{:n
+    /// (integer 4)}`, tied to a variable of the member's type, `{:n (integer
+    /// ?v)}`, as one in a fact's value is ([`Self::tied`]).
+    fn members_tied(&mut self, form: &Syntax) -> Result<Syntax, Error> {
+        if let Some((word, number)) = crate::phase::typed_number(form) {
+            let place = self.tie(&crate::primitive::term(number)?)?;
+            // The name a pattern's variable goes by here begins with the
+            // `?` that `name` gives it.
+            let place = place.strip_prefix('?').unwrap_or(&place).to_string();
+            self.bound.insert(place.clone());
+            return Ok(crate::phase::apply(word, vec![Syntax::Variable(place)]));
+        }
+        Ok(match form {
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.members_tied(value)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.members_tied(item))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
     }
 
     /// `term`, a variable or a blank, as the engine's term of the claim
@@ -4106,6 +4175,9 @@ impl Scope {
         let is = match (&field.term, field.kind.as_deref()) {
             (Term::Variable(_) | Term::Blank, kind) if kind.is_some() || field.only.is_some() => {
                 self.typed(&field.term, kind, field.only.as_ref())?
+            }
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
+                self.tied(&field.term, kind)?
             }
             (term, kind) => self.term(term, kind)?,
         };
