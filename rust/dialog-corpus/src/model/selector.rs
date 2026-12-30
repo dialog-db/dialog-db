@@ -857,6 +857,14 @@ impl Selector<Constrained> {
         self
     }
 
+    /// Whether this reads one attribute of every entity by a range of
+    /// attributes that holds no other, as a read does that writes out the key
+    /// of a collection's entry.
+    pub fn spans_one_attribute(&self) -> bool {
+        let lower = self.attribute_lower();
+        lower.is_some() && lower == self.attribute_upper() && self.entity.is_none()
+    }
+
     /// This selector as a tree written under `manifest` can scan it: bounds
     /// across number types, and bounds that only narrow the scan, are dropped
     /// where the tree keys each type in its own band.

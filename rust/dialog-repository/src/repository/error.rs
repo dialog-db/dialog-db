@@ -820,9 +820,10 @@ pub enum CommitError {
     /// A read the transaction made failed with what the rules or the data
     /// it read raise, the store aside: one the body of a
     /// [`Stack::transact`](crate::Stack::transact) made through the stack,
-    /// or the read of what rules derive of a cell a write of cardinality
-    /// one succeeds. The transaction writes nothing. A rule's firing that
-    /// meets one is set aside instead and never fails the commit.
+    /// which writes nothing. A write settled against what rules derive of
+    /// its cell never fails with one: the rules are set aside for it and
+    /// reported, or, for a write an inductive rule makes, the match that
+    /// makes it.
     #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 
@@ -1224,6 +1225,22 @@ pub enum ResolveError {
     /// Failed to decode the resolved bytes.
     #[error("Decode error: {0}")]
     Decode(String),
+
+    /// What this replica keeps of a cell does not decode: its file is empty
+    /// after a power cut, for one. Nothing is read or written in its place, as
+    /// that would lose what it named without a word. The other branches of
+    /// the repository still open.
+    #[error(
+        "The cell {cell} kept here is damaged, or of a form this release does not know: {reason}"
+    )]
+    Damaged {
+        /// The cell, by its space and name: `branch/main/revision` is the head
+        /// of the branch `main`. A replica on a file system keeps it in the
+        /// file of that path under the repository's `memory`.
+        cell: String,
+        /// Why it does not decode.
+        reason: String,
+    },
 
     /// The branch's head is at a format level past what this release
     /// reads: a newer release wrote it, and its tree is not read here.

@@ -706,8 +706,9 @@ fn redomained(
 
 impl Query {
     /// The facts its premises ask the store for, whatever the others
-    /// answer: each relation read, of the entity and with the value the form
-    /// gives where it gives one.
+    /// answer: each relation read, and each entry of a collection whose key the
+    /// form writes out, of the entity and with the value it gives where it
+    /// gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
         self.premises.iter().flat_map(|premise| match premise {
@@ -793,9 +794,12 @@ fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryA
             fields
                 .filter_map(|(name, field)| {
                     let is = given(name).map(dialog_query::Term::Constant);
-                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    let the = match read.entry_named(name, field) {
+                        Some(entry) => dialog_query::Relation::from(entry),
+                        None => field.the().to_string().parse().ok()?,
+                    };
                     Some(fact(
-                        dialog_query::Term::from(the.ok()?),
+                        dialog_query::Term::from(the),
                         of.clone(),
                         is.unwrap_or_else(|| dialog_query::Term::var("is")),
                     ))
@@ -4208,8 +4212,28 @@ impl Scope {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`:{cell}` field")))?;
-                    let term = match (cell, formula.at("as")) {
-                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
+                    let term = match (cell, term, formula.at("as")) {
+                        ("is", _, Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
+                        // The engine's cells hold no pattern: an equality
+                        // builds the list, the map or the set from what the
+                        // rule binds, that and no more, and its variable
+                        // stands here.
+                        ("source" | "fallback", Term::Struct(form), _) if !self.negated => {
+                            let pattern = concluded(form, &mut |name| match name {
+                                Some(name) => Variable::var(self.name(name)),
+                                None => Variable::var(self.fresh()),
+                            })?;
+                            let place = self.fresh();
+                            if self.facts {
+                                self.when.push(json!({
+                                    "assert": "==",
+                                    "where": { "this": variable(&place), "is": spelled(&pattern)? }
+                                }));
+                            } else {
+                                self.shapes.push((place.clone(), form.clone(), pattern));
+                            }
+                            variable(&place)
+                        }
                         _ => self.term(term, None)?,
                     };
                     cells.insert(cell.into(), term);
