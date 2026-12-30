@@ -364,3 +364,111 @@ async fn it_reads_the_first_leaf_alone_where_the_range_holds_more_than_two() -> 
     }
     Ok(())
 }
+
+/// A read in reverse ends where its range starts: it asks for no leaf before
+/// that, where the range begins at a leaf's first key too. One over two
+/// neighbouring leaves takes as many trips as one within a leaf, as a read
+/// forward does.
+#[dialog_common::test]
+async fn it_reads_in_reverse_to_the_start_of_the_range_and_no_further() -> Result<()> {
+    let mut parents_apart = 0;
+    for (entries, seeds) in [(12, 12), (100, 6), (1_500, 2)] {
+        for seed in 0..seeds {
+            let blocks = Blocks::new();
+            let (tree, leaves) = tree_of(entries, seed, &blocks).await?;
+            for pair in leaves.windows(2) {
+                let (before, this) = (&pair[0], &pair[1]);
+                let levels = this.path.len();
+                let parted = (0..levels)
+                    .find(|&at| this.path[at] != before.path[at])
+                    .expect("two leaves are at two places");
+                parents_apart += usize::from(parted + 1 < levels);
+                let last = this.keys[this.keys.len() - 1];
+                let across = levels - parted;
+
+                for (start, beside) in [
+                    (this.keys[0], 0),
+                    (before.keys[before.keys.len() - 1], across),
+                    (before.keys[0], across),
+                ] {
+                    let mut expected: Vec<Key> = before
+                        .keys
+                        .iter()
+                        .chain(&this.keys)
+                        .filter(|key| **key >= start)
+                        .copied()
+                        .collect();
+                    expected.reverse();
+                    for ahead in [false, true] {
+                        let far = Far::new(&blocks);
+                        let (rows, cost) = if ahead {
+                            let held = Holding::new(&far);
+                            far.drive(
+                                tree.stream_range_reverse(start..=last, &held)
+                                    .try_collect::<Vec<_>>(),
+                            )
+                        } else {
+                            far.drive(
+                                tree.stream_range_reverse(start..=last, &far)
+                                    .try_collect::<Vec<_>>(),
+                            )
+                        };
+                        let keys: Vec<Key> = rows?.into_iter().map(|row| row.key).collect();
+                        assert_eq!(keys, expected);
+                        assert_eq!(
+                            cost,
+                            Cost {
+                                trips: levels + 1,
+                                blocks: levels + 1 + beside,
+                            },
+                            "{entries} entries, seed {seed}, from {:?} to {:?}, ahead: {ahead}",
+                            this.path,
+                            before.path,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(parents_apart > 50, "{parents_apart}");
+    Ok(())
+}
+
+/// A reader in reverse that stops, as one of the newest rows does, has asked
+/// for no more than twice the blocks on the way to what it read. One that reads
+/// on to the start asks for each block of its range once, and waits far less
+/// often than there are leaves.
+#[dialog_common::test]
+async fn it_asks_ahead_in_reverse_for_as_much_as_was_read() -> Result<()> {
+    let blocks = Blocks::new();
+    let (tree, leaves) = tree_of(400, 7, &blocks).await?;
+    let (width, mut waits) = (40, 0);
+    let ranges = leaves.windows(width);
+    let count = ranges.len();
+    for some in ranges {
+        let last = &some[width - 1];
+        let range = some[0].keys[0]..=last.keys[last.keys.len() - 1];
+        let rows_of = |leaves: &[Leaf]| leaves.iter().map(|leaf| leaf.keys.len()).sum::<usize>();
+        for stop in 1..=10 {
+            let far = Far::new(&blocks);
+            let held = Holding::new(&far);
+            // As far as the first row of the last leaf it reads.
+            let wanted = rows_of(&some[width - stop + 1..]) + 1;
+            let rows = tree.stream_range_reverse(range.clone(), &held).take(wanted);
+            let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+            assert_eq!(rows?.len(), wanted);
+            let read = on_the_way(&some[width - stop..]);
+            assert!(cost.blocks <= 2 * read, "{stop} leaves, {read}: {cost:?}");
+        }
+        let far = Far::new(&blocks);
+        let held = Holding::new(&far);
+        let rows = tree.stream_range_reverse(range, &held);
+        let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+        assert_eq!(rows?.len(), rows_of(some));
+        assert_eq!(cost.blocks, on_the_way(some));
+        waits += cost.trips;
+    }
+    let waits = waits / count;
+    assert!(waits <= width / 2, "{waits} trips for {width} leaves");
+    Ok(())
+}

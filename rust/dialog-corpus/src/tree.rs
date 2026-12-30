@@ -38,7 +38,7 @@ use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{
     Buffer, DialogSearchTreeError, Entry, Manifest, NodeCache, PersistentNode, PersistentTree,
-    Value as TreeValue,
+    RangeExtent, Value as TreeValue,
 };
 use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, poll};
@@ -603,8 +603,8 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     // encodes order-preservingly, so its bytes are a key range edge; the open
     // side is the band edge of the bound's type (its lowest/highest inline
     // value). Exclusive bounds (`>`/`<`) still set the key edge at the bound
-    // value — the range stays a superset and the per-entry re-check drops the
-    // boundary value. An exact value takes precedence and skips this.
+    // value, so the range stays a superset and the per-entry re-check drops
+    // the boundary value. An exact value takes precedence and skips this.
     if selector.value().is_none() && has_value_bounds {
         // Both edges must sit in the same type band, so derive the band type
         // from whichever bound is present (they share a type when both are).
@@ -629,6 +629,16 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
         };
         start = start.set_value(band, ValuePayload::Inline(lo));
         end = end.set_value(band, ValuePayload::Inline(hi));
+        // Below a number, the range ends where that number's facts begin: a
+        // number that many things have fills leaves that hold none of it.
+        if band == ValueDataType::Number
+            && selector.value_upper().is_some_and(|bound| !bound.inclusive)
+            && end.as_ref().first() == Some(&VALUE_KEY_TAG)
+        {
+            end = end
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
     }
     (start, end)
 }
@@ -920,6 +930,21 @@ pub trait CorpusExt {
             + ConditionalSync
             + Clone;
 
+    /// The key range of `selector` as [`Extents`](dialog_search_tree::Extents)
+    /// compares it with others. Reads the root, for the format of its keys.
+    async fn extent<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<RangeExtent, DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
+
     /// Read the nodes that a scan of `one` and a scan of `other` both begin
     /// with, so that the two can then run at once and find them in the node
     /// cache (see `PersistentTree::read_shared_route`).
@@ -1169,6 +1194,28 @@ impl CorpusExt for Corpus {
         let mut upper = range.end().as_ref().to_vec();
         upper.push(0);
         Ok(tree.range_estimate(lower, &upper, &storage).await?)
+    }
+
+    async fn extent<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<RangeExtent, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let manifest = self.manifest(&store).await?;
+        let selector = selector.for_manifest(&manifest);
+        let range = selector_range(&selector, &manifest);
+        // Half-open, as in [`estimate`](Self::estimate).
+        let lower = range.start().as_ref().to_vec();
+        let mut upper = range.end().as_ref().to_vec();
+        upper.push(0);
+        Ok(self.range_extent(lower, upper))
     }
 
     async fn read_shared_route<S>(
@@ -2799,7 +2846,7 @@ where
                 });
             }
             let named = naming.settle(!record.is_assertion());
-            if let Some((key, mut entry)) = record.coverage_entry(version) {
+            if let Some((key, mut entry)) = record.coverage_entry(version, manifest) {
                 if let State::Added(datum) = &mut entry {
                     datum.set_named(named);
                 }
