@@ -37,6 +37,9 @@ Why: "Person across devices should be called Persona" (the maintainer,
 
 #### Compatibility and migration
 
+- **An invocation addressed to another than its subject** (#2672) is refused by a
+  peer or an access service of this release. Clients of 0.5 address the subject,
+  so they go on working, and nothing stored changes.
 - Nothing stored changes, and there is nothing to run. A peer that 0.5 set up
   acts for the same persona. Renaming the vault would have been a commit to the
   peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
@@ -722,6 +725,32 @@ Why: `(option ?x)` means one thing wherever it stands.
 - One such rule was accepted before: an effect that asserts and retracts the
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
+
+### Breaking: an invocation is addressed to its subject, or refused
+
+[#2672](https://github.com/dialog-db/dialog-db/pull/2672).
+
+A peer or an access service that answers an invocation holds a replica of the
+subject and acts on that, not as itself. It performed an invocation whatever
+audience that named. Now the audience has to be the subject.
+
+What this changes for you:
+
+- Dialog's own clients notice nothing: they address the subject, and did in
+  0.5. An invocation you build yourself has to do the same, or leave the
+  audience out.
+- `Responder` of `dialog-peer-iroh` answers any other with
+  `Refusal::Unauthorized`. `verify_invocation` of `dialog-remote-ucan-s3`, and
+  with it `Access` and `UcanAuthorizer`, answers with
+  `AuthorizeError::InvalidAudience`, a 401.
+- `InvocationChain::verify` still takes any audience, as the UCAN specification
+  does. A service with commands of its own that calls it decides for itself.
+- The delegations of a chain are not affected: each names whom it was issued to.
+
+Why: "terminal audience should match subject" (the maintainer, 2026-12-30). An
+audience that names the answering peer says which way an invocation went, where
+it should say only what it asks for, and a peer it is passed on to would have
+to refuse it.
 
 ### A page that draws one of two views says that a read may answer the other
 
