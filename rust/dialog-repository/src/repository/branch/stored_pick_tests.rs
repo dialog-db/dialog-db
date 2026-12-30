@@ -1,9 +1,7 @@
 //! A read that picks one value of a relation ranks every value of it, stored
 //! and derived, where a rule concludes into the relation (#1487): `max`,
 //! `min`, `top` and `last`, asked anew and by a subscription, as facts come
-//! and go. No definition says `top`, so the rule that reads by it is laid over
-//! each read, and no branch holds it. Run on the volatile and the filesystem
-//! providers.
+//! and go. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -21,7 +19,6 @@ use dialog_query::{
 };
 use serde_json::{Value as Json, json};
 
-use super::unsaid::{assert_never_held, compiled, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
@@ -48,7 +45,7 @@ fn rule(the: &str, when: &[Json]) -> Result<DeductiveRule> {
         }],
         "when": when
     });
-    Ok(compiled(serde_json::from_value::<DeduceDescriptor>(rule)?)?)
+    Ok(serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?)
 }
 
 /// The picks, each with what it lists.
@@ -132,20 +129,16 @@ const PICKED: [[&str; 4]; 9] = [
 
 struct Asked {
     query: PremiseQuery,
-    /// The rules that every read lays.
-    laid: Vec<DeductiveRule>,
     live: Subscription<PremiseQuery>,
     held: BTreeSet<String>,
 }
 
 impl Asked {
-    fn new(branch: &Branch, the: &str, laid: &[DeductiveRule]) -> Result<Self> {
+    fn new(branch: &Branch, the: &str) -> Result<Self> {
         let query = select(the)?;
-        let live = branch.subscribe(query.clone());
         Ok(Self {
-            live: laid.iter().fold(live, |live, rule| live.with(rule)),
+            live: branch.subscribe(query.clone()),
             query,
-            laid: laid.to_vec(),
             held: BTreeSet::new(),
         })
     }
@@ -156,7 +149,8 @@ impl Asked {
         branch: &Branch,
         session: &Peer<S, Session>,
     ) -> Result<BTreeSet<String>> {
-        let rows = laying(branch.query(), &self.laid)
+        let rows = branch
+            .query()
             .select(self.query.clone())
             .perform(session)
             .try_vec()
@@ -179,18 +173,14 @@ async fn picks_among_all<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
     for spread in [false, true] {
         let repo = test_repo(session, peer).await;
         let branch = repo.branch("main").open().perform(session).await?;
-        let (stored, laid): (Vec<_>, Vec<_>) = rules()?
-            .into_iter()
-            .partition(|rule| unsaid(rule).is_none());
-        assert_eq!(laid.len(), 1, "the one that reads by `top`");
         let mut transaction = branch.transaction();
-        for rule in &stored {
-            transaction = transaction.assert(rule);
+        for rule in rules()? {
+            transaction = transaction.assert(&rule);
         }
         transaction.commit().publish().perform(session).await?;
         let mut asked = Vec::new();
         for (name, _) in picks() {
-            asked.push((name, Asked::new(&branch, &format!("out/{name}"), &laid)?));
+            asked.push((name, Asked::new(&branch, &format!("out/{name}"))?));
         }
         let apart: Entity = "session:".parse()?;
         let placed = |fact: AttributeStatement| {
@@ -234,9 +224,6 @@ async fn picks_among_all<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                     )),
                 }
             }
-        }
-        for rule in &laid {
-            assert_never_held(&branch, session, rule).await?;
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -1414,7 +1414,8 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
 /// the table holds a value as it was stored or concluded, whichever rule of
 /// the cycle concluded it and under which type, and a premise reads it as the
 /// stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    let mut occurrence = occurrence.asking_floats();
     let fields = occurrence.predicate.with().iter();
     let typed: Vec<(String, Kind)> = fields
         .filter_map(|(name, field)| Some((name.to_string(), Kind::from(field.content_type()?))))

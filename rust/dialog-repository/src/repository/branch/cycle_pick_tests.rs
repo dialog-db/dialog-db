@@ -2,9 +2,7 @@
 //! picks what the same read picks where the relation is derived without the
 //! cycle (#1378): `max`, `min`, `top` and `last`, asked anew and by a
 //! subscription, as facts come and go, stored under it too, the rules
-//! committed here and arriving from a peer. No definition says `top`, so a
-//! rule that reads by it is laid over each read, and no branch holds it. Run
-//! on the volatile and the filesystem providers.
+//! committed here and arriving from a peer. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -22,7 +20,6 @@ use dialog_query::{
 };
 use serde_json::{Value as Json, json};
 
-use super::unsaid::{assert_never_held, compiled, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -49,7 +46,7 @@ fn rule(the: &str, when: &[Json]) -> Result<DeductiveRule> {
         }],
         "when": when
     });
-    Ok(compiled(serde_json::from_value::<DeduceDescriptor>(rule)?)?)
+    Ok(serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?)
 }
 
 /// The picks, each with what it lists.
@@ -153,20 +150,16 @@ fn steps() -> Result<Vec<Step>> {
 
 struct Asked {
     query: PremiseQuery,
-    /// The rules that every read lays.
-    laid: Vec<DeductiveRule>,
     live: Subscription<PremiseQuery>,
     held: BTreeSet<String>,
 }
 
 impl Asked {
-    fn new(branch: &Branch, the: &str, laid: &[DeductiveRule]) -> Result<Self> {
+    fn new(branch: &Branch, the: &str) -> Result<Self> {
         let query = select(the)?;
-        let live = branch.subscribe(query.clone());
         Ok(Self {
-            live: laid.iter().fold(live, |live, rule| live.with(rule)),
+            live: branch.subscribe(query.clone()),
             query,
-            laid: laid.to_vec(),
             held: BTreeSet::new(),
         })
     }
@@ -177,7 +170,8 @@ impl Asked {
         branch: &Branch,
         session: &Peer<S, Session>,
     ) -> Result<BTreeSet<String>> {
-        let rows = laying(branch.query(), &self.laid)
+        let rows = branch
+            .query()
             .select(self.query.clone())
             .perform(session)
             .try_vec()
@@ -202,20 +196,16 @@ async fn picks_as_without_the_cycle<S: PeerSpace>(
     for here in [true, false] {
         let repo = test_repo(session, peer).await;
         let branch = repo.branch("main").open().perform(session).await?;
-        let (stored, laid): (Vec<_>, Vec<_>) = rules()?
-            .into_iter()
-            .partition(|rule| unsaid(rule).is_none());
-        assert_eq!(laid.len(), 2, "each that reads by `top`");
         if here {
             let mut transaction = branch.transaction();
-            for rule in &stored {
-                transaction = transaction.assert(rule);
+            for rule in rules()? {
+                transaction = transaction.assert(&rule);
             }
             transaction.commit().publish().perform(session).await?;
         } else {
             let mut changes = Changes::new();
-            for rule in &stored {
-                rule.assert(&mut changes);
+            for rule in rules()? {
+                (&rule).assert(&mut changes);
             }
             arrive(&branch, session, changes).await?;
             branch.refresh(session).await?;
@@ -224,8 +214,8 @@ async fn picks_as_without_the_cycle<S: PeerSpace>(
         for (name, _) in picks() {
             asked.push((
                 name,
-                Asked::new(&branch, &format!("out/k-{name}"), &laid)?,
-                Asked::new(&branch, &format!("out/j-{name}"), &laid)?,
+                Asked::new(&branch, &format!("out/k-{name}"))?,
+                Asked::new(&branch, &format!("out/j-{name}"))?,
             ));
         }
         for (at, (asserted, retracted)) in steps()?.into_iter().enumerate() {
@@ -246,9 +236,6 @@ async fn picks_as_without_the_cycle<S: PeerSpace>(
                     )),
                 }
             }
-        }
-        for rule in &laid {
-            assert_never_held(&branch, session, rule).await?;
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

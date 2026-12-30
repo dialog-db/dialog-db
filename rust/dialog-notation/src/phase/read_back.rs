@@ -11,7 +11,7 @@
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::compile::{PARTITION, cells};
+use crate::compile::{PARTITION, PARTITION_LABEL, cells};
 use crate::primitive::{CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
@@ -77,10 +77,10 @@ fn applied(
             right,
         });
     }
-    if word == PARTITION {
+    if word == PARTITION_LABEL {
         return Ok(Premise::Constraint {
             left: record(&mut ["of".to_string(), "by".to_string()].iter()),
-            name: word.into(),
+            name: PARTITION.into(),
             right: record(&mut ["match".to_string(), "rest".to_string()].iter()),
         });
     }
