@@ -1,0 +1,27 @@
+# Programs of the review of #2572
+
+At 13ce9ecc:
+
+- `git apply prog.patch`. It adds the module and the test's dependencies, and a
+  switch: with `ZZ_OFF=1` in the environment the change of #2572 is off.
+- `zz_again.rs` goes to `rust/dialog-repository/src/stack/`. Run
+  `cargo test -p dialog-repository --features helpers --lib zz_again -- --nocapture`,
+  once with `ZZ_OFF=1` and once without, and compare what is printed.
+- `device.rs` goes to `rust/dialog-remote-fs/tests/`. Build it with
+  `cargo test -p dialog-remote-fs --test device --no-run`.
+
+At v0.5.0 and at v0.5.1: `git apply player.patch`, put `player.rs` in
+`rust/dialog-remote-fs/tests/`, and build `--test player`.
+
+Copy the three binaries to `$TOOLS/bin/` as `dev-again`, `player50` and
+`player51`, then run `TOOLS=<dir> python3 again.py` (one device, on each
+release) and `again_mixed.py` (a device of each release on one vault).
+
+The form of the finding is the `form` step of `device.rs`:
+
+    OUT=$(mktemp -d) SCRIPT="vault
+    new a
+    form a p/x e:1 ta u3
+    any a p/x
+    form a p/x e:1 ta u3
+    any a p/x" bin/dev-again play_natively --nocapture --exact
