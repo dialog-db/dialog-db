@@ -1211,3 +1211,594 @@ fn zz_circles() -> Result<()> {
     println!("CIRCLES [syncs, replicas apart, families apart as one, as many, installs refused] without absence {:?} with {:?}", all[0], all[1]);
     Ok(())
 }
+
+// A rule over a list, evaluated once or once for each field (#2682). Random
+// bodies over the entries of a keyed collection, with what depends on the item and
+// what depends on the key, read whole, by a constant, from a join, and by rules
+// that keep one value. `dialog_query::ZZ_APART`, a switch the reviewed tree gets for
+// this (see the README), turns the evaluation once off, so both ways are run on the same data.
+
+fn lists_fact(dice: &mut Dice, items: usize) -> Stored {
+    let numbers = || [Value::UnsignedInt(4), Value::SignedInt(-4), Value::Float(4.0), Value::Float(4.3), Value::Decimal("4.3".parse().unwrap()), Value::Decimal("4.0".parse().unwrap())];
+    let item = node(dice.up_to(items));
+    let word = |dice: &mut Dice| Value::String(format!("t{}", dice.up_to(3)));
+    let number = |dice: &mut Dice| numbers()[dice.up_to(6)].clone();
+    let link = |dice: &mut Dice| Value::Entity(node(dice.up_to(items)).parse().unwrap());
+    let layer = if dice.odds(20) { any_layer(dice) } else { None };
+    let layer = layer.filter(|_| std::env::var("ZZ_PLAIN").is_err());
+    let (the, of, is, one) = match dice.up_to(14) {
+        0..=2 => (["hl.x/k0", "hl.x/k1", "hl.x/k2", "hl.x/k3", "hl.x/k4"][dice.up_to(5)], format!("holder:{}", dice.up_to(2)), link(dice), dice.odds(70)),
+        3 | 4 => ("it/title", item, word(dice), true),
+        5 | 6 => ("it/size", item, number(dice), true),
+        7 => ("it/tag", item, word(dice), false),
+        8 => ("it/amount", item, number(dice), false),
+        9 => ("it/reply", item, link(dice), true),
+        10 => ("it/note", item, word(dice), true),
+        11 | 12 => ("mark/key", format!("mark:{}", dice.up_to(4)), Value::String(format!("k{}", dice.up_to(5))), true),
+        _ => ("it/hidden", item, word(dice), true),
+    };
+    Stored { the, of, is, one, layer }
+}
+
+struct Listed { says: String, head: Json, fields: Vec<(String, String, bool)>, rules: Vec<DeductiveRule> }
+
+fn compiled(rule: &Json) -> Result<DeductiveRule> {
+    let read: DeductiveRuleDescriptor = serde_json::from_value(rule.clone()).with_context(|| rule.to_string())?;
+    read.compile().with_context(|| rule.to_string())
+}
+
+fn list_rule(dice: &mut Dice, at: usize) -> Result<Listed> {
+    let one = |the: &str, kind: &str, name: &str| json!({ "assert": { "with": { "is": { "the": the, "as": kind } } }, "where": { "this": var("this"), "is": var(name) } });
+    let many = |the: &str, kind: &str, name: &str| json!({ "assert": { "with": { "is": { "the": the, "as": kind, "cardinality": "many" } } }, "where": { "this": var("this"), "is": var(name) } });
+    let holder = if dice.odds(40) { json!({ "entity:": "holder:0" }) } else { var("of") };
+    let mut when = vec![json!({
+        "assert": { "with": { "log": { "the": { "domain": "hl.x", "keyed": "dictionary" }, "as": "entity:", "cardinality": "many" } } },
+        "where": { "this": holder.clone(), "log": { "the": var("key"), "is": var("this") } }
+    })];
+    let mut unless: Vec<Json> = Vec::new();
+    let mut rules = Vec::new();
+    // What each premise binds that a head can hold: a name, a type.
+    let mut bound: Vec<(&str, &str)> = vec![("key", "text:")];
+    if holder == var("of") { bound.push(("of", "entity:")) }
+    let mut says = String::new();
+    let mut used = std::collections::BTreeSet::new();
+    for _ in 0..1 + dice.up_to(4) {
+        let which = dice.up_to(16);
+        if !used.insert(which) { continue }
+        says += &format!("{which} ");
+        match which {
+            0 | 1 => { when.push(one("it/title", "text:", ["title", "title1"][which])); bound.push((["title", "title1"][which], "text:")) }
+            2 => { let kind = ["number:", "natural:", "float:", "decimal:"][dice.up_to(4)]; when.push(one("it/size", kind, "size")); bound.push(("size", kind)) }
+            3 => { when.push(many("it/tag", "text:", "tag")); bound.push(("tag", "text:")) }
+            4 => { when.push(many("it/amount", "number:", "amount")); bound.push(("amount", "number:")) }
+            5 => {
+                when.push(one("it/reply", "entity:", "reply"));
+                when.push(json!({ "assert": { "with": { "is": { "the": "it/title", "as": "text:" } } }, "where": { "this": var("reply"), "is": var("retitle") } }));
+                bound.extend([("reply", "entity:"), ("retitle", "text:")]);
+            }
+            // What the key names, not the item.
+            6 | 7 => {
+                when.push(json!({ "assert": { "with": { "is": { "the": "mark/key", "as": "text:" } } }, "where": { "this": var("mark"), "is": var("key") } }));
+                if which == 6 { bound.push(("mark", "entity:")) }
+            }
+            8 => {
+                when.push(json!({ "assert": { "with": { "a": { "the": "it/title", "as": "text:" }, "b": { "the": "it/note", "as": "text:", "optional": true } } }, "where": { "this": var("this"), "a": var("title8"), "b": var("note") } }));
+                bound.push(("title8", "text:"));
+                if dice.odds(60) { bound.push(("note", "text:?")) }
+            }
+            9 => unless.push(json!({ "assert": { "with": { "h": { "the": "it/hidden", "as": "text:" } } }, "where": { "this": var("this"), "h": { "text:": "t1" } } })),
+            10 => unless.push(json!({ "assert": { "with": { "is": { "the": "mark/key", "as": "text:" } } }, "where": { "this": { "entity:": "mark:0" }, "is": var("key") } })),
+            11 => { when.push(json!({ "assert": ">=", "where": { "of": var("key"), "with": { "text:": "k1" } } })) }
+            12 => { when.push(one("it/title", "text:", "title12")); when.push(json!({ "assert": "==", "where": { "this": var("same"), "is": var("title12") } })); bound.push(("same", "text:")) }
+            // A field that another rule concludes.
+            13 => {
+                rules.push(compiled(&json!({ "deduce": { "with": { "is": { "the": format!("dx{at}/via"), "as": "text:" } } },
+                    "when": [one("it/reply", "entity:", "r"), { "assert": { "with": { "is": { "the": "it/title", "as": "text:" } } }, "where": { "this": var("r"), "is": var("is") } }] }))?);
+                when.push(one(&format!("dx{at}/via"), "text:", "via")); bound.push(("via", "text:"));
+            }
+            // One that a circle concludes.
+            14 => {
+                let cardinality = if dice.odds(50) { "one" } else { "many" };
+                let up = |of: &str, name: &str| json!({ "assert": { "with": { "is": { "the": format!("dx{at}/up"), "as": "entity:", "cardinality": cardinality } } }, "where": { "this": var(of), "is": var(name) } });
+                let head = json!({ "with": { "is": { "the": format!("dx{at}/up"), "as": "entity:", "cardinality": cardinality } } });
+                rules.push(compiled(&json!({ "deduce": head, "when": [one("it/reply", "entity:", "is")] }))?);
+                rules.push(compiled(&json!({ "deduce": head, "when": [one("it/reply", "entity:", "r"), up("r", "is")] }))?);
+                when.push(up("this", "up")); bound.push(("up", "entity:"));
+                says += cardinality;
+            }
+            _ => {
+                let layer = ["memory:far", "memory:near"][dice.up_to(2)];
+                when.push(json!({ "assert": { "with": { "is": { "the": "it/title", "as": "text:", "in": { "entity:": layer } } } }, "where": { "this": var("this"), "is": var("there") } }));
+                bound.push(("there", "text:"));
+            }
+        }
+    }
+    // Two fields at least: some of what is bound, some of it kept as many.
+    let mut fields: Vec<(String, String, bool)> = Vec::new();
+    let mut head = json!({ "with": {} });
+    let least = 2.min(bound.len());
+    while fields.len() < least || (fields.len() < bound.len() && dice.odds(60)) {
+        let (name, kind) = bound[dice.up_to(bound.len())];
+        if fields.iter().any(|it| it.0 == name) { continue }
+        let mostly = matches!(name, "key" | "of" | "tag" | "amount" | "mark" | "up");
+        let is_many = dice.odds(if mostly { 80 } else { 15 });
+        let (kind, optional) = (kind.trim_end_matches('?'), kind.ends_with('?'));
+        let mut field = json!({ "the": format!("ls{at}/{name}"), "as": kind, "cardinality": if is_many { "many" } else { "one" } });
+        if optional { field["optional"] = json!(true) }
+        head["with"][name] = field;
+        fields.push((name.into(), kind.into(), is_many));
+    }
+    fields.sort();
+    if fields.len() < 2 { anyhow::bail!("too few fields") }
+    let mut rule = json!({ "deduce": head.clone(), "when": when });
+    if !unless.is_empty() { rule["unless"] = json!(unless) }
+    rules.push(compiled(&rule)?);
+    // Rules that keep one value of it, by item and of all.
+    let mut terms = json!({ "this": var("item") });
+    for (name, ..) in &fields { terms[name] = var(name) }
+    for (name, kind, _) in &fields {
+        if head["with"][name]["optional"] == json!(true) { continue }
+        for whole in [false, true] {
+            let mut terms = terms.clone();
+            let mut when = Vec::new();
+            if whole { when.push(json!({ "assert": "==", "where": { "this": var("this"), "is": { "entity:": "newest:one" } } })) } else { terms["this"] = var("this") }
+            when.insert(0, json!({ "assert": head, "where": terms }));
+            rules.push(compiled(&json!({ "deduce": { "with": { "is": { "the": format!("pick{at}.{}/{name}", if whole { "all" } else { "each" }), "as": kind } } },
+                "when": when }).to_string().replace(&format!("{}", var(name)), &format!("{}", var("is"))).parse::<Json>()?)?);
+        }
+    }
+    Ok(Listed { says: format!("{says} {rule}"), head, fields, rules })
+}
+
+async fn listed<Env>(stack: &Stack, env: &Env, query: &std::result::Result<(dialog_query::ConceptQuery, Vec<String>), PremiseQuery>) -> Result<Vec<String>>
+where
+    Env: dialog_repository::StackEnv + Clone + dialog_common::ConditionalSend,
+{
+    let mut rows: Vec<String> = match query {
+        Ok((query, fields)) => {
+            let rows: Vec<dialog_query::ConceptConclusion> = stack.query().select(query.clone()).perform(env).try_vec().await?;
+            rows.iter().map(|row| format!("{} {:?}", row.entity(), fields.iter().map(|it| row.view(it)).collect::<Vec<_>>())).collect()
+        }
+        Err(query) => return asked(stack, env, query).await,
+    };
+    rows.sort();
+    Ok(rows)
+}
+
+async fn lists(seed: u64, items: usize, facts: usize) -> Result<[u64; 8]> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use dialog_query::{ZZ_APART, ZZ_TAKEN, ConceptQuery, Parameters, Term};
+    let _entropy = entropy::seed(DEFAULT_SEED);
+    let mut dice = Dice(seed.wrapping_mul(0x1234_5678_9abc_def1));
+    let scenario = Scenario {
+        kind: Kind::Join, entities: 1, commits: 1, members: 1, network: None, network_label: "none".into(),
+        vault_dir: std::env::temp_dir().join("dialog-soak-zz-writes-live"), seed: DEFAULT_SEED,
+    };
+    let site = Site::seed(&scenario).await?;
+    site.branch.transact(async |mut to| {
+        for name in ["memory:far", "memory:near"] { to = to.assert(LayerDeclaration::new(name.parse::<Entity>().unwrap(), LayerType::Branch)) }
+        Ok::<_, CommitError>(to)
+    }).perform(&site.operator).await?;
+    let mut all = Vec::new();
+    for at in 0..3 {
+        match list_rule(&mut dice, at) {
+            Ok(it) => {
+                let mut held = true;
+                for rule in &it.rules {
+                    let done = site.branch.transact(async |to| Ok::<_, CommitError>(to.assert(rule))).perform(&site.operator).await;
+                    if let Err(error) = done { println!("REFUSED seed {seed} {at} {error:#} {}", it.says); held = false }
+                }
+                if held { all.push((at, it)) }
+            }
+            Err(error) => println!("NORULE seed {seed} {at} {error:#}"),
+        }
+    }
+    // Two writers, who seldom meet: many facts in a commit, or one.
+    site.branch.push().perform(&site.operator).await?;
+    let (other, other_env) = site.mount("other").await?;
+    other.pull(Download::MinimalRanges).perform(&other_env).await?;
+    let (own, own_env) = site.mount("own").await?;
+    own.pull(Download::MinimalRanges).perform(&own_env).await?;
+    let (mine, theirs) = (own.stack().perform(&own_env).await?, other.stack().perform(&other_env).await?);
+    let mut left = facts;
+    while left > 0 {
+        let some = if dice.odds(60) { 1 } else { 1 + dice.up_to(facts / 4 + 4) }.min(left);
+        left -= some;
+        let save = Save("facts", (0..some).map(|_| (true, lists_fact(&mut dice, items))).collect());
+        if dice.odds(50) { save.perform(&mine, &own_env).await.context("own save")? } else { save.perform(&theirs, &other_env).await.context("other save")? }
+        if dice.odds(20) || left == 0 {
+            for (stack, env) in [(&mine, &own_env), (&theirs, &other_env), (&mine, &own_env)] {
+                stack.sync(Download::MinimalRanges).perform(env).await.context("sync")?;
+            }
+        }
+    }
+    // queries, taken, rows, other rows, one twice, cold asked, longer, shorter
+    let mut found = [0; 8];
+    let cold = std::env::var("ZZ_COLD").is_ok();
+    for (at, it) in &all {
+        let mut queries = Vec::new();
+        let names: Vec<String> = it.fields.iter().map(|it| it.0.clone()).collect();
+        for kind in 0..5 {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            for name in &names { terms.insert(name.clone(), Term::var(name.clone())) ; }
+            let (name, of, _) = &it.fields[dice.up_to(it.fields.len())];
+            let mut says = format!("whole {kind}");
+            if kind == 1 { terms.insert("this".into(), Term::constant(node(dice.up_to(items)).parse::<Entity>()?)); says = "this".into() }
+            if kind > 1 {
+                let term = match (of.as_str(), name.as_str()) {
+                    ("text:", "key") => Term::constant(format!("k{}", dice.up_to(5))),
+                    ("text:", _) => Term::constant(format!("t{}", dice.up_to(3))),
+                    ("entity:", "of") => Term::constant("holder:1".parse::<Entity>()?),
+                    ("entity:", "mark") => Term::constant("mark:1".parse::<Entity>()?),
+                    ("entity:", _) => Term::constant(node(dice.up_to(items)).parse::<Entity>()?),
+                    _ if kind == 2 => Term::constant(4u64),
+                    _ => Term::constant(4.0f64),
+                };
+                says = format!("{name} {term:?}");
+                terms.insert(name.clone(), term);
+            }
+            queries.push((says, Ok((ConceptQuery { predicate: serde_json::from_value(it.head.clone())?, terms }, names.clone()))));
+        }
+        let mut terms = json!({ "this": var("x") });
+        for name in &names { terms[name] = var(name) }
+        let mut projected: Vec<String> = names.clone();
+        projected.push("x".into());
+        // Many ask: each item that another names, each with a value.
+        for (says, first) in [
+            ("from replies", json!({ "assert": { "with": { "is": { "the": "it/reply", "as": "entity:" } } }, "where": { "this": var("asker"), "is": var("x") } })),
+            ("from marks", json!({ "assert": { "with": { "is": { "the": "mark/key", "as": "text:" } } }, "where": { "this": var("asker"), "is": var("key") } })),
+        ] {
+            if says == "from marks" && !names.iter().any(|it| it == "key") { continue }
+            let mut projected = projected.clone();
+            projected.push("asker".into());
+            let read = premises(vec![first, json!({ "assert": it.head, "where": terms })])?;
+            match PremiseQuery::new(read, projected) { Ok(it) => queries.push((says.into(), Err(it))), Err(error) => println!("NOQUERY {error:#}") }
+        }
+        for (name, kind, _) in &it.fields {
+            if it.head["with"][name]["optional"] == json!(true) { continue }
+            for who in ["each", "all"] {
+                let read = json!({ "assert": { "with": { "is": { "the": format!("pick{at}.{who}/{name}"), "as": kind } } }, "where": { "this": var("x"), "is": var("v") } });
+                queries.push((format!("pick {who} {name}"), Err(PremiseQuery::new(premises(vec![read])?, ["x", "v"])?)));
+            }
+        }
+        // A live query, kept across changes that another device brings.
+        if std::env::var("ZZ_LIVE").is_ok() {
+            let some: Vec<_> = queries.iter().filter_map(|it| it.1.as_ref().err().map(|query| (&it.0, query))).collect();
+            let picked: Vec<_> = (0..3).map(|_| &some[dice.up_to(some.len())]).collect();
+            for (nth, (says, query)) in picked.into_iter().enumerate() {
+                let changes: Vec<Save> = (0..4).map(|_| Save("change", (0..1 + dice.up_to(3)).map(|_| (dice.odds(70), lists_fact(&mut dice, items))).collect())).collect();
+                let mut clients = Vec::new();
+                for apart in [false, true] {
+                    ZZ_APART.store(apart, Relaxed);
+                    let (client, env) = site.mount_ahead(&format!("v{at}-{nth}-{apart}")).await?;
+                    client.pull(Download::MinimalRanges).perform(&env).await?;
+                    let stack = client.stack().perform(&env).await?;
+                    let live = stack.subscribe((*query).clone());
+                    clients.push((apart, client, env, stack, live));
+                }
+                for change in 0..=changes.len() {
+                    if let Some(change) = change.checked_sub(1).map(|it| &changes[it]) {
+                        change.perform(&mine, &own_env).await.context("change")?;
+                        mine.sync(Download::MinimalRanges).perform(&own_env).await.context("sync of a change")?;
+                    }
+                    let mut said = Vec::new();
+                    for (apart, client, env, stack, live) in &mut clients {
+                        ZZ_APART.store(*apart, Relaxed);
+                        let before = ZZ_TAKEN.load(Relaxed);
+                        client.pull(Download::MinimalRanges).perform(env).await.context("pull")?;
+                        simulation::lockstep(true);
+                        stack.schedule_poll();
+                        let polled = cost(async { Ok(stack.settle(env).await.map(|_| ())?) }).await;
+                        simulation::lockstep(false);
+                        live.poll();
+                        let mut rows: Vec<String> = live.results().iter().map(|row| format!("{row:?}").split("key: ").next().unwrap_or_default().to_string()).collect();
+                        rows.sort();
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        let anew = asked(stack, env, query).await?;
+                        if anew != rows { println!("STALE seed {seed} {at} {says} apart {apart} change {change} live {} anew {} | HEAD {:?} | {}", rows.len(), anew.len(), it.fields, it.says) }
+                        said.push((polled?.1.0, rows, ZZ_TAKEN.load(Relaxed) > before));
+                    }
+                    println!("POLL seed {seed} {at} {says} change {} taken {} once {} apart {} {}", change.min(1), said[0].2, said[0].0, said[1].0, if said[0].1 == said[1].1 { "" } else { "OTHER ROWS" });
+                }
+            }
+        }
+        for (nth, (says, query)) in queries.iter().enumerate() {
+            let before = ZZ_TAKEN.load(Relaxed);
+            let mut both = Vec::new();
+            for apart in [false, true] {
+                ZZ_APART.store(apart, Relaxed);
+                both.push(listed(&mine, &own_env, query).await.unwrap_or_else(|error| vec![format!("ERROR {error:#}")]));
+            }
+            let taken = ZZ_TAKEN.load(Relaxed) > before;
+            found[0] += 1;
+            if !taken { continue }
+            found[1] += 1;
+            found[2] += both[0].len() as u64;
+            if both[0] != both[1] {
+                found[3] += 1;
+                let gone: Vec<_> = both[1].iter().filter(|it| !both[0].contains(it)).take(3).collect();
+                let new: Vec<_> = both[0].iter().filter(|it| !both[1].contains(it)).take(3).collect();
+                println!("DIFFER seed {seed} {at} {says} | {} rows, apart {} | only once {new:?} | only apart {gone:?} | HEAD {:?} | {}", both[0].len(), both[1].len(), it.fields, it.says);
+            }
+            if both[0].windows(2).any(|it| it[0] == it[1]) { found[4] += 1 }
+            if cold {
+                let mut costs = Vec::new();
+                for unshaped in [false, true] {
+                    for apart in [false, true] {
+                        ZZ_APART.store(apart, Relaxed);
+                        simulation::lockstep(true);
+                        let (client, env) = match unshaped { true => site.mount(&format!("c{at}-{nth}-{unshaped}-{apart}")).await?, false => site.mount_ahead(&format!("c{at}-{nth}-{unshaped}-{apart}")).await? };
+                        client.pull(Download::MinimalRanges).perform(&env).await?;
+                        let stack = client.stack().perform(&env).await?;
+                        let (rows, spent) = cost(async { listed(&stack, &env, query).await }).await?;
+                        simulation::lockstep(false);
+                        if rows != both[usize::from(apart)] { println!("COLD OTHER seed {seed} {at} {says}") }
+                        costs.push(spent);
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                }
+                found[5] += 1;
+                for (ahead, pair) in costs.chunks(2).enumerate() {
+                    let (once, apart) = (&pair[0], &pair[1]);
+                    println!("TRIPS seed {seed} {at} {says} rows {} {} items {items} once {} {} {} apart {} {} {}", both[0].len(), ["ahead", "plain"][ahead], once.0, once.1, once.2, apart.0, apart.1, apart.2);
+                    if once.0 > apart.0 { found[6] += 1; println!("LONGER seed {seed} {at} {says} rows {} {} once {} {} apart {} {} | HEAD {:?} | {}", both[0].len(), ["ahead", "plain"][ahead], once.0, once.1, apart.0, apart.1, it.fields, it.says) }
+                    if once.0 < apart.0 { found[7] += 1 }
+                }
+            }
+        }
+    }
+    ZZ_APART.store(false, Relaxed);
+    std::fs::remove_dir_all(&site.run_dir)?;
+    Ok(found)
+}
+
+#[test]
+fn zz_lists() -> Result<()> {
+    dialog_query::ZZ_OLDEST.store(std::env::var("ZZ_WRONG").is_ok(), std::sync::atomic::Ordering::Relaxed);
+    let get = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
+    let first = get("ZZ_FIRST", 0);
+    let mut all = [0; 8];
+    for seed in first..first + get("ZZ_COUNT", 1) {
+        match tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build()?.block_on(lists(seed, get("ZZ_ITEMS", 4) as usize, get("ZZ_FACTS", 80) as usize)) {
+            Ok(it) => (0..8).for_each(|at| all[at] += it[at]),
+            Err(error) => println!("FAILED seed {seed} {error:#}"),
+        }
+    }
+    println!("LISTS [queries, taken, rows, other rows, a row twice, cold, longer, shorter] {all:?}");
+    Ok(())
+}
+
+// The hand-made cases of the above. First, which key of an item is kept, where the
+// newest fact is one that goes with a key. Then the trips of the smallest list,
+// by its size and by what is asked.
+
+async fn plain_site() -> Result<Site> {
+    Site::seed(&Scenario {
+        kind: Kind::Join, entities: 1, commits: 1, members: 1, network: None, network_label: "none".into(),
+        vault_dir: std::env::temp_dir().join("dialog-soak-zz-writes-live"), seed: DEFAULT_SEED,
+    }).await
+}
+
+fn smallest(fields: usize, key: bool, marked: bool) -> Result<(Json, DeductiveRule)> {
+    let mut with = json!({});
+    let mut terms = json!({ "this": var("this") });
+    let mut head = json!({ "with": {} });
+    for name in ["title", "note", "text"].into_iter().take(fields) {
+        with[name] = json!({ "the": format!("it/{name}"), "as": "text:" });
+        head["with"][name] = json!({ "the": format!("sm/{name}"), "as": "text:" });
+        terms[name] = var(name);
+    }
+    if key { head["with"]["key"] = json!({ "the": "sm/key", "as": "text:", "cardinality": "many" }) }
+    let mut when = vec![json!({
+        "assert": { "with": { "log": { "the": { "domain": "hl.x", "keyed": "dictionary" }, "as": "entity:", "cardinality": "many" } } },
+        "where": { "this": { "entity:": "holder:0" }, "log": { "the": var("key"), "is": var("this") } }
+    }), json!({ "assert": { "with": with }, "where": terms })];
+    if marked { when.push(json!({ "assert": { "with": { "is": { "the": "mark/key", "as": "text:" } } }, "where": { "this": var("mark"), "is": var("key") } })) }
+    let rule = compiled(&json!({ "deduce": head, "when": when }))?;
+    Ok((head, rule))
+}
+
+fn told_once(the: &'static str, of: &str, is: Value) -> Save {
+    Save("one", vec![(true, Stored { the, of: of.into(), is, one: true, layer: None })])
+}
+
+#[test]
+fn zz_lists_by_hand() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use dialog_query::{ZZ_APART, ZZ_TAKEN, ConceptQuery, Parameters, Term};
+    let run = async {
+        let _entropy = entropy::seed(DEFAULT_SEED);
+        let text = |it: &str| Value::String(it.into());
+        let item = || Value::Entity(node(1).parse().unwrap());
+        let facts = [("mark/key", "mark:b".to_string(), text("k2")), ("hl.x/k1", "holder:0".into(), item()), ("it/title", node(1), text("t")), ("hl.x/k2", "holder:0".into(), item()), ("mark/key", "mark:a".into(), text("k1"))];
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [0, 1, 3, 4, 2], [1, 2, 3, 0, 4], [2, 0, 4, 1, 3], [0, 4, 2, 3, 1]] {
+            let site = plain_site().await?;
+            let stack = site.branch.stack().perform(&site.operator).await?;
+            let (head, rule) = smallest(1, true, true)?;
+            let pick = |the: &str, this: Json| compiled(&json!({ "deduce": { "with": { "is": { "the": the, "as": "text:" } } },
+                "when": [{ "assert": head, "where": { "this": this, "title": var("title"), "key": var("is") } }, { "assert": "==", "where": { "this": var("this"), "is": if the == "pick/each" { var("this") } else { json!({ "entity:": "newest:one" }) } } }] }));
+            let each = compiled(&json!({ "deduce": { "with": { "is": { "the": "pick/each", "as": "text:" } } }, "when": [{ "assert": head, "where": { "this": var("this"), "title": var("title"), "key": var("is") } }] }))?;
+            for rule in [&rule, &each, &pick("pick/all", var("item"))?] { site.branch.transact(async |to| Ok::<_, CommitError>(to.assert(rule))).perform(&site.operator).await?; }
+            for at in order { let (the, of, is) = facts[at].clone(); told_once(the, &of, is).perform(&stack, &site.operator).await?; }
+            for the in ["pick/each", "pick/all"] {
+                let read = json!({ "assert": { "with": { "is": { "the": the, "as": "text:" } } }, "where": { "this": var("x"), "is": var("v") } });
+                let query = Err(PremiseQuery::new(premises(vec![read])?, ["v"])?);
+                let before = ZZ_TAKEN.load(Relaxed);
+                let mut both = Vec::new();
+                for apart in [false, true] { ZZ_APART.store(apart, Relaxed); both.push(listed(&stack, &site.operator, &query).await?) }
+                println!("KEPT order {order:?} {the} once {:?} apart {:?} taken {} {}", both[0], both[1], ZZ_TAKEN.load(Relaxed) - before, if both[0] == both[1] { "" } else { "OTHER" });
+            }
+            std::fs::remove_dir_all(&site.run_dir)?;
+        }
+        for size in [1, 3, 20, 200, 2000] {
+            for (fields, key) in [(1, true), (2, false), (2, true), (3, false), (3, true)] {
+                let site = plain_site().await?;
+                let (head, rule) = smallest(fields, key, false)?;
+                site.branch.transact(async |to| Ok::<_, CommitError>(to.assert(&rule))).perform(&site.operator).await?;
+                let stack = site.branch.stack().perform(&site.operator).await?;
+                let mut all = Vec::new();
+                for at in 0..size {
+                    for (the, is) in [("it/title", text(&format!("t{}", at % 7))), ("it/note", text(&format!("n{at:0>60}"))), ("it/text", text(&format!("x{at:0>90}")))] {
+                        all.push((true, Stored { the, of: node(at), is, one: true, layer: None }));
+                    }
+                }
+                Save("items", all).perform(&stack, &site.operator).await?;
+                site.branch.transact(async |mut to| {
+                    for at in 0..size {
+                        to = to.assert(AttributeStatement { the: Relation::from(format!("hl.x/k{at:0>5}").parse::<CorpusRelation>().unwrap()), of: "holder:0".parse().unwrap(), is: Value::Entity(node(at).parse().unwrap()), cardinality: Some(Cardinality::One) });
+                    }
+                    Ok::<_, CommitError>(to)
+                }).perform(&site.operator).await?;
+                site.branch.push().perform(&site.operator).await?;
+                for asks in ["all", "this", "title t0", "title none", "note", "key", "key none"] {
+                    let mut terms = Parameters::new();
+                    let names: Vec<String> = head["with"].as_object().unwrap().keys().cloned().collect();
+                    terms.insert("this".into(), Term::var("this"));
+                    for name in &names { terms.insert(name.clone(), Term::var(name.clone())); }
+                    let mut set = |name: &str, is: String| names.iter().any(|it| it == name) && { terms.insert(name.into(), Term::constant(is)); true };
+                    let does = match asks {
+                        "all" => true,
+                        "title t0" => set("title", "t0".into()),
+                        "title none" => set("title", "zz".into()),
+                        "note" => set("note", format!("n{:0>60}", size / 2)),
+                        "key" => set("key", format!("k{:0>5}", size / 2)),
+                        "key none" => set("key", "k9x".into()),
+                        _ => { terms.insert("this".into(), Term::constant(node(size / 2).parse::<Entity>()?)); true }
+                    };
+                    if !does { continue }
+                    let query = Ok((ConceptQuery { predicate: serde_json::from_value(head.clone())?, terms }, names));
+                    let mut said = String::new();
+                    for unshaped in [false, true] {
+                        let mut trips = Vec::new();
+                        for apart in [false, true] {
+                            ZZ_APART.store(apart, Relaxed);
+                            simulation::lockstep(true);
+                            let name = format!("s-{}-{unshaped}-{apart}", asks.replace(' ', "-"));
+                            let (client, env) = match unshaped { true => site.mount(&name).await?, false => site.mount_ahead(&name).await? };
+                            client.pull(Download::MinimalRanges).perform(&env).await?;
+                            let stack = client.stack().perform(&env).await?;
+                            let (rows, spent) = cost(async { listed(&stack, &env, &query).await }).await?;
+                            simulation::lockstep(false);
+                            trips.push((spent.0, spent.1, rows.len()));
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                        }
+                        said += &format!(" {} once {:?} apart {:?} {}", ["ahead", "plain"][usize::from(unshaped)], trips[0], trips[1], match trips[0].0.cmp(&trips[1].0) { std::cmp::Ordering::Greater => "LONG", std::cmp::Ordering::Less => "short", _ => "" });
+                    }
+                    println!("SMALL {size} items {fields} fields key {key} asks {asks} |{said}");
+                }
+                std::fs::remove_dir_all(&site.run_dir)?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build()?.block_on(run)
+}
+
+/// Small bodies over a list, each with what it concludes.
+fn bodies() -> Result<Vec<(&'static str, (Json, DeductiveRule))>> {
+    let read = |the: &str, kind: &str, of: &str, is: &str| json!({ "assert": { "with": { "is": { "the": the, "as": kind } } }, "where": { "this": var(of), "is": var(is) } });
+    let title = || read("it/title", "text:", "this", "title");
+    let link = || [read("it/reply", "entity:", "this", "reply"), read("it/title", "text:", "reply", "name")];
+    let near = json!({ "assert": { "with": { "a": { "the": "it/title", "as": "text:" }, "b": { "the": "it/note", "as": "text:", "optional": true } } }, "where": { "this": var("this"), "a": var("title"), "b": var("other") } });
+    let mark = json!({ "assert": { "with": { "is": { "the": "it/title", "as": "text:", "cardinality": "many" } } }, "where": { "this": var("this"), "is": var("any") } });
+    let mut all = Vec::new();
+    for (says, held, more, fields) in [
+        ("title-key", true, vec![title()], vec!["title", "key"]),
+        ("title-of", false, vec![title()], vec!["title", "of"]),
+        ("optional-beside", true, vec![near.clone()], vec!["title", "key"]),
+        ("optional-beside-of", false, vec![near], vec!["title", "of"]),
+        ("link-name", true, link().into(), vec!["reply", "name"]),
+        ("link-name-key", true, link().into(), vec!["reply", "name", "key"]),
+        ("name-key", true, link().into(), vec!["name", "key"]),
+        ("title-link-name", true, [vec![title()], link().into()].concat(), vec!["title", "reply", "name"]),
+        ("title-link-name-of", false, [vec![title()], link().into()].concat(), vec!["title", "reply", "name"]),
+        ("title-many-beside", true, vec![title(), mark], vec!["title", "key"]),
+    ] {
+        let mut when = vec![json!({
+            "assert": { "with": { "log": { "the": { "domain": "hl.x", "keyed": "dictionary" }, "as": "entity:", "cardinality": "many" } } },
+            "where": { "this": if held { json!({ "entity:": "holder:0" }) } else { var("of") }, "log": { "the": var("key"), "is": var("this") } }
+        })];
+        when.extend(more);
+        let mut head = json!({ "with": {} });
+        for name in fields {
+            head["with"][name] = json!({ "the": format!("sm/{name}"), "as": if matches!(name, "reply" | "of") { "entity:" } else { "text:" }, "cardinality": if matches!(name, "key" | "of") { "many" } else { "one" } });
+        }
+        let rule = compiled(&json!({ "deduce": head, "when": when }))?;
+        all.push((says, (head, rule)));
+    }
+    Ok(all)
+}
+
+#[test]
+fn zz_lists_bodies() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use dialog_query::{ZZ_APART, ConceptQuery, Parameters, Term};
+    let run = async {
+        let _entropy = entropy::seed(DEFAULT_SEED);
+        let text = |it: &str| Value::String(it.into());
+        for size in [1, 3, 8, 14, 20, 30, 45, 70, 100, 150, 200, 400, 800, 2000] {
+            for (fields, key) in bodies()? {
+                let site = plain_site().await?;
+                let (head, rule) = key;
+                site.branch.transact(async |to| Ok::<_, CommitError>(to.assert(&rule))).perform(&site.operator).await?;
+                let stack = site.branch.stack().perform(&site.operator).await?;
+                let mut all = Vec::new();
+                let person = |at: usize| Value::Entity(node(size + at % 9).parse().unwrap());
+                for at in 0..size {
+                    for (the, is) in [("it/reply", person(at)), ("it/title", text(&format!("t{}", at % 7))), ("it/note", text(&format!("n{at:0>60}"))), ("it/text", text(&format!("x{at:0>90}")))] {
+                        all.push((true, Stored { the, of: node(at), is, one: true, layer: None }));
+                    }
+                }
+                for at in size..size + 9 { all.push((true, Stored { the: "it/title", of: node(at), is: text(&format!("t{}", at % 7)), one: true, layer: None })) }
+                Save("items", all).perform(&stack, &site.operator).await?;
+                site.branch.transact(async |mut to| {
+                    for at in 0..size {
+                        to = to.assert(AttributeStatement { the: Relation::from(format!("hl.x/k{at:0>5}").parse::<CorpusRelation>().unwrap()), of: "holder:0".parse().unwrap(), is: Value::Entity(node(at).parse().unwrap()), cardinality: Some(Cardinality::One) });
+                    }
+                    Ok::<_, CommitError>(to)
+                }).perform(&site.operator).await?;
+                site.branch.push().perform(&site.operator).await?;
+                for asks in ["all", "this", "title t0", "name", "key"] {
+                    let mut terms = Parameters::new();
+                    let names: Vec<String> = head["with"].as_object().unwrap().keys().cloned().collect();
+                    terms.insert("this".into(), Term::var("this"));
+                    for name in &names { terms.insert(name.clone(), Term::var(name.clone())); }
+                    let mut set = |name: &str, is: String| names.iter().any(|it| it == name) && { terms.insert(name.into(), Term::constant(is)); true };
+                    let does = match asks {
+                        "all" => true,
+                        "title t0" => set("title", "t0".into()),
+                        "name" => set("name", "t1".into()),
+                        "note" => set("note", format!("n{:0>60}", size / 2)),
+                        "key" => set("key", format!("k{:0>5}", size / 2)),
+                        "key none" => set("key", "k9x".into()),
+                        _ => { terms.insert("this".into(), Term::constant(node(size / 2).parse::<Entity>()?)); true }
+                    };
+                    if !does { continue }
+                    let query = Ok((ConceptQuery { predicate: serde_json::from_value(head.clone())?, terms }, names));
+                    let mut said = String::new();
+                    for unshaped in [false, true] {
+                        let mut trips = Vec::new();
+                        for apart in [false, true] {
+                            ZZ_APART.store(apart, Relaxed);
+                            simulation::lockstep(true);
+                            let name = format!("s-{}-{unshaped}-{apart}", asks.replace(' ', "-"));
+                            let (client, env) = match unshaped { true => site.mount(&name).await?, false => site.mount_ahead(&name).await? };
+                            client.pull(Download::MinimalRanges).perform(&env).await?;
+                            let stack = client.stack().perform(&env).await?;
+                            let (rows, spent) = cost(async { listed(&stack, &env, &query).await }).await?;
+                            simulation::lockstep(false);
+                            trips.push((spent.0, spent.1, rows.len()));
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                        }
+                        said += &format!(" {} once {:?} apart {:?} {}", ["ahead", "plain"][usize::from(unshaped)], trips[0], trips[1], match trips[0].0.cmp(&trips[1].0) { std::cmp::Ordering::Greater => "LONG", std::cmp::Ordering::Less => "short", _ => "" });
+                    }
+                    println!("BODY {size} items {fields} asks {asks} |{said}");
+                }
+                std::fs::remove_dir_all(&site.run_dir)?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build()?.block_on(run)
+}

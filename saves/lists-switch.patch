@@ -1,0 +1,43 @@
+diff --git a/rust/dialog-query/src/concept/query.rs b/rust/dialog-query/src/concept/query.rs
+index b2f60c25e..5c1fbd66d 100644
+--- a/rust/dialog-query/src/concept/query.rs
++++ b/rust/dialog-query/src/concept/query.rs
+@@ -262,7 +262,7 @@ fn once_each<'a>(results: impl Selection + 'a, repeats: Repeats) -> Pin<Box<dyn
+                 }
+                 hash_map::Entry::Occupied(place) => {
+                     let held = &mut kept[*place.get()];
+-                    if result.newest() > held.newest() {
++                    if (result.newest() > held.newest()) != crate::ZZ_OLDEST.load(std::sync::atomic::Ordering::Relaxed) {
+                         *held = result;
+                     }
+                 }
+@@ -2990,7 +2990,13 @@ impl ConceptQuery {
+         if self.predicate.attribute_field().is_some() || rule.single_valued() {
+             Some(None)
+         } else {
+-            rule.repeats().map(Some)
++            use std::sync::atomic::Ordering::Relaxed;
++            if crate::ZZ_APART.load(Relaxed) {
++                return None;
++            }
++            let repeats = rule.repeats();
++            crate::ZZ_TAKEN.fetch_add(u64::from(repeats.is_some()), Relaxed);
++            repeats.map(Some)
+         }
+     }
+ 
+diff --git a/rust/dialog-query/src/lib.rs b/rust/dialog-query/src/lib.rs
+index 6c1422bd6..957438e50 100644
+--- a/rust/dialog-query/src/lib.rs
++++ b/rust/dialog-query/src/lib.rs
+@@ -281,3 +281,10 @@ pub use dialog_capability::Provider;
+ pub use dialog_common::ConditionalSync;
+ pub use dialog_effects::archive;
+ pub use dialog_macros::{Attribute, Concept, Formula};
++
++/// Review only: turns the evaluation once for a list off, and counts it.
++pub static ZZ_APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++/// Review only.
++pub static ZZ_TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++/// Review only: keeps the wrong one of rows that repeat, to try the test.
++pub static ZZ_OLDEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
