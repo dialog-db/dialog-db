@@ -383,6 +383,8 @@ mod one_identity;
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "one_text.rs"]
+mod one_text;
 #[path = "opened_again.rs"]
 mod opened_again;
 #[path = "option_select.rs"]
@@ -504,6 +506,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "saved_again.rs"]
+mod saved_again;
 #[path = "select_orders.rs"]
 mod select_orders;
 #[path = "select_trips.rs"]

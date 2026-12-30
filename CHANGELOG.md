@@ -1763,6 +1763,43 @@ variable is no part of it.
   stored one. What an unreleased build of 0.6 stored answers as it did until its
   text is applied again.
 
+### A macro saved again stands whole beside a retraction it did not see
+
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2165](https://github.com/dialog-db/dialog-db/issues/2165).
+
+A program that saves a rule about syntax through the Rust API writes it each
+time, and now writes it whole, as it writes every other rule. It used to leave
+out the body when it held the rule already, so where another device had retracted
+all of the rule meanwhile, as older releases do, the two came together as a rule
+with no body, which answers nothing.
+
+What this changes for you:
+
+- A macro saved again from Rust on one device while another uninstalls it, or
+  retracts all of its facts, stands on both after they sync, and expands. A text
+  applied again unchanged saves nothing
+  ([#2368](https://github.com/dialog-db/dialog-db/pull/2368)), so there the
+  retraction holds.
+- A macro counts from the first write of its body that still stands, so saving
+  it again makes it no newer than it was. Uninstalling a macro keeps its body,
+  so one installed again after that counts from before it was uninstalled.
+- Saving a stored macro again from Rust writes one more fact than it did.
+
+Why: a retraction takes out only what it saw. What the save adds has to be
+enough for the rule to stand on.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older build of 0.6 reads the macros this one
+  saves. It counts the age of a macro from its last save, and this one from the
+  first. So of two macros that cannot stand together, one of them saved more than
+  once, the two builds may set aside different ones until both are upgraded.
+- An older build that saves a macro again still leaves out its body, so what it
+  saves can still lose it to a retraction elsewhere until it is upgraded.
+- A macro that already lost its body gives nothing until a program that has it
+  saves it again.
+
 ### A row that is a quoted form is answered alike by every program
 
 [#2268](https://github.com/dialog-db/dialog-db/pull/2268), for [#2226](https://github.com/dialog-db/dialog-db/issues/2226).
@@ -1888,6 +1925,38 @@ What this changes for you:
   a quoted form, `'(count ?t)`, stays the form that is written.
 
 Why: a fold that nothing works out was shown as its own text.
+
+### One rule text is one stored rule, whatever the program knows
+
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2415](https://github.com/dialog-db/dialog-db/issues/2415).
+
+A rule that places what another rule builds, `{:got ?v}` of a `?v` that is a
+list, was stored in one form by a program that knew the other rule and in another
+by a program that did not. So the same text, submitted again by a program started
+again or on another device, left two rules, and to uninstall one left the answer
+of the other. Both programs now store it as the ordinary rule it is.
+
+What this changes for you:
+
+- A rule with no list, set or count of its own is stored the same whichever rules
+  the program has seen. So is one that holds one, or a page, and reads a form
+  after a backtick that another rule builds.
+- Any other rule that holds a list, a set or a count is stored as before.
+- `(rule (deduce (_ :list/read {:got ?v})) …)`, a rule that concludes of no
+  entity and builds no list, set, count or page of its own, is refused by every
+  program. One that knew the rule it reads took it.
+
+Why: a rule's identity follows from its text and the concepts in scope, so that
+one rule is one everywhere.
+
+#### Compatibility and migration
+
+- No release has stored the other form. One that an unreleased build stored goes
+  on answering beside the new one: uninstall it by its own `rule:…` name.
+- A page stored by an unreleased build that hands on another rule's markup,
+  `{:html ?h}`, or reads a form after a backtick, is answered whole on other
+  devices and not drawn, until its text is submitted again.
 
 ### A count on a page counts what a list beside it finds no value for
 
