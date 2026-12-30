@@ -110,13 +110,19 @@ fn way_as_written(written: &Syntax, read: &Syntax, inside: Path) -> Path {
 }
 
 /// Each rule `form` stands for, resolved by `resolve`, beside the core forms
-/// they are of, or what each is refused for.
+/// they are of, or what each is refused for. A `deduce` whose conclusions are
+/// not of one body stands for several ([`resolve::apart`]).
 fn resolved(
     form: &Syntax,
     words: &Words,
+    relations: &Relations,
+    judged: Judged,
     resolve: impl Fn(&Core) -> Result<resolve::Resolved, Refusals>,
 ) -> Result<(Vec<resolve::Resolved>, Vec<Core>), Refusals> {
-    let cores = words.expand_all(form)?;
+    let written = words.expand_all(form)?;
+    let cores: Vec<Core> = (written.iter())
+        .flat_map(|core| resolve::apart(core, relations, judged))
+        .collect();
     let mut resolved = Vec::new();
     let mut refused = Vec::new();
     for core in &cores {
@@ -1623,7 +1629,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if let Some(lifted) = folds.get(&at) {
             let mut laid: Vec<Syntax> = Vec::new();
             for rule in lifted {
-                match resolved(rule, words, |core| {
+                match resolved(rule, words, relations, judged, |core| {
                     resolve::resolve_whole(core, relations, judged)
                 }) {
                     Ok((resolved, _)) => {
@@ -1672,7 +1678,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         }
         // A form may stand for several rules, each its primitive form,
         // and each said to be the form's.
-        match resolved(tree, words, |core| {
+        match resolved(tree, words, relations, judged, |core| {
             resolve::resolve_written_whole(core, relations, judged)
         }) {
             Ok((resolved, _)) if resolved.is_empty() => {
