@@ -558,6 +558,9 @@ where
         // candidate passes without being read. (The bulk read above binds
         // layers alone, so it reads by no other value of a candidate.)
         let checks = inner.slot_checks();
+        let asked = candidates.len();
+        let readable = move |candidate: &Match| checks.iter().all(|check| check.admits(candidate));
+        let unread = candidates.iter().filter(|it| !readable(it)).count();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
         // Box both streams: `Plan::Negate` calls back into
@@ -567,8 +570,7 @@ where
         let seeds: Pin<Box<dyn Selection + 'a>> =
             Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
                 candidate.share();
-                let readable = checks.iter().all(|check| check.admits(&candidate));
-                let seed = readable.then(|| candidate.clone());
+                let seed = readable(&candidate).then(|| candidate.clone());
                 let caller = Arc::new(candidate);
                 kept.lock().expect("negation lock").push(caller.clone());
                 Some(Ok(seed?.within(caller)))
@@ -581,6 +583,11 @@ where
             let mut result = result;
             if let Some(caller) = result.take_caller() {
                 matched.insert(Arc::as_ptr(&caller) as usize);
+            }
+            // One match settles a candidate. Once each has its own, no other
+            // is waited for.
+            if matched.len() + unread == asked {
+                break;
             }
         }
         let callers = mem::take(&mut *callers.lock().expect("negation lock"));

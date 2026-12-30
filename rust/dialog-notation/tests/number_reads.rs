@@ -402,3 +402,92 @@ async fn it_finds_a_number_past_the_floats_as_it_is_written() -> Result<()> {
     }
     Ok(())
 }
+
+/// A live query with an `unless` that many facts match follows them all, though
+/// the first match settles it: it answers once the last of them is gone, in
+/// whatever order they go, and not before.
+#[dialog_common::test]
+async fn it_follows_every_match_of_an_unless() -> Result<()> {
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2]] {
+        for among in ["_", "?q"] {
+            let mut notebook = Notebook::open().await?;
+            let claims = "(concept :a/int :the nb.a/n :as integer) (concept :a/all :the nb.a/n :as any)\n\
+                 (concept :a/go :the nb.a/go :as entity)";
+            let numbers = ["4", "4.1", "4.5", "4.9"];
+            let mut told = vec![claims.to_string(), "(assert (p:go :a/go q:0))".into()];
+            // `?q` is the one thing asked about, and `_` any.
+            let of = |at: usize| match among {
+                "_" => format!("q:{at}"),
+                _ => "q:0".to_string(),
+            };
+            for (at, number) in numbers.iter().enumerate() {
+                told.push(format!("(assert ({} :a/all* {number}))", of(at)));
+            }
+            for each in told {
+                let (_, said) = notebook.submit(&each).await?;
+                assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+            }
+            let select = format!("(select (?p :a/go ?q) (unless ({among} :a/int* 4)))");
+            let query = notebook.select(&select)?;
+            let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+            // Keeps the rule that a select of facts is reported by in place.
+            let _standing = Live::over(stack.clone()).standing(&query)?;
+            let mut held = stack.subscription(query.select.clone());
+            held.poll(&notebook.operator).await?;
+            assert_eq!(held.results().len(), 0, "{select}");
+            for (gone, at) in order.into_iter().enumerate() {
+                let retract = format!("(retract ({} :a/all* {}))", of(at), numbers[at]);
+                notebook.submit(&retract).await?;
+                held.poll(&notebook.operator).await?;
+                let expected = usize::from(gone == 3);
+                assert_eq!(held.results().len(), expected, "{select} {order:?} {gone}");
+                assert_eq!(
+                    notebook.submit(&select).await?.0.len(),
+                    expected,
+                    "{select}"
+                );
+            }
+            notebook.submit("(assert (q:0 :a/all* 4.2))").await?;
+            held.poll(&notebook.operator).await?;
+            assert_eq!(held.results().len(), 0, "{select}: a match comes back");
+        }
+    }
+    Ok(())
+}
+
+/// The same where two rules give what the `unless` reads: it answers once
+/// neither gives anything, whichever is the last to.
+#[dialog_common::test]
+async fn it_follows_both_rules_an_unless_reads() -> Result<()> {
+    for order in [["x", "y"], ["y", "x"]] {
+        let mut notebook = Notebook::open().await?;
+        let document = "(concept :a/x :the nb.a/x :as integer) (concept :a/y :the nb.a/y :as integer)\n\
+             (concept :a/go :the nb.a/go :as boolean) (concept :a/out :the nb.a/out :as integer)\n\
+             (rule (deduce (?p :a/out ?v)) (?p :a/x ?v))\n\
+             (rule (deduce (?p :a/out ?v)) (?p :a/y ?v))\n\
+             (assert (p:0 :a/go true)) (assert (p:0 :a/x 4)) (assert (p:1 :a/y 4))";
+        let (_, said) = notebook.submit(document).await?;
+        assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+        let select = "(select (?p :a/go true) (unless (_ :a/out* 4)))";
+        let query = notebook.select(select)?;
+        let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+        // Keeps the rule that a select of facts is reported by in place.
+        let _standing = Live::over(stack.clone()).standing(&query)?;
+        let mut held = stack.subscription(query.select.clone());
+        held.poll(&notebook.operator).await?;
+        assert_eq!(held.results().len(), 0);
+        for (gone, field) in order.into_iter().enumerate() {
+            let of = usize::from(field == "y");
+            notebook
+                .submit(&format!("(retract (p:{of} :a/{field} 4))"))
+                .await?;
+            held.poll(&notebook.operator).await?;
+            assert_eq!(held.results().len(), gone, "{order:?}: {field} is gone");
+            assert_eq!(notebook.submit(select).await?.0.len(), gone, "{order:?}");
+        }
+        notebook.submit("(assert (p:1 :a/y 4))").await?;
+        held.poll(&notebook.operator).await?;
+        assert_eq!(held.results().len(), 0, "{order:?}: a match comes back");
+    }
+    Ok(())
+}

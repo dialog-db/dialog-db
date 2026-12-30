@@ -13252,6 +13252,9 @@ What this changes for you:
   cardinality one its cell is read, to see which value wins, and the trips grow
   with the rows: 4 for 1,000 entities that hold a fraction of 4, and 48 for
   16,000, as in 0.5.0.
+- **An `unless` stops at the first match** of each row it is asked for, and
+  waits for no other. Over 16,000 fractions of 4, `(unless (_ :n/i* 4))` reads
+  one block of them, where it would read them all.
 - **A read over several layers** goes on in the layers that have answered while
   it waits for the others, and takes fewer round trips for it.
 
