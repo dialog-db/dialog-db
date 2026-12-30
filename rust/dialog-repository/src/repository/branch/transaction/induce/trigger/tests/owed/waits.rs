@@ -153,6 +153,62 @@ async fn lands<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     Ok(())
 }
 
+/// A rule with no trigger that waits for a layer writes, once that is back, for
+/// what came to hold meanwhile and for nothing else: what it wrote before, and
+/// someone took away since, stays away.
+async fn with_no_trigger<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": text("log/seen", None) } },
+        "when": [
+            {
+                "assert": { "with": { "done": text("cmd/done", None) } },
+                "where": { "this": var("this"), "done": var("done") }
+            },
+            {
+                "assert": { "with": { "title": text("doc/title", None) } },
+                "where": { "this": var("this"), "title": var("seen") }
+            }
+        ]
+    }))?;
+    for (case, faults) in [
+        ("here", vec![]),
+        ("away", vec![(root(&minted), Fault::Away)]),
+        ("absent", vec![(root(&minted), Fault::Absent)]),
+    ] {
+        let branch = holding(&repo, &operator, case, vec![rule.clone()], &minted).await?;
+        stacked!(branch, &operator, done(&["doc:1"])?);
+        // This takes the row away again, as a person would.
+        let fires = fired(&branch, &operator).await?;
+        assert_eq!(fires, [row("doc:1", "a")], "{case}: before");
+        for changes in [
+            done(&["doc:2"])?,
+            note("doc:7")?,
+            done(&["doc:3"])?,
+            gone("doc:3")?,
+        ] {
+            let before = branch.revision();
+            commit_without(&repo, &operator, case, &faults, changes).await?;
+            branch.refresh(&operator).await?;
+            assert_ne!(branch.revision(), before, "{case}: it landed");
+        }
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        let mut fires = fired(&branch, &operator).await?;
+        fires.extend(after_two(&branch, &operator).await?);
+        // Where nothing was away it fired for `doc:3` while that was done.
+        let mut once = vec![row("doc:2", "a")];
+        if faults.is_empty() {
+            once.push(row("doc:3", "a"));
+        }
+        assert_eq!(fires, once, "{case}");
+        assert_eq!(waiting(&repo, &operator, case, &[]).await?, [], "{case}");
+    }
+    Ok(())
+}
+
 /// An effect that reads the primary alone and writes into a layer that is away
 /// waits for it too: the save lands, and the effect writes there once the
 /// layer is back.
@@ -2140,6 +2196,9 @@ on_both_providers! {
     settles:
         it_saves_a_value_a_rule_concludes_from_a_layer_that_is_away_on_a_volatile_replica,
         it_saves_a_value_a_rule_concludes_from_a_layer_that_is_away_on_a_filesystem_replica;
+    with_no_trigger:
+        it_writes_once_for_what_held_while_a_layer_was_away_on_a_volatile_replica,
+        it_writes_once_for_what_held_while_a_layer_was_away_on_a_filesystem_replica;
     in_turn:
         it_fires_what_reads_and_leaves_what_does_not_on_a_volatile_replica,
         it_fires_what_reads_and_leaves_what_does_not_on_a_filesystem_replica;
