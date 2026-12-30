@@ -389,6 +389,7 @@ impl<'a, E: Writer> Session<'a, E> {
         let fired = Fired {
             binding: binding.binding,
             data: binding.reads.iter().map(|read| typed.read(read)).collect(),
+            command: binding.command.clone(),
         };
         if let Some(value) = &typed.value {
             self.page.typed.insert(id, value.clone());
@@ -486,6 +487,7 @@ impl<'a, E: Writer> Session<'a, E> {
                 .iter()
                 .map(|read| Typed::control("title", title, time).read(read))
                 .collect(),
+            command: None,
         })
     }
 
@@ -2243,6 +2245,7 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
     let gone = Fired {
         binding: checkbox.binding,
         data: Vec::new(),
+        command: None,
     };
     let refused = at.host.fire(at.page.at(), &gone, &env).await;
     let error = refused.expect_err("an event of a gone element");
@@ -2261,6 +2264,7 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
     let elsewhere = Fired {
         binding: edit.binding,
         data: Vec::new(),
+        command: None,
     };
     let error = at
         .host
@@ -2285,6 +2289,7 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
     let read = Fired {
         binding: edit.binding,
         data: vec![Datum::Text("memory:review".into())],
+        command: None,
     };
     let error = at
         .host
@@ -2315,6 +2320,7 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
     let silent = Fired {
         binding: over.binding,
         data: Vec::new(),
+        command: None,
     };
     let error = at
         .host
@@ -2710,6 +2716,7 @@ async fn it_starts_the_stream_again_where_a_control_cannot_be_put_back() -> Resu
             &Fired {
                 binding: binding.binding,
                 data: Vec::new(),
+                command: None,
             },
             &env,
         )
@@ -2749,6 +2756,7 @@ async fn it_refuses_an_event_from_a_page_that_is_behind() -> Result<()> {
     let fired = Fired {
         binding: toggle.binding,
         data: Vec::new(),
+        command: None,
     };
     let revision = at.host.branch().revision();
     let session = at.session().await?;
@@ -2872,6 +2880,7 @@ async fn it_starts_a_stream_again_past_its_limit_once() -> Result<()> {
             .iter()
             .map(|read| Typed::control("title", "Milk", 1.0).read(read))
             .collect(),
+        command: None,
     };
     at.host.fire(held, &fired, &env).await?;
     let second = at.host.nonce();
@@ -2896,6 +2905,77 @@ async fn it_starts_a_stream_again_past_its_limit_once() -> Result<()> {
     ensure!(at.todos()?.len() == 1, "the new stream draws the todo");
     ensure!(at.host.step(&env).await?.is_empty());
     ensure!(at.host.nonce() == second, "started again once");
+    Ok(())
+}
+
+/// A host that stopped, as a browser stops an idle worker, and one that
+/// starts in its place under another stream: an edit the page fires before it
+/// heard of that is made once, to its own record, though every binding has
+/// another number by then. One of a record that is gone, and one that says
+/// only its number, are refused as of another stream, and nothing is written.
+#[dialog_common::test]
+async fn it_takes_an_edit_fired_while_its_host_was_stopped() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let gone = at.add("Bread", 1.0).await?;
+    let milk = at.add("Milk", 2.0).await?;
+    let eggs = at.add("Eggs", 3.0).await?;
+    let held = at.page.at();
+    let typed = |at: &Session<'_, _>, item: &str, title: &str| -> Result<Fired> {
+        let row = at.page.row("todo", "data-item", item)?;
+        let binding = at.page.binding(at.page.find(Some(row), "title")?)?;
+        Ok(Fired {
+            binding: binding.binding,
+            data: vec![Datum::Text(title.into())],
+            command: binding.command,
+        })
+    };
+    let to_milk = typed(&at, &milk, "Oat milk")?;
+    let to_gone = typed(&at, &gone, "Rye bread")?;
+    let unsaid = Fired {
+        command: None,
+        ..to_milk.clone()
+    };
+
+    // The bread is removed, the host stops, and another one draws the rest.
+    at.on_todo(&gone, "remove", &Typed::default()).await?;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, false, &env).await?;
+    ensure!(at.host.nonce() != held.nonce, "another stream");
+    let row = at.page.row("todo", "data-item", &milk)?;
+    let now = at.page.binding(at.page.find(Some(row), "title")?)?;
+    ensure!(now.binding != to_milk.binding, "under another number");
+
+    for refused in [&to_gone, &unsaid] {
+        let revision = at.host.branch().revision();
+        let done = at.host.fire(held, refused, &env).await;
+        let error = done.as_ref().expect_err("refused");
+        ensure!(
+            matches!(
+                error.downcast_ref::<HostError>(),
+                Some(HostError::Stream { .. })
+            ),
+            "{error}"
+        );
+        ensure!(at.host.branch().revision() == revision, "nothing written");
+    }
+
+    let done = at.host.fire(held, &to_milk, &env).await;
+    ensure!(done.is_ok(), "{done:?}");
+    let (answered, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none() && answered.from == 0, "the whole stream");
+    at.page.take(&answered)?;
+    let titles: BTreeMap<_, _> = at
+        .todos()?
+        .into_iter()
+        .map(|todo| (todo.item, todo.title))
+        .collect();
+    assert_eq!(
+        titles,
+        BTreeMap::from([(milk, "Oat milk".into()), (eggs, "Eggs".into())])
+    );
     Ok(())
 }
 

@@ -2223,6 +2223,36 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### An edit made while a view's host was stopped is saved by the next one
+
+[#2551](https://github.com/dialog-db/dialog-db/pull/2551), for [#2546](https://github.com/dialog-db/dialog-db/issues/2546).
+
+An event a page sends now says what it posts. A host that started in another's place,
+as after a browser stopped an idle service worker, saves it where one of its rows posts
+exactly the same: the same command, record and values. Before, it was refused and lost.
+
+What this changes for you:
+
+- `Fired` has a new field, `command`, which `applier.js` fills from the binding. Code
+  that builds a `Fired` names it: `None` where nothing is known.
+- `HtmlMount::posting` gives the binding that posts what an event says. A host that keeps
+  streams asks it for an event of another stream, before it refuses.
+- A control keeps what it holds while its event waits to be sent, though the host's
+  stream starts over.
+- An event whose answer was lost may have been done. The same one done again, where it
+  says nothing the person entered (`move up`, a bare toggle), is refused by a new
+  stream, and the page is shown how things are.
+- `connect` clears what it said when the person does something more, not when an event
+  that already waited is sent, so a refusal can be read.
+
+Why: an edit made after a pause was lost where 0.5 saves it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. The wire's version stays 5: a host from before
+  ignores `command` and refuses as it did, and an event without one is refused by its
+  stream as before.
+
 ### Breaking: a number a rule concludes is of its claim's type
 
 [#1937](https://github.com/dialog-db/dialog-db/pull/1937).

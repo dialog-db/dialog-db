@@ -1394,6 +1394,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let command = one.html.fired(&dialog_html::Fired {
         binding: rename.binding,
         data,
+        command: None,
     })?;
     assert_eq!(
         command.text()?,
