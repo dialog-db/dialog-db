@@ -10,6 +10,7 @@ use dialog_repository::{
 };
 use sha2::{Digest as _, Sha256};
 
+use crate::route;
 use crate::store::{ReadError, defines, facts, library_runs, naming, space};
 use crate::{Kept, Note, Origin, Outcome, cell, convert, moved};
 
@@ -236,6 +237,29 @@ async fn attempt<E: MigrateEnv + Reader>(
                 continue;
             }
         };
+        if matches!(of, Origin::Route(_)) {
+            // The text needs `:page/path`, which the library may not declare.
+            let Some((page, path)) = route::fact(text) else {
+                let kept = Kept::Refused { said: text.into() };
+                said.extend(Mark::kept(&of, &kept));
+                entries.push(Entry {
+                    of,
+                    became: Err(kept),
+                });
+                continue;
+            };
+            let mark = Mark::converted(&of, text);
+            // One converted before may have been taken away since.
+            if !mark.as_ref().is_some_and(|mark| marks.contains(mark)) {
+                transaction = transaction.assert(PagePath { page, path });
+            }
+            said.extend(mark);
+            entries.push(Entry {
+                of,
+                became: Ok(converted.notes.clone()),
+            });
+            continue;
+        }
         let forms = match of {
             Origin::Cell(_) => cell::live(text).join("\n"),
             _ => text.to_string(),
@@ -421,7 +445,8 @@ impl Mark {
             Origin::Concept(address)
             | Origin::Command(address)
             | Origin::Rule(address)
-            | Origin::Cell(address) => (address, String::new()),
+            | Origin::Cell(address)
+            | Origin::Route(address) => (address, String::new()),
         };
         Some(Self {
             of: address.parse().ok()?,
@@ -503,6 +528,24 @@ impl Statement for Naming {
     fn retract(self, update: &mut impl Update) {
         let Fact { the, of, is } = self.0;
         update.dissociate(the, of, is);
+    }
+}
+
+/// A path that opens a page. A page may have several.
+struct PagePath {
+    page: Entity,
+    path: Value,
+}
+
+impl Statement for PagePath {
+    fn assert(self, update: &mut impl Update) {
+        let the = relation(route::DOMAIN, route::PATH);
+        update.associate(the, self.page, self.path, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let the = relation(route::DOMAIN, route::PATH);
+        update.dissociate(the, self.page, self.path);
     }
 }
 

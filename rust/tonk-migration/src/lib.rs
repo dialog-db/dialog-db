@@ -17,6 +17,7 @@ mod concept;
 mod html;
 mod migrate;
 mod names;
+mod route;
 mod store;
 mod view;
 
@@ -63,6 +64,9 @@ pub struct Space {
     pub views: BTreeMap<String, View>,
     /// The notebook blocks that hold a cell, by the block's address.
     pub cells: BTreeMap<String, Cell>,
+    /// Every entity with `xyz.tonk.route/path` and `xyz.tonk.route/concept`,
+    /// by its address.
+    pub routes: BTreeMap<String, Route>,
 }
 
 /// A concept or a command.
@@ -147,6 +151,18 @@ pub struct Cell {
     pub source: String,
 }
 
+/// A route: the page a path opens.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    /// `xyz.tonk.route/path`: `/space/{id}/{*rest}`.
+    pub path: String,
+    /// `xyz.tonk.route/concept`: the address of the concept its page shows.
+    pub page: String,
+    /// Whether tonk's library of 0.5 has it.
+    pub library: bool,
+}
+
 /// What an [`Outcome`] is of.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -161,6 +177,8 @@ pub enum Origin {
     View(String, String),
     /// A cell, by its block's address.
     Cell(String),
+    /// A route, by its address.
+    Route(String),
 }
 
 /// What became of one thing the space holds.
@@ -271,6 +289,7 @@ impl fmt::Display for Origin {
             Origin::Rule(of) => write!(f, "the rule {of}"),
             Origin::View(of, facet) => write!(f, "the view {facet} of {of}"),
             Origin::Cell(of) => write!(f, "the cell {of}"),
+            Origin::Route(of) => write!(f, "the route {of}"),
         }
     }
 }
@@ -295,6 +314,10 @@ pub fn moved(space: &Space) -> BTreeMap<String, String> {
 /// A cell is a fence of a notebook that asks. One that writes is kept: 0.5
 /// shows it and never runs it.
 ///
+/// A route becomes a path of its page, `(assert (:notes/page :page/path*
+/// '[:notes (text ?entity)]))`, where `:page/path` is `router.dialog/path`.
+/// What 0.5 stored of it stays.
+///
 /// A rule that reads no command is not here: Dialog's own migration moves
 /// it as it is stored. One that names a definition as a value, a shortcut for
 /// a command, is: what it names has another address in 0.6, `:xyz.pets/feed`.
@@ -312,6 +335,7 @@ pub fn convert(space: &Space) -> Vec<Outcome> {
     let mut out = concept::outcomes(space, &names, &naming);
     out.extend(view::outcomes(space, &names));
     out.extend(cell::outcomes(space, &names));
+    out.extend(route::outcomes(space, &names));
     // What is neither of these is a rule that does not decode.
     let rules = space.unreadable.iter().filter(|(address, _)| {
         !space.concepts.contains_key(*address)

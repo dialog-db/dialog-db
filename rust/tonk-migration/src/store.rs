@@ -20,7 +20,7 @@ use crate::names::{address_now, hashed};
 use crate::{Cell, Rule, Space};
 
 /// Every domain a definition of 0.5 has a fact in.
-const DOMAINS: [&str; 13] = [
+const DOMAINS: [&str; 14] = [
     "db.name",
     "db.meta",
     "db.concept.with",
@@ -34,6 +34,7 @@ const DOMAINS: [&str; 13] = [
     "xyz.tonk.view.style",
     "xyz.tonk.view.font",
     "xyz.tonk.notebook.block",
+    "xyz.tonk.route",
 ];
 
 /// The domains whose facts define or record: Dialog's, tonk's definitions, and
@@ -58,6 +59,8 @@ struct Library {
     /// Each facet of its views, by the concept's address: the start of the
     /// SHA-256 of its text, in hex.
     views: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// The paths of its routes.
+    routes: BTreeSet<String>,
 }
 
 impl Library {
@@ -360,6 +363,12 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
             {
                 space.cells.insert(of, Cell { source });
             }
+            ("xyz.tonk.route", "path", Value::String(is)) => {
+                space.routes.entry(of).or_default().path = is;
+            }
+            ("xyz.tonk.route", "concept", Value::Entity(is)) => {
+                space.routes.entry(of).or_default().page = is.to_string();
+            }
             _ => {}
         }
     }
@@ -394,6 +403,17 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
         .filter(|rule| library.running(rule))
         .cloned()
         .collect();
+    // One that lacks a half opened no page.
+    let routes = &mut space.routes;
+    routes.retain(|_, route| !route.path.is_empty() && !route.page.is_empty());
+    for route in routes.values_mut() {
+        // It names its page by one that a person has too, or by its name of
+        // 0.6 after an earlier run.
+        let of_the_library = library.definitions.contains(&route.page)
+            || route.page.starts_with("tonk:")
+            || route.page.starts_with("xyz.tonk");
+        route.library = of_the_library && library.routes.contains(&route.path);
+    }
     space.library = library.definitions;
     space.library.extend(own);
     space.library.extend(same);

@@ -182,7 +182,7 @@ async fn it_brings_a_whole_space_over() -> Result<()> {
     let main = garden.branch("main").await?;
     let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
 
-    assert_eq!(report.entries.len(), 15, "{:?}", report.entries);
+    assert_eq!(report.entries.len(), 19, "{:?}", report.entries);
     assert_eq!(
         kept(&report),
         [
@@ -437,12 +437,13 @@ async fn it_says_what_a_view_goes_without() -> Result<()> {
     Ok(())
 }
 
-/// A route names its page as the page is called now, whatever its address was.
+/// A route names its page as the page is called now, whatever its address was,
+/// and the path is on the page as well: the library's, and a person's.
 #[tokio::test]
-async fn it_brings_the_route_of_a_persons_page_over() -> Result<()> {
+async fn it_brings_the_routes_of_pages_over() -> Result<()> {
     let garden = Garden::of(EARLIER).await?;
     let main = garden.branch("main").await?;
-    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
     let routes = garden.facts(&main, "xyz.tonk.route/concept").await?;
     let route = routes
         .iter()
@@ -458,6 +459,30 @@ async fn it_brings_the_route_of_a_persons_page_over() -> Result<()> {
     garden
         .says(&main, "(select (?p :notes/page ?page))")
         .await?;
+
+    let mut routes = report
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.of, Origin::Route(_)));
+    assert!(routes.all(|entry| entry.became.is_ok()));
+    let relation = "(concept :page/path :the router.dialog/path :as any)";
+    garden.says(&main, relation).await?;
+    let paths = "(select (?page :page/path* ?path))";
+    assert_eq!(
+        garden.says(&main, paths).await?,
+        [
+            r#"(:adhoc/route :page/path* ['(text ?entity) "@" '(text ?model) "!" '(text ?view)])"#,
+            r#"(:artifact/route :page/path* ['(text ?entity) "@" '(text ?model)])"#,
+            "(:directory/route :page/path* ['(text ?model)])",
+            "(:notes/page :page/path* [:notes '(text ?entity)])",
+            "(:workspace/shell :page/path* [])",
+        ]
+    );
+    // What the notation stores for the same text is the same fact.
+    let notes = "(assert (:notes/page :page/path* '[:notes (text ?entity)]))";
+    garden.says(&main, &format!("{relation} {notes}")).await?;
+    assert_eq!(garden.says(&main, paths).await?.len(), 5);
+    assert_eq!(garden.migrate(&main, LIBRARY).await?.map(drop), None);
     Ok(())
 }
 
@@ -619,10 +644,19 @@ async fn it_leaves_what_was_changed_since() -> Result<()> {
     let without = garden.facts(&main, "dialog.rule/derives").await?;
     assert_eq!(without.len() + 1, rules.len());
 
+    // A path that is taken away since stays away.
+    let gone = "(concept :page/path :the router.dialog/path :as any)
+                (retract (:directory/route :page/path* '[(text ?model)]))";
+    let paths = garden.facts(&main, "router.dialog/path").await?;
+    garden.says(&main, gone).await?;
+    let fewer = garden.facts(&main, "router.dialog/path").await?;
+    assert_eq!((paths.len(), fewer.len()), (4, 3), "{paths:?}");
+
     garden.pull(&main, &late).await?;
     let again = garden.migrate(&main, LIBRARY).await?;
+    assert_eq!(garden.facts(&main, "router.dialog/path").await?, fewer);
     // The cell that was converted is none of 0.5 any more.
-    assert_eq!(again.context("a report")?.entries.len(), 13);
+    assert_eq!(again.context("a report")?.entries.len(), 17);
     assert_eq!(garden.facts(&main, "dialog.rule/derives").await?, without);
     let kept = garden.facts(&main, "xyz.tonk.migration/kept").await?;
     assert_eq!(kept.len(), 2, "{kept:?}");

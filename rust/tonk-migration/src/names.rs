@@ -174,6 +174,9 @@ pub(crate) struct Names {
     /// Those of [`views`](Self::views) that a person changed of the library's
     /// own.
     pub changed: BTreeSet<(String, String)>,
+    /// What the library of 0.6 calls each concept of 0.5's that it still has,
+    /// by its address.
+    pub library: BTreeMap<String, String>,
 }
 
 impl Names {
@@ -196,6 +199,17 @@ impl Names {
                 }),
                 None => record(space, address, concept),
             };
+            if let Ok(record) = &record
+                && space.library.contains(address)
+            {
+                let known = known.get(address).map(|known| &known.short);
+                let mut taken = taken.iter();
+                let called = taken.find(|(_, full)| **full == record.full);
+                let short = known.or(called.map(|(short, _)| short));
+                names
+                    .library
+                    .extend(short.map(|short| (address.clone(), short.clone())));
+            }
             if let (Ok(record), Some(known)) = (&mut record, known.get(address)) {
                 record.short = known.short.clone();
                 record.full = known.full.clone();
@@ -469,6 +483,29 @@ impl Names {
             }
         }
         moved
+    }
+
+    /// The concept that a route calls `called`: by its address, or by what it
+    /// is called in 0.6 where an earlier run has changed that.
+    pub fn page<'a>(&'a self, space: &Space, called: &str) -> Option<&'a String> {
+        let known = |address: &str| self.concepts.get_key_value(address);
+        if let Some((address, _)) = known(called) {
+            return Some(address);
+        }
+        let name = called.strip_suffix(':');
+        let named = |address: &String, record: &Result<Record, Kept>| {
+            let full = record.as_ref().map(|record| record.full.as_str());
+            // Dialog's own migration may have run before this.
+            full.ok().is_some_and(|full| {
+                // One of the library's that is known by its name alone.
+                let of_library = self.library.contains_key(address);
+                Some(full) == name || of_library && full.strip_suffix("-own") == name
+            }) || address_now(space, address).as_deref() == Some(called)
+        };
+        let mut concepts = self.concepts.iter();
+        concepts
+            .find(|(address, record)| named(address, record))
+            .map(|(address, _)| address)
     }
 
     fn records(&self) -> impl Iterator<Item = &Record> {
