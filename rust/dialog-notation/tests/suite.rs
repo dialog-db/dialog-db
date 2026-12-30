@@ -591,6 +591,8 @@ mod unless_parts;
 mod unless_trips;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
+#[path = "value_range_trips.rs"]
+mod value_range_trips;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

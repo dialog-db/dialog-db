@@ -234,7 +234,7 @@ impl OptionalAttributeQuery {
                     }
                     let probe = selector.contradiction(&is_term, &base);
                     let inner: Pin<Box<dyn Selection + 'a>> =
-                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
+                        probe.evaluate_within(env, Box::pin(base.clone().seed()), descent.clone());
                     for await extension in inner {
                         extension?;
                         produced = true;
@@ -244,7 +244,7 @@ impl OptionalAttributeQuery {
                     let inner: Pin<Box<dyn Selection + 'a>> = selector
                         .query
                         .clone()
-                        .evaluate_within(env, base.clone().seed(), descent.clone());
+                        .evaluate_within(env, Box::pin(base.clone().seed()), descent.clone());
                     for await extension in inner {
                         let extension = extension?;
                         produced = true;

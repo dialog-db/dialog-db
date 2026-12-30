@@ -92,7 +92,7 @@ impl Future for Job<'_> {
 
 /// How many lookups of rows an evaluation holds ([`Likelihood::Needed`])
 /// are walked at once.
-const NEEDED_LIMIT: usize = 256;
+const NEEDED_LIMIT: usize = 1024;
 
 /// A stream that also drives the env's [`PreloadQueue`]: polling it
 /// executes queued preload hints, borrowing `env` for exactly the
@@ -193,24 +193,24 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
-                // A range asked for whole, just before it is read: from each
-                // line beside the others, as the read takes them, or from the
-                // primary's alone where it reads no other.
-                if walked.spans_one_attribute() {
+                // Warming is advisory: an error ends a source's walk
+                // silently, and the demand read that actually needs the
+                // data owns the failure.
+                let warm = |source| warm_source(source, &routes, env, &walked, likelihood);
+                // What will be read in every source is not guessed at, and a
+                // range asked for whole is asked for just before it is read:
+                // from each line beside the others, as the read takes them,
+                // or from the primary's alone where it reads no other. A read
+                // of one layer is not worth the other sources.
+                let needed = likelihood == Likelihood::Needed && walked.layer().is_none();
+                if needed || walked.spans_one_attribute() {
                     let primary = walked.layer() == Some(&memory_layer());
                     let lines = if primary { 1 } else { sources.len() };
-                    let walks = sources
-                        .into_iter()
-                        .take(lines)
-                        .map(|source| warm_source(source, &routes, env, &walked, likelihood));
-                    let _ = join_all(walks).await;
-                    return likelihood;
-                }
-                for source in sources {
-                    // Warming is advisory: an error ends this source's
-                    // walk silently, and the demand read that actually
-                    // needs the data owns the failure.
-                    let _ = warm_source(source, &routes, env, &walked, likelihood).await;
+                    join_all(sources.into_iter().take(lines).map(warm)).await;
+                } else {
+                    for source in sources {
+                        let _ = warm(source).await;
+                    }
                 }
                 likelihood
             };
