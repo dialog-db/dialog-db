@@ -19,8 +19,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
-    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions, SearchResult,
-    TreeDifference, TreeWalker, Value, Wanted, into_owned,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, RangeExtent, Reading, Relevance, SearchOptions,
+    SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -501,6 +501,13 @@ where
         Ok(Some(total))
     }
 
+    /// The key range `[lower, upper)` of this tree, to be told apart from
+    /// others by how many entries it holds ([`Extents`](crate::Extents)).
+    /// Nothing is read of it yet.
+    pub fn range_extent(&self, lower: Vec<u8>, upper: Vec<u8>) -> RangeExtent {
+        RangeExtent::new(self.stored_root(), self.reading.clone(), lower, upper)
+    }
+
     /// How many entries of `node` between `lower` and `upper` can be told
     /// from the node alone: each of a leaf, and of an index node the scales
     /// of the children the range covers whole. The children an edge cuts
@@ -760,7 +767,8 @@ where
     /// [`stream_range`](Self::stream_range) in reverse: the entries within
     /// `range`, the greatest key first. A reader that stops after a few
     /// entries reads about the leaves that hold them, from the end of the
-    /// range down: one path of the tree, no read-ahead.
+    /// range down: one path of the tree while it is in the first leaf. Past
+    /// that, the walk asks ahead for as many leaves as it has read.
     pub fn stream_range_reverse<R, Env>(
         &self,
         range: R,
