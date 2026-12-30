@@ -6,7 +6,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Composite, Entity, Relation, Update as _, Value};
 use dialog_notation::live::Live;
+use dialog_repository::{Download, arrive};
 use std::collections::BTreeMap;
 
 #[path = "support/session.rs"]
@@ -127,9 +129,25 @@ async fn it_picks_among_the_cases_a_field_of_any_is_read_by() -> Result<()> {
     Ok(())
 }
 
-/// As a peer: a case the claim does not list, written through a wider claim
-/// of what is read and synced before the rule or after it, is neither
-/// concluded nor elected over one that is.
+/// The record `{:rank rank :state :z}` under what `:s/case` is stored by, as
+/// a peer's data holds it: no concept has judged it.
+fn unlisted(changes: &mut Changes, of: &str, rank: u128) -> Result<()> {
+    let record = Composite::map([
+        (Value::String("rank".into()), Value::UnsignedInt(rank)),
+        (Value::String("state".into()), Value::Entity("z:".parse()?)),
+    ])?;
+    changes.associate(
+        "xyz.s/case".parse::<Relation>()?,
+        of.parse::<Entity>()?,
+        Value::Composite(record),
+        Cardinality::Many,
+    );
+    Ok(())
+}
+
+/// As a peer: a case the concept does not list, landed on the peer's branch
+/// with no check and pulled before the rule or after it, is neither concluded
+/// nor picked over one that is listed.
 #[dialog_common::test]
 async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
     for (head, elected) in [
@@ -143,8 +161,11 @@ async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
             here.submit(CLAIMS).await?;
             peer.submit(CLAIMS).await?;
             peer.submit(FACTS).await?;
-            peer.submit("(assert (s:1 :s/wide* {:rank 0 :state :a-0})) (assert (s:1 :s/wide* {:rank 9 :state :a-0})) (assert (s:3 :s/wide* {:rank 0 :state :a-0}))")
-                .await?;
+            let mut changes = Changes::new();
+            unlisted(&mut changes, "s:1", 0)?;
+            unlisted(&mut changes, "s:1", 9)?;
+            unlisted(&mut changes, "s:3", 0)?;
+            arrive(&peer.branch, &peer.operator, changes).await?;
             if first {
                 here.submit(&rule).await?;
             }
@@ -153,12 +174,17 @@ async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
                 .perform(&here.operator)
                 .await?;
             here.branch
-                .pull(dialog_repository::Download::MinimalRanges)
+                .pull(Download::MinimalRanges)
                 .perform(&here.operator)
                 .await?;
             if !first {
                 here.submit(&rule).await?;
             }
+            assert_eq!(
+                here.submitted("(select (s:3 :s/wide* ?v))").await?.0,
+                ["(s:3 :s/wide* {:rank 0 :state :z})"],
+                "it is there, for a concept that takes any case"
+            );
             assert_eq!(
                 here.submitted(PICK).await?.0,
                 [
