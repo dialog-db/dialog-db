@@ -5,11 +5,16 @@
 //!
 //! The two may meet in three ways, and each case runs in all of them.
 
+use std::cmp::Reverse;
 use std::fmt::Debug;
+use std::slice::from_ref;
 
+use dialog_corpus::history_key;
+use dialog_corpus::{Datum, Key, State};
 use dialog_query::attribute::declaration::Declaration;
+use dialog_search_tree::Manifest;
+use futures_util::stream;
 
-use super::unrun::ran;
 use super::*;
 
 const VIEW: (&str, &str) = ("view/over", "id:view");
@@ -38,6 +43,19 @@ const MEETINGS: [(Way, usize); 6] = [
     (Way::Apart, 3),
 ];
 
+/// Says that `branch` is on 0.5.0 and its rules ran over all it holds. What a
+/// test lands there is minted by this release, so the mark is given the format
+/// 0.5.0 gives one, that of `wrote`.
+async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
+    let cell = branch.induction_cell();
+    cell.resolve().perform(&store.session).await?;
+    let head = branch.revision().expect("a head");
+    let format = wrote.format.clone();
+    let mark = Revision { format, ..head };
+    cell.publish(mark).perform(&store.session).await?;
+    Ok(())
+}
+
 /// Two devices on 0.5.0 that are level: `a` migrates, and a person writes on
 /// `b`.
 struct Two {
@@ -48,6 +66,8 @@ struct Two {
     was: Value,
     /// The entity 0.5.0 stored a rule under.
     rule: String,
+    /// A head 0.5.0 wrote.
+    wrote: Revision,
 }
 
 impl Two {
@@ -55,6 +75,7 @@ impl Two {
         let store = Store::open(DEVICES).await?;
         let (a, b) = (store.branch("main").await?, store.branch("joined").await?);
         let rule = store.stored(&a).await?[0].to_string();
+        let wrote = a.revision().expect("a head");
         let one = Cardinality::One;
         let said = [
             (NAME, rule.as_str(), entity("first:"), one),
@@ -68,10 +89,11 @@ impl Two {
             b,
             was: was[0].clone(),
             rule,
+            wrote,
         };
         two.store.pull(&two.b, &two.a).await?;
-        ran(&two.store, &two.a).await?;
-        ran(&two.store, &two.b).await?;
+        ran(&two.store, &two.a, &two.wrote).await?;
+        ran(&two.store, &two.b, &two.wrote).await?;
         for at in 0..more {
             let note = format!("id:more{at}");
             two.says(&two.a, "plain/note", &note, text("more")).await?;
@@ -83,7 +105,7 @@ impl Two {
     async fn says(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
         let said = [(the, of, is, Cardinality::One)];
         self.store.land(branch, &said).await?;
-        ran(&self.store, branch).await
+        ran(&self.store, branch, &self.wrote).await
     }
 
     /// Takes `is` back on `branch` as a person does on 0.5.0.
@@ -92,7 +114,7 @@ impl Two {
         changes.dissociate(the.parse()?, of.parse()?, is);
         arrive(branch, &self.store.session, changes).await?;
         branch.refresh(&self.store.session).await?;
-        ran(&self.store, branch).await
+        ran(&self.store, branch, &self.wrote).await
     }
 
     /// Migrates `a`, and `b` where they move apart.
@@ -144,7 +166,7 @@ impl Two {
                 said.push((row.standing(), row.to_owned()?.is));
             }
         }
-        said.sort_by_key(|(standing, _)| std::cmp::Reverse(*standing));
+        said.sort_by_key(|(standing, _)| Reverse(*standing));
         let said = said.into_iter().map(|(_, is)| is).collect();
         Ok((said, self.store.values(branch, the, &self.rule).await?))
     }
@@ -222,11 +244,11 @@ async fn it_keeps_a_list_that_was_edited() -> Result<()> {
                 Declaration::of(&many)?.assert_into(&mut declares);
                 arrive(&two.a, &two.store.session, declares).await?;
                 two.a.refresh(&two.store.session).await?;
-                ran(&two.store, &two.a).await?;
+                ran(&two.store, &two.a, &two.wrote).await?;
             }
             let put = [(VIEW.0, VIEW.1, entity("mine:put"), Cardinality::Many)];
             two.store.land(&two.b, &put).await?;
-            ran(&two.store, &two.b).await?;
+            ran(&two.store, &two.b, &two.wrote).await?;
             if takes {
                 two.takes(&two.b, VIEW.0, VIEW.1, two.was.clone()).await?;
             }
@@ -314,13 +336,13 @@ async fn it_brings_back_no_edit_that_had_lost_before() -> Result<()> {
         }
         store.pull(a, b).await?;
         store.pull(b, a).await?;
-        ran(store, a).await?;
-        ran(store, b).await?;
+        ran(store, a, &two.wrote).await?;
+        ran(store, b, &two.wrote).await?;
         let held = store.values(b, VIEW.0, VIEW.1).await?;
         assert_eq!(held.len(), 2, "both are held: {held:?}");
         assert_eq!(
             store.read_one(b, VIEW.0, VIEW.1).await?,
-            [two.was.clone()],
+            from_ref(&two.was),
             "the one on `b` lost"
         );
         two.says(b, "plain/note", "id:own", text("own")).await?;
@@ -449,6 +471,62 @@ async fn it_refuses_nothing_while_the_one_that_is_due_waits() -> Result<()> {
     Ok(())
 }
 
+/// Both had moved, and a person then changes the view or takes it away on `a`,
+/// where they had not seen what `b` did: before `a` pulls what `b` merged, or
+/// after. That stands, whether the migration that is due on `b` has run or not.
+/// The one order left out is where it had run and `a` had not pulled: that edit
+/// is undone (#2676).
+#[dialog_common::test]
+async fn it_keeps_an_edit_made_while_one_is_due() -> Result<()> {
+    for (pulled, removes) in [(false, false), (false, true), (true, false), (true, true)] {
+        for ran in [false, true] {
+            if ran && !pulled {
+                continue;
+            }
+            let two = Two::open(0).await?;
+            let (store, a, b) = (&two.store, &two.a, &two.b);
+            // So that they moved apart.
+            two.says(b, "plain/note", "id:own", text("own")).await?;
+            two.migrate(Way::Apart).await?;
+            let other = &store.branch("between").await?;
+            store.pull(other, a).await?;
+            store.pull(b, other).await?;
+            assert!(b.needs_migration(&store.session).await?);
+            if ran {
+                store.migrate(b).await?;
+            }
+            if pulled {
+                store.pull(a, b).await?;
+            }
+            let (the, of): (_, Entity) = (VIEW.0.parse()?, VIEW.1.parse()?);
+            let mut edit = Changes::new();
+            match removes {
+                true => edit.dissociate(the, of, now()?),
+                false => edit.associate(the, of, entity("mine:a"), Cardinality::One),
+            }
+            let edit = a.transaction().assert(edit).commit().publish();
+            edit.perform(&store.session).await?;
+            a.refresh(&store.session).await?;
+            for _ in 0..2 {
+                for (to, from) in [(a, b), (b, a)] {
+                    store.pull(to, from).await?;
+                    if to.needs_migration(&store.session).await? {
+                        store.migrate(to).await?;
+                    }
+                }
+            }
+            assert_eq!(a.revision(), b.revision());
+            let read = if removes {
+                vec![]
+            } else {
+                vec![entity("mine:a")]
+            };
+            two.views(&read, (pulled, removes, ran)).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Two devices that moved apart, merge at the same time and each run what is
 /// due come to one head, and stay there.
 #[dialog_common::test]
@@ -456,7 +534,7 @@ async fn it_ends_where_both_run_it_at_once() -> Result<()> {
     for edited in [false, true] {
         let two = Two::open(0).await?;
         let (store, a, b) = (&two.store, &two.a, &two.b);
-        let other = &store.branch("other").await?;
+        let other = &store.branch("between").await?;
         store.pull(other, a).await?;
         if edited {
             // Written again by both: the edit is later, and `a` made one too.
@@ -532,6 +610,62 @@ async fn it_loses_no_reference_on_three_devices() -> Result<()> {
     Ok(())
 }
 
+/// A record that a peer wrote into the history of a migration, and that does
+/// not read here, stops no migration and no save after it.
+#[dialog_common::test]
+async fn it_settles_beside_a_record_that_does_not_read() -> Result<()> {
+    for way in [Way::Pulls, Way::IsPulled] {
+        let two = Two::open(0).await?;
+        let (store, a, b) = (&two.store, &two.a, &two.b);
+        two.says(b, VIEW.0, VIEW.1, entity("mine:b")).await?;
+        two.says(b, ABOUT, &two.rule, text("mine")).await?;
+        two.migrate(way).await?;
+        // Beside the record of each reference and of each rule it wrote.
+        let named = Selector::new().the(VIEW.0.parse()?).of(VIEW.1.parse()?);
+        let bodies = Selector::new().the(source_attr());
+        let mut entries = Vec::new();
+        for cells in [named, bodies] {
+            let rows = a.claims().select(cells).perform(&store.session);
+            let rows: Vec<FactView> = rows.await?.try_collect().await?;
+            for row in rows {
+                let Fact { the, of, .. } = row.to_owned()?;
+                for version in row.versions() {
+                    let is = text("peer");
+                    let key = history_key(version, &of, &the, &is, &Manifest::default());
+                    let mut key = key.as_ref().to_vec();
+                    let at = key.windows(4).position(|part| part == b"peer");
+                    let at = at.expect("the key holds the value");
+                    key[at..at + 4].copy_from_slice(&[0xFF; 4]);
+                    let (the, of) = (the.clone(), of.clone());
+                    let datum = Datum::for_fact(&Fact { the, of, is });
+                    entries.push((Key::from(key), State::Added(datum)));
+                }
+            }
+        }
+        assert!(entries.len() > 1);
+        let mut before = Vec::new();
+        for (the, of, _) in KEPT {
+            before.push(store.values(a, the, of).await?);
+        }
+        let raw = a.commit(stream::empty()).with_entries(entries);
+        raw.perform(&store.session).await?;
+        a.refresh(&store.session).await?;
+
+        two.meet(way).await?;
+        for branch in [a, b] {
+            let written = store.writes(branch, "plain/note", "id:last", "after");
+            written.await?;
+            let rules = store.stored(branch).await?;
+            assert!(!rules.contains(&two.rule.parse()?), "{way:?}: converted");
+            for ((the, of, _), before) in KEPT.iter().zip(&before) {
+                let now = store.values(branch, the, of).await?;
+                assert_eq!(now, *before, "{way:?}: {the} of {of}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Three devices, two with an edit of their own: all end on one of them, the
 /// same, and none writes over another in turns.
 #[dialog_common::test]
@@ -541,7 +675,7 @@ async fn it_ends_alike_on_three_devices() -> Result<()> {
         let (store, a, b) = (&two.store, &two.a, &two.b);
         let c = &store.branch("third").await?;
         store.pull(c, a).await?;
-        ran(store, c).await?;
+        ran(store, c, &two.wrote).await?;
         two.says(b, VIEW.0, VIEW.1, entity("mine:b")).await?;
         for at in 0..6 {
             let mine = entity(&format!("mine:c{at}"));
@@ -618,7 +752,7 @@ async fn it_keeps_an_edit_of_what_the_application_renamed() -> Result<()> {
         let of = "id:page";
         two.says(a, VIEW.0, of, entity("page:old")).await?;
         store.pull(b, a).await?;
-        ran(store, b).await?;
+        ran(store, b, &two.wrote).await?;
         if edited {
             two.says(b, VIEW.0, of, entity("mine:b")).await?;
         }
@@ -642,7 +776,7 @@ async fn it_keeps_an_edit_of_what_the_application_renamed() -> Result<()> {
         };
         for branch in [a, b] {
             let is = store.read_one(branch, VIEW.0, of).await?;
-            assert_eq!(is, [read.clone()], "{edited}");
+            assert_eq!(is, from_ref(&read), "{edited}");
         }
     }
     Ok(())

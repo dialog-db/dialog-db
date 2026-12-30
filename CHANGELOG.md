@@ -6752,9 +6752,11 @@ What this changes for you:
 - Of two edits made before either device migrated the later one is read, as on
   0.5.0. The device writes it again where it is, so it is newer than an edit
   a third device sends after that.
-- Not covered: where two devices each migrated before they met, an edit made
-  after that on the one, before it pulls what the other merged, can still give
-  way to the reference the other wrote.
+- Not covered: where two devices each migrated before they met, and the one
+  that merged has run the migration that was due, an edit made on the other
+  before it pulls that is still undone
+  ([#2676](https://github.com/dialog-db/dialog-db/issues/2676)). A rule that was
+  removed on 0.5.0 and not sent still comes back.
 
 Why: a person chose the one and nobody chose the other.
 

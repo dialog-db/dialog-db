@@ -30,7 +30,7 @@ async fn it_runs_it_whatever_the_device_saves_next() -> Result<()> {
 }
 
 /// Says that the rules `branch` has ran over all it holds.
-pub(super) async fn ran(store: &Store, branch: &Branch) -> Result<()> {
+async fn ran(store: &Store, branch: &Branch) -> Result<()> {
     let cell = branch.induction_cell();
     cell.resolve().perform(&store.session).await?;
     let head = branch.revision().expect("a head");

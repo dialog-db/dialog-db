@@ -28,6 +28,7 @@ use std::sync::Arc;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Claim, Context, History as _, Record, Version};
 use dialog_corpus::merge::history_scope;
+use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
@@ -35,8 +36,8 @@ use dialog_corpus::{
     history_key_version,
 };
 use dialog_search_tree::{Change, Prefetch};
-use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use super::{MigrateEnv, holds_many};
 use crate::repository::archive::erased;
@@ -44,7 +45,7 @@ use crate::repository::branch::context::full_context;
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{RULE_FACTS, source_attr};
-use crate::stack::durable::standing;
+use crate::stack::durable::{standing, unreadable_content};
 use crate::{CommitError, Index, Revision};
 
 /// A relation of an entity.
@@ -293,7 +294,14 @@ async fn carried_from<Env: MigrateEnv>(
 ) -> Result<Option<Vec<Version>>, CommitError> {
     let history = view.history(env);
     let written = versions.iter();
-    let written = written.map(|version| history.claims_at(version, of, the));
+    let written = written.map(async |version| {
+        // Of what a peer's record says and this device cannot read, no claim is
+        // known to be carried.
+        match history.claims_at(version, of, the).await {
+            Err(error) if unreadable_content(&error) => Ok(Vec::new()),
+            read => read,
+        }
+    });
     let mut from = Vec::new();
     for claims in try_join_all(written).await? {
         let withdrawn = claims.iter().filter(|claim| earlier(&claim.is));
@@ -395,7 +403,16 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
         let facts = facts.iter().filter_map(|fact| fact.to_owned().ok());
         Ok::<_, CommitError>(facts.collect::<Vec<Fact>>())
     });
-    for fact in try_join_all(said_of).await?.into_iter().flatten() {
+    // Its name is Dialog's own, which `arrived` leaves out.
+    let name: Relation = META_NAME.parse()?;
+    let named = rules.iter().map(async |(old, new)| {
+        let of = (name.clone(), new.clone());
+        let named = held(view, &of, env).await?;
+        Ok::<_, CommitError>((!named.is_empty()).then(|| old.clone()))
+    });
+    let read = try_join(try_join_all(said_of), try_join_all(named));
+    let (said_before, named) = read.await?;
+    for fact in said_before.into_iter().flatten() {
         let key = (fact.the.clone(), fact.of.clone(), value(&fact.is));
         if !fact.the.as_str().starts_with(RULE_FACTS) && !left.contains(&key) {
             said.entry(fact.of.clone()).or_default().push(fact);
@@ -416,6 +433,7 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
     let carried = carried.map(|(the, of, _)| (the.clone(), of.clone()));
     let cells: BTreeSet<Cell> = written
         .chain(carried)
+        .chain(named.into_iter().flatten().map(|old| (name.clone(), old)))
         .chain(covered.keys().cloned())
         .collect();
     if cells.is_empty() {
@@ -511,10 +529,16 @@ async fn moved_here<Env: MigrateEnv>(
     let moved = by.iter().map(async |version| {
         let mut moved = Vec::new();
         let mut records = Box::pin(history.select(version));
-        while let Some((_, record)) = records.try_next().await? {
-            if let Record::Retract(claim) = record {
-                let Claim { the, of, is, .. } = claim;
-                moved.extend(moves(&Fact { the, of, is }));
+        while let Some(read) = records.next().await {
+            match read {
+                Ok((_, Record::Retract(claim))) => {
+                    let Claim { the, of, is, .. } = claim;
+                    moved.extend(moves(&Fact { the, of, is }));
+                }
+                Ok(_) => {}
+                // A peer's, which says nothing here.
+                Err(error) if unreadable_content(&error) => {}
+                Err(error) => return Err(error.into()),
             }
         }
         Ok::<_, CommitError>(moved)
