@@ -147,7 +147,8 @@ pub struct Shaped {
     /// The rules it is stored as, the author's last ([`super::stored`]).
     pub stored: Vec<dialog_query::DeductiveRule>,
     /// What [`stored`](Self::stored) was made of: its value and premises as
-    /// written, a read of another shape a read, and the rule itself.
+    /// written, a read of another shape a read, and the rule itself, without
+    /// what is said about it.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Definition)>>,
     /// What it is written as beside its author's rule, for another program
     /// to draw it by ([`super::synced`]).
