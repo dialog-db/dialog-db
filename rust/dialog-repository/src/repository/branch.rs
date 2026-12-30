@@ -166,6 +166,8 @@ mod cold_report_tests;
 #[cfg(test)]
 mod cold_retract_tests;
 #[cfg(test)]
+mod review_cold_tests;
+#[cfg(test)]
 mod cold_scan_tests;
 #[cfg(test)]
 mod cold_unless_tests;
