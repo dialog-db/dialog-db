@@ -23,14 +23,11 @@ is a key: a top-level vault, which a peer on each device acts for.
 
 What this changes for you:
 
-- The vault is named `persona`, so an application that creates or opens it
-  says `state().vault("persona")` where it said `state().vault("account")`.
-  `dialog_repository::secrets::PERSONA` is the name.
-- On a space that still records it as `account`, `Peer::authority` and
-  creating, opening or loading the vault `persona` fail with
-  `CredentialError::NeedsMigration`, which is new. An application that
-  creates a persona where it finds none has to do so on `NotFound` only,
-  and not on any error.
+- `dialog_repository::secrets::PERSONA` is the name of the vault a peer acts
+  for: `state().vault(PERSONA)` where an application said
+  `state().vault("account")`. Its value is still `account`, so the old call
+  goes on working. A vault opened as `"persona"` is another one, which no peer
+  acts for.
 - `Profile::account` is `Profile::persona`, `OperatorExt::account` is
   `OperatorExt::persona`, and `Authority::with_account` and `account_did`
   are `with_persona` and `persona_did`.
@@ -40,11 +37,10 @@ Why: "Person across devices should be called Persona" (the maintainer,
 
 #### Compatibility and migration
 
-- The name of the vault a peer acts for is stored, and moves from `account`
-  to `persona` (#2035). The vault's DID stays, and with it what it was
-  delegated and what is sealed to it. `secrets::rename_root` moves it, and
-  until then the peer has no authority. A device on 0.5 that shares the
-  state branch looks for `account` and no longer finds it.
+- Nothing stored changes, and there is nothing to run. A peer that 0.5 set up
+  acts for the same persona. Renaming the vault would have been a commit to the
+  peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
+  to: run with both on one store.
 
 ### Two revisions of a layer that each claim the other no longer stop a sync
 

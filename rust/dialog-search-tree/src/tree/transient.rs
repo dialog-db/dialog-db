@@ -13315,7 +13315,7 @@ mod buffer_edit_interaction_tests {
         Ok(())
     }
 
-    /// A seeded device replaying its seed onto an account it has never
+    /// A seeded device replaying its seed onto a persona it has never
     /// synced: thousands of changes in key order, over a tree whose
     /// leaves hold hundreds of entries each. A window of a fixed number
     /// of changes then lands in one or two leaves, so every window's

@@ -172,6 +172,7 @@ mod tests {
     use crate::{OpenCredential, Peer, PeerError};
     use dialog_effects::storage::Location;
     use dialog_repository::Repository;
+    use dialog_repository::secrets::PERSONA;
     use dialog_storage::provider::storage::VolatileSpace;
     use dialog_varsig::Principal as _;
 
@@ -364,7 +365,7 @@ mod tests {
                         .map_err(|error| PeerError::Upgrade(error.to_string()))?;
                     let persona = peer
                         .state()
-                        .vault("persona")
+                        .vault(PERSONA)
                         .open()
                         .via(&custodian)
                         .perform(peer)
