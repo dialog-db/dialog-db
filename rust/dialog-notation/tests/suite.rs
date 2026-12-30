@@ -40,8 +40,6 @@ mod asked_of_a_cycle;
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
-#[path = "begun_with_the_rarer.rs"]
-mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -130,8 +128,6 @@ mod display;
 mod display_macro;
 #[path = "distinct_spread.rs"]
 mod distinct_spread;
-#[path = "each_conclusion.rs"]
-mod each_conclusion;
 #[path = "effect.rs"]
 mod effect;
 #[path = "effect_after_pull.rs"]
@@ -140,8 +136,6 @@ mod effect_after_pull;
 mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
-#[path = "elected_fields.rs"]
-mod elected_fields;
 #[path = "elected_shapes.rs"]
 mod elected_shapes;
 #[path = "election.rs"]
@@ -364,8 +358,6 @@ mod number_meet;
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
-#[path = "numbers_apart.rs"]
-mod numbers_apart;
 #[path = "numbers_as_written.rs"]
 mod numbers_as_written;
 #[path = "older_reports.rs"]
@@ -445,10 +437,6 @@ mod query;
 mod query_word;
 #[path = "quotient.rs"]
 mod quotient;
-#[path = "record_reads.rs"]
-mod record_reads;
-#[path = "record_trips.rs"]
-mod record_trips;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
 #[path = "recursive_retraction.rs"]

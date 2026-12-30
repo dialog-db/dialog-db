@@ -520,7 +520,6 @@ async fn it_sends_the_command_of_the_row_a_button_is_drawn_in() -> Result<()> {
     let command = page.html.fired(&Fired {
         binding: 1,
         data: Vec::new(),
-        command: None,
     })?;
     let (_, did) = submit(&mut analyzer, &branch, &operator, &command.text()?).await?;
     ensure!(!did.is_empty(), "the send is applied");

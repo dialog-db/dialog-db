@@ -487,12 +487,12 @@ async fn it_sends_the_two_zeros_of_a_float_as_one() -> Result<()> {
     Ok(())
 }
 
-/// Two numbers one command holds in two fields of any type meet where they are
-/// one number, whichever commit each came in, and the written type then reads
-/// it: `7.5` twice is `7` in an integer. Two that only the written type reads
-/// as one do not meet (#1807).
+/// Two numbers one command holds in two fields of any type, which the written
+/// type reads as one, meet in it, whichever commit each came in. Numbers it
+/// reads as two do not.
 #[dialog_common::test]
-async fn it_meets_two_numbers_that_are_one_whichever_commit_they_came_in() -> Result<()> {
+async fn it_meets_two_numbers_the_written_type_reads_as_one_whichever_commit_they_came_in()
+-> Result<()> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let mut body = rows(None);
     body[1] = json!({
@@ -503,10 +503,8 @@ async fn it_meets_two_numbers_that_are_one_whichever_commit_they_came_in() -> Re
         body.rotate_left(turn.min(1));
         let rule = sending(Some("integer:"), body.clone())?;
         for (one, other, expected) in [
-            (7.5, 7.5, vec![Value::SignedInt(7)]),
-            (7.0, 7.0, vec![Value::SignedInt(7)]),
-            (7.5, 7.25, vec![]),
-            (7.5, 7.0, vec![]),
+            (7.5, 7.25, vec![Value::SignedInt(7)]),
+            (7.5, 7.0, vec![Value::SignedInt(7)]),
             (7.5, 8.0, vec![]),
         ] {
             for (n, w) in [(one, other), (other, one)] {

@@ -161,49 +161,6 @@ fn the_binding(ops: &[WireOp]) -> Result<u32> {
     }
 }
 
-/// An event of another stream is known by what it posts, not its number: the
-/// binding of the same card and title posts it, wherever the card stands. None
-/// does once the card is gone, or posts another value of its row, or where the
-/// event doesn't say.
-#[dialog_common::test]
-fn it_finds_the_binding_that_posts_what_an_event_says() -> Result<()> {
-    let mut before = Drawn::new(vec![card("b", Some("B"))?])?;
-    let ops = before.ops();
-    let [(_, bound)] = &buttons(&ops)[..] else {
-        anyhow::bail!("one button: {ops:?}");
-    };
-    let fired = Fired {
-        binding: bound.binding,
-        data: vec![Datum::Text("said".into())],
-        command: bound.command.clone(),
-    };
-    assert_eq!(before.html.posting(&fired), Some(bound.binding));
-
-    let after = Drawn::new(vec![card("a", Some("B"))?, card("b", Some("B"))?])?;
-    let found = after.html.posting(&fired).expect("card b's button");
-    assert_ne!(found, fired.binding, "another number");
-    let command = after.html.fired(&Fired {
-        binding: found,
-        ..fired.clone()
-    })?;
-    assert_eq!(command, before.html.fired(&fired)?);
-    let unsaid = Fired {
-        command: None,
-        ..fired.clone()
-    };
-    assert_eq!(after.html.posting(&unsaid), None, "its number says nothing");
-
-    for rows in [
-        vec![card("a", Some("B"))?],
-        vec![card("b", Some("other"))?],
-        vec![card("b", None)?],
-        vec![],
-    ] {
-        assert_eq!(Drawn::new(rows)?.html.posting(&fired), None);
-    }
-    Ok(())
-}
-
 /// A click builds the command from the binding: the row's values as they
 /// are, a number written in the binding as a number and an entity as an
 /// entity, never their text, and what the page read in its place. The
@@ -224,7 +181,6 @@ fn it_builds_the_command_a_click_posts() -> Result<()> {
     let command = drawn.html.fired(&Fired {
         binding: binding.binding,
         data: vec![Datum::Text("five".into())],
-        command: None,
     })?;
     assert_eq!(command.name, "card/rate!");
     let field = |label: &str| {
@@ -264,7 +220,6 @@ fn it_leaves_an_absent_row_value_out_of_the_command() -> Result<()> {
     let command = drawn.html.fired(&Fired {
         binding,
         data: vec![Datum::Absent],
-        command: None,
     })?;
     assert!(
         command.fields.iter().all(|(name, _)| name != "title"),
@@ -300,7 +255,6 @@ fn it_refuses_a_click_on_a_removed_card_and_an_id_never_issued() -> Result<()> {
     let stale = drawn.html.fired(&Fired {
         binding: gone,
         data: vec![Datum::Absent],
-        command: None,
     });
     assert!(
         matches!(stale, Err(Refused::Stale(id)) if id == gone),
@@ -309,7 +263,6 @@ fn it_refuses_a_click_on_a_removed_card_and_an_id_never_issued() -> Result<()> {
     let unknown = drawn.html.fired(&Fired {
         binding: drawn_after + 100,
         data: vec![Datum::Absent],
-        command: None,
     });
     assert!(
         matches!(unknown, Err(Refused::Unknown(id)) if id == drawn_after + 100),
@@ -348,7 +301,6 @@ fn it_keeps_a_binding_across_a_set_and_builds_from_the_row_as_it_is() -> Result<
     let command = drawn.html.fired(&Fired {
         binding: drawn_first,
         data: vec![Datum::Absent],
-        command: None,
     })?;
     assert!(
         command.fields.contains(&(
@@ -369,7 +321,6 @@ fn it_refuses_a_fired_event_whose_reads_do_not_match() -> Result<()> {
     let refused = drawn.html.fired(&Fired {
         binding,
         data: Vec::new(),
-        command: None,
     });
     assert!(
         matches!(

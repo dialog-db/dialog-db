@@ -341,7 +341,6 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
     let command = page.html.fired(&dialog_html::Fired {
         binding: 1,
         data: Vec::new(),
-        command: None,
     })?;
     assert_eq!(command.text()?, "(:blk/untag! {:block blk:2})");
     // Tagged, the second row gains its `small`, and its button the tag
@@ -357,7 +356,6 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
     let command = page.html.fired(&dialog_html::Fired {
         binding: 1,
         data: Vec::new(),
-        command: None,
     })?;
     assert_eq!(
         command.text()?,
