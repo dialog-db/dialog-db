@@ -30,8 +30,9 @@ fn text(at: usize) -> Value {
     Value::String(format!("{at:0>200}"))
 }
 
-/// A branch of a replica that adopted a head and holds next to none of its
-/// tree, and the env it is used through.
+/// A branch of a replica that adopted a head and has read none of its tree, and
+/// the env it is used through. It does not hold the root either, so it takes a
+/// read or a save with the remote there before it can save without.
 async fn part() -> Result<(Branch, Env)> {
     let (session, peer) = test_session_with_peer().await;
     let seed = Seed::new(2322);
@@ -119,13 +120,13 @@ async fn it_saves_with_the_remote_away_and_notes_what_it_did_not_see() -> Result
 
         env.offline(true);
         let first = Value::String("first".to_string());
-        save(&branch, &env, says("id:new", first.clone(), cardinality)?).await?;
+        save(&branch, &env, says("aa:new", first.clone(), cardinality)?).await?;
         assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
-        save(&branch, &env, says("id:new", first.clone(), cardinality)?).await?;
+        save(&branch, &env, says("aa:new", first.clone(), cardinality)?).await?;
         assert_eq!(branch.unlooked().noted(&env).await?.len(), 1, "it saw it");
 
         env.offline(false);
-        assert_eq!(held(&branch, &env, "id:new").await?, [first]);
+        assert_eq!(held(&branch, &env, "aa:new").await?, [first]);
         assert_eq!(held(&branch, &env, "id:8").await?, [text(8)]);
     }
     Ok(())
@@ -139,11 +140,12 @@ async fn it_notes_a_key_before_the_head_moves() -> Result<()> {
     let mut landed = false;
     for at in 1..8 {
         let (branch, env) = part().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
         env.offline(true);
         env.refuse(Refusal::Cell, at);
         let first = Value::String("first".to_string());
         let before = branch.revision();
-        let saved = save(&branch, &env, says("id:new", first, Cardinality::Many)?).await;
+        let saved = save(&branch, &env, says("aa:new", first, Cardinality::Many)?).await;
         env.heal();
         branch.refresh(&env).await?;
         let noted = branch.unlooked().noted(&env).await?.len();
