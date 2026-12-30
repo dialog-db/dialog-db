@@ -1,0 +1,115 @@
+diff --git a/rust/dialog-notation/src/phase/closure.rs b/rust/dialog-notation/src/phase/closure.rs
+index bcfae6557..461c3c8df 100644
+--- a/rust/dialog-notation/src/phase/closure.rs
++++ b/rust/dialog-notation/src/phase/closure.rs
+@@ -198,6 +198,49 @@ fn closed_keeping(
+     body: &[Syntax],
+     optional: &BTreeSet<String>,
+     keep: Keep,
++) -> Result<Closed, Vec<Error>> {
++    // Review of #1100: `REVIEW_TIES` names a directory to note the definitions
++    // the ways of tying a number differ on; `REVIEW_KEEP` has all go one way.
++    if keep == Keep::ReadNumbers {
++        return closed_keeping_as(head, body, optional, keep);
++    }
++    if let Ok(dir) = std::env::var("REVIEW_TIES") {
++        use std::io::Write as _;
++        let ways = [Keep::Nothing, Keep::Numbers, Keep::ReadNumbers].map(|keep| {
++            match closed_keeping_as(head, body, optional, keep) {
++                Ok((head, body)) => {
++                    let body: Vec<String> = body.iter().map(|(_, it)| it.to_string()).collect();
++                    format!("{head} :- {}", body.join(" "))
++                }
++                Err(errors) => format!("REFUSED {errors:?}"),
++            }
++        });
++        if ways[0] != ways[1] {
++            let written: Vec<String> = body.iter().map(|it| it.to_string()).collect();
++            let test = std::thread::current().name().unwrap_or("?").to_string();
++            let line = format!("{test}\t{}\t{head} :- {}\t{}\t{}\t{}\n",
++                if keep == Keep::Nothing { "nothing" } else { "numbers" }, written.join(" "), ways[0], ways[1], ways[2])
++                .replace("\r", " ");
++            let line = line.trim_end_matches('\n').replace('\n', " ") + "\n";
++            let path = format!("{dir}/{}", std::process::id());
++            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++            file.write_all(line.as_bytes()).unwrap();
++        }
++    }
++    let keep = match std::env::var("REVIEW_KEEP").as_deref() {
++        Ok("nothing") => Keep::Nothing,
++        Ok("numbers") => Keep::Numbers,
++        Ok("read") => Keep::ReadNumbers,
++        _ => keep,
++    };
++    closed_keeping_as(head, body, optional, keep)
++}
++
++fn closed_keeping_as(
++    head: &Syntax,
++    body: &[Syntax],
++    optional: &BTreeSet<String>,
++    keep: Keep,
+ ) -> Result<Closed, Vec<Error>> {
+     let keep_numbers = keep != Keep::Nothing;
+     let mut order: Vec<String> = Vec::new();
+diff --git a/rust/dialog-query/src/rule.rs b/rust/dialog-query/src/rule.rs
+index e1fec4630..3440da657 100644
+--- a/rust/dialog-query/src/rule.rs
++++ b/rust/dialog-query/src/rule.rs
+@@ -1537,3 +1537,20 @@ mod tests {
+         assert_eq!(optional, vec!["nickname"]);
+     }
+ }
++
++/// Review: append each body once per process to `$REVIEW_DUMP/<pid>`.
++pub(crate) fn review_dump(body: &[u8]) {
++    use std::io::Write as _;
++    static SEEN: std::sync::Mutex<Option<(std::collections::HashSet<Vec<u8>>, std::fs::File)>> = std::sync::Mutex::new(None);
++    let Ok(dir) = std::env::var("REVIEW_DUMP") else { return };
++    let mut seen = SEEN.lock().unwrap();
++    let (known, file) = seen.get_or_insert_with(|| {
++        let path = format!("{dir}/{}", std::process::id());
++        (Default::default(), std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap())
++    });
++    if known.insert(body.to_vec()) {
++        let mut line: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
++        line.push('\n');
++        file.write_all(line.as_bytes()).unwrap();
++    }
++}
+diff --git a/rust/dialog-query/src/rule/deductive.rs b/rust/dialog-query/src/rule/deductive.rs
+index fcb3240b8..119fded3f 100644
+--- a/rust/dialog-query/src/rule/deductive.rs
++++ b/rust/dialog-query/src/rule/deductive.rs
+@@ -959,6 +959,13 @@ impl DeductiveRule {
+     /// reads one relation into two fields. No store holds such a body: a
+     /// commit reads every rule body back, and refuses what does not read.
+     pub fn encode(&self) -> Vec<u8> {
++        {
++            let body = self.encode_unhooked();
++            crate::rule::review_dump(&body);
++            body
++        }
++    }
++    fn encode_unhooked(&self) -> Vec<u8> {
+         let spelling = self.canonical_spelling();
+         if let Some(writes) = &spelling.writes {
+             let body = Borrowed::new(
+diff --git a/rust/dialog-query/src/rule/inductive.rs b/rust/dialog-query/src/rule/inductive.rs
+index 9efab5c51..7e5c4e850 100644
+--- a/rust/dialog-query/src/rule/inductive.rs
++++ b/rust/dialog-query/src/rule/inductive.rs
+@@ -345,6 +345,13 @@ impl InductiveRule {
+     /// a set of writes. Every rule that compiles has one: each premise
+     /// it can hold, a direct attribute read included, has a spelling.
+     pub fn encode(&self) -> Vec<u8> {
++        {
++            let body = self.encode_unhooked();
++            crate::rule::review_dump(&body);
++            body
++        }
++    }
++    fn encode_unhooked(&self) -> Vec<u8> {
+         let spelling = self.spelling();
+         let body = Borrowed::new(
+             RuleKind::Inductive,

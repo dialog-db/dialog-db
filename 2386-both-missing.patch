@@ -1,0 +1,19 @@
+diff --git a/rust/dialog-query/src/type_system.rs b/rust/dialog-query/src/type_system.rs
+index d26c3ef3e..9168266f1 100644
+--- a/rust/dialog-query/src/type_system.rs
++++ b/rust/dialog-query/src/type_system.rs
+@@ -2020,7 +2020,13 @@ impl Type {
+     ) -> Option<Type> {
+         let p = meet(self.primitive_part(), other.primitive_part())?;
+         let refinement = match (self.refinement(), other.refinement()) {
+-            (Some(a), Some(b)) => Some(a.meet(b)?),
++            (Some(a), Some(b)) => match a.meet(b) {
++                Some(met) => Some(met),
++                // A refinement says nothing of a value that is missing: where
++                // both may be missing, that is what is in both.
++                None if self.is_optional() && other.is_optional() => return Some(Type::nothing()),
++                None => return None,
++            },
+             (Some(r), None) | (None, Some(r)) => Some(r.clone()),
+             (None, None) => None,
+         };

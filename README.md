@@ -141,3 +141,15 @@ At 7e7eaf6aa4da51faec3d0851fe5a6318946e7676, against integration at 373981f0d.
 
 - `2433-second-review.patch`, on 354246f36: `2433-review.patch` again, and `review_make_cost` (`MADE=240`): what making a branch costs as the registry's history grows.
 - `results/2433-second-random.txt`: 3,000 random runs.
+
+### For the second look at #2386
+
+At 48aafd223, against integration at f07e76176.
+
+- `2386/zz_run.rs`: put it in `rust/dialog-notation/tests/` with a `[[test]]` of its name in `Cargo.toml`, then `SCRIPT=2386/first.txt cargo test -p dialog-notation --features integration-tests --test zz_run -- --nocapture`, with `RUST_MIN_STACK=33554432`. After #1891's review; `plant FROM=>TO|CLAIMS|RULE` lands a rule with a changed body as a peer's data arrives.
+- `results/2386-table1.txt`, `2386-table2.txt`: both commits side by side.
+- `2386-both-missing.patch`: the cure tried.
+
+### For #1100
+
+- `1100-ways.patch`: `REVIEW_TIES=<dir>` notes each definition the ways of tying a number differ on, `REVIEW_KEEP=nothing|numbers|read` has all definitions go one way, `REVIEW_DUMP=<dir>` notes each stored body.
