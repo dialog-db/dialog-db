@@ -57,7 +57,7 @@ use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::rules::syntax::refuse_joint;
 use crate::rules::{TriggerFootprint, is_noted_attribute, source_attr};
 use crate::stack::durable::{
-    Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
+    Durables, Finds, Lacked, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, note_rules, point, read_failure,
 };
 use crate::stack::layout::{Written, declared_in};
@@ -1733,11 +1733,31 @@ impl Refused<'_> {
                 tree,
                 reason,
             },
-            false => CommitError::Fact(DialogCorpusError::UnreadLayer {
-                layer,
-                tree: tree.to_string(),
-                reason,
-            }),
+            false => {
+                // Where a dispatch cannot look up the rules of the layer, each
+                // commit would be refused for a layer it does not write: those
+                // after this one go on without it until the block is here.
+                let local = Local(store);
+                let block = state.missing_block(&tree, &reason, &local).await;
+                let failed = state.unheld_lookups(&tree, &local).await;
+                let failed = failed.unwrap_or_default();
+                if let Some(block) = block
+                    && let name = block.to_string()
+                    && failed.iter().any(|text| text.contains(&name))
+                {
+                    let why = Unread::away(reason.clone());
+                    state.lacks(&tree, Lacked::Triggers(Some(block)), why);
+                    if let Err(unread) = state.repin(self.base, store).await {
+                        return unread;
+                    }
+                    stack.scheduled.set();
+                }
+                CommitError::Fact(DialogCorpusError::UnreadLayer {
+                    layer,
+                    tree: tree.to_string(),
+                    reason,
+                })
+            }
         }
     }
 }
@@ -3324,7 +3344,7 @@ where
         .iter()
         .map(|base| &base.tree)
         .chain(retract.iter().map(|claim| &claim.tree))
-        .filter(|tree| state.missed(tree).is_some())
+        .filter(|tree| state.hands_on(tree))
         .cloned()
         .collect();
     let lineage = apart.as_ref().unwrap_or(&durable.lineage);

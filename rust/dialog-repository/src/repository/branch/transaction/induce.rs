@@ -1327,10 +1327,17 @@ where
                 .iter()
                 .map(|(_, _, rule, ..)| rule.conclusion().this());
             let heads: Vec<Entity> = heads.collect();
-            let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
+            let transient_heads = dispatch.transients(&heads, &overlay, env).await;
             for ((entity, named, rule, trigger, (wakes, lifted)), transient_head) in
                 woken.into_iter().zip(transient_heads)
             {
+                // Where a layer's tree does not say whether the head is
+                // transient, the rule waits for the layer, as for one that
+                // does not read at all.
+                let (transient_head, unsaid) = match transient_head {
+                    Ok(transient_head) => (transient_head, None),
+                    Err(error) => (false, Some(error)),
+                };
                 // Where the rule stands and what holds it, if its firing may be
                 // left for a later commit: that one has to find again all that
                 // wakes it here, and has to land what it derives.
@@ -1367,6 +1374,9 @@ where
                         lacks: None,
                     })
                 };
+                if let Some(error) = unsaid {
+                    or_later!('rounds, Err::<(), _>(error), entity, postponable);
+                }
                 match deferred.as_mut().and_then(|it| it.waits.remove(&entity)) {
                     None => {}
                     Some(Await::Unread(error)) => {
@@ -2392,6 +2402,14 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         let Some(revision) = &durable.revision else {
             continue;
         };
+        let store = crate::erased(env);
+        if !state
+            .comes_back(&durable.layer, &revision.tree, store)
+            .await
+        {
+            faulted = true;
+            continue;
+        }
         let view = durable.view_at(Some(revision));
         if view.rule_cache().footprint(revision).is_some() {
             continue;
@@ -2850,8 +2868,14 @@ impl<'a> Dispatch<'a> {
         let mut holding = Vec::new();
         let mut unread = Vec::new();
         for (entity, acted) in acted {
-            if self.is_sent(&acted.rule, &overlay, env).await? {
-                continue;
+            match self.is_sent(&acted.rule, &overlay, env).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                // A layer does not say whether what the rule reads is a command.
+                Err(error) => {
+                    unread.push((entity, error));
+                    continue;
+                }
             }
             match still_holds(&acted, settled).await {
                 Ok(Holding::Nothing) => {}
@@ -2902,10 +2926,9 @@ impl<'a> Dispatch<'a> {
                 _ => {}
             }
         }
-        Ok(self
-            .transients(&concepts, overlay, env)
-            .await?
-            .contains(&true))
+        let verdicts = self.transients(&concepts, overlay, env).await;
+        let verdicts: Result<Vec<bool>, _> = verdicts.into_iter().collect();
+        Ok(verdicts?.contains(&true))
     }
 
     /// Whether the concept at `concept` carries the
@@ -2931,19 +2954,20 @@ impl<'a> Dispatch<'a> {
     /// marker: the overlay's verdict wins (marked or unmarked in this very
     /// commit), then a session layer's, else a committed slice's,
     /// head-cached. What no cache answers is read together, over every
-    /// line: most concepts are marked in none, which every line has to say.
+    /// line: most concepts are marked in none, which every line has to say. One
+    /// that a line does not say, and none marks, has the error of that read.
     async fn transients<Env: RuleEnv>(
         &self,
         concepts: &[Entity],
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Vec<bool>, CommitError> {
+    ) -> Vec<Result<bool, CommitError>> {
         let mut verdicts = Vec::with_capacity(concepts.len());
         let mut unread = Vec::new();
         for (at, concept) in concepts.iter().enumerate() {
             let mut lines = Vec::new();
             let known = self.known_transient(concept, overlay, &mut lines);
-            verdicts.push(known);
+            verdicts.push(Ok(known));
             if !known {
                 unread.extend(lines.into_iter().map(|(line, head)| (at, line, head)));
             }
@@ -2951,10 +2975,12 @@ impl<'a> Dispatch<'a> {
         let read = unread
             .iter()
             .map(|(at, line, head)| line.marked(head, &concepts[*at], env));
-        for ((at, ..), marked) in unread.iter().zip(together(read).await?) {
-            verdicts[*at] |= marked;
+        for ((at, ..), marked) in unread.iter().zip(join_all(read).await) {
+            if matches!(marked, Ok(true)) || matches!(verdicts[*at], Ok(false)) {
+                verdicts[*at] = marked;
+            }
         }
-        Ok(verdicts)
+        verdicts
     }
 
     /// Whether `concept` is known to be marked without a read. Where it is

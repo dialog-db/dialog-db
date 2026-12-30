@@ -118,8 +118,8 @@ use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
     AttributeKey, AttributeKeyPart, Cardinality, Changes, DialogCorpusError, Entity, EntityKey,
-    EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _,
-    Value, make_reference,
+    EntityKeyPart, Fact, Index, Key, KeyViewConstruct, KeyViewMut as _, Relation, Selector, State,
+    Statement as _, Update as _, Value, ValueKey, make_reference,
 };
 use dialog_corpus::{FetchBudget, Preload, PreloadQueue, PreloadRequest, Speculation};
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -146,6 +146,7 @@ use crate::repository::branch::context::{full_context, held};
 use crate::repository::branch::induction::{Missed, Missing};
 use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
+use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
 use crate::{Mint, Outcome};
@@ -1551,6 +1552,11 @@ pub(crate) struct Durables {
     /// ([`lacks`](Self::lacks)), each with what. They are asked for again as
     /// the ones above are.
     lacking: RwLock<HashMap<TreeReference, Lacked>>,
+    /// The trees held so before, whose block arrived since: each with whether
+    /// an effect's read missed it ([`Lacked::Read`]). A commit looks whether
+    /// it can dispatch over one before it does
+    /// ([`comes_back`](Self::comes_back)).
+    returned: RwLock<HashMap<TreeReference, bool>>,
 }
 
 /// What a commit read of a layer's tree and found neither here nor on a remote.
@@ -1650,6 +1656,7 @@ impl Durables {
             faults: RwLock::new(HashMap::new()),
             early: RwLock::new(HashSet::new()),
             lacking: RwLock::new(HashMap::new()),
+            returned: RwLock::new(HashMap::new()),
         }
     }
 
@@ -1661,6 +1668,7 @@ impl Durables {
         *self.faults.write() = earlier.faults.read().clone();
         *self.early.write() = earlier.early.read().clone();
         *self.lacking.write() = earlier.lacking.read().clone();
+        *self.returned.write() = earlier.returned.read().clone();
         self
     }
 
@@ -1703,9 +1711,17 @@ impl Durables {
     pub(crate) fn inherit<'t>(
         &self,
         minted: &TreeReference,
-        mut bases: impl Iterator<Item = &'t TreeReference>,
+        bases: impl Iterator<Item = &'t TreeReference>,
     ) {
-        let found = bases.find_map(|base| Some((base, self.missed(base)?)));
+        let bases: Vec<_> = bases.collect();
+        let mut returned = self.returned.write();
+        let read = bases.iter().find_map(|base| returned.get(*base).copied());
+        if let Some(read) = read {
+            returned.insert(minted.clone(), read);
+        }
+        drop(returned);
+        let missed = |base| Some((base, self.missed(base)?));
+        let found = bases.into_iter().find_map(missed);
         if let Some((base, missing)) = found
             && base != minted
             && let Some(why) = self.faulted(base)
@@ -1732,13 +1748,14 @@ impl Durables {
     /// on since. One of a chain another caller has yet to publish is asked for
     /// once more.
     pub(crate) fn forget_superseded(&self) {
-        if self.lacking.read().is_empty() {
+        if self.lacking.read().is_empty() && self.returned.read().is_empty() {
             return;
         }
         let pinned = self.pinned.read();
         let stands = pinned.revisions.iter().flatten().map(|it| &it.tree);
         let claims = pinned.contested.iter().chain(&pinned.unread).flatten();
         let held: HashSet<_> = stands.chain(claims.map(|claim| &claim.tree)).collect();
+        self.returned.write().retain(|tree, _| held.contains(tree));
         let mut faults = self.faults.write();
         self.lacking.write().retain(|tree, _| {
             let keep = held.contains(tree);
@@ -1747,6 +1764,13 @@ impl Durables {
             }
             keep
         });
+    }
+
+    /// Whether `tree` lacked a block an effect's read missed, and has it since,
+    /// or does lack one: a tree built on it is held the same
+    /// ([`inherit`](Self::inherit)).
+    pub(crate) fn hands_on(&self, tree: &TreeReference) -> bool {
+        self.missed(tree).is_some() || self.returned.read().contains_key(tree)
     }
 
     /// Why `tree` is held as one that does not read through, when it is.
@@ -1770,6 +1794,7 @@ impl Durables {
         faults.clear();
         self.early.write().clear();
         self.lacking.write().clear();
+        self.returned.write().clear();
         held
     }
 
@@ -2276,6 +2301,110 @@ impl Durables {
         false
     }
 
+    /// Read from the local archive what a dispatch looks up in `tree`: the rules
+    /// filed under each key, their bodies, and which concepts are transient.
+    /// Answers the texts of the reads that failed, each once.
+    pub(crate) async fn unheld_lookups(
+        &self,
+        tree: &TreeReference,
+        local: &Local<'_>,
+    ) -> Result<Vec<String>, CommitError> {
+        let archive = self.archive();
+        let index = Index::at(self.subject.clone(), NodeHash::from(*tree.hash()));
+        let manifest = index.manifest(local).await?;
+        let mut failed: Vec<String> = Vec::new();
+        let mut note = |error: DialogCorpusError| {
+            let text = error.to_string();
+            if !failed.contains(&text) {
+                failed.push(text);
+            }
+        };
+        let mut rules = HashSet::new();
+        for the in [on_attr(), reads_attr()] {
+            let mut keys = HashSet::new();
+            match claims(&archive, tree, &the, None, local).await {
+                Ok(rows) => {
+                    for (rule, key, _) in rows {
+                        rules.insert(rule);
+                        if let Value::Entity(key) = key {
+                            keys.insert(key);
+                        }
+                    }
+                }
+                Err(error) => note(error),
+            }
+            for key in keys {
+                let selector = Selector::new().the(the.clone()).is(Value::Entity(key));
+                let bound = |key: ValueKey<Key>| key.apply_selector(&selector, &manifest);
+                let min = bound(<ValueKey<Key> as KeyViewConstruct>::min());
+                let max = bound(<ValueKey<Key> as KeyViewConstruct>::max());
+                let range = min.into_key()..=max.into_key();
+                if let Err(error) = within(&archive, tree, range, local).await {
+                    note(error);
+                }
+            }
+        }
+        for the in [transient_attr(), source_attr()] {
+            if let Err(error) = claims(&archive, tree, &the, None, local).await {
+                note(error);
+            }
+        }
+        for rule in &rules {
+            for the in [source_attr(), on_attr()] {
+                if let Err(error) = on_entity(&archive, tree, &the, rule, local).await {
+                    note(error);
+                }
+            }
+        }
+        Ok(failed)
+    }
+
+    /// Whether a commit may dispatch over `tree`, of `layer`, which came back
+    /// as the block it lacked arrived ([`mended`](Self::mended)): it could be
+    /// refused for the next block the tree lacks, where one that goes on
+    /// without the layer lands. The first such block is asked for, and where no
+    /// store answers the tree is held as lacking it.
+    pub(crate) async fn comes_back(
+        &self,
+        layer: &Entity,
+        tree: &TreeReference,
+        store: &dyn TreeEnv,
+    ) -> bool {
+        let Some(read) = self.returned.read().get(tree).copied() else {
+            return true;
+        };
+        let local = Local(store);
+        // Where not even the root says how it is read, the commit finds that.
+        let Ok(failed) = self.unheld_lookups(tree, &local).await else {
+            return true;
+        };
+        let Some(text) = failed.first() else {
+            self.returned.write().remove(tree);
+            return true;
+        };
+        let Some(block) = self.missing_block(tree, text, &local).await else {
+            return true;
+        };
+        let ask = nodes::Read::new(self.subject.clone(), block.clone());
+        let asked = Provider::<nodes::Read<CorpusNode>>::execute(store, ask).await;
+        self.returned.write().remove(tree);
+        // A store answers again: the dispatch asks it for what else it reads,
+        // and the commits after this one ask for nothing here.
+        if matches!(asked, Ok(Some(_))) {
+            return true;
+        }
+        let lacked = match read {
+            true => Lacked::Read(Missing {
+                layer: layer.clone(),
+                block,
+                value: false,
+            }),
+            false => Lacked::Triggers(Some(block)),
+        };
+        self.lacks(tree, lacked, Unread::away(text.clone()));
+        false
+    }
+
     /// Read the rows the rules `tree` holds are found by.
     pub(crate) async fn triggers(
         &self,
@@ -2312,7 +2441,10 @@ impl Durables {
             .map(|(tree, lacked)| self.holds_lacked(tree, lacked, local));
         let read = join_all(read).await;
         for ((tree, _), _) in lacking.iter().zip(read).filter(|(_, read)| *read) {
-            if self.lacking.write().remove(tree).is_some() {
+            let lacked = self.lacking.write().remove(tree);
+            if let Some(lacked) = lacked {
+                let read = matches!(lacked, Lacked::Read(_));
+                self.returned.write().insert(tree.clone(), read);
                 self.faults.write().remove(tree);
                 mended = true;
             }

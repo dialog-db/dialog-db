@@ -4,6 +4,8 @@
 use super::behind::root;
 use super::*;
 use crate::helpers::reachable_blocks;
+use crate::rules::Transient;
+use dialog_corpus::DialogCorpusError;
 
 /// Enough titles for a layer of several blocks.
 const TITLES: usize = 3000;
@@ -301,7 +303,174 @@ async fn past_two<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
     Ok(())
 }
 
+/// How many effects the layers of [`unsaid`] and [`next_block`] hold, for the
+/// rows a rule is found by to stand apart from its body.
+const EFFECTS: usize = 150;
+
+/// How many concepts those layers mark transient, for the marks to fill blocks
+/// that hold none of the rows a rule is found by.
+const MARKS: usize = 1500;
+
+/// The effect `at` of a layer, over `on`, writing what no test reads.
+fn elsewhere(at: usize, on: &str) -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": text(&format!("log/other-{at}"), None) } },
+        "when": [{
+            "assert": { "with": { "done": text(on, None) } },
+            "where": { "this": var("this"), "done": var("seen") }
+        }],
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: Some(on.into()),
+    })?)
+}
+
+/// The tree of a layer with titles, effects of its own and marked concepts.
+async fn busy<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    effects: Vec<InductiveRule>,
+) -> Result<Revision> {
+    let mut rows = Changes::new();
+    for at in 0..TITLES / 10 {
+        rows.merge(write(PRIMARY, "doc/title", &titled(at), "a")?);
+    }
+    for effect in effects {
+        effect.assert(&mut rows);
+    }
+    for at in EFFECTS..EFFECTS + MARKS {
+        let concept = elsewhere(at, "cmd/other")?.conclusion().this();
+        Transient(concept).assert(&mut rows);
+    }
+    mint_apart(repo, operator, "rows", rows).await
+}
+
+/// For each block of a layer that holds effects of its own, away: a save into
+/// the primary that wakes an effect of the primary lands, and the effect fires
+/// for each document once the block is here.
+async fn unsaid<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let effects = (0..EFFECTS).map(|at| elsewhere(at, &format!("cmd/other-{at}")));
+    let minted = busy(&repo, &operator, effects.collect::<Result<_>>()?).await?;
+    let top = root(&minted);
+    let blocks = reachable_blocks(&operator, &repo.did(), [top.clone()]).await?;
+    let docs: Vec<String> = (0..TITLES / 10).step_by(10).map(titled).collect();
+    let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+    let (mut waited, mut refused) = (0, Vec::new());
+    let blocks = blocks.into_iter().filter(|block| *block != top);
+    for (at, block) in blocks.enumerate() {
+        let branch = holding(&repo, &operator, &format!("unsaid-{at}"), &minted).await?;
+        HeldCaches::of(&operator).clear();
+        let failing = Failing::new(operator.clone());
+        failing.fault(block, Fault::Away);
+        branch.refresh(&failing).await?;
+        let stack = branch.stack().perform(&failing).await?;
+        if let Err(error) = stack.assert(done(&docs)?).perform(&failing).await {
+            refused.push(format!("{at}: {error}"));
+            continue;
+        }
+        waited += usize::from(failing.failed() != 0);
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        stacked!(branch, &operator, note("doc:60")?);
+        assert_eq!(fired(&branch, &operator).await?.len(), docs.len(), "{at}");
+    }
+    assert_ne!(waited, 0, "an effect waited");
+    assert_eq!(refused, Vec::<String>::new(), "each save lands");
+    Ok(())
+}
+
+/// A layer lacks a block its rules are found by, and one that holds the body of
+/// a rule the save wakes. Commits land without the layer, and go on landing
+/// when the first block is here and the second is not.
+async fn next_block<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let effects = (0..EFFECTS).map(|at| match at {
+        0 => elsewhere(at, "cmd/done"),
+        _ => elsewhere(at, &format!("cmd/other-{at}")),
+    });
+    let minted = busy(&repo, &operator, effects.collect::<Result<_>>()?).await?;
+    let top = root(&minted);
+    let blocks = reachable_blocks(&operator, &repo.did(), [top.clone()]).await?;
+    let (mut found_by, mut bodies) = (Vec::new(), Vec::new());
+    let blocks = blocks.into_iter().filter(|block| *block != top);
+    for (at, block) in blocks.enumerate() {
+        let name = format!("one-{at}");
+        holding(&repo, &operator, &name, &minted).await?;
+        HeldCaches::of(&operator).clear();
+        let failing = Failing::new(operator.clone());
+        failing.fault(block.clone(), Fault::Away);
+        // Opened anew, so nothing is known of the layer yet.
+        let branch = repo.branch(&name).open().perform(&failing).await?;
+        let stack = branch.stack().perform(&failing).await?;
+        // A save that wakes nothing leaves the layer out where it lacks a block
+        // every dispatch reads.
+        stack.assert(note("doc:70")?).perform(&failing).await?;
+        let state = stack.durables();
+        if state.is_faulted(&minted.tree) && state.missed(&minted.tree).is_none() {
+            found_by.push(block);
+            continue;
+        }
+        branch.refresh(&failing).await?;
+        let before = branch.revision();
+        let save = stack.assert(done(&["doc:t0000"])?).perform(&failing).await;
+        let Err(error) = save else {
+            continue;
+        };
+        assert!(
+            matches!(
+                &error,
+                CommitError::Fact(DialogCorpusError::UnreadLayer { .. })
+            ),
+            "{error}"
+        );
+        branch.refresh(&failing).await?;
+        assert_eq!(branch.revision(), before, "nothing is written");
+        // The next save goes on without the layer.
+        stack
+            .assert(done(&["doc:t0010"])?)
+            .perform(&failing)
+            .await?;
+        bodies.push(block);
+    }
+    assert_ne!(found_by.len(), 0, "the layer is left out for some");
+    assert_ne!(bodies.len(), 0, "a body is missed");
+    for (first, next) in found_by
+        .iter()
+        .flat_map(|it| bodies.iter().map(move |body| (it, body)))
+    {
+        let name = format!("next-{first}-{next}").replace('#', "-");
+        holding(&repo, &operator, &name, &minted).await?;
+        HeldCaches::of(&operator).clear();
+        let failing = Failing::new(operator.clone());
+        failing.fault(first.clone(), Fault::Away);
+        failing.fault(next.clone(), Fault::Away);
+        // Opened anew, so nothing is known of the layer yet.
+        let branch = repo.branch(&name).open().perform(&failing).await?;
+        let stack = branch.stack().perform(&failing).await?;
+        stack.assert(note("doc:70")?).perform(&failing).await?;
+        failing.heal();
+        failing.fault(next.clone(), Fault::Away);
+        for of in ["doc:t0000", "doc:t0010"] {
+            stack.assert(done(&[of])?).perform(&failing).await?;
+        }
+        failing.heal();
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        stacked!(branch, &operator, note("doc:60")?);
+        assert_eq!(fired(&branch, &operator).await?.len(), 2);
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    unsaid:
+        it_lands_a_save_past_any_block_of_a_layer_with_effects_on_a_volatile_replica,
+        it_lands_a_save_past_any_block_of_a_layer_with_effects_on_a_filesystem_replica;
+    next_block:
+        it_lands_saves_while_the_blocks_of_a_layer_arrive_on_a_volatile_replica,
+        it_lands_saves_while_the_blocks_of_a_layer_arrive_on_a_filesystem_replica;
     past_two:
         it_asks_once_for_each_of_two_blocks_on_a_volatile_replica,
         it_asks_once_for_each_of_two_blocks_on_a_filesystem_replica;
