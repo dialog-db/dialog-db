@@ -576,8 +576,11 @@ async fn it_matches_alike_on_a_filesystem_branch_opened_again() -> Result<()> {
 
 /// `1` and `1.5`, which an integer read takes as one number, in the cell of
 /// `a:1` and the other way round in that of `a:2`: concluded by a rule each,
-/// and one stored beside one concluded. Which number a cell holds is never
-/// decided by which source held it.
+/// and one stored beside one concluded, all written in one commit. Which
+/// number a cell holds is decided by which source held it and not by the
+/// numbers: of the two rules one gives both cells their number, so the
+/// cells hold different ones, and what is stored stands over what a rule
+/// concludes (#2149).
 async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
     let program = "
 (concept :v/v :the xyz.v/v :as integer)
@@ -611,13 +614,20 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
             found.push(["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of))));
         }
         assert_eq!(found[0], [true, true], "{word}/v is read");
-        assert_eq!(found[1][0], found[1][1], "{word}/v 1, swapped");
+        match word {
+            // One rule gives both cells, which hold the numbers swapped.
+            "v" => assert_ne!(found[1][0], found[1][1], "{word}/v 1, swapped"),
+            // The stored number is read: 1 of `a:1`, 1.5 of `a:2`.
+            _ => assert_eq!(found[1], [true, false], "{word}/v 1, swapped"),
+        }
     }
-    // Nor for two numbers that no type reads as one.
+    // And for two numbers that no type reads as one: the stored 2 of `a:4`
+    // is read, and the stored 3 of `a:3`.
     let (rows, _) = notebook.submit("(select (?p :w/v 2))").await?;
     let [one, other] = ["a:3", "a:4"].map(|of| rows.iter().any(|row| row.contains(of)));
     assert_eq!(
-        one, other,
+        (one, other),
+        (false, true),
         "a stored 3 beside a concluded 2, swapped: {rows:?}"
     );
     Ok(())

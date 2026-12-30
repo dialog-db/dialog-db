@@ -349,7 +349,10 @@ impl Cardinality {
     /// standing, then, between claims that stand equal (two values one
     /// revision wrote), the greater hash of the value
     /// ([`Value::tiebreak`]). This is the order a cardinality-one read
-    /// elects by, and what an aggregator falls back to among equals.
+    /// elects stored claims by, and what an aggregator falls back to among
+    /// equals. Between what is stored and what a rule concludes, and
+    /// between two rules, such a read asks where they come from before the
+    /// hash; an aggregator does not.
     pub fn newer(candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
         match candidate.1.cmp(&incumbent.1) {
             Ordering::Greater => true,
