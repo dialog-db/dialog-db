@@ -907,12 +907,23 @@ What this changes for you:
     ([#2315](https://github.com/dialog-db/dialog-db/issues/2315)).
   - One into a declared layer that is stored (`memory:<name>`), where the device
     doesn't hold what stands there. Such a layer always looks.
-  - After many in a row, every one until the remote is back: what is saved gathers
-    at the root of the tree, and has to move down into parts that aren't here once
-    the root is full. Where the device held little of the space, 33 to 40 saves of
-    200 letters landed, and 61 to 101 of 10 letters.
+  - After many in a row, every further one, with
+    `CommitError::unfetched`: what is saved gathers at the root of the tree, and
+    once the root is full it has to move down into parts that aren't here. Where
+    the device held little of the space, 33 to 40 saves of 200 letters landed, and
+    61 to 101 of 10 letters. Nothing saved is lost, and the next sync sends it. A
+    sync alone makes no room: the next save with the remote there does, and then
+    more land offline (9 to 185 in a row).
+- A field of one value that is written this way keeps an older value it did not see
+  beside the new one, as two devices writing at once do. Reads answer the new one.
+  If that is taken out, the older one stands.
+- With the remote away a query, kept or not, lists what was just saved, where the
+  device holds what the query reads. Asking for one entity by its id can still
+  fail, as the rest of what it says may be in a part that isn't here.
 - A push or pull after such a save can make one more commit on the branch. A pull
-  from another branch of the same device can make it on that branch.
+  from another branch of the same device can make it on that branch, and then the
+  next save through a handle of that branch that was open before fails once with
+  `PublishError::VersionMismatch`, until it refreshes.
 - With the remote still away, a pull between two branches of the device that has
   to merge is refused while one of them holds such a save, with
   `PullError::Unsettled`. `PullError::unfetched` says that it can be tried again,

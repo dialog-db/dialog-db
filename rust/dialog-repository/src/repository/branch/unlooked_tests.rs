@@ -1,14 +1,14 @@
 //! A device that holds a part of the tree saves with the remote away, and
 //! notes each key it wrote without having looked at what stood there.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use dialog_common::helpers::entropy;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Cardinality, Changes, Fact, Selector, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
-use dialog_peer::{Peer, Session};
+use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::{ConceptQuery, Output as _, Parameters, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_search_tree::nodes;
@@ -18,6 +18,7 @@ use dialog_storage::resource::Resource as _;
 use futures_util::TryStreamExt as _;
 use futures_util::future::join;
 use std::collections::BTreeSet;
+use std::slice;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::unlooked::Unlooked;
@@ -36,7 +37,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 mod schedules;
 
-type Env = Failing<Counting<Peer<VolatileSpace, Session>>>;
+type Env<S = VolatileSpace> = Failing<Counting<Peer<S, Session>>>;
 
 /// How many entities upstream holds, each with a text of a length that takes
 /// the tree to a few levels.
@@ -61,7 +62,14 @@ async fn devices() -> Result<((Branch, Env), (Branch, Env))> {
 }
 
 async fn devices_of(entities: usize) -> Result<((Branch, Env), (Branch, Env))> {
-    let (session, peer) = test_session_with_peer().await;
+    beside(entities, test_session_with_peer().await).await
+}
+
+/// [`devices_of`], the second of which is `peer` with its `session`.
+async fn beside<S: PeerSpace>(
+    entities: usize,
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<((Branch, Env), (Branch, Env<S>))> {
     let seed = Seed::new(2322);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -124,14 +132,18 @@ fn says(of: &str, is: Value, cardinality: Cardinality) -> Result<Changes> {
     Ok(changes)
 }
 
-async fn save(branch: &Branch, env: &Env, changes: Changes) -> Result<(), CommitError> {
+async fn save<S: PeerSpace>(
+    branch: &Branch,
+    env: &Env<S>,
+    changes: Changes,
+) -> Result<(), CommitError> {
     let commit = branch.transaction().integrate(changes).commit();
     commit.publish().perform(env).await?;
     branch.refresh(env).await?;
     Ok(())
 }
 
-async fn held(branch: &Branch, env: &Env, of: &str) -> Result<Vec<Value>> {
+async fn held<S: PeerSpace>(branch: &Branch, env: &Env<S>, of: &str) -> Result<Vec<Value>> {
     let selector = Selector::new().the("note/text".parse()?).of(of.parse()?);
     let facts = branch.claims().select(selector).to_owned();
     let facts: Vec<Fact> = facts.perform(env).await?.try_collect().await?;
@@ -189,7 +201,7 @@ async fn it_notes_a_key_before_the_head_moves() -> Result<()> {
 }
 
 /// The branch at the remote that `branch` syncs with.
-async fn remote_of(branch: &Branch, env: &Env) -> Result<ConnectedBranch> {
+async fn remote_of<S: PeerSpace>(branch: &Branch, env: &Env<S>) -> Result<ConnectedBranch> {
     let upstream = branch.pulls().iter().next().cloned();
     let Some(Upstream::Remote { remote, branch, .. }) = upstream else {
         bail!("no remote is tracked");
@@ -197,15 +209,28 @@ async fn remote_of(branch: &Branch, env: &Env) -> Result<ConnectedBranch> {
     Ok(remote.branch(branch).open().perform(env).await?)
 }
 
-async fn pull(into: &Branch, from: &Branch, env: &Env) -> Result<Option<Revision>, PullError> {
+async fn pull<S: PeerSpace>(
+    into: &Branch,
+    from: &Branch,
+    env: &Env<S>,
+) -> Result<Option<Revision>, PullError> {
     let pull = into.pull(Download::MinimalRanges).from(from);
     pull.perform(env).await
 }
 
-async fn take_out(branch: &Branch, env: &Env, of: &str, is: Value) -> Result<()> {
+async fn take_out<S: PeerSpace>(branch: &Branch, env: &Env<S>, of: &str, is: Value) -> Result<()> {
     let mut changes = Changes::new();
     changes.dissociate("note/text".parse()?, of.parse()?, is);
     save(branch, env, changes).await?;
+    Ok(())
+}
+
+/// The branch takes what the remote has, and gives it what it has.
+async fn exchange<S: PeerSpace>(branch: &Branch, env: &Env<S>) -> Result<()> {
+    branch.refresh(env).await?;
+    branch.pull(Download::MinimalRanges).perform(env).await?;
+    branch.push().perform(env).await?;
+    branch.refresh(env).await?;
     Ok(())
 }
 
@@ -213,10 +238,7 @@ async fn take_out(branch: &Branch, env: &Env, of: &str, is: Value) -> Result<()>
 async fn sync(devices: [(&Branch, &Env); 2]) -> Result<()> {
     for _ in 0..2 {
         for (branch, env) in devices {
-            branch.refresh(env).await?;
-            branch.pull(Download::MinimalRanges).perform(env).await?;
-            branch.push().perform(env).await?;
-            branch.refresh(env).await?;
+            exchange(branch, env).await?;
         }
     }
     Ok(())
@@ -601,7 +623,24 @@ async fn it_refuses_to_settle_through_a_stale_handle() -> Result<()> {
 /// out there would come back from the remote.
 #[dialog_common::test]
 async fn it_looks_again_at_a_head_it_stepped_to() -> Result<()> {
-    let ((other, there), (main, env)) = devices().await?;
+    looks_again(devices().await?).await
+}
+
+/// The same on the filesystem, where another handle finds only what was written.
+///
+/// Native only, as the filesystem provider is. In the browser
+/// [`it_looks_again_at_a_head_it_stepped_to`] runs over the volatile one.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_looks_again_at_a_head_it_stepped_to_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let device = filesystem_session_with_peer(root.path()).await?;
+    looks_again(beside(ENTITIES, device).await?).await
+}
+
+async fn looks_again<S: PeerSpace>(
+    ((other, there), (main, env)): ((Branch, Env), (Branch, Env<S>)),
+) -> Result<()> {
     save(&main, &env, says("id:7", text(1), Cardinality::Many)?).await?;
     main.push().perform(&env).await?;
     let (sibling, later) = (
@@ -639,10 +678,14 @@ async fn it_looks_again_at_a_head_it_stepped_to() -> Result<()> {
     pull.perform(&env).await?;
     later.refresh(&env).await?;
     later.push().to(remote).perform(&env).await?;
-    sync([(&main, &env), (&other, &there)]).await?;
-    for (device, env) in [(&main, &env), (&later, &env), (&other, &there)] {
-        assert_eq!(held(device, env, "id:1200").await?, []);
+    for _ in 0..2 {
+        exchange(&main, &env).await?;
+        exchange(&other, &there).await?;
     }
+    for device in [&main, &later] {
+        assert_eq!(held(device, &env, "id:1200").await?, []);
+    }
+    assert_eq!(held(&other, &there, "id:1200").await?, []);
     Ok(())
 }
 
@@ -723,17 +766,120 @@ async fn it_sets_aside_a_note_whose_tree_no_remote_has() -> Result<()> {
     Ok(())
 }
 
+/// What was made with the remote away is in a list at once: in a query, and in
+/// one that is kept and is told of the change alone. The part of the tree where
+/// the rest of what the entity says would lie is not here, and the list needs
+/// nothing of it.
+#[dialog_common::test]
+async fn it_lists_what_was_made_with_the_remote_away() -> Result<()> {
+    for cardinality in [Cardinality::One, Cardinality::Many] {
+        let ((other, there), (branch, env)) = devices().await?;
+        let title = |of: &str, at: usize| -> Result<Changes> {
+            let mut changes = Changes::new();
+            changes.associate("doc/title".parse()?, of.parse()?, text(at), cardinality);
+            Ok(changes)
+        };
+        let titles = || {
+            let name = match cardinality {
+                Cardinality::One => "one",
+                Cardinality::Many => "many",
+            };
+            texts_of("doc/title", name)
+        };
+        for at in 0..10 {
+            save(&other, &there, title(&format!("id:{}", at * 50), at)?).await?;
+        }
+        other.push().perform(&there).await?;
+        branch.pull(Download::QueriedRanges).perform(&env).await?;
+        branch.refresh(&env).await?;
+        let mut kept = branch.subscribe(titles()?);
+        kept.poll(&env).await?;
+        assert_eq!(kept.results().len(), 10);
+        save(&branch, &env, title("id:7", 7)?).await?;
+        kept.poll(&env).await?;
+
+        env.offline(true);
+        for (made, of) in ["id:777", "id:1333"].into_iter().enumerate() {
+            save(&branch, &env, title(of, 777)?).await?;
+            assert_eq!(branch.unlooked().noted(&env).await?.len(), made + 1);
+            kept.poll(&env).await?;
+            let asked = branch.query();
+            let asked = asked.select(titles()?).perform(&env).try_vec().await?;
+            for rows in [kept.results(), &asked] {
+                assert_eq!(rows.len(), 12 + made);
+                assert!(rows.iter().any(|row| row.this_uri() == of));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A query for `dialog.fact/unsettled`.
 fn unsettled() -> Result<ConceptQuery> {
+    texts_of("dialog.fact/unsettled", "many")
+}
+
+/// A query for the entities with a text of the attribute `the`, as `value`.
+fn texts_of(the: &str, cardinality: &str) -> Result<ConceptQuery> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("value".into(), Term::var("value"));
     Ok(ConceptQuery {
         predicate: serde_json::from_value(serde_json::json!({ "with": {
-            "value": { "the": "dialog.fact/unsettled", "as": "text:", "cardinality": "many" }
+            "value": { "the": the, "as": "text:", "cardinality": cardinality }
         }}))?,
         terms,
     })
+}
+
+/// With the remote away the root of the tree takes what is saved until it is
+/// full, and then has to move it down into parts that are not here: every save
+/// from then on is refused (#2315). What was saved before stays, and the next
+/// sync brings it to the other device. A save with the remote there makes room,
+/// and then they land with the remote away again.
+///
+/// Nothing stood where these were written, so once that is settled no note of
+/// them stays.
+#[dialog_common::test]
+async fn it_keeps_what_was_saved_once_the_root_is_full() -> Result<()> {
+    let ((other, there), (branch, env)) = devices().await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    let one = async |at: usize| {
+        let of = format!("id:{}x", at * 7919 % ENTITIES);
+        let saved = save(&branch, &env, says(&of, text(at), Cardinality::Many)?).await;
+        anyhow::Ok((of, saved))
+    };
+    env.offline(true);
+    let mut kept = Vec::new();
+    let refused = loop {
+        let at = kept.len();
+        ensure!(at < 200, "no save was refused");
+        match one(at).await? {
+            (of, Ok(())) => kept.push((of, text(at))),
+            (_, Err(refused)) => break refused,
+        }
+    };
+    assert!(refused.unfetched(), "{refused}");
+    let (_, again) = one(kept.len() + 1).await?;
+    let again = again.err().context("the root has room again")?;
+    assert!(again.unfetched(), "{again}");
+
+    env.offline(false);
+    sync([(&branch, &env), (&other, &there)]).await?;
+    for (of, is) in &kept {
+        assert_eq!(held(&branch, &env, of).await?, slice::from_ref(is));
+        assert_eq!(held(&other, &there, of).await?, slice::from_ref(is));
+    }
+    let head = branch.revision().context("a head")?;
+    let fresh = branch.subject().branch("main").open();
+    let fresh = fresh.perform(&env).await?;
+    let standing = fresh.unlooked().standing(&head.tree, &env).await?;
+    assert!(standing.is_empty(), "{standing:?}");
+
+    one(kept.len()).await?.1?;
+    env.offline(true);
+    one(kept.len() + 1).await?.1?;
+    Ok(())
 }
 
 /// A pull settles the branch of this device that it takes from, in a commit

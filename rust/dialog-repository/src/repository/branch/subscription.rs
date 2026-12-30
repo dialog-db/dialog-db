@@ -1633,7 +1633,19 @@ where
                             .await?;
                         let maintained =
                             self.maintain(env, &reading, &subjects, &asserted, &retracted);
-                        if let Some(delta) = maintained.await? {
+                        let maintained = match maintained.await {
+                            // An entity written with the remote away can lie
+                            // where the tree is not here, which deriving its
+                            // rows alone reads. The query asked as a whole
+                            // reads its attributes, and may need nothing there.
+                            Err(EvaluationError::Store(_))
+                                if self.is_held(env, &reading).await? =>
+                            {
+                                None
+                            }
+                            maintained => maintained?,
+                        };
+                        if let Some(delta) = maintained {
                             self.maintenances += 1;
                             self.lacking = lacking;
                             self.stand(stand);
