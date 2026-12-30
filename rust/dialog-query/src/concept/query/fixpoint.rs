@@ -1422,8 +1422,11 @@ fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
         .collect();
     for (name, declared) in typed {
         // A blank binds nothing, and reads values of the type all the same.
-        let Some(term @ Term::Variable { .. }) = occurrence.terms.get(&name).cloned() else {
-            continue;
+        // A field no term is given for is one.
+        let term = match occurrence.terms.get(&name) {
+            None => Term::blank(),
+            Some(term @ Term::Variable { .. }) => term.clone(),
+            Some(_) => continue,
         };
         let kind = match term.kind() {
             Some(own) => own.intersect(&declared).unwrap_or(declared),
