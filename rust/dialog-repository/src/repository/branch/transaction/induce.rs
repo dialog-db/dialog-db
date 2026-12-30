@@ -101,8 +101,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::unmade::Maker;
 use dialog_query::{
-    Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term, Type,
+    Any, Binding, ConceptQuery, DeductiveRule, Environment, EvaluationError, InductiveRule, Match,
+    Planner, Premise, Proposition, Term, Type,
 };
 use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
@@ -1229,8 +1229,8 @@ where
                 let mut wrote = commanded.relations();
                 let closed =
                     dispatch.expand_through_deduction(&mut wrote, &mut concluded, &overlay, env);
-                Box::pin(closed).await?;
-                commanded.deriving(concluded);
+                let bodies = Box::pin(closed).await?;
+                commanded.deriving(&bodies);
             }
 
             // Trigger-indexed discovery: footprint gate, then one
@@ -2821,13 +2821,16 @@ impl<'a> Dispatch<'a> {
     /// late-installed deductive rules are picked up automatically.
     /// Polarity is deliberately ignored across derived edges: through
     /// negation, an assertion of a base fact can retract a derived one.
+    ///
+    /// Returns the bodies followed, one twice where two relations led to it.
     async fn expand_through_deduction<Env: RuleEnv>(
         &self,
         touched: &mut BTreeSet<Reach>,
         derived: &mut BTreeSet<Reach>,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<(), CommitError> {
+    ) -> Result<Vec<DeductiveRule>, CommitError> {
+        let mut followed = Vec::new();
         let mut frontier: Vec<Reach> = touched.iter().cloned().collect();
         while let Some(reach) = frontier.pop() {
             let probes = once(&reach).flat_map(Reach::probes);
@@ -2843,9 +2846,10 @@ impl<'a> Dispatch<'a> {
                         frontier.push(reach);
                     }
                 }
+                followed.push(body);
             }
         }
-        Ok(())
+        Ok(followed)
     }
 
     /// Hydrate a deductive body: content-addressed cache, then overlay
@@ -2858,7 +2862,7 @@ impl<'a> Dispatch<'a> {
         named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<dialog_query::DeductiveRule>, CommitError> {
+    ) -> Result<Option<DeductiveRule>, CommitError> {
         Ok(match self.rule(entity, named, overlay, env).await? {
             Some(Hydrated::Deductive(body)) => Some(body),
             _ => None,

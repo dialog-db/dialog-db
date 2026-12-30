@@ -854,8 +854,8 @@ async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<
             "concluded",
             format!(
                 "(rule (deduce (?t :r/keyed* {{:k ?k}})) (_ :e/place! {{:item ?t :key ?k}}))
-                 (rule (deduce (?t :r/keyed* {{:k ?k}})) (_ :e/add! {{:item ?t}}) (?t :r/key ?k))
-                 (rule (?t :r/keyed* {{:k ?k}}) {puts})"
+                 (rule (?t :r/keyed* {{:k ?k}}) {puts})
+                 (rule (_ :e/add! {{:item ?t}}) (?t :r/key ?k) {puts})"
             ),
             "(assert (e:1 :e/add! {:item t:1}))",
             "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
@@ -875,6 +875,45 @@ async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<
         assert!(
             matches!(error.downcast_ref(), Some(ApplyError::Unanswered { .. })),
             "{name}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A stored key refuses nothing for being a text that the command says too, as
+/// its title: neither read straight, nor where a deduction joins the two.
+#[dialog_common::test]
+async fn it_lands_a_command_that_says_the_text_of_a_stored_key() -> Result<()> {
+    for rules in [
+        "(rule (_ :e/name! {:item ?t :title ?n}) (?t :r/key ?k)
+               (assert (l:1 :l/at* {?k ?t})) (assert (?t :r/title ?n)))",
+        "(rule (deduce (?t :r/keyed* {:k ?k :title ?n}))
+               (_ :e/name! {:item ?t :title ?n}) (?t :r/key ?k))
+         (rule (?t :r/keyed* {:k ?k :title ?n})
+               (assert (l:1 :l/at* {?k ?t})) (assert (?t :r/title ?n)))",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                "{LISTS} {NOTES} (concept :r/title :the xyz.r/title :as text)
+                 (concept :r/keyed :the xyz.r/keyed :as {{:k any :title text}})
+                 (concept :e/name :the xyz.e/name :as {{:item entity :title text}})"
+            ))
+            .await?;
+        notebook.submit(rules).await?;
+        notebook
+            .submit(r#"(assert (t:1 :r/key "zz")) (assert (t:2 :r/key "N3"))"#)
+            .await?;
+        for (item, listed) in [("t:1", 0), ("t:2", 1)] {
+            let named = format!("(assert (e:1 :e/name! {{:item {item} :title \"zz\"}}))");
+            notebook.submit(&named).await?;
+            let held = report(&mut notebook, "(select (l:1 :l/at* {?k ?t}))").await?;
+            assert_eq!(held.len(), listed, "{item} {rules}: {held:?}");
+        }
+        let aside = report(&mut notebook, ASIDE).await?;
+        assert!(
+            aside.iter().any(|why| why.contains("zz")),
+            "{rules}: {aside:?}"
         );
     }
     Ok(())

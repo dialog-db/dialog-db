@@ -25,7 +25,8 @@ use std::collections::BTreeSet;
 use dialog_corpus::{Changes, Entity, Relation, Value};
 use dialog_query::rule::statement::{Reach, direct_reach};
 use dialog_query::{
-    Any, AttributeDescriptor, ConceptQuery, InductiveRule, Match, Premise, Proposition, Term,
+    Any, AttributeDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Match, Premise,
+    Proposition, Term,
 };
 use hashbrown::HashSet;
 
@@ -36,7 +37,8 @@ use crate::stack::effect::{invoked_attr, is_lifecycle, is_tick};
 #[derive(Default)]
 pub(super) struct Commanded {
     rows: BTreeSet<(Entity, Relation)>,
-    /// What deductive rules conclude of what the rows write.
+    /// What deductive rules conclude of what the rows write, and of nothing
+    /// stored.
     derived: BTreeSet<Reach>,
     /// The values and entities of the rows, those inside a composite too.
     values: HashSet<Value>,
@@ -49,8 +51,8 @@ pub(super) struct Commanded {
 enum Reading {
     /// Not at all.
     Not,
-    /// As what a deductive rule concludes of them, of a stored fact as well
-    /// perhaps.
+    /// As what a deductive rule concludes of them. A match may meet one that was
+    /// concluded of a command before.
     Derived,
     /// Themselves.
     Rows,
@@ -103,8 +105,31 @@ impl Commanded {
         relations.map(Reach::Relation).collect()
     }
 
-    /// Count a premise over any of `derived` as one that reads the rows.
-    pub(super) fn deriving(&mut self, derived: BTreeSet<Reach>) {
+    /// Count a premise over what `bodies`, the deductive rules that follow from
+    /// the rows, conclude as one that reads the rows. Only over what is
+    /// concluded of commands alone: of one that joins a stored fact to a
+    /// command, nothing in a match says which gave what.
+    pub(super) fn deriving(&mut self, bodies: &[DeductiveRule]) {
+        let sent = self.relations();
+        let concluded = |body: &DeductiveRule| -> BTreeSet<Reach> {
+            let fields = body.conclusion().with().iter();
+            fields
+                .map(|(_, field)| Reach::of(field.descriptor().the()))
+                .collect()
+        };
+        let mut derived: BTreeSet<Reach> = bodies.iter().flat_map(concluded).collect();
+        loop {
+            let before = derived.len();
+            for body in bodies {
+                if !of_commands(body, &sent, &derived) {
+                    let joined = concluded(body);
+                    derived.retain(|reach| !joined.iter().any(|other| other.overlaps(reach)));
+                }
+            }
+            if derived.len() == before {
+                break;
+            }
+        }
         self.derived = derived;
     }
 
@@ -273,13 +298,10 @@ impl Commanded {
     /// one, in a layer it reads. What a rule concludes of a row is read in the
     /// layer the premise reads, whichever that is, not in the row's channel.
     fn holds(&self, the: &Reach, of: Option<&Entity>, layer: Option<&Term<Any>>) -> Reading {
-        let elsewhere = matches!(
-            layer,
-            Some(Term::Constant(Value::Entity(layer)))
-                if *layer != channel_layer() && !is_channel(layer)
-        );
         let mut rows = self.rows.iter();
-        if !elsewhere && rows.any(|(at, wrote)| of.is_none_or(|of| of == at) && the.covers(wrote)) {
+        if !elsewhere(layer)
+            && rows.any(|(at, wrote)| of.is_none_or(|of| of == at) && the.covers(wrote))
+        {
             Reading::Rows
         } else if self.derived.iter().any(|derived| derived.overlaps(the)) {
             Reading::Derived
@@ -287,6 +309,45 @@ impl Commanded {
             Reading::Not
         }
     }
+}
+
+/// Whether every fact `body` meets is a row of a command, of the relations
+/// `sent`, or concluded of such rows alone, of those `derived`.
+fn of_commands(body: &DeductiveRule, sent: &BTreeSet<Reach>, derived: &BTreeSet<Reach>) -> bool {
+    let is = |the: Reach, layer: Option<Term<Any>>| {
+        let of = |known: &BTreeSet<Reach>| known.iter().any(|known| known.overlaps(&the));
+        of(derived) || (of(sent) && !elsewhere(layer.as_ref()))
+    };
+    let mut premises = body.analysis().premises.iter();
+    premises.all(|premise| match premise {
+        Premise::Unless(_)
+        | Premise::Assert(Proposition::Formula(_) | Proposition::Constraint(_)) => true,
+        Premise::Assert(Proposition::Concept(query)) => {
+            query.predicate.with().iter().all(|(_, field)| {
+                let field = field.descriptor();
+                is(Reach::of(field.the()), field.layer().map(Term::<Any>::from))
+            })
+        }
+        Premise::Assert(premise) => {
+            let layer = match premise {
+                Proposition::Attribute(query) => Some(Term::<Any>::from(query.layer())),
+                Proposition::OptionalAttribute(query) => {
+                    Some(Term::<Any>::from(query.query().layer()))
+                }
+                _ => None,
+            };
+            direct_reach(premise).is_some_and(|the| is(the, layer))
+        }
+    })
+}
+
+/// Whether `layer` is one that holds no command.
+fn elsewhere(layer: Option<&Term<Any>>) -> bool {
+    matches!(
+        layer,
+        Some(Term::Constant(Value::Entity(layer)))
+            if *layer != channel_layer() && !is_channel(layer)
+    )
 }
 
 /// Adds `value` to `values`, and each value a composite holds.
