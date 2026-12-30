@@ -61,6 +61,7 @@ What this changes for you:
   third argument.
 
 Why: a form that was refused could be sent again only by typing it all again.
+
 ### Breaking: a head that claims to have seen commits nobody made hides none
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
@@ -166,6 +167,7 @@ releases read them. A field added by a later release is read from this release o
 
 Why: what a record should say about its commit, such as a digest of what it wrote,
 can then be added without breaking the replicas that run this release.
+
 ### A filter most of a list passes reads the list as without the filter
 
 [#2495](https://github.com/dialog-db/dialog-db/pull/2495), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
@@ -276,6 +278,7 @@ is read in both formats until the last of them is.
 
 - Nothing stored is rewritten, and there is nothing to run. An older release
   reading such a mix still answers as it did.
+
 ### Another view's markup is refused as an attribute's value
 
 [#2218](https://github.com/dialog-db/dialog-db/pull/2218), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
@@ -298,6 +301,7 @@ What this changes for you:
 
 Why: an attribute takes text and single values, and another view's element drew
 as a text nobody wrote.
+
 ### A constant tied to a made value that another relation reads has one verdict in every form
 
 [#2410](https://github.com/dialog-db/dialog-db/pull/2410), for [#2163](https://github.com/dialog-db/dialog-db/issues/2163).
@@ -320,6 +324,7 @@ What this changes for you:
 Compatibility and migration: nothing stored or synced changes.
 
 Why: whether a body is accepted should not depend on which form holds it.
+
 ### Breaking: a concept is refused beside one of its name that a written value could be of as well
 
 [#2232](https://github.com/dialog-db/dialog-db/pull/2232), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
@@ -367,6 +372,7 @@ What this changes for you:
 
 Why: what the check accepts has to work. The author learned that two claims could
 not be told apart at some later write, far from the claim that caused it.
+
 ### A page that says which elements are its own takes other people's attributes
 
 [#2516](https://github.com/dialog-db/dialog-db/pull/2516), for [#2389](https://github.com/dialog-db/dialog-db/issues/2389).
@@ -398,6 +404,7 @@ an element through a name with no hyphen already. The names refused are those a
 script library reads as code, and no list opens them.
 
 Compatibility and migration: nothing is stored or rewritten.
+
 ### In a browser, a file replaced while it is read is read again
 
 [#2547](https://github.com/dialog-db/dialog-db/pull/2547), for [#2542](https://github.com/dialog-db/dialog-db/issues/2542).
@@ -421,6 +428,46 @@ it once it was replaced. Nothing was lost, and the next try went through.
 
 Compatibility and migration: nothing stored changes. 0.5.1 still fails such a
 read.
+
+### Breaking: one fact of several relations under `unless` leaves out what holds all of them
+
+[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
+
+`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
+both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
+leaves out a `?t` that holds either.
+
+What this changes for you:
+
+- A select, a rule, a concept and an `induce` with such an `unless`
+  answer more: what holds one of its relations and not all is kept. For the
+  former answer write an `unless` for each.
+- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
+  as each says something of one relation. The error says to conclude the fact
+  in a rule of its own and to read that under `unless`.
+- In the `unless` of a select, each relation of such a fact is asked for by
+  itself, all at once. A named concept of several required fields is read so
+  there too: it answers what it did, in as many round trips or fewer. In a
+  rule both are read as a concept under `unless` was.
+- From 16 subjects on a select reads such a fact in more than one way at a
+  time, and the first to end answers: up to 128 rows of each relation for each
+  subject beside looking the subjects up, and, where the storage is waited for,
+  the relations joined as before.
+- A relation of one value written twice in it with two values is refused,
+  `Error::Refused`, as it could never leave anything out.
+- `(?def :syntax ?form)` answers such an `unless` of a stored rule as the one
+  fact it is, and a pattern there finds it, whatever the order of its relations.
+  The primitive form is `(unless #{fact fact})`.
+
+Why: a fact means the same wherever it is written, and outside `unless` its
+relations are all to hold.
+
+Compatibility: an `unless` of one relation, and several of them, keep their
+stored form and their identity. A rule of this spelling gets another identity
+when it is written again. No release takes the spelling, but a branch written by
+a pre-release may hold such a rule: it goes on answering as two `unless` until
+it is retracted, so retract it before writing it again.
+
 ### Breaking: a keyed list of a record's member is the same whatever list stands beside it
 
 [#2458](https://github.com/dialog-db/dialog-db/pull/2458), for [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
@@ -5516,6 +5563,7 @@ Compatibility and migration: nothing stored or synced changes.
 
 Why: importing a backup or committing a large batch should wait in proportion
 to what is written, not stall for minutes as the batch grows.
+
 ### Rules that undo one another come to rest: the same one is set aside on every replica
 
 [#2129](https://github.com/dialog-db/dialog-db/pull/2129), fixes
@@ -25659,6 +25707,12 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule with one fact of several relations under `unless`
+  ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
+  the spelling, so no released replica holds one, and nothing is rewritten. A
+  branch written by a pre-release may hold such a rule, stored as an `unless`
+  for each relation, and it goes on answering so. Written again it is another
+  rule beside the first, so retract the first one.
 - **A rule or an effect over a whole keyed collection** (#2453) that 0.5.0
   stored with several values to an entry is rewritten by
   `Branch::migrate`, as every other rule is. A replica upgraded by an

@@ -311,7 +311,7 @@ fn shaped(
         || definition
             .when
             .iter()
-            .chain(&definition.unless)
+            .chain(definition.unless.iter().flatten())
             .any(|premise| spread_in(&premise.form()).is_some())
     {
         return Ok(None);
@@ -365,11 +365,8 @@ fn shaped(
             })?);
         }
     }
-    for premise in &definition.unless {
-        let read = match premise {
-            Premise::Fact(fact) => engine_absent(fact)?,
-            other => engine_premise(other)?,
-        };
+    for fact in &definition.unless {
+        let read = one_read(fact.iter().map(absent_read).collect::<Result<_, _>>()?)?;
         let unless = Syntax::Application(
             Box::new(Syntax::Reference("unless".into())),
             Parameters {
@@ -633,7 +630,7 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(absent)
+        .map(|fact| absent(fact))
         .collect::<Result<Vec<_>, _>>()?;
     // How a number is spelled types no write: one a claim of a number type
     // writes or retracts stands typed by it, and any other is as it is,
@@ -754,13 +751,108 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     }
 }
 
-/// [`premise`] under `unless` ([`engine_absent`]).
-fn absent(member: &Premise) -> Result<primitive::Premise, Error> {
-    match member {
-        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
-            fact,
+/// The one read of `reads`, the relations of one fact that must not hold
+/// together: Dialog-DB negates one proposition, and a read of one entity
+/// is one, whatever domains its fields are of. Each field is named by its
+/// attribute in full, and a relation read twice by which of its values it
+/// is, so the read is the same in whatever order the fact was written. One
+/// read is as it is.
+///
+/// Only reads of one entity are one read: a formula beside them, or a
+/// count, which is a comparison by here, is refused.
+pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
+    if let [one] = reads.as_slice() {
+        return Ok(one.clone());
+    }
+    let mut entity: Option<Syntax> = None;
+    let mut fields: Vec<(String, Syntax)> = Vec::new();
+    for read in &reads {
+        let apart = || {
+            Error::Unsupported(format!(
+                "{read} stands with others in one premise of `unless`, and is no read of the \
+                 same entity: what must not hold together is one fact, `(unless (?t :todo/done \
+                 true :todo/hidden true))`; else conclude what holds together by a rule of its \
+                 own, and write that under `unless`"
+            ))
+        };
+        let (Some(domain), Some(operand), true) = (read.applies(), read.operand(), read.is_read())
+        else {
+            return Err(apart());
+        };
+        let [of] = operand.items.as_slice() else {
+            return Err(apart());
+        };
+        if entity.get_or_insert_with(|| of.clone()) != of {
+            return Err(apart());
+        }
+        for (label, term) in &operand.terms {
+            if super::wrapped(term, "distinct").is_some() {
+                return Err(apart());
+            }
+            fields.push((format!("{domain}/{label}"), term.clone()));
+        }
+    }
+    fields.sort_by_cached_key(|(label, term)| (label.clone(), term.to_string()));
+    fields.dedup();
+    let domain = fields
+        .first()
+        .and_then(|(label, _)| label.rsplit_once('/'))
+        .map(|(domain, _)| domain.to_string())
+        .unwrap_or_default();
+    let mut terms = BTreeMap::new();
+    for (label, term) in fields {
+        let mut named = label.clone();
+        let mut again = 1;
+        while terms.contains_key(&named) {
+            again += 1;
+            named = format!("{label}{}{again}", primitive::AGAIN);
+        }
+        terms.insert(named, term);
+    }
+    Ok(Syntax::Application(
+        Box::new(Syntax::Reference(domain)),
+        Parameters {
+            items: entity.into_iter().collect(),
+            terms,
+        },
+    ))
+}
+
+/// [`engine_absent`] of `fact`, as an author wrote it under `unless`. A value
+/// that may be missing is refused: `(option …)` marks what a rule goes on
+/// without, and an `unless` goes on with nothing.
+pub(crate) fn written_absent(fact: &Fact) -> Result<Syntax, Error> {
+    if option(&fact.is).is_some() {
+        return Err(Error::Unsupported(format!(
+            "{} stands under `unless` and may be missing: name there only what has a value, or \
+             conclude the fact by a rule of its own, and write that under `unless`",
+            fact.form()
+        )));
+    }
+    engine_absent(fact)
+}
+
+/// What must not hold, `premise`, as the engine reads it
+/// ([`written_absent`]).
+fn absent_read(premise: &Premise) -> Result<Syntax, Error> {
+    match premise {
+        Premise::Fact(fact) => written_absent(fact),
+        other => engine_premise(other),
+    }
+}
+
+/// The one proposition of `fact`, a premise of `unless`: the premise it is,
+/// or the relations of one fact, which must not hold together
+/// ([`one_read`]).
+fn absent(fact: &[Premise]) -> Result<primitive::Premise, Error> {
+    match fact {
+        [one @ Premise::Fact(_)] => Ok(primitive::Premise::Read(primitive::read(&absent_read(
+            one,
         )?)?)),
-        other => premise(other),
+        [other] => premise(other),
+        several => primitive::premise(&one_read(
+            several.iter().map(absent_read).collect::<Result<_, _>>()?,
+        )?),
     }
 }
 

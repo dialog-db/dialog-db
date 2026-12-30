@@ -295,9 +295,14 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// A read waiting for the driver is held by its descent only for as
 /// long as the driver's poll lasts, so a descent is freed with the last
 /// of the streams it was handed to.
+///
+/// It also says whether the reads on it may be of a rule's body, where no
+/// negation asks for each relation of a concept by itself
+/// ([`unsplit`](Self::unsplit)).
 #[derive(Clone, Default)]
 pub(crate) struct Descent<'a> {
     shared: Option<Shared<'a>>,
+    unsplit: bool,
     /// See [`in_part`](Self::in_part).
     partly: bool,
 }
@@ -307,8 +312,27 @@ impl<'a> Descent<'a> {
     pub(crate) fn root(self) -> Self {
         Descent {
             shared: Some(Self::shared(self.shared)),
+            unsplit: self.unsplit,
             partly: self.partly,
         }
+    }
+
+    /// This descent for a read that may evaluate the body of a rule: of a
+    /// concept, of a relation some rule derives, or of a body recalled. No
+    /// negation below it asks for each relation of a concept by itself, which
+    /// only a query's own `unless` does: the work of a chain of rules would
+    /// multiply with each.
+    pub(crate) fn unsplit(self) -> Self {
+        Descent {
+            unsplit: true,
+            ..self
+        }
+    }
+
+    /// Whether a negation here may ask for each relation of a concept by
+    /// itself ([`unsplit`](Self::unsplit)).
+    pub(crate) fn splits(&self) -> bool {
+        !self.unsplit
     }
 
     /// [`root`](Self::root), keeping the rows of each cycle of rules read on
@@ -319,11 +343,12 @@ impl<'a> Descent<'a> {
     /// a subscription's, whose cycles are carried from poll to poll, or one of
     /// an environment that remembers nothing.
     pub(crate) fn keeping(self) -> Self {
-        let partly = self.partly;
+        let (partly, unsplit) = (self.partly, self.unsplit);
         let shared = Self::shared(self.shared);
         lock(&shared).settled.get_or_insert_default();
         Descent {
             shared: Some(shared),
+            unsplit,
             partly,
         }
     }
