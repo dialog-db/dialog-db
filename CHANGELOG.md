@@ -897,8 +897,10 @@ since is taken out whole, whoever wrote it before.
 
 What this changes for you:
 
-- With the remote away, new entities are saved, edited and retracted. With the
-  remote there a save looks as before.
+- A device that holds part of a space can create, edit and retract entities with
+  the remote away: a few dozen saves in a row. Then a save is refused with an error
+  that says it can be tried again, and nothing saved is lost. With the remote there
+  a save looks as before.
 - Some saves are still refused offline:
   - One on a device that has only joined, and neither saved nor ran a query yet:
     it needs the branch's rules.
@@ -909,11 +911,12 @@ What this changes for you:
     doesn't hold what stands there. Such a layer always looks.
   - After many in a row, every further one, with
     `CommitError::unfetched`: what is saved gathers at the root of the tree, and
-    once the root is full it has to move down into parts that aren't here. Where
-    the device held little of the space, 33 to 40 saves of 200 letters landed, and
-    61 to 101 of 10 letters. Nothing saved is lost, and the next sync sends it. A
-    sync alone makes no room: the next save with the remote there does, and then
-    more land offline (9 to 185 in a row).
+    once the root is full it has to move down into parts that aren't here. In most
+    runs 33 to 92 saves of 200 letters landed, and 61 to 101 of 10 letters. It can
+    be fewer, as what others wrote fills the root too: in one run one of the first
+    20 was refused. The next sync sends what was saved. A sync alone makes no room:
+    the next save with the remote there does, and then more land offline (9 to 185
+    in a row).
 - A field of one value that is written this way keeps an older value it did not see
   beside the new one, as two devices writing at once do. Reads answer the new one.
   If that is taken out, the older one stands.
@@ -927,22 +930,30 @@ What this changes for you:
 - With the remote still away, a pull between two branches of the device that has
   to merge is refused while one of them holds such a save, with
   `PullError::Unsettled`. `PullError::unfetched` says that it can be tried again,
-  and neither branch moves. One that only steps forward goes through, and so does
+  and neither branch moves. So is one where no open branch of the space tracks a
+  remote, as there is none to ask. One that only steps forward goes through, and so does
   a push to another branch of the device. The first pull between two branches
   always merges, so there only the push works. A push to a remote that can't
   settle answers `PushError::Unsettled`.
 - Where no remote has the part of the tree that a save didn't look at, or one has
   other bytes for it, that save stays as it is, and syncs go on. What it wrote is
-  then not merged with what stood there. A query can ask for
-  `dialog.fact/unsettled`, which names the fact and why.
+  not merged with what stood there until a later pull finds that part. Until then
+  a value that was taken out can still stand on a device that held it before. A
+  query can ask for `dialog.fact/unsettled`, which names the fact and why.
 - An effect that fires when a fact is new may fire offline for one that stood
   there already, as the device can't tell.
-- A sync takes the round trips it took. After such saves one can download more
-  blocks, and a push that has more to upload can take one trip more.
+- A sync with nothing written that way takes the round trips it took. One after such
+  saves can take up to two more than after the same saves made online: a push 4 or 5
+  instead of 3, and a pull after a long run of them 3 instead of 1, or 4 instead of 2
+  where the remote has new commits. It can download more blocks too.
 
-Compatibility and migration: nothing that is synced or read by another device
-changes. The notes are in cells of the space on this device. An older release that
-opens the same store doesn't read them: sync with this one before going back.
+Compatibility and migration: nothing is rewritten, there is nothing to run, and what
+is synced keeps its form. The notes are in cells of the space on this device. 0.5.1
+opens no branch that 0.6 has migrated, with notes or without. An unreleased build of
+0.6 without this change opens a store with notes, reads it and syncs it. It pushes
+without looking at what the notes name, so where a branch that still holds an older
+write of a fact merges that for the first time, a fact taken out can stay there. Sync
+with this release before going back to such a build.
 
 Why: a page has to take what a person writes, with or without a network.
 

@@ -105,12 +105,13 @@ impl Unlooked {
 
     /// The write, to look for: `None` where the note is no key or root this
     /// release reads.
-    fn unseen(&self, branch: &BranchReference) -> Option<Unseen> {
+    fn unseen(&self, branch: &BranchReference, late: bool) -> Option<Unseen> {
         let root: [u8; 32] = self.tree.as_slice().try_into().ok()?;
         Some(Unseen {
             before: Index::at(branch.subject(), NodeHash::from(root)),
             key: Key::from(self.key.clone()),
             version: self.version,
+            late,
         })
     }
 }
@@ -119,7 +120,7 @@ impl Unlooked {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Open {
     notes: BTreeSet<Unlooked>,
-    /// The notes that cannot be settled.
+    /// The notes that could not be settled when they were to be.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lost: Vec<Lost>,
 }
@@ -127,7 +128,12 @@ struct Open {
 /// A note that is set aside: what stood where the write landed is held nowhere,
 /// or is not what it should be.
 ///
-/// What it costs: the earlier writes of that very fact are neither live nor
+/// No sync waits for it. A pull asks for it again, as a remote that has no block
+/// today can have it later: one a space is still being copied to, or that has to
+/// be restored. Other lines may be merged by then, so it is settled late
+/// ([`Unseen::late`]).
+///
+/// What it costs until then: the earlier writes of that very fact are neither live nor
 /// taken out in the heads of this device. The fact itself stands as this device
 /// wrote it. If it was taken out again, a replica that still holds an earlier
 /// write may keep it.
@@ -151,6 +157,9 @@ pub(crate) fn unsettled_attr() -> Relation {
 struct SettledNote {
     note: Unlooked,
     by: BTreeSet<Version>,
+    /// Whether it was set aside before it was settled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    late: bool,
 }
 
 /// The notes of a space, as one handle of a branch reads and writes them.
@@ -171,6 +180,8 @@ struct Cells {
 pub(crate) struct Noted {
     pub(crate) note: Unlooked,
     pub(crate) by: BTreeSet<Version>,
+    /// Whether it was set aside, and other lines may be merged since.
+    pub(crate) late: bool,
 }
 
 /// Publish into `cell` what `change` makes of what it holds, as often as
@@ -264,19 +275,31 @@ impl UnlookedCell {
             notes.extend(
                 settled
                     .into_iter()
-                    .map(|SettledNote { note, by }| Noted { note, by }),
+                    .map(|SettledNote { note, by, late }| Noted { note, by, late }),
             );
         }
         for note in open.notes {
             if notes.iter().all(|noted| noted.note != note) {
                 let by = BTreeSet::new();
-                notes.push(Noted { note, by });
+                let late = false;
+                notes.push(Noted { note, by, late });
             }
         }
         Ok(notes)
     }
 
-    /// Sets the notes of `lost` aside, which no sync asks for again.
+    /// The notes set aside, as [`standing`](Self::standing) last read them.
+    pub(crate) fn aside(&self) -> Vec<Noted> {
+        let lost = self.0.open.inspect(|open| open.lost.clone());
+        let noted = lost.unwrap_or_default().into_iter().map(|lost| Noted {
+            note: lost.note,
+            by: BTreeSet::new(),
+            late: true,
+        });
+        noted.collect()
+    }
+
+    /// Sets the notes of `lost` aside, which no sync waits for again.
     pub(crate) async fn set_aside<Env>(&self, lost: Vec<Lost>, env: &Env) -> Result<(), PullError>
     where
         Env: Provider<Publish> + Provider<Resolve>,
@@ -285,13 +308,15 @@ impl UnlookedCell {
             return Ok(());
         }
         let set_aside = |open: &mut Open| {
+            let mut changed = false;
             for lost in &lost {
-                open.notes.remove(&lost.note);
+                changed |= open.notes.remove(&lost.note);
                 if open.lost.iter().all(|known| known.note != lost.note) {
                     open.lost.push(lost.clone());
+                    changed = true;
                 }
             }
-            true
+            changed
         };
         rewrite(&self.0.open, env, set_aside).await
     }
@@ -336,8 +361,14 @@ impl UnlookedCell {
         Ok(self.0.open.content().is_none())
     }
 
-    /// No note is open for the head at `head`.
+    /// No note is open for the head at `head`. While one is set aside this is not
+    /// remembered: it may be settled on another branch, and then be open here.
     pub(crate) fn passed(&self, head: &TreeReference) {
+        let aside = self.0.open.inspect(|open| !open.lost.is_empty());
+        if aside.unwrap_or_default() {
+            self.0.passed.lock().clear();
+            return;
+        }
         /// The head, and what pulls that run beside each other make of it.
         const KEPT: usize = 8;
         let mut passed = self.0.passed.lock();
@@ -371,16 +402,24 @@ impl UnlookedCell {
     where
         Env: Provider<Publish> + Provider<Resolve>,
     {
+        let aside = self.0.open.inspect(|open| open.lost.clone());
+        let late: Vec<Unlooked> = aside
+            .unwrap_or_default()
+            .into_iter()
+            .map(|lost| lost.note)
+            .collect();
         if !notes.is_empty() {
             let settle = |settled: &mut Vec<SettledNote>| {
                 let mut changed = false;
                 for note in notes {
+                    let late = late.contains(note);
                     changed |= match settled.iter_mut().find(|settled| settled.note == *note) {
                         Some(settled) => settled.by.insert(by),
                         None => {
                             settled.push(SettledNote {
                                 note: note.clone(),
                                 by: BTreeSet::from([by]),
+                                late,
                             });
                             true
                         }
@@ -394,10 +433,11 @@ impl UnlookedCell {
             return Ok(());
         }
         let close = |open: &mut Open| {
-            let before = open.notes.len();
+            let before = open.notes.len() + open.lost.len();
             let done = |note: &Unlooked| notes.contains(note) || void.contains(note);
             open.notes.retain(|note| !done(note));
-            before != open.notes.len()
+            open.lost.retain(|lost| !done(&lost.note));
+            before != open.notes.len() + open.lost.len()
         };
         rewrite(&self.0.open, env, close).await
     }

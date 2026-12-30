@@ -8,6 +8,7 @@ use dialog_corpus::history::{Context, Version};
 use dialog_corpus::tree::CorpusExt as _;
 use dialog_corpus::tree::hidden::{Outcome, Unseen, settled};
 use dialog_corpus::{ArchiveDelta, DialogCorpusError};
+use dialog_effects::Rejection;
 use dialog_effects::authority::{Identify, OperatorExt as _};
 
 use super::{Lost, Noted, Unlooked};
@@ -17,7 +18,7 @@ use crate::repository::branch::pull::{lost_publish, move_head, record_merge};
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::resolve::ResolveEnv;
 use crate::repository::memory::Checkpoint;
-use crate::{Branch, Index, PublishError, PullError, Revision, TreeReference};
+use crate::{Branch, Index, PublishError, PullError, Revision, Routes, TreeReference};
 use dialog_effects::memory::Current;
 
 /// What to do where a note is open.
@@ -25,6 +26,9 @@ use dialog_effects::memory::Current;
 pub(crate) enum Settling {
     /// Settle it, in a head minted on top.
     Mints,
+    /// Settle it so, and ask again for what was set aside. Its answer fails
+    /// nothing.
+    Retries,
     /// Say that the head [`moved`]: for a caller that holds the write lock,
     /// under which nothing is to be read of a remote.
     Refuses,
@@ -62,8 +66,13 @@ pub(crate) fn moved() -> PullError {
 /// [`PublishError::VersionMismatch`], as a pull through a stale handle does: the
 /// head this handle knows would lose every time.
 ///
+/// With no remote to ask, a block that is not here says nothing of what is
+/// there: one may be known to a branch that is not open. That fails as a remote
+/// that does not answer does.
+///
 /// Where what stood at a key is held nowhere, or does not verify, its note is set
 /// aside and reported, and the rest is settled. It would fail every sync to come.
+/// A pull asks for it again ([`Settling::Retries`]).
 ///
 /// With no note open this reads the cell that says so, and nothing else.
 pub(crate) async fn settle<Env: ResolveEnv>(
@@ -79,19 +88,25 @@ pub(crate) async fn settle<Env: ResolveEnv>(
             let revision = None;
             return Ok(Settled { head, revision });
         };
-        let standing = unlooked.standing(&local.tree, env).await?;
+        let mut standing = unlooked.standing(&local.tree, env).await?;
+        if settling == Settling::Retries {
+            standing.extend(unlooked.aside());
+        }
         let mut notes: Vec<Unlooked> = Vec::new();
         let mut writes: Vec<Unseen> = Vec::new();
         // Whether the head says for certain that it has seen the write.
         let mut seen: Vec<bool> = Vec::new();
+        // Whether a sync waits for it.
+        let mut waits: Vec<bool> = Vec::new();
         for noted in &standing {
             let Some(certain) = is_open(branch, &local, noted, env).await? else {
                 continue;
             };
-            if let Some(write) = noted.note.unseen(&branch.reference) {
+            if let Some(write) = noted.note.unseen(&branch.reference, noted.late) {
                 notes.push(noted.note.clone());
                 writes.push(write);
                 seen.push(certain);
+                waits.push(!noted.late);
             }
         }
         if notes.is_empty() {
@@ -117,6 +132,21 @@ pub(crate) async fn settle<Env: ResolveEnv>(
             facts: said(&notes),
             reason: error,
         })?;
+        let asked = Routes::of(env).fetches(branch.of());
+        let is_lost = |outcome: &Outcome| matches!(outcome, Outcome::Lost(_));
+        if !asked
+            && outcomes
+                .iter()
+                .zip(&waits)
+                .any(|(is, waits)| *waits && is_lost(is))
+        {
+            let why = "no open branch of this space tracks a remote to ask for it";
+            return Err(PullError::Unsettled {
+                branch: branch.name().to_string(),
+                facts: said(&notes),
+                reason: DialogCorpusError::Rejected(Rejection::unavailable(why)),
+            });
+        }
         let (mut hid, mut void, mut lost) = (Vec::new(), Vec::new(), Vec::new());
         for ((note, outcome), certain) in notes.into_iter().zip(outcomes).zip(seen) {
             match outcome {

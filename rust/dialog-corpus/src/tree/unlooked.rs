@@ -405,6 +405,7 @@ mod tests {
                 before: before.clone(),
                 key: key.clone(),
                 version: *version,
+                late: false,
             })
             .collect();
         let (entries, _) = settled(tree, &writes, &version(2, 9), whole).await?;
@@ -511,6 +512,7 @@ mod tests {
             before: before.clone(),
             key: key.clone(),
             version,
+            late: false,
         };
         let writes = [unseen(&tree, version(2, 2)), unseen(&first, last)];
         let (entries, outcomes) = settled(&hiding, &writes, &version(2, 9), &whole).await?;

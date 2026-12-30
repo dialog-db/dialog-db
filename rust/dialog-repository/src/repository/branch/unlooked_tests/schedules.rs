@@ -1,7 +1,7 @@
 //! Random schedules over the engine, each run twice: with a device that
 //! writes while the remote is away, and with the remote always there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Error, Result, ensure};
 
@@ -23,6 +23,8 @@ enum Step {
     Pull(usize),
     /// The branch pulls from the remote and pushes to it.
     Push(usize),
+    /// The branch pushes to the remote.
+    Send(usize),
     /// The branch pulls from the other one of its device.
     Beside(usize),
     /// The branch pushes to the other one of its device.
@@ -30,6 +32,20 @@ enum Step {
 }
 
 impl Step {
+    /// The branch that takes the step.
+    fn at(self) -> Option<usize> {
+        match self {
+            Self::Away(_) => None,
+            Self::Save(at, _) | Self::TakeOut(at, _) => Some(at),
+            Self::Much(at)
+            | Self::Pull(at)
+            | Self::Push(at)
+            | Self::Send(at)
+            | Self::Beside(at)
+            | Self::Hand(at) => Some(at),
+        }
+    }
+
     /// Whether the step can be refused: a hand-over that is no step forward for
     /// the other branch, whatever the remote does, and with the remote `away`
     /// what a branch of that device asks of it. So can taking out what the
@@ -38,9 +54,11 @@ impl Step {
     fn may_be_refused(self, away: bool, error: &Error) -> bool {
         match self {
             Self::Hand(_) => true,
-            Self::Pull(at) | Self::Push(at) | Self::Beside(at) | Self::TakeOut(at, _) => {
-                away && at < 2
-            }
+            Self::Pull(at)
+            | Self::Push(at)
+            | Self::Send(at)
+            | Self::Beside(at)
+            | Self::TakeOut(at, _) => away && at < 2,
             Self::Save(at, _) | Self::Much(at) => {
                 let said = format!("{error:#}");
                 let walks = said.contains("watermark diff");
@@ -133,15 +151,17 @@ impl World {
         })
     }
 
-    async fn sync(&self, at: usize, pushes: bool) -> Result<()> {
+    async fn pull(&self, at: usize) -> Result<()> {
         let (branch, env) = (&self.branches[at], &self.envs[at]);
         let pull = branch.pull(Download::MinimalRanges);
         pull.from(self.remotes[at].clone()).perform(env).await?;
         branch.refresh(env).await?;
-        if pushes {
-            let push = branch.push().to(self.remotes[at].clone());
-            push.perform(env).await?;
-        }
+        Ok(())
+    }
+
+    async fn send(&self, at: usize) -> Result<()> {
+        let push = self.branches[at].push().to(self.remotes[at].clone());
+        push.perform(&self.envs[at]).await?;
         Ok(())
     }
 
@@ -158,8 +178,9 @@ impl World {
                 take_out(branch, env, &of(key), text(keys[key])).await?;
             }
             Step::Much(at) => write_much(&self.branches[at], &self.envs[at]).await?,
-            Step::Pull(at) => self.sync(at, false).await?,
-            Step::Push(at) => self.sync(at, true).await?,
+            Step::Pull(at) => self.pull(at).await?,
+            Step::Push(_) => bail!("a pull and a push, taken apart"),
+            Step::Send(at) => self.send(at).await?,
             Step::Beside(at) => {
                 pull(&self.branches[at], &self.branches[at ^ 1], &self.envs[at]).await?;
             }
@@ -183,7 +204,8 @@ impl World {
         self.envs[0].offline(false);
         for _ in 0..3 {
             for at in 0..4 {
-                self.sync(at, true).await?;
+                self.pull(at).await?;
+                self.send(at).await?;
                 self.refresh().await?;
             }
         }
@@ -200,15 +222,30 @@ impl World {
     }
 }
 
+/// What the remote has of the tree a save did not look at, once it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Remote {
+    /// All of it.
+    Whole,
+    /// Nothing until the schedule is over: it has yet to be copied there.
+    Behind,
+}
+
 /// Runs the schedule of `seed` both ways, and says how many saves were noted.
-async fn compare(seed: u64) -> Result<usize> {
+async fn compare(seed: u64, remote: Remote) -> Result<usize> {
     let mut rng = Numbers(seed);
     let keys: Vec<usize> = (0..KEYS).map(|_| 100 + rng.below(ENTITIES - 100)).collect();
     let schedule = schedule(&mut rng);
 
     let world = World::new().await?;
     let (mut taken, mut noted, mut away) = (Vec::new(), 0, false);
-    for step in schedule {
+    let mut lacking = BTreeSet::new();
+    let steps = schedule.into_iter().flat_map(|step| match step {
+        Step::Push(at) => vec![Step::Pull(at), Step::Send(at)],
+        step => vec![step],
+    });
+    for step in steps {
+        let asked = world.envs[0].asked();
         let before = world.branches[0].unlooked().noted(&world.envs[0]).await?;
         if let Step::Away(now) = step {
             away = now;
@@ -216,12 +253,28 @@ async fn compare(seed: u64) -> Result<usize> {
         match world.take(step, &keys).await {
             Ok(()) => taken.push(step),
             Err(error) if step.may_be_refused(away, &error) => {}
+            // Whatever that device asks a remote that lacks a part of the tree.
+            Err(_) if !lacking.is_empty() && step.at().is_some_and(|at| at < 2) => {}
             Err(error) => return Err(error.context(format!("seed {seed}: {step:?} is refused"))),
         }
         world.refresh().await?;
         let after = world.branches[0].unlooked().noted(&world.envs[0]).await?;
-        noted += after.difference(&before).count();
+        let new = after.difference(&before).count();
+        noted += new;
+        if remote == Remote::Behind && new > 0 {
+            let env = &world.envs[0];
+            for name in env.asked().difference(&asked) {
+                let read =
+                    nodes::Read::<CorpusNode>::new(world.branches[0].subject(), name.clone());
+                if read.locally().perform(env).await?.is_none() {
+                    env.fault(name.clone(), Fault::Absent);
+                    lacking.insert(name.clone());
+                }
+            }
+        }
     }
+    let aside = world.branches[0].unlooked().aside().len();
+    world.envs[0].heal();
     let found = world.settled(&keys).await?;
     let left = world.branches[0].unlooked().noted(&world.envs[0]).await?;
 
@@ -237,8 +290,15 @@ async fn compare(seed: u64) -> Result<usize> {
         found == wanted,
         "seed {seed}: {found:?}, and with the remote there {wanted:?}, after {taken:?} over {keys:?}"
     );
-    ensure!(left.is_empty(), "seed {seed}: {left:?} is left open");
-    Ok(noted)
+    let cell = world.branches[0].unlooked();
+    ensure!(
+        left.is_empty() && cell.aside().is_empty(),
+        "seed {seed}: {left:?} is left open, or something aside"
+    );
+    Ok(match remote {
+        Remote::Whole => noted,
+        Remote::Behind => aside,
+    })
 }
 
 /// Whatever a device writes, takes out and hands from branch to branch with the
@@ -253,11 +313,25 @@ async fn it_comes_to_what_an_online_device_would() -> Result<()> {
     for seed in [
         1038, 1060, 1163, 1166, 2012, 2096, 2126, 2162, 2165, 2182, 2186,
     ] {
-        noted += compare(seed).await?;
+        noted += compare(seed, Remote::Whole).await?;
     }
     assert!(
         noted > 11,
         "too few saves were made without a look: {noted}"
     );
+    Ok(())
+}
+
+/// The same where the remote lacks that part of the tree until the schedule is
+/// over: what was set aside is settled late, after other lines were merged.
+///
+/// At the first seed a device that never asks again comes to other facts.
+#[dialog_common::test]
+async fn it_comes_to_the_same_where_a_part_turns_up_late() -> Result<()> {
+    let mut aside = 0;
+    for seed in [1022, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008] {
+        aside += compare(seed, Remote::Behind).await?;
+    }
+    assert!(aside > 1, "too few saves were set aside: {aside}");
     Ok(())
 }

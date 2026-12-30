@@ -35,6 +35,7 @@ use super::unlooked::settling::{Settling, settle};
 use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
+use crate::repository::archive::routes;
 use crate::repository::archive::{Served, erased, fill_import};
 use crate::repository::remote::{Examined, Step};
 use crate::stack::durable::{pointer_claim, pointer_claims, unreadable_content};
@@ -497,6 +498,8 @@ where
         let revision = if matches!(upstream_state, Upstream::Local { .. }) {
             branch.revision()
         } else {
+            // It may be one the branch does not track, and hold what is needed.
+            let _loan = routes::lend(branch.routes(), branch.of(), &upstream_state.fallback());
             let settling = settle(branch, Settling::Mints, env).await;
             let settled = settling.map_err(|error| PushError::Unsettled(Box::new(error)))?;
             settled.revision

@@ -754,7 +754,7 @@ async fn it_sets_aside_a_note_whose_tree_no_remote_has() -> Result<()> {
             assert_eq!(about, wanted, "{fault:?}");
         }
 
-        // It is asked for no more, and both devices go on.
+        // No sync waits for it, and both devices go on.
         save(&branch, &env, says("aa:after", text(2), Cardinality::Many)?).await?;
         branch.push().perform(&env).await?;
         other.pull(Download::MinimalRanges).perform(&there).await?;
@@ -762,6 +762,151 @@ async fn it_sets_aside_a_note_whose_tree_no_remote_has() -> Result<()> {
         for of in [("aa:after", 2), ("id:1200", 1200), ("id:500", 500)] {
             assert_eq!(held(&other, &there, of.0).await?, [text(of.1)]);
         }
+    }
+    Ok(())
+}
+
+/// The other device wrote too, and this one nothing but the save over the lost
+/// part. A merge that starts from the tree at the remote would write that save
+/// into it, and look where it lands: it starts from the tree here.
+#[dialog_common::test]
+async fn it_takes_in_what_others_wrote_though_a_part_of_the_tree_is_lost() -> Result<()> {
+    for fault in [Fault::Absent, Fault::Tampered] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        sync([(&branch, &env), (&other, &there)]).await?;
+        env.offline(true);
+        let mine = says("id:1300", text(1), Cardinality::Many)?;
+        let gone = looked_for(&branch, &env, mine).await?;
+        assert!(!gone.is_empty(), "the save looked for nothing");
+        env.offline(false);
+        for node in &gone {
+            env.fault(node.clone(), fault);
+        }
+
+        for (at, theirs) in ["zz:theirs", "zz:more"].into_iter().enumerate() {
+            save(&other, &there, says(theirs, text(at), Cardinality::Many)?).await?;
+            exchange(&other, &there).await?;
+            exchange(&branch, &env).await?;
+            assert_eq!(held(&branch, &env, theirs).await?, [text(at)]);
+        }
+        assert_eq!(branch.unlooked().aside().len(), 1);
+        exchange(&other, &there).await?;
+        let mut both = held(&other, &there, "id:1300").await?;
+        both.sort_by_key(|value| format!("{value:?}"));
+        assert_eq!(both, [text(1), text(1300)]);
+    }
+    Ok(())
+}
+
+/// A read finds a remote through the branches that are open. With none open that
+/// tracks one, "not found" says nothing: the pull between two others is refused
+/// as with the remote away, and the note stays for the branch that can settle it.
+#[dialog_common::test]
+async fn it_keeps_a_note_while_there_is_no_remote_to_ask() -> Result<()> {
+    let ((other, there), (main, env)) = devices().await?;
+    save(&main, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    let side = other.subject().branch("side").open();
+    let side = side.perform(&there).await?;
+    pull(&side, &other, &there).await?;
+    write_much(&side, &there).await?;
+    let sibling = main.subject().branch("sibling").open();
+    let sibling = sibling.perform(&env).await?;
+    let third = main.subject().branch("third").open().perform(&env).await?;
+    for branch in [&sibling, &third] {
+        pull(branch, &main, &env).await?;
+        branch.refresh(&env).await?;
+    }
+    save(&third, &env, says("id:7", text(2), Cardinality::Many)?).await?;
+
+    env.offline(true);
+    let again = says("id:1300", text(1300), Cardinality::Many)?;
+    save(&main, &env, again).await?;
+    pull(&sibling, &main, &env).await?;
+    sibling.refresh(&env).await?;
+    env.offline(false);
+    let subject = main.subject();
+    drop(main);
+    let stood = third.revision();
+    let refused = pull(&third, &sibling, &env).await;
+    let refused = refused.expect_err("there is no remote to ask");
+    assert!(matches!(refused, PullError::Unsettled { .. }), "{refused}");
+    assert!(refused.unfetched());
+    third.refresh(&env).await?;
+    assert_eq!(third.revision(), stood);
+    assert_eq!(third.unlooked().noted(&env).await?.len(), 1);
+    assert_eq!(third.unlooked().aside().len(), 0);
+
+    let main = subject.branch("main").open().perform(&env).await?;
+    take_out(&main, &env, "id:1300", text(1300)).await?;
+    main.push().perform(&env).await?;
+    let remote = remote_of(&other, &there).await?;
+    let from_remote = side.pull(Download::MinimalRanges).from(remote.clone());
+    from_remote.perform(&there).await?;
+    side.refresh(&there).await?;
+    side.push().to(remote).perform(&there).await?;
+    exchange(&main, &env).await?;
+    assert_eq!(held(&side, &there, "id:1300").await?, []);
+    assert_eq!(held(&main, &env, "id:1300").await?, []);
+    Ok(())
+}
+
+/// "Not found" is not the last word: a remote that a space is still being copied
+/// to, or that is restored, has the block later. What was set aside is settled by
+/// the pull after that, and comes to what it would have come to at first, also
+/// where a line that still held the older write was merged in between.
+#[dialog_common::test]
+async fn it_settles_what_was_set_aside_once_its_tree_turns_up() -> Result<()> {
+    for taken_out in [true, false] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        let side = other.subject().branch("side").open();
+        let side = side.perform(&there).await?;
+        pull(&side, &other, &there).await?;
+        write_much(&side, &there).await?;
+        let remote = remote_of(&other, &there).await?;
+        let from_remote = async || -> Result<()> {
+            let pull = side.pull(Download::MinimalRanges).from(remote.clone());
+            pull.perform(&there).await?;
+            side.refresh(&there).await?;
+            Ok(())
+        };
+
+        env.offline(true);
+        let again = says("id:1300", text(1300), Cardinality::Many)?;
+        let gone = looked_for(&branch, &env, again).await?;
+        assert!(!gone.is_empty(), "the save looked for nothing");
+        if taken_out {
+            take_out(&branch, &env, "id:1300", text(1300)).await?;
+        }
+        env.offline(false);
+        for node in &gone {
+            env.fault(node.clone(), Fault::Absent);
+        }
+        exchange(&branch, &env).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+        assert_eq!(branch.unlooked().aside().len(), 1);
+        from_remote().await?;
+        assert_eq!(held(&side, &there, "id:1300").await?, [text(1300)]);
+        side.push().to(remote.clone()).perform(&there).await?;
+        exchange(&branch, &env).await?;
+        assert_eq!(branch.unlooked().aside().len(), 1);
+
+        env.heal();
+        exchange(&branch, &env).await?;
+        assert_eq!(branch.unlooked().aside().len(), 0);
+        let report = branch.query();
+        let report = report.select(unsettled()?).perform(&env).try_vec().await?;
+        assert_eq!(report.len(), 0);
+        from_remote().await?;
+        if !taken_out {
+            assert_eq!(held(&side, &there, "id:1300").await?, [text(1300)]);
+            take_out(&branch, &env, "id:1300", text(1300)).await?;
+            exchange(&branch, &env).await?;
+            from_remote().await?;
+        }
+        assert_eq!(held(&branch, &env, "id:1300").await?, []);
+        assert_eq!(held(&side, &there, "id:1300").await?, []);
     }
     Ok(())
 }

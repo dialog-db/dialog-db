@@ -27,6 +27,9 @@ pub struct Unseen {
     pub key: Key,
     /// The version it was made under.
     pub version: Version,
+    /// Whether the head may have taken in other lines since, as where the tree
+    /// did not read when the write was first to be settled.
+    pub late: bool,
 }
 
 /// What became of a write made without a look.
@@ -82,8 +85,14 @@ fn added(entry: Option<State<Datum>>) -> Option<Datum> {
 /// Where it was taken out since, a record of `version` covers them with it, as
 /// whoever took it out would have, had they been seen.
 ///
+/// Settled late, the versions it hid are covered in both cases, and the write
+/// stands alone where it stands. They are not put back, as a line merged since
+/// may have taken them out. Where a line that still held them was merged since,
+/// they stand again though the write that saw them past is taken out: they go.
+///
 /// A write whose trees do not read is [`Outcome::Lost`] and costs itself alone.
-/// A store that does not answer fails the whole, which can be asked again.
+/// A store that does not answer fails the whole, which can be asked again. For a
+/// late write it does not.
 ///
 /// `head` says nothing of a write that its history has no record of. That is
 /// asked of the record and not of the version alone: a commit that stopped
@@ -107,7 +116,14 @@ where
             head.get(&record, store),
         );
         let (before, stands, record) = match read.await.map_err(DialogCorpusError::from) {
-            Err(DialogCorpusError::Tree(why) | DialogCorpusError::CorruptEntry(why)) => {
+            Ok(read) => read,
+            Err(error) => {
+                let why = match error {
+                    DialogCorpusError::Tree(why) | DialogCorpusError::CorruptEntry(why) => why,
+                    // It was lost before, and nothing waits for it.
+                    error if write.late => error.to_string(),
+                    error => return Err(error),
+                };
                 return Ok(Look {
                     write,
                     hidden: Vec::new(),
@@ -115,7 +131,6 @@ where
                     stands: None,
                 });
             }
-            read => read?,
         };
         let hidden = added(before);
         let outcome = match (added(record), &hidden) {
@@ -135,31 +150,45 @@ where
 
     let outcomes = looks.iter().map(|look| look.outcome.clone()).collect();
     let mut standing: BTreeMap<&Key, Option<Datum>> = BTreeMap::new();
-    let mut back: BTreeSet<&Key> = BTreeSet::new();
+    let mut changed: BTreeSet<&Key> = BTreeSet::new();
     let mut gone: BTreeMap<&Key, BTreeSet<Version>> = BTreeMap::new();
     for look in &looks {
-        let stands = standing.entry(&look.write.key);
-        stands.or_insert_with(|| look.stands.clone());
+        // A write that is lost read nothing of what stands.
+        if !matches!(look.outcome, Outcome::Lost(_)) {
+            standing.insert(&look.write.key, look.stands.clone());
+        }
     }
     // The newest first: one such write may have hidden another.
     let mut looks: Vec<&Look> = looks.iter().collect();
     looks.sort_by_key(|look| Reverse(look.write.version));
     for look in looks {
         let key = &look.write.key;
-        let stands = standing.get_mut(key).expect("every key was read");
+        if look.hidden.is_empty() {
+            continue;
+        }
+        let stands = standing.entry(key).or_default();
         let is_live = |version: &Version| {
             let live = stands.as_ref();
             live.is_some_and(|live| live.versions().any(|live| live == version))
         };
+        let written = is_live(&look.write.version);
+        let returned = look.write.late && !written;
+        if returned && look.hidden.iter().any(is_live) {
+            let left = stands.as_ref();
+            *stands = left.and_then(|live| live.retire_covered(&look.hidden));
+            changed.insert(key);
+            gone.entry(key).or_default().extend(&look.hidden);
+            continue;
+        }
         let hidden = look.hidden.iter().filter(|version| !is_live(version));
         let hidden: Vec<Version> = hidden.copied().collect();
         if hidden.is_empty() {
             continue;
         }
-        if is_live(&look.write.version) {
+        if written && !look.write.late {
             if let Some(stands) = stands {
                 stands.absorb_versions(&hidden);
-                back.insert(key);
+                changed.insert(key);
             }
         } else {
             gone.entry(key).or_default().extend(hidden);
@@ -167,12 +196,13 @@ where
     }
 
     let mut entries = Vec::new();
-    for key in back {
-        let Some(datum) = &standing[key] else {
-            continue;
+    for key in changed {
+        let state = match &standing[key] {
+            Some(datum) => State::Added(datum.clone()),
+            None => State::Removed,
         };
         let keys = covered_keys(key).into_iter().flatten();
-        entries.extend(keys.map(|key| (key, State::Added(datum.clone()))));
+        entries.extend(keys.map(|key| (key, state.clone())));
     }
     for (key, versions) in gone {
         let mut record = Datum::default();
