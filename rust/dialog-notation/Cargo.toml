@@ -60,6 +60,8 @@ dialog-common = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
+# A space copied through a file (`tests/claimed_names.rs`).
+dialog-csv = { workspace = true }
 dialog-credentials = { workspace = true }
 # The second replica of `tests/syntax_rules_synced.rs` pulls through a folder,
 # as does a replica whose round trips are counted (`tests/key_range_trips.rs`,

@@ -238,7 +238,8 @@ pub struct DocumentReport {
     /// A report for each form read, in the order written.
     pub forms: Vec<FormReport>,
     /// What is to be said of what the reads left out, a warning at each
-    /// form whose write read less than the store holds.
+    /// form whose write read less than the store holds; and at a claim, that
+    /// the store holds another of its name nothing tells it from.
     pub diagnostics: Vec<Diagnostic>,
     /// The claims of earlier documents that no commit has stored
     /// ([`Analyzer::applied_unsaved`]), staged with this one: once it has
@@ -629,7 +630,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
         transaction
     };
-    let mut left: Vec<Diagnostic> = standing.competing;
+    let mut left: Vec<Diagnostic> = standing.overlapping;
+    left.extend(standing.competing);
     // One the branch stores is not written again: a text that is applied at
     // each start says nothing new, and a write would stand after an
     // uninstall this replica has not heard of.

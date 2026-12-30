@@ -142,14 +142,20 @@ mod elected_shapes;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_elections.rs"]
+mod entry_elections;
 #[path = "entry_restated.rs"]
 mod entry_restated;
+#[path = "entry_trips.rs"]
+mod entry_trips;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "evaluation_trips.rs"]
 mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
+#[path = "failed_frames.rs"]
+mod failed_frames;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -360,6 +366,8 @@ mod older_reports;
 mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_identity.rs"]
+mod one_identity;
 #[path = "one_name.rs"]
 mod one_name;
 #[path = "one_rule.rs"]
@@ -388,6 +396,8 @@ mod optional_through_concept;
 mod optional_two_types;
 #[path = "optional_written.rs"]
 mod optional_written;
+#[path = "overlapping_claims.rs"]
+mod overlapping_claims;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
@@ -396,6 +406,8 @@ mod paged_query;
 mod pages;
 #[path = "passing_rule.rs"]
 mod passing_rule;
+#[path = "pattern_equality.rs"]
+mod pattern_equality;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_fits_its_claim.rs"]

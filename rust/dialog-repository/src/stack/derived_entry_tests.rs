@@ -1937,11 +1937,13 @@ async fn set_aside_for<S: PeerSpace>(
 /// it: the value written is what a read answers next, though the cell stores
 /// it already under a newer conclusion of another rule. A read leaves the
 /// rule out, so no write is settled without a rule, and none is set aside.
+/// A test for each cell: each read judges the recursion anew, which takes long.
 async fn writes_beside_a_rule_that_never_settles_over_another_type<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
+    cell: Cell,
 ) -> Result<()> {
     let env = &peers.0;
-    for (cell, stacked, by_rule) in programs() {
+    for (_, stacked, by_rule) in programs().filter(|(each, ..)| *each == cell) {
         for is in ["u", "w"] {
             let context = format!("{cell:?}, stacked {stacked}, by a rule {by_rule}, {is}");
             let line = line(&peers, cell, stacked).await?;
@@ -1993,17 +1995,64 @@ async fn writes_beside_a_rule_that_never_settles_over_another_type<S: PeerSpace>
 }
 
 #[dialog_common::test]
-async fn it_writes_beside_a_rule_that_never_settles_over_another_type() -> Result<()> {
-    writes_beside_a_rule_that_never_settles_over_another_type(test_session_with_peer().await).await
+async fn it_writes_an_attribute_beside_a_rule_that_never_settles_over_another_type() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Attribute).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_writes_beside_a_rule_that_never_settles_over_another_type_on_the_filesystem()
+async fn it_writes_an_attribute_beside_a_rule_that_never_settles_over_another_type_on_the_filesystem()
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let peers = filesystem_session_with_peer(root.path()).await?;
-    writes_beside_a_rule_that_never_settles_over_another_type(peers).await
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Attribute).await
+}
+
+#[dialog_common::test]
+async fn it_writes_an_entry_beside_a_rule_that_never_settles_over_another_type() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Entry).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_an_entry_beside_a_rule_that_never_settles_over_another_type_on_the_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_session_with_peer(root.path()).await?;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Entry).await
+}
+
+#[dialog_common::test]
+async fn it_writes_a_named_entry_beside_a_rule_that_never_settles_over_another_type() -> Result<()>
+{
+    let peers = test_session_with_peer().await;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Named).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_a_named_entry_beside_a_rule_that_never_settles_over_another_type_on_the_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_session_with_peer(root.path()).await?;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Named).await
+}
+
+#[dialog_common::test]
+async fn it_writes_a_position_beside_a_rule_that_never_settles_over_another_type() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Position).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_a_position_beside_a_rule_that_never_settles_over_another_type_on_the_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_session_with_peer(root.path()).await?;
+    writes_beside_a_rule_that_never_settles_over_another_type(peers, Cell::Position).await
 }
 
 /// Two rules a command fires, each writing its own value into one cell that

@@ -107,8 +107,8 @@ use crate::rules::{is_rule_attribute, on_attr, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
 use crate::untyped::Untyped;
 use crate::{
-    Branch, CommitError, Entry, Index, PublishError, RemoteSite, Report, Revision, RulesUpgraded,
-    TransactionBatch, TreeReference,
+    Branch, CommitError, Entry, Index, PublishError, REGISTRY, RemoteSite, Report, Revision,
+    RulesUpgraded, TransactionBatch, TreeReference,
 };
 
 /// What a migration runs with: every capability a commit needs.
@@ -501,15 +501,18 @@ impl RekeyStorage<'_> {
         let mut delta = ArchiveDelta::zero();
         let rewritten = rekey_tree(&tree, &store, &mut delta, target).await?;
         persist(&subject, &mut delta, env).await?;
+        let commit = branch
+            .commit(stream::empty())
+            .rebuilding(rewritten)
+            .allow_empty();
+        // The release before lays a tree out this way too, and reads its
+        // registry on (see `registry::apply`).
+        let commit = match branch.name() == REGISTRY {
+            true => commit.keeping_level(),
+            false => commit,
+        };
         // Boxed: the commit is a large future, and this one runs once.
-        let revision = Box::pin(
-            branch
-                .commit(stream::empty())
-                .rebuilding(rewritten)
-                .allow_empty()
-                .perform(env),
-        )
-        .await?;
+        let revision = Box::pin(commit.perform(env)).await?;
         Ok(Some(revision))
     }
 }
@@ -601,13 +604,17 @@ impl BeginMigration<'_> {
             let mut delta = ArchiveDelta::zero();
             let rewritten = rekey_tree(&tree, &store, &mut delta, target).await?;
             persist(&subject, &mut delta, env).await?;
-            Box::pin(
-                Commit::new(batch.staged_view(), stream::empty())
-                    .rebuilding(rewritten)
-                    .allow_empty()
-                    .perform(env),
-            )
-            .await?;
+            let commit = Commit::new(batch.staged_view(), stream::empty())
+                .rebuilding(rewritten)
+                .allow_empty();
+            // The registry stays where the release before reads it (see
+            // `registry::apply`), unless rules of that release ran on it.
+            let ran = batch.migrating.as_ref().is_some_and(|held| held.needed);
+            let commit = match branch.name() == REGISTRY && !ran {
+                true => commit.keeping_level(),
+                false => commit,
+            };
+            Box::pin(commit.perform(env)).await?;
             batch.adopt();
         }
         let archive = ArchiveScope::new(subject);

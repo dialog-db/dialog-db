@@ -81,7 +81,7 @@ impl Page {
     fn op(&mut self, op: &WireOp) -> Result<()> {
         match op {
             WireOp::Begin { .. } => *self = Page::default(),
-            WireOp::Create { id, node } => {
+            WireOp::Create { id, node, .. } => {
                 ensure!(
                     self.nodes.insert(*id, node.clone()).is_none(),
                     "node {id} made twice"

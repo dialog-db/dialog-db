@@ -876,6 +876,23 @@ pub enum PullError {
         unreached: Vec<(Target, PullError)>,
     },
 
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it, so what it led to is not here. The head
+    /// is set aside ([`Branch::heads_set_aside`](crate::Branch::heads_set_aside)).
+    /// A replica that did sync with the upstream puts a sound head back when it
+    /// next pushes.
+    #[error(
+        "Branch {branch} got nothing from {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so it cannot put it right. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
+    },
+
     /// Branch has no configured upstream to pull from.
     #[error("Branch {branch} has no upstream to pull from")]
     BranchHasNoUpstream {
@@ -1004,6 +1021,25 @@ pub enum PushError {
         pushed: Option<Box<Revision>>,
         /// Each upstream that failed, and how.
         unreached: Vec<(Target, PushError)>,
+    },
+
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it. Replacing it would leave nothing at the
+    /// upstream that leads to what others pushed there, so nothing was
+    /// written. A replica that did sync with the upstream replaces the head
+    /// with a push of its own; where there is none, a push made with
+    /// [`Push::replacing_damaged_head`](crate::Push::replacing_damaged_head)
+    /// does.
+    #[error(
+        "Branch {branch} is not pushed to {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so a push would cut off what others pushed. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch whose push was refused.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
     },
 
     /// Branch has no configured upstream to push to.
@@ -1229,6 +1265,22 @@ pub enum ResolveError {
     /// Failed to decode the resolved bytes.
     #[error("Decode error: {0}")]
     Decode(String),
+
+    /// What this replica keeps of a cell does not decode: its file is empty
+    /// after a power cut, for one. Nothing is read or written in its place, as
+    /// that would lose what it named without a word. The other branches of
+    /// the repository still open.
+    #[error(
+        "The cell {cell} kept here is damaged, or of a form this release does not know: {reason}"
+    )]
+    Damaged {
+        /// The cell, by its space and name: `branch/main/revision` is the head
+        /// of the branch `main`. A replica on a file system keeps it in the
+        /// file of that path under the repository's `memory`.
+        cell: String,
+        /// Why it does not decode.
+        reason: String,
+    },
 
     /// The branch's head is at a format level past what this release
     /// reads: a newer release wrote it, and its tree is not read here.
@@ -1549,9 +1601,14 @@ pub enum DownloadError {
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
 
-    /// The revision to download is one this release does not read.
+    /// The revision to download is one this release does not read, or what
+    /// the branch keeps for itself did not resolve.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+
+    /// What was found held nowhere could not be recorded.
+    #[error("Failed to record what is held nowhere: {0}")]
+    Publish(#[from] PublishError),
 }
 
 /// Errors from snapshot export and import.

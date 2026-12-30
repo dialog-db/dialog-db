@@ -1009,7 +1009,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     };
     let mut expected = Vec::new();
     for (at, (name, kind, attr, layer, description, written_form, descriptor)) in [
-        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(concept :todo/list :the xyz.todo/list :as entity)", json!({"the": "xyz.todo/list", "as": "entity:"})),
+        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A concept is one attribute: its relation and\ntype, and the attribute it is kept as; one value a to-do."), "(concept :todo/list :the xyz.todo/list :as entity)", json!({"the": "xyz.todo/list", "as": "entity:"})),
         ("todo/text", "text", "xyz.todo/text", "", None, "(concept :todo/text :the xyz.todo/text :as text)", json!({"the": "xyz.todo/text", "as": "text:"})),
         ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(concept :todo/state :the xyz.todo/state :as [:open :done])", json!({"the": "xyz.todo/state", "as": "entity:"})),
         // A command is a claim in no layer, sent by its `!` name (R46);
@@ -5955,9 +5955,10 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
 }
 
 /// A claim that would take the place of a claim of its name and value
-/// naming another attribute is refused at the check, `Error::Supplants`,
-/// and nothing is written; what read the name before answers as before
-/// (#1180). Whether the claim it would replace was inferred by a view,
+/// naming another attribute is refused at the check, `Error::Supplants` of a
+/// view's and `Error::Overlapping` of an author's, and nothing is written; what
+/// read the name before answers as before (#1180, #1187). Whether the claim it
+/// would replace was inferred by a view,
 /// declared by an earlier document, or declared earlier in the same one,
 /// by a claim written or one a rule about syntax holds. Declaring a claim
 /// again as it was declared is no replacement.
@@ -6029,7 +6030,10 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::Supplants(_, _, by))) if *by == concept),
+            match concept {
+                true => matches!(&refused, Err(Ok(Error::Supplants(..)))),
+                false => matches!(&refused, Err(Ok(Error::Overlapping(..)))),
+            },
             "{case}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{case}");
