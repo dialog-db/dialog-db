@@ -14,40 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a `deduce` with several conclusions gives each its own rows
-
-[#PRN](https://github.com/dialog-db/dialog-db/pull/PRN), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
-
-`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
-reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
-Both conclusions were left with what the narrower type holds, so `:w/whole` had
-4 and not 300, and nothing said so.
-
-What this changes for you:
-
-- Each conclusion answers what a rule of it alone does, in either order, with or
-  without an `=` between the read and the conclusions. That holds beside a
-  conclusion that writes a constant or another variable, too.
-- Conclusions that take the value as an `integer` and as a `float`, or as a text
-  and as a number, are taken. They were refused.
-- Two forms are refused where rows went missing: a value read of `any` that one
-  conclusion takes as one of the cases its concept lists, `[:done :todo]`, or as
-  a typed member of a record, and another conclusion does not. The message names
-  the two and says to write a rule for each.
-- A rule with one conclusion, one whose conclusions agree on the type, and a
-  rule that writes are as before.
-
-Why: a conclusion says what is true of a match. Another conclusion beside it is
-no reason for it to be true of fewer.
-
-#### Compatibility and migration
-
-- Such a rule is stored with its read as wide as it is written, so it has
-  another name. One an older release stored stays in force under its own name and
-  goes on answering what it did. Installed again from the same text, the new one
-  stands beside it, and the two together answer each conclusion's rows. Nothing
-  has to be run.
-
 ### A stored view that holds a drawing is drawn when the app is opened again
 
 [#2535](https://github.com/dialog-db/dialog-db/pull/2535), for [#2513](https://github.com/dialog-db/dialog-db/issues/2513).
@@ -2076,6 +2042,40 @@ What this changes for you:
 
 Why: a name that a script library reads as code cannot be told from an element's
 own by its shape, and the page knows which elements it defines.
+
+### Breaking: a `deduce` with several conclusions gives each its own rows
+
+[#2565](https://github.com/dialog-db/dialog-db/pull/2565), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
+
+`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
+reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
+Both conclusions were left with what the narrower type holds, so `:w/whole` had
+4 and not 300, and nothing said so.
+
+What this changes for you:
+
+- Each conclusion answers what a rule of it alone does, in either order, with or
+  without an `=` between the read and the conclusions. That holds beside a
+  conclusion that writes a constant or another variable, too.
+- Conclusions that take the value as an `integer` and as a `float`, or as a text
+  and as a number, are taken. They were refused.
+- Two forms are refused where rows went missing: a value read of `any` that one
+  conclusion takes as one of the cases its concept lists, `[:done :todo]`, or as
+  a typed member of a record, and another conclusion does not. The message names
+  the two and says to write a rule for each.
+- A rule with one conclusion, one whose conclusions agree on the type, and a
+  rule that writes are as before.
+
+Why: a conclusion says what is true of a match. Another conclusion beside it is
+no reason for it to be true of fewer.
+
+#### Compatibility and migration
+
+- Such a rule is stored with its read as wide as it is written, so it has
+  another name. One an older release stored stays in force under its own name and
+  goes on answering what it did. Installed again from the same text, the new one
+  stands beside it, and the two together answer each conclusion's rows. Nothing
+  has to be run.
 
 ### Breaking: a retraction through a plain name takes the last value alone
 
