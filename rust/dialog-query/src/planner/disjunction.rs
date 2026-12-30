@@ -70,6 +70,15 @@ impl Disjunction {
         }
     }
 
+    /// Whether [`ranges_widely`](Self::ranges_widely) is worth asking. See
+    /// [`Conjunction::may_range_widely`].
+    pub(crate) fn may_range_widely(&self, whole: &Self, base: &Match) -> bool {
+        match (self.conjunctions().first(), whole.conjunctions().first()) {
+            (Some(ranged), Some(whole)) => ranged.may_range_widely(whole, base),
+            _ => false,
+        }
+    }
+
     /// Whether the first alternative, the one [`bounded`](Self::bounded)
     /// ranges, does better as `whole` has it. See
     /// [`Conjunction::ranges_widely`].

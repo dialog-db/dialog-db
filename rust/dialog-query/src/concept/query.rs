@@ -60,7 +60,7 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, select, try_join};
+use futures_util::future::{Either, FutureExt, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -1554,23 +1554,41 @@ impl ConceptQuery {
 
             let asking = extract_parameters(&first, &seeds)
                 .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let rows = stream::iter([Ok(first)]).chain(rest);
+            if !ranged.may_range_widely(&whole, &asking) {
+                for await merged in app.through(&ranged, rows, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
             // What the range takes of the rows is kept for the other read.
-            let (rows, kept) = fork_stream(stream::iter([Ok(first)]).chain(rest));
+            let (rows, kept) = fork_stream(rows);
             let mut begun = app.through(&ranged, rows, env, reading(), descent.clone());
             let mut found = Vec::new();
             let wide = {
                 let mut asked = Box::pin(ranged.ranges_widely(&whole, &asking, env));
-                loop {
-                    if found.len() >= LOOKED_UP {
-                        break asked.await;
+                // Both are polled each time, the range first: it is read on
+                // while the question waits, and held no longer than that.
+                future::poll_fn(|context| {
+                    while found.len() < LOOKED_UP {
+                        let row = begun.poll_next_unpin(context);
+                        if let Poll::Ready(None) = row {
+                            return Poll::Ready(false);
+                        }
+                        if let Poll::Ready(wide) = asked.poll_unpin(context) {
+                            if let Poll::Ready(Some(row)) = row {
+                                found.push(row);
+                            }
+                            return Poll::Ready(wide);
+                        }
+                        match row {
+                            Poll::Ready(Some(row)) => found.push(row),
+                            _ => return Poll::Pending,
+                        }
                     }
-                    match select(begun.next(), &mut asked).await {
-                        Either::Left((Some(row), _)) => found.push(row),
-                        // All of the range is read.
-                        Either::Left((None, _)) => break false,
-                        Either::Right((wide, _)) => break wide,
-                    }
-                }
+                    asked.poll_unpin(context)
+                })
+                .await
             };
             if wide {
                 drop((begun, found));

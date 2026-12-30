@@ -641,6 +641,14 @@ impl Conjunction {
         true
     }
 
+    /// Whether [`ranges_widely`](Self::ranges_widely) is worth asking, as the
+    /// plans tell without a read: `whole` can merge, and no one entity is asked
+    /// for, which is looked up whatever its other values are.
+    pub(crate) fn may_range_widely(&self, whole: &Self, base: &Match) -> bool {
+        let merged = whole.merge_variable();
+        self.steps.len() > 1 && merged.is_some_and(|by| base.value_of(&by).is_none())
+    }
+
     /// Whether a range this plan reads by value leaves so many rows that
     /// `whole`, the same plan without it, answers sooner by a merge.
     ///
@@ -651,6 +659,8 @@ impl Conjunction {
     /// The estimate of a range counts the facts of other relations that hold
     /// the same values, so it alone does not say that rows are many: they are
     /// counted, up to [`LOOKED_UP`].
+    ///
+    /// Asked where [`may_range_widely`](Self::may_range_widely) says so.
     pub(crate) async fn ranges_widely<'a, Env>(
         &self,
         whole: &Self,
@@ -660,11 +670,6 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        // One entity asked for is looked up whatever its other values are.
-        let merged = whole.merge_variable();
-        if self.steps.len() < 2 || merged.is_none_or(|by| base.value_of(&by).is_some()) {
-            return false;
-        }
         let scans = |plan: &Self, ranged: bool| -> Result<Vec<_>, Kept> {
             let scans = plan.steps.iter().filter_map(|step| match step {
                 Plan::Scan(_, query) => Some(query),
