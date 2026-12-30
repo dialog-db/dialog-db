@@ -246,15 +246,22 @@ pub(crate) fn look_ahead<'a>(
                 continue;
             }
             cells.push(Resume::later(async move {
-                let asks = async {
-                    let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
-                    Some(Cell::over(claims).asks(change))
-                };
-                // The rules first, so that it is known here where none derive the
-                // relation and that is held already.
-                let (derives, asks) = join(rules_derive(line, the), asks).await;
-                if !(asks? && derives.ok()?) {
-                    return None;
+                if staged.layer().is_some() {
+                    // The commit reads the cell last, past its rounds: the
+                    // rules are here in time where they are asked for once
+                    // it is known that they matter.
+                    asks_rules(line, the, of, change, layer).await?;
+                } else {
+                    let asks = async {
+                        let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
+                        Some(Cell::over(claims).asks(change))
+                    };
+                    // The rules first, so that it is known here where none
+                    // derive the relation and that is held already.
+                    let (derives, asks) = join(rules_derive(line, the), asks).await;
+                    if !(asks? && derives.ok()?) {
+                        return None;
+                    }
                 }
                 let derived = Derives::default().at(line, the).await.ok()?;
                 let reads: Vec<ConceptQuery> = derived_reads(layer, the, of, derived).collect();

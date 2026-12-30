@@ -93,7 +93,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, join_all, join3, select, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
 use std::iter::repeat_n;
@@ -2292,16 +2292,30 @@ where
     let retracts = log.any(|(_, _, change)| change.asserted().is_none());
     let reads_ahead =
         deferred.is_some() || retracts || written.holds_rules() || written.holds_effects();
+    // The writes into layers, each with the look ahead of what it needs. One
+    // into a memory layer may ask for rules before the first round is run, so
+    // what the round reads first is asked for beside them.
+    let layered: Vec<Staged> = shares
+        .iter()
+        .map(|(layer, share)| Staged::from(share.clone()).in_layer(layer.clone()))
+        .filter(Staged::has_successions)
+        .collect();
     let begun = AtomicBool::new(false);
-    let mut ahead = OptionFuture::from(reads_ahead.then(|| {
+    let mut ahead = OptionFuture::from((reads_ahead || !layered.is_empty()).then(|| {
         let overlay = shared_metadata(from_ref(&view), &operator);
         let composite = composite.clone();
         let fetching = Routes::of(env).asked();
-        let (written, begun) = (&written, &begun);
+        let triggers = (!layered.is_empty()).then(|| read_triggers(view.clone(), env));
+        let (written, layered, begun) = (&written, &layered, &begun);
         Box::pin(async move {
             fetching.await;
             begun.store(true, Ordering::Relaxed);
-            succession::look_ahead(composite, overlay, written, parent, env).await;
+            let look = |staged, parent| {
+                succession::look_ahead(composite.clone(), overlay.clone(), staged, parent, env)
+            };
+            let own = OptionFuture::from(reads_ahead.then(|| look(written, parent)));
+            let theirs = join_all(layered.iter().map(|share| look(share, None)));
+            join3(own, theirs, OptionFuture::from(triggers)).await;
         })
     }))
     .fuse();
