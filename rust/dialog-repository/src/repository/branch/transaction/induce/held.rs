@@ -5,10 +5,7 @@
 //! and another asserts in a round holds afterwards. [`HeldClaims`] notes it as
 //! the rules fire, and settles the round's writes by it at the end.
 
-use dialog_corpus::{
-    Cardinality, Change, Changes, Contender, Entity, Relation, Settled, Standing, Update as _,
-    Value, Written,
-};
+use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Update as _, Value};
 use std::collections::HashMap;
 
 /// A cell a round writes: its layer, none for the primary, its attribute and
@@ -24,78 +21,44 @@ pub(crate) struct HeldClaims {
     /// The numbers written that a claim held for another number, `(held,
     /// written)`: an integer 4 over a 4.3 (#1510).
     through: HashMap<Place, Vec<(Value, Value)>>,
-    /// The writes under cardinality one of each cell that holds a value of
-    /// another type than one of them.
+    /// What the round makes of each cell it writes under cardinality one that
+    /// holds values of several types.
     mixed: HashMap<Place, Mixed>,
 }
 
-/// What a round writes under cardinality one into a cell that holds values of
-/// several types. Each match is settled alone, and the round is one write of
-/// the cell: whether the cell holds all of it is asked at its end
-/// ([`Cardinality::stands`]).
+/// What a round's matches make of a cell that holds values of several types.
+/// Each is settled alone, and the round is one write of the cell: what it holds
+/// stands as it is where one match leaves it so, or writes a value the cell
+/// does not hold ([`Cardinality::stands`](dialog_corpus::Cardinality::stands)).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Mixed {
-    /// The claims the round's view holds.
-    pub(crate) claims: Vec<(Value, Option<Standing>)>,
-    /// The writes, each once.
-    pub(crate) writes: Vec<Change>,
-    /// Whether rules, or other layers, offer values beside the claims.
-    pub(crate) beside: bool,
+    /// Whether a match leaves what the cell holds as it is.
+    pub(crate) stands: bool,
+    /// The claims a match asserted again only because a value of another type
+    /// is newer, each with the value written.
+    pub(crate) renewed: Vec<(Value, Value)>,
 }
 
 impl Mixed {
-    fn contenders(&self) -> impl Iterator<Item = Contender<'_>> + Clone {
-        self.claims.iter().map(|(is, at)| (is, at.as_ref()))
-    }
-
-    /// The claims that read as what is written, one for each write there is
-    /// one for.
-    fn held(&self) -> Vec<Value> {
-        let held = self.writes.iter().filter_map(|write| {
-            let claims = self.contenders();
-            match Cardinality::settle_beside(claims, write.value(), write.lens(), true) {
-                Settled::Held(index) => Some(self.claims[index].0.clone()),
-                Settled::Renews(_) | Settled::Succeeds(_) => None,
-            }
-        });
-        held.collect()
-    }
-
-    /// Settle what the round, `novelty`, writes into the cell at `place`:
-    /// nothing where the cell holds all of it, and otherwise every value it
-    /// writes, those it holds among them.
+    /// Take out of `novelty`, what the round writes, what it asserts again in
+    /// the cell at `place`, where that stands as it is.
     fn settle(self, (layer, the, of): &Place, novelty: &mut Changes) {
-        let held = self.held();
-        let ours = |value: &Value| {
-            held.contains(value) || self.writes.iter().any(|write| write.value() == value)
-        };
         let round = novelty.cell(layer.as_ref(), the, of);
         let asserted: Vec<Value> = round.iter().filter_map(Change::asserted).cloned().collect();
-        if asserted.is_empty() {
+        let again = |value: &Value| self.renewed.iter().any(|(_, written)| written == value);
+        if !self.stands && asserted.iter().all(again) {
             return;
         }
-        let writes = self.writes.iter().chain(
-            round
-                .iter()
-                .filter(|change| change.asserted().is_none_or(|value| !ours(value))),
-        );
-        let stands = !self.beside
-            && Cardinality::stands(self.contenders(), writes.map(Written::from)).is_some();
-        if stands {
+        for (held, written) in &self.renewed {
+            // Beside another value of its type the round replaces the claim.
+            let stratum = written.stratum();
+            let mut others = asserted.iter().filter(|value| *value != written);
+            if others.any(|value| value.stratum() == stratum) {
+                continue;
+            }
             novelty.retain_cell(layer.as_ref(), the, of, |change| {
-                change.asserted().is_none_or(|value| !ours(value))
+                change.asserted() != Some(written) && !(held != written && retracts(change, held))
             });
-            return;
-        }
-        // One the round succeeds, or writes another value of its type over,
-        // is not written again.
-        let written = |value: &Value| {
-            asserted
-                .iter()
-                .any(|other| other.stratum() == value.stratum())
-        };
-        for value in held.into_iter().filter(|value| !written(value)) {
-            associate(novelty, layer.as_ref(), the, of, value);
         }
     }
 }
@@ -125,16 +88,14 @@ impl HeldClaims {
         associate(&mut self.exact, layer, the, of, held);
     }
 
-    /// Note what the round writes under cardinality one into a cell that holds
-    /// values of several types.
+    /// Note what a match makes of a cell that holds values of several types.
     pub(crate) fn mix(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity, more: Mixed) {
         let place = (layer.cloned(), the.clone(), of.clone());
         let noted = self.mixed.entry(place).or_default();
-        noted.claims = more.claims;
-        noted.beside |= more.beside;
-        for write in more.writes {
-            if !noted.writes.contains(&write) {
-                noted.writes.push(write);
+        noted.stands |= more.stands;
+        for renewed in more.renewed {
+            if !noted.renewed.contains(&renewed) {
+                noted.renewed.push(renewed);
             }
         }
     }
@@ -206,13 +167,7 @@ impl HeldClaims {
             }
         }
         for (place, mixed) in self.mixed {
-            if mixed.writes.len() > 1
-                || !novelty
-                    .cell(place.0.as_ref(), &place.1, &place.2)
-                    .is_empty()
-            {
-                mixed.settle(&place, novelty);
-            }
+            mixed.settle(&place, novelty);
         }
     }
 }

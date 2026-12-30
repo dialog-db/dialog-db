@@ -419,24 +419,23 @@ impl Cardinality {
             cardinality: Some(Cardinality::One),
             lens,
         };
-        let stands = Self::stands(claims.clone(), [alone]).is_some();
+        let stands = Self::stands(claims.clone(), [alone]);
         Self::settle_beside(claims, asserted, lens, stands)
     }
 
-    /// Whether a cell holding `claims` holds already all that one commit
-    /// writes into it, `writes`: the claim each write under cardinality one
-    /// reads as its value, by index, in their order.
+    /// Whether what a cell holding `claims` holds of `writes`, those one commit
+    /// makes into it, stands as it is.
     ///
-    /// The writes of one commit stand equal, so they are one question. Where
-    /// one of them has to be written all of them are, or the one written
-    /// would stand over the others. And the claims have to answer as the
-    /// writes would: where a read of any value shows them, which it does of a
-    /// value written through no type, the newest claim is the one of theirs
-    /// that wins among equals ([`Value::tiebreak`]). Saving the same values
-    /// again is then no change, however often.
+    /// The writes of one commit are one question, whatever order they are
+    /// named in. A claim is written again only so that a read of any value
+    /// shows what the commit wrote. So it stands where the commit writes a
+    /// value the cell does not hold, which that read shows, and where the read
+    /// shows one of theirs already. Written again it would stand over what
+    /// another replica has written since, though its writer changed nothing of
+    /// it.
     ///
     /// This is asked of writes of several kinds ([`Written::several`]).
-    pub fn stands<'a, I, W>(claims: I, writes: W) -> Option<Vec<usize>>
+    pub fn stands<'a, I, W>(claims: I, writes: W) -> bool
     where
         I: IntoIterator<Item = Contender<'a>>,
         W: IntoIterator<Item = Written<'a>>,
@@ -446,39 +445,28 @@ impl Cardinality {
             let mut retractions = writes.iter().filter(|write| write.cardinality.is_none());
             retractions.any(|write| write.value == value)
         };
-        let (places, left): (Vec<usize>, Vec<Contender<'a>>) = claims
-            .into_iter()
-            .enumerate()
-            .filter(|(_, (value, _))| !retracted(value))
-            .unzip();
+        let claims = claims.into_iter();
+        let left: Vec<Contender<'a>> = claims.filter(|(value, _)| !retracted(value)).collect();
         let mut held = Vec::new();
-        let mut untyped = false;
         for write in &writes {
             match write.cardinality {
                 None => continue,
-                Some(Cardinality::Many) => return None,
+                Some(Cardinality::Many) => return true,
                 Some(Cardinality::One) => {}
             }
             let claims = left.iter().copied();
             match Self::settle_beside(claims, write.value, write.lens, true) {
                 Settled::Held(index) => held.push(index),
-                Settled::Renews(_) | Settled::Succeeds(_) => return None,
-            }
-            untyped |= write.lens.is_none();
-        }
-        if untyped {
-            let equals = held.iter().map(|index| (left[*index].0, None));
-            let winner = Cardinality::One.elect(equals).map(|at| held[at]);
-            if winner != Cardinality::One.elect(left.iter().copied()) {
-                return None;
+                Settled::Renews(_) | Settled::Succeeds(_) => return true,
             }
         }
-        Some(held.into_iter().map(|index| places[index]).collect())
+        let shown = Self::One.elect(left.iter().copied());
+        shown.is_none_or(|shown| held.contains(&shown))
     }
 
     /// [`settle`](Self::settle) of one of the writes a commit makes to a cell,
-    /// of which `stands` tells whether the cell holds them all already
-    /// ([`stands`](Self::stands)).
+    /// of which `stands` tells whether those the cell holds stand as they are
+    /// ([`stands`](Self::stands)). One through a type always does.
     pub fn settle_beside<'a, I>(
         claims: I,
         asserted: &Value,
@@ -488,7 +476,7 @@ impl Cardinality {
     where
         I: IntoIterator<Item = Contender<'a>> + Clone,
     {
-        let again = |index| match stands {
+        let again = |index| match stands || lens.is_some() {
             true => Settled::Held(index),
             false => Settled::Renews(index),
         };
@@ -2849,7 +2837,7 @@ mod tests {
     /// through it, and asks no more alone.
     #[dialog_common::test]
     fn a_cell_holds_the_writes_of_a_commit_together() {
-        use super::{Cardinality, Change, Edition, Standing, Value, Written};
+        use super::{Cardinality, Change, Edition, Settled, Standing, Value, Written};
         use crate::ValueDataType::UnsignedInt;
         let at = |version: u64| Standing::new(Some((Edition::new(version), [0; 32])));
         let (older, newer) = (at(1), at(2));
@@ -2871,30 +2859,42 @@ mod tests {
             let claims = [(&text, Some(text_at)), (&number, Some(number_at))];
             let forward = Cardinality::stands(claims, writes.iter().map(Written::from));
             let back = Cardinality::stands(claims, writes.iter().rev().map(Written::from));
-            assert_eq!(forward.is_some(), back.is_some());
+            assert_eq!(forward, back);
             forward
         };
+        // Both are held, and a read of any answers one of them.
         let both = [one(&text), one(&number)];
-        assert_eq!(stands(&older, &older, &both), Some(vec![0, 1]));
-        assert_eq!(stands(&older, &newer, &both), Some(vec![0, 1]));
-        assert_eq!(stands(&newer, &older, &both), None);
-        // Alone, each has to be the newest, but for one read through a type.
-        assert_eq!(stands(&older, &newer, &both[..1]), None);
-        assert_eq!(stands(&older, &newer, &both[1..]), Some(vec![1]));
-        let typed = std::slice::from_ref(&through);
-        assert_eq!(stands(&newer, &older, typed), Some(vec![1]));
-        // Beside a text it is one of the two a read of any may answer.
-        let mixed = [one(&text), through.clone()];
-        assert_eq!(stands(&newer, &older, &mixed), None);
-        assert_eq!(stands(&older, &newer, &mixed), Some(vec![0, 1]));
-        // One that has to be written takes the others along.
+        for (text_at, number_at) in [(&older, &older), (&older, &newer), (&newer, &older)] {
+            assert!(stands(text_at, number_at, &both));
+        }
+        // Alone, each has to be the newest.
+        assert!(!stands(&older, &newer, &both[..1]));
+        assert!(stands(&older, &newer, &both[1..]));
+        // Beside a value the cell does not hold, what it holds stands.
         let other = one(&Value::String("other".into()));
-        assert_eq!(stands(&older, &newer, &[other, one(&number)]), None);
+        assert!(stands(&older, &newer, &[other, one(&number)]));
         let many = Change::Assert(text.clone(), Cardinality::Many);
-        assert_eq!(stands(&older, &newer, &[many, one(&number)]), None);
+        assert!(stands(&newer, &older, &[many, one(&number)]));
         // What the commit takes out stands over nothing.
         let gone = Change::Retract(number.clone());
-        assert_eq!(stands(&older, &newer, &[gone, one(&text)]), Some(vec![0]));
+        assert!(stands(&older, &newer, &[gone, one(&text)]));
+        // A third value is newer than both: they are written again, but for
+        // one through a type.
+        let third = Value::Boolean(true);
+        let claims = [
+            (&text, Some(&older)),
+            (&number, Some(&older)),
+            (&third, Some(&newer)),
+        ];
+        let writes = [one(&text), through];
+        assert!(!Cardinality::stands(
+            claims,
+            writes.iter().map(Written::from)
+        ));
+        let settle =
+            |write: &Change| Cardinality::settle_beside(claims, write.value(), write.lens(), false);
+        assert_eq!(settle(&writes[0]), Settled::Renews(0));
+        assert_eq!(settle(&writes[1]), Settled::Held(1));
     }
 
     /// A successor stands strictly after the claim it succeeds and

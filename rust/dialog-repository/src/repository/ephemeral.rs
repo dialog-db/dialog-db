@@ -847,8 +847,8 @@ impl Frozen {
 
     /// Apply `instructions`, a batch, which names a cell's writes one after
     /// the other. Those of one cell are one question where they are of several
-    /// kinds of value ([`Written::several`]): whether it holds them all already
-    /// ([`Cardinality::stands`]).
+    /// kinds of value ([`Written::several`]): whether those it holds stand as
+    /// they are ([`Cardinality::stands`]).
     fn apply(&mut self, instructions: Vec<Instruction>, delta: &mut Delta) {
         let same = |one: &Instruction, other: &Instruction| {
             let (one, other) = (one.fact(), other.fact());
@@ -860,7 +860,7 @@ impl Frozen {
             let held = several.then(|| {
                 let claims = standing(&self.facts.rivals(cell[0].fact()));
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
-                Cardinality::stands(claims, cell.iter().map(Written::from)).is_some()
+                Cardinality::stands(claims, cell.iter().map(Written::from))
             });
             stands.extend(repeat_n(held, cell.len()));
         }
@@ -870,7 +870,7 @@ impl Frozen {
     }
 
     /// Apply one write of a batch, of whose writes to the cell `stands` tells
-    /// whether the line holds them all already, where they are weighed
+    /// whether those the line holds stand as they are, where they are weighed
     /// together.
     fn write_one(&mut self, instruction: Instruction, stands: Option<bool>, delta: &mut Delta) {
         let lens = instruction.lens();
@@ -878,8 +878,7 @@ impl Frozen {
             Instruction::Assert(fact, Cardinality::Many) => self.write(fact, delta),
             // A write under cardinality one: the row a read of its type
             // returns gives way to the value, as in the tree.
-            Instruction::Assert(mut fact, Cardinality::One)
-            | Instruction::AssertThrough(mut fact, _) => {
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let rivals = self.facts.rivals(&fact);
                 let claims = standing(&rivals);
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
@@ -893,10 +892,6 @@ impl Frozen {
                     // tree, and the row keeps its number.
                     Settled::Held(_) => return,
                     Settled::Renews(held) => {
-                        // Read through a type, it is written as it is stored.
-                        if lens.is_some() {
-                            fact.is = rivals[held].fact.is.clone();
-                        }
                         self.remove(&rivals[held].fact, delta);
                     }
                     Settled::Succeeds(newest) => {

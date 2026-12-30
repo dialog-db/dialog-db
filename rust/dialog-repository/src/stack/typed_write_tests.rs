@@ -28,7 +28,7 @@ use serde_json::json;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::stack::Subscriber;
-use crate::{Download, LayerDeclaration, LayerType, Stack};
+use crate::{Branch, Download, LayerDeclaration, LayerType, Stack};
 
 /// The layers beside the primary, which answer as it does.
 const LAYERS: [&str; 3] = ["memory:notes", "session:", "session:state"];
@@ -960,12 +960,22 @@ fn save(form: &Form, layer: &str) -> Result<Changes> {
     Ok(changes)
 }
 
+/// The place of `value` in what [`answers`] answers: the read of its type.
+fn typed(answers: &[Vec<Value>], value: &Value) -> bool {
+    answers
+        .iter()
+        .take(4)
+        .any(|answer| alike(from_ref(answer), &[vec![value.clone()]]))
+}
+
 /// A form of values of several types over one cell, saved again as it is,
 /// changes nothing: each type and a read of any answer as after the first
 /// save, in every layer, whichever way round the form names its fields, and
 /// the primary's head stays where it is. That holds of a form over values
-/// saved one by one before, once it is saved itself. Saved with one field
-/// changed, it answers what it would had the form been new.
+/// saved one by one before too: a read of any answers the last of them. Over
+/// one of another type written since, a read of any answers one of the form's
+/// again, and goes on to. Saved with one field changed, a read of any answers
+/// that field, and each type its own.
 async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     for form in forms() {
@@ -973,8 +983,14 @@ async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Resul
         let once = |field: &(Value, Option<ValueDataType>)| vec![field.clone()];
         let one_by_one: Vec<Form> = form.iter().map(once).collect();
         let reversed: Vec<Form> = swapped.iter().map(once).collect();
-        let mut said: Option<Vec<Vec<Value>>> = None;
-        for before in [Vec::new(), one_by_one, reversed] {
+        let over = vec![form.clone(), vec![(Value::Boolean(true), None)]];
+        for (before, last) in [
+            (Vec::new(), None),
+            (one_by_one, form.last()),
+            (reversed, form.first()),
+            (over, None),
+        ] {
+            let mut said: Option<Vec<Vec<Value>>> = None;
             for layer in ["memory:"].iter().chain(&LAYERS) {
                 let stack = stack(peers).await?;
                 for field in &before {
@@ -985,13 +1001,19 @@ async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Resul
                     stack.assert(save(form, layer)?).perform(env).await?;
                     let answers = answers(&stack, env, Some(layer)).await?;
                     let expected = said.get_or_insert_with(|| answers.clone());
-                    assert!(
-                        alike(&answers, expected),
-                        "{form:?} in {layer} after {before:?}: {answers:?}, not {expected:?}"
-                    );
+                    let context = format!("{form:?} in {layer} after {before:?}: {answers:?}");
+                    assert!(alike(&answers, expected), "{context}, not {expected:?}");
+                    let any = from_ref(&answers[4]);
+                    match last {
+                        Some((last, _)) => assert!(alike(any, &[vec![last.clone()]]), "{context}"),
+                        None => assert!(
+                            form.iter().any(|(is, _)| alike(any, &[vec![is.clone()]])),
+                            "{context}"
+                        ),
+                    }
                     let now = stack.primary().revision();
                     let head = head.get_or_insert_with(|| now.clone());
-                    assert_eq!(*head, now, "{form:?} in {layer} after {before:?}");
+                    assert_eq!(*head, now, "{context}");
                 }
             }
         }
@@ -1003,21 +1025,77 @@ async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Resul
                 _ => Value::UnsignedInt(5),
             };
             for layer in ["memory:"].iter().chain(&LAYERS) {
-                let (held, fresh) = (stack(peers).await?, stack(peers).await?);
-                for form in [&form, &form, &changed] {
-                    held.assert(save(form, layer)?).perform(env).await?;
+                let stack = stack(peers).await?;
+                for form in [&form, &form, &changed, &changed] {
+                    stack.assert(save(form, layer)?).perform(env).await?;
                 }
-                fresh.assert(save(&changed, layer)?).perform(env).await?;
-                let expected = answers(&fresh, env, Some(layer)).await?;
-                let answers = answers(&held, env, Some(layer)).await?;
-                assert!(
-                    alike(&answers, &expected),
-                    "{form:?} then {changed:?} in {layer}: {answers:?}, not {expected:?}"
-                );
+                let answers = answers(&stack, env, Some(layer)).await?;
+                let context = format!("{form:?} then {changed:?} in {layer}: {answers:?}");
+                let any = from_ref(&answers[4]);
+                assert!(alike(any, &[vec![changed[at].0.clone()]]), "{context}");
+                for (field, _) in &changed {
+                    assert!(typed(&answers, field), "{context}");
+                }
             }
         }
     }
     Ok(())
+}
+
+/// Two replicas hold a form, and each edits one field of it at once: one
+/// saves that field alone, the other the whole form. Both edits are read by
+/// their type once they have synced, whichever wins a read of any.
+async fn edits_two_fields_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for form in forms() {
+        for edited in ["b", "x", "y", "z"] {
+            let repo = test_repo(env, &peers.1).await;
+            let theirs = repo.branch("theirs").open().perform(env).await?;
+            let ours = repo.branch("ours").open().perform(env).await?;
+            let land = async |branch: &Branch, form: &Form| -> Result<()> {
+                let write = branch.transaction().assert(save(form, "memory:")?);
+                write.commit().publish().perform(env).await?;
+                Ok(())
+            };
+            land(&theirs, &form).await?;
+            ours.set_upstream(&theirs).perform(env).await?;
+            ours.pull(Download::MinimalRanges).perform(env).await?;
+            // The other fields are theirs to edit, each by itself.
+            let mut fields = Vec::new();
+            for (value, lens) in &form[1..] {
+                let other = match value {
+                    Value::Entity(_) => Value::Entity(entity("e:7")),
+                    _ => Value::UnsignedInt(5),
+                };
+                land(&theirs, &vec![(other.clone(), *lens)]).await?;
+                fields.push(other);
+            }
+            let mut ours_edits = form.clone();
+            ours_edits[0].0 = text(edited);
+            if ours_edits == form {
+                continue;
+            }
+            land(&ours, &ours_edits).await?;
+            fields.push(text(edited));
+            ours.pull(Download::MinimalRanges).perform(env).await?;
+            ours.push().perform(env).await?;
+            theirs.refresh(env).await?;
+            for branch in [&ours, &theirs] {
+                let stack = branch.clone().stack().perform(env).await?;
+                let answers = answers(&stack, env, None).await?;
+                for field in &fields {
+                    let context = format!("{form:?}, {field} on {}", branch.name());
+                    assert!(typed(&answers, field), "{context}: {answers:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_the_edits_two_replicas_make_to_two_fields() -> Result<()> {
+    edits_two_fields_at_once(&test_session_with_peer().await).await
 }
 
 #[dialog_common::test]
@@ -1257,5 +1335,6 @@ async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Re
     writes_at_once(&peers).await?;
     writes_over_a_peers(&peers).await?;
     saves_again(&peers).await?;
+    edits_two_fields_at_once(&peers).await?;
     overlays_alike(&peers).await
 }
