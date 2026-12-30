@@ -2505,7 +2505,7 @@ where
             }
         }
     };
-    let (induced, rounds, ran, induced_aside, asserted, mut owing) = *ran;
+    let (induced, rounds, ran, induced_aside, asserted, mut owing, gone) = *ran;
     aside.extend(induced_aside);
     // What the rules derived is not checked against the place limit. A
     // rule can copy a peer's decimal past it, and refusing the commit
@@ -2693,7 +2693,8 @@ where
     };
     let rule_cache = view.rule_cache();
     // Kept where something may be set aside: the view goes with the write.
-    let reporting = (deferred.is_some() || !aside.is_empty()).then(|| Box::new(view.to_source()));
+    let reporting = (deferred.is_some() || !aside.is_empty() || !gone.is_empty())
+        .then(|| Box::new(view.to_source()));
     let rule_edits = if touches_rule_facts {
         RuleEdit::of(&changes, &rule_cache, own_rules.get_or_insert_default())
     } else {
@@ -2749,13 +2750,14 @@ where
     // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
     // commit said of the rule: the stack's own layer, or a branch alone's
     // overlay. It lands with the commit, a query sees it once the commit
-    // lands, and it is read by no rule of this commit.
-    if let Some(reporting) = reporting.filter(|_| !aside.is_empty()) {
+    // lands, and it is read by no rule of this commit. What an earlier commit
+    // said of a cycle a rule of which is withdrawn is taken back.
+    if let Some(reporting) = reporting.filter(|_| !aside.is_empty() || !gone.is_empty()) {
         let session = match stack {
             Some(stack) => &stack.own,
             None => reporting.overlay(),
         };
-        let report = set_aside_report(aside, session);
+        let report = set_aside_report(aside, &gone, session);
         if !report.is_empty() {
             ticks.push(vec![(session_layer(), report)]);
         }
