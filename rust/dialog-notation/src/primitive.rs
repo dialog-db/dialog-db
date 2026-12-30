@@ -358,6 +358,15 @@ pub const QUASIQUOTE: &str = "quasiquote";
 /// and no document can, a name having no bracket in it.
 pub(crate) const TYPED: &str = "[typed]";
 
+/// The refusal for a call left in a value after expansion.
+pub(crate) fn not_a_term(node: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{node} is not a term: it applies no formula, and parentheses are not data \
+         without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
+         backtick before it, `` `(todo ?t) ``"
+    ))
+}
+
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
         Syntax::Variable(name) => Term::Variable(name.clone()),
@@ -415,13 +424,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 fits: fits.cloned(),
             }
         }
-        Syntax::Application(..) => {
-            return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and parentheses are not data \
-                 without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
-                 backtick before it, `` `(todo ?t) ``"
-            )));
-        }
+        Syntax::Application(..) => return Err(not_a_term(node)),
         other => return Err(Error::Refused(format!("{other} is not a term"))),
     })
 }
