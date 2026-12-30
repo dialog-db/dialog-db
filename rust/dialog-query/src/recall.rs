@@ -339,7 +339,8 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
-        if let Some(rows) = self.remembered(this, env) {
+        let key = this.map(encode).unwrap_or_default();
+        if let Some(rows) = self.held(&key, env) {
             return Ok(rows);
         }
         #[cfg(test)]
@@ -354,7 +355,6 @@ impl Recall {
             .await?;
         let rows = Arc::new(rows);
         if let Some(memo) = env.memo() {
-            let key = this.map(encode).unwrap_or_default();
             memo.remember(self.rule.clone(), &self.entity, key, rows.clone());
         }
         Ok(rows)
@@ -367,8 +367,12 @@ impl Recall {
         this: Option<&Value>,
         env: &Env,
     ) -> Option<Arc<Vec<Match>>> {
-        let key = this.map(encode).unwrap_or_default();
-        env.memo()?.recall(&self.rule, &self.entity, &key)
+        self.held(&this.map(encode).unwrap_or_default(), env)
+    }
+
+    /// [`remembered`](Self::remembered), of the entity `key` encodes.
+    fn held<Env: BodyMemo>(&self, key: &[u8], env: &Env) -> Option<Arc<Vec<Match>>> {
+        env.memo()?.recall(&self.rule, &self.entity, key)
     }
 
     /// The row the body is evaluated from for `this`.

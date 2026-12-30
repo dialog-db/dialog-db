@@ -2128,10 +2128,10 @@ impl ConceptQuery {
     /// one after the other, each would else wait for that by itself, and one
     /// that nothing can be asked for, as the table of a cycle, after them.
     ///
-    /// Returns of each whether its first read was asked for, and `None` where
-    /// `env` refuses it, as one that fetches nothing does. Every alternative is
-    /// read to its end, so nothing is asked for in vain but where a step before
-    /// it finds nothing.
+    /// Returns of each whether its first read was asked for, or no list where
+    /// none was, and `None` where `env` refuses it, as one that fetches nothing
+    /// does. Every alternative is read to its end, so nothing is asked for in
+    /// vain but where a step before it finds nothing.
     async fn ask_ahead<'a, Env>(
         &self,
         alternatives: &[Read<'_>],
@@ -2146,8 +2146,10 @@ impl ConceptQuery {
         let Some(likelihood) = outlook.likelihood else {
             return Ok(Some(Vec::new()));
         };
-        let mut asked = vec![false; alternatives.len()];
-        for ((_, conjunction, _), asked) in alternatives.iter().zip(&mut asked) {
+        // Made once a hint is taken, as an env that fetches nothing refuses the
+        // first.
+        let mut asked = Vec::new();
+        for (at, (_, conjunction, _)) in alternatives.iter().enumerate() {
             // The body, and the row it is evaluated from, as
             // `read_alternatives` does.
             let (steps, row) = match conjunction.steps.as_slice() {
@@ -2181,7 +2183,8 @@ impl ConceptQuery {
                 if !Provider::<Preload>::execute(env, request).await {
                     return Ok(None);
                 }
-                *asked |= nth == 0;
+                asked.resize(alternatives.len(), false);
+                asked[at] |= nth == 0;
             }
         }
         Ok(Some(asked))
