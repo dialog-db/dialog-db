@@ -1556,6 +1556,13 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             true => Judged::Parts,
             false => Judged::Whole,
         };
+        if judged == Judged::Whole {
+            // Asked of the form as written: a closure puts one name for the
+            // variables an equality ties.
+            for refusal in super::blank::beside(&written[at]) {
+                phased.refuse(at, &written[at], refusal);
+            }
+        }
         let mut asked = match ask::lower(tree, relations) {
             Ok(asked) => asked,
             Err(refusals) => {
