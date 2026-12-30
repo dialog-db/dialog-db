@@ -1598,6 +1598,30 @@ What this changes for you:
 
 Why: no rule a peer can write may loop.
 
+### A head that 0.5.0 copied from an upgraded store is read
+
+For [#2441](https://github.com/dialog-db/dialog-db/issues/2441).
+
+A program still on 0.5.0 can open a store that this release has written to and push
+it. It leaves out of the head the field that states its format, which it does not
+know, and the head's signature covers that field. Such a head was set aside as
+damaged: a new device pulled nothing and said so nowhere, and its first push replaced
+the head, so that nothing at the remote led to the earlier commits. A head without the
+field, whose signature holds with it put back, is now read as the head its writer
+signed.
+
+What this changes for you:
+
+- A new device gets every commit from such a remote, and its push keeps them. A watch
+  of the remote, and a pull from a branch of the same store, read such a head too.
+- Nothing else is let through: the signature still has to hold for all that the head
+  says, so a changed or forged head is set aside as before.
+
+Compatibility and migration: nothing stored changes. The next push writes the head
+with its format again. 0.5.0 refuses it as it refuses every head of this release.
+
+Why: the head is whole, but for a field that can be told from its signature.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
