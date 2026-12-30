@@ -3,14 +3,18 @@
 //! concludes into takes it (#2195). Where it does not, the rule concludes
 //! nothing: neither what it picked nor the best of those that would have
 //! fitted, which would say of a value that it is the greatest when it is not.
+//! Where nothing it can pick is taken, the rule is refused (#2460).
 
 #![allow(deprecated)]
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Error, Step};
+use dialog_query::DeductiveRule;
 use dialog_repository::Download;
 
 #[path = "support/session.rs"]
@@ -395,5 +399,231 @@ async fn it_refuses_a_pick_that_says_what_it_has_to_be() -> Result<()> {
         }
     }
     assert!(taken.is_empty(), "{}", taken.join("\n"));
+    Ok(())
+}
+
+/// A collection whose keys are declared `keyword`, and what is picked of it
+/// and of relations of one type.
+const KEYED: &str = "
+    (concept :k/entry :the fit.e :as {keyword text})
+    (concept :k/named :the fit.n :as {text text})
+    (concept :k/number :the fit.k/number :as integer)
+    (concept :k/word :the fit.k/word :as keyword)
+    (concept :k/text :the fit.k/text :as text)
+    (concept :o/kw :the fit.o/kw :as {:key keyword :value text})
+    (concept :o/listed :the fit.o/listed :as {:key [:p :q] :value text})
+    (concept :o/said :the fit.o/said :as {:key text :value text})
+    (concept :o/open :the fit.o/open :as {:key any :value text})
+    (concept :o/top :the fit.o/top :as keyword)
+    (concept :o/words :the fit.o/words :as text)
+    (concept :o/count :the fit.o/count :as natural)";
+
+const ENTRIES: &str = "(assert (t:1 :k/entry* {:p \"a\"})) (assert (t:1 :k/entry* {:p \"c\"}))
+    (assert (t:1 :k/named* {\"p\" \"a\"})) (assert (t:1 :k/named* {\"p\" \"c\"}))
+    (assert (t:1 :k/number 3)) (assert (t:1 :k/word :p))
+    (assert (t:1 :k/text* \"a\")) (assert (t:1 :k/text* \"c\"))";
+
+/// A rule of which nothing picked fits its claim is refused as the same rule
+/// with no pick is: by the part that does not fit, picked or written beside
+/// it. Each was taken before and concluded nothing.
+#[dialog_common::test]
+async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    book.submit(KEYED).await?;
+    book.submit(ENTRIES).await?;
+    for (rule, relation, variable, read, declared) in [
+        (
+            "(rule (deduce (?x :o/kw {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            ":o/kw",
+            "?k",
+            "text",
+            "keyword",
+        ),
+        (
+            "(rule (deduce (?x :o/kw (min {:key ?k :value ?v} :by ?v))) (?x :k/entry* {?k ?v}))",
+            ":o/kw",
+            "?k",
+            "text",
+            "keyword",
+        ),
+        (
+            "(rule (deduce (?x :o/listed {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            ":o/listed",
+            "?k",
+            "text",
+            "[:p :q]",
+        ),
+        (
+            "(rule (deduce (?x :o/kw* {:key ?k :value ?v})) (?x :k/entry* {?k ?v}))",
+            ":o/kw",
+            "?k",
+            "text",
+            "keyword",
+        ),
+        (
+            "(rule (deduce (?x :o/top (max ?k))) (?x :k/entry* {?k ?v}))",
+            ":o/top",
+            "?k",
+            "text",
+            "keyword",
+        ),
+        (
+            "(rule (deduce (?x :o/kw {:key ?k :value (max ?v)})) (?x :k/named* {?k ?v}))",
+            ":o/kw",
+            "?k",
+            "text",
+            "keyword",
+        ),
+        (
+            "(rule (deduce (?x :o/said {:key ?n :value (max ?v)})) (?x :k/number ?n) (?x :k/text* ?v))",
+            ":o/said",
+            "?n",
+            "integer",
+            "text",
+        ),
+        (
+            "(rule (deduce (?x :o/words (max ?n))) (?x :k/number* ?n))",
+            ":o/words",
+            "?n",
+            "integer",
+            "text",
+        ),
+    ] {
+        let refused = book.submit(rule).await.err().context(rule)?;
+        let misfit = match refused.downcast_ref::<Error>() {
+            Some(Error::Mistyped(misfit)) => misfit,
+            other => anyhow::bail!("{rule}: {other:?}"),
+        };
+        assert_eq!(
+            (&*misfit.variable, &*misfit.bound, &*misfit.declared),
+            (variable, read, declared),
+            "{rule}"
+        );
+        assert_eq!(said(&mut book, relation).await?, "", "{rule}");
+    }
+    // None of them was stored: the space takes and answers what fits.
+    book.submit("(rule (deduce (?x :o/words (max ?v))) (?x :k/text* ?v))")
+        .await?;
+    assert_eq!(said(&mut book, ":o/words").await?, "\"c\"");
+    Ok(())
+}
+
+/// What fits, or may, is taken and concluded: a key written as text or as
+/// `any`, of a collection that declares its keys `keyword` too, with a pick and
+/// with none, a keyword read as one, and a number read as another type of
+/// number.
+#[dialog_common::test]
+async fn it_takes_a_pick_of_what_fits() -> Result<()> {
+    for (rule, relation, concluded) in [
+        (
+            "(rule (deduce (?x :o/said {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            ":o/said",
+            "{:key \"p\" :value \"c\"}",
+        ),
+        (
+            "(rule (deduce (?x :o/said* {:key ?k :value ?v})) (?x :k/entry* {?k ?v}) (?v = \"a\"))",
+            ":o/said",
+            "{:key \"p\" :value \"a\"}",
+        ),
+        (
+            "(rule (deduce (?x :o/open {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            ":o/open",
+            "{:key \"p\" :value \"c\"}",
+        ),
+        (
+            "(rule (deduce (?x :o/said {:key ?k :value (max ?v)})) (?x :k/named* {?k ?v}))",
+            ":o/said",
+            "{:key \"p\" :value \"c\"}",
+        ),
+        (
+            "(rule (deduce (?x :o/kw {:key ?k :value (max ?v)})) (?x :k/word ?k) (?x :k/text* ?v))",
+            ":o/kw",
+            "{:key :p :value \"c\"}",
+        ),
+        (
+            "(rule (deduce (?x :o/count (max ?n))) (?x :k/number* ?n))",
+            ":o/count",
+            "3",
+        ),
+    ] {
+        let mut book = Notebook::open().await?;
+        book.submit(KEYED).await?;
+        book.submit(ENTRIES).await?;
+        book.submit(rule).await?;
+        assert_eq!(said(&mut book, relation).await?, concluded, "{rule}");
+    }
+    Ok(())
+}
+
+/// A collection that declares its keys `keyword` is looked up by one, though
+/// the key it answers with is a text.
+#[dialog_common::test]
+async fn it_looks_an_entry_up_by_a_keyword() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    book.submit(KEYED).await?;
+    book.submit(ENTRIES).await?;
+    book.submit("(assert (t:1 :k/entry* {:q \"d\"}))").await?;
+    for premises in ["(?k = :q)", "(:q = ?k)", "(?k = ?j) (?j = :q)"] {
+        let select = format!("(select (t:1 :k/entry* {{?k ?v}}) {premises})");
+        let (rows, _) = book.submit(&select).await.context(select.clone())?;
+        assert_eq!(rows, ["(t:1 :k/entry* {\"q\" \"d\"})"], "{select}");
+    }
+    Ok(())
+}
+
+/// The refusal is of a rule being saved. One a peer stored before it, whose
+/// key has to be a keyword, arrives by a pull and concludes nothing, as it
+/// did at home, and the space goes on: it writes, saves rules and answers.
+#[dialog_common::test]
+async fn it_takes_such_a_rule_from_a_peer() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, KEYED);
+    analyzer.applied(&claims);
+    let checked = check(
+        &analyzer,
+        "(rule (deduce (?x :o/said {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+    );
+    let body = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.encode()),
+            _ => None,
+        })
+        .context("a stored rule")?;
+    // No document writes it any more: the body of the one taken, with the
+    // type the pick's key has to be, the first it says after `fits`, an
+    // entity in place of a text.
+    let at = |body: &[u8], word: &[u8]| body.windows(word.len()).position(|part| part == word);
+    let fits = at(&body, b"\x64fits").context("a pick says what fits")?;
+    let typed = fits + at(&body[fits..], b"\x64type").context("the key's type")?;
+    let kind = typed + at(&body[typed..], b"\x64text").context("a key of text")?;
+    let body = [&body[..kind], b"\x66entity", &body[kind + 5..]].concat();
+    let rule = DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
+
+    let branches = Notebook::open_branches(&["main", "peer"]).await?;
+    let [mut book, mut peer]: [Notebook; 2] = branches.try_into().ok().expect("two");
+    peer.submit(KEYED).await?;
+    peer.submit(ENTRIES).await?;
+    peer.branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(&peer.operator)
+        .await?;
+    book.submit(KEYED).await?;
+    book.branch
+        .pull(Download::MinimalRanges)
+        .from(&peer.branch)
+        .perform(&book.operator)
+        .await?;
+    for each in [&mut book, &mut peer] {
+        assert_eq!(said(each, ":o/said").await?, "");
+        each.submit("(rule (deduce (?x :o/words (max ?v))) (?x :k/text* ?v))")
+            .await?;
+        each.submit("(assert (t:1 :k/text* \"d\"))").await?;
+        assert_eq!(said(each, ":o/words").await?, "\"d\"");
+    }
     Ok(())
 }

@@ -119,20 +119,18 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
     Ok(())
 }
 
-/// A claim of `any` takes each and answers it, and so does one of several
-/// claims that is of `any`.
+/// A claim of `any` takes each and answers it. No other claim stands beside it:
+/// it takes every value another does.
 #[dialog_common::test]
 async fn it_takes_one_by_a_claim_of_any() -> Result<()> {
     for value in PARTS {
-        for more in ["", "(concept :c/v :the xyz.c/w :as natural)"] {
-            let mut notebook = Notebook::open().await?;
-            let claims = format!("{} {more}", claims("any"));
-            notebook
-                .submit(&format!("{claims} (assert (c:1 :c/v {value}))"))
-                .await?;
-            let raw = "(select (_ claim-one {:the :xyz.c/v :of ?e :is ?x}))";
-            assert_eq!(notebook.submit(raw).await?.0.len(), 1, "{value} {more}");
-        }
+        let mut notebook = Notebook::open().await?;
+        let claims = claims("any");
+        notebook
+            .submit(&format!("{claims} (assert (c:1 :c/v {value}))"))
+            .await?;
+        let raw = "(select (_ claim-one {:the :xyz.c/v :of ?e :is ?x}))";
+        assert_eq!(notebook.submit(raw).await?.0.len(), 1, "{value}");
     }
     Ok(())
 }

@@ -85,6 +85,8 @@ struct Kept {
     standing: Option<Standing>,
     /// Whether the root alone has been said, for a chain of no level.
     said: bool,
+    /// Whether it has said something in a round that has not ended.
+    saying: bool,
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
@@ -98,6 +100,10 @@ pub struct Leveled {
     /// poll fails, what the others said waits here for the next poll that
     /// does not fail: no chain says a change twice.
     untold: Frame,
+    /// Whether a poll was dropped after a chain had said something: it may
+    /// have ended before that reached `untold`, so the next frame is every
+    /// chain's snapshot.
+    lost: bool,
     /// The fold rules its levels read, held on the overlay while it is
     /// kept ([`Shaped::laid`](super::shape::Shaped::laid)).
     _lease: Option<crate::live::Lease>,
@@ -134,6 +140,7 @@ impl Leveled {
                 once,
                 standing,
                 said: false,
+                saying: false,
                 held: None,
             });
             chains.push(line.chain);
@@ -142,6 +149,7 @@ impl Leveled {
             chains,
             kept,
             untold: Frame::new(),
+            lost: false,
             _lease: None,
         })
     }
@@ -197,6 +205,9 @@ impl Leveled {
     /// A chain that cannot be polled fails the frame once every chain of
     /// the round has been: none is stopped halfway through its poll. What
     /// the others said is returned by the next frame that does not fail.
+    ///
+    /// A round dropped before it ends loses what a chain said that waited
+    /// for another's turn, or for the rest of its own.
     async fn frame<E: Reader>(
         &mut self,
         env: &E,
@@ -204,6 +215,8 @@ impl Leveled {
         mut between: impl AsyncFnMut(usize),
     ) -> Result<Frame, LiveError> {
         loop {
+            // No round ends with one still saying: this one was dropped.
+            self.lost |= self.kept.iter().any(|kept| kept.saying);
             let before = self.stamps();
             let mut polls = Vec::with_capacity(self.kept.len());
             for (kept, chain) in self.kept.iter_mut().zip(&self.chains) {
@@ -221,10 +234,19 @@ impl Leveled {
                 between(index).await;
             }
             drop(polls);
+            for kept in &mut self.kept {
+                kept.saying = false;
+            }
             if let Some(error) = refused {
                 return Err(error);
             }
             if self.stamps() == before {
+                if self.lost {
+                    let whole = self.snapshot()?;
+                    self.lost = false;
+                    self.untold.clear();
+                    return Ok(whole);
+                }
                 return Ok(std::mem::take(&mut self.untold));
             }
         }
@@ -304,11 +326,15 @@ impl Kept {
     ) -> Result<Option<Broadcast>, LiveError> {
         match &mut self.standing {
             Some(standing) => match each!(standing, s => s.poll(env).await)? {
-                Some(broadcast) => self.said(chain, broadcast).map(Some),
+                Some(broadcast) => {
+                    self.saying = true;
+                    self.said(chain, broadcast).map(Some)
+                }
                 None => Ok(None),
             },
             None if !self.said => {
                 self.said = true;
+                self.saying = true;
                 Ok(Some(Broadcast::Snapshot(self.alone(chain))))
             }
             None => Ok(None),

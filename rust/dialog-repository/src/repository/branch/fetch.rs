@@ -112,8 +112,8 @@ pub(crate) async fn examine_one<Env: ResolveEnv>(
                 .await?;
             Ok(match upstream.revision() {
                 None => Examined::Empty,
-                Some(revision) => match revision.verify() {
-                    Ok(()) => Examined::Sound {
+                Some(revision) => match revision.verified() {
+                    Ok(revision) => Examined::Sound {
                         revision,
                         version: None,
                     },
