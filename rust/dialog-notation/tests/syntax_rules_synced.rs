@@ -3221,6 +3221,47 @@ async fn it_keeps_a_definition_uninstalled_that_a_replica_applied_again_before_i
 }
 
 #[dialog_common::test]
+async fn tags_expand_in_facts_rules_and_questions() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut user = Analyzer::new()?;
+    let rule = "(rule (deduce (?form :syntax-expansion* ?amount))
+        (?form :syntax-form `#shop/cents ?amount))";
+    let call = rule.replace("#shop/cents ?amount", "(shop/cents ?amount)");
+    assert_eq!(Rules::read(rule)?.told(), Rules::read(&call)?.told());
+    run(&mut user, &origin.branch, rule, &origin.writer).await?;
+    let facts = "(concept :grocery/price :the demo.grocery/price :as natural)
+        (concept :grocery/other :the demo.grocery/other :as any)
+        (assert (item:milk :grocery/price #shop/cents 315))
+        (assert (item:list :grocery/other [3 #shop/cents 7]))
+        (assert (item:map :grocery/other {:x #shop/cents 7}))
+        (rule (deduce (?item :grocery/other #shop/cents 9))
+          (?item :grocery/price #shop/cents 315)
+          (unless (?item :grocery/price #shop/cents 2)))";
+    run(&mut user, &origin.branch, facts, &origin.writer).await?;
+    for (question, expected) in [
+        ("(?item :grocery/price #shop/cents 315)", "item:milk"),
+        ("(?item :grocery/other* 9)", "item:milk"),
+        ("(?item :grocery/other [3 7])", "item:list"),
+        ("(?item :grocery/other {:x 7})", "item:map"),
+    ] {
+        let ask = format!("(select {question})");
+        let (_, applied) = run(&mut user, &origin.branch, &ask, &origin.writer).await?;
+        let rows = applied
+            .answers
+            .forms
+            .into_iter()
+            .next()
+            .context("an answer")?
+            .answered?;
+        assert!(
+            matches!(rows.as_slice(), [row] if row.to_string().contains(expected)),
+            "{ask}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
 async fn a_tag_uses_the_synced_rule_and_loses_it_on_uninstall() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
