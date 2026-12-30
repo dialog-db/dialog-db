@@ -2583,7 +2583,7 @@ where
                             entity_key = EntityKey::from_fact(&fact, manifest);
                             held_versions.clone_from(versions);
                         }
-                        Some(index).filter(|_| key.as_ref() != entity_key.as_ref())
+                        (key.as_ref() != entity_key.as_ref()).then_some(index)
                     }
                     Settled::Held(index) => {
                         // A claim the batch made itself stands at the batch's
