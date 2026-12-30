@@ -707,13 +707,12 @@ fn tag_name(token: &str) -> Option<&str> {
     if matches!(name, "route" | "text") {
         return Some(name);
     }
-    let (domain, local) = name.split_once('/')?;
-    (domain != "dialog"
-        && !domain.is_empty()
-        && !local.is_empty()
-        && !local.contains('/')
-        && !name.contains([':', '#', '?', '@', '\'', '`'])
-        && domain.chars().next()?.is_alphabetic())
+    (name.contains('/')
+        && !name.contains(['#', '?', '@', '\'', '`'])
+        && matches!(
+            crate::syntax::named(name),
+            crate::syntax::Named::Declarable | crate::syntax::Named::Attribute
+        ))
     .then_some(name)
 }
 
@@ -1522,6 +1521,22 @@ mod tests {
             assert_eq!(trees, crate::parse(call).unwrap());
             assert_eq!(crate::print(&trees, &written), source);
         }
+    }
+
+    #[test]
+    fn it_recovers_after_an_incomplete_or_invalid_tag() {
+        for source in ["#shop/tag", "(f #shop/tag)", "#shop/tag, 1", "#a/b #a/b"] {
+            assert!(
+                matches!(read(source), Err(Error::Read(_) | Error::StrayComma)),
+                "{source}"
+            );
+        }
+        let (forms, _, errors) = read_marked("#shop/tag [#_ x] (next)");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].0.to_string(), "(next)");
+        let nested = format!("{}1", "#shop/tag ".repeat(DEPTH + 1));
+        assert!(matches!(read(&nested), Err(Error::Read(message)) if message.contains("deep")));
     }
 
     #[test]

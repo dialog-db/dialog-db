@@ -152,13 +152,12 @@ impl Printer<'_> {
                 let [Syntax::Tuple(parts)] = operand.items.as_slice() else {
                     return;
                 };
-                path.extend([Segment::Item(0), Segment::Item(0)]);
+                path.push(Segment::Item(0));
                 for (index, part) in parts.iter().enumerate() {
                     path.push(Segment::Item(index));
                     self.node(part, path, false);
                     path.pop();
                 }
-                path.pop();
                 path.pop();
             }
             // `'x`, where it was written so: the reader's sugar for
