@@ -438,8 +438,9 @@ mod from_branch {
         };
         let deriving = Selector::new().the(derives_attr()).is(Value::Entity(on));
         let mut rules = facts(branch, deriving, env).await?;
-        // The one stored last first, by the order every read of one value
-        // elects by, so that replicas holding the same facts agree.
+        // The one stored last first: since when each has stood, so that
+        // replicas holding the same facts agree and a copy of an app that
+        // stores its view again at every start takes no later view's place.
         rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
         rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
@@ -505,7 +506,9 @@ mod from_branch {
         let mut rows = std::pin::pin!(rows);
         let mut found = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(|error| refused(&error))? {
-            let standing = row.standing();
+            // Since when the fact holds, as the engine dates a rule: one
+            // stored again while it stands is no newer for it.
+            let standing = row.first_standing();
             let fact = row.to_owned().map_err(|error| refused(&error))?;
             found.push(Read {
                 of: fact.of,
@@ -523,7 +526,10 @@ mod from_branch {
     ///
     /// Of several the one stored last is drawn, or the last before it that
     /// can be: a peer's view that this page refuses takes no other's place.
-    /// A read of the relation as data elects for each subject, so the two may
+    /// A read of the relation as data elects for each subject: where the
+    /// rules read the same facts it answers this view too, since of answers
+    /// that stand equal the later rule's is elected. Where one rule's facts
+    /// are newer for a subject, or only another rule answers one, the two
     /// differ, and the warning says so (#2149).
     fn keep(
         relation: &str,
@@ -576,9 +582,10 @@ mod from_branch {
                     Some(rule) => format!(
                         "{} rules conclude {relation}, and the view stored last is drawn, \
                          {rule}, for every subject. A read of {relation} as data chooses \
-                         among these rules for each subject, and not by which was stored \
-                         last, so for some it may answer what another of these rules says, \
-                         or a subject this view leaves out. To have one answer, and keep this view alone, {}",
+                         among these rules for each subject: the one whose facts were \
+                         written last, and this view where they were written together. So \
+                         where the rules read different facts it may answer what another \
+                         of them says, or a subject this view leaves out. To have one answer, and keep this view alone, {}",
                         rules.len(),
                         others.join(" and ")
                     ),

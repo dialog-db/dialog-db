@@ -7602,13 +7602,13 @@ mod tests {
         Ok(())
     }
 
-    /// A deductive rule derives `who` from `alias`; its candidate stands
-    /// past the commit's own `who` claim, so `last` elects the derived
-    /// value. The commit writes `who` itself, so the rule is seeded, not
-    /// fully evaluated, and the group binding the commit's `who` finds
-    /// nothing. The firing falls back to the rows one by one.
+    /// A deductive rule derives `who` from `alias`. The commit writes
+    /// both, so the derived candidate only ties with the commit's own
+    /// `who` claim, and what is stored stands over what a rule concludes
+    /// there (#2149): the read returns the commit's `who`, and that is
+    /// what the firing writes.
     #[dialog_common::test]
-    async fn it_falls_back_when_a_derived_candidate_displaces_a_grouped_field() -> Result<()> {
+    async fn it_reads_a_grouped_field_over_a_derived_candidate_that_ties_with_it() -> Result<()> {
         use dialog_query::DeductiveRule;
 
         let (operator, profile) = test_session_with_peer().await;
@@ -7668,9 +7668,10 @@ mod tests {
             .await?;
         branch.refresh(&operator).await?;
         let assignees = values(&branch, &operator, "issue/assignee", &issue).await?;
-        assert!(
-            assignees.contains(&Value::String("alias-0".to_string())),
-            "the rows left free read the derived `who`, as seeding them alone does: {assignees:?}"
+        assert_eq!(
+            assignees,
+            vec![Value::String("member-0".to_string())],
+            "the commit's own `who` stands over the derived one"
         );
         Ok(())
     }

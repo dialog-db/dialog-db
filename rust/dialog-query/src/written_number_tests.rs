@@ -1019,7 +1019,8 @@ fn picked(declared: Option<&str>, pick: &str) -> anyhow::Result<ConceptDescripto
 /// field's type reads. So a concept on a cycle of rules answers the number
 /// that it answers off the cycle and that the relation answers alone, meets
 /// the same numbers written out, and swapping which source holds which
-/// number changes no answer, whether the read elects or picks. Under many
+/// number changes no answer, whether the read elects or picks, except where
+/// the read elects between two sources: there the source decides. Under many
 /// both stand.
 async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -1150,6 +1151,17 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                         // of a type concludes as that type reads it: they
                         // are no longer the two numbers swapped.
                         if head.is_some() && sources == Sources::StoredAndConcluded {
+                            continue;
+                        }
+                        // Where the two stand equal and come from two sources,
+                        // the source decides before the numbers do: what is
+                        // stored over what a rule concludes, and the later
+                        // rule over the earlier (`tie_tests`). Swapped, the
+                        // other number is that source's. A pick, `last`, asks
+                        // no source (#2426), so swapping changes nothing there.
+                        let by_source =
+                            matches!(sources, Sources::StoredAndConcluded | Sources::TwoRules);
+                        if by_source && policy == "one" {
                             continue;
                         }
                         let (swapped, _, _) = &held[beside * numbers.len() + at];
