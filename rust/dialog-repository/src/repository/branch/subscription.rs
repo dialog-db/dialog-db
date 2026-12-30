@@ -105,11 +105,11 @@ use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
 use dialog_query::concept::query::affected::{
     Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
-    rules_about_the_head,
+    reads_of_premise, rules_about_the_head,
 };
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
-use dialog_query::query::{Application, Output as _, Restriction};
+use dialog_query::query::{Alone, Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
 use dialog_query::{ConceptDescriptor, ConceptQuery, Conclusion, Parameters, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
@@ -2319,6 +2319,9 @@ where
             // are of the thing that is derived again.
             let mut doubtful: BTreeSet<Entity> = BTreeSet::new();
             let mut direct: BTreeSet<Option<Entity>> = BTreeSet::new();
+            let alone = self.query.alone();
+            let body = self.query.body();
+            let body = body.or_else(|| alone.as_ref().map(Alone::body));
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {
                 // Typed with the *named* env lifetime (owned branch
                 // clone, no generator-local borrows) so the poll
@@ -2436,7 +2439,7 @@ where
                     doubtful.extend(env.doubtful_things(DOUBTFUL).await);
                 }
                 entities
-            } else if let Some(body) = self.query.body() {
+            } else if let Some(body) = body {
                 // A body asked with no rule (a premise query): its heads
                 // are found over its premises as a rule's are over the
                 // rule's, against the same two states, with the cells of
@@ -2445,31 +2448,54 @@ where
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
                     .with_demand(self.demand.clone());
-                let elected = elected_attributes_of_body(body, &query_env).await?;
+                // One premise asked by itself moves only at the changed facts'
+                // own entities, unless a rule derives what it reads and reads
+                // others for it.
+                let elsewhere = match &alone {
+                    None => true,
+                    Some(_) => {
+                        let mut others = false;
+                        for premise in body.premises() {
+                            let reads = reads_of_premise(premise, &query_env).await?;
+                            others |= reads.joins() || !reads.is_by_entity();
+                        }
+                        others
+                    }
+                };
                 if !self.missing.is_empty() {
                     let rules = rules_about_the_head(None, Some(body), &query_env).await?;
                     direct.extend(rules.into_iter().map(Some).chain([None]));
                 }
-                let (asserted, retracted) =
-                    widened(&query_env, asserted, retracted, &elected).await?;
-                let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
-                let view = || {
-                    Some(
-                        QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
-                            .with_demand(self.demand.clone()),
-                    )
-                };
-                let found = affected_by_body(body, &asserted, &retracted, &query_env, || {
-                    before.get_or_init(view).as_ref()
-                });
-                let Some(entities) = found.await? else {
-                    return Ok(None);
-                };
-                let before = before.get().and_then(Option::as_ref);
-                for env in [&query_env].into_iter().chain(before) {
-                    doubtful.extend(env.doubtful_things(DOUBTFUL).await);
+                match alone.as_ref().and_then(Alone::of) {
+                    _ if !elsewhere => subjects.clone(),
+                    // Whichever entity the change is of, the rows asked for
+                    // are of this one.
+                    Some(of) => BTreeSet::from([of.clone()]),
+                    None => {
+                        let elected = elected_attributes_of_body(body, &query_env).await?;
+                        let (asserted, retracted) =
+                            widened(&query_env, asserted, retracted, &elected).await?;
+                        let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
+                        let view = || {
+                            Some(
+                                QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
+                                    .with_demand(self.demand.clone()),
+                            )
+                        };
+                        let found =
+                            affected_by_body(body, &asserted, &retracted, &query_env, || {
+                                before.get_or_init(view).as_ref()
+                            });
+                        let Some(entities) = found.await? else {
+                            return Ok(None);
+                        };
+                        let before = before.get().and_then(Option::as_ref);
+                        for env in [&query_env].into_iter().chain(before) {
+                            doubtful.extend(env.doubtful_things(DOUBTFUL).await);
+                        }
+                        entities
+                    }
                 }
-                entities
             } else {
                 subjects.clone()
             };

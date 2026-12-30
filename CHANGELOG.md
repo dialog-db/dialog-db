@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A live attribute query follows a value a rule derives from another entity
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2593](https://github.com/dialog-db/dialog-db/issues/2593).
+
+A subscription to an attribute query through the Rust API
+(`branch.subscribe(AttributeQuery::new(..))`, or a stack's) looked again only at
+the entities whose own facts had changed. Where a rule derives the relation by
+reading another entity, as a document's label from the title of the one it links
+to, a changed title left the label as it was, at that poll and at every later one.
+
+What this changes for you:
+
+- Such a subscription now reports the rows that moved. A new subscription over
+  the same branch always answered right, and so did one to a concept or to a
+  `PremiseQuery`, which is what a notation `select` runs.
+- `Application` has a new method, `alone`, with a default. A query type of your
+  own that implements `restrict` and gives neither `concept` nor `body` should
+  give it: otherwise a rule that reads other entities is not followed for it.
+
+Why: a live query must answer what the same query asked anew does.
+
+Compatibility and migration: nothing stored changes.
+
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
 [#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
