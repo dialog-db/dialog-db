@@ -3245,10 +3245,8 @@ What this changes for you:
   as a map where the rule concludes several facts, names no entity, has a
   `:name`, or ties a number by `=`.
 - `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
-  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
-  `4.3` is found by the `deduce` and not by the `assert`, until
-  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
-  keeps its answers as a map.
+  did, and a `deduce` keeps the two apart. Both find the same rows, since
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592).
 - `concept` is still read as `assert` is, and each form that writes it is
   warned of. Whoever uses a stored macro whose template writes it is not.
 - `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
@@ -10043,7 +10041,7 @@ A number was matched by a different rule in each place that matched one. The nat
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. Since [#1592](https://github.com/dialog-db/dialog-db/issues/1592) it is read through the claim's type instead, as the entry for it says.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
@@ -13879,6 +13877,85 @@ What this changes for you:
 
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
+
+### Breaking: a number written in a read is seen through the claim's type
+
+[#1802](https://github.com/dialog-db/dialog-db/pull/1802), for
+[#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
+[#1281](https://github.com/dialog-db/dialog-db/issues/1281).
+
+`(?p :a/i 4)` under a claim of `integer` finds every stored number an
+`integer` reads as `4`, a `4.3` among them. It found the `4` and the `4.0`
+only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
+
+What this changes for you:
+
+- **The two spellings find the same things**, and are one rule: in a select, a
+  rule, an effect, under `unless`, and in a live query. They differ in one
+  place: a select of one relation of many values gives a row for each fact it
+  finds where the number is written, and one row where it is tied. With `4`,
+  `4.3` and `4.5` stored of one thing, `(?p :a/i* 4)` gives three.
+- **Under `any`** the answers are as they were: a number is found as it is
+  stored.
+- **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
+  which a `float` reads as the float nearest it. No number written out found
+  it.
+- **A number the type does not hold** is refused where it is written, as
+  before: `4.3` under `integer`, `-4` under `natural`.
+- **What a rule concludes** of a number tied to a `float` read is the float
+  read: `(rule (deduce (?p :k/d {:v ?v})) (?p :a/f ?v) (?v = 9007199254740993))`
+  gives `9007199254740992`. A rule written with `assert` or `concept` gave the
+  number as written.
+- **Rust:** a number given to a concept's field is met by what the field reads:
+  `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
+  nothing. A number that a `float:` field does not hold is read as the float
+  nearest it: `9007199254740993` finds the one stored. A decimal given with its
+  places goes by those under every type, as before.
+- **A member of a record** goes by the size of its type. Under a sized one,
+  `natural8` say, `(?p :a/r {:n 4})` finds a record that holds a `4.3` now, as a
+  variable in the member does. Under `integer` and `natural` it finds none, as
+  before: there such a record does not fit its claim, and a variable in the
+  member does not find it either.
+- **A retraction by number** takes what the select finds: `(retract (p:1 :a/i* 4))`
+  under `integer` takes a stored `4.3` as well.
+- **A `count` beside a written number** counts each stored fact read as it: with
+  `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
+  gave 1.
+- **Cost.** On a new replica, a read that finds the rows it found before waits
+  at most one round trip more. It asks for the range of numbers the type reads
+  as the one written, where it asked for that number alone, and other
+  attributes' numbers in the range are fetched as well: 16,000 fractions of one
+  are about 45 blocks ([#1889](https://github.com/dialog-db/dialog-db/issues/1889)).
+  A row that is found now and was not costs what any row found costs: under
+  cardinality one its cell is read, to see which value wins, and the trips grow
+  with the rows: 4 for 1,000 entities that hold a fraction of 4, and 48 for
+  16,000, as in 0.5.0.
+- **An `unless` stops at the first match** of each row it is asked for, and
+  waits for no other. Over 16,000 fractions of 4, `(unless (_ :n/i* 4))` reads
+  one block of them, where it would read them all.
+- **A read over several layers** goes on in the layers that have answered while
+  it waits for the others, and takes fewer round trips for it.
+
+Why: a type says how a relation's numbers are seen. That a written `4` and a
+variable that is `4` found different rows was a surprise in every form.
+
+#### Compatibility and migration
+
+- **Facts** are as they were.
+- **A rule that 0.5 stored** keeps its identity. What a number in it finds
+  goes by the type the field declares: `4` under a whole type finds a stored
+  `4.3` too, as in 0.5. Two answers change on upgrade:
+  - `4` under `float` finds a stored `4` and `4.0`. In 0.5 it found a `4.3`
+    and a `4.999` as well. A rule with such a `4` under `unless` therefore
+    concludes for those now.
+  - `4.3` under a whole type finds nothing. In 0.5 it found a stored `4.3`,
+    and under `unless` it left that row out.
+- **The same text submitted again** is another rule, for its body names the
+  type. The older one stays and answers beside it until it is retracted. Under
+  `any` a number written in the read makes the rule it was, and an `assert` that
+  ties a number by `=` is another rule there too.
+- **An older release** reads such a rule as it reads `(?v = 4)` beside a
+  variable, for it is stored in the same bytes. No new form is stored.
 
 ### A concept that reads another concept's optional field keeps the rows without it
 
