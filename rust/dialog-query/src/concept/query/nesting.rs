@@ -324,7 +324,7 @@ impl<'a> Descent<'a> {
     /// multiply with each.
     pub(crate) fn unsplit(self) -> Self {
         Descent {
-            unsplit: true,
+            unsplit: std::env::var("DEEP").is_err(),
             ..self
         }
     }

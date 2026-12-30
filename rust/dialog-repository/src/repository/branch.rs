@@ -172,6 +172,10 @@ mod cold_unless_fact_tests;
 #[cfg(test)]
 mod cold_unless_tests;
 #[cfg(test)]
+mod zz_cost_tests;
+#[cfg(test)]
+mod zz_rv_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod concept_number_tests;

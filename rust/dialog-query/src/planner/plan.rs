@@ -562,7 +562,7 @@ where
         // in full at once, each premise of a rule would always ask for the
         // next rule of a chain, and the work multiply with each. A join of
         // such rules took more round trips so, too.
-        let split = match descent.splits() {
+        let split = match descent.splits() && std::env::var("NOSPLIT").is_err() {
             true => relations(&inner, &candidates),
             false => None,
         };
