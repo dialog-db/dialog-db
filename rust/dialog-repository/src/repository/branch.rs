@@ -125,6 +125,7 @@ pub(crate) mod transaction;
 
 pub(crate) mod repair;
 mod twin;
+pub(crate) mod unlooked;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -383,6 +384,8 @@ mod undecodable_tests;
 #[cfg(test)]
 mod unfit_value_tests;
 #[cfg(test)]
+mod unlooked_tests;
+#[cfg(test)]
 mod unmet_bounds_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
@@ -435,6 +438,9 @@ pub struct Branch {
     /// What the rules have yet to run over in the durable layers, though
     /// the watermark has moved past it. Replica-local.
     owed: induction::OwedCell,
+    /// What was written without looking at what stood there, and is to be
+    /// settled before anything leaves the device. Replica-local.
+    unlooked: unlooked::UnlookedCell,
     /// Node cache for tree reads: this repository's view of the one the
     /// environment holds (see [`HeldCaches`](crate::HeldCaches)), carried as
     /// a shared handle into every `Select`'s tree, so blocks read by one
@@ -1189,6 +1195,11 @@ impl Branch {
     /// What the inductive rules owe the durable layers.
     pub(crate) fn owed(&self) -> &induction::OwedCell {
         &self.owed
+    }
+
+    /// What was written here without a look.
+    pub(crate) fn unlooked(&self) -> &unlooked::UnlookedCell {
+        &self.unlooked
     }
 
     pub(crate) fn rule_cache(&self) -> SharedRuleCache {

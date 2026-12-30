@@ -47,6 +47,7 @@ use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
+use crate::repository::branch::unlooked::{Unlooked, UnlookedCell};
 use crate::repository::branch::upstream::Bases;
 use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
@@ -93,8 +94,9 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join4};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
+use std::collections::BTreeSet;
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
@@ -153,6 +155,10 @@ pub struct TransactionBatch {
     /// link found them to owe: the links after it build on a staged head,
     /// where nothing arrives.
     owed: OwedCell,
+    /// Where what the chain wrote without a look is noted before its head
+    /// moves, and what that is.
+    notes: UnlookedCell,
+    unlooked: BTreeSet<Unlooked>,
     owing: Outstanding,
     /// The branch's bases cell, which keeps the records of dropped merges.
     bases: Cell<Bases>,
@@ -668,6 +674,8 @@ impl BatchPublish {
             base_version,
             induction,
             owed,
+            notes,
+            unlooked,
             mut owing,
             bases,
             chain,
@@ -835,11 +843,16 @@ impl BatchPublish {
         let mark = induction.content();
         let inherited = Inherited::before(mark.as_ref(), root.as_ref());
         let standing = mark.map(|mark| mark.edition);
-        try_join3(
+        //
+        // What the chain wrote without a look is noted before the head too: a
+        // head without its notes would leave the device short of what stood
+        // there. A chain that looked everywhere has none, and writes nothing.
+        try_join4(
             dropped.save::<_, CommitError>(&bases, env),
             owed.record(standing, &tip, owing, woke, inherited, env)
                 .map_err(CommitError::from),
             owed.note(Alone::installing(alone.installed.clone()), env),
+            notes.add(unlooked, env),
         )
         .await?;
         let write = shown.wait(tip.clone(), Box::new(show));
@@ -1304,6 +1317,7 @@ impl TransactionCommit<&Branch> {
             &[],
             self.tell,
             names,
+            true,
             env,
         ));
         let minted = minting.await;
@@ -1352,6 +1366,8 @@ impl TransactionCommit<&Branch> {
                 base_version,
                 induction: branch.induction_cell().clone(),
                 owed: branch.owed().clone(),
+                notes: branch.unlooked().clone(),
+                unlooked: BTreeSet::new(),
                 owing,
                 bases: branch.bases().clone(),
                 chain: Vec::new(),
@@ -1381,6 +1397,7 @@ impl TransactionCommit<&Branch> {
                     record,
                     context,
                     replaced,
+                    unlooked,
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
@@ -1396,6 +1413,8 @@ impl TransactionCommit<&Branch> {
                     base_version,
                     induction: branch.induction_cell().clone(),
                     owed: branch.owed().clone(),
+                    notes: branch.unlooked().clone(),
+                    unlooked,
                     owing,
                     bases: branch.bases().clone(),
                     chain: vec![(version, record)],
@@ -1488,6 +1507,7 @@ impl TransactionCommit<TransactionBatch> {
             &asleep,
             self.tell,
             None,
+            true,
             env,
         ));
         let minted = minting.await;
@@ -1532,7 +1552,9 @@ impl TransactionCommit<TransactionBatch> {
                 record,
                 context,
                 replaced,
+                unlooked,
             } = *minted;
+            batch.unlooked.extend(unlooked);
             batch.snapshot.advance(&base, revision.clone(), line)?;
             let version = revision.version();
             batch
@@ -2010,6 +2032,7 @@ pub(super) async fn mint_link<Env>(
     asleep: &[Asleep],
     tell: Option<Retractions>,
     names: Option<&dyn NameHead>,
+    unlooked: bool,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -2628,6 +2651,7 @@ where
                         })
                         .collect(),
                 }),
+                unlooked,
             }
             .perform(env, |_, _| line)
         ),

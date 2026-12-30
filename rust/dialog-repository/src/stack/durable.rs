@@ -2300,6 +2300,8 @@ impl DurableLayer {
             rebuild: None,
             keeps_level: false,
             entry: None,
+            // The branch's notes name keys of the primary alone.
+            unlooked: false,
         }
         .perform(env, |_, issuer| {
             let origin = origin_of(&lineage, issuer);

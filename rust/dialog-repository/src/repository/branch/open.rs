@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::shown::Shown;
+use super::unlooked::UnlookedCell;
 use crate::repository::archive::routes;
 use crate::repository::branch::induction::OwedCell;
 use crate::repository::branch::subscription::Walked;
@@ -68,6 +69,7 @@ impl OpenBranch {
         let branch = Branch {
             writer: writer.clone(),
             owed: OwedCell::of(&self.branch, caches.owed),
+            unlooked: UnlookedCell::of(&self.branch),
             reference: self.branch,
             revision,
             tracking,
