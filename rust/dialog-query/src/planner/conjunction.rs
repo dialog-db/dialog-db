@@ -538,6 +538,17 @@ impl Conjunction {
         false
     }
 
+    /// The variable this plan merges its reads on for `row`, or `None` where it
+    /// goes from what one read finds to the next.
+    pub(crate) async fn merges<'a, Env>(&self, row: &Match, env: &'a Env) -> Option<String>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let variable = self.merge_variable()?;
+        let merges = row.value_of(&variable).is_none() && self.scans_balanced_for(row, env).await;
+        merges.then_some(variable)
+    }
+
     /// Whether each step but the one for `first` reads a relation that no rule
     /// derives, so that what it reads for no row in particular is of the facts
     /// alone.

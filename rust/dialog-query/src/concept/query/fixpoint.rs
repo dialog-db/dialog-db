@@ -4929,6 +4929,7 @@ mod tests {
     use super::*;
     use crate::attribute::query::AttributeQuery;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
+    use crate::concept::query::growth::Limits;
     use crate::planner::counted;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -5052,6 +5053,91 @@ mod tests {
         );
         let premises = vec![pair("this", "p"), link, pair("q", "ancestor")];
         DeductiveRule::new(concept.clone(), premises).expect("the rule compiles")
+    }
+
+    /// What a recursion reads grows with the things there are and not with
+    /// their square, where its rule names a value that many of them have: that
+    /// value says nothing of the row a round is at, so each row went through
+    /// all that have it (#2630). So it is whichever end of the link the value
+    /// is of, and where there is no room to keep what was read once.
+    #[dialog_common::test]
+    async fn it_reads_no_relation_whole_for_each_row_of_a_round() -> anyhow::Result<()> {
+        for known in ["this", "p"] {
+            for roomy in [true, false] {
+                let _set = (!roomy).then(|| {
+                    let released = Limits::RELEASED;
+                    Limits {
+                        joined: 64,
+                        ..released
+                    }
+                    .set()
+                });
+                let few = read_of_the_known(32, known).await?;
+                let twice = read_of_the_known(64, known).await?;
+                assert!(
+                    twice.0 <= 2 * few.0 + 8 && twice.1 <= 2 * few.1 + 8,
+                    "selects and facts by {known}, roomy {roomy}: {few:?} and {twice:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The selects and the facts that [`ancestor_rules`] take over `families`
+    /// chains of three, each person of the kind the step asks of `known`.
+    async fn read_of_the_known(families: usize, known: &str) -> anyhow::Result<(usize, usize)> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let person = |family: usize, at: usize| -> Entity {
+            format!("id:{family}-{at}").parse().expect("an entity")
+        };
+        let mut seed = branch.transaction();
+        for family in 0..families {
+            for at in 0..3 {
+                let kind = "known".to_string();
+                seed = seed.assert(the!("family/kind").of(person(family, at)).is(kind));
+            }
+            for at in 1..3 {
+                let parent = person(family, at - 1);
+                seed = seed.assert(the!("family/parent").of(person(family, at)).is(parent));
+            }
+        }
+        seed.commit().publish().perform(&operator).await?;
+
+        let concept = ancestor_concept();
+        let mut registry = RuleRegistry::new();
+        let mut rules = ancestor_rules(&concept);
+        rules.pop().expect("the step, written here with the kind");
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::var("p"));
+        terms.insert("ancestor".to_string(), Term::<Any>::var("ancestor"));
+        let premises = vec![
+            reading(
+                the!("family/parent"),
+                Term::<Entity>::var("this"),
+                Term::var("p"),
+                Some(Cardinality::Many),
+            ),
+            reading(
+                the!("family/kind"),
+                Term::<Entity>::var(known),
+                Term::constant("known".to_string()),
+                Some(Cardinality::Many),
+            ),
+            Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: concept.clone(),
+            })),
+        ];
+        rules.push(DeductiveRule::new(concept.clone(), premises)?);
+        for rule in rules {
+            registry.register(rule)?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry);
+        let pairs = ancestor_pairs(&source, query_terms()).await?;
+        assert_eq!(pairs.len(), families * 3, "each pair of a chain of three");
+        Ok((source.selects(), source.streamed()))
     }
 
     /// How many held rows one link more and one link fewer read, and how many
