@@ -1628,6 +1628,25 @@ fn views(item: &str, list: &str) -> String {
     )
 }
 
+/// A second view of `item`, which places the one of `list` that places the
+/// item's, checked by `apart`, a program that knows neither. `knowing`, which
+/// knows both, refuses it: a page is never made of itself. One that knows no view
+/// of the list cannot tell, and so a peer can store the circle.
+async fn closing<E: Writer>(
+    item: &str,
+    list: &str,
+    knowing: &Program<'_, E>,
+    apart: &Program<'_, E>,
+) -> Result<Checked> {
+    let closes =
+        format!("(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))");
+    match knowing.check(&closes).await {
+        Err(refused) if refused.to_string().contains("the rule's own") => {}
+        other => bail!("{closes} is refused as made of itself: {:?}", other.err()),
+    }
+    apart.check(&closes).await
+}
+
 /// `form` with what it says it reads replaced by `relation`.
 fn reading(form: Value, relation: &str) -> Result<Value> {
     let Value::Composite(own) = form else {
@@ -1833,11 +1852,8 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
         let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
         let mut other = naming(&elsewhere, &env).await?;
         other.write(&views(item, list)).await?;
-        let second = other
-            .check(&format!(
-                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
-            ))
-            .await?;
+        let apart = repo.branch("apart").open().perform(&env).await?;
+        let second = closing(item, list, &other, &naming(&apart, &env).await?).await?;
         let rule = second.steps().iter().find_map(|step| match step {
             Step::Shaped(shaped) if shaped.name == item_the => shaped.rule(),
             _ => None,
@@ -2186,11 +2202,8 @@ async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Res
         let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
         let mut other = naming(&elsewhere, &env).await?;
         let own = other.write(&both).await?;
-        let second = other
-            .check(&format!(
-                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
-            ))
-            .await?;
+        let apart = repo.branch("apart").open().perform(&env).await?;
+        let second = closing(item, list, &other, &naming(&apart, &env).await?).await?;
         let rule = rule_of(&second, item_the)?;
         let mut closing = Changes::new();
         (&rule).assert(&mut closing);
