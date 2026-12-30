@@ -1538,6 +1538,111 @@ impl DeductiveRule {
         }
     }
 
+    /// Which rows of the body repeat one another as rows of the head, where
+    /// that can be told from the body alone. The body is then evaluated once
+    /// for all fields of the head, each repeat left out, where a read of each
+    /// field on its own would evaluate it once for each and join them.
+    ///
+    /// A field is determined where every row of the body about one entity
+    /// gives it the same value ([`determined`](Self::determined)). Where all
+    /// are, an entity has one row. Where all but one are, and that one keeps
+    /// every value it is given, an entity has one row for each of its values.
+    /// In both cases these are the rows a join of the fields, each read on
+    /// its own, gives. Two fields that are not determined are joined in every
+    /// combination, which the body does not give: `None`.
+    ///
+    /// The rule of a window over a list is the case: its body has a row for
+    /// each entry of the list, its head the fields of what the entry holds,
+    /// and maybe the key of the entry beside them.
+    pub(crate) fn repeats(&self) -> Option<Repeats> {
+        let determined = self.determined();
+        let operands = self.conclusion().sorted_operands();
+        let mut free = operands
+            .iter()
+            .filter(|operand| !determined.contains(operand.as_str()));
+        let Some(name) = free.next() else {
+            return Some(Repeats::OfEntity);
+        };
+        if free.next().is_some() {
+            return None;
+        }
+        // The key of a collection is no field, so a head with an entry of one
+        // finds none here.
+        let mut fields = self.conclusion().with().iter();
+        let (_, field) = fields.find(|(field, _)| field == name)?;
+        let keeps_each = !field.is_optional()
+            && field.pick().is_none()
+            && field.cardinality() == Cardinality::Many
+            && !matches!(field.the(), The::Collection { .. });
+        keeps_each.then(|| Repeats::OfValue(name.clone()))
+    }
+
+    /// The variables of the body that hold one value in all its rows about
+    /// one entity: `this`, what a read of one value of an attribute gives for
+    /// an entity that is determined, and what equals something determined.
+    ///
+    /// Any other premise determines nothing, and needs no more care: it can
+    /// drop a row or repeat it, and cannot give a determined variable a
+    /// second value.
+    fn determined(&self) -> BTreeSet<&str> {
+        let mut determined: BTreeSet<&str> = BTreeSet::from(["this"]);
+        loop {
+            let before = determined.len();
+            for premise in self.analysis().premises() {
+                match premise {
+                    Premise::Assert(Proposition::Concept(query)) => {
+                        if query.widens() || !is_known(query.terms.get("this"), &determined) {
+                            continue;
+                        }
+                        for (name, field) in query.predicate.with().iter() {
+                            // A field read in each layer has a value in each.
+                            let layer = field.descriptor().layer();
+                            let one = !field.is_optional()
+                                && field.cardinality() == Cardinality::One
+                                && layer.is_none_or(Term::is_constant)
+                                && !matches!(field.the(), The::Collection { .. });
+                            if one {
+                                determined.extend(query.terms.get(name).and_then(Term::name));
+                            }
+                        }
+                    }
+                    Premise::Assert(Proposition::Attribute(query)) => {
+                        let of = query.of();
+                        let known = of.is_constant()
+                            || of.name().is_some_and(|name| determined.contains(name));
+                        let layer = query.layer();
+                        if known
+                            && query.cardinality() == Cardinality::One
+                            && query.the().is_constant()
+                            && (layer.is_constant() || layer.is_blank())
+                        {
+                            determined.extend(query.is().name());
+                        }
+                    }
+                    Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                        // As in `single_valued`: a side is known when it
+                        // builds one value.
+                        let known = |side: &pattern::Pattern| {
+                            !side.has_blank()
+                                && side
+                                    .variables()
+                                    .iter()
+                                    .all(|name| determined.contains(name))
+                        };
+                        if known(&equality.this) || known(&equality.is) {
+                            determined.extend(equality.this.variables());
+                            determined.extend(equality.is.variables());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if determined.len() == before {
+                return determined;
+            }
+        }
+    }
+
     /// This rule re-headed onto `concept`: its body, with the variables of
     /// the head fields it shares with the concept renamed to the concept's
     /// field names, joined with stored scans of the concept's other
@@ -1673,6 +1778,23 @@ impl DeductiveRule {
         }
         compile_internal::<Self>(concept.clone(), body).ok()
     }
+}
+
+/// Which rows of a rule's body are the same row of its head
+/// ([`DeductiveRule::repeats`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Repeats {
+    /// Two rows about one entity.
+    OfEntity,
+    /// Two rows about one entity with one value of this field.
+    OfValue(String),
+}
+
+/// Whether `term` is a constant or a variable of `determined`.
+fn is_known(term: Option<&Term<Any>>, determined: &BTreeSet<&str>) -> bool {
+    term.is_some_and(|term| {
+        term.is_constant() || term.name().is_some_and(|name| determined.contains(name))
+    })
 }
 
 /// The premises split into the descriptor's `when` and `unless`.
@@ -3139,5 +3261,180 @@ mod tests {
             }]
         }));
         assert!(!rule.single_valued());
+    }
+
+    /// The rule of a window of a log: its body reads the entries of a
+    /// collection between two keys, and each field of its head from the
+    /// message of each entry.
+    fn window(head: serde_json::Value, message: serde_json::Value) -> DeductiveRule {
+        window_beside(head, message, Vec::new())
+    }
+
+    /// [`window`], with the premises `beside` in its body too.
+    fn window_beside(
+        head: serde_json::Value,
+        message: serde_json::Value,
+        beside: Vec<serde_json::Value>,
+    ) -> DeductiveRule {
+        let mut when = vec![
+            serde_json::json!({
+                "assert": { "with": { "log": {
+                    "the": { "domain": "chat.channel.log", "keyed": "dictionary" },
+                    "as": "entity:",
+                    "cardinality": "many"
+                } } },
+                "where": {
+                    "this": { "entity:": "channel:general" },
+                    "log": {
+                        "the": { "?": { "name": "key" } },
+                        "is": { "?": { "name": "this" } }
+                    }
+                }
+            }),
+            serde_json::json!({
+                "assert": ">=",
+                "where": { "of": { "?": { "name": "key" } }, "with": { "text:": "n10" } }
+            }),
+            message,
+        ];
+        when.extend(beside);
+        compiled(serde_json::json!({ "deduce": { "with": head }, "when": when }))
+    }
+
+    /// A read of the fields of `this`, into `number` and `text`, the text
+    /// under `cardinality`.
+    fn message(cardinality: &str) -> serde_json::Value {
+        serde_json::json!({
+            "assert": { "with": {
+                "number": { "the": "chat.message/number", "as": "natural:" },
+                "text": { "the": "chat.message/text", "as": "text:", "cardinality": cardinality }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "number": { "?": { "name": "number" } },
+                "text": { "?": { "name": "text" } }
+            }
+        })
+    }
+
+    /// The head of a window: the fields of a message.
+    fn message_head() -> serde_json::Value {
+        serde_json::json!({
+            "number": { "the": "test.window/number", "as": "natural:" },
+            "text": { "the": "test.window/text", "as": "text:" }
+        })
+    }
+
+    /// [`message_head`] with the key of each entry, under `cardinality`.
+    fn keyed_head(cardinality: &str) -> serde_json::Value {
+        let mut head = message_head();
+        head["key"] = serde_json::json!({
+            "the": "test.window/key", "as": "text:", "cardinality": cardinality
+        });
+        head
+    }
+
+    fn of_value(field: &str) -> Option<Repeats> {
+        Some(Repeats::OfValue(field.to_string()))
+    }
+
+    /// A body that reads a collection gives a row for each entry, so it is
+    /// not single-valued. Each field of its head still follows from the
+    /// entity, so its rows about one entity are one row of the head.
+    #[dialog_common::test]
+    fn a_head_read_from_this_beside_a_collection_has_one_row_per_entity() {
+        let rule = window(message_head(), message("one"));
+        assert!(!rule.single_valued());
+        assert_eq!(rule.repeats(), Some(Repeats::OfEntity));
+    }
+
+    /// A message that two entries hold has two keys. The key is the one field
+    /// of the head that `this` does not determine, so the head has a row for
+    /// each.
+    #[dialog_common::test]
+    fn a_head_with_the_key_of_a_collection_has_one_row_per_key() {
+        let rule = window(keyed_head("many"), message("one"));
+        assert_eq!(rule.repeats(), of_value("key"));
+    }
+
+    /// A key that the head keeps one of is elected, which the body does not do.
+    #[dialog_common::test]
+    fn a_head_that_keeps_one_key_does_not_say_its_repeats() {
+        assert_eq!(window(keyed_head("one"), message("one")).repeats(), None);
+    }
+
+    /// A read of each field on its own pairs each value of one with each value
+    /// of the other, which the rows of the body do not.
+    #[dialog_common::test]
+    fn a_head_with_two_fields_of_many_values_does_not_say_its_repeats() {
+        assert_eq!(window(keyed_head("many"), message("many")).repeats(), None);
+    }
+
+    /// A field that the body reads under many has a value for each fact, and
+    /// the head, which keeps one, elects among them.
+    #[dialog_common::test]
+    fn a_head_that_keeps_one_of_many_values_does_not_say_its_repeats() {
+        assert_eq!(window(message_head(), message("many")).repeats(), None);
+    }
+
+    /// A premise the head names no field of can repeat a row and drop one. It
+    /// gives no field of the head a second value.
+    #[dialog_common::test]
+    fn a_premise_beside_the_head_leaves_its_repeats() {
+        let beside = || {
+            vec![serde_json::json!({
+                "assert": { "with": { "by": {
+                    "the": "chat.message/liked", "as": "entity:", "cardinality": "many"
+                } } },
+                "where": { "this": { "?": { "name": "this" } }, "by": { "?": { "name": "by" } } }
+            })]
+        };
+        let rule = window_beside(message_head(), message("one"), beside());
+        assert_eq!(rule.repeats(), Some(Repeats::OfEntity));
+        let rule = window_beside(keyed_head("many"), message("one"), beside());
+        assert_eq!(rule.repeats(), of_value("key"));
+    }
+
+    /// A field of what a field of `this` names follows from `this` too, also
+    /// where an equality passes the name on.
+    #[dialog_common::test]
+    fn a_field_of_a_field_of_this_is_determined() {
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let read = |field: &str, this: &str, kind: &str| {
+            serde_json::json!({
+                "assert": { "with": { "is": { "the": format!("chat.message/{field}"), "as": kind } } },
+                "where": { "this": var(this), "is": var(field) }
+            })
+        };
+        let beside = vec![
+            read("reply", "this", "entity:"),
+            serde_json::json!({
+                "assert": "==",
+                "where": { "this": var("same"), "is": var("reply") }
+            }),
+            read("title", "same", "text:"),
+        ];
+        let mut head = message_head();
+        head["title"] = serde_json::json!({ "the": "test.window/title", "as": "text:" });
+        let rule = window_beside(head, message("one"), beside);
+        assert_eq!(rule.repeats(), Some(Repeats::OfEntity));
+    }
+
+    /// A field read in each layer has a value in each, though it keeps one.
+    #[dialog_common::test]
+    fn a_field_read_in_each_layer_is_not_determined() {
+        let beside = vec![serde_json::json!({
+            "assert": { "with": { "is": {
+                "the": "chat.message/title", "as": "text:", "in": { "?": { "name": "where" } }
+            } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "is": { "?": { "name": "title" } }
+            }
+        })];
+        let mut head = message_head();
+        head["title"] = serde_json::json!({ "the": "test.window/title", "as": "text:" });
+        let rule = window_beside(head, message("one"), beside);
+        assert_eq!(rule.repeats(), None);
     }
 }

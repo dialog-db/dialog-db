@@ -42,7 +42,7 @@ use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, Relative
 use crate::recall::evaluations;
 use crate::rule::body;
 use crate::rule::deductive::rename::variables;
-use crate::rule::deductive::{DeductiveRule, names_onto};
+use crate::rule::deductive::{DeductiveRule, Repeats, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -226,6 +226,49 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
         .1
         .content_type()
         .map(Kind::from)
+}
+
+/// `results`, the rows of a rule's body for the rows of a caller, with one
+/// left of those that `repeats` says are one row of its head for one caller.
+///
+/// The one that stands newest is left, as an election of each field would
+/// leave it: a read further up can pick by how it stands. So every row is read
+/// before the first leaves.
+fn once_each<'a>(results: impl Selection + 'a, repeats: Repeats) -> Pin<Box<dyn Selection + 'a>> {
+    Box::pin(try_stream! {
+        let mut places: HashMap<(usize, Vec<u8>, Vec<u8>), usize> = HashMap::new();
+        let mut kept: Vec<Match> = Vec::new();
+        for await result in results {
+            let result = result?;
+            let value = match &repeats {
+                Repeats::OfEntity => Vec::new(),
+                Repeats::OfValue(field) => match result.value_of(field) {
+                    Some(value) => encode_value(value)?,
+                    None => Vec::new(),
+                },
+            };
+            let caller = result.caller().map_or(0, |caller| Arc::as_ptr(caller) as usize);
+            let entity = match result.value_of("this") {
+                Some(this) => entity_key(this)?,
+                None => Vec::new(),
+            };
+            match places.entry((caller, entity, value)) {
+                hash_map::Entry::Vacant(place) => {
+                    place.insert(kept.len());
+                    kept.push(result);
+                }
+                hash_map::Entry::Occupied(place) => {
+                    let held = &mut kept[*place.get()];
+                    if result.newest() > held.newest() {
+                        *held = result;
+                    }
+                }
+            }
+        }
+        for result in kept {
+            yield result;
+        }
+    })
 }
 
 /// The decimal written with its places that `row`, a caller of a read over
@@ -1358,10 +1401,14 @@ impl ConceptQuery {
             // body yielding several rows for one entity does not; it is
             // answered this way only when its rule's body yields at most
             // one row per entity, which is then each attribute's one
-            // candidate and so what every election picks.
+            // candidate and so what every election picks, or when the rows
+            // that repeat one another can be told and left out
+            // ([`DeductiveRule::repeats`]): the body of a window over a list
+            // has a row for each entry, and reads the fields of its head from
+            // what the entry holds.
             if let Some(exact) = rules.exact()
                 && (app.layer_free() || app.layer_constant())
-                && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
+                && let Some(repeats) = app.exactly(&exact.rule)
                 && stored_absent(&exact.attributes, env).await?
                 && let elect = app.election(&rules)
                 && let observed = app.observed(&first, &exact.rule)
@@ -1375,7 +1422,7 @@ impl ConceptQuery {
                 let plan = narrow_disjunction(plan, narrowing.as_deref());
                 let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact, concluded: Some(observed) }, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact, concluded: Some(observed), repeats }, descent) {
                     yield merged?;
                 }
                 return;
@@ -1416,7 +1463,7 @@ impl ConceptQuery {
                         let plan = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
                         let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                         let rows = stream::iter([Ok(first)]).chain(selection);
-                        app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                        app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None, repeats: None }, descent)
                     } else {
                         app.read_compared(rules, first, Box::pin(selection), bounds, env, narrowing, descent)
                     }
@@ -1454,7 +1501,7 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None }, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None, repeats: None }, descent.clone()) {
                         matched = true;
                         yield merged?;
                     }
@@ -1474,7 +1521,7 @@ impl ConceptQuery {
                         future::ready(rows.map(|rows| stream::iter(rows.into_iter().map(Ok))))
                     })
                     .try_flatten();
-                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent);
+                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None, repeats: None }, descent);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1655,7 +1702,7 @@ impl ConceptQuery {
                 let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
                 let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
                 let single = stream::once(async move { Ok(input) });
-                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact, concluded: None };
+                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact, concluded: None, repeats: None };
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
@@ -1692,7 +1739,7 @@ impl ConceptQuery {
             let ranged = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
             let whole = app.ranged_plan(&rules, &seeds, &first, &[], narrowing.as_deref());
             let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
-            let reading = || Reading { elect: None, widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None };
+            let reading = || Reading { elect: None, widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None, repeats: None };
 
             let asking = extract_parameters(&first, &seeds)
                 .map_err(|e| EvaluationError::Store(e.to_string()))?;
@@ -1786,6 +1833,7 @@ impl ConceptQuery {
             stored,
             exact,
             concluded,
+            repeats,
         } = reading;
         let key_operand = entry_key();
         let mut into = self.seeds(elect.is_some());
@@ -1850,6 +1898,10 @@ impl ConceptQuery {
         });
         let results = plan.clone().evaluate_within(scoped, env, descent);
         if elect.is_none() && !widen {
+            let results = match repeats {
+                Some(repeats) => once_each(results, repeats),
+                None => Box::pin(results),
+            };
             return Box::pin(results.filter_map(move |result| {
                 let merged = result.and_then(|mut result| {
                     let caller = result.take_caller().ok_or_else(|| {
@@ -2676,6 +2728,18 @@ impl ConceptQuery {
         fields
             .map(|(field, term)| (field.clone(), term.clone()))
             .collect()
+    }
+
+    /// Whether the rows of `rule`, the one rule that concludes every field
+    /// here that some rule concludes, are this concept's answer, and which of
+    /// them repeat one another if some can. An attribute concept elects among
+    /// its rows, so it asks nothing of them.
+    fn exactly(&self, rule: &DeductiveRule) -> Option<Option<Repeats>> {
+        if self.predicate.attribute_field().is_some() || rule.single_valued() {
+            Some(None)
+        } else {
+            rule.repeats().map(Some)
+        }
     }
 
     /// The terms that seed a rule's body, and so the terms its plan is
@@ -3560,6 +3624,9 @@ struct Reading {
     /// meets a number as it concludes it: what is asked of its rows instead
     /// ([`ConceptQuery::observed`]).
     concluded: Option<Vec<(String, Term<Any>)>>,
+    /// Which rows of the plan repeat one another, where some can. One of
+    /// each leaves, the one that stands newest.
+    repeats: Option<Repeats>,
 }
 
 /// One value a source offers for an attribute of an entity.
