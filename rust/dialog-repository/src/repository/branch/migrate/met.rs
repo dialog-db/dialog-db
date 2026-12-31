@@ -287,7 +287,7 @@ pub(in crate::repository::branch) async fn weigh<Env: RegistryEnv>(
         let was = async {
             match ours {
                 true => held(&before, &cell, env).await,
-                false => Ok(Default::default()),
+                false => Ok(Vec::new()),
             }
         };
         let read = try_join(held(&view, &cell, env), was);
@@ -357,6 +357,7 @@ pub(in crate::repository::branch) async fn weigh<Env: RegistryEnv>(
     let moves = Moves {
         came: &came,
         unsent: Some(&met.unsent),
+        records: &met.came,
     };
     let beside = Beside::among(moves, met.reads.clone(), stored);
     let again = overrule(&view, &writes, again, ages, beside, done, env);

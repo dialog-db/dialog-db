@@ -390,6 +390,42 @@ no more than it did before.
 Why: a commit that was reported as written and pushed must not go away because of
 what somebody else says.
 
+### A change made after a migration is read over an older value that another device migrates
+
+[#2797](https://github.com/dialog-db/dialog-db/pull/2797), for [#2767](https://github.com/dialog-db/dialog-db/issues/2767).
+
+A migration writes some values again, and they are then newer than what a device
+changed that had migrated earlier. When the two synced, the older value was read,
+and stayed. The pull of the device that migrated earlier now compares what each
+stands for, and writes the later one again on top of the merge.
+
+What this changes for you:
+
+- Two devices were away. One migrated and then changed a value, or what a rule
+  reads that concludes it. The other had an older value that it had not sent, and
+  migrated later. Both now read the change.
+- Such a pull makes one commit more, on top of the merge. A second sync writes
+  nothing.
+- Such a pull may wait for the remote longer: 4 times instead of 2 in a space
+  with 300 such values, and up to 3 times more in a larger one. That is where the
+  other device also changed many things and this one had changed something that a
+  rule reads, or a reference, and had not sent it. Any other pull waits as often
+  as before.
+- This holds where devices migrate with `migrate().sync(..)`, or push what
+  `migration().to_push()` began. A plain `migrate()` on a branch that devices
+  share is not recognized, and can still undo such a change.
+- A value that a rule concludes only by a rule that came with the same pull is not
+  compared.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and there is nothing to run. The line that a pushed
+  migration is made on has a name that begins with `dialog:migration/`. An older
+  build of this release reads it as any other, and one that such a build migrated
+  is not recognized here.
+
+Why: nobody chose the older value anew, so it is not the later one.
+
 ### A value stored over what a rule concludes is still read after a migration
 
 [#2731](https://github.com/dialog-db/dialog-db/pull/2731), for [#2669](https://github.com/dialog-db/dialog-db/issues/2669).
@@ -408,19 +444,17 @@ What this changes for you:
   with `TransactionBatch::carries`.
 - An edit or a removal of such a value that another device had not sent stands,
   and so does a rule's value where that device had since changed what the rule
-  reads. A device that had migrated already and then changed such a value, or what
-  the rule reads, and had not sent it, may still read the earlier stored value
-  once it syncs with one that migrates later
-  ([#2767](https://github.com/dialog-db/dialog-db/issues/2767)).
+  reads.
 - In the history the value is then of the commit that migrated, as the
   references are. Its record names the claims it was written over.
 - A relation that is declared to hold many values is left as it is.
 - A rule that finds its relation by a variable is not known to read the
   reference, and what it concludes may still be read over a stored value.
 - The migration takes longer by what it takes to read each such value: about half
-  a millisecond, so 1.6 s for 3,000. Where the space is larger than a few hundred
-  such values take, its first migration may wait for the remote once more. A device
-  that pulls a space which another has migrated waits no more often.
+  a millisecond, so 1.6 s for 3,000. With some hundred such values the
+  migration may wait for the remote once more, on the device that migrates first
+  and on one that pulls such changes of a third. With 30 or 3,000 the first
+  migration waits no more often.
 - `HistorySelector` has `Between`, the records of one writer from one version to
   another.
 

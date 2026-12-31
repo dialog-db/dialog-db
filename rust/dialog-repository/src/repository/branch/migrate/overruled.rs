@@ -40,7 +40,7 @@ use dialog_query::{
 use futures_util::TryStreamExt as _;
 use futures_util::future::{join, try_join, try_join_all};
 
-use super::carried::{Dated, Unsent, held, value};
+use super::carried::{Came, Dated, Unsent, held, value};
 use super::{holds_many, write_again};
 use crate::repository::branch::registry::RegistryEnv;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
@@ -186,6 +186,8 @@ pub(super) struct Moves<'a> {
     pub(super) came: &'a [Dated],
     /// What that one had not seen, where it is known.
     pub(super) unsent: Option<&'a [Unsent]>,
+    /// The history of what came, by whoever wrote it.
+    pub(super) records: &'a [Came],
 }
 
 /// Facts and the ages of the claims each stands by, by relation.
@@ -395,7 +397,14 @@ impl<'a> Beside<'a> {
             let held = held.filter(|held| read(the, held.since));
             held.map(|held| (the.clone(), of.clone(), held.since))
         });
-        let cells: BTreeSet<(Relation, Entity, Age)> = cells.chain(dated).collect();
+        // What a third person wrote is neither: it came with the rest.
+        let written = self.moves.records.iter().filter_map(|came| {
+            let claim = came.record.claim();
+            let age = standing(from_ref(&came.version))?;
+            read(&claim.the, age).then(|| (claim.the.clone(), claim.of.clone(), age))
+        });
+        let cells = cells.chain(dated).chain(written);
+        let cells: BTreeSet<(Relation, Entity, Age)> = cells.collect();
         let written = cells.into_iter().map(async |(the, of, age)| {
             let cell = (the, of);
             let held = held(view, &cell, env).await?;
