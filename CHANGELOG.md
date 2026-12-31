@@ -199,6 +199,46 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### Breaking: a value written in a read is compared with the last value of all
+
+A read of a one-valued relation with a value written in its place,
+`(?i :item/size 5)`, elected among the values of the constant's own type and
+compared the winner. Where `:item/size` held `5` and then the text `"large"`,
+both `(?i :item/size 5)` and `(?i :item/size "large")` were found. Now the
+constant chooses nothing: it is compared with the value the relation holds,
+the last one of whatever type. 0.5 answers this way.
+
+What this changes for you:
+
+- With `5` and then `"large"` stored, `(?i :item/size 5)` finds nothing and
+  `(?i :item/size "large")` finds the item, in a `select`, in a rule, under
+  `unless` and in a live query. `(?i :item/size ?v)` gives `"large"` and
+  `(?i :item/size (integer ?v))` gives `5`, as before.
+- The same holds in a relation with a type, where another concept gave the
+  relation a newer value of another type: `(?t :todo/title (text ?v))` reads
+  the last text, and `(?t :todo/title "milk")` finds nothing (#2754).
+- A number written under a relation of a number type, `(?t :todo/count 5)`,
+  is read through that type as before.
+- A text, a keyword or a boolean tied to a variable, `(?v = "large")`, is the
+  value written in the variable's place, so it follows the constant. A number
+  tied to a variable, `(?v = 5)`, types the variable as before, and the read
+  gives the last number.
+- `(retract (?i :item/size 5))` takes nothing where another value is the last
+  one, as the read finds nothing there. `(retract (?i :item/size* 5))` takes
+  the `5`.
+
+Why: a constant asks whether the relation's value is that value. A value of
+another type written later is the relation's value, and a variable with no
+type reads it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no rule gets another name. A stored rule
+  with a value written in a read answers by the new comparison once this
+  release runs it, and an older release goes on answering by the old one, so
+  two releases can disagree on such a rule where a relation holds values of
+  two types. Nothing for an embedder to run.
+
 ### A key that says it is no text is refused
 
 [#2720](https://github.com/dialog-db/dialog-db/pull/2720).

@@ -135,7 +135,7 @@ impl Change {
                 let reads = |value: &&Value| value.reads_through(is, *lens);
                 let taken: Vec<Value> = match cardinality {
                     Cardinality::One => held
-                        .last(is, *lens)
+                        .read(is, *lens)
                         .filter(reads)
                         .cloned()
                         .into_iter()
@@ -181,7 +181,7 @@ impl Change {
             return false;
         };
         let reads = |value: &Value| value.reads_through(is, *lens);
-        held.values().any(reads) && !held.last(is, *lens).is_some_and(reads)
+        held.values().any(reads) && !held.read(is, *lens).is_some_and(reads)
     }
 }
 
@@ -231,6 +231,18 @@ impl HeldValues {
             value.stratum() == stratum
                 && lens.is_none_or(|lens| (*value).clone().viewed_as(lens).is_some())
         })
+    }
+
+    /// The value a read of `is` written out compares it with: the last of
+    /// the ones `lens` sees where the attribute declares a type that reads
+    /// `is` in its own way, and otherwise the last of all, of whatever
+    /// type. So a retraction of a `5` takes nothing where a text was
+    /// written after it, as a read of the `5` finds nothing there.
+    fn read(&self, is: &Value, lens: Option<ValueDataType>) -> Option<&Value> {
+        match lens {
+            Some(_) => self.last(is, lens),
+            None => self.values().next_back(),
+        }
     }
 
     fn remove(&mut self, value: &Value) {
@@ -2735,9 +2747,12 @@ mod tests {
                 None,
                 vec![dairy.clone()],
             ),
-            // A number is a claim of another relation, so it hides no text.
+            // A number that is the newest is the cell's value, so a
+            // retraction of the text takes nothing, as a read of the text
+            // written out finds nothing. Beneath the text, it hides none.
+            (vec![dairy.clone(), five.clone()], &dairy, One, None, vec![]),
             (
-                vec![dairy.clone(), five.clone()],
+                vec![five.clone(), dairy.clone()],
                 &dairy,
                 One,
                 None,

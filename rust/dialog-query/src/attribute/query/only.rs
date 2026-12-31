@@ -152,7 +152,7 @@ fn contend(
     if unread(&current) {
         return Ok(challenger);
     }
-    let lens = super::all::read_kind(is);
+    let lens = super::all::elect_kind(is);
     let lens = lens.as_ref();
     if lens.is_some() {
         if !reads(lens, &challenger) {

@@ -1,7 +1,7 @@
-//! A constant written into a read says what the read elects among: the
-//! values of its type, and for a number the numbers of any type. So a
-//! select, a rule, a concept, an effect and an `induce` that hold one read
-//! hold of the same values (#1308).
+//! A constant written into a read elects nothing: it is compared with the
+//! value the relation holds, the last one of whatever type. A variable of a
+//! type reads the last value of that type. So a select, a rule, a concept,
+//! an effect and an `induce` that hold one read hold of the same values.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -22,7 +22,7 @@ const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
     (concept :out/head :the xyz.out/head :as any)
     (concept :out/induce :the xyz.out/induce :as any)";
 
-/// A value, and the kind its type is elected in.
+/// A value, and the kind of its type.
 const VALUES: [(&str, &str); 10] = [
     (":a", "entity"),
     (":b", "entity"),
@@ -41,20 +41,19 @@ fn same(one: &str, other: &str) -> bool {
     one.trim_end_matches(".0") == other.trim_end_matches(".0")
 }
 
-/// Of a field of one value written twice, a read of the first value holds
-/// where the second is of another kind, and a read of the second always, in
-/// every form.
+/// Of a field of one value written twice, a read of a constant holds where
+/// the constant is the second value, whatever kind the first is of, in every
+/// form.
 #[dialog_common::test]
-async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() -> Result<()> {
+async fn it_compares_a_written_constant_with_the_last_value_in_every_form() -> Result<()> {
     let mut wrong = Vec::new();
-    for (first, one) in VALUES {
-        for (second, other) in VALUES {
+    for (first, _) in VALUES {
+        for (second, _) in VALUES {
             if first == second {
                 continue;
             }
-            for (constant, kind) in VALUES {
-                let expected = same(constant, second)
-                    || (same(constant, first) && kind == one && one != other);
+            for (constant, _) in VALUES {
+                let expected = same(constant, second);
                 let read = format!("(?t :c/v {constant})");
                 let mut notebook = Notebook::open().await?;
                 for line in [
@@ -112,8 +111,14 @@ const KINDS: [(&str, &str); 4] = [
     ("1", "(integer ?v)"),
 ];
 
+/// The selects of one term in [`it_reads_alike_in_every_form_where_a_rule_concludes`].
+const FORMS: usize = 5;
+
 /// Each select of `kept` and what it last answered, against the same select
-/// asked anew. Every one that is empty or differs, said with `when`.
+/// asked anew. Every one that differs is said with `when`. Where `found`,
+/// the two values stand: each read by a type holds, and of the reads by a
+/// constant those of one value hold, in every form, and those of the other
+/// do not.
 async fn missed(
     notebook: &mut Notebook,
     kept: &mut [(String, Standing, usize)],
@@ -121,24 +126,37 @@ async fn missed(
     when: &str,
     wrong: &mut Vec<String>,
 ) -> Result<()> {
-    for (select, standing, rows) in kept {
+    let mut counts = Vec::new();
+    for (select, standing, rows) in kept.iter_mut() {
         if let Some(answers) = standing.poll(&notebook.operator).await? {
             *rows = answers.len();
         }
         let anew = notebook.submit(select).await?.0.len();
-        if *rows != anew || (found && anew != 1) {
+        if *rows != anew {
             wrong.push(format!("{when}: {select} anew {anew}, live {rows}"));
         }
+        counts.push(anew);
+    }
+    if !found {
+        return Ok(());
+    }
+    let (constants, types) = counts.split_at(2 * FORMS);
+    let (first, second) = constants.split_at(FORMS);
+    let one = |held: &[usize], rows: usize| held.iter().all(|count| *count == rows);
+    let last = (one(first, 1) && one(second, 0)) || (one(first, 0) && one(second, 1));
+    if !last || !one(types, 1) {
+        wrong.push(format!("{when}: {counts:?}"));
     }
     Ok(())
 }
 
 /// Two values of two kinds in a field of one value that rules conclude into,
-/// one at least of them concluded and each the newest once: a read of either,
-/// by a constant or by its type, holds in every form, and the same live and
-/// after a pull. So it is where both are stored beside such a rule (#1530).
+/// one at least of them concluded and each the newest once: a read of either
+/// by its type holds, and a read by a constant holds of the one that is the
+/// field's value, in every form, and the same live and after a pull. So it
+/// is where both are stored beside such a rule (#1530).
 #[dialog_common::test]
-async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result<()> {
+async fn it_reads_alike_in_every_form_where_a_rule_concludes() -> Result<()> {
     let mut wrong = Vec::new();
     for (first, one) in KINDS {
         for (second, other) in KINDS {
@@ -363,7 +381,8 @@ async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<
         notebook.submit(line).await?;
     }
     for (read, holds) in [
-        ("(?t :k/e 1)", true),
+        ("(?t :k/e 1)", false),
+        ("(?t :k/e (natural ?n))", true),
         ("(?t :k/e \"x\")", true),
         ("(?t :k/x 1)", false),
         ("(?t :k/x \"x\")", true),
@@ -375,7 +394,8 @@ async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<
 }
 
 /// Reads of two types of one relation on a cycle each elect their own, live
-/// and anew, beside each other in one session and in one query. What one of
+/// and anew, beside each other in one session and in one query, and a read
+/// of a constant holds where the constant is the newest value of either type. What one of
 /// them reads out of the cycle is kept for the query, and never answers the
 /// other. Where a stored value changes that a type alone elects, and the rows
 /// of the cycle do not, the read of that type follows it.
@@ -395,19 +415,21 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
     ] {
         notebook.submit(line).await?;
     }
-    // Each read, and whether it holds of `t:1` where a natural stands, and
-    // where a text does.
-    let both = |one: bool, other: bool| one && other;
-    let first = |one: bool, _: bool| one;
-    let second = |_: bool, other: bool| other;
-    type Holds = fn(bool, bool) -> bool;
+    // Each read, and whether it holds of `t:1` where a natural stands, where
+    // a text does, and where the natural is the newer of the two.
+    let both = |one: bool, other: bool, _: bool| one && other;
+    let first = |one: bool, _: bool, _: bool| one;
+    let second = |_: bool, other: bool, _: bool| other;
+    let newest = |one: bool, other: bool, newer: bool| one && (newer || !other);
+    let oldest = |one: bool, other: bool, newer: bool| other && (!newer || !one);
+    type Holds = fn(bool, bool, bool) -> bool;
     let reads: [(String, Holds); 9] = [
-        ("(t:1 :k/e 1)".into(), first),
-        ("(t:1 :k/e \"x\")".into(), second),
+        ("(t:1 :k/e 1)".into(), newest),
+        ("(t:1 :k/e \"x\")".into(), oldest),
         ("(t:1 :k/e (natural ?n))".into(), first),
         ("(t:1 :k/e (text ?s))".into(), second),
-        ("(?t :k/e 1)".into(), first),
-        ("(?t :k/e \"x\")".into(), second),
+        ("(?t :k/e 1)".into(), newest),
+        ("(?t :k/e \"x\")".into(), oldest),
         (format!("{NATURAL} {TEXT}"), both),
         (format!("{TEXT} {NATURAL}"), both),
         ("(?t :k/both* ?s)".into(), both),
@@ -420,18 +442,22 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
         kept.push((select, standing, *holds, Vec::new()));
     }
     let mut wrong = Vec::new();
-    for (write, natural, text) in [
-        ("(assert (t:2 :k/o 1))", false, false),
-        ("(assert (t:1 :k/e 1))", true, false),
-        ("(assert (t:1 :k/e \"x\"))", true, true),
+    // A retraction of one value takes it where it is the newest, and one of
+    // every value, `*`, takes it beneath a newer one of another type.
+    for (write, natural, text, newer) in [
+        ("(assert (t:2 :k/o 1))", false, false, false),
+        ("(assert (t:1 :k/e 1))", true, false, true),
+        ("(assert (t:1 :k/e \"x\"))", true, true, false),
         // The text is the newest, so the cycle holds it before and after.
-        ("(retract (t:1 :k/e 1))", false, true),
-        ("(assert (t:1 :k/e 1))", true, true),
+        ("(retract (t:1 :k/e 1))", true, true, false),
+        ("(retract (t:1 :k/e* 1))", false, true, false),
+        ("(assert (t:1 :k/e 1))", true, true, true),
         // And here the natural.
-        ("(retract (t:1 :k/e \"x\"))", true, false),
-        ("(assert (t:1 :k/e \"x\"))", true, true),
-        ("(retract (t:1 :k/e \"x\"))", true, false),
-        ("(retract (t:1 :k/e 1))", false, false),
+        ("(retract (t:1 :k/e \"x\"))", true, true, true),
+        ("(retract (t:1 :k/e* \"x\"))", true, false, true),
+        ("(assert (t:1 :k/e \"x\"))", true, true, false),
+        ("(retract (t:1 :k/e \"x\"))", true, false, true),
+        ("(retract (t:1 :k/e 1))", false, false, false),
     ] {
         notebook.submit(write).await?;
         for (select, standing, holds, rows) in &mut kept {
@@ -442,11 +468,42 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
             let anew = notebook.submit(select).await?.0;
             let mut anew: Vec<String> = anew.iter().map(ToString::to_string).collect();
             anew.sort();
-            if *rows != anew || !anew.is_empty() != holds(natural, text) {
+            if *rows != anew || !anew.is_empty() != holds(natural, text, newer) {
                 wrong.push(format!("{write}: {select} anew {anew:?}, live {rows:?}"));
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A retraction of one value takes what a read of that value finds: nothing
+/// where a value of another type was written after it, and the value where
+/// it is the newest. A retraction of every value, `*`, takes it wherever it
+/// stands.
+#[dialog_common::test]
+async fn it_retracts_a_written_constant_only_where_a_read_finds_it() -> Result<()> {
+    for (retract, left) in [
+        ("(retract (t:1 :c/v 5))", vec!["\"large\"", "5"]),
+        ("(retract (t:1 :c/v* 5))", vec!["\"large\""]),
+        ("(retract (t:1 :c/v \"large\"))", vec!["5"]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        for line in [
+            CLAIMS,
+            "(assert (t:1 :c/v 5))",
+            "(assert (t:1 :c/v \"large\"))",
+            retract,
+        ] {
+            notebook.submit(line).await?;
+        }
+        let mut rows = notebook.submit("(select (t:1 :c/v* ?v))").await?.0;
+        rows.sort();
+        let expected: Vec<String> = left
+            .iter()
+            .map(|value| format!("(t:1 :c/v* {value})"))
+            .collect();
+        assert_eq!(rows, expected, "{retract}");
+    }
     Ok(())
 }

@@ -1,8 +1,8 @@
-//! A constant tied to a variable by `=` says what the variable's reads
-//! elect among: the values of its type, and for a number the numbers of
-//! any type (#1308, #1436). So a rule, a concept, a select, an effect and
-//! an `induce` with one body hold of the same values, and hold where the
-//! constant is written into the read.
+//! A text, a keyword or a boolean tied to a variable by `=` is the value
+//! written in the variable's place: its reads compare it with the last value
+//! of whatever type. A number tied to a variable types it, so its reads
+//! elect among the numbers of any type (#1436). So a rule, a concept, a
+//! select, an effect and an `induce` with one body hold of the same values.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -25,7 +25,7 @@ const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
     (concept :out/head :the xyz.out/head :as any)
     (concept :out/induce :the xyz.out/induce :as any)";
 
-/// A value, and the kind its type is elected in.
+/// A value, and the kind of its type.
 const VALUES: [(&str, &str); 8] = [
     (":a", "entity"),
     (":b", "entity"),
@@ -42,18 +42,19 @@ async fn holds(notebook: &mut Notebook, text: &str) -> Result<bool> {
     Ok(!notebook.submit(text).await?.0.is_empty())
 }
 
-/// Of a field of one value written twice, a tie to the first value holds
-/// where the second is of another kind, and a tie to the second always,
-/// in every form and spelling.
+/// Of a field of one value written twice, a tie to the second value holds
+/// always, and a tie to the first only where it is a number and the second
+/// is none, in every form and spelling.
 #[dialog_common::test]
-async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Result<()> {
+async fn it_reads_a_tied_number_by_its_type_and_any_other_as_written() -> Result<()> {
     let mut wrong = Vec::new();
     for (first, one) in VALUES {
         for (second, other) in VALUES {
             if first == second {
                 continue;
             }
-            for (constant, expected) in [(first, one != other), (second, true)] {
+            let number = one == "number" && other != "number";
+            for (constant, expected) in [(first, number), (second, true)] {
                 for tie in [
                     format!("(?v = {constant})"),
                     format!("({constant} = ?v)"),
@@ -193,9 +194,11 @@ async fn forms(facts: &[String], body: &str) -> Result<[bool; 5]> {
     Ok(held)
 }
 
-/// A constant tied to a variable is its value within `unless` too, whatever
-/// type is written outside: `(?t :c/w ?v) (?v = :a) (unless (?t :c/v ?v))`
-/// holds in every form where the body with `:a` written in both reads does.
+/// A constant tied to a variable is its value within `unless` too:
+/// `(?t :c/w ?v) (?v = :a) (unless (?t :c/v ?v))` holds in every form where
+/// the body with `:a` written in both reads does, where a newer value of
+/// any type stands in `:c/v`. A tied number, and a variable a type is
+/// written on, read the last value of their type there.
 #[dialog_common::test]
 async fn it_reads_a_tied_constant_within_unless_in_every_form() -> Result<()> {
     let mut wrong = Vec::new();
@@ -211,20 +214,36 @@ async fn it_reads_a_tied_constant_within_unless_in_every_form() -> Result<()> {
                 format!("(assert (t:1 :c/v {constant}))"),
                 format!("(assert (t:1 :c/v {second}))"),
             ];
-            // Another value of the constant's kind is elected over it.
-            let expected = kind == other;
+            // Another value of the constant's kind is elected over it, where
+            // the read is of that kind. A constant written out is compared
+            // with the newer value, which is never it.
+            let typed = kind == other;
+            let tied = kind != "number" || typed;
             let mut bodies = vec![
-                format!("(?t :c/w {constant}) (unless (?t :c/v {constant}))"),
-                format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/v ?v))"),
-                format!("(unless (?t :c/v ?v)) ({constant} = ?v) (?t :c/w ?v)"),
-                format!("(?t :c/w ?v) (?v = ?u) (?u = {constant}) (unless (?t :c/v ?u))"),
+                (
+                    format!("(?t :c/w {constant}) (unless (?t :c/v {constant}))"),
+                    true,
+                ),
+                (
+                    format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/v ?v))"),
+                    tied,
+                ),
+                (
+                    format!("(unless (?t :c/v ?v)) ({constant} = ?v) (?t :c/w ?v)"),
+                    tied,
+                ),
+                (
+                    format!("(?t :c/w ?v) (?v = ?u) (?u = {constant}) (unless (?t :c/v ?u))"),
+                    tied,
+                ),
             ];
             if kind != "number" {
-                bodies.push(format!(
-                    "(?t :c/w ({kind} ?v)) (?v = {constant}) (unless (?t :c/v ?v))"
+                bodies.push((
+                    format!("(?t :c/w ({kind} ?v)) (?v = {constant}) (unless (?t :c/v ?v))"),
+                    typed,
                 ));
             }
-            for body in bodies {
+            for (body, expected) in bodies {
                 let held = forms(&facts, &body).await?;
                 if held != [expected; 5] {
                     wrong.push(format!("{body}, then {second}: {held:?}"));
@@ -279,11 +298,12 @@ async fn it_reads_a_tied_constant_within_unless_of_many_rows() -> Result<()> {
             for line in rules(&body) {
                 notebook.submit(&line).await?;
             }
-            // The first half holds the constant under `unless` too.
+            // The first half holds the constant under `unless` too, as the
+            // newest value there.
             for (relation, value, held) in [
                 (":c/w", constant, MANY * 2),
-                (":c/v", constant, MANY),
                 (":c/v", second, MANY),
+                (":c/v", constant, MANY),
                 (":c/go", "1", MANY * 2),
                 (":c/go!", "1", MANY * 2),
             ] {
@@ -327,24 +347,32 @@ async fn it_never_holds_with_its_opposite() -> Result<()> {
     Ok(())
 }
 
-/// A read of the session's layer, and of every layer, elects by the tied
-/// constant's kind in every form that may ask them.
+/// A read of the session's layer, and of every layer, compares a constant
+/// with the layer's newest value of whatever type, written or tied, in every
+/// form that may ask them. A tied number reads the newest number.
 #[dialog_common::test]
-async fn it_elects_by_a_tied_constant_in_a_layer() -> Result<()> {
+async fn it_compares_a_constant_with_the_newest_value_in_a_layer() -> Result<()> {
     for layer in [":session", "_"] {
-        for (constant, second) in [(":a", "\"x\""), ("\"a\"", ":b"), ("1", "\"x\"")] {
-            let facts = [
+        for (constant, second, number) in [
+            (":a", "\"x\"", false),
+            ("\"a\"", ":b", false),
+            ("1", "\"x\"", true),
+        ] {
+            let read = format!("(?t :c/v {constant} :in {layer})");
+            let tie = format!("(?t :c/v ?v :in {layer}) (?v = {constant})");
+            let older = [
                 format!("(assert (t:1 :c/v {constant} :in :session))"),
                 format!("(assert (t:1 :c/v {second} :in :session))"),
             ];
-            let written = forms(&facts, &format!("(?t :c/v {constant} :in {layer})")).await?;
-            let tied = forms(
-                &facts,
-                &format!("(?t :c/v ?v :in {layer}) (?v = {constant})"),
-            )
-            .await?;
-            assert_eq!(written, [true; 5], "{constant} in {layer}");
-            assert_eq!(tied, written, "{constant} then {second} in {layer}");
+            let written = forms(&older, &read).await?;
+            let tied = forms(&older, &tie).await?;
+            assert_eq!(written, [false; 5], "{constant} then {second} in {layer}");
+            assert_eq!(tied, [number; 5], "{constant} then {second} in {layer}");
+            let newer = [older[1].clone(), older[0].clone()];
+            let written = forms(&newer, &read).await?;
+            let tied = forms(&newer, &tie).await?;
+            assert_eq!(written, [true; 5], "{second} then {constant} in {layer}");
+            assert_eq!(tied, written, "{second} then {constant} in {layer}");
         }
     }
     Ok(())

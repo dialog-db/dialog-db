@@ -1615,6 +1615,18 @@ pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     }
 }
 
+/// The type a one-valued read elects its cell's value in, from its value
+/// term: a variable's type, and none for a value written out. A value
+/// written out is compared with the value the cell holds, the last of
+/// whatever type, so a `5` is not found where a text was written after it.
+/// A variable reads the last value of its type.
+pub(crate) fn elect_kind(is: &Term<Any>) -> Option<Kind> {
+    match is {
+        Term::Constant(_) => None,
+        term => term.kind(),
+    }
+}
+
 /// The bound on stored numbers an inclusive bound on what a `float` reads
 /// stands for: the float next to `bound` on its far side, admitted. A number
 /// past that one reads as it, or as one past it. `None` where there is no

@@ -33,7 +33,7 @@ use std::fmt;
 use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
-use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::all::{elect_kind, pushes_interval, read_kind};
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -214,7 +214,7 @@ fn less(mut terms: Parameters, fields: &[(String, Term<Any>)]) -> Parameters {
 /// in an election and does not make the entity one that has a value. `None`
 /// reads every value.
 fn lens(terms: &Parameters) -> Option<Kind> {
-    read_kind(terms.get(ConceptDescriptor::VALUE)?)
+    elect_kind(terms.get(ConceptDescriptor::VALUE)?)
 }
 
 /// The type the field of an attribute concept declares, when it
