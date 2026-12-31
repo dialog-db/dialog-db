@@ -636,11 +636,11 @@ async fn cost_of(
 /// last column, what it waited for with its names told while what applying it
 /// reads was not asked for ahead (commit `1c3645d70`).
 const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
-    ("claims all", [[5, 5, 8], [8, 8, 11]]),
+    ("claims all", [[3, 3, 8], [6, 6, 11]]),
     ("one name", [[2, 3, 7], [5, 6, 10]]),
     ("one name read", [[2, 2, 3], [5, 5, 6]]),
     ("one name written", [[2, 3, 6], [5, 6, 9]]),
-    ("16 names", [[6, 7, 13], [9, 10, 16]]),
+    ("16 names", [[3, 4, 13], [6, 7, 16]]),
     ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
     ("every fact of 16 names", [[2, 3, 4], [5, 6, 7]]),
     ("a rule that reads a name", [[2, 3, 4], [5, 6, 7]]),
@@ -757,7 +757,7 @@ const RELATION_WAITS: [(&str, RelationWaits); 6] = [
     ("one relation written", [[[3, 6], [6, 9]], [[2, 4], [2, 4]]]),
     (
         "16 relations written",
-        [[[7, 12], [10, 15]], [[5, 10], [5, 10]]],
+        [[[4, 12], [7, 15]], [[3, 10], [3, 10]]],
     ),
     ("one relation read", [[[3, 3], [6, 6]], [[1, 1], [1, 1]]]),
     (

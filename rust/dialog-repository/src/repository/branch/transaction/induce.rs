@@ -135,7 +135,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, is_body, on_attr, reads_attr, source_attr, source_bodies,
-    sources_of, stored_source_selector, transient_attr,
+    source_selector, sources_of, stored_source_selector, transient_attr,
 };
 use crate::stack::durable::{
     Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
@@ -2936,7 +2936,9 @@ impl<'a> Dispatch<'a> {
                 let key = Value::Entity(key.clone());
                 Ok(rows.iter().any(|row| row.is == key))
             };
-            let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
+            let bodies = committed(&line.view, source_selector(rule), env);
+            let (filed, bodies) = try_join(files, bodies).await?;
+            let bodies = source_bodies(bodies);
             let own = filed
                 && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
