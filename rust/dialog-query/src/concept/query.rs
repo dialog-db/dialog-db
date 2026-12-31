@@ -6478,3 +6478,6 @@ mod tests {
         }
     }
 }
+
+/// Scratch.
+pub static ZB_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
