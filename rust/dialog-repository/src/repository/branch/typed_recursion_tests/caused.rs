@@ -750,8 +750,8 @@ pub(super) fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<Deducti
 /// entry or binding the key: typed twice by another head, it is refused in
 /// every order and as one commit, and from a peer
 /// a rule of it is set aside, the same one in every order of arrival, and
-/// stops no commit. A rule that reads the entry by its relation, `k.d/c`,
-/// runs the collection's rules too, and closes the same cycle.
+/// stops no commit. So it is whether the cycle's rule reads the entry of the
+/// collection or the relation `k.d/c`, which runs the collection's rules too.
 async fn keyed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -766,10 +766,9 @@ async fn keyed_scenario<S: PeerSpace>(
             let integers = entry_from(order, key, "integer:", "y/w")?;
             let texts = entry_from(order, key, "text:", "x/s")?;
             let reads = from_entry(order, "integer:", keyed)?;
-            let what = if keyed { "entry" } else { "relation" };
-            let cases = [(what, vec![&integers, &reads, &texts])];
+            let cases = [("head", vec![&integers, &reads, &texts])];
             for (what, rules) in cases {
-                let name = format!("{head}-{what}");
+                let name = format!("{head}-{what}-{keyed}");
                 let every: Vec<usize> = (0..rules.len()).collect();
                 let mut orders = orders(&every);
                 for positions in &orders {

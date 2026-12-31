@@ -184,21 +184,6 @@ impl Compile for DeductiveRule {
     }
 }
 
-/// `query`, of a concept of one relation, as the read of the collection the
-/// relation is an entry of, where `derived` holds that and not the relation.
-fn through_collection(
-    query: &ConceptQuery,
-    derived: &dyn Fn(&The) -> bool,
-) -> Option<ConceptQuery> {
-    let (_, field) = query.predicate.attribute_field()?;
-    if derived(field.the()) {
-        return None;
-    }
-    let read = query.of_collection()?;
-    let (_, field) = read.predicate.attribute_field()?;
-    derived(field.the()).then_some(read)
-}
-
 impl DeductiveRule {
     /// Analyze a rule from a conclusion and premises into a verified,
     /// plannable rule. Runs type inference + narrowing, validates that
@@ -530,12 +515,6 @@ impl DeductiveRule {
                 }
                 Premise::Unless(Negation(Proposition::Attribute(query))) => {
                     read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
-                }
-                Premise::Assert(Proposition::Concept(query)) => through_collection(query, derived)
-                    .map(|query| Premise::Assert(Proposition::Concept(query))),
-                Premise::Unless(Negation(Proposition::Concept(query))) => {
-                    through_collection(query, derived)
-                        .map(|query| Premise::Unless(Negation(Proposition::Concept(query))))
                 }
                 _ => None,
             };
@@ -1342,13 +1321,13 @@ fn key_split(
 /// premise per concept-typed field. Shared by
 /// `From<&ConceptDescriptor>` and [`DeductiveRule::variants`].
 fn concept_premises(concept: &ConceptDescriptor) -> Vec<Premise> {
-    selecting_premises(concept, &|_| false)
+    selecting_premises(concept, &|_| None)
 }
 
 /// Lower a concept's fields into the body premises of its selecting
-/// rule. A required field whose attribute `derived` says some rule
-/// derives is read through the [attribute
-/// concept](ConceptDescriptor::of_attribute) over it, so the field
+/// rule. A field that `derived` gives a relation or a keyed collection for
+/// is read through the [attribute
+/// concept](ConceptDescriptor::of_attribute) over that, so the field
 /// sees stored and derived values alike; every other field is a scan
 /// (or left-join) over stored facts, as in the implicit rule.
 ///
@@ -1358,7 +1337,7 @@ fn concept_premises(concept: &ConceptDescriptor) -> Vec<Premise> {
 /// `Absent` row for an entity no row matched.
 fn selecting_premises(
     concept: &ConceptDescriptor,
-    derived: &dyn Fn(&ConceptFieldDescriptor) -> bool,
+    derived: &dyn Fn(&ConceptFieldDescriptor) -> Option<The>,
 ) -> Vec<Premise> {
     let mut premises = Vec::new();
     for (name, field) in concept.with().iter() {
@@ -1368,10 +1347,15 @@ fn selecting_premises(
 }
 
 /// The premises by which a concept's rule reads one field: through the
-/// attribute concept when `derived`, else from stored facts, plus the
-/// key projection of a collection and the conformance of a
-/// concept-typed field.
-fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> Vec<Premise> {
+/// attribute concept over `derived` where that is given, else from stored
+/// facts, plus the key projection of a collection and the conformance of a
+/// concept-typed field. A field over one relation is given the keyed
+/// collection that is an entry of where it reads the entry through it.
+fn field_premises(
+    name: &str,
+    field: &ConceptFieldDescriptor,
+    derived: Option<The>,
+) -> Vec<Premise> {
     use crate::type_system::ConceptRef;
 
     let mut premises = Vec::new();
@@ -1379,7 +1363,7 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
     let this = Term::<Entity>::var("this");
 
     {
-        if derived {
+        if let Some(derived) = derived {
             // An optional field reads the attribute concept set-widened:
             // its value term admits `Nothing`, which the concept query
             // honours by yielding one `Absent` row where no row matched.
@@ -1413,15 +1397,25 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
             if let Some(layer) = field.descriptor().layer().and_then(Term::name) {
                 terms.insert(layer.to_string(), Term::<Any>::var(layer));
             }
-            if let The::Collection { .. } = field.the() {
-                terms.insert(
-                    The::key_operand(ConceptDescriptor::VALUE),
-                    Term::var(The::key_operand(name)),
-                );
+            let key = match (field.the(), &derived) {
+                (The::Relation(relation), The::Collection { .. }) => {
+                    The::holding(&relation.into()).map(|(_, key)| Term::Constant(key.into()))
+                }
+                (The::Collection { .. }, _) => Some(Term::var(The::key_operand(name))),
+                _ => None,
+            };
+            if let Some(key) = key {
+                terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
             }
+            let predicate = if derived == *field.the() {
+                ConceptDescriptor::of_attribute(field)
+            } else {
+                let read = field.descriptor().clone().from_entries_of(derived);
+                ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(read))
+            };
             premises.push(Premise::Assert(Proposition::Concept(ConceptQuery {
                 terms,
-                predicate: ConceptDescriptor::of_attribute(field),
+                predicate,
             })));
             if let Some(target) = field.conforms() {
                 let mut terms = Parameters::new();
@@ -1556,12 +1550,12 @@ fn claim_variable(field: &str) -> String {
 /// derived claims.
 fn selective_reduce(
     concept: &ConceptDescriptor,
-    derived: &dyn Fn(&ConceptFieldDescriptor) -> bool,
+    derived: &dyn Fn(&ConceptFieldDescriptor) -> Option<The>,
 ) -> Vec<(String, ReduceSpec)> {
     concept
         .with()
         .iter()
-        .filter(|(_, field)| derived(field))
+        .filter(|(_, field)| derived(field).is_some())
         .filter_map(|(name, field)| {
             let ranking = field.ranking()?;
             Some((
@@ -1577,14 +1571,15 @@ fn selective_reduce(
 }
 
 impl DeductiveRule {
-    /// The rule by which `concept` selects its rows: every required
-    /// field whose attribute `derived` says some rule derives is read
-    /// through the attribute concept over it, and every other field
+    /// The rule by which `concept` selects its rows: every field that
+    /// `derived` gives what rules derive for, its relation or the keyed
+    /// collection its relation is an entry of ([`The::holding`]), is read
+    /// through the attribute concept over that, and every other field
     /// from stored facts. With nothing derived this is the concept's
     /// implicit rule.
     pub fn selecting(
         concept: &ConceptDescriptor,
-        derived: &dyn Fn(&ConceptFieldDescriptor) -> bool,
+        derived: &dyn Fn(&ConceptFieldDescriptor) -> Option<The>,
     ) -> Result<Self, TypeError> {
         let reduce = selective_reduce(concept, derived);
         if reduce.is_empty() {
@@ -1849,7 +1844,7 @@ impl DeductiveRule {
                     })));
                 }
             } else {
-                body.extend(field_premises(name, field, false));
+                body.extend(field_premises(name, field, None));
             }
         }
         let covering = compile_internal::<Self>(concept.clone(), body).ok()?;

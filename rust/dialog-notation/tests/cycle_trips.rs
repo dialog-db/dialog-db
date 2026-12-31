@@ -45,6 +45,11 @@ fn held(at: usize) -> Vec<Value> {
     }
 }
 
+/// What the entities are named by. Where a tree is cut follows its keys, and with
+/// it how many trips one read takes, so programs are compared by the sum over
+/// these names.
+const NAMES: [&str; 10] = ["id", "a", "b", "c", "f", "k", "m", "p", "t", "x"];
+
 /// What a document cost, and its answers.
 struct Cost {
     trips: u128,
@@ -55,7 +60,13 @@ struct Cost {
 /// What answering each of `texts` costs a replica of its own, which pulled
 /// the head and holds no block of the tree, over a stack of `layers`
 /// layers that hold `rules`, fetching ahead of what it reads or not.
-async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Result<Vec<Cost>> {
+async fn costs(
+    of: &str,
+    rules: &str,
+    texts: &[&str],
+    layers: usize,
+    ahead: bool,
+) -> Result<Vec<Cost>> {
     simulation::configure(None);
     let seed = Seed::new(2098);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -105,7 +116,7 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
             for value in held(at) {
                 facts.record(
                     relation.parse()?,
-                    format!("id:{at:0>4}").parse()?,
+                    format!("{of}:{at:0>4}").parse()?,
                     value,
                     Cardinality::Many,
                 );
@@ -135,7 +146,7 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
         for at in 0..HELD {
             let the: dialog_query::Relation = "app.n/e".parse()?;
             transaction = transaction.assert(
-                the.of(format!("own:{at:0>4}").parse::<dialog_corpus::Entity>()?)
+                the.of(format!("own-{of}:{at:0>4}").parse::<dialog_corpus::Entity>()?)
                     .is(format!("{at:0>400}"))
                     .at(layer.clone()),
             );
@@ -226,56 +237,62 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
 /// A cycle that reads its relation in several ways waits for as many trips as
 /// one that reads it in one, and asks for as many blocks: each read is of the
 /// same leaves, and those after the first find them at hand.
+///
+/// Each is held to one of four rules that read it in one way, the most rules any
+/// of them has, since what the rules say is read as well.
 #[tokio::test(start_paused = true)]
 async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()> {
     let _alone = simulation::counting().await;
-    // By how many ways the cycle reads the relation.
+    // By how many ways the cycle reads the relation. What the rules conclude is
+    // named too, since where the leaf that holds them is cut follows their names.
     let programs = [
-        ("one", r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a"))"#),
-        ("two types", r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1))"#),
+        ("one", r#"(rule (deduce (?p :n/e "b~")) (?p :n/e "a"))"#),
+        ("two types", r#"(rule (deduce (?p :n/e "b~")) (?p :n/i 1))"#),
         (
             "last and every",
-            r#"(rule (deduce (?p :n/e "b")) (?p :n/e* "a"))"#,
+            r#"(rule (deduce (?p :n/e "b~")) (?p :n/e* "a"))"#,
+        ),
+        (
+            "four rules, one way",
+            r#"(rule (deduce (?p :n/e "b~")) (?p :n/e "a")) (rule (deduce (?p :n/e "c~")) (?p :n/e "g"))
+               (rule (deduce (?p :n/e "d~")) (?p :n/e "h")) (rule (deduce (?p :n/e "f~")) (?p :n/e "i"))"#,
         ),
         (
             "five",
-            r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1)) (rule (deduce (?p :n/e "c")) (?p :n/i* 4))
-               (rule (deduce (?p :n/e "d")) (?p :n/e* "a")) (rule (deduce (?p :n/e "f")) (?p :n/any 7))"#,
+            r#"(rule (deduce (?p :n/e "b~")) (?p :n/i 1)) (rule (deduce (?p :n/e "c~")) (?p :n/i* 4))
+               (rule (deduce (?p :n/e "d~")) (?p :n/e* "a")) (rule (deduce (?p :n/e "f~")) (?p :n/any 7))"#,
         ),
-    ];
-    let texts = [
-        "(select (?p :n/e ?v))",
-        "(select (?p :n/i ?v))",
-        "(select (id:0001 :n/e ?v))",
-        r#"(select (?p :n/e "b"))"#,
     ];
     let mut dearer = Vec::new();
     for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
-        let mut one = None;
-        for (name, rules) in programs {
-            let costs = costs(rules, &texts, layers, ahead).await?;
-            let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
-            let requests: Vec<u64> = costs.iter().map(|cost| cost.requests).collect();
-            let rows: Vec<usize> = costs
-                .iter()
-                .map(|cost| cost.answers.concat().len())
-                .collect();
+        let mut sums = [[(0, 0); 4]; 5];
+        for of in NAMES {
+            let named = format!("(select ({of}:0001 :n/e ?v))");
+            let texts = [
+                "(select (?p :n/e ?v))",
+                "(select (?p :n/i ?v))",
+                named.as_str(),
+                &format!(r#"(select (?p :n/e "b{of}"))"#),
+            ];
+            for ((_, rules), sums) in programs.iter().zip(&mut sums) {
+                let costs = costs(of, &rules.replace('~', of), &texts, layers, ahead).await?;
+                for (cost, sum) in costs.iter().zip(sums) {
+                    sum.0 += cost.trips;
+                    sum.1 += cost.requests;
+                }
+            }
+        }
+        let [.., plain, _] = sums;
+        for ((name, _), sums) in programs.iter().zip(sums) {
             // Seen with `--nocapture`.
-            println!(
-                "{layers} layers, ahead {ahead}, {name}: trips {trips:?}, requests {requests:?}, rows {rows:?}"
-            );
-            let (waits, asks) = one.get_or_insert_with(|| (trips.clone(), requests.clone()));
-            let dear = trips.iter().zip(waits).any(|(trips, one)| trips > one)
-                || requests
-                    .iter()
-                    .zip(asks)
-                    .any(|(requests, one)| requests > one);
-            if dear {
-                dearer.push((layers, ahead, name, trips, requests));
+            println!("{layers} layers, ahead {ahead}, {name}: {sums:?}");
+            let dear = |((trips, requests), (few, least))| trips > few || requests > least;
+            if sums.into_iter().zip(plain).any(dear) {
+                dearer.push((layers, ahead, name, sums, plain));
             }
         }
     }
-    assert_eq!(dearer, []);
+    assert!(dearer.is_empty(), "{dearer:?}");
     Ok(())
 }
 
@@ -296,7 +313,7 @@ async fn it_reads_a_cycle_as_another_type_in_the_trips_of_its_own() -> Result<()
         let mut own = None;
         for (name, read) in [("own", ":n/i*"), ("another", ":n/e*")] {
             let rules = format!("{claim} {closing} (rule (deduce (?p :n/w* ?v)) (?p {read} ?v))");
-            let costs = costs(&rules, &texts, layers, ahead).await?;
+            let costs = costs("id", &rules, &texts, layers, ahead).await?;
             let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
             let requests: Vec<u64> = costs.iter().map(|cost| cost.requests).collect();
             let rows: Vec<usize> = costs

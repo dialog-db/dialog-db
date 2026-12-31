@@ -394,7 +394,9 @@ async fn set_aside(branch: &Branch, operator: &Operator) -> Result<Vec<Entity>> 
 fn unreadable() -> Result<[(&'static str, DeductiveRule); 3]> {
     let reading = |fields: Json| -> Result<DeductiveRule> {
         let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": fields }))?;
-        Ok(DeductiveRule::selecting(&concept, &|_| true)?)
+        Ok(DeductiveRule::selecting(&concept, &|field| {
+            Some(field.the().clone())
+        })?)
     };
     let label = json!({ "the": "doc/label", "as": "text:" });
     Ok([

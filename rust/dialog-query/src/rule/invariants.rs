@@ -328,8 +328,10 @@ fn every_rule_a_concept_writes_for_itself_is_stored_under_its_identity() {
         assert_stored_deductive(&format!("own rule of {name}"), &concept.implicit_rule());
         for (through, derived) in [("stored", false), ("derived", true)] {
             let selecting =
-                DeductiveRule::selecting(&concept, &|_: &ConceptFieldDescriptor| derived)
-                    .unwrap_or_else(|error| panic!("{name}: selects {through}: {error}"));
+                DeductiveRule::selecting(&concept, &|field: &ConceptFieldDescriptor| {
+                    derived.then(|| field.the().clone())
+                })
+                .unwrap_or_else(|error| panic!("{name}: selects {through}: {error}"));
             assert_stored_deductive(&format!("selecting rule of {name}, {through}"), &selecting);
         }
     }
@@ -347,7 +349,9 @@ fn a_rule_a_concept_writes_for_itself_is_refused_a_field_named_this() {
     )])
     .expect("a concept may name a field `this`; its rules may not");
     for (through, derived) in [("stored", false), ("derived", true)] {
-        let refused = DeductiveRule::selecting(&concept, &|_: &ConceptFieldDescriptor| derived);
+        let refused = DeductiveRule::selecting(&concept, &|field: &ConceptFieldDescriptor| {
+            derived.then(|| field.the().clone())
+        });
         assert!(
             matches!(&refused, Err(TypeError::ReservedField { field }) if field == "this"),
             "selecting {through}: refused for the field: {refused:?}"

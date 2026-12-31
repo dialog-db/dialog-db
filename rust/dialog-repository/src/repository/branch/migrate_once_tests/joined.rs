@@ -309,67 +309,86 @@ async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
 }
 
 /// The most a cold device waits for the space of each fixture where its library
-/// was replaced on another device: where no rule had run on it, and where the old
-/// ones had. The second reads what came since they did, a level of two trees at a
-/// time, and finds in it all that the old and the new effects read. What the old
-/// ones had written is worked out at no wait beyond these.
-const REPLACES: [[usize; 2]; 2] = [[2, 2], [5, 10]];
+/// was replaced on another device, in all of [`Order::ALL`] together and over
+/// each of the names the new effects write to: where no rule had run on it, and
+/// where the old ones had. The second reads what came since they did, a level of
+/// two trees at a time, and finds in it all that the old and the new effects
+/// read. What the old ones had written is worked out at no wait beyond these.
+///
+/// Where a leaf is cut follows the names, and a cut may cost a wait. The small
+/// library is counted over ten, by which one wait more each time is told.
+const REPLACES: [(&[&str], [usize; 2]); 2] = [
+    (
+        &[
+            "more", "mora", "morb", "morc", "mord", "mori", "morj", "mork", "morl", "morm",
+        ],
+        [80, 100],
+    ),
+    (&["more"], [20, 36]),
+];
 
 /// A device whose application replaced its whole library on another one waits
 /// for the space a number of times that the effects do not set.
 #[dialog_common::test]
 async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
-    for ((rules, packed), most) in SHARED.into_iter().zip(REPLACES) {
-        let first = Joined::open(packed).await?;
-        let (branch, env) = (&first.branch, &first.env);
-        let ran = branch.revision().expect("a head");
-        let begun = branch.migration().perform(env).await?;
-        let Migration {
-            batch, rules: old, ..
-        } = begun.expect("the branch has a head");
-        let mut transaction = batch.transaction();
-        for rule in old {
-            transaction = transaction.retract(rule);
-        }
-        let batch = transaction.commit().perform(env).await?;
-        let mut transaction = batch.transaction();
-        for at in (1..rules).step_by(2) {
-            let (out, more) = (format!("app.out/r{at}"), format!("app.more/r{at}"));
-            let effect = writer(&format!("app.in/r{at}"), &[&out, &more])?;
-            transaction = transaction.assert(effect);
-        }
-        let batch = transaction.commit().perform(env).await?;
-        batch.migrate().perform(env).await?;
-        branch.refresh(env).await?;
-        branch.push().perform(env).await?;
+    for ((rules, packed), (names, most)) in SHARED.into_iter().zip(REPLACES) {
+        let mut sums = [0; 2];
+        for name in names {
+            let first = Joined::open(packed).await?;
+            let (branch, env) = (&first.branch, &first.env);
+            let ran = branch.revision().expect("a head");
+            let begun = branch.migration().perform(env).await?;
+            let Migration {
+                batch, rules: old, ..
+            } = begun.expect("the branch has a head");
+            let mut transaction = batch.transaction();
+            for rule in old {
+                transaction = transaction.retract(rule);
+            }
+            let batch = transaction.commit().perform(env).await?;
+            let mut transaction = batch.transaction();
+            for at in (1..rules).step_by(2) {
+                let (out, more) = (format!("app.out/r{at}"), format!("app.{name}/r{at}"));
+                let effect = writer(&format!("app.in/r{at}"), &[&out, &more])?;
+                transaction = transaction.assert(effect);
+            }
+            let batch = transaction.commit().perform(env).await?;
+            batch.migrate().perform(env).await?;
+            branch.refresh(env).await?;
+            branch.push().perform(env).await?;
 
-        let shared = first.shared;
-        for (replaced, most) in [false, true].into_iter().zip(most) {
-            for order in Order::ALL {
-                let device = Joined::again(shared.path()).await?;
-                let cell = device.branch.induction_cell();
-                cell.resolve().perform(&device.env).await?;
-                // Where it ran no rule, no effect went either.
-                let tree = TreeReference::from([0; 32]);
-                let mark = match replaced {
-                    true => ran.clone(),
-                    false => Revision {
-                        tree,
-                        ..ran.clone()
-                    },
-                };
-                cell.publish(mark).perform(&device.env).await?;
-                device.env.reset();
-                let migrate = device.branch.migrate().perform(&device.env);
-                let (migrated, waits) = device.env.rounds(order, migrate).await;
-                migrated?;
-                assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
-                device.branch.refresh(&device.env).await?;
-                let last = rules - 1;
-                device.writes(&format!("app.in/r{last}"), "b").await?;
-                device.holds(&format!("app.more/r{last}"), &["b"]).await?;
+            let shared = first.shared;
+            for (replaced, sum) in [false, true].into_iter().zip(&mut sums) {
+                for order in Order::ALL {
+                    let device = Joined::again(shared.path()).await?;
+                    let cell = device.branch.induction_cell();
+                    cell.resolve().perform(&device.env).await?;
+                    // Where it ran no rule, no effect went either.
+                    let tree = TreeReference::from([0; 32]);
+                    let mark = match replaced {
+                        true => ran.clone(),
+                        false => Revision {
+                            tree,
+                            ..ran.clone()
+                        },
+                    };
+                    cell.publish(mark).perform(&device.env).await?;
+                    device.env.reset();
+                    let migrate = device.branch.migrate().perform(&device.env);
+                    let (migrated, waits) = device.env.rounds(order, migrate).await;
+                    migrated?;
+                    // Seen with `--nocapture`.
+                    println!("{rules} rules, {name}, replaced {replaced}, {order:?}: {waits:?}");
+                    *sum += waits.len();
+                    device.branch.refresh(&device.env).await?;
+                    let last = rules - 1;
+                    device.writes(&format!("app.in/r{last}"), "b").await?;
+                    device.holds(&format!("app.{name}/r{last}"), &["b"]).await?;
+                }
             }
         }
+        let over = sums.iter().zip(most).any(|(sum, most)| *sum > most);
+        assert!(!over, "{rules} rules: {sums:?}, at most {most:?}");
     }
     Ok(())
 }

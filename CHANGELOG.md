@@ -3354,10 +3354,11 @@ What this changes for you:
   says a type of numbers, since it finds what is stored by it.
 - An `induce` with no command fires on the value a retraction uncovers, and typed
   reads on a cycle of rules are accepted.
-- A premise of a rule built in Rust that reads one relation as a concept finds what
-  a rule concludes under that name in a keyed collection, as one that names the
-  attribute did: the two are one definition now. A concept read by itself does not
-  yet (#1082).
+- A concept with a field over one relation finds what a rule concludes under that
+  name in a keyed collection, where no rule in force concludes the relation itself:
+  in a rule, in an effect and read by itself, as a premise that names the attribute
+  did. A cycle of rules through such a read is judged as one through the collection
+  (part of #1082).
 
 Why: a rule was named by the bytes one release encoded it to, so each change of the
 engine's form changed every name, and a tool that shows a rule had to guess the text
@@ -3365,10 +3366,11 @@ from what the compile had made of it.
 
 #### Compatibility and migration
 
-- **Run `Branch::upgrade_rules` when a store of an earlier release is first opened,
-  before the application installs its rules.** It moves each rule with its command
-  marks and what is said of it, and lists what it moved. Until then a rule of an
-  earlier release answers nothing and fires nothing, and is reported.
+- **`Branch::migrate`, which a store of an earlier release needs before it can be
+  written, carries its rules.** Run it before the application installs its own. It
+  moves each rule with its command marks and what is said of it, and lists what it
+  moved. Until then a rule of an earlier release answers nothing and fires nothing,
+  and is reported.
 - A rule the upgrade can't carry is left as it is, and the report says why. All 143
   rules in the stores we have from 0.5 are carried.
 - A rule stored by a build of 0.6 between the merge of this change and the tag may

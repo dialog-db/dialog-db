@@ -15,7 +15,7 @@ use std::task::{Context, Poll, ready};
 use dialog_common::ConditionalSend;
 use futures_util::future::{Either, MaybeDone, maybe_done, select};
 use futures_util::stream::Fuse;
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{FutureExt as _, Stream, StreamExt as _, stream};
 
 use crate::EvaluationError;
 use crate::selection::{Match, Selection};
@@ -195,14 +195,14 @@ where
 }
 
 /// Whether `selection` has ended, as far as can be told without waiting, and
-/// the selection, with the row that was taken to find out.
-pub(crate) async fn at_end<'a>(mut selection: Rows<'a>) -> (bool, Rows<'a>) {
-    let next = poll_fn(|context| Poll::Ready(selection.as_mut().poll_next(context))).await;
-    match next {
+/// the selection, with the row that was taken to find out. What it waits for
+/// wakes nobody until it is polled again, so its reader goes on to poll it.
+pub(crate) fn at_end<'a>(mut selection: Rows<'a>) -> (bool, Rows<'a>) {
+    match selection.next().now_or_never() {
         // It is not asked again.
-        Poll::Ready(None) => (true, Box::pin(stream::empty())),
-        Poll::Ready(Some(row)) => (false, Box::pin(stream::iter([row]).chain(selection))),
-        Poll::Pending => (false, selection),
+        Some(None) => (true, Box::pin(stream::empty())),
+        Some(Some(row)) => (false, Box::pin(stream::iter([row]).chain(selection))),
+        None => (false, selection),
     }
 }
 
@@ -445,7 +445,7 @@ mod tests {
     #[dialog_common::test]
     async fn it_tells_the_end_of_a_selection_and_loses_no_row() {
         for count in [0, 1, 3] {
-            let (ended, rest) = at_end(Box::pin(rows(count, &Arc::default()))).await;
+            let (ended, rest) = at_end(Box::pin(rows(count, &Arc::default())));
             assert_eq!(ended, count == 0);
             assert_eq!(rest.count().await, count);
         }
@@ -454,7 +454,7 @@ mod tests {
             let _ = waited.await;
             Ok(Match::new())
         }));
-        let (ended, rest) = at_end(waiting).await;
+        let (ended, rest) = at_end(waiting);
         assert!(!ended);
         let _ = arrive.send(());
         assert_eq!(rest.count().await, 1);

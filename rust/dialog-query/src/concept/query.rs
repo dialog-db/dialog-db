@@ -1116,18 +1116,28 @@ impl ConceptQuery {
             let first = first?;
             let partial = descent.is_partial();
             // The rules may be a round trip away, and what is stored is read
-            // whichever they are: it is set out on meanwhile.
-            let rules = async {
-                if let Some(mut asked) = asked {
-                    asked.as_mut().await;
-                    if let Some(rules) = asked.as_mut().take_output() {
-                        return rules;
+            // whichever they are: it is set out on meanwhile. That wait is
+            // boxed, so a read that finds them at hand does not hold it.
+            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), partial, env);
+            let (rules, under_way) = match asked {
+                None => {
+                    let mut answer = rules();
+                    match (&mut answer).now_or_never() {
+                        Some(rules) => (rules, None),
+                        None => Box::pin(setting_out(answer, stored)).await,
                     }
                 }
-                rules().await
+                Some(mut asked) => {
+                    let answer = async {
+                        asked.as_mut().await;
+                        match asked.as_mut().take_output() {
+                            Some(rules) => rules,
+                            None => rules().await,
+                        }
+                    };
+                    Box::pin(setting_out(answer, stored)).await
+                }
             };
-            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), partial, env);
-            let (rules, under_way) = setting_out(rules, stored).await;
             let mut rules = rules?;
             let Some(query) = app.as_ref() else {
                 return;
@@ -1142,7 +1152,7 @@ impl ConceptQuery {
             // in their rules' order, so the read is buffered and sorted
             // whenever something derives the attribute.
             let sort = query.predicate.attribute_field().is_some()
-                && !rules.installed().is_empty()
+                && (!rules.installed().is_empty() || rules.reads_an_entry())
                 && this
                     .as_ref()
                     .is_some_and(|term| term.name().is_some() && !first.contains(term));
@@ -1170,10 +1180,10 @@ impl ConceptQuery {
             let alone = !descent.rooted() && !derived;
             // Where nothing derives what is read and the first row is the
             // only one, the read that set out is the same one.
-            let (same, selection) = match under_way.is_some() && !derived {
-                true => Box::pin(at_end(selection)).await,
-                false => (false, selection),
-            };
+            let mut same = false;
+            if under_way.is_some() && !derived {
+                (same, selection) = at_end(selection);
+            }
             let (identity, descent, input): (_, _, Pin<Box<dyn Selection + 'a>>) = if alone {
                 (
                     None,
@@ -3418,22 +3428,6 @@ impl ConceptQuery {
             },
             ranking,
         ))
-    }
-
-    /// This read of a concept of one relation as a read of the keyed
-    /// collection the relation is an entry of, at that entry's key: what it
-    /// answers by where some rule concludes entries of the collection and none
-    /// the relation itself. `None` for a read of any other concept.
-    pub(crate) fn of_collection(&self) -> Option<ConceptQuery> {
-        let (name, field) = self.predicate.attribute_field()?;
-        let (attribute, key) = field.descriptor().over_collection()?;
-        let mut terms = self.terms.clone();
-        terms.insert(The::key_operand(name), Term::Constant(Value::String(key)));
-        let field = ConceptFieldDescriptor::required(attribute);
-        Some(ConceptQuery {
-            predicate: ConceptDescriptor::try_from(vec![(name.to_string(), field)]).ok()?,
-            terms,
-        })
     }
 
     /// This query over the canonical spelling of its concept: an
