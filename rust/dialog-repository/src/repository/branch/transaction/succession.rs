@@ -34,7 +34,7 @@
 
 use super::batch::beside;
 use super::induce::held::{HeldClaims, Mixed};
-use super::retractions::RetractionOutcome;
+use super::retractions::{Replaced, RetractionOutcome};
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
@@ -935,6 +935,38 @@ fn unsettled(error: DialogCorpusError) -> CommitError {
         unread @ DialogCorpusError::UnreadLayer { .. } => CommitError::Fact(unread),
         error => CommitError::Succession(error.to_string()),
     }
+}
+
+/// The value each cell of `asserted`, those a commit writes under one, stores
+/// in the layer named as `composite`, which holds none of the writes, reads it:
+/// the claim the write succeeds, or the one that reads as the value written. A
+/// cell that holds none, or can't be read, is left out: the commit doesn't fail
+/// for what is only told of it.
+pub(super) async fn replaced(
+    composite: &Composite,
+    metadata: &Ephemeral,
+    asserted: Vec<(Entity, CorpusRelation, Entity, Change)>,
+    env: &Erased<'_>,
+) -> Vec<Replaced> {
+    let view = &QueryEnv::over(composite.clone(), metadata.clone(), env);
+    let mut found = Vec::with_capacity(asserted.len());
+    for (layer, the, of, change) in asserted {
+        found.push(Resume::later(async move {
+            let claims = claims_in(view, &the, &of, Some(&layer)).await;
+            let mut claims = claims.ok()?;
+            let settled =
+                Cardinality::settle(contending(claims.iter()), change.value(), change.lens());
+            let at = match settled {
+                Settled::Held(at) | Settled::Renews(at) => at,
+                Settled::Succeeds(at) => at?,
+            };
+            let is = claims.swap_remove(at).value;
+            let fact = Fact { the, of, is };
+            Some(Replaced { layer, fact })
+        }));
+    }
+    let found = stream::iter(found).buffered(AHEAD);
+    found.filter_map(ready).collect().await
 }
 
 /// The claims a cell holds as `view` reads them in `layer`, or in every
