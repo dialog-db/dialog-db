@@ -2773,14 +2773,19 @@ mod tests {
     fn it_compiles_each_form_to_its_own_steps_beside_a_refused_one() -> Result<(), Error> {
         let claims = "(concept :b/n :the xyz.b/n :as text)
                       (concept :b/m :the xyz.b/m :as text)
-                      (concept :b/o :the xyz.b/o :as text)";
-        let counts = "(concept :app-c/n :the app.c/n :as any) (rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m (count ?m)))";
+                      (concept :b/o :the xyz.b/o :as text)
+                      (concept :app-c/n :the app.c/n :as any)
+                      (concept :c/o :the app.c/o :as any)
+                      (concept :app-c/v :the app.c/v :as {:l any})";
+        let declared = 6;
+        let counts = "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m (count ?m)))";
         // Two rules, the second of which the compiler refuses.
         let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
-        let plain = "(concept :c/o :the app.c/o :as any) (rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
+        let plain = "(rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
-        let shape = "(concept :app-c/v :the app.c/v :as {:l any}) (rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n ?n))";
+        let shape =
+            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);
@@ -2821,14 +2826,17 @@ mod tests {
                     alone.diagnostics
                 );
                 assert_eq!(
-                    steps(&checked, at + 3),
-                    steps(&alone, 3),
+                    steps(&checked, at + declared),
+                    steps(&alone, declared),
                     "{form} of {text}"
                 );
             }
             let paths: Vec<_> = checked.refusals().map(|said| said.path.clone()).collect();
             let at = forms.iter().position(|form| *form == refused);
-            assert_eq!(paths, [vec![Segment::Item(at.unwrap_or_default() + 3)]]);
+            assert_eq!(
+                paths,
+                [vec![Segment::Item(at.unwrap_or_default() + declared)]]
+            );
             assert!(check(&Analyzer::new()?, &text).steps.is_empty(), "{text}");
         }
         Ok(())
