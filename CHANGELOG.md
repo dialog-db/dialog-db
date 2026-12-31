@@ -902,7 +902,7 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 ### Breaking: a rule is stored as one, however many facts it deduces
 
-PULLREQUEST. It takes the place of [#2565](https://github.com/dialog-db/dialog-db/pull/2565), which no release has.
+[#2718](https://github.com/dialog-db/dialog-db/pull/2718). It takes the place of [#2565](https://github.com/dialog-db/dialog-db/pull/2565), which no release has.
 
 A rule deduces its facts when every condition of its body holds, all of them,
 and otherwise none. It was meant to be stored as the one map it means,
