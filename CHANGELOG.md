@@ -63,6 +63,8 @@ What this changes for you:
 - It takes no more round trips, and sometimes fewer. What the replica does not
   hold yet it reads for each row, as before, so the first read of a new replica
   may take as long as it did.
+- A rule that goes on from a few rows takes about the time it took. Where the
+  things of the kind hold the link, it gains from some 32 rows on.
 - A live query over such a rule is as much faster when it starts. A change that
   reaches a few rows still reads the things of the kind once or more: some
   15 ms with 1,200 of them.

@@ -30,6 +30,12 @@
 //! has doubled. And all that one evaluation keeps has one [`Room`]. A stage that
 //! finds none left goes on as it is planned.
 //!
+//! Joining a tie for every row is work that a few rows never make up for. So it
+//! is not tried for them ([`MANY`]), and it may find no more than a part of what
+//! the stage has done or is about to do ([`PART`]): a try that is given up then
+//! costs that part, however many rows there are. Mostly it costs far less, as
+//! what a few of the things link to ([`SAMPLE`]) tells about what all do.
+//!
 //! A row the plan merges its reads for is joined as it is planned: a merge reads
 //! ranges of one size, so it reads little more than the row's own.
 
@@ -58,6 +64,22 @@ const ASKED: usize = 1;
 /// How much a stage does again, in rows times what that read finds, before it
 /// keeps any of it. It is some milliseconds.
 const AGAIN: usize = 512;
+
+/// How many rows a stage has joined, or has before it, when it first joins a tie
+/// for all of them. To ask alone reads what is the same once more, which takes
+/// about as long as a row does.
+const MANY: usize = 32;
+
+/// How many rows a stage has joined before it goes by how many more there will
+/// be: a premise before it may leave few of them.
+const TELLING: usize = 4;
+
+/// The part of a stage's work, done or before it, that joining a tie for every
+/// row may take.
+const PART: usize = 4;
+
+/// For how many of the rows a read is made first, to tell what it finds for all.
+const SAMPLE: usize = 16;
 
 /// What the stages of one evaluation may keep between them: rows, and bytes of
 /// text and composites. A peer writes the rules, and there may be many.
@@ -92,6 +114,22 @@ impl Room {
     }
 }
 
+/// The rows a rule starts from: how many it has started from so far, and how many
+/// are left of the round.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ahead {
+    pub(super) started: usize,
+    pub(super) left: usize,
+}
+
+impl Ahead {
+    /// How many more rows a stage will join that has joined `reached`, if as many
+    /// of those left come to it as did so far.
+    fn of(self, reached: usize) -> usize {
+        self.left.saturating_mul(reached.min(self.started)) / self.started.max(1)
+    }
+}
+
 /// The reads of a stage that are the same for each row, and how it goes about
 /// them.
 pub(super) struct Reused {
@@ -99,6 +137,9 @@ pub(super) struct Reused {
     /// are joined once, in the order they are planned in.
     premises: Vec<Premise>,
     tie: usize,
+    /// Whether the reads before the tie find its subject, so that the two are
+    /// joined for every row.
+    tied: bool,
     /// What a row binds before the stage.
     scope: Environment,
     /// The variable of the row that the premise at `tie` holds.
@@ -107,6 +148,9 @@ pub(super) struct Reused {
     /// before it is asked what can be kept: the first has read those blocks.
     asked: usize,
     ask: usize,
+    /// How many rows a tie is to be joined for before that is tried: twice what
+    /// the last try counted.
+    many: usize,
     way: Way,
 }
 
@@ -174,6 +218,12 @@ fn subject(premise: &Premise) -> Option<String> {
         Premise::Assert(Proposition::Concept(query)) => query.terms.get("this").and_then(name),
         _ => None,
     }
+}
+
+/// Whether one of `premises` finds a value for `name`.
+fn found_by(premises: &[Premise], name: &str) -> bool {
+    let of = |premise| Needs::of(premise).names().any(|own| own == name);
+    premises.iter().any(of)
 }
 
 /// Whether what `plan`, of one read, reads for each of `rows` is held here.
@@ -279,15 +329,18 @@ impl Reused {
             premises.push(premise);
         };
         let tie = premises.len() - 1;
+        let tied = subject(&premises[tie]).is_some_and(|name| found_by(&premises[..tie], &name));
         premises.extend(own);
         premises.extend(left);
         Some(Reused {
             premises,
             tie,
+            tied,
             scope: scope.clone(),
             by,
             asked: 0,
             ask: ASKED,
+            many: MANY,
             way: Way::Planned,
         })
     }
@@ -299,6 +352,7 @@ impl Reused {
         split: &SplitRule,
         plan: &Conjunction,
         partials: Vec<Match>,
+        ahead: Ahead,
         room: &Room,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -309,7 +363,7 @@ impl Reused {
         let mut next = Vec::new();
         for partial in partials {
             if matches!(self.way, Way::Planned) {
-                let choice = self.choose(split, plan, room, env, descent);
+                let choice = self.choose(split, plan, ahead, room, env, descent);
                 if let Some(way) = Box::pin(choice).await? {
                     self.way = way;
                 }
@@ -383,6 +437,7 @@ impl Reused {
         &mut self,
         split: &SplitRule,
         plan: &Conjunction,
+        ahead: Ahead,
         room: &Room,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -390,7 +445,8 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
-        if self.asked < self.ask {
+        let many = self.asked + ahead.of(self.asked);
+        if self.asked < self.ask || (self.tied && (self.asked < TELLING || many < self.many)) {
             return Ok(None);
         }
         // Tried again once there are twice the rows.
@@ -419,21 +475,27 @@ impl Reused {
             self.ask = AGAIN.div_ceil(finds.max(1)).max(self.ask);
             return Ok(None);
         }
-        let most = done.min(left);
-        let tie = &self.premises[self.tie];
-        let subject = subject(tie);
-        let subject = subject.as_deref();
-        let same = &self.premises[..self.tie];
-        let found = |name: &str| {
-            same.iter()
-                .any(|it| Needs::of(it).names().any(|own| own == name))
+        self.many = many.saturating_mul(2);
+        let most = match self.tied {
+            true => many.saturating_mul(finds) / PART,
+            false => done,
         };
-        let tied = subject.is_some_and(found);
+        let most = most.min(left);
         // Joined with what each of the others finds for them, and the tie where
         // it is read under them, while that is at hand.
         let mut binds = first.binds.clone();
-        for at in 1..self.tie + usize::from(tied) {
+        for at in 1..self.tie + usize::from(self.tied) {
             let next = one(at, &binds)?;
+            if rows.len() > SAMPLE {
+                let few = &rows[..SAMPLE];
+                if at_hand(&next, few.iter(), env).await == Some(true) {
+                    let share = most.saturating_mul(SAMPLE) / rows.len();
+                    let found = up_to(&next, few.to_vec(), share, env, descent).await?;
+                    if found.is_none() {
+                        return Ok(None);
+                    }
+                }
+            }
             match at_hand(&next, rows.iter(), env).await {
                 None => return Ok(Some(Way::AsPlanned)),
                 Some(false) => return Ok(None),
@@ -445,7 +507,7 @@ impl Reused {
             rows = more;
             binds.absorb(&next.binds);
         }
-        if tied {
+        if self.tied {
             let rest = self.rest(split, &binds)?;
             if rest.as_ref().is_some_and(Conjunction::may_merge) {
                 return Ok(Some(Way::AsPlanned));
@@ -456,11 +518,14 @@ impl Reused {
         }
         // Rows are paired by what they hold, and a read goes by what a value
         // equals: they are paired by one entity alone.
+        let tie = &self.premises[self.tie];
+        let found = |name: &str| found_by(&self.premises[..self.tie], name);
         let needs = Needs::of(tie);
         let mut shared = needs.names().filter(|name| found(name));
         let by = shared.next();
         let one_alone = shared.all(|other| Some(other) == by);
-        let (Some(by), true, true) = (by, one_alone, subject == self.by.name()) else {
+        let (Some(by), true, true) = (by, one_alone, subject(tie).as_deref() == self.by.name())
+        else {
             return Ok(Some(Way::AsPlanned));
         };
         let by = Term::var(by);

@@ -102,7 +102,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 mod carried;
 mod reused;
 use carried::Carried;
-use reused::{Reused, Room};
+use reused::{Ahead, Reused, Room};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -2386,6 +2386,7 @@ async fn join_stages<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    let ahead = stages.ahead;
     // Settled by an earlier row: replay. Every stage was settled then,
     // whatever that row derived, so nothing is left to decide here.
     if !stages.settled.is_empty() {
@@ -2394,7 +2395,7 @@ where
                 Stage::Plan(plan, None) => evaluate_stage(plan, partials, env, descent).await?,
                 Stage::Plan(plan, Some(reused)) => {
                     let room = &stages.room;
-                    Box::pin(reused.join(split, plan, partials, room, env, descent)).await?
+                    Box::pin(reused.join(split, plan, partials, ahead, room, env, descent)).await?
                 }
                 Stage::Lookup(plan, of, rows) => {
                     look_up(plan, of, rows, partials, env, descent).await?
@@ -2477,7 +2478,7 @@ where
                 None => evaluate_stage(&plan, partials, env, descent).await?,
                 Some(reused) => {
                     let room = &stages.room;
-                    Box::pin(reused.join(split, &plan, partials, room, env, descent)).await?
+                    Box::pin(reused.join(split, &plan, partials, ahead, room, env, descent)).await?
                 }
             };
             scope.absorb(&plan.binds);
@@ -2570,6 +2571,8 @@ struct Stages {
     makes: bool,
     /// What the stages may keep, with those of the rules beside it.
     room: Room,
+    /// How many rows the rule has started from, and how many are left.
+    ahead: Ahead,
 }
 
 /// The room the stages of `beside` share, or a new one where there are none.
@@ -3206,6 +3209,7 @@ where
                                     keeping: !making.is_empty(),
                                     makes: making.contains(&split.rule.compiled_identity()),
                                     room: room.clone(),
+                                    ahead: Ahead::default(),
                                 }),
                             &mut turn,
                             env,
@@ -3300,6 +3304,7 @@ where
                     keeping: !making.is_empty(),
                     makes,
                     room: Room::default(),
+                    ahead: Ahead::default(),
                 },
                 turn,
                 env,
@@ -3343,7 +3348,11 @@ where
     // What was derived weighs, and what it may until the rows held already
     // are taken out of it.
     let mut weighs = 0;
-    for row in delta {
+    for (at, row) in delta.iter().enumerate() {
+        stages.ahead = Ahead {
+            started: stages.ahead.started + 1,
+            left: delta.len() - at - 1,
+        };
         let mut matched = match stages.makes {
             true => Match::bounded(),
             false => Match::eager(),
@@ -3708,6 +3717,7 @@ where
                 keeping: true,
                 makes: true,
                 room: Room::default(),
+                ahead: Ahead::default(),
             },
             &mut turn,
             env,
@@ -5403,6 +5413,91 @@ mod tests {
         let pairs = ancestor_pairs(&source, query_terms()).await?;
         assert_eq!(pairs.len(), families * 3, "each pair of a chain of three");
         Ok((source.selects(), source.streamed()))
+    }
+
+    /// To join the things of a kind with all that each links to pays for many
+    /// rows alone. A few read what each asks for, as a rule did before anything
+    /// was kept, and not beside it what is then given up. Many take less than a
+    /// quarter of that. Where the links are far more than the rows ask for, the
+    /// try costs little of what the rows do.
+    #[dialog_common::test]
+    async fn it_joins_all_links_for_many_rows_and_not_for_few() -> anyhow::Result<()> {
+        // For one row, with nothing tried.
+        let (of, links) = (100, 12);
+        let one = read_by_links(of, links, 1).await?;
+        for rows in [2, 3, 5, 10, 15] {
+            let read = read_by_links(of, links, rows).await?;
+            assert!(read <= rows * one, "{rows} rows: {read}, and one {one}");
+        }
+        let read = read_by_links(of, links, 300).await?;
+        assert!(read < 300 * one / 4, "300 rows: {read}, and one {one}");
+
+        let (of, links) = (20, 600);
+        let one = read_by_links(of, links, 1).await?;
+        let read = read_by_links(of, links, 100).await?;
+        assert!(
+            read <= 100 * one * 3 / 2,
+            "too many links: {read}, and one {one}"
+        );
+        Ok(())
+    }
+
+    /// The facts it takes to go on from `rows` things to those of the kind that
+    /// link to each: `of` are of it, and each links to `links`.
+    async fn read_by_links(of: usize, links: usize, rows: usize) -> anyhow::Result<usize> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let named = |name: &str, at: usize| -> Entity {
+            format!("id:{name}-{at}").parse().expect("an entity")
+        };
+        let mut seed = branch.transaction();
+        for hub in 0..of {
+            let kind = "known".to_string();
+            seed = seed.assert(the!("family/kind").of(named("hub", hub)).is(kind));
+            for at in 0..links {
+                let thing = named("thing", hub * links + at);
+                seed = seed.assert(the!("family/link").of(named("hub", hub)).is(thing));
+            }
+        }
+        for at in 0..rows {
+            let thing = named("thing", at * 7 % (of * links));
+            seed = seed.assert(the!("family/parent").of(named("row", at)).is(thing));
+        }
+        seed.commit().publish().perform(&operator).await?;
+
+        let concept = ancestor_concept();
+        let mut registry = RuleRegistry::new();
+        let mut rules = ancestor_rules(&concept);
+        rules.pop().expect("the step, written here with the kind");
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::var("this"));
+        terms.insert("ancestor".to_string(), Term::<Any>::var("p"));
+        let read = |the, is: Term<Any>| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("ancestor"),
+                is,
+                Term::blank(),
+                Some(Cardinality::Many),
+            ))))
+        };
+        let premises = vec![
+            read(the!("family/link"), Term::var("p")),
+            read(the!("family/kind"), Term::constant("known".to_string())),
+            Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: concept.clone(),
+            })),
+        ];
+        rules.push(DeductiveRule::new(concept.clone(), premises)?);
+        for rule in rules {
+            registry.register(rule)?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry);
+        let pairs = ancestor_pairs(&source, query_terms()).await?;
+        assert_eq!(pairs.len(), rows * 2, "each row, and what it leads to");
+        Ok(source.streamed())
     }
 
     /// How many held rows one link more and one link fewer read, and how many
