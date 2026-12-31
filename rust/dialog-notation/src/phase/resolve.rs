@@ -1575,11 +1575,14 @@ fn mistyped(
 /// The refusal of `write`, whose value picks one of several, `(max ?v)` or
 /// `(max {:key ?k :value ?v} :by ?v)`, where `types` binds a variable of it to
 /// what its claim holds none of: whichever is picked is dropped, so the rule
-/// would conclude nothing (#2460).
+/// would conclude nothing (#2460). A number of another type is refused as the
+/// rule with no pick refuses it: the claim reads what is picked as its own
+/// type, 2.9 as the `integer` 2, so the rule would conclude another number
+/// (#2758).
 ///
-/// Only what never fits is refused. The type is asked of the one picked
-/// ([`picking`]), so a value that may fit, a number read as another type of
-/// number or one of the cases of a listing, is concluded where it does.
+/// The type is asked of the one picked ([`picking`]), so a value that may fit,
+/// one read as `any` or one of the cases of a listing, is concluded where it
+/// does.
 fn mispicked(
     write: &str,
     value: &Syntax,
@@ -1593,11 +1596,7 @@ fn mispicked(
             return None;
         };
         let bound = super::view::unfit(&declared, types.get(name)?)?;
-        let number = |word: &str| super::claim::number(word) || word == "a number";
         let declared = declared.form().to_string();
-        if number(&bound) && number(&declared) {
-            return None;
-        }
         let misfit = crate::Mistyped {
             write: write.to_string(),
             variable: format!("?{name}"),
