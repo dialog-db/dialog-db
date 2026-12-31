@@ -1065,6 +1065,7 @@ Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
 - A symbol stored under a relation of entities by a forgotten colon is still
   there, and still no read of an entity finds it. `(retract (list:1
   :shop/store 'shop/corner))` takes it back.
+
 ### Breaking: a rule writes a name with no star with one value
 
 [#2744](https://github.com/dialog-db/dialog-db/pull/2744).
