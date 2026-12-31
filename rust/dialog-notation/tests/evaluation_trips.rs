@@ -869,17 +869,28 @@ async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
 /// [`it_waits_no_longer_for_the_claims_of_a_primitive_rule`] counts over.
 const CALLED: [&str; 10] = ["k", "a", "b", "c", "f", "m", "p", "t", "x", "z"];
 
-/// The most rules of [`primitive_rules`] wait for, all of [`CALLED`] together:
-/// over each of [`OVER`] and over three layers with reads ahead, on a replica that holds nothing, on one that read other
-/// claims, and evaluated again.
-const RULE_WAITS: [(&str, [[u128; 3]; 4]); 2] = [
+/// The most rules of [`primitive_rules`] wait for, all of [`CALLED`] together,
+/// and the most one of them does: over each of [`OVER`] and over three layers
+/// with reads ahead, on a replica that holds nothing, on one that read other
+/// claims, and evaluated again. Counted at 54529e146, with no room on top.
+const RULE_WAITS: [(&str, [[(u128, u128); 3]; 4]); 2] = [
     (
         "a primitive rule and a name",
-        [[83, 62, 0], [74, 53, 3], [113, 62, 0], [104, 53, 3]],
+        [
+            [(84, 10), (47, 6), (0, 0)],
+            [(84, 10), (47, 6), (3, 1)],
+            [(106, 12), (37, 5), (0, 0)],
+            [(106, 12), (37, 5), (3, 1)],
+        ],
     ),
     (
         "a primitive rule",
-        [[87, 63, 0], [77, 53, 0], [107, 53, 0], [97, 43, 0]],
+        [
+            [(79, 9), (48, 6), (0, 0)],
+            [(79, 9), (48, 6), (0, 0)],
+            [(101, 11), (38, 5), (0, 0)],
+            [(101, 11), (38, 5), (0, 0)],
+        ],
     ),
 ];
 
@@ -893,7 +904,7 @@ async fn it_waits_no_longer_for_the_claims_of_a_primitive_rule() -> Result<()> {
     let mut over = Vec::new();
     let three_ahead = (3, true);
     for (way, (layers, ahead)) in OVER.into_iter().chain([three_ahead]).enumerate() {
-        let mut sums = [[(0, 0); 3]; 2];
+        let mut sums = [[(0, 0, 0); 3]; 2];
         for of in CALLED {
             for ((_, text), sums) in primitive_rules().iter().zip(&mut sums) {
                 for (before, sum) in [Before::Nothing, Before::Names, Before::Again]
@@ -904,14 +915,17 @@ async fn it_waits_no_longer_for_the_claims_of_a_primitive_rule() -> Result<()> {
                     let all = Claims::All;
                     let cost = cost_of(of, all, before, text, names, layers, ahead).await?;
                     sum.0 += cost.trips;
-                    sum.1 += cost.requests;
+                    sum.1 = cost.trips.max(sum.1);
+                    // Seen with `--nocapture`.
+                    sum.2 += cost.requests;
                 }
             }
         }
         for ((name, most), sums) in RULE_WAITS.iter().zip(sums) {
-            // Seen with `--nocapture`.
             println!("{layers} layers, ahead {ahead}, {name}: {sums:?}");
-            if (sums.iter().zip(most[way])).any(|((trips, _), most)| *trips > most) {
+            let dear =
+                |(sum, most): (&(u128, u128, u64), (u128, u128))| sum.0 > most.0 || sum.1 > most.1;
+            if sums.iter().zip(most[way]).any(dear) {
                 over.push((layers, ahead, name, sums, most[way]));
             }
         }

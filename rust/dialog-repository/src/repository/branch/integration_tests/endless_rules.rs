@@ -17,10 +17,11 @@ const THINGS: usize = 400;
 /// these names.
 const NAMES: [&str; 10] = ["thing", "a", "b", "c", "f", "k", "m", "p", "t", "x"];
 
-/// The most round trips of the first reads, over all [`NAMES`]: of what the rules
+/// The most round trips of the first reads, over all [`NAMES`] and in one of
+/// them, counted at 54529e146 with no room on top: of what the rules
 /// leave aside, of the counts of an endless rule, judging included, and of the
 /// counts of one that ends, which reads `n/more` as well.
-const TRIPS: [usize; 3] = [40, 32, 61];
+const TRIPS: [(usize, usize); 3] = [(40, 4), (32, 4), (61, 10)];
 
 /// What every key and identifier of these branches derives from. Where a tree
 /// is cut follows them, and with it how many trips a read of it takes: over
@@ -171,7 +172,7 @@ async fn fetched(s3: &S3Address, of: &str, endless: bool, the: &str) -> Result<[
 /// `it_judges_no_more_for_a_change_the_recursion_does_not_read`.
 #[dialog_common::test]
 async fn it_fetches_for_judging_what_the_recursion_reads(s3: S3Address) -> Result<()> {
-    let mut trips = [0; 3];
+    let mut trips = [(0, 0); 3];
     for of in NAMES {
         let aside = fetched(&s3, of, true, "user/name").await?;
         let beside_ending = fetched(&s3, of, false, "user/name").await?;
@@ -184,12 +185,16 @@ async fn it_fetches_for_judging_what_the_recursion_reads(s3: S3Address) -> Resul
         }
         assert_eq!(aside[0].1, beside_ending[0].1, "rounds of a read aside");
         for (sum, found) in trips.iter_mut().zip([aside, judged, ending]) {
-            *sum += found[0].1;
+            sum.0 += found[0].1;
+            sum.1 = found[0].1.max(sum.1);
         }
     }
     println!("TRIPS {trips:?}");
     for (read, most) in trips.iter().zip(TRIPS) {
-        assert!(*read <= most, "{trips:?} for {TRIPS:?}");
+        assert!(
+            read.0 <= most.0 && read.1 <= most.1,
+            "{trips:?} for {TRIPS:?}"
+        );
     }
     Ok(())
 }
