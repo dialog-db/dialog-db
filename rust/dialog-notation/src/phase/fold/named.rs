@@ -113,6 +113,23 @@ pub(super) fn told(
             return Err((*at, Error::Twofold(first, again)));
         }
     }
+    // What the head's names have one value of is no more to choose from.
+    let one_already = |of: &str| all.iter().find(|(_, one)| one.name == of);
+    for (at, one) in &all {
+        if one_already(&one.of).is_some() {
+            return Err((*at, one_of_all(written[*at], &one.of)));
+        }
+    }
+    for head in heads {
+        let value = fact_parts(head).map(|(_, _, value)| value);
+        let word = value.as_ref().and_then(Syntax::applies);
+        let of = value.as_ref().zip(word);
+        if let Some(Syntax::Variable(of)) = of.and_then(|(value, word)| wrapped(value, word))
+            && let Some((at, _)) = one_already(of)
+        {
+            return Err((*at, one_of_all(head, of)));
+        }
+    }
     let read = |name: &str| {
         let mut others = written
             .iter()
@@ -195,6 +212,15 @@ pub(super) fn told(
     }
     premises.sort_by_key(|(at, _)| *at);
     Ok(Some(Told { heads, premises }))
+}
+
+/// The refusal of `gather`, which gathers `of`, a name of all that others find.
+fn one_of_all(gather: &Syntax, of: &str) -> Error {
+    Error::Refused(format!(
+        "{gather} gathers ?{of}, which is one value already, for each value of what the head \
+         names: say ?{of} itself, or conclude ?{of} in a rule of its own, for each of what it is \
+         to be gathered over, and gather what that concludes"
+    ))
 }
 
 /// A count other premises read.
