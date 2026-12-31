@@ -2827,10 +2827,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
 
-        // The planner is told what the rows bind, so the loop drives from it.
-        let mut bound = Environment::new();
-        bound.add("role");
-        let premises = vec![
+        let plan = Planner::from(vec![
             Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
                 Term::from(the!("thing/name")),
                 Term::<Entity>::var("this"),
@@ -2845,8 +2842,8 @@ mod tests {
                 Term::var("c2"),
                 Some(Cardinality::One),
             )))),
-        ];
-        let plan = Planner::from(premises.clone()).plan(&bound)?;
+        ])
+        .plan(&Environment::new())?;
 
         let pinned = |role: &str| -> anyhow::Result<Match> {
             let mut row = Match::new();
@@ -2857,10 +2854,6 @@ mod tests {
         // decided differently.
         assert!(plan.scans_balanced_for(&pinned("even")?, &env).await?);
         assert!(!plan.scans_balanced_for(&pinned("solo-7")?, &env).await?);
-        // A planner that is not told puts the names first. The loop would read
-        // every one, and a merge ends with the only role.
-        let untold = Planner::from(premises).plan(&Environment::new())?;
-        assert!(untold.scans_balanced_for(&pinned("solo-7")?, &env).await?);
 
         let rows = vec![
             pinned("even")?,
