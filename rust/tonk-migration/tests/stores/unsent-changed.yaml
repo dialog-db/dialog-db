@@ -1,0 +1,5 @@
+shortcut!: { this: k:3, key: "changed", command: fancy }
+shortcut!: { this: k:5, key: "put back", command: fancy }
+about!:
+  this: concept:D8ey8dVMDcUgNfCjvVgsVrSpzRhgAHsGdzkie4ghb7Kn
+  text: "after"

@@ -199,6 +199,14 @@ pub(crate) fn names_the_one(fact: &Fact) -> bool {
     opens(fact) || fact.the.to_string() == ROUTED
 }
 
+/// The entity of a definition's `address` in 0.5, and the one of its name
+/// `now`. A name, `:xyz.pets/feed`, is stored as the entity `xyz.pets/feed:`.
+/// One that is none, a peer's, names nothing.
+pub(crate) fn renamed(address: &str, now: &str) -> Option<(Entity, Entity)> {
+    let now = format!("{}:", now.trim_start_matches(':'));
+    Some((address.parse().ok()?, now.parse().ok()?))
+}
+
 /// The facts that name a definition of `space` by its address in 0.5, each
 /// with what it says in 0.6: those with the address as their value, and those
 /// said of it beside its definition, the words that say a command. One that
@@ -210,14 +218,9 @@ pub(crate) async fn naming<E: Reader>(
     env: &E,
 ) -> Result<Vec<(Fact, Fact)>, ReadError> {
     let moved = crate::moved(space);
-    // A name, `:xyz.pets/feed`, is stored as the entity `xyz.pets/feed:`. One
-    // that is none, a peer's, names nothing.
     let moved_to: BTreeMap<Entity, Entity> = moved
         .iter()
-        .filter_map(|(address, now)| {
-            let now = format!("{}:", now.trim_start_matches(':'));
-            Some((address.parse().ok()?, now.parse().ok()?))
-        })
+        .filter_map(|(address, now)| renamed(address, now))
         .collect();
     let own = space.concepts.keys();
     let own = own.filter(|address| !space.library.contains(*address));

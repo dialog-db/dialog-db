@@ -1,0 +1,12 @@
+concept!: &about
+  with:
+    text: { description: What is said of a thing, the: xyz.pets.about/text, as: text }
+    mark: { description: A mark on it, the: xyz.pets.about/mark, as: text }
+---
+shortcut!: { this: k:3, key: "changed", command: feed }
+shortcut!: { this: k:4, key: "taken back", command: feed }
+shortcut!: { this: k:5, key: "put back", command: feed }
+about!:
+  this: concept:D8ey8dVMDcUgNfCjvVgsVrSpzRhgAHsGdzkie4ghb7Kn
+  text: "before"
+  mark: "gone after"
