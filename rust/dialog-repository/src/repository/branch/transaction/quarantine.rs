@@ -13,9 +13,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use anyhow::Result;
-use dialog_corpus::Entity;
+use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
@@ -81,19 +81,17 @@ async fn read(branch: &Branch, operator: &Operator, of: &Entity, name: &str) -> 
     Ok(values)
 }
 
-/// Commits `rule` on `branch`.
+/// Lands `rule` on `branch` as a peer's arrives: a commit that closes the
+/// cycle is refused.
 async fn install<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     rule: DeductiveRule,
 ) -> Result<()> {
-    branch
-        .transaction()
-        .assert(rule)
-        .commit()
-        .publish()
-        .perform(operator)
-        .await?;
+    let mut arriving = Changes::new();
+    rule.assert(&mut arriving);
+    arrive(branch, operator, arriving).await?;
+    branch.refresh(operator).await?;
     Ok(())
 }
 

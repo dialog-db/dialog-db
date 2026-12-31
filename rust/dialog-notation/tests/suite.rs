@@ -64,6 +64,8 @@ mod claim_takes;
 mod claimed_names;
 #[path = "claimed_names_cost.rs"]
 mod claimed_names_cost;
+#[path = "closes_cycle.rs"]
+mod closes_cycle;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
