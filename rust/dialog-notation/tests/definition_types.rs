@@ -9,7 +9,6 @@ use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Checked, Error, Step};
 
-
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
