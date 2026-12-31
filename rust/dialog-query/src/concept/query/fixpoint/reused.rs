@@ -41,11 +41,11 @@ use std::sync::{Arc, Mutex};
 
 /// How many rows a stage joins as it is planned before it asks how many the
 /// read that is the same for each finds: the first has read those blocks.
-const ASKED: usize = 1;
+fn zb(name: &str, or: usize) -> usize { std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or) }
 
 /// How much a stage does again, in rows times what that read finds, before it
 /// keeps any of it. It is some milliseconds.
-const AGAIN: usize = 512;
+fn _again() {}
 
 /// What the stages of one evaluation may keep between them: rows, and bytes of
 /// text and composites. A peer writes the rules, and there may be many.
@@ -62,7 +62,7 @@ impl Default for Room {
     fn default() -> Self {
         let Limit { joined, weight, .. } = Limit::kept();
         Room(Arc::new(Mutex::new(Left {
-            rows: joined,
+            rows: zb("ZROOM", joined),
             weight,
         })))
     }
@@ -157,6 +157,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if super::super::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -206,7 +207,7 @@ impl Reused {
             by,
             asked: 0,
             finds: None,
-            again: AGAIN,
+            again: zb("ZAGAIN", 512),
             way: Way::Planned,
         })
     }
@@ -229,6 +230,8 @@ impl Reused {
         for partial in partials {
             if matches!(self.way, Way::Planned) {
                 Box::pin(self.choose(split, plan, &partial, room, env, descent)).await?;
+                let way = match &self.way { Way::Planned => 0, Way::AsPlanned => 1, Way::Tied(..) => 2, Way::Among(..) => 3 };
+                if way > 0 { super::super::ZB_WAYS[way].fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
             }
             // Each is on the heap: a stage may read a recursion that reads another,
             // and what is polled for one is on the stack under the next.
@@ -269,7 +272,7 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
-        if self.asked < ASKED {
+        if self.asked < zb("ZASKED", 1) {
             return Ok(());
         }
         let finds = match self.finds {
@@ -305,6 +308,7 @@ impl Reused {
             self.way = Way::AsPlanned;
             return Ok(());
         }
+        if std::env::var("ZWAY").is_ok() { println!("ZK finds={finds} asked={} tie={} by={:?}\n   plan {:?}\n   tied {:?}", self.asked, self.tie, self.by.name(), plan.steps.iter().map(|it| format!("{}", it.as_premise())).collect::<Vec<_>>(), tied.steps.iter().map(|it| format!("{}", it.as_premise())).collect::<Vec<_>>()); }
         let found = self.keep(&tied, &self.by, Some(done), room, env, descent);
         self.way = match found.await? {
             Some(Found::Rows(rows, binds)) => Way::Tied(rows, self.rest(split, &binds)?),

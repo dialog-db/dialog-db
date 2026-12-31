@@ -2471,7 +2471,7 @@ where
             // refused by the count: that is of its plan alone.
             let mut reused = match stages.makes {
                 true => None,
-                false => Reused::of(&plan, &scope),
+                false => Reused::of(&plan, &scope).map(Box::new),
             };
             partials = match &mut reused {
                 None => evaluate_stage(&plan, partials, env, descent).await?,
@@ -2508,7 +2508,7 @@ where
 /// occurrence's rows (an index into the split's occurrences).
 enum Stage {
     /// A plan, and what of it is the same for each row, if any of it is.
-    Plan(Conjunction, Option<Reused>),
+    Plan(Conjunction, Option<Box<Reused>>),
     /// Lookups of what is stored of the entity a variable holds, kept with
     /// their rows by the entity.
     Lookup(Conjunction, Term<Any>, HashMap<Entity, Vec<Match>>),
