@@ -408,7 +408,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {
             forms.push(format!(
-                "(rule {TITLE} {premise} (assert (?p :out/one ?n)))"
+                "(rule {TITLE} {premise} (assert (?p :out/one* ?n)))"
             ));
         }
         for form in forms {

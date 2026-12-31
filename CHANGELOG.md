@@ -1749,6 +1749,8 @@ written, whose concept says already where it goes.
 
 ### Breaking: a rule that counts or gathers is stored as one
 
+[#2803](https://github.com/dialog-db/dialog-db/pull/2803), for [#2715](https://github.com/dialog-db/dialog-db/issues/2715).
+
 It takes the place of the rules a count was stored as beside the rule that reads it, and of the form a view was stored with, which no release has.
 
 A rule with a `(count ?x)`, a `(distinct ?x)`, a list of rows, or a record that

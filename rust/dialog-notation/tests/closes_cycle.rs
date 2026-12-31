@@ -97,14 +97,14 @@ const NUMBERS: &str = "(concept :t/base :the app.t/base :as natural)\n\
 async fn it_refuses_a_loop_through_an_optional_read() -> Result<()> {
     let one = "(rule (deduce (?t :t/q* ?v)) (?t :t/base _) (?t :t/p (option ?u)) \
                ({:source ?u :fallback 0} coalesce ?v))";
-    let other = "(rule (deduce (?t :t/p (count ?v))) (?t :t/q* ?v))";
+    let other = "(rule (deduce (?t :t/p (count ?v))) (?t :t/base _) (?t :t/q* ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }
 
 /// A fold over what the loop concludes.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_a_fold() -> Result<()> {
-    let one = "(rule (deduce (?t :t/p (count ?v))) (?t :t/q* ?v))";
+    let one = "(rule (deduce (?t :t/p (count ?v))) (?t :t/base _) (?t :t/q* ?v))";
     let other = "(rule (deduce (?t :t/q* ?v)) (?t :t/p ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }

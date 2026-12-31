@@ -217,7 +217,7 @@ fn it_stores_a_view_named_in_full_as_it_did() -> Result<()> {
     assert_eq!(
         stored,
         [(
-            "deduce:1:GL3BGWyJZavbZ6eiMADHeAJd7cyM3DKUCsxow9dYj3Z8".to_string(),
+            "deduce:1:4HeFwWCJQ42RkmyLKkGTgwXBHqSgNa3frSvHXStFBBQ9".to_string(),
             "t.zork/page".to_string()
         )]
     );
@@ -239,7 +239,7 @@ async fn it_draws_a_view_named_in_full_through_a_concept() -> Result<()> {
     let after = notebook.submit(stored).await?.0;
     let new: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
     assert!(
-        matches!(new.as_slice(), [view] if view.contains("(view/html (?p :t.zork/page")),
+        matches!(new.as_slice(), [view] if view.contains("(view/html (?0 :t.zork/page")),
         "{new:?}"
     );
     let drawn = notebook

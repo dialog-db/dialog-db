@@ -355,7 +355,7 @@ const CASES: &[Case] = &[
         "max, min",
         "the greatest of one relation, read by a condition or concluded",
         &[
-            ("(rule (deduce (?t :o/v ?z)) %)", &["(?t :c/tag* (max ?z))"]),
+            ("(rule (deduce (?t :o/v ?z)) %)", &[TAG, "(?z = (max ?g))"]),
             ("(rule (deduce (?t :o/v (max ?g))) %)", &[TAG]),
         ],
     ),
@@ -811,34 +811,6 @@ const CASES: &[Case] = &[
 /// what is seen of them and why.
 const APART: &[(&str, Apart, &str)] = &[
     (
-        "a count in the head or after `=`",
-        apart(24, 1, 1, 1),
-        LATER,
-    ),
-    ("a set in the head or after `=`", apart(12, 1, 1, 1), LATER),
-    (
-        "the greatest in the head or after `=`",
-        apart(12, 1, 1, 1),
-        LATER,
-    ),
-    ("a count and a set in one record", apart(0, 3, 1, 3), STEPS),
-    ("a view with rows in it", apart(0, 2, 1, 2), STEPS),
-    ("a view with a count in it", apart(0, 2, 1, 2), STEPS),
-    ("a list in the order of a value", apart(0, 2, 1, 2), STEPS),
-    ("`2` and `2.0` read as an integer", apart(0, 1, 1, 2), TWICE),
-    ("`2` and `2.0` read as a natural", apart(0, 1, 1, 2), TWICE),
-    ("`2` and `2.0` read as a float", apart(0, 1, 1, 2), TWICE),
-    ("`2` and `2.0` read as any value", apart(0, 1, 1, 2), TWICE),
-    ("`2` and `2.0` compared with", apart(0, 1, 1, 2), TWICE),
-    (
-        "`2` and `2.0` concluded as any value",
-        Apart {
-            answers: 2,
-            ..apart(0, 1, 2, 2)
-        },
-        SPELLED,
-    ),
-    (
         "a number concluded by the map, in its place or tied by `=`",
         apart(0, 1, 2, 2),
         TIED,
@@ -854,22 +826,7 @@ const APART: &[(&str, Apart, &str)] = &[
         TIED,
     ),
     (
-        "an order turned round, `(?n > 3)` and `(3 < ?n)`",
-        apart(0, 1, 2, 2),
-        OPEN,
-    ),
-    (
-        "an order of two values turned round",
-        apart(0, 1, 2, 2),
-        OPEN,
-    ),
-    (
         "a sum with its two parts exchanged",
-        apart(0, 1, 2, 2),
-        OPEN,
-    ),
-    (
-        "the greatest of one relation, read by a condition or concluded",
         apart(0, 1, 2, 2),
         OPEN,
     ),
@@ -901,14 +858,6 @@ const APART: &[(&str, Apart, &str)] = &[
     ),
 ];
 
-/// A spelling that is not built yet: a gather after `=` (#2715).
-const LATER: &str = "not built yet, #2715";
-/// What a rule gathers is a record of its own (#2715).
-const STEPS: &str = "gathered in a record of its own, #2715";
-/// One name, and a body for each way its number is written.
-const TWICE: &str = "one name that holds two bodies, #1045";
-/// The number is concluded as it is written, so the two answer `2` and `2.0`.
-const SPELLED: &str = "stored and answered as the number is written, #1045";
 /// A constant tied by `=` that is not put in the variable's place.
 const TIED: &str = "a constant tied by `=` is kept";
 /// The answers are the same, and the guide does not say that the rules are.
@@ -978,8 +927,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "a count or a set",
-        "(rule (deduce (?t :o/v (count ?g))) (?t :c/tag* ?g))",
-        "(rule (deduce (?t :o/v (distinct ?g))) (?t :c/tag* ?g))",
+        "(rule (deduce (?t :o/v (count ?g))) (?t :c/b _) (?t :c/tag* ?g))",
+        "(rule (deduce (?t :o/v (distinct ?g))) (?t :c/b _) (?t :c/tag* ?g))",
     ),
     (
         "the greatest or the least",
@@ -988,8 +937,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "a count of one or of the other",
-        "(rule (deduce (?u :o/v (count ?t))) (?t :c/to ?u) (?t :c/tag* ?g))",
-        "(rule (deduce (?u :o/v (count ?g))) (?t :c/to ?u) (?t :c/tag* ?g))",
+        "(rule (deduce (?u :o/v (count ?t))) (?u :c/b _) (?t :c/to ?u) (?t :c/tag* ?g))",
+        "(rule (deduce (?u :o/v (count ?g))) (?u :c/b _) (?t :c/to ?u) (?t :c/tag* ?g))",
     ),
     (
         "an `induce` that fires on a command, or on all it reads",
@@ -1367,8 +1316,7 @@ fn it_asks_every_case() {
 async fn it_stores_two_rules_that_look_alike_as_two() -> Result<()> {
     let mut wrong = Vec::new();
     for (what, one, other) in TWO {
-        let mut all = told().await?;
-        let before = held(&all).await?;
+        let all = told().await?;
         let mut names = Vec::new();
         for text in [one, other] {
             match records(&all, text).await {
@@ -1379,10 +1327,16 @@ async fn it_stores_two_rules_that_look_alike_as_two() -> Result<()> {
         if names.len() < 2 {
             continue;
         }
+        // Each in a repository of its own: in one, a later rule whose value has
+        // rows takes the place of the one its relation had.
+        let before = bodies(&all).await?;
+        let mut made = BTreeSet::new();
         for text in [one, other] {
-            all.submit(text).await?;
+            let mut alone = told().await?;
+            alone.submit(text).await?;
+            made.extend(bodies(&alone).await?.difference(&before).cloned());
         }
-        let held = held(&all).await? - before;
+        let held = made.len();
         println!("| {what} | {held} |");
         if names[0] == names[1] || held < 2 {
             wrong.push(format!("{what}: {held} held, {names:?}"));
