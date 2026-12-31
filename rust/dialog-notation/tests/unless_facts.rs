@@ -468,10 +468,12 @@ async fn it_refuses_a_field_that_may_be_missing() -> Result<()> {
     ] {
         for (form, answer) in answered(unless).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
-            assert!(
-                matches!(&error, Some(Ok(Error::Unsupported(_)))),
-                "{form}: {unless}: {error:?}"
-            );
+            // A constant is refused for its mark, wherever it stands.
+            let told = match unless.contains("\"k\"") {
+                true => matches!(&error, Some(Ok(Error::MarksConstant(..)))),
+                false => matches!(&error, Some(Ok(Error::Unsupported(_)))),
+            };
+            assert!(told, "{form}: {unless}: {error:?}");
         }
     }
     Ok(())
