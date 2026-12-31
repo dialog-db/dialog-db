@@ -1,8 +1,8 @@
 diff --git a/rust/dialog-notation/tests/bypassed_records.rs b/rust/dialog-notation/tests/bypassed_records.rs
-index ce854e919..957537c50 100644
+index 892c68750..d6673ebfd 100644
 --- a/rust/dialog-notation/tests/bypassed_records.rs
 +++ b/rust/dialog-notation/tests/bypassed_records.rs
-@@ -235,3 +235,104 @@ async fn it_reports_a_record_that_a_peer_stored_whole() -> Result<()> {
+@@ -252,3 +252,133 @@ async fn it_reports_a_record_that_a_peer_stored_whole() -> Result<()> {
      assert_eq!(bypassed(&mut here).await?, ["list:1"]);
      Ok(())
  }
@@ -105,5 +105,34 @@ index ce854e919..957537c50 100644
 +    here.branch.pull(dialog_repository::Download::MinimalRanges).from(&there.branch).perform(&here.operator).await?;
 +    eprintln!("PEER bypassed {:?}", bypassed(&mut here).await?);
 +    for (read, was) in reads.iter().zip(before) { let now = here.submit(read).await?.0; eprintln!("PEER {} {read}", if now == was { "same" } else { "DIFFERS" }); if now != was { eprintln!("PEER   {was:?}\nPEER   {now:?}"); } }
++    Ok(())
++}
++
++/// Every order of three rules of one relation, told one by one or at once, known or only stored.
++#[dialog_common::test]
++async fn zz_orders() -> Result<()> {
++    let sets: [[&str; 3]; 3] = [
++        [TASK, "(rule (deduce (?t :app/task {:done true :title ?x})) (?t :task/title ?x))", "(rule (deduce (?t :app/task {:done false :title ?x})) (?t :task/status ?x))"],
++        ["(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x))", "(rule (deduce (?t :app/one {:title ?x})) (?t :old/title ?x))", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/status ?x))"],
++        ["(rule (deduce (?t :app/any {:title ?x})) (?t :task/title ?x))", "(rule (deduce (?t :app/any {:title ?x :done ?d})) (?t :task/title ?x) (?t :task/done ?d))", "(rule (deduce (?t :app/any {:note ?x})) (?t :task/note ?x))"],
++    ];
++    let stores = [STORE, r#"(assert (task:1 :app/one {:title "Milk"}))"#, r#"(assert (task:1 :app/any {:title "Milk"}))"#];
++    for (n, (set, store)) in sets.iter().zip(stores).enumerate() {
++        for how in ["known", "at once", "stored", "one stored"] {
++            let mut said_all = std::collections::BTreeMap::new();
++            for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
++                let rules: Vec<&str> = order.iter().map(|at| set[*at]).collect();
++                let mut a = holding(&[MORE]).await?;
++                let text = match how { "at once" => format!("{} {store}", rules.join(" ")), _ => store.to_string() };
++                if how != "at once" { for rule in &rules { a.submit(rule).await?; } }
++                if how == "stored" { a.reopen(&[CONCEPTS, MORE])?; }
++                if how == "one stored" { a.reopen(&[CONCEPTS, MORE, set[1]])?; }
++                let said = told(&a.submit(&text).await?.1);
++                said_all.entry(said).or_insert_with(Vec::new).push(order);
++            }
++            eprintln!("ORD {n} {how}: {} texts", said_all.len());
++            for (said, orders) in &said_all { eprintln!("ORD    {orders:?} {}", said.iter().map(|s| s.replace("None of those is stored by it: who reads one finds nothing, and one saved later may not show in the record. ", "")).collect::<Vec<_>>().join(" | ")); }
++        }
++    }
 +    Ok(())
 +}

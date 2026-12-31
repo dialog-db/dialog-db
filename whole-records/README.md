@@ -9,3 +9,5 @@ Scratch tests of the review, not to be merged. `bypassed_records.patch` is for
   answer before and after they arrive.
 - `zz_tonk`: which warnings tonk's own library gets. The path of its documents,
   parted by a line `====`, is of the machine it was written on.
+- `zz_orders`: three rules of one relation told in each of their six orders,
+  known, in one text, or only stored, and what the warning says.
