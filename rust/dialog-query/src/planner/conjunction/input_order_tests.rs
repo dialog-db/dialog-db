@@ -9,6 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use super::{MergeInput, asked_beside, sorted_on};
 use crate::attribute::{Keyed, Relation, The};
+use crate::concept::query::nesting::Descent;
 use crate::corpus::Type;
 use crate::optional::OptionalAttributeQuery;
 use crate::planner::{Plan, Planner};
@@ -904,7 +905,7 @@ async fn it_reads_an_input_whole_while_the_others_read_on() -> Result<()> {
             waited((0..10).rev().collect(), waits, Arc::default()),
             waited((0..10).collect(), other_waits, read.clone()),
         ];
-        let mut inputs = sorted_on(inputs, &[true, false], "this").await?;
+        let mut inputs = sorted_on(inputs, &[true, false], "this", &Descent::default()).await?;
         let case = format!("{waits} and {other_waits}");
         assert!(meanwhile.contains(&read.load(Ordering::Relaxed)), "{case}");
         let other = Selection::try_vec(inputs.pop().expect("the other")).await?;
