@@ -182,7 +182,7 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
     let mut replicas = Replicas::open(
         &[
             "(concept :c/v :the xyz.c/v :as integer)",
-            "(concept :k/w :the demo.k/w :as integer) (rule (deduce (?x :k/w ?v)) (?x :c/v* (max ?v)))",
+            "(concept :k/w :the demo.k/w :as integer) (rule (deduce (?x :k/w ?v)) (?x :c/v* ?v-each) (?v = (max ?v-each)))",
             "(concept :k/s :the demo.k/s :as integer) (rule (deduce (?x :k/s* ?v)) (?x :c/v* ?v))",
             "(assert (x:1 :c/v* 3)) (assert (x:1 :c/v* 5)) (assert (x:2 :c/v* 7))",
         ],
@@ -202,7 +202,10 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
         .holds(&["(?p :k/w 5)", "(?p :c/v* 3)"], &["x:1"])
         .await?;
     replicas
-        .holds(&["(?p :k/s* (max ?n))", "(?p :c/v* 5)"], &["x:1"])
+        .holds(
+            &["(?p :k/s* ?n-each) (?n = (max ?n-each))", "(?p :c/v* 5)"],
+            &["x:1"],
+        )
         .await
 }
 

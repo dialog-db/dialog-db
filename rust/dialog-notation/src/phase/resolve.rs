@@ -4212,10 +4212,9 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
         source if crate::compile::cells(source).is_some() => Ok(()),
         "count" => Err(Error::Unsupported(format!(
-            "{tree} counts the rows its premises match: a count of rows is a read's term, \
-             `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
-             rule's head, `(rule (deduce (?l :list/size {{:n (count ?t)}})) (?l :list/item* ?t))`, \
-             grouped by the rest of its record"
+            "{tree} counts the rows its premises match: say what is counted, `(?l :list/item* ?t) \
+             (?n = (count ?t))`, or count it in a rule's head, `(rule (deduce (?l :list/size \
+             (count ?t))) (?l :list/item* ?t))`"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
             "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \

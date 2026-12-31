@@ -248,7 +248,6 @@ fn it_shares_the_step_of_two_rules_that_gather_the_same() {
     assert_eq!(concluded(&one), concluded(&other));
 }
 
-/// A gather among what must not hold is refused by a word on what to write.
 /// Two variables a condition of a gather ties are the same whichever is said
 /// first, and whatever they are called: neither side of the `=` is the first.
 #[dialog_common::test]
@@ -307,6 +306,74 @@ fn it_has_one_value_for_what_a_gather_names_once() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A gather that is said twice is one, whatever each calls what it finds, on its
+/// own and inside another gather. One of another group, or of more, is another.
+#[dialog_common::test]
+fn it_says_a_gather_once() -> anyhow::Result<()> {
+    let count = |of: &str, item: &str, gives: &str| {
+        let item_read = read("item", of, item);
+        format!("({{:of {item} :per [{of}] :when #{{{item_read}}}}} dialog/count {gives})")
+    };
+    let canonical = |when: &str, is: &str| definition(&over(when, is)).canonical();
+    let large = |name: &str| format!("({name} dialog/> 1)");
+    let once = canonical(
+        &format!("{} {}", count("?0", "?1", "?3"), large("?3")),
+        "?3",
+    )?;
+    for (one, other) in [("?3", "?4"), ("?4", "?3")] {
+        let (first, again) = (count("?0", "?1", one), count("?0", "?9", other));
+        let twice = canonical(&format!("{first} {again} {}", large(one)), other)?;
+        assert_eq!(twice, once);
+    }
+    let apart = count("?5", "?9", "?4");
+    let when = format!(
+        "{} {} {apart}",
+        read("list", "?0", "?5"),
+        count("?0", "?1", "?3")
+    );
+    assert_eq!(rule(&over(&when, "{:n ?3 :m ?4}")).steps().len(), 1);
+    assert_ne!(
+        canonical(&when, "{:n ?3 :m ?4}")?,
+        canonical(&when, "{:n ?3 :m ?3}")?
+    );
+
+    let rows = |within: &str, row: &str| {
+        let item = read("item", "?0", "?1");
+        let gather = format!(
+            "({{:of {row} :per [?0] :order [?1] :when #{{{item} {within}}}}} dialog/list ?3)"
+        );
+        canonical(&gather, "?3")
+    };
+    let twice = format!("{} {}", count("?1", "?6", "?7"), count("?1", "?8", "?9"));
+    assert_eq!(
+        rows(&twice, "{:n ?7 :m ?9}")?,
+        rows(&count("?1", "?6", "?7"), "{:n ?7 :m ?7}")?
+    );
+    Ok(())
+}
+
+/// The greatest and the least gather as a count does, and the rule finds nothing
+/// where there is none, also where something else says what it is of.
+#[dialog_common::test]
+async fn it_gives_the_greatest_and_the_least() -> anyhow::Result<()> {
+    let item = read("item", "?0", "?1");
+    for (word, wanted) in [("max", "l 3"), ("min", "l 1")] {
+        let gather = format!("({{:of ?1 :per [?0] :when #{{{item}}}}} dialog/{word} ?3)");
+        let form = over(&gather, "?3");
+        let facts = [
+            ("list", "l", "#a"),
+            ("list", "m", "#b"),
+            ("item", "l", "1"),
+            ("item", "l", "3"),
+        ];
+        assert_eq!(answers(&form, &facts).await?, [wanted], "{word}");
+        let one = definition(&form).canonical()?;
+        assert_eq!(Definition::read_canonical(&one)?.canonical()?, one);
+    }
+    Ok(())
+}
+
+/// A gather among what must not hold is refused by a word on what to write.
 #[dialog_common::test]
 fn it_refuses_a_gather_in_an_unless() {
     let count = format!(

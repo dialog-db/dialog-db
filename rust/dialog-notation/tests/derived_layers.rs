@@ -277,7 +277,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
         ),
         (format!("{link} (?y :o/reach@* ?v :in :session)"), "2-8"),
         (
-            format!("{link} (?y :o/reach@* (max ?v) :in :session)"),
+            format!("{link} (?y :o/reach@* ?v-each :in :session) (?v = (max ?v-each))"),
             "2-8",
         ),
         (format!("{link} ({claim} false}})"), "2-8"),
@@ -349,8 +349,14 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             "(?x :o/reach* ?v :in _)".to_string(),
             "1-2 1-3 1-7 2-3 2-7 3-7 3-8",
         ),
-        ("(?x :o/reach* (max ?v))".to_string(), "1-7 2-7 3-7"),
-        ("(?x :o/reach* (max ?v) :in :session)".to_string(), "3-8"),
+        (
+            "(?x :o/reach* ?v-each) (?v = (max ?v-each))".to_string(),
+            "1-7 2-7 3-7",
+        ),
+        (
+            "(?x :o/reach* ?v-each :in :session) (?v = (max ?v-each))".to_string(),
+            "3-8",
+        ),
         (format!("({claim} :is ?v :deduced false}})"), "3-8"),
         (format!("({claim} :is _ :deduced ?v}})"), "3-false"),
     ];
@@ -569,7 +575,7 @@ async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<
              (concept :o/top :the app.o/top :as {:rank integer :name text})
              (rule (deduce (?t :o/score* ?r :in ?l)) (?t :s/score* ?r :in ?l))
              (rule (deduce (?t :o/top {:rank ?r :name ?n} :in ?l))
-               (?t :o/score* (max ?r) :in ?l) (?t :s/name ?n))",
+               (?t :o/score* ?r-each :in ?l) (?r = (max ?r-each)) (?t :s/name ?n))",
         )
         .await?;
     let selects = [

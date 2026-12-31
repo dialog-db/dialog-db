@@ -2904,15 +2904,6 @@ fn shape_as(
                 let named = named.map(|named| named.to_string());
                 Pattern::Term(typed_member(word, named)?)
             }
-            // An aggregator folds the whole value a read gives, or a
-            // field of a concept's head: anywhere else, it is refused.
-            Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
-                return Err(Error::Refused(format!(
-                    "{node} folds where no read's whole value stands: an aggregator is a \
-                     read's term, `(?s :domain/name {node})`, or a field of a rule's head, \
-                     `(rule (deduce (?s :domain/name {{:n {node}}})) …)`"
-                )));
-            }
             Syntax::Application(..) if node.applies() == Some(LIST) => {
                 return Err(Error::Refused(list_in_place(node)));
             }

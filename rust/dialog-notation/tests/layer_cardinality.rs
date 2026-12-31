@@ -204,7 +204,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     let mut rows = notebook
         .submit(&format!(
             "{claims} (concept :todo/top :the app.todo/top :as {{:label text}})
-                      (rule (deduce (?t :todo/top* {{:label ?l}})) (?t :todo/label* (max ?l) :in ?layer))
+                      (rule (deduce (?t :todo/top* {{:label ?l}})) (?t :todo/label* ?l-each :in ?layer) (?l = (max ?l-each)))
              (select (?t :todo/top* {{:label ?l}}))"
         ))
         .await?
@@ -351,7 +351,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
         (
             "(concept :todo/label :the app.todo/label :as text)
              (concept :todo/top :the app.todo/top :as {:title text})
-             (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label* (max ?x) :in ?layer))",
+             (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label* ?x-each :in ?layer) (?x = (max ?x-each)))",
             "x",
         ),
     ] {
@@ -400,7 +400,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         &dialog_notation::Analyzer::new()?,
         "(concept :todo/label :the app.todo/label :as text)
          (concept :todo/top :the app.todo/top :as {:title text})
-         (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label* (max ?x) :in ?layer))",
+         (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label* ?x-each :in ?layer) (?x = (max ?x-each)))",
     );
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(

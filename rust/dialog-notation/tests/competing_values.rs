@@ -92,7 +92,7 @@ async fn it_warns_wherever_the_two_meet() -> Result<()> {
         "(rule (deduce (?s :shop/size (min ?p))) (?i :grocery/shop ?s :grocery/price ?p))",
         "(rule (deduce (?s :shop/size (distinct ?p))) (_ :grocery/shop ?s) (?i :grocery/shop ?s :grocery/price ?p))",
         "(rule (deduce (?s :shop/size ?n)) (?s :shop/name _) (?s :grocery/price* ?each) (?n = (count ?each)))",
-        "(rule (deduce (?s :shop/size ?n)) (?s :grocery/price* (max ?n)))",
+        "(rule (deduce (?s :shop/size ?n)) (?s :grocery/price* ?n-each) (?n = (max ?n-each)))",
     ];
     let stores = [
         STORE,

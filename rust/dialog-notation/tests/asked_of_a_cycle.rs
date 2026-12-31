@@ -55,7 +55,7 @@ const READER: &str = "(rule (deduce (?x :out/in* ?v))
 /// Names the layer: the relation is read as a bare read reads it.
 const CONSTANT: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v :in :memory))";
 /// Picks one value of the relation, from outside its cycle.
-const PICK: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* (max ?v)))";
+const PICK: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))";
 const RELATION: &str = "(select (?x :k/r* ?v))";
 const OUT: &str = "(select (?x :out/in* ?v))";
 const ERRORS: &str =
@@ -111,7 +111,7 @@ const PATHS: [&str; 3] = [HOPS[0], "(n:1 :o/reach* n:3)", HOPS[1]];
 /// theirs (#1563).
 fn asking(relation: &str) -> Vec<String> {
     vec![
-        format!("(?x :d/link* ?y) (?y :o/{relation}* (max ?v))"),
+        format!("(?x :d/link* ?y) (?y :o/{relation}* ?v-each) (?v = (max ?v-each))"),
         format!(
             "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
         ),
@@ -194,7 +194,10 @@ async fn it_accepts_a_member_of_a_cycle_that_asks_for_nothing() -> Result<()> {
         ("(?y :o/reach* ?v :in :memory)", &PATHS),
         ("(?y :o/reach* ?v :in ?l)", &PATHS),
         ("(?y :o/reach* ?v :in :session)", &HOPS),
-        ("(?y :o/reach* (max ?v) :in :session)", &HOPS),
+        (
+            "(?y :o/reach* ?v-each :in :session) (?v = (max ?v-each))",
+            &HOPS,
+        ),
         ("(_ claim-many {:the :app.o/reach :of ?y :is ?v})", &PATHS),
         (
             "(_ claim-many {:the :app.o/reach :of ?y :is ?v :deduced false})",

@@ -212,8 +212,8 @@ pub enum ShapeError {
     Listed(String),
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
-    /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
-    /// ?x is read, a concept electing so in its head, a read of a relation
+    /// accepts and runs: a premise naming the greatest or the least of ?x,
+    /// a concept electing so in its head, a read of a relation
     /// holding one value, a row of a spread: in markup an element a row,
     /// since a page draws each row as an element, and elsewhere the value;
     /// or what the values gather into one, how many there are, `(count
@@ -224,9 +224,9 @@ pub enum ShapeError {
     /// or read `:in _`.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
-         elect the greatest or the least where ?{0} is read of a relation named with a `*`, \
-         `(max ?{0})` or `(min ?{0})` in its place, or in a rule's head, and read what \
-         it concludes; read ?{0} of the \
+         name the greatest or the least of them, `(?one = (max ?{0}))` or `(?one = (min ?{0}))`, \
+         and show that, or conclude it in a rule's head, `(max ?{0})` or `(min ?{0})`; \
+         read ?{0} of the \
          relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
          element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
@@ -244,11 +244,9 @@ pub enum ShapeError {
     #[error(
         "the collection holds one value a key, and ?{0} can take several for one entry of one \
          subject: read ?{0} of a relation named with no `*`, for its last value, or of a \
-         collection named with no `*`, at the key the head writes; elect the greatest or the \
-         least, `(max ?{0})` or `(min ?{0})`, where ?{0} is read of a relation, no collection, \
-         named with a `*`; or gather them in a rule of their own, how many there are, \
-         `(count ?{0})`, or their set, `(distinct ?{0})`, which concludes a relation, and read \
-         that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
+         collection named with no `*`, at the key the head writes; or conclude one of them, \
+         `(max ?{0})` or `(min ?{0})`, how many there are, `(count ?{0})`, or their set, \
+         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
          one value a layer: bind the layer by another premise to read that layer's, or read it \
          `:in _` for one value elected across every layer"
     )]

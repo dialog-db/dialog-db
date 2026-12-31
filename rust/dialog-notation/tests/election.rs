@@ -789,8 +789,8 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 (view/html (?b :board/top-page [:p ?y]) (?b :board/top {{:best ?y}}))
 (concept :board/every :the app.board/every :as {{:best any}})
 (rule (deduce (?b :board/every {{:best [... (distinct ?x)]}})) (?b :board/name _) (?b :board/score* ?x))
-(rule (deduce (?b :board/high {{:best ?x}})) (?b :board/name _) (?b :board/score* (max ?x)))
-(view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* (max ?x)))"
+(rule (deduce (?b :board/high {{:best ?x}})) (?b :board/name _) (?b :board/score* ?x-each) (?x = (max ?x-each)))
+(view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* ?x-each) (?x = (max ?x-each)))"
     ))
     .await?;
     let top = replica
@@ -846,7 +846,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
     Ok(())
 }
 
-/// A read electing in its term, `(?b :board/score* (max ?x))`, asked by
+/// A read electing in its term, `(?b :board/score* ?x-each) (?x = (max ?x-each))`, asked by
 /// a select or read by a rule or a concept rather than a view (V1,
 /// 043dd7687): one value a subject, the greatest or the least of the
 /// relation's values of it, the subject a constant or in the answer; a
@@ -864,9 +864,9 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
 (concept :board/high :the app.board/high :as {:best integer})
 (concept :board/low :the app.board/low :as {:best integer})
 (concept :board/peak :the app.board/peak :as {:best integer})
-(rule (deduce (?b :board/peak {:best ?x})) (?b :board/score* (max ?x)))
-(rule (deduce (?b :board/high {:best ?x})) (?b :board/score* (max ?x)))
-(rule (deduce (?b :board/low {:best ?x})) (?b :board/score* (min ?x)))
+(rule (deduce (?b :board/peak {:best ?x})) (?b :board/score* ?x-each) (?x = (max ?x-each)))
+(rule (deduce (?b :board/high {:best ?x})) (?b :board/score* ?x-each) (?x = (max ?x-each)))
+(rule (deduce (?b :board/low {:best ?x})) (?b :board/score* ?x-each) (?x = (min ?x-each)))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))
 (assert (b:2 :board/score* 2))
@@ -2497,12 +2497,12 @@ const FOLDED: &str = r#"
 (concept :board/set :the app.board/set :as any)
 (rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))
 (concept :board/peak :the app.board/peak :as integer)
-(rule (deduce (?b :board/peak ?x)) (?b :board/score* (max ?x)))
+(rule (deduce (?b :board/peak ?x)) (?b :board/score* ?x-each) (?x = (max ?x-each)))
 (concept :board/edge :the app.board/edge :as {:low integer})
-(rule (deduce (?b :board/edge {:low ?x})) (?b :board/score* (min ?x)))
+(rule (deduce (?b :board/edge {:low ?x})) (?b :board/score* ?x-each) (?x = (min ?x-each)))
 (concept :board/tally-page :the app.board/tally-page :as {:html any})
 (view/html (?b :board/tally-page ?h)
-  (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?b :board/score* (max ?x))
+  (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?b :board/score* ?x-each) (?x = (max ?x-each))
   (?h = [:p ?m " " ?n " " ?x]))
 (concept :board/count-page :the app.board/count-page :as {:html any})
 (view/html (?b :board/count-page ?h)

@@ -316,7 +316,7 @@ async fn it_follows_a_member_read_as_absent_or_optional() -> Result<()> {
 /// row the first led to, though nothing was retracted.
 #[dialog_common::test]
 async fn it_replaces_the_row_of_a_member_of_one_value() -> Result<()> {
-    let rules = "(rule (deduce (?a :h/one ?x)) (?a :n/u* (max ?x)))
+    let rules = "(rule (deduce (?a :h/one ?x)) (?a :n/u* ?x-each) (?x = (max ?x-each)))
 (rule (deduce (?a :h/r* ?x)) (?a :h/one ?x))";
     let next = "(assert (n:3 :n/next* n:2))";
     let (one, two) = ("(assert (n:2 :n/u* 1))", "(assert (n:2 :n/u* 2))");
@@ -448,8 +448,8 @@ async fn generated(claims: &str, space: &str, numbers: &[&str]) -> Result<()> {
             "(rule (deduce (?a :h/i* ?x)) (?a :n/u* ?x) (unless (?a :n/v* ?x)))",
             "(rule (deduce (?a :h/j* ?x)) (?a :n/v* ?x))",
             "(rule (deduce (?a :h/j* ?x)) (?a :n/v* ?x) (unless (?a :n/to* _)))",
-            "(rule (deduce (?a :h/one ?x)) (?a :n/u* (max ?x)))",
-            "(rule (deduce (?a :h/one ?x)) (?a :h/j* (min ?x)))",
+            "(rule (deduce (?a :h/one ?x)) (?a :n/u* ?x-each) (?x = (max ?x-each)))",
+            "(rule (deduce (?a :h/one ?x)) (?a :h/j* ?x-each) (?x = (min ?x-each)))",
             "(rule (deduce (?a :h/k* ?x)) (?a :n/v* ?x))",
             "(rule (deduce (?a :h/k* ?x)) (?a :n/to* ?b) (?b :h/k* ?x))",
         ];

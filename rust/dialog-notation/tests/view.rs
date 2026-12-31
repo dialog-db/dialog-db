@@ -2032,12 +2032,12 @@ const ELECTED: &str = r#"
     (concept :todo/least :the app.todo/least :as {:html any})
     (view/html (?t :todo/least ?line)
       (?t :todo/title ?title)
-      (?t :todo/label* (min ?label))
+      (?t :todo/label* ?label-each) (?label = (min ?label-each))
       (?line = [:li ?title [:em ?label]]))
     (concept :todo/greatest :the app.todo/greatest :as {:html any})
     (view/html (?t :todo/greatest ?line)
       (?t :todo/title ?title)
-      (?t :todo/label* (max ?label))
+      (?t :todo/label* ?label-each) (?label = (max ?label-each))
       (?line = [:li ?title [:em ?label]]))"#;
 
 /// Three labels, and the view `asked` drawn over them; then a fourth,
@@ -3877,9 +3877,10 @@ async fn it_compares_a_row_with_what_the_page_determines() -> Result<()> {
     Ok(())
 }
 
-/// The entries of a keyed list hold the page's one author, so the list
-/// stands for the author, and a second way of its row to the author is the
-/// list's: the row stands, whether the page writes the author or not.
+/// The entries of a keyed list hold the page's one author. Where the page does
+/// not write the author, a second way of the list's row to the author leads to
+/// the entries alone: the row stands without it. Where the page writes the
+/// author, the way is one between two things written, and has to hold.
 #[dialog_common::test]
 async fn it_keeps_a_row_whose_entries_hold_what_the_page_determines() -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
@@ -3899,7 +3900,12 @@ async fn it_keeps_a_row_whose_entries_hold_what_the_page_determines() -> Result<
         let view = format!(
             "(?view = [:main {writes} [:ul ... (distinct [:li ?m [:ol ... {{?k [:li ?t]}}]])]])"
         );
-        let rows = "<li>m:1<ol><li>t</li></ol></li><li>m:2<ol></ol></li>";
+        let empty = if writes.is_empty() {
+            "<li>m:2<ol></ol></li>"
+        } else {
+            ""
+        };
+        let rows = format!("<li>m:1<ol><li>t</li></ol></li>{empty}");
         let drawn = format!("<main>{own}<ul>{rows}</ul></main>");
         finds_in(facts, &[&read[..], &[&view]].concat(), &drawn).await?;
     }
@@ -3954,7 +3960,11 @@ async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
             format!("(?view = [:main ... {{{key} [:li {name} ... (distinct [:b ?t])]}}])"),
         ];
         let read: Vec<&str> = read.iter().map(String::as_str).collect();
-        finds_in(facts, &read, "<main><li>one</li></main>").await?;
+        // What an entry is by has to be there: it leads from the entry to the
+        // room that holds it, and to no tag alone.
+        finds_in(facts, &read, "<main></main>").await?;
+        let by = format!("{facts} (assert (m:1 :s/by r:1))");
+        finds_in(&by, &read, "<main><li>one</li></main>").await?;
     }
     Ok(())
 }

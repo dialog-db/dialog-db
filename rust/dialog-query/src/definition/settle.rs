@@ -3,7 +3,7 @@
 //! author chose.
 
 use super::canonical::blanked;
-use super::given::{once_said, picked_once};
+use super::given::{gathered_once, once_said, picked_once};
 use super::lower::given_by_name;
 use super::once::once;
 use super::tie::untied;
@@ -27,6 +27,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         }
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
+    gathered_once(when, &mut writes);
     untied(when, &mut writes)?;
     once_said(when, &mut writes);
     for held in when.iter_mut() {
@@ -328,11 +329,15 @@ fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
     if let Layer::Variable(name) = &write.layer {
         names.insert(name.clone());
     }
-    let mut each = |term: &mut Term| {
+    terms_of_write(write, &mut |term| {
         if let Term::Variable { name, .. } = term {
             names.insert(name.clone());
         }
-    };
+    });
+}
+
+/// `each` of the terms of `write`.
+pub(super) fn terms_of_write(write: &mut Write, each: &mut dyn FnMut(&mut Term)) {
     if let The::Entry { name, .. } = &mut write.the {
         each(name);
     }

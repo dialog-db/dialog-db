@@ -942,8 +942,9 @@ What this changes for you:
   the message shows the condition to add. It answered for the shops with an item,
   and gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
   nothing, as before.
-- A count or a set that a condition reads is named by `=`, and the word means the
-  same in a head and in a condition: `?x` is what is counted.
+- What a condition reads of a count, a set, the greatest or the least is named by
+  `=`, and the word means the same in a head and in a condition: `?x` is what is
+  counted.
 
   ```clj
   (rule (deduce (?shop :shop/busy true))
@@ -954,9 +955,9 @@ What this changes for you:
   ```
 
   It is grouped by everything else the head names. `(?shop :shop/item* (count
-  ?n))`, where `?n` was the number, is refused, and the message shows the new
-  form; so is `(distinct ?s)` there, also in the conditions of a rule about syntax
-  and under `unless`. The first fact of a `select` still takes it. A rule that
+  ?n))`, where `?n` was the number, means nothing any more, as `(?shop :shop/item*
+  (boo ?n))` does, and neither do `(distinct ?n)`, `(max ?n)` and `(min ?n)` there.
+  The first fact of a `select` still takes them. A rule that
   writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
   condition can't set the number beside one of the things counted, `(?n > ?at)`,
   and one read for several variables at once is concluded by a rule of its own.

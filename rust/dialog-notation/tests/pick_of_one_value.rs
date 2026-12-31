@@ -25,7 +25,7 @@ const CLAIMS: &str = "(concept :k/r :the mx.k/r :as integer)
     (concept :o/m :the mx.o/m :as integer)
     (concept :o/page :the mx.o/page :as {:html any})
     (concept :k/one :the mx.k/one :as {:v integer})
-    (rule (deduce (?x :k/one {:v ?v})) (?x :k/s* (max ?v)))";
+    (rule (deduce (?x :k/one {:v ?v})) (?x :k/s* ?v-each) (?v = (max ?v-each)))";
 
 /// Every form that holds a premise, with `premise` in it, which binds
 /// `?v` of `?x`.
@@ -132,7 +132,7 @@ fn stored_before() -> Result<DeductiveRule> {
         &Analyzer::new()?,
         "(concept :k/r :the mx.k/r :as integer)
          (concept :o/m :the mx.o/m :as integer)
-         (rule (deduce (?x :o/m* ?v)) (?x :k/r* (max ?v)))",
+         (rule (deduce (?x :o/m* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))",
     );
     checked
         .steps()

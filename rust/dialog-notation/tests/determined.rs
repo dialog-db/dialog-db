@@ -720,14 +720,14 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
             "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "`(max ?t)`",
             "",
-            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* (max ?t)))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t-each) (?t = (max ?t-each)))",
             r#"(n:1 :k/s {"w" 9})"#,
         ),
         (
             "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "`(min ?t)`",
             "",
-            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* (min ?t)))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t-each) (?t = (min ?t-each)))",
             r#"(n:1 :k/s {"w" 7})"#,
         ),
         (

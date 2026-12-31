@@ -155,7 +155,7 @@ async fn picks_live<E: Writer>(mut notebook: Notebook<E>, select: &str) -> Resul
             notebook
                 .submit(&format!(
                     "{CLAIMS} (rule (deduce (?x :k/r* ?v)) (?x :c/n* ?v)) {}
-                     (rule (deduce (?x :out/any* ?v)) (?x :k/r* (max ?v)))",
+                     (rule (deduce (?x :out/any* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))",
                     DEFINITIONS[1].0
                 ))
                 .await?;

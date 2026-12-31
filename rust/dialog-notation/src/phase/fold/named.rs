@@ -1,9 +1,11 @@
-//! A count or a set a premise names: `(?n = (count ?t))` binds `?n` to how
-//! many `?t` the other premises find, and `(?s = (distinct ?t))` to the set
-//! of them, for each value of what the head names beside it.
+//! What a premise names of all that others find: `(?n = (count ?t))` binds
+//! `?n` to how many `?t` they find, `(?s = (distinct ?t))` binds `?s` to the
+//! set of them, and `(?m = (max ?t))` and `(?m = (min ?t))` bind `?m` to the
+//! greatest and the least, for each value of what the head names beside it.
 //!
 //! What leads only to `?t` may find nothing, and then `?n` is `0` and `?s`
-//! `#{}` ([`crate::view::shape::branches`]).
+//! `#{}` ([`crate::view::shape::branches`]). There is no greatest of nothing,
+//! and the rule finds nothing there.
 //!
 //! Where no other premise reads `?n`, the rule is the one that says `(count
 //! ?t)` in its head. Where one does, `(?n > 3)`, the count is a fold of its
@@ -11,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Folding, Lifted, no_number, placed, renamed};
+use super::{Folding, HEAD_FOLDS, Lifted, no_number, placed, renamed};
 use crate::Error;
 use crate::phase::claim::Relations;
 use crate::phase::{fact_parts, formula_parts, wrapped};
@@ -24,10 +26,17 @@ use crate::view::shape::spread::Gather;
 pub(crate) struct Named {
     /// The variable it names it by.
     pub name: String,
-    /// `count` or `distinct`.
+    /// `count`, `distinct`, `max` or `min`.
     pub word: &'static str,
     /// What is gathered.
     pub of: String,
+}
+
+impl Named {
+    /// Whether it is one of what is gathered, and none of nothing.
+    fn elects(&self) -> bool {
+        HEAD_FOLDS.contains(&self.word)
+    }
 }
 
 /// What `premise` names, `(?n = (count ?t))`, either way round.
@@ -41,7 +50,12 @@ pub(crate) fn names_a_gather(premise: &Syntax) -> Option<Named> {
     }) else {
         return None;
     };
-    let word = Gather::of(&Gather::written(gather)?)?.word();
+    let word = match Gather::written(gather) {
+        Some(node) => Gather::of(&node)?.word(),
+        None => HEAD_FOLDS
+            .into_iter()
+            .find(|word| wrapped(gather, word).is_some())?,
+    };
     let Some(Syntax::Variable(of)) = wrapped(gather, word) else {
         return None;
     };
@@ -74,11 +88,13 @@ pub(super) struct Told {
 
 /// `premises`, of a form that concludes `heads`, without those that name what
 /// they gather. `writes` says that the form is no deduction, so its heads
-/// gather nothing.
+/// gather nothing, and `whole` that a head elects a record by its whole value,
+/// `(max {:n ?t} :by ?t)`, and by no field of it.
 pub(super) fn told(
     heads: &[Syntax],
     written: &[&Syntax],
     writes: bool,
+    whole: bool,
     relations: &Relations,
     lifted: &mut Lifted,
 ) -> Result<Option<Told>, (usize, Error)> {
@@ -104,13 +120,18 @@ pub(super) fn told(
         others.any(|premise| super::names(premise).iter().any(|held| held == name))
     };
     let (shown, asked): (Vec<_>, Vec<_>) = all.iter().partition(|(_, one)| {
-        !writes && !read(&one.name) && heads.iter().all(|head| shows(head, &one.name))
+        let shown = |head| shows(head, &one.name);
+        let alone = || !one.elects() || elects_alone(heads, &one.name, written);
+        !writes && !read(&one.name) && heads.iter().all(shown) && alone()
     });
     let mut heads = heads.to_vec();
     for (_, one) in &shown {
         let gather = applied(one.word, Syntax::Variable(one.of.clone()));
         for head in &mut heads {
-            *head = placed_in(head, &one.name, &gather);
+            *head = match one.elects() {
+                true => elected_in(head, one, whole),
+                false => placed_in(head, &one.name, &gather),
+            };
         }
     }
     let gathers: BTreeSet<&String> = all.iter().map(|(_, one)| &one.name).collect();
@@ -251,7 +272,7 @@ impl Asked<'_> {
             && let [only] = Vec::from_iter(&hung).as_slice()
             && let read = self.written[**only]
             && matches!(fact_parts(read), Some((Some(Syntax::Constant(_)), ..)))
-            && let Some(read) = of_one_read(read, self.one, &said(word))
+            && let Some(read) = self.read(read)
         {
             return Ok(vec![read]);
         }
@@ -277,7 +298,7 @@ impl Asked<'_> {
             .iter()
             .copied()
             .chain((0..self.written.len()).filter(reads));
-        if !holds.any(|at| gives(&&at)) {
+        if !self.one.elects() && !holds.any(|at| gives(&&at)) {
             let first = hung.iter().find(gives).expect("the group is of these");
             return Err(ShapeError::Unrooted {
                 free: subject.clone(),
@@ -288,7 +309,7 @@ impl Asked<'_> {
         if let [only] = Vec::from_iter(&hung).as_slice()
             && let read = self.written[**only]
             && matches!(fact_parts(read), Some((Some(Syntax::Variable(held)), ..)) if held == subject)
-            && let Some(read) = of_one_read(read, self.one, &said(word))
+            && let Some(read) = self.read(read)
         {
             return Ok(vec![read]);
         }
@@ -334,14 +355,31 @@ impl Asked<'_> {
                 },
             ));
         }
-        Folding {
+        let folding = Folding {
             subject: Syntax::Variable(subject.clone()),
             out: name.clone(),
             word,
             folded: short,
-            grouped: true,
+            grouped: !self.one.elects(),
+        };
+        match folding.grouped {
+            true => folding.group(name, ""),
+            false => Ok(vec![folding.read(name)?]),
         }
-        .group(name, "")
+    }
+
+    /// The one read that says it, `(?l :list/item* (word ?n))`.
+    fn read(&self, read: &Syntax) -> Option<Syntax> {
+        let one = self.one;
+        if !one.elects() {
+            return of_one_read(read, one, &said(one.word));
+        }
+        // A read elects among the values of a relation that holds several.
+        let (_, relation, value) = fact_parts(read)?;
+        let several = relation.as_label().is_some_and(|name| name.ends_with('*'));
+        (several && matches!(value, Syntax::Variable(_)))
+            .then(|| of_one_read(read, one, one.word))
+            .flatten()
     }
 
     /// The premises that read the count.
@@ -377,39 +415,82 @@ impl Asked<'_> {
 
     /// What `known` have one value of, and they themselves, and the premises that
     /// say so, those among `first` before others, each with what it adds.
-    fn determined(&self, mut known: Names, first: &Premises) -> (Names, Vec<(usize, Names)>) {
-        let others = (0..self.written.len()).filter(|at| !first.contains(at));
-        let order: Vec<usize> = first.iter().copied().chain(others).collect();
-        let mut said = Vec::new();
-        loop {
-            let before = known.len();
-            for at in &order {
-                let premise = self.written[*at];
-                if self.names[*at].contains(&self.one.name) {
-                    continue;
-                }
-                let Some((Some(subject), relation, value)) = fact_parts(premise) else {
-                    continue;
-                };
-                let single = relation.as_label().is_some_and(|name| !name.ends_with('*'))
-                    && !matches!(value, Syntax::Map(_));
-                let of_known = super::names(subject)
-                    .iter()
-                    .all(|name| known.contains(name));
-                if single && of_known && crate::phase::applied_layer(premise).is_none() {
-                    let gives: Names = super::names(&value).into_iter().collect();
-                    let gives: Names = gives.difference(&known).cloned().collect();
-                    known.extend(gives.iter().cloned());
-                    if !gives.is_empty() {
-                        said.push((*at, gives));
-                    }
-                }
+    fn determined(&self, known: Names, first: &Premises) -> (Names, Vec<(usize, Names)>) {
+        determined(self.written, &self.one.name, known, first)
+    }
+}
+
+/// [`Asked::determined`] by the premises `written` that don't name `but`.
+fn determined(
+    written: &[&Syntax],
+    but: &str,
+    mut known: Names,
+    first: &Premises,
+) -> (Names, Vec<(usize, Names)>) {
+    let others = (0..written.len()).filter(|at| !first.contains(at));
+    let order: Vec<usize> = first.iter().copied().chain(others).collect();
+    let mut said = Vec::new();
+    loop {
+        let before = known.len();
+        for at in &order {
+            let premise = written[*at];
+            if names_it(premise, but) {
+                continue;
             }
-            if known.len() == before {
-                return (known, said);
+            let Some((Some(subject), relation, value)) = fact_parts(premise) else {
+                continue;
+            };
+            let single = relation.as_label().is_some_and(|name| !name.ends_with('*'))
+                && !matches!(value, Syntax::Map(_));
+            let of_known = super::names(subject)
+                .iter()
+                .all(|name| known.contains(name));
+            if single && of_known && crate::phase::applied_layer(premise).is_none() {
+                let gives: Names = super::names(&value).into_iter().collect();
+                let gives: Names = gives.difference(&known).cloned().collect();
+                known.extend(gives.iter().cloned());
+                if !gives.is_empty() {
+                    said.push((*at, gives));
+                }
             }
         }
+        if known.len() == before {
+            return (known, said);
+        }
     }
+}
+
+/// Whether `name`, the greatest or the least of some, can be said in its place
+/// in `heads`. A head that elects takes all it shows of the one it elects, so
+/// what stands beside `name` there has to be one value of what the head is of.
+fn elects_alone(heads: &[Syntax], name: &str, written: &[&Syntax]) -> bool {
+    let facts = |head: &Syntax| match head.applies() {
+        Some("deduce" | "assert") => (head.operand())
+            .map(|operand| operand.items.clone())
+            .unwrap_or_default(),
+        _ => vec![head.clone()],
+    };
+    let facts: Vec<Syntax> = heads.iter().flat_map(facts).collect();
+    let [head] = facts.as_slice() else {
+        return false;
+    };
+    let Some((Some(subject), _, value)) = fact_parts(head) else {
+        return false;
+    };
+    // A head elects by its whole value or by a field of it.
+    let is = |held: &Syntax| matches!(held, Syntax::Variable(held) if held == name);
+    let field = |value: &Syntax| match value {
+        Syntax::Map(entries) => entries.iter().any(|(_, held)| is(held)),
+        _ => false,
+    };
+    if !is(&value) && !field(&value) {
+        return false;
+    }
+    let shown = super::names(head);
+    let of: Names = super::names(subject).into_iter().collect();
+    let (held, _) = determined(written, name, of, &Premises::new());
+    shown.iter().filter(|held| *held == name).count() == 1
+        && (shown.iter()).all(|shown| shown == name || held.contains(shown))
 }
 
 /// `read`, `(?l :list/item* ?t)`, folded by `word`, `(?l :list/item* (word
@@ -560,7 +641,7 @@ pub(crate) fn as_lowered(rule: Syntax) -> Syntax {
     };
     // The first is the head, where the word means what it always does.
     for premise in operand.items.iter_mut().skip(1) {
-        for word in ["count", "distinct"] {
+        for word in ["count", "distinct", "max", "min"] {
             let gathers = fact_parts(premise)
                 .filter(|(_, _, value)| wrapped(value, word).is_some())
                 .map(|(_, _, value)| value);
@@ -628,6 +709,26 @@ fn shows_in(tree: &Syntax, name: &str) -> bool {
 fn placed_in(head: &Syntax, name: &str, gather: &Syntax) -> Syntax {
     let replaced = std::iter::once((name.to_string(), gather.clone())).collect();
     crate::pattern::replaced(head, &replaced)
+}
+
+/// `head` with what `one` names elected in the place that shows its name.
+fn elected_in(head: &Syntax, one: &Named, whole: bool) -> Syntax {
+    let of = Syntax::Variable(one.of.clone());
+    let value = fact_parts(head).map(|(_, _, value)| value);
+    match value {
+        Some(record @ Syntax::Map(_)) if whole => {
+            let picked = placed_in(&record, &one.name, &of);
+            let elects = Syntax::Application(
+                Box::new(Syntax::Reference(one.word.into())),
+                Parameters {
+                    items: vec![picked, crate::phase::keyword("by"), of],
+                    terms: Default::default(),
+                },
+            );
+            super::replaced_in(head, &record, &elects)
+        }
+        _ => placed_in(head, &one.name, &applied(one.word, of)),
+    }
 }
 
 /// Into `into`, what `tree`, a head, names plainly, and into `gathered` what

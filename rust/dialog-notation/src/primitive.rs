@@ -140,6 +140,16 @@ pub const DISTINCT: &str = "distinct";
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
 
+/// The refusal of `node`, applied by a word that means nothing where a term
+/// stands.
+pub(crate) fn no_term(node: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{node} is not a term: it applies no formula, and parentheses are not data without a \
+         quote: a value of several items is `[1 2 3]`, and a form as data has a backtick before \
+         it, `` `(todo ?t) ``"
+    ))
+}
+
 /// The fold that lists what it folds in an order, which a rule names in a
 /// premise, `(?titles = (list {:of ?t :order ?at}))`; and what a stored rule
 /// gathers ordered rows by, `({…} dialog/list ?rows)`.
@@ -416,13 +426,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 fits: fits.cloned(),
             }
         }
-        Syntax::Application(..) => {
-            return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and parentheses are not data \
-                 without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
-                 backtick before it, `` `(todo ?t) ``"
-            )));
-        }
+        Syntax::Application(..) => return Err(no_term(node)),
         other => return Err(Error::Refused(format!("{other} is not a term"))),
     })
 }

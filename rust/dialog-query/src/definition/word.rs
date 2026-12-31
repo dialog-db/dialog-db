@@ -19,11 +19,13 @@ pub(super) const ANY: &str = "any";
 /// Opens a value that may be absent.
 pub(super) const OPTION: &str = "option";
 /// What a gather gives, by its name.
-const COLLECTIONS: [(&str, Collection); 4] = [
+const COLLECTIONS: [(&str, Collection); 6] = [
     ("dialog/count", Collection::Count),
     ("dialog/distinct", Collection::Distinct),
     ("dialog/list", Collection::List),
     ("dialog/first", Collection::First),
+    ("dialog/max", Collection::Max),
+    ("dialog/min", Collection::Min),
 ];
 
 /// What the gather `name` gives.
@@ -38,6 +40,8 @@ pub(super) fn collection_name(into: Collection) -> &'static str {
         Collection::Distinct => COLLECTIONS[1].0,
         Collection::List => COLLECTIONS[2].0,
         Collection::First => COLLECTIONS[3].0,
+        Collection::Max => COLLECTIONS[4].0,
+        Collection::Min => COLLECTIONS[5].0,
     }
 }
 

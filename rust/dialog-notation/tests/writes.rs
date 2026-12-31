@@ -439,7 +439,10 @@ async fn it_takes_a_layer_inside_the_fact_and_a_description_of_a_write() -> Resu
 async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
     let write = "(rule (deduce (?t :out/integer* ?v)) (?t :app.k/w ?v))";
     for (concepts, expected) in [
-        ("(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))", 5),
+        (
+            "(rule (deduce (?x :app.k/w ?v)) (?x :c/v* ?v-each) (?v = (max ?v-each)))",
+            5,
+        ),
         (
             "(rule (deduce (?x :app.k/w ?v)) (?x :c/v* _) (?x :c/v* ?each) (?v = (count ?each)))",
             2,
@@ -450,7 +453,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
             5,
         ),
         (
-            "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/first ?v)) (rule (deduce (?x :app.k/first ?v)) (?x :c/v* (min ?v)))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/first ?v)) (rule (deduce (?x :app.k/first ?v)) (?x :c/v* ?v-each) (?v = (min ?v-each)))",
             3,
         ),
     ] {
@@ -474,7 +477,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
     notebook
         .submit(
             "(concept :c/at :the xyz.c/at :as entity)
-             (rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))
+             (rule (deduce (?x :app.k/w ?v)) (?x :c/v* ?v-each) (?v = (max ?v-each)))
              (rule (?x :c/at! ?y) @name :app.c/copy
                (?y :app.k/w ?v)
                (assert (?x :out/integer* ?v)))",
@@ -496,7 +499,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
 async fn it_warns_of_a_concepts_value_of_another_type() -> Result<()> {
     for (concept, write, bound) in [
         (
-            "(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :c/v* ?v-each) (?v = (max ?v-each)))",
             "(rule (deduce (?t :out/text* ?v)) (?t :app.k/w ?v))",
             "integer",
         ),
@@ -584,7 +587,7 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
         rules(
-            "(rule (deduce (?x :concept.k/w ?v)) (?x :c/v* (max ?v) :in _))
+            "(rule (deduce (?x :concept.k/w ?v)) (?x :c/v* ?v-each :in _) (?v = (max ?v-each)))
              (rule (deduce (?t :out/yes true)) (?t :concept.k/w ?v :in _) (?v > 1))
              (rule (deduce (?x :concept.k/f ?v)) (?x :c/f ?v :in _))
              (rule (deduce (?t :out/yes true)) (?t :concept.k/f ?v :in _))

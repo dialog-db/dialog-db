@@ -213,7 +213,9 @@ impl fmt::Display for OfSyntax {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             OfSyntax::Names => "`:names`, what the names of a template mean",
-            OfSyntax::Gathered => "every value read at once, as in `(?p :app/tag* (count ?n))`",
+            OfSyntax::Gathered => {
+                "every value read at once, `(count ?0)` or `(distinct ?0)` in a fact that is read"
+            }
             OfSyntax::Node => "the kind of a node, as in `(keyword ?part)`",
             OfSyntax::Spread => {
                 "`...` more than once, as in `(app/do ... (assert ?fact) ... (retract ?other))`"

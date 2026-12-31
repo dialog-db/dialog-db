@@ -304,7 +304,7 @@ impl Steps {
 
     /// The relation the step of `held` concludes, the step kept among the
     /// others.
-    fn step(&mut self, held: &Collected) -> Result<Relation, LowerError> {
+    pub(super) fn step(&mut self, held: &Collected) -> Result<Relation, LowerError> {
         let mut when = self.read(&held.when)?;
         let row = match held.into {
             Collection::First => record(vec![(text(ITEM), held.of.clone())]),
@@ -314,6 +314,8 @@ impl Steps {
         let (word, fold) = match held.into {
             Collection::Count => ("count", Fold::Count(row)),
             Collection::Distinct => ("distinct", Fold::Distinct(row)),
+            Collection::Max => ("max", pick(true, row)),
+            Collection::Min => ("min", pick(false, row)),
             Collection::List | Collection::First => {
                 let by = self.told(&held.order, &held.when, &mut when);
                 let by = self.named(by, &mut when);
@@ -384,7 +386,9 @@ impl Steps {
             true => plain(&self.fresh()),
             false => held.gives.clone(),
         };
-        if !bound {
+        // The greatest and the least of nothing are no value.
+        let picks = matches!(held.into, Collection::Max | Collection::Min);
+        if !bound || picks {
             into.push(read(Shape::Term(rows.clone())));
         } else {
             let found = plain(&self.fresh());
@@ -395,7 +399,7 @@ impl Steps {
                     let none = of_none(Composite::set([]))?;
                     Shape::Term(self.named(none, into))
                 }
-                Collection::List => {
+                Collection::List | Collection::Max | Collection::Min => {
                     let none = of_none(Composite::tuple([]))?;
                     Shape::Term(self.named(none, into))
                 }
@@ -419,6 +423,16 @@ impl Steps {
             })));
         }
         Ok(())
+    }
+}
+
+/// The greatest or the least of `of`, ranked by itself.
+fn pick(greatest: bool, of: Term) -> Fold {
+    Fold::Pick {
+        greatest,
+        of,
+        by: None,
+        fits: None,
     }
 }
 

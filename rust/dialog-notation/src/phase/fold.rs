@@ -1,7 +1,6 @@
-//! An aggregator read in a premise: `(?b :board/score* (count ?n))`
-//! binds `?n` to how many scores `?b` has, and `(?b :board/score*
-//! (distinct ?s))` binds `?s` to the set of their distinct values
-//! (`design/notation-integration.md`, "Electors and aggregators").
+//! What a rule gathers and reads: `(?b :board/score* ?s) (?n = (count ?s))`
+//! binds `?n` to how many scores `?b` has, and `(?all = (distinct ?s))` binds
+//! `?all` to the set of them ([`named`]).
 //!
 //! While a document is compiled the fold is a rule, so a premise reads it as
 //! it reads any derived value, in a select, a concept, a `deduce` or a view.
@@ -258,30 +257,38 @@ fn aggregator(term: &Syntax) -> Option<(&'static str, &Syntax)> {
     })
 }
 
-/// The refusal of `premise`, a read an author folds in its term, with what
-/// says the same.
+/// The refusal of `premise`, a read with a gather's word in its term, `(?l
+/// :list/item* (count ?n))`. The word means nothing there, and it ends as any
+/// other that does.
 fn unnamed_gather(premise: &Syntax) -> Option<Error> {
-    if !folds(premise) {
+    let (word, _) = gathers_in(premise)?;
+    let (_, _, value) = fact_parts(premise)?;
+    let term = term_of(&value);
+    wrapped(term, word).map(|_| crate::primitive::no_term(term))
+}
+
+/// What a read gives, or the value of the one entry it reads.
+fn term_of(value: &Syntax) -> &Syntax {
+    match value {
+        Syntax::Map(entries) if entries.len() == 1 => &entries[0].1,
+        other => other,
+    }
+}
+
+/// The word `premise` gathers or elects by in its term, and what it binds.
+fn gathers_in(premise: &Syntax) -> Option<(&'static str, Syntax)> {
+    if super::formula_parts(premise).is_some() {
         return None;
     }
     let (_, _, value) = fact_parts(premise)?;
-    let term = match &value {
-        Syntax::Map(entries) if entries.len() == 1 => &entries[0].1,
-        other => other,
-    };
-    let (word, held) = aggregator(term)?;
-    if wrapped(term, word).is_none() {
-        return None;
-    }
-    let Some((read, _, named)) = apart(premise, &names(premise)) else {
-        return Some(Error::Refused(format!(
-            "{premise} folds into {held}: name what is gathered, `(?n = ({word} ?each))`"
-        )));
-    };
-    Some(Error::Unsupported(format!(
-        "{premise} says `{word}` in what it reads: read each, and name what they come to, `{read} \
-         {named}`"
-    )))
+    let term = term_of(&value);
+    let (word, held) = aggregator(term).or_else(|| {
+        HEAD_FOLDS.into_iter().find_map(|word| {
+            let said = || wrapped(term, &said_as(word));
+            Some((word, wrapped(term, word).or_else(said)?))
+        })
+    })?;
+    Some((word, held.clone()))
 }
 
 /// `premise`, a read an author's word folds in its term, `(?l :list/item*
@@ -289,11 +296,8 @@ fn unnamed_gather(premise: &Syntax) -> Option<Error> {
 /// premise that names what they come to, `(?n = (count ?each))`.
 fn apart(premise: &Syntax, taken: &[String]) -> Option<(Syntax, String, Syntax)> {
     let (_, _, value) = fact_parts(premise)?;
-    let term = match &value {
-        Syntax::Map(entries) if entries.len() == 1 => &entries[0].1,
-        other => other,
-    };
-    let (word, Syntax::Variable(out)) = aggregator(term)? else {
+    let term = term_of(&value);
+    let (word, Syntax::Variable(out)) = gathers_in(premise)? else {
         return None;
     };
     let mut names =
@@ -314,6 +318,20 @@ fn apart(premise: &Syntax, taken: &[String]) -> Option<(Syntax, String, Syntax)>
         },
     );
     Some((read, each, named))
+}
+
+/// `premise` with the word a lowered rule elects by ([`said_as`]) as a read
+/// has it.
+fn elected(premise: &Syntax) -> Syntax {
+    let said = HEAD_FOLDS.into_iter().find_map(|word| {
+        let (_, _, value) = fact_parts(premise)?;
+        let held = wrapped(&value, &said_as(word))?.clone();
+        Some((value, super::apply(word, vec![held])))
+    });
+    match said {
+        Some((value, elects)) => replaced_in(premise, &value, &elects),
+        None => premise.clone(),
+    }
 }
 
 /// `tree` with `by` where `part` stands in it.
@@ -594,16 +612,11 @@ fn written_premises<'a>(
     written
         .iter()
         .any(|premise| {
-            folds(premise)
-                || unless_folding(premise).is_some()
-                || names_a_gather(premise).is_some()
+            let gathers =
+                |held: &Syntax| gathers_in(held).is_some() || names_a_gather(held).is_some();
+            gathers(premise)
                 || (premise.applies() == Some("unless"))
-                    && premise.operand().is_some_and(|operand| {
-                        operand
-                            .items
-                            .iter()
-                            .any(|held| names_a_gather(held).is_some())
-                    })
+                    && (premise.operand()).is_some_and(|operand| operand.items.iter().any(gathers))
         })
         .then_some((at, written))
 }
@@ -1267,7 +1280,8 @@ pub(crate) fn lift(
     let heads = heads_of(held, &operand);
     let writes =
         matches!(held, Premises::Items(0) | Premises::Before) || tree.applies() == Some("induce");
-    let told = named::told(&heads, &written, writes, relations, &mut lifted)
+    let whole = matches!(held, Premises::When);
+    let told = named::told(&heads, &written, writes, whole, relations, &mut lifted)
         .map_err(|(index, error)| (place(index), error))?;
     let written: Vec<(usize, Syntax)> = match told {
         Some(told) => {
@@ -1327,7 +1341,7 @@ pub(crate) fn lift(
             continue;
         }
         if !folds(premise) || !matches!(fact_parts(premise), Some((Some(_), _, _))) {
-            premises.push(premise.clone());
+            premises.push(elected(premise));
             continue;
         }
         let folding =

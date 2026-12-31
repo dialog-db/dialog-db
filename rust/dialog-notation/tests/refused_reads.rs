@@ -183,15 +183,18 @@ fn it_refuses_several_reads_in_the_same_words() -> Result<()> {
 fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Result<()> {
     let analyzer = analyzer()?;
     let bodies: [&[&str]; 3] = [
-        &["(?p :w/ns* (max ?x))", "(?p :w/i (option ?x))"],
         &[
-            "(?p :w/ns* (max ?x))",
-            "(?q :w/fs* (min ?x))",
+            "(?p :w/ns* ?x-each) (?x = (max ?x-each))",
+            "(?p :w/i (option ?x))",
+        ],
+        &[
+            "(?p :w/ns* ?x-each) (?x = (max ?x-each))",
+            "(?q :w/fs* ?x-each) (?x = (min ?x-each))",
             "(?q :w/i (option ?x))",
         ],
         &[
-            "(?p :w/ns* (max ?x))",
-            "(?q :w/fs* (max ?y))",
+            "(?p :w/ns* ?x-each) (?x = (max ?x-each))",
+            "(?q :w/fs* ?y-each) (?y = (max ?y-each))",
             "(?x = ?y)",
             "(?q :w/i (option ?y))",
         ],

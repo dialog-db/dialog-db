@@ -1,12 +1,13 @@
 //! `(count ?x)` in a head is 0, and `(distinct ?x)` the empty set, where
 //! nothing is found; what each is counted for is named by a condition outside
 //! of what is counted, or the rule is refused. `(?n = (count ?x))` says the
-//! same in a premise, and other premises may read `?n`.
+//! same in a premise, and other premises may read `?n`; so do `(?n = (max ?x))`
+//! and `(?n = (min ?x))`, which are none of nothing.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, Step};
@@ -233,6 +234,211 @@ fn it_stores_a_named_count_as_one_in_the_head() -> Result<()> {
         assert_eq!(stored("?n", &format!("(?n = ({word} ?t))"))?, said);
         assert_eq!(stored("?n", &format!("(({word} ?t) = ?n)"))?, said);
     }
+    for word in ["max", "min"] {
+        for (whole, named) in [
+            (format!("({word} ?t)"), "?n"),
+            (format!("{{:n ({word} ?t)}}"), "{:n ?n}"),
+        ] {
+            let said = stored(&whole, "")?;
+            assert_eq!(stored(named, &format!("(?n = ({word} ?t))"))?, said);
+            assert_eq!(stored(named, &format!("(({word} ?t) = ?n)"))?, said);
+        }
+    }
+    Ok(())
+}
+
+/// Several values under a name that holds one are refused in a view, and what
+/// the message says to write is accepted, each of it.
+#[dialog_common::test]
+fn it_accepts_what_a_refusal_of_several_values_proposes() -> Result<()> {
+    let analyzer =
+        || -> Result<Analyzer> { Ok(Analyzer::new()?.with_policies(session::renderers())) };
+    let checked = |forms: &str| -> Result<Option<Error>> {
+        let checked = check(&analyzer()?, &format!("{CLAIMED}\n{forms}"));
+        let first = checked.refusals().next();
+        Ok(first.and_then(|refused| refused.refusal.clone()))
+    };
+    let several = "(view/html (?p :post/page [:p ?t]) (?p :post/title _) (?p :post/tag* ?t))";
+    let error = checked(several)?;
+    assert!(
+        matches!(&error, Some(Error::Shape(ShapeError::Undetermined(free))) if free == "t"),
+        "{error:?}"
+    );
+    let told = error.map(|error| error.to_string()).unwrap_or_default();
+    for (said, forms) in [
+        (
+            "`(?one = (max ?t))`",
+            "(view/html (?p :post/page [:p ?one]) (?p :post/tag* ?t) (?one = (max ?t)))",
+        ),
+        (
+            "`(?one = (min ?t))`",
+            "(view/html (?p :post/page [:p ?one]) (?p :post/tag* ?t) (?one = (min ?t)))",
+        ),
+        (
+            "`(max ?t)`",
+            "(rule (deduce (?p :out/one (max ?t))) (?p :post/tag* ?t))",
+        ),
+        (
+            "`(min ?t)`",
+            "(rule (deduce (?p :out/one (min ?t))) (?p :post/tag* ?t))",
+        ),
+        (
+            "`[:ul ... (distinct [:li ?t])]`",
+            "(view/html (?p :post/page [:ul ... (distinct [:li ?t])]) (?p :post/title _) \
+             (?p :post/tag* ?t))",
+        ),
+        (
+            "`[... (distinct ?t)]`",
+            "(rule (deduce (?p :out/one [... (distinct ?t)])) (?p :post/title _) \
+             (?p :post/tag* ?t))",
+        ),
+        (
+            "`(count ?t)`",
+            "(view/html (?p :post/page [:p (count ?t)]) (?p :post/title _) (?p :post/tag* ?t))",
+        ),
+        (
+            "`(distinct ?t)`",
+            "(rule (deduce (?p :out/one (distinct ?t))) (?p :post/title _) (?p :post/tag* ?t))",
+        ),
+    ] {
+        assert!(told.contains(said), "{said}: {told}");
+        assert_eq!(checked(forms)?, None, "{forms}");
+    }
+    // A formula of rows, and one name for two counts.
+    for (forms, said, cured) in [
+        (
+            "(rule (deduce (?p :out/one ?n)) (?p :post/tag* ?t) (?n count ?t))",
+            "`(?l :list/item* ?t) (?n = (count ?t))`",
+            "(rule (deduce (?p :out/one ?n)) (?p :post/title _) (?p :post/tag* ?t) \
+             (?n = (count ?t)))",
+        ),
+        (
+            "(select (?p :post/title _) (?p :post/tag* ?t) (?n count ?t))",
+            "`(?n = (count ?t))`",
+            "(select (?p :post/title _) (?p :post/tag* ?t) (?n = (count ?t)))",
+        ),
+        (
+            "(rule (deduce (?p :out/one ?n)) (?p :post/title _) (?p :post/tag* ?t) \
+             (?p :post/mark* ?m) (?n = (count ?t)) (?n = (count ?m)))",
+            "`(?n = ?m)`",
+            "(rule (deduce (?p :out/one ?n)) (?p :post/title _) (?p :post/tag* ?a) \
+             (?p :post/mark* ?b) (?n = (count ?a)) (?m = (count ?b)) (?n = ?m))",
+        ),
+    ] {
+        let told = checked(forms)?.map(|error| error.to_string());
+        let told = told.ok_or_else(|| anyhow::anyhow!("taken: {forms}"))?;
+        assert!(told.contains(said), "{said}: {told}");
+        assert_eq!(checked(cured)?, None, "{cured}");
+    }
+    Ok(())
+}
+
+/// A premise names the greatest or the least too, and there is none of nothing.
+#[dialog_common::test]
+async fn it_names_the_greatest_and_the_least_in_a_premise() -> Result<()> {
+    let mark = "(?p :post/mark* ?m)";
+    let greatest = &format!("{mark} (?n = (max ?m))");
+    let linked = "(?q :post/link* ?p) (?q :post/mark* ?m) (?n = (max ?m))";
+    for (head, body, wanted) in [
+        ("(?p :out/one ?n)", greatest.clone(), ["5", "-"]),
+        (
+            "(?p :out/one ?n)",
+            format!("{mark} (?n = (min ?m))"),
+            ["3", "-"],
+        ),
+        (
+            "(?p :out/one ?n)",
+            format!("{TITLE} {greatest}"),
+            ["5", "-"],
+        ),
+        ("(?p :out/one {:n ?n})", greatest.clone(), ["{:n 5}", "-"]),
+        (
+            "(?p :out/one ?n)",
+            format!("{greatest} (?n > 4)"),
+            ["5", "-"],
+        ),
+        (
+            "(?p :out/one ?n)",
+            format!("{greatest} (?n > 5)"),
+            ["-", "-"],
+        ),
+        // Of what the other premises find, so of those under 4.
+        (
+            "(?p :out/one ?n)",
+            format!("{greatest} (?m < 4) (?n > 0)"),
+            ["3", "-"],
+        ),
+        // Read through another post, alone and by a condition.
+        ("(?p :out/one ?n)", linked.into(), ["-", "5"]),
+        ("(?p :out/one ?n)", format!("{linked} (?n > 4)"), ["-", "5"]),
+        (
+            "(?p :out/one {:x ?x :n ?n})",
+            format!("(?p :post/title ?x) {greatest}"),
+            ["{:n 5 :x \"a\"}", "-"],
+        ),
+        (
+            "(?p :out/one [?n ?l])",
+            format!("{greatest} (?l = (min ?m))"),
+            ["[5 3]", "-"],
+        ),
+        (
+            "(?p :out/one ?n)",
+            "(?p :post/entry* {_ ?m}) (?n = (max ?m))".into(),
+            ["2", "-"],
+        ),
+    ] {
+        let found = answers(head, &body).await;
+        let found = found.with_context(|| format!("{head} of {body}"))?;
+        assert_eq!(found, wanted, "{head} of {body}");
+    }
+    Ok(())
+}
+
+/// A word that gathers means nothing where a premise reads a value: the
+/// premise ends as one with a word that nobody knows.
+#[dialog_common::test]
+fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
+    let refused = |premise: &str, word: &str| -> Result<Vec<String>> {
+        let premise = premise.replace("WORD", word);
+        let mut told = Vec::new();
+        let mut forms = vec![
+            format!("(rule (deduce (?p :out/one ?n)) {TITLE} {premise})"),
+            format!("(select {TITLE} {premise})"),
+        ];
+        // A rule that writes is told first of the entry nothing fires it by.
+        if !premise.contains("entry") {
+            forms.push(format!(
+                "(rule {TITLE} {premise} (assert (?p :out/one ?n)))"
+            ));
+        }
+        for form in forms {
+            let checked = check(&Analyzer::new()?, &format!("{CLAIMED}\n{form}"));
+            let mut refusals = checked.refusals();
+            let first = refusals.next().map(|refused| refused.message.clone());
+            told.push(
+                first
+                    .ok_or_else(|| anyhow::anyhow!("taken: {form}"))?
+                    .replace(word, "WORD"),
+            );
+        }
+        Ok(told)
+    };
+    for premise in [
+        "(?p :post/tag* (WORD ?n))",
+        "(?p :post/entry* {_ (WORD ?n)})",
+        "(unless (?p :post/tag* (WORD ?n)))",
+    ] {
+        let unknown = refused(premise, "boo")?;
+        assert!(
+            unknown
+                .iter()
+                .all(|told| told.contains("(WORD ?n) is not a term")),
+            "{premise}: {unknown:?}"
+        );
+        for word in ["count", "distinct", "max", "min"] {
+            assert_eq!(refused(premise, word)?, unknown, "{premise} {word}");
+        }
+    }
     Ok(())
 }
 
@@ -249,13 +455,6 @@ fn it_refuses_a_count_that_is_not_of_its_own() -> Result<()> {
             .next()
             .ok_or_else(|| anyhow::anyhow!("taken: {text}"))
     };
-    // A read names what is read, never what that comes to.
-    let error = refused("(?p :post/tag* (count ?n))")?;
-    assert!(
-        matches!(&error, Error::Unsupported(why)
-            if why.contains("`(?p :post/tag* ?each) (?n = (count ?each))`")),
-        "{error:?}"
-    );
     // Of all of them at once, beside one of them.
     let marks = "(?p :post/mark* ?m) (?n = (count ?m))";
     let error = refused(&format!("{marks} (?n > ?m)"))?;

@@ -44,6 +44,15 @@ impl<'a> Folded<'a> {
         let (is, into) = match fold {
             Fold::Count(is) => (is, Collection::Count),
             Fold::Distinct(is) => (is, Collection::Distinct),
+            Fold::Pick {
+                greatest,
+                of,
+                by: None,
+                fits: None,
+            } => match greatest {
+                true => (of, Collection::Max),
+                false => (of, Collection::Min),
+            },
             _ => return None,
         };
         Some(Folded {

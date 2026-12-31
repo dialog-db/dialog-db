@@ -763,15 +763,12 @@ impl Asking<'_> {
         if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
             formula_parts(item)
         {
-            // A count is a read's term, or a field of a rule's head
-            // grouped by the rest of its record.
             return Err((
                 at,
                 Error::Unsupported(format!(
-                    "(?{count} count ?{counted}) in a select: a count is a read's term, \
-                     `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
-                     items ?l has, or a field of a rule's head, `(rule (deduce (?l :list/size {{:n \
-                     (count ?t)}})) (?l :list/item* ?t))`"
+                    "(?{count} count ?{counted}) in a select: a count is said by `=`, \
+                     `(?{count} = (count ?{counted}))`, or in a rule's head, `(rule (deduce (?l \
+                     :list/size (count ?t))) (?l :list/item* ?t))`"
                 )),
             )
                 .into());

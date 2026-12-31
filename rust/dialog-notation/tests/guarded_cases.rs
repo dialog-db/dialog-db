@@ -120,7 +120,7 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
     for read in [
         "(?t :c/s ?v)",
         "(?t :c/s ?w) (?v = ?w)",
-        "(?t :c/many* (max ?v))",
+        "(?t :c/many* ?v-each) (?v = (max ?v-each))",
         "(?t :c/r {:m ?v})",
         "(?t :c/r ?r) (?r = {:m ?v})",
         "(?t :c/r ?r) ({:m ?w} = ?r) (?w = ?v)",

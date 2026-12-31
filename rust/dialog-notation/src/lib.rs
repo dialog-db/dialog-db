@@ -1272,13 +1272,11 @@ pub enum Error {
          a sum or a mean is a formula over what a field holds"
     )]
     Unfolded(String),
-    /// One variable bound by aggregators in two reads, `(?b :board/score*
-    /// (count ?n))` and `(?b :board/tag* (count ?n))`: what an aggregator
-    /// folds is the one read it stands in.
+    /// Two premises that name what they gather by one variable, `(?n = (count
+    /// ?a))` and `(?n = (count ?b))`.
     #[error(
-        "{1} folds into a variable {0} folds into too: an aggregator folds the one read it \
-         stands in, so give each its own, `(count ?n)` and `(count ?m)`, and compare them, \
-         `(?n = ?m)`"
+        "{1} names what it gathers as {0} does: give each a name of its own, `(?n = (count ?a))` \
+         and `(?m = (count ?b))`, and compare them, `(?n = ?m)`"
     )]
     Twofold(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.

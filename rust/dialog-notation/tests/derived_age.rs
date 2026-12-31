@@ -96,7 +96,7 @@ const BIDS: &str = "
 (concept :grocery/best :the demo.grocery/best :as natural)
 (assert (item:milk :grocery/bid* 5))
 (assert (item:milk :grocery/bid* 9))
-(deduce {:when #{(?i :grocery/bid* (max ?n))} :assert #{(?i :grocery/best ?n)}})";
+(deduce {:when #{(?i :grocery/bid* ?n-each) (?n = (max ?n-each))} :assert #{(?i :grocery/best ?n)}})";
 
 const BEST: &str = "(select (item:milk :grocery/best ?n))";
 
@@ -139,7 +139,7 @@ const OFFERED: &str = "
 (concept :grocery/quote :the demo.grocery/quote :as natural)
 (concept :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/shop* ?s) (?s :grocery/offer ?n)} :assert #{(?i :grocery/offered* ?n)}})
-(deduce {:when #{(?i :grocery/offered* (max ?n))} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/offered* ?n-each) (?n = (max ?n-each))} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/shop* _)} :assert #{(?i :grocery/price ?n)}})";
 
 /// A definition, a select, and writes made one after another, each with what
