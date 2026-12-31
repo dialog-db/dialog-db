@@ -8901,7 +8901,8 @@ if branch.needs_migration(&env).await? {
 What this changes for you:
 
 - An application whose devices sync a branch calls this in place of a pull,
-  `Branch::migrate` and a push. `Branch::migrate` alone does what it did.
+  `Branch::migrate` and a push. `Branch::migrate` by itself is refused where the
+  branch has a remote (#2778).
 - An application that adds writes of its own begins the migration with
   `Branch::migration().to_push()` and ends it with
   `batch.migrate().push(&branch)`. Its writes land with the rest or not at all.
@@ -8919,6 +8920,28 @@ What this changes for you:
 Why: a migration writes each fact that names a rule or a concept anew. Two
 devices that each did that held two copies, and an edit made to one was undone
 by the other's when they met (#2676).
+
+### Breaking: a branch that has a remote is not migrated without it
+
+[#2778](https://github.com/dialog-db/dialog-db/pull/2778), for [#2676](https://github.com/dialog-db/dialog-db/issues/2676).
+`Branch::migrate().perform(&env)` is refused while a migration is due and the
+branch has a remote, and writes nothing. An upstream that is a branch of the
+same replica is no remote.
+
+What this changes for you:
+
+- The call fails with the new `CommitError::MigratesWithRemote { branch }`. Use
+  `branch.migrate().sync(download)`, which pulls, migrates and pushes.
+- Where no other device has the branch, say so:
+  `branch.migrate().alone().perform(&env)`. That is so for an account whose
+  server takes nothing of it yet. A branch of this release that comes back in an
+  earlier layout is laid out anew this way too, before it is pulled.
+- An exhaustive `match` on `CommitError` needs an arm for the variant.
+- `Branch::migration`, for an application that adds commits of its own, is not
+  refused. End it with a push where the branch has a remote.
+
+Why: of two devices that each migrate a branch alone, the one that syncs later
+can undo what a person changed on the other. Only the documentation said so.
 
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
@@ -26523,6 +26546,9 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A branch that has a remote is not migrated without it** (#2778). Nothing
+  stored or synced has another form. A device that upgrades with a remote and a
+  migration due calls `migrate().sync(download)`.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
   has another form. A space that is migrated already is left as it is.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
