@@ -7,6 +7,7 @@
 //! one, which is how it is stored.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice::from_ref;
 
 use dialog_corpus::Relation;
 
@@ -247,7 +248,7 @@ fn or_none(when: &mut Vec<Member>, fact: &Fact, held: &str) -> Option<Term> {
     let is = |shape: &Shape, name: &str| matches!(shape, Shape::Term(Term::Variable { name: read, .. }) if read == name);
     let mentions = |member: &Member, name: &str| {
         let mut names = BTreeSet::new();
-        named(std::slice::from_ref(member), &mut names);
+        named(from_ref(member), &mut names);
         names.contains(name)
     };
     let mut readers = when

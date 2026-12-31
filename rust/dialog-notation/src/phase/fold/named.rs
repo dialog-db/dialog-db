@@ -187,7 +187,7 @@ pub(super) fn told(
         read: &names,
         binds: &binds,
     };
-    let (moved, reads) = branches.apart(&of, &of, &Premises::new(), &root, &shows);
+    let (moved, reads) = branches.apart(&of, &of, &Premises::new(), &root, &shows, &shows);
     let holds: Premises = of.difference(&moved).copied().collect();
     let kept: Premises = reads[asked.len()..].iter().flatten().copied().collect();
     let mut premises: Vec<(usize, Syntax)> = Vec::new();
@@ -604,8 +604,7 @@ pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
     for (written, one) in &gathers {
         premises.retain(|premise| premise != written);
         let finds = |premise: &Syntax| {
-            premise.applies() != Some("deduce")
-                && super::names(premise).iter().any(|name| *name == one.of)
+            premise.applies() != Some("deduce") && super::names(premise).contains(&one.of)
         };
         let found: Vec<usize> = (0..premises.len())
             .filter(|at| finds(&premises[*at]))
@@ -644,6 +643,7 @@ pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
 
 /// The refusal of the first read of `rule`, a rule about syntax as a document
 /// writes it, that says a count or a set as [`as_stored`] does.
+#[cfg(feature = "repository")]
 pub(crate) fn misspelled(rule: &Syntax) -> Option<Error> {
     premises_in(rule.bare().operand()?)
         .iter()

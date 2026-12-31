@@ -200,7 +200,7 @@ async fn it_names_a_count_in_a_premise() -> Result<()> {
         // title leads to what is counted alone.
         (
             "(?p :out/one {:x ?x :n ?n})",
-            format!("(?p :post/title ?x) (?p :post/entry* {{?x ?e}}) (?n = (count ?e)) (?n < 9)"),
+            "(?p :post/title ?x) (?p :post/entry* {?x ?e}) (?n = (count ?e)) (?n < 9)".to_string(),
             ["{:n 1 :x \"a\"}", "{:n 0 :x \"b\"}"],
         ),
         // One for each value of what the head names beside it.

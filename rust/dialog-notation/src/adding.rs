@@ -51,7 +51,7 @@ fn rooted(subjects: &Names, counted: &str, when: &[&Syntax]) -> Option<Syntax> {
     };
     let all: Premises = (0..when.len()).collect();
     let shows = [Names::from([counted.to_string()])];
-    let (moved, _) = branches.apart(&all, &all, &Premises::new(), subjects, &shows);
+    let (moved, _) = branches.apart(&all, &all, &Premises::new(), subjects, &shows, &shows);
     let says = |at: &usize| binds[*at] && read[*at].contains(subject);
     let mut says = all.iter().filter(|at| says(at)).peekable();
     let first = **says.peek()?;

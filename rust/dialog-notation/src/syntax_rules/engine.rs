@@ -1898,8 +1898,26 @@ impl Rules {
             disagree.entry(self.told_of(rule)).or_insert(rule);
         }
         let entities: BTreeSet<&Entity> = disagree.keys().copied().collect();
-        for (one, other) in approvals.among(&entities, env).await? {
-            for (one, other) in [(&one, &other), (&other, &one)] {
+        let together = approvals.among(&entities, env).await?;
+        // Of rules that are all approved together none are told of, and to
+        // compare what they concluded is work that grows with its square.
+        let apart_of = |concluded: &Candidate| {
+            let by = concluded.iter().map(|(_, _, rule)| self.told_of(*rule));
+            let by: Vec<&Entity> = by.collect::<BTreeSet<_>>().into_iter().collect();
+            let mut pairs = (by.iter().enumerate())
+                .flat_map(|(at, one)| by[at + 1..].iter().map(move |other| (*one, *other)));
+            pairs.any(|(one, other)| {
+                !(together.iter()).any(|(a, b)| (a, b) == (one, other) || (a, b) == (other, one))
+            })
+        };
+        let candidates: Vec<_> = (candidates.into_iter())
+            .filter(|(_, concluded)| apart_of(concluded))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (one, other) in &together {
+            for (one, other) in [(one, other), (other, one)] {
                 let with = approved()?
                     .resolve(Value::Entity(other.clone()))
                     .map_err(|error| refused("the approval of two rules", error))?;
@@ -2916,7 +2934,9 @@ impl Rules {
             .filter(|core| mentions(&core.form(), &marker))
             .collect();
         let holds = stands.iter().all(|core| among(&core.when));
-        let denied = stands.iter().all(|core| among(&core.unless));
+        let denied = stands
+            .iter()
+            .all(|core| core.unless.iter().any(|fact| among(fact)));
         if stands.is_empty() || holds == denied {
             return Err("one form stands in its place, which is no premise of a rule".into());
         }

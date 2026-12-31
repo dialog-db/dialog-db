@@ -976,7 +976,7 @@ async fn it_lands_a_command_that_says_the_text_of_a_stored_key() -> Result<()> {
                (assert (l:1 :l/at* {?k ?t})) (assert (?t :r/title ?n)))",
         "(rule (deduce (?t :r/keyed* {:k ?k :title ?n}))
                (_ :e/name! {:item ?t :title ?n}) (?t :r/key ?k))
-         (rule (?t :r/keyed* {:k ?k :title ?n})
+         (rule (?t :r/keyed {:k ?k :title ?n})
                (assert (l:1 :l/at* {?k ?t})) (assert (?t :r/title ?n)))",
     ] {
         let mut notebook = Notebook::open().await?;

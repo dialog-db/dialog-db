@@ -14,7 +14,7 @@ use crate::attribute::query::AttributeQuery;
 use crate::attribute::{AttributeDescriptor, Relation, The};
 pub use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::descriptor::ConceptFieldDescriptor;
-use crate::concept::query::ConceptQuery;
+use crate::concept::query::{ConceptQuery, LAYER};
 use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::corpus::{Entity, Type as ValueType};
 use crate::definition::{Definition, Lowered, NamedDefinition};
@@ -34,7 +34,7 @@ use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{
-    Canonical, Identity, canonicalize, canonicalize_writes, exact_writes,
+    Canonical, CanonicalSpelling, Identity, canonicalize, canonicalize_writes, exact_writes,
 };
 use crate::rule::reference;
 use crate::rule::source::{self, SourceMap};
@@ -94,7 +94,7 @@ pub struct DeductiveRule {
 struct Named {
     /// The canonical spelling of a rule compiled without it; `None` for a
     /// rule whose analysis holds it.
-    deferred: Option<Arc<Identity>>,
+    deferred: Option<Arc<CanonicalSpelling>>,
     /// What the canonical spelling hashes to: what the rule's plans are kept
     /// by, and what the release before this one named the rule.
     entity: Entity,
@@ -182,6 +182,36 @@ impl Compile for DeductiveRule {
         }
         Ok(self)
     }
+}
+
+/// `query`, of a concept of one relation, as the read of the keyed collection
+/// the relation is an entry of ([`The::holding`]), where `derived` holds that
+/// and not the relation.
+///
+/// Resolving the concept's rules reads the collection too, for whoever reads it
+/// ([`DeductiveRule::selecting`]). A rule reads it itself, so that one which
+/// concludes the entry reads the cell it concludes, whose values its own
+/// succeed.
+fn through_collection(
+    query: &ConceptQuery,
+    derived: &dyn Fn(&The) -> bool,
+) -> Option<ConceptQuery> {
+    let (name, field) = query.predicate.attribute_field()?;
+    if derived(field.the()) {
+        return None;
+    }
+    let (collection, key) = The::holding(&field.the().attribute()?)?;
+    if !derived(&collection) {
+        return None;
+    }
+    let mut terms = query.terms.clone();
+    terms.insert(The::key_operand(name), Term::Constant(Value::String(key)));
+    let entry = field.descriptor().clone().from_entries_of(collection);
+    let entry = ConceptFieldDescriptor::required(entry);
+    Some(ConceptQuery {
+        predicate: ConceptDescriptor::try_from(vec![(name.to_string(), entry)]).ok()?,
+        terms,
+    })
 }
 
 impl DeductiveRule {
@@ -449,14 +479,22 @@ impl DeductiveRule {
         let mut read =
             |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
                 // A read of written facts alone is the scan it is. A read
-                // asking for a fact's cause, its layer or whether it was deduced
-                // stays an attribute read, which reads the deduced facts
-                // beside the written ones as it is evaluated and binds what
-                // it asks of each (see `AttributeQuery::evaluate`).
+                // asking for a fact's cause or whether it was deduced stays an
+                // attribute read, which reads the deduced facts beside the
+                // written ones as it is evaluated and binds what it asks of
+                // each (see `AttributeQuery::evaluate`). So does one binding
+                // its layer, but for an asserted read of an entry: on a cycle
+                // of rules the entries are read from the rows the cycle holds,
+                // which only a read of the collection's concept is, and those
+                // are of a layer each.
+                let layer = query
+                    .layer()
+                    .name()
+                    .map(|_| Term::<Any>::from(query.layer()));
                 if query.written_only()
                     || !query.cause().is_blank()
                     || !query.deduced().is_blank()
-                    || query.layer().name().is_some()
+                    || (layer.is_some() && at.is_none())
                 {
                     return None;
                 }
@@ -470,7 +508,7 @@ impl DeductiveRule {
                     Term::Constant(the) => {
                         let relation = The::from(Relation::try_from(the.clone()).ok()?);
                         if derived(&relation) {
-                            if collections {
+                            if collections || layer.is_some() {
                                 return None;
                             }
                             (relation, None)
@@ -520,6 +558,10 @@ impl DeductiveRule {
                 if let layer @ Term::Constant(_) = query.layer() {
                     attribute = attribute.in_layer(layer.clone());
                 }
+                if let Some(layer) = layer {
+                    attribute = attribute.in_layer(Term::var(LAYER));
+                    terms.insert(LAYER.to_string(), layer);
+                }
                 let field = ConceptFieldDescriptor::required(attribute);
                 Some(Proposition::Concept(ConceptQuery {
                     terms,
@@ -538,6 +580,12 @@ impl DeductiveRule {
                 }
                 Premise::Unless(Negation(Proposition::Attribute(query))) => {
                     read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
+                }
+                Premise::Assert(Proposition::Concept(query)) => through_collection(query, derived)
+                    .map(|query| Premise::Assert(Proposition::Concept(query))),
+                Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    through_collection(query, derived)
+                        .map(|query| Premise::Unless(Negation(Proposition::Concept(query))))
                 }
                 _ => None,
             };
@@ -892,17 +940,21 @@ impl DeductiveRule {
         // The engine's own spelling names the variables a plan is over, which
         // the definition does not: a rule as written and the same one as read
         // name them differently.
-        self.analysis.canonical.as_ref()?;
+        if self.analysis.canonical.as_ref()?.is_later() {
+            // Its variables are the definition's.
+            let named = self.analysis.definition.as_ref()?;
+            return Some((named.entity().clone(), Vec::new()));
+        }
         Some((self.identity(), self.spelling()))
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.
-    fn canonical_spelling(&self) -> &Arc<Identity> {
+    fn canonical_spelling(&self) -> &Identity {
         match &self.analysis.canonical {
-            Some(identity) => identity,
-            None => self.named().deferred.as_ref().expect(DEFERRED),
+            Some(spelled) => spelled.identity(),
+            None => (self.named().deferred.as_ref()).expect(DEFERRED).identity(),
         }
     }
 
@@ -933,14 +985,15 @@ impl DeductiveRule {
                         &analysis.reduce,
                     )
                     .expect(DEFERRED);
-                    Some(Arc::new(canonical.identity))
+                    Some(Arc::new(canonical.spelled))
                 }
             };
             let spelling = analysis
                 .canonical
                 .as_ref()
                 .or(deferred.as_ref())
-                .expect(DEFERRED);
+                .expect(DEFERRED)
+                .identity();
             let reference = match &spelling.writes {
                 Some(writes) => reference::writes_rule(
                     "deduce",

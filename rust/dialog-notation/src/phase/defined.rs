@@ -160,22 +160,30 @@ struct Making {
 
 impl Making {
     /// The premises that must hold and those that must not, in one set.
-    fn members(&mut self, when: &[Premise], unless: &[Premise]) -> Result<Vec<Value>, Error> {
+    fn members(&mut self, when: &[Premise], unless: &[Vec<Premise>]) -> Result<Vec<Value>, Error> {
         let mut members = Vec::new();
         for premise in when {
             members.extend(self.premise(premise)?);
         }
         for absent in unless {
             let beside = self.beside.len();
-            let premise = self.premise(absent)?;
-            // One `unless` is one premise, and what is said beside it would
-            // have to hold.
-            if self.beside.len() > beside {
-                return Err(unsaid(&absent.form()));
+            let mut premises: Vec<Value> = Vec::new();
+            for one in absent {
+                let premise = self.premise(one)?;
+                // One `unless` is one premise, and what is said beside it would
+                // have to hold.
+                if self.beside.len() > beside {
+                    return Err(unsaid(&one.form()));
+                }
+                premises.extend(premise.filter(|premise| !premises.contains(premise)));
             }
-            if let Some(premise) = premise {
-                members.push(list([word("unless")?, premise])?);
-            }
+            // What must not hold together is a set, and one premise is said
+            // alone.
+            members.push(match premises.as_slice() {
+                [] => continue,
+                [one] => list([word("unless")?, one.clone()])?,
+                _ => list([word("unless")?, set(premises)?])?,
+            });
         }
         Ok(members)
     }

@@ -179,20 +179,21 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
 
     answered(
         &mut notebook,
-        "(rule (deduce (?p :app.c/o {:t ?t :n (option ?n)})) (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(concept :c/o :the app.c/o :as {:t any :n (option any)}) (rule (deduce (?p :c/o {:t ?t :n (option ?n)})) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
-    let mut rows = answered(&mut notebook, "(select (?p :app.c/o ?v))").await?;
+    let mut rows = answered(&mut notebook, "(select (?p :c/o ?v))").await?;
     rows.sort();
     assert_eq!(
         rows,
-        [
-            r#"(z:1 :app.c/o {:n 3 :t "one"})"#,
-            r#"(z:2 :app.c/o {:t "two"})"#
-        ],
+        [r#"(z:1 :c/o {:n 3 :t "one"})"#, r#"(z:2 :c/o {:t "two"})"#],
         "{rows:?}"
     );
-    let rows = answered(&mut notebook, "(select (?p :app.c/o {:n ?n}) (?q :b/n ?n))").await?;
+    let rows = answered(
+        &mut notebook,
+        "(select (?p :c/o {:n (option ?n)}) (?q :b/n ?n))",
+    )
+    .await?;
     assert_eq!(named(&rows), set(&["z:1"]), "{rows:?}");
 
     answered(

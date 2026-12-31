@@ -81,7 +81,7 @@ pub async fn open_peer<S: PeerSpace>(
         .at(location.directory.clone())
         .perform(&test_credential_store())
         .await
-        .map_err(|error| PeerError::Open(error.to_string()))?;
+        .map_err(|error| PeerError::Key(error.to_string()))?;
     open_peer_as(storage, location, credential).await
 }
 
@@ -102,7 +102,7 @@ pub async fn open_peer_as<S: PeerSpace>(
         .await?;
     onboard(&peer)
         .await
-        .map_err(|error| PeerError::State(error.to_string()))?;
+        .map_err(|error| PeerError::Delegation(error.to_string()))?;
     Ok(peer)
 }
 

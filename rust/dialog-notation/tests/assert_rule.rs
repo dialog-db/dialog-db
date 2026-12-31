@@ -208,8 +208,7 @@ fn it_refuses_an_assert_with_premises() -> Result<()> {
     Ok(())
 }
 
-/// A rule of several `deduce` is as many rules, but it is one form of its
-/// document: what is said of it is said once, of the part as it is written,
+/// A rule of several `deduce` is one rule and one form of its document: what is said of it is said once, of the part as it is written,
 /// nothing of it is kept where a part is refused, and the forms after it are
 /// said where they stand.
 #[dialog_common::test]
@@ -219,6 +218,16 @@ fn it_says_of_a_rule_of_several_deduces_where_it_is_written() -> Result<()> {
         (
             format!("(rule {done} (deduce (?i :grocery/tag* \"x\")) (?i :grocery/name _))"),
             "\"x\"",
+        ),
+        (
+            "(rule (deduce (?i :grocery/done true :grocery/tag* \"x\")) (?i :grocery/name _))"
+                .to_string(),
+            "\"x\"",
+        ),
+        (
+            "(rule (deduce (?i :grocery/done true :grocery/nome 1)) (?i :grocery/name _))"
+                .to_string(),
+            ":grocery/nome",
         ),
         (
             format!("(rule {done} (deduce (?i :grocery/tag* 1)) (?i :grocery/nome _))"),
@@ -250,17 +259,12 @@ fn it_says_of_a_rule_of_several_deduces_where_it_is_written() -> Result<()> {
         let by_form = check_forms(&analyzer, &text);
         let again: Vec<_> = by_form.refusals().map(|said| &said.path).collect();
         assert_eq!(again, [&said[0].path], "{text}");
-        assert_eq!(
-            by_form.steps().len(),
-            if meant == "5" { 2 } else { 0 },
-            "{text}"
-        );
+        assert_eq!(by_form.steps().len(), usize::from(meant == "5"), "{text}");
     }
     Ok(())
 }
 
-/// What a macro in such a rule says is said once, though each of the rules
-/// uses it.
+/// What a macro in such a rule says is said once.
 #[dialog_common::test]
 async fn it_says_once_what_a_macro_says_in_a_rule_of_several_deduces() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -333,6 +337,54 @@ async fn it_concludes_each_of_several() -> Result<()> {
     Ok(())
 }
 
+/// Several relations in one `deduce` are concluded as in one each, also where a
+/// macro writes the rule, and a macro's relations may be its own variables.
+#[dialog_common::test]
+async fn it_concludes_each_relation_of_a_row() -> Result<()> {
+    let row = "(rule (deduce (?i :grocery/done true :grocery/tag* 1)) (?i :grocery/name \"milk\"))";
+    let both = "(rule (deduce (?i :grocery/done true :grocery/tag* 1)) (?i :grocery/name ?name))";
+    let named = "(rule (deduce (?i ?one ?a ?other ?b)) (?i :grocery/name ?name))";
+    for (define, text) in [
+        (String::new(), row),
+        (
+            format!(
+                "(rule (deduce (?f :syntax-expansion* `{both})) (?f :syntax-form `(app/tag ?name)))"
+            ),
+            "(app/tag \"milk\")",
+        ),
+        (
+            format!(
+                "(rule (deduce (?f :syntax-expansion* `{named}))
+                   (?f :syntax-form `(app/tag ?name ?one ?a ?other ?b)))"
+            ),
+            "(app/tag \"milk\" :grocery/done true :grocery/tag* 1)",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        if !define.is_empty() {
+            notebook.submit(&define).await?;
+        }
+        notebook.submit(text).await?;
+        notebook
+            .submit("(assert (item:1 :grocery/name \"milk\"))")
+            .await?;
+        let done = "(select (?i :grocery/done ?d))";
+        let tag = "(select (?i :grocery/tag* ?t))";
+        assert_eq!(
+            rows(&mut notebook, done).await?,
+            ["(item:1 :grocery/done true)"],
+            "{define} {text}"
+        );
+        assert_eq!(
+            rows(&mut notebook, tag).await?,
+            ["(item:1 :grocery/tag* 1)"],
+            "{define} {text}"
+        );
+    }
+    Ok(())
+}
+
 /// A rule about syntax may conclude twice too, two expansions of two forms.
 #[dialog_common::test]
 async fn it_reads_a_rule_about_syntax_of_several_deduces() -> Result<()> {
@@ -402,6 +454,18 @@ fn it_refuses_a_rule_that_is_no_rule() -> Result<()> {
             "(rule (deduce) (?i :grocery/name _))",
             "is no one conclusion",
         ),
+        (
+            "(rule (deduce #{(?i :grocery/done true) (?i :grocery/tag* 1)}) (?i :grocery/name _))",
+            "is no fact a rule concludes",
+        ),
+        (
+            "(rule (deduce (?i :grocery/done true :grocery/tag*)) (?i :grocery/name _))",
+            "is no fact a rule concludes",
+        ),
+        (
+            "(rule (deduce (?i :grocery/done true :grocery/tag* 1 :in :session)) (?i :grocery/name _))",
+            "names a layer beside several relations",
+        ),
     ] {
         let error = refused(rule)?;
         assert!(
@@ -413,7 +477,7 @@ fn it_refuses_a_rule_that_is_no_rule() -> Result<()> {
 }
 
 /// Where the `deduce` stands among the parts says nothing, and several are
-/// as many rules, each the one it is written alone.
+/// one rule, that of neither alone.
 #[dialog_common::test]
 fn it_is_one_rule_a_deduce_wherever_it_stands() -> Result<()> {
     let done = "(deduce (?i :grocery/done true))";
@@ -423,9 +487,10 @@ fn it_is_one_rule_a_deduce_wherever_it_stands() -> Result<()> {
     assert_eq!(one.len(), 1);
     assert_eq!(rules(&format!("(rule {when} {done})"))?, one);
     let other = rules(&format!("(rule {tagged} {when})"))?;
-    let both = [one, other].concat();
-    assert_eq!(rules(&format!("(rule {done} {tagged} {when})"))?, both);
-    assert_eq!(rules(&format!("(rule {done} {when} {tagged})"))?, both);
+    let both = rules(&format!("(rule {done} {tagged} {when})"))?;
+    assert_eq!(both.len(), 1);
+    assert!(both != one && both != other);
+    assert_eq!(rules(&format!("(rule {tagged} {when} {done})"))?, both);
     let named = checked(&format!(
         "(rule {done} {tagged} {when} @name :app.grocery/milk)"
     ))?;

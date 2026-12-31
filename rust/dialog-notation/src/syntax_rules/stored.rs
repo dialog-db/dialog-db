@@ -310,7 +310,7 @@ pub(super) fn defined(read: &lower::Read, kept: &Kept) -> Result<SyntaxRule, Err
     for member in &core.when {
         when.push(premise(&member.form, kept)?);
     }
-    for member in &core.unless {
+    for member in core.unless.iter().flatten() {
         when.push(list(vec![symbol("unless")?, premise(&member.form, kept)?])?);
     }
     let mut concluded = Vec::new();

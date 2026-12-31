@@ -648,3 +648,37 @@ async fn it_deduces_from_a_command_for_one_turn() -> Result<()> {
     );
     Ok(())
 }
+
+/// An offer known by its shop is read by that part, read again whole, and
+/// retracted; one of another shop stays.
+#[dialog_common::test]
+async fn it_retracts_a_record_known_in_part() -> Result<()> {
+    let mut notebook = list().await?;
+    let rule = r#"
+(concept :grocery/offer :the demo.grocery/offer :as {:shop entity :price text})
+(concept :grocery/end-offer :the demo.grocery/end-offer :as {:shop entity})
+
+; An offer ends for everything a shop had one on.
+(rule (_ :grocery/end-offer! {:shop ?shop})
+  (?item :grocery/offer {:shop ?shop})
+  (?item :grocery/offer ?offer)
+  (retract (?item :grocery/offer ?offer)))
+"#;
+    run(&mut notebook, rule).await?;
+    for offer in [
+        r#"(assert (item:2 :grocery/offer {:shop shop:market :price "2"}))"#,
+        r#"(assert (item:3 :grocery/offer {:shop shop:bakery :price "3"}))"#,
+        "(:grocery/end-offer! {:shop shop:market})",
+    ] {
+        run(&mut notebook, offer).await?;
+    }
+    assert_eq!(
+        run(
+            &mut notebook,
+            "(select (?item :grocery/offer {:price ?price}))"
+        )
+        .await?,
+        [r#"(item:3 :grocery/offer {:price "3" :shop shop:bakery})"#]
+    );
+    Ok(())
+}

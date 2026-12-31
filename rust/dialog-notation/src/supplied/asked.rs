@@ -2,7 +2,8 @@
 //!
 //! A pattern is written as the form of a definition is, and a definition may
 //! be written in several ways that are stored as one. So a pattern is read by
-//! its parts: a fact of several relations is a fact of each, and an `=` that
+//! its parts: a fact of several relations is a fact of each, but under `unless`,
+//! where they do not hold together and are one part, in any order; and an `=` that
 //! ties a variable is also read with the tied value in the variable's place.
 //! A part that no stored definition is given as is refused, saying how it is
 //! written, since finding nothing would say that there is no such definition.
@@ -201,7 +202,8 @@ pub(crate) fn within(tree: &Syntax, each: &dyn Fn(&Syntax) -> Syntax) -> Syntax 
 }
 
 /// `tree`, a structured one, as it is matched: a key that is text is the name it
-/// is, and an `(option x)` under a key is what it is. So is a
+/// is, and an `(option x)` is what it is, under a key and as a part, where a
+/// pattern of a form says that the part may be missing. So is a
 /// `... x` of a definition `given`; a pattern says that one as `'... x`.
 /// `stored::kept::said` takes it back.
 pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
@@ -212,6 +214,9 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
     };
     if let Some(held) = dots.filter(|held| **held != Syntax::Blank) {
         return apply(KEPT_REST, vec![each(held)]);
+    }
+    if let Some(held) = option(tree) {
+        return apply(KEPT_OPTION, vec![each(held)]);
     }
     match tree {
         Syntax::Map(entries) if !is_set(tree) => Syntax::Map(
@@ -230,8 +235,7 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
                         // `(option _)` of a pattern is of a key that a form may
                         // lack.
                         Some(Syntax::Blank) if !given => value.clone(),
-                        Some(held) => apply(KEPT_OPTION, vec![each(held)]),
-                        None => each(value),
+                        _ => each(value),
                     };
                     (key, value)
                 })
@@ -342,13 +346,6 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         Syntax::Blank | Syntax::Variable(_) => of_parts(),
         Syntax::Reference(name) => match name.as_str() {
             "rule" => {
-                let deduces = |item: &&Syntax| item.applies() == Some("deduce");
-                if items.iter().filter(deduces).count() > 1 {
-                    return Err(Error::Unsupported(format!(
-                        "{pattern}: a rule with several `(deduce …)` is stored as one rule for \
-                         each; ask for one of them at a time"
-                    )));
-                }
                 let parts = of_parts()?;
                 concludes(pattern, &parts)?;
                 Ok(parts)
@@ -481,14 +478,20 @@ pub(crate) fn part(item: &Syntax, worded: bool) -> Result<Vec<Syntax>, Error> {
                  keys say which are concluded"
             )));
         }
-        let held = match rest_of(held) {
-            Some(_) => vec![held.clone()],
-            None => part(held, false)?,
+        let held = match (rest_of(held), members(held)) {
+            (Some(_), _) => vec![held.clone()],
+            // The primitive form of a fact of several relations.
+            (None, Some(facts)) if word == "unless" => {
+                let facts = facts.into_iter().map(|fact| part(fact, false));
+                facts.collect::<Result<Vec<_>, _>>()?.concat()
+            }
+            _ => part(held, false)?,
         };
         return match held.as_slice() {
-            [_, _, ..] if word == "unless" => Err(Error::Unsupported(format!(
-                "{item}: write each relation in an `(unless …)` of its own"
-            ))),
+            // What does not hold together is one part.
+            [_, _, ..] if word == "unless" => {
+                Ok(vec![apply(word, vec![Syntax::Tuple(held.clone())])])
+            }
             held => Ok((held.iter())
                 .map(|fact| apply(word, vec![fact.clone()]))
                 .collect()),

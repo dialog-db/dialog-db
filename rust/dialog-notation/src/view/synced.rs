@@ -66,8 +66,8 @@ mod from_branch {
     use crate::phase::claim::{Claim, Type};
     use crate::syntax::Syntax;
     use crate::view::answering::Answering;
-    use crate::view::shape::Shaped;
-    use crate::view::shape::selected;
+    use crate::view::kept;
+    use crate::view::shape::{Shaped, reached, selected};
     use crate::{Analyzer, Checked, Diagnostic, Error, Segment, Step};
 
     /// The most views read for one document: each a view reads is asked for
@@ -85,6 +85,8 @@ mod from_branch {
         pub(crate) analyzer: Option<Analyzer>,
         /// A warning on each form that asks for a view that is not drawn.
         pub(crate) said: Vec<Diagnostic>,
+        /// The rules it holds of the relations found.
+        pub(crate) held: BTreeSet<Entity>,
         /// The relations it looked for, found or not.
         pub(crate) asked: Vec<String>,
     }
@@ -141,8 +143,7 @@ mod from_branch {
     fn body<'b>(entity: &Entity, bodies: &'b [Read]) -> Option<(DeductiveRule, &'b Value)> {
         bodies
             .iter()
-            .filter_map(|body| Some((DeductiveRule::restore(&body.is).ok()?, &body.is)))
-            .find(|(rule, _)| rule.this() == *entity)
+            .find_map(|body| Some((kept::stored(entity, &body.is)?, &body.is)))
     }
 
     /// The rules that a read of each of `relations` runs without, though the
@@ -387,6 +388,7 @@ mod from_branch {
             return Ok(Some(Known {
                 analyzer: None,
                 said: Vec::new(),
+                held: BTreeSet::new(),
                 asked: asked_for,
             }));
         }
@@ -398,9 +400,15 @@ mod from_branch {
                 Some(Diagnostic::warned(None, vec![Segment::Item(at)], message))
             })
             .collect();
+        let none = BTreeMap::new();
+        let reads = with.shapes().iter();
+        let reads = reads.map(|(of, shaped)| (of.clone(), reached(shaped.stored_reads(), &none)));
+        let reads = reads.collect();
+        with.relations_mut().draw(reads);
         Ok(Some(Known {
             analyzer: Some(with),
             said,
+            held: found.into_values().flat_map(|held| held.rules).collect(),
             asked: asked_for,
         }))
     }
@@ -560,8 +568,10 @@ mod from_branch {
         if rules.is_empty() {
             return Ok(None);
         }
-        // The one stored last first, by the order every read of one value
-        // elects by, so that replicas holding the same facts agree.
+        // The one stored last first: since when each has stood, as a read
+        // dates the rules it elects among, so that replicas holding the same
+        // facts agree and a copy of an app that stores its view again at
+        // every start takes no later view's place.
         rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
         rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
@@ -616,7 +626,9 @@ mod from_branch {
         let mut rows = std::pin::pin!(rows);
         let mut found = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(|error| refused(&error))? {
-            let standing = Standing::new(row.standing());
+            // Since when the fact holds, as the engine dates a rule: one
+            // stored again while it stands is no newer for it.
+            let standing = Standing::new(row.first_standing());
             let fact = row.to_owned().map_err(|error| refused(&error))?;
             found.push(Read {
                 of: fact.of,
@@ -634,7 +646,10 @@ mod from_branch {
     ///
     /// Of several the one stored last is drawn, or the last before it that
     /// can be: a peer's view that this page refuses takes no other's place.
-    /// A read of the relation as data elects for each subject, so the two may
+    /// A read of the relation as data elects for each subject: where the
+    /// rules read the same facts it answers this view too, since of answers
+    /// that stand equal the later rule's is elected. Where one rule's facts
+    /// are newer for a subject, or only another rule answers one, the two
     /// differ, and the warning says so (#2149).
     fn keep(found: &BTreeMap<String, Held>, analyzer: &mut Analyzer) -> BTreeMap<String, String> {
         let mut open: BTreeMap<&str, Open> = found
@@ -745,9 +760,10 @@ mod from_branch {
                     Some(rule) => format!(
                         "{} rules conclude {relation}, and the view stored last is drawn, \
                          {rule}, for every subject. A read of {relation} as data chooses \
-                         among these rules for each subject, and not by which was stored \
-                         last, so for some it may answer what another of these rules says, \
-                         or a subject this view leaves out. To have one answer, and keep this view alone, {}",
+                         among these rules for each subject: the one whose facts were \
+                         written last, and this view where they were written together. So \
+                         where the rules read different facts it may answer what another \
+                         of them says, or a subject this view leaves out. To have one answer, and keep this view alone, {}",
                         rules.len(),
                         few(others, " and ")
                     ),
@@ -784,12 +800,8 @@ mod from_branch {
         analyzer: &Analyzer,
     ) -> Result<Shaped, Undrawn> {
         let mut refused = another(view);
-        for step in crate::compile::compiled_with(form, analyzer.shapes())? {
-            let Step::Shaped(shaped) = step else {
-                continue;
-            };
-            let rule = shaped.rule().map(DeductiveRule::this);
-            if shaped.name != relation || rule.as_ref() != Some(&view.rule) {
+        for shaped in kept::compiled(&view.rule, form, analyzer.shapes())? {
+            if shaped.name != relation {
                 continue;
             }
             if drawn && !says_html(&shaped.value) {
@@ -797,7 +809,7 @@ mod from_branch {
                 continue;
             }
             match shaped.templated(analyzer.policies()) {
-                Ok(_) => return Ok(*shaped),
+                Ok(_) => return Ok(shaped),
                 Err(error) => refused = error.into(),
             }
         }

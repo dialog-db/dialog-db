@@ -210,6 +210,19 @@ async fn it_opens_a_page_that_no_rule_concludes() -> Result<()> {
     Ok(())
 }
 
+/// Markup may be stored and not concluded: such a page was not taken away.
+#[dialog_common::test]
+async fn it_opens_a_page_whose_markup_is_stored() -> Result<()> {
+    let page_only = "(concept :shelf/page :the app.shelf/page :as {:html any})
+(assert (:shelf/page :page/path '[:shelf]))
+";
+    assert_eq!(page(&paths(page_only).await?, "/shelf"), None);
+    let stored = format!("{page_only}(assert (tab:1 :shelf/page {{:html '[:p \"Shelf\"]}}))\n");
+    let paths = paths(&stored).await?;
+    assert!(paths.open("/shelf").expect("a page").page.view);
+    Ok(())
+}
+
 /// The most literal path wins, whichever was written first.
 #[dialog_common::test]
 async fn it_opens_the_most_literal_path() -> Result<()> {

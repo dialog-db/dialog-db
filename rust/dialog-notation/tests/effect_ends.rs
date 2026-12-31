@@ -303,7 +303,7 @@ where
         (rule (?m :g/note ?text) (assert (?m :g/queue ?text)) (retract (?m :g/note ?text)) (retract (?m :g/inbox ?text)))"#;
     let guards =
         r#"(rule (?m :g/inbox ?text) (unless (?m :g/queue ?text)) (assert (?m :g/queue ?text)))"#;
-    let twice = r#"(rule (?m :g/inbox* ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
+    let twice = r#"(rule (?m :g/inbox ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
     for (rules, left) in [(moves, 0), (steps, 0), (guards, 1), (twice, 0)] {
         let mut desk = replica(&operator, &repository, rules).await?;
         for text in ["a", "b"] {
@@ -733,6 +733,62 @@ where
     Ok(())
 }
 
+/// A path that arrives whole and is longer than a run follows. The rule that
+/// goes on along it is set aside, and the commit lands with the direct links
+/// alone. So a query says that the rest is missing, and of which rule, also
+/// after a commit that has nothing to do with it. One link less, and every
+/// pair is written and nothing is said.
+async fn says_of_a_path_that_it_is_cut<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let claims = "(concept :p/link :the app.p/link :as entity)
+        (concept :p/reach :the app.p/reach :as entity)";
+    let direct = "(rule (?a :p/link* ?b) (unless (?a :p/reach* ?b)) (assert (?a :p/reach* ?b)))";
+    let along = "(rule (?a :p/reach* ?b) (?b :p/link* ?c) (unless (?a :p/reach* ?c))
+        (assert (?a :p/reach* ?c)))";
+    let path = |links: usize| {
+        let link = |at: usize| format!("(assert (p:{at} :p/link* p:{}))", at + 1);
+        (0..links).map(link).collect::<String>()
+    };
+    let reach = "(select (?a :p/reach* ?b))";
+
+    let mut desk = replica(&operator, &repository, claims).await?;
+    desk.submit(&format!("{direct} {along}")).await?;
+    desk.submit(&path(15)).await?;
+    assert_eq!(rows(&mut desk, reach).await?.len(), 120);
+    assert_eq!(aside(&mut desk).await?, Vec::<String>::new());
+
+    let mut desk = replica(&operator, &repository, claims).await?;
+    let checked = desk.check(along);
+    let cut = checked.steps().iter().find_map(|step| match step {
+        dialog_notation::Step::Induce(rule) => Some(rule.this()),
+        _ => None,
+    });
+    let Some(cut) = cut else {
+        anyhow::bail!("one effect: {checked:?}");
+    };
+    desk.submit(&format!("{direct} {along}")).await?;
+    desk.submit(&path(16)).await?;
+    for next in [None, Some(r#"(assert (x:1 :g/other "next"))"#)] {
+        if let Some(next) = next {
+            desk.submit(next).await?;
+        }
+        assert_eq!(rows(&mut desk, reach).await?.len(), 16, "{next:?}");
+        let why = aside(&mut desk).await?;
+        let [why] = why.as_slice() else {
+            anyhow::bail!("one is set aside, after {next:?}: {why:?}");
+        };
+        for said in [cut.to_string().as_str(), "did not settle"] {
+            assert!(why.contains(said), "{said}: {why}");
+        }
+    }
+    Ok(())
+}
+
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
     Repository,
@@ -813,4 +869,7 @@ on_both_providers! {
     stays_with_the_relations_it_names:
         it_stays_with_the_relations_it_names_on_a_volatile_branch,
         it_stays_with_the_relations_it_names_on_a_filesystem_branch;
+    says_of_a_path_that_it_is_cut:
+        it_says_of_a_path_that_it_is_cut_on_a_volatile_branch,
+        it_says_of_a_path_that_it_is_cut_on_a_filesystem_branch;
 }

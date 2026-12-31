@@ -36,7 +36,9 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/page :the app.task/page :as {:html any})";
 
 /// Forms that come back as they are, part for part and name for name.
-const WRITTEN: [&str; 23] = [
+const WRITTEN: [&str; 25] = [
+    "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name) (deduce (?task :task/tag* ?words)) (?task :task/note ?words))",
+    "(rule (?task :task/name ?name) (deduce (?task :task/title ?name :task/done true)))",
     "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
     "(rule (?a :task/end {:item ?b}) (?key = [?b ?a]) (deduce (?a :task/slot {:one ?key})))",
     "(rule (?a :task/tag* ?tag) (?n = (count ?tag)) (?a :task/name _) (unless (?a :task/done true)) (deduce (?a :task/points ?n)))",
@@ -275,34 +277,6 @@ on_both!(
     names_none_wrongly,
     it_gives_no_name_to_another_variable,
     it_gives_no_name_to_another_variable_on_a_filesystem_branch
-);
-
-/// Each of two rules written as one is shown with its author's names.
-async fn names_each_of_two<E: Writer>(space: Space<'_, E>) -> Result<()> {
-    space.submit(NAMES).await?;
-    space
-        .submit(
-            "(rule (deduce (?task :task/title ?name)) (deduce (?task :task/tag* ?words))
-                (?task :task/name ?name) (?task :task/note ?words))",
-        )
-        .await?;
-    let (_, rows) = space
-        .submit("(select (?def :syntax `(rule (deduce _) ... _)))")
-        .await?;
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    for head in [
-        "(rule (deduce (?task :task/title ?name)) ",
-        "(rule (deduce (?task :task/tag* ?words)) ",
-    ] {
-        assert!(rows.iter().any(|row| row.contains(head)), "{rows:?}");
-    }
-    Ok(())
-}
-
-on_both!(
-    names_each_of_two,
-    it_names_each_of_two_rules_written_as_one,
-    it_names_each_of_two_rules_written_as_one_on_a_filesystem_branch
 );
 
 /// What a map holds is stored for good, and its `order`, `blanks` and `ties`

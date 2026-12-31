@@ -9,7 +9,8 @@
 //! stand one entity further from its parent than what it finds. Two spreads
 //! beside each other may name what they find by one variable. A set
 //! promises no order, so its rows are compared in the order of their text;
-//! sets are drawn as `p`, keyed rows as `li`.
+//! sets are drawn as `p`, keyed rows as `li`. A keyed spread has a row for each
+//! entry of each collection, in the order of the keys, then of what they hold.
 //!
 //! A set holds an item once, however many ways lead to it: what its row shows
 //! decides, so two things of one name are one row where it shows the name
@@ -531,10 +532,12 @@ impl Spread {
                 }
             }
         }
-        // A member under two keys is one row, at its least key.
+        // Each entry of each collection is a row of a keyed spread.
         found.sort();
         let mut seen = BTreeSet::new();
-        found.retain(|(_, found, _)| self.link == Link::Keys || seen.insert(found.clone()));
+        found.retain(|(_, found, _)| {
+            matches!(self.link, Link::Keys | Link::Keyed) || seen.insert(found.clone())
+        });
         let tag = self.tag();
         // What is only on the way to an item does not make it two. An entry's
         // row is the entry's, whatever it shows of it.
@@ -549,7 +552,7 @@ impl Spread {
                 false => shown.to_string(),
             }
         };
-        for (key, is, _) in &found {
+        for (key, is, holder) in &found {
             let shown = self.shown(facts, is).expect("it gives a row");
             if !kept && !once.insert(told(is)) {
                 continue;
@@ -561,7 +564,9 @@ impl Spread {
             };
             let of_it: Vec<(&str, &str, &str)> = found
                 .iter()
-                .filter(|(_, other, _)| of_it(other))
+                .filter(|(at, other, from)| {
+                    of_it(other) && (self.link != Link::Keyed || (at, from) == (key, holder))
+                })
                 .map(|(_, other, from)| {
                     let shown = self.shown(facts, other).expect("it gives a row");
                     (other.as_str(), shown, *from)

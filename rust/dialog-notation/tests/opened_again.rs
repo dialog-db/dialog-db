@@ -216,23 +216,15 @@ async fn knows_what_it_holds<E: Writer>(space: Space<'_, E>) -> Result<()> {
     Ok(())
 }
 
-/// A `deduce` whose conclusions take one value as different types is stored as
-/// a rule for each. Every one of them is named, has the comment written above
-/// the text, is there when the branch is opened again, and is nothing new where
-/// the text is applied again, also by a peer. Once each is uninstalled nothing
-/// is concluded, there and at the peer.
-async fn takes_back_each_rule_of_a_text<E: Writer + Pulls>(space: Space<'_, E>) -> Result<()> {
+/// A rule of several facts has one name and the comment written above the text,
+/// is there when the branch is opened again, and is nothing new where the text
+/// is applied again, also by a peer. Once it is uninstalled none of its facts
+/// is deduced, there and at the peer.
+async fn takes_back_every_fact_of_a_rule<E: Writer + Pulls>(space: Space<'_, E>) -> Result<()> {
     const TEXT: &str = "; what is counted
-        (deduce {:when #{(?t :task/any* ?n)}
-                 :assert #{(?t :task/small* ?n) (?t :task/count* ?n) (?t :task/title* ?n)}})";
-    let read = "(select (?t :task/small* ?n)) (select (?t :task/count* ?n))
-        (select (?t :task/title* ?n))";
-    let rows = [
-        "(task:1 :task/count* 300)",
-        "(task:2 :task/count* 4)",
-        "(task:2 :task/small* 4)",
-        r#"(task:3 :task/title* "x")"#,
-    ];
+        (rule (deduce (?t :task/small* ?n)) (deduce (?t :task/count* ?n)) (?t :task/any* ?n))";
+    let read = "(select (?t :task/small* ?n)) (select (?t :task/count* ?n))";
+    let rows = ["(task:2 :task/count* 4)", "(task:2 :task/small* 4)"];
     let elsewhere = Space {
         branch: space.elsewhere,
         elsewhere: space.branch,
@@ -248,7 +240,7 @@ async fn takes_back_each_rule_of_a_text<E: Writer + Pulls>(space: Space<'_, E>) 
         ))
         .await?;
     let named = space.rules(TEXT).await?;
-    assert_eq!(named.len(), 3);
+    assert_eq!(named.len(), 1);
     space.submit(TEXT).await?;
     assert_eq!(space.submit(read).await?, rows);
 
@@ -271,7 +263,7 @@ async fn takes_back_each_rule_of_a_text<E: Writer + Pulls>(space: Space<'_, E>) 
         let comment = |fact: &&String| fact.contains("what is counted");
         facts.iter().filter(comment).count()
     };
-    assert_eq!(described(&stored), 3, "{stored:?}");
+    assert_eq!(described(&stored), 1, "{stored:?}");
     space.submit(TEXT).await?;
     assert_eq!(said(&space).await?, stored);
 
@@ -580,9 +572,9 @@ async fn uninstalls_an_effect_by_its_entity<E: Writer>(space: Space<'_, E>) -> R
 }
 
 on_both!(
-    takes_back_each_rule_of_a_text,
-    it_takes_back_each_rule_of_a_text_on_a_volatile_branch,
-    it_takes_back_each_rule_of_a_text_on_a_filesystem_branch
+    takes_back_every_fact_of_a_rule,
+    it_takes_back_every_fact_of_a_rule_on_a_volatile_branch,
+    it_takes_back_every_fact_of_a_rule_on_a_filesystem_branch
 );
 on_both!(
     keeps_a_plain_read,

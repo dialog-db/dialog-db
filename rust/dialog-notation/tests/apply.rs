@@ -135,15 +135,13 @@ async fn it_installs_a_rule_written_twice_once() -> Result<()> {
     Ok(())
 }
 
-/// A write written again in a document is a write again: each runs in
-/// its place in the sequence. An assert, a retract and the same assert
-/// leave the claim, a retract and an assert leave it, an assert and a
-/// retract leave nothing, and so do an assert, a retract, the assert
-/// and the retract again; written across documents they run the same.
+/// A fact a document asserts stands whatever it retracts beside it, however
+/// often and in whatever order each is written; written across documents each
+/// runs after the one before it.
 /// An `induce` with premises is a rule: written twice, it is installed
 /// once, as installing it again would change nothing.
 #[dialog_common::test]
-async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
+async fn it_runs_the_writes_of_a_document_in_no_order() -> Result<()> {
     let mut document = Document::open().await?;
     let assert = "(assert (x:1 :n/v 1))";
     let retract = "(retract (x:1 :n/v 1))";
@@ -151,23 +149,17 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
     let held = vec!["(x:1 :n/v 1)".to_string()];
     let none = Vec::<String>::new();
 
-    let checked = check(&document.analyzer, &format!("{assert} {retract} {assert}"));
-    assert_eq!(checked.steps().len(), 3, "{:?}", checked.steps());
-    document
-        .apply(&format!("{assert} {retract} {assert}"))
-        .await?;
-    assert_eq!(document.answers(select).await?, held);
-
-    document.apply(&format!("{retract} {assert}")).await?;
-    assert_eq!(document.answers(select).await?, held);
-
-    document.apply(&format!("{assert} {retract}")).await?;
-    assert_eq!(document.answers(select).await?, none);
-
-    document
-        .apply(&format!("{assert} {retract} {assert} {retract}"))
-        .await?;
-    assert_eq!(document.answers(select).await?, none);
+    for writes in [
+        &[assert, retract, assert][..],
+        &[retract, assert],
+        &[assert, retract],
+        &[assert, retract, assert, retract],
+    ] {
+        document.apply(&writes.join(" ")).await?;
+        assert_eq!(document.answers(select).await?, held, "{writes:?}");
+        document.apply(retract).await?;
+        assert_eq!(document.answers(select).await?, none, "{writes:?}");
+    }
 
     for (writes, after) in [
         ([assert, retract, assert], &held),

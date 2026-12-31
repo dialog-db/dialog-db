@@ -1306,7 +1306,7 @@ impl Conjunction {
                         (Some((at, _)), None) if at < scans.len() && !repeats => Some(at),
                         (None, _) => None,
                         _ => {
-                            inputs = sorted_on(inputs, &unsorted, &variable).await?;
+                            inputs = sorted_on(inputs, &unsorted, &variable, &descent).await?;
                             None
                         }
                     };
@@ -1415,6 +1415,7 @@ async fn sorted_on<'a>(
     inputs: Vec<Pin<Box<dyn Selection + 'a>>>,
     unsorted: &[bool],
     variable: &str,
+    descent: &Descent<'a>,
 ) -> Result<Vec<Pin<Box<dyn Selection + 'a>>>, EvaluationError> {
     let mut held: Vec<_> = inputs
         .into_iter()
@@ -1427,6 +1428,9 @@ async fn sorted_on<'a>(
         let read = async move {
             while let Some(row) = input.next().await {
                 let failed = row.is_err();
+                if let Ok(row) = &row {
+                    descent.hold(row).await;
+                }
                 rows.push(row);
                 if failed {
                     break;
@@ -2014,6 +2018,21 @@ mod tests {
             let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
             assert_eq!(begun.is_some(), chosen);
         }
+        Ok(())
+    }
+
+    /// The body of an effect a save fires begins as it was planned, with the
+    /// row that fired it as without.
+    #[dialog_common::test]
+    fn it_plans_no_other_beginning_for_what_a_save_fires() -> anyhow::Result<()> {
+        let body = || Planner::from(reads_by_value("most", "rare").to_vec());
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("fired"), Value::from(1i64))?;
+        let mut scope = Environment::new();
+        scope.add("fired");
+        assert!(body().plan(&scope)?.others.is_some());
+        let seeded = body().plan_seeded(&scope, &row)?.expect("it can match");
+        assert!(seeded.others.is_none());
         Ok(())
     }
 

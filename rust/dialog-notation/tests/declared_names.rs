@@ -100,17 +100,6 @@ async fn it_refuses_a_name_no_declared_name_is_spelled_as() -> Result<()> {
             ":t/Bad",
             "`Bad` starts with `B`",
         ),
-        // A record a rule concludes with no claim to declare its members.
-        (
-            "(concept :t/x :the demo.t/x :as text) (rule (deduce (?i :demo.t/r {:Bad ?x})) (?i :t/x ?x))",
-            ":Bad",
-            "`Bad` starts with `B`",
-        ),
-        (
-            "(concept :t/x :the demo.t/x :as text) (rule (deduce (?i :demo.t/r {:tag* ?x})) (?i :t/x ?x))",
-            ":tag*",
-            "`tag*` holds `*`",
-        ),
     ];
     for (document, name, part) in cases {
         let errors = refused(document)?;
@@ -308,8 +297,8 @@ async fn it_says_what_is_wrong_with_a_name_in_full() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_the_keys_of_a_value_free() -> Result<()> {
     for rule in [
-        "(rule (deduce (?i :demo.t/r ?r)) (?i :t/x ?x) (?r = {:Bad ?x}))",
-        "(rule (deduce (?i :demo.t/r {:a {:Bad ?x}})) (?i :t/x ?x))",
+        "(concept :t/r :the demo.t/r :as any) (rule (deduce (?i :t/r ?r)) (?i :t/x ?x) (?r = {:Bad ?x}))",
+        "(concept :t/r :the demo.t/r :as {:a any}) (rule (deduce (?i :t/r {:a {:Bad ?x}})) (?i :t/x ?x))",
         "(assert (i:1 :t/any {:Bad \"x\"}))",
     ] {
         let errors = refused(&format!(

@@ -527,7 +527,8 @@ fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
 fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(rule (deduce (?b :app.board/total {{:sum ?s}}))
+(concept :board/total :the app.board/total :as {{:sum any}})
+(rule (deduce (?b :board/total {{:sum ?s}}))
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
     ))?;

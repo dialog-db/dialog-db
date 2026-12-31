@@ -45,7 +45,7 @@ use crate::resolver::ResolverQuery;
 use crate::rule::DeductiveRule;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
-use crate::rule::canonical::{Identity, Label, Trigger};
+use crate::rule::canonical::{CanonicalSpelling, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
@@ -237,7 +237,7 @@ pub struct AnalyzedRule {
     /// hashes, when it was taken as the rule compiled: a rule its writer
     /// compiles. `None` for a rule the engine writes for itself, which takes
     /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
-    pub canonical: Option<Arc<Identity>>,
+    pub canonical: Option<Arc<CanonicalSpelling>>,
     /// The definition the rule is stored as and named by, for a rule its
     /// writer compiles or one read from where it is stored. `None` for a rule
     /// the engine writes for itself.
@@ -313,7 +313,7 @@ impl AnalyzedRule {
     pub(crate) fn needs(&self) -> &[String] {
         self.canonical
             .as_ref()
-            .map(|identity| identity.needs.as_slice())
+            .map(|spelled| spelled.needs())
             .unwrap_or_default()
     }
 
@@ -346,10 +346,10 @@ impl AnalyzedRule {
                     actual: need.clone(),
                 })?;
         }
-        let Some(identity) = self
+        let Some(spelled) = self
             .canonical
             .as_ref()
-            .filter(|identity| identity.writes.is_some())
+            .filter(|spelled| spelled.of_writes())
         else {
             return Err(TypeError::TypeInference {
                 reason: "only a rule whose head is a set of writes needs a relation derived"
@@ -358,10 +358,7 @@ impl AnalyzedRule {
         };
         let mut analysis = self.clone();
         analysis.definition = None;
-        analysis.canonical = Some(Arc::new(Identity {
-            needs,
-            ..(**identity).clone()
-        }));
+        analysis.canonical = Some(Arc::new(spelled.with(needs, spelled.label().clone())));
         Ok(Some(analysis))
     }
 
@@ -375,25 +372,22 @@ impl AnalyzedRule {
                     actual: name.to_string(),
                 })?;
         }
-        let Some(identity) = self
+        let Some(spelled) = self
             .canonical
             .as_ref()
-            .filter(|identity| identity.writes.is_some())
+            .filter(|spelled| spelled.of_writes())
         else {
             return Err(TypeError::TypeInference {
                 reason: "only a rule whose head is a set of writes takes a trigger: leave it out"
                     .to_string(),
             });
         };
-        if identity.label == label {
+        if *spelled.label() == label {
             return Ok(None);
         }
         let mut analysis = self.clone();
         analysis.definition = None;
-        analysis.canonical = Some(Arc::new(Identity {
-            label,
-            ..(**identity).clone()
-        }));
+        analysis.canonical = Some(Arc::new(spelled.with(spelled.needs().to_vec(), label)));
         Ok(Some(analysis))
     }
 

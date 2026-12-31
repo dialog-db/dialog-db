@@ -953,6 +953,30 @@ fn it_builds_a_read_in_a_layer_nothing_names() {
     );
 }
 
+/// The fields a concept reads in one slot are read in one layer, also where
+/// nothing binds the slot, and those of another slot in one of their own.
+#[dialog_common::test]
+fn it_builds_the_reads_in_one_slot_in_one_layer() {
+    let read = |the, slot: &str| attribute(the, Cardinality::One, None).in_layer(Term::var(slot));
+    let predicate = ConceptDescriptor::try_from([
+        ("age", read(the!("demo.probe/age"), "layer")),
+        ("tag", read(the!("demo.probe/tag"), "layer")),
+        ("other", read(the!("demo.probe/other"), "beside")),
+    ])
+    .expect("a concept");
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), var("this"));
+    beside_form(
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate,
+            terms,
+        }))],
+        "(?l dialog/claim-one {:the :demo.probe/age :of ?e :is _}) \
+         (?l dialog/claim-one {:the :demo.probe/tag :of ?e :is _}) \
+         (?m dialog/claim-one {:the :demo.probe/other :of ?e :is _})",
+    );
+}
+
 #[dialog_common::test]
 fn it_refuses_a_read_the_grammar_does_not_have() {
     assert!(matches!(

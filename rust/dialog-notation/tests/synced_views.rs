@@ -12,13 +12,13 @@ use std::task::Poll;
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Relation, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{HtmlMount, StringHost};
-use dialog_notation::apply::Writer;
+use dialog_notation::apply::{ApplyError, Writer};
 use dialog_notation::live::{Live, Reader};
 use dialog_notation::view::Namespace;
 use dialog_notation::view::followed::{Followed, Shown};
@@ -30,18 +30,21 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::stream::TryStreamExt as _;
+use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{Counting, Order, arrive, fail_recursion, levels};
 use dialog_repository::{
-    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
+    Branch, CommitError, ConnectedReplica, Download, Repository, RepositoryExt as _, RuleError,
+    SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Did as Principal;
+use serde_json::json;
 use session::Notebook;
 
 #[path = "support/session.rs"]
@@ -1233,7 +1236,10 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     assert!(why.contains(&second), "{why}");
     assert!(why.contains("for every subject"), "{why}");
     assert!(why.contains("A read of app.list/view as data"), "{why}");
-    assert!(why.contains("not by which was stored last"), "{why}");
+    assert!(
+        why.contains("this view where they were written together"),
+        "{why}"
+    );
     assert!(why.contains(&format!("`(uninstall {first})`")), "{why}");
 
     // With one view the two agree, and nothing is said.
@@ -1248,6 +1254,381 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     ];
     assert_eq!(page, both);
     assert_eq!(read, both);
+    Ok(())
+}
+
+/// Two views of the same facts stand equal for every subject, and a read as
+/// data answers each by the view stored later, as the page draws it, whichever
+/// way round they were stored: where the facts do not decide, the later rule
+/// does, and no hash of the value (#2149).
+#[dialog_common::test]
+async fn it_reads_the_later_of_two_views_of_the_same_facts() -> Result<()> {
+    const LISTS: &str = r#"
+        (assert (l:1 :list/name "A")) (assert (l:2 :list/name "B"))
+        (assert (l:3 :list/name "C")) (assert (l:4 :list/name "D"))"#;
+    for (first, later) in [("p", "div"), ("div", "p"), ("h1", "h2"), ("h2", "h1")] {
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let view =
+            |tag: &str| format!("(view/html (?l :list/view [:{tag} ?n]) (?l :list/name ?n))");
+        let mut one = Program::open(&branch, &env).await?;
+        one.write(&view(first)).await?;
+        one.write(LISTS).await?;
+        let mut two = Program::open(&branch, &env).await?;
+        two.write(&view(later)).await?;
+
+        let mut plain = Program {
+            branch: &branch,
+            analyzer: Analyzer::new()?,
+            env: &env,
+        };
+        plain
+            .write("(concept :list/view :the app.list/view :as any)")
+            .await?;
+        let (read, drawn, _) = plain.ask("(select (?l :list/view ?view))").await?;
+        assert!(!drawn);
+        let expected: Vec<String> = ["A", "B", "C", "D"]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| format!(r#"(l:{} :list/view {{:html [:{later} "{name}"]}})"#, at + 1))
+            .collect();
+        assert_eq!(read, expected, "first {first}, later {later}");
+        let reader = Program::open(&branch, &env).await?;
+        let (page, drawn, _) = reader.ask("(select (?l :list/view {:html ?html}))").await?;
+        assert!(drawn);
+        assert_eq!(page, read, "first {first}, later {later}");
+
+        // An edit leaves them equal still, and the later view's answer.
+        one.write(r#"(assert (l:2 :list/name "Bee"))"#).await?;
+        let (read, _, _) = plain.ask("(select (l:2 :list/view ?view))").await?;
+        assert_eq!(
+            read,
+            [format!(r#"(l:2 :list/view {{:html [:{later} "Bee"]}})"#)]
+        );
+    }
+    Ok(())
+}
+
+/// A view stored again while it stands is no later for it: an older copy of
+/// an app that stores its view at every start takes no newer view's place.
+#[dialog_common::test]
+async fn it_keeps_a_view_in_its_place_when_it_is_stored_again() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    const OLDER: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
+    let mut one = Program::open(&branch, &env).await?;
+    one.write(OLDER).await?;
+    one.write(FACTS).await?;
+    let mut two = Program::open(&branch, &env).await?;
+    two.write(HEADED).await?;
+    let later = [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#];
+    assert_eq!(
+        Program::open(&branch, &env).await?.ask(SHOWN).await?.0,
+        later
+    );
+
+    let read = read_as_data(&branch, &env).await?;
+    assert_eq!(read, later);
+
+    let mut again = Program::open(&branch, &env).await?;
+    again.write(OLDER).await?;
+    assert_eq!(
+        Program::open(&branch, &env).await?.ask(SHOWN).await?.0,
+        later
+    );
+    // Nor for a read of the relation as data: the rule saved again keeps
+    // the age of its first store, and the later rule still gives the value.
+    assert_eq!(read_as_data(&branch, &env).await?, read);
+    Ok(())
+}
+
+/// A view that another session replaced is still a rule of the space, and one
+/// read as data still answers by it. So a view that closes a circle with it is
+/// refused, though no text its author has holds a circle: the refusal says
+/// which rule closes it and how to take it out, and the same document is
+/// accepted with that `uninstall` in it.
+#[dialog_common::test]
+async fn it_names_a_replaced_view_that_closes_a_circle() -> Result<()> {
+    const DECLARED: &str = "(concept :list/head :the app.list/head :as {:html any})";
+    const HEAD: &str = "(view/html (?l :list/head [:p ?n]) (?l :list/name ?n))";
+    const AROUND: &str = "(view/html (?l :list/view [:div ?h]) (?l :list/head {:html ?h}))";
+    const PLAIN: &str = "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n))";
+    const TURNED: &str = "(view/html (?l :list/head [:div ?h]) (?l :list/view {:html ?h}))";
+    const ASKED: &str = "(select (l:1 :list/head {:html ?html}))";
+    let drawn = [r#"(l:1 :list/head {:html [:div [:p "Groceries"]]})"#];
+
+    async fn session<'a, E: Writer>(branch: &'a Branch, env: &'a E) -> Result<Program<'a, E>> {
+        let mut program = Program::open(branch, env).await?;
+        program.write(DECLARED).await?;
+        Ok(program)
+    }
+
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    Program::open(&branch, &env).await?.write(FACTS).await?;
+    let mut replaced = None;
+    for text in [HEAD, AROUND, PLAIN] {
+        let written = session(&branch, &env).await?.write(text).await?;
+        if text == AROUND {
+            replaced = written.steps().iter().find_map(|step| match step {
+                Step::Shaped(shaped) => Some(shaped.rule()?.this()),
+                _ => None,
+            });
+        }
+    }
+    let replaced = replaced.context("the view is a rule")?;
+
+    let before = branch.revision();
+    let mut last = session(&branch, &env).await?;
+    let checked = last.check(TURNED).await?;
+    let refused = apply(&mut last.analyzer, &branch, &checked, &env).await;
+    let Err(ApplyError::Commit(CommitError::InvalidRule { reason, .. })) = &refused else {
+        bail!("refused as a rule: {refused:?}");
+    };
+    assert!(
+        matches!(reason, RuleError::Deepens { by, .. } if *by == [replaced.clone()]),
+        "{reason:?}"
+    );
+    let uninstall = format!("(uninstall {replaced})");
+    assert!(reason.to_string().contains(&uninstall), "{reason}");
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    let mut last = session(&branch, &env).await?;
+    last.write(&format!("{uninstall}\n{TURNED}")).await?;
+    let new = session(&branch, &env).await?;
+    assert_eq!(new.ask(ASKED).await?.0, drawn);
+
+    // Written in one session, each takes out the one it replaces.
+    let alone = repo.branch("alone").open().perform(&env).await?;
+    let mut one = session(&alone, &env).await?;
+    for text in [FACTS, HEAD, AROUND, PLAIN, TURNED] {
+        one.write(text).await?;
+    }
+    assert_eq!(session(&alone, &env).await?.ask(ASKED).await?.0, drawn);
+    Ok(())
+}
+
+/// Two devices that stored the same two views in opposite orders while apart
+/// draw the same one once each holds what the other wrote, whichever pulled
+/// first: a view is dated by the claims of it a replica holds, and they hold
+/// the same.
+#[dialog_common::test]
+async fn it_draws_the_same_view_on_devices_that_stored_them_in_other_orders() -> Result<()> {
+    const PLAIN: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
+    let origin = Origin::new().await?;
+    let mut here = Program::open(&origin.branch, &origin.writer).await?;
+    here.write(FACTS).await?;
+    let (env, branch) = origin.replica().await?;
+    let mut there = Program::open(&branch, &env).await?;
+
+    here.write(PLAIN).await?;
+    here.write(HEADED).await?;
+    there.write(HEADED).await?;
+    there.write(PLAIN).await?;
+
+    // The replica takes the origin's and sends both back.
+    sync(&origin, &branch, &env).await?;
+    (branch.push().perform(&env).await?).context("the replica pushes")?;
+    let pulled = origin.branch.pull(Download::MinimalRanges);
+    (pulled.perform(&origin.writer).await?).context("the origin pulls")?;
+
+    let (at_origin, drawn, _) = Program::open(&origin.branch, &origin.writer)
+        .await?
+        .ask(SHOWN)
+        .await?;
+    assert!(drawn);
+    let (at_replica, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(at_origin, at_replica);
+
+    // A third device, which wrote neither, draws that one too.
+    let (cold, fresh) = origin.replica().await?;
+    let (at_third, _, _) = Program::open(&fresh, &cold).await?.ask(SHOWN).await?;
+    assert_eq!(at_third, at_origin);
+
+    // And a read of the relation as data answers it on all three: the
+    // engine takes the later of two rules that stand equal, and dates each
+    // by the same claims the page does.
+    assert_eq!(
+        read_as_data(&origin.branch, &origin.writer).await?,
+        at_origin
+    );
+    assert_eq!(read_as_data(&branch, &env).await?, at_origin);
+    assert_eq!(read_as_data(&fresh, &cold).await?, at_origin);
+    Ok(())
+}
+
+/// What a program with no page reads of the list's view: the relation as
+/// the engine elects it.
+async fn read_as_data<E: Writer>(branch: &Branch, env: &E) -> Result<Vec<String>> {
+    let mut plain = Program {
+        branch,
+        analyzer: Analyzer::new()?,
+        env,
+    };
+    plain
+        .write("(concept :list/view :the app.list/view :as any)")
+        .await?;
+    let (read, drawn, _) = plain.ask("(select (l:1 :list/view ?view))").await?;
+    assert!(!drawn);
+    Ok(read)
+}
+
+/// Two rules one commit stored have no first and no later: the rule whose
+/// entity sorts later gives the value for every subject, whichever was
+/// written first in the document and whatever the values are, on a device
+/// that pulled them as on the one that wrote them. A document may not define
+/// two views of one relation, so these are two plain rules; rules that
+/// `Branch::upgrade_rules` stores anew stand like this.
+#[dialog_common::test]
+async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result<()> {
+    const WORDS: &str = "(concept :list/label :the app.list/label :as text)
+        (concept :list/title :the app.list/title :as text)";
+    const BY_NAME: &str = "(rule (deduce (?l :list/label ?n)) (?l :list/name ?n))";
+    const BY_TITLE: &str = "(rule (deduce (?l :list/label ?t)) (?l :list/title ?t))";
+    const LISTS: &str = r#"
+        (assert (l:1 :list/name "a" :list/title "z")) (assert (l:2 :list/name "y" :list/title "b"))
+        (assert (l:3 :list/name "c" :list/title "x")) (assert (l:4 :list/name "w" :list/title "d"))
+        (assert (l:5 :list/name "e" :list/title "v")) (assert (l:6 :list/name "u" :list/title "f"))"#;
+    const LABELS: &str = "(select (?l :list/label ?label))";
+    let names = ["a", "y", "c", "w", "e", "u"];
+    let mut answers = Vec::new();
+    for both in [
+        format!("{BY_NAME}\n{BY_TITLE}"),
+        format!("{BY_TITLE}\n{BY_NAME}"),
+    ] {
+        let origin = Origin::new().await?;
+        let mut here = Program::open(&origin.branch, &origin.writer).await?;
+        here.write(WORDS).await?;
+        here.write(LISTS).await?;
+        let stored = here.write(&both).await?;
+        // The rules as the document wrote them, and whether the one that
+        // reads the name is the one whose entity sorts later.
+        let rules = stored.steps().iter().filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        });
+        let rules: Vec<Entity> = rules.collect();
+        let [first, second] = rules.as_slice() else {
+            bail!("two rules: {rules:?}");
+        };
+        let name_first = both.starts_with(BY_NAME);
+        let name_later = (first > second) == name_first;
+        let (read, _, _) = here.ask(LABELS).await?;
+        // One rule's value for every list: all names, or all titles.
+        let named = names.iter().enumerate();
+        let named: Vec<String> = named
+            .map(|(at, name)| format!(r#"(l:{} :list/label "{name}")"#, at + 1))
+            .collect();
+        let by_name = read == named;
+        assert!(
+            by_name || read.iter().zip(&named).all(|(one, other)| one != other),
+            "{read:?}"
+        );
+        assert_eq!(by_name, name_later, "{first} and {second}: {read:?}");
+        assert_eq!(read.len(), names.len(), "{read:?}");
+
+        let (cold, fresh) = origin.replica().await?;
+        let mut there = Program::open(&fresh, &cold).await?;
+        there.write(WORDS).await?;
+        assert_eq!(there.ask(LABELS).await?.0, read);
+        answers.push(read);
+    }
+    // The same rule, whichever the document wrote first.
+    assert_eq!(answers[0], answers[1]);
+    Ok(())
+}
+
+/// A rule that counts and a rule that copies conclude one relation from
+/// facts of one commit: the one stored later gives the number, whichever of
+/// the two that is.
+#[dialog_common::test]
+async fn it_reads_the_later_rule_where_one_of_two_counts() -> Result<()> {
+    const WORDS: &str = "(concept :list/n :the app.list/n :as integer)
+        (concept :list/size :the app.list/size :as integer)";
+    const COUNTED: &str = "(rule (deduce (?l :list/n (count ?i))) (?i :item/list ?l))";
+    const SIZED: &str = "(rule (deduce (?l :list/n ?k)) (?l :list/size ?k))";
+    const TOGETHER: &str = "(assert (i:7 :item/list l:9)) (assert (i:8 :item/list l:9))
+        (assert (l:9 :list/size 5))";
+    for (first, later, expected) in [(COUNTED, SIZED, "5"), (SIZED, COUNTED, "2")] {
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut one = Program::open(&branch, &env).await?;
+        one.write(WORDS).await?;
+        one.write(first).await?;
+        let mut two = Program::open(&branch, &env).await?;
+        two.write(WORDS).await?;
+        two.write(later).await?;
+        two.write(TOGETHER).await?;
+        for program in [&one, &two] {
+            let (read, _, said) = program.ask("(select (l:9 :list/n ?n))").await?;
+            assert_eq!(read, [format!("(l:9 :list/n {expected})")], "{said:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule that counts, or gathers a set, is changed while the app is
+/// closed: a program opened afterwards stores the changed rule beside the
+/// old one, both conclude from the same facts, and every read answers by the
+/// changed rule, as a space that only ever held that one does (#2149).
+#[dialog_common::test]
+async fn it_reads_by_a_changed_rule_that_counts_once_opened_again() -> Result<()> {
+    const WORDS: &str = "(concept :list/totals :the app.list/totals :as any)";
+    const ASKED: &str = "(select (l:1 :list/totals ?totals))";
+    let changed = [
+        (
+            "(rule (deduce (?l :list/totals {:name ?n :many (count ?i)}))
+               (?l :list/name ?n) (?i :item/list ?l))",
+            r#"(rule (deduce (?l :list/totals {:name ?n :many (count ?t)}))
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/title "Milk"))"#,
+        ),
+        (
+            "(rule (deduce (?l :list/totals {:name ?n :titles (distinct ?t)}))
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+            r#"(rule (deduce (?l :list/totals {:name ?n :titles (distinct ?t)}))
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/title "Milk"))"#,
+        ),
+    ];
+    for (before, after) in changed {
+        // What a space answers that only ever held the changed rule.
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut only = Program::open(&branch, &env).await?;
+        only.write(WORDS).await?;
+        only.write(FACTS).await?;
+        only.write(after).await?;
+        let (expected, _, _) = only.ask(ASKED).await?;
+        assert_eq!(expected.len(), 1, "{expected:?}");
+
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut first = Program::open(&branch, &env).await?;
+        first.write(WORDS).await?;
+        first.write(FACTS).await?;
+        first.write(before).await?;
+        let (old, _, _) = first.ask(ASKED).await?;
+        assert_eq!(old.len(), 1, "{old:?}");
+        assert_ne!(old, expected, "the change shows in the answer");
+        drop(first);
+
+        let mut again = Program::open(&branch, &env).await?;
+        again.write(WORDS).await?;
+        again.write(after).await?;
+        let (read, _, said) = again.ask(ASKED).await?;
+        assert_eq!(read, expected, "{after}: {said:?}");
+        // And a program that defines neither rule.
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(WORDS).await?;
+        let (read, _, said) = reader.ask(ASKED).await?;
+        assert_eq!(read, expected, "{after}: {said:?}");
+    }
     Ok(())
 }
 
@@ -1313,7 +1694,7 @@ async fn it_takes_a_view_back_with_its_form() -> Result<()> {
 }
 
 /// An uninstalled view is drawn by no program, wherever its document writes the
-/// view that takes its place or the view itself.
+/// view that takes its place; one the document writes itself is drawn.
 #[dialog_common::test]
 async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
     const ONE: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
@@ -1334,8 +1715,8 @@ async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
         (format!("(uninstall {one}) {TWO}"), heading("h2")),
         (format!("{TWO} (uninstall {one})"), heading("h2")),
         (format!("(uninstall {one}) {ONE}"), heading("h1")),
-        (format!("{ONE} (uninstall {one})"), vec![]),
-        (format!("{TWO} (uninstall {two})"), vec![]),
+        (format!("{ONE} (uninstall {one})"), heading("h1")),
+        (format!("{TWO} (uninstall {two})"), heading("h2")),
     ]
     .into_iter()
     .enumerate()
@@ -1519,6 +1900,25 @@ fn views(item: &str, list: &str) -> String {
     )
 }
 
+/// A second view of `item`, which places the one of `list` that places the
+/// item's, checked by `apart`, a program that knows neither. `knowing`, which
+/// knows both, refuses it: a page is never made of itself. One that knows no view
+/// of the list cannot tell, and so a peer can store the circle.
+async fn closing<E: Writer>(
+    item: &str,
+    list: &str,
+    knowing: &Program<'_, E>,
+    apart: &Program<'_, E>,
+) -> Result<Checked> {
+    let closes =
+        format!("(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))");
+    match knowing.check(&closes).await {
+        Err(refused) if refused.to_string().contains("the rule's own") => {}
+        other => bail!("{closes} is refused as made of itself: {:?}", other.err()),
+    }
+    apart.check(&closes).await
+}
+
 /// A view whose rule the replica set aside, its body replaced, shows what a
 /// read of it answers, nothing, and the page is told why, one that is open by
 /// then too (#2355). A body a peer writes beside the rule's own takes nothing
@@ -1623,11 +2023,8 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
         let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
         let mut other = naming(&elsewhere, &env).await?;
         other.write(&views(item, list)).await?;
-        let second = other
-            .check(&format!(
-                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
-            ))
-            .await?;
+        let apart = repo.branch("apart").open().perform(&env).await?;
+        let second = closing(item, list, &other, &naming(&apart, &env).await?).await?;
         let rule = second.steps().iter().find_map(|step| match step {
             Step::Shaped(shaped) if shaped.name == item_the => shaped.rule(),
             _ => None,
@@ -1966,11 +2363,8 @@ async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Res
         let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
         let mut other = naming(&elsewhere, &env).await?;
         let own = other.write(&both).await?;
-        let second = other
-            .check(&format!(
-                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
-            ))
-            .await?;
+        let apart = repo.branch("apart").open().perform(&env).await?;
+        let second = closing(item, list, &other, &naming(&apart, &env).await?).await?;
         let rule = rule_of(&second, item_the)?;
         let mut closing = Changes::new();
         (&rule).assert(&mut closing);
@@ -3046,5 +3440,216 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// A page that shows each list's view, which shows each item's.
+const DEEP: &str = r#"
+(concept :board/list :the app.board/list :as entity)
+(concept :board/view :the app.board/view :as {:html any})
+(view/html (?b :board/view [:main ... (distinct ?part)])
+  (?b :board/list ?l) (?l :list/view {:html ?part}))
+(assert (b:1 :board/list l:1))
+"#;
+
+/// What a stored view compiled to is kept from one check to the next, and a
+/// view changed inside it is seen at any depth, though the rule of the view
+/// between them, and its form, stay as they are: at once where it is written,
+/// and on another replica once it is pulled. Each time what is shown is what
+/// the author's own program shows, and going back shows the first again.
+#[dialog_common::test]
+async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
+    const BOARD: &str = "(select (b:1 :board/view {:html ?html}))";
+    let row = |item: &str| {
+        let list = format!("[:section [:h1 \"Groceries\"] [:ul {item}]]");
+        [format!("(b:1 :board/view {{:html [:main {list}]}})")]
+    };
+    const ITEM: &str = "(view/html (?i :item/view [:li ?t]) (?i :item/title ?t))";
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(&format!("{VIEWS} {DEEP}")).await?;
+    author.write(FACTS).await?;
+    author.write("(retract (i:2 :item/list l:1))").await?;
+    author.write(ITEM).await?;
+    let (env, branch) = origin.replica().await?;
+    let declared = "(concept :board/view :the app.board/view :as {:html any})";
+    let plain = row(r#"[:li "Milk"]"#);
+    let bold = row(r#"[:li [:b "Milk"]]"#);
+
+    let mut last = None;
+    for (item, shown) in [(None, &plain), (Some(BOLD), &bold), (Some(ITEM), &plain)] {
+        if let Some(item) = item {
+            // The view between them is stored as before.
+            author.write(item).await?;
+            sync(&origin, &branch, &env).await?;
+        }
+        for (branch, env) in [(&origin.branch, &origin.writer), (&branch, &env)] {
+            // Twice, so that the second finds what the first kept.
+            for _ in 0..2 {
+                let text = format!("{declared} {BOARD}");
+                let checked = Program::open(branch, env).await?.check(&text).await?;
+                let subscribed = |step: &Step| matches!(step, Step::Subscribed(_));
+                assert!(checked.steps().iter().any(subscribed));
+                let mut rows = Vec::new();
+                for form in answer(branch, &checked, env).await.forms {
+                    rows.extend(form.answered?.iter().map(ToString::to_string));
+                }
+                assert_eq!(&rows, shown, "{item:?}, after {last:?}");
+            }
+        }
+        last = item;
+    }
+    Ok(())
+}
+
+/// A rule that reads the entries of `app.part` by a key and derives `the` of
+/// it, and an effect that writes `app.sent/key` of it where `app.sent/go` is.
+fn keyed(the: &str) -> Result<(DeductiveRule, InductiveRule)> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let key = json!({ "?": { "name": "k", "type": { "type": { "text": {} } } } });
+    let entry = json!({
+        "assert": { "the": { "domain": "app.part", "keyed": "dictionary" }, "cardinality": "many" },
+        "where": { "of": var("e"), "is": var("v"), "key": key }
+    });
+    let go = json!({
+        "assert": { "the": { "symbol:": "app.sent/go" }, "cardinality": "one" },
+        "where": { "of": var("e"), "is": var("g") }
+    });
+    let head = |the: &str| {
+        json!([{
+            "attribute": { "the": the, "cardinality": "one" }, "of": var("e"), "is": var("k")
+        }])
+    };
+    let deduced: DeduceDescriptor =
+        serde_json::from_value(json!({ "deduce": head(the), "when": [entry] }))?;
+    let induced: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "assert": head("app.sent/key") }, "when": [entry, go]
+    }))?;
+    Ok((deduced.compile()?, induced.compile()?))
+}
+
+/// `rule`, a stored rule that reads one entry of a keyed collection by a named
+/// key, with a premise that says the key is an entity: what no release writes,
+/// and a peer can.
+fn of_an_entity(rule: &Value) -> Result<Value> {
+    let parts = |value: &Value| match value {
+        Value::Composite(held) => held.items().collect(),
+        _ => Vec::new(),
+    };
+    let entries = |value: &Value| match value {
+        Value::Composite(held) => held.entries().collect(),
+        _ => Vec::new(),
+    };
+    let at = |value: &Value, name: &str| {
+        let name = Value::String(name.into());
+        let mut entries: Vec<(Value, Value)> = entries(value);
+        entries.retain(|(key, _)| *key == name);
+        entries.pop().map(|(_, held)| held)
+    };
+    let said: Vec<Value> = parts(rule);
+    let [kind, body] = said.as_slice() else {
+        panic!("a rule is a word and a record: {rule:?}");
+    };
+    let mut when: Vec<Value> = at(body, "when").iter().flat_map(parts).collect();
+    let keys = when.iter().filter_map(|premise| {
+        let said: Vec<Value> = parts(premise);
+        at(&at(said.last()?, "the")?, "name")
+    });
+    let keys: Vec<Value> = keys.collect();
+    let [key] = keys.as_slice() else {
+        panic!("one entry read by its key: {rule:?}");
+    };
+    let entity = Value::Symbol("/entity".parse()?);
+    when.push(Value::Composite(Composite::list([entity, key.clone()])?));
+    let when = Value::Composite(Composite::set(when)?);
+    let body = entries(body).into_iter().map(|(key, held)| match key {
+        Value::String(name) if name == "when" => (Value::String(name), when.clone()),
+        key => (key, held),
+    });
+    let body = Value::Composite(Composite::map(body)?);
+    Ok(Value::Composite(Composite::list([kind.clone(), body])?))
+}
+
+/// A peer stores a rule, an effect or a rule for a view whose named key says
+/// it is an entity (#2712), and another replica pulls it. That replica reads,
+/// draws and writes as it did, what the bad rule would derive or write is not
+/// there, the write the effect waits on lands, and `dialog.rule/invalid` names
+/// the rule. The same rule and effect whose key says it is a text work, so
+/// what is missing is missing for the key alone.
+#[dialog_common::test]
+async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Result<()> {
+    const MORE: &str = "(concept :part/key :the app.part-key/is :as text)
+        (concept :sent/go :the app.sent/go :as text)
+        (concept :sent/key :the app.sent/key :as text)
+        (concept :rule/invalid :the dialog.rule/invalid :as text)";
+    const ITEMS: &str = "(select (?i :item/view {:html ?html}))";
+    const DERIVED: &str = "(select (l:1 :part/key ?key))";
+    const SENT: &str = "(select (l:1 :sent/key ?key))";
+
+    let (rule, effect) = keyed("app.part-key/is")?;
+    let (view, _) = keyed("app.item/view")?;
+    for (what, bad) in [
+        ("rule", true),
+        ("effect", true),
+        ("view", true),
+        ("rule", false),
+        ("effect", false),
+    ] {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        author.write(VIEWS).await?;
+        author.write(FACTS).await?;
+        let (list, items) = (author.ask(SHOWN).await?.0, author.ask(ITEMS).await?.0);
+        assert_eq!((list.len(), items.len()), (1, 2));
+
+        let mut stored = Changes::new();
+        let (of, body) = match what {
+            "effect" => {
+                effect.clone().assert(&mut stored);
+                (effect.this(), effect.stored())
+            }
+            _ => {
+                let rule = if what == "view" { &view } else { &rule };
+                rule.clone().assert(&mut stored);
+                (rule.this(), rule.stored())
+            }
+        };
+        if bad {
+            let body = of_an_entity(&body)?;
+            stored.associate(source_attr(), of.clone(), body, Cardinality::One);
+        }
+        let part = Value::String("one".into());
+        let first: Relation = "app.part/first".parse()?;
+        stored.associate(first, "l:1".parse()?, part, Cardinality::One);
+        arrive(&origin.branch, &origin.writer, stored).await?;
+
+        let (env, branch) = origin.replica().await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(MORE).await?;
+        let named = reader.ask("(select (?rule :rule/invalid* ?why))").await?.0;
+        match (bad, named.as_slice()) {
+            (true, [named]) => assert!(named.contains(&of.to_string()), "{what}: {named}"),
+            (false, []) => {}
+            _ => bail!("{what}, bad: {bad}: {named:?}"),
+        }
+        for (text, shown) in [(SHOWN, &list), (ITEMS, &items)] {
+            let (rows, drawn, said) = reader.ask(text).await?;
+            assert!(drawn, "{what}: {said:?}");
+            assert_eq!(&rows, shown, "{what}");
+        }
+        let derived = reader.ask(DERIVED).await?.0;
+        let derives = what == "rule" && !bad;
+        assert_eq!(derived.len(), usize::from(derives), "{what}: {derived:?}");
+
+        reader.write(r#"(assert (l:2 :list/name "Other"))"#).await?;
+        reader.write(r#"(assert (l:1 :sent/go "now"))"#).await?;
+        let names = reader.ask("(select (?list :list/name ?name))").await?.0;
+        assert_eq!(names.len(), 2, "{what}: {names:?}");
+        let went = reader.ask("(select (?list :sent/go ?go))").await?.0;
+        assert_eq!(went, [r#"(l:1 :sent/go "now")"#], "{what}");
+        let sent = reader.ask(SENT).await?.0;
+        let sends = what == "effect" && !bad;
+        assert_eq!(sent.len(), usize::from(sends), "{what}: {sent:?}");
+    }
     Ok(())
 }

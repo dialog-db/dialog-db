@@ -25,10 +25,10 @@
 
 mod named;
 
+#[cfg(feature = "repository")]
+pub(crate) use named::misspelled;
 use named::said as said_as;
-pub(crate) use named::{
-    as_authored, as_lowered, as_stored, binds, misspelled, names_a_gather, told_of,
-};
+pub(crate) use named::{as_authored, as_lowered, as_stored, binds, names_a_gather, told_of};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -272,7 +272,7 @@ fn unnamed_gather(premise: &Syntax) -> Option<Error> {
     let (word, _) = gathers_in(premise)?;
     let (_, _, value) = fact_parts(premise)?;
     let term = term_of(&value);
-    wrapped(term, word).map(|_| crate::primitive::no_term(term))
+    wrapped(term, word).map(|_| crate::primitive::not_a_term(term))
 }
 
 /// What a read gives, or the value of the one entry it reads.
@@ -413,7 +413,7 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises
             Some(Premises::Before)
         }
         WHILE | "deduce" | "induce"
-            if matches!(operand.items.first(), Some(Syntax::Map(_)))
+            if matches!(operand.items.first(), Some(head @ Syntax::Map(_)) if !crate::select::is_set(head))
                 || operand.terms.contains_key("when") =>
         {
             Some(Premises::When)

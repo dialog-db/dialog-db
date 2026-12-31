@@ -3,8 +3,8 @@
 //! deeper each time, so saving it is refused and says to use another name
 //! (#1563).
 //!
-//! A cycle through an absence test that makes no value deeper is saved, and
-//! a rule of it set aside by every read. That is #1638's.
+//! A cycle through an absence test that makes no value deeper is refused as
+//! one, which `closes_cycle.rs` tests.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -80,8 +80,8 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
 /// Through a second concept, saved before it or with it.
 #[dialog_common::test]
 async fn it_refuses_one_through_another_concept() -> Result<()> {
-    let second = "(rule (deduce (?t :concept.k/m {:v ?n})) (?t :k/n ?n))";
-    let own = "(rule (deduce (?t :k/n {:left ?n})) (?t :concept.k/m {:v ?n}))";
+    let second = "(concept :k/m :the concept.k/m :as {:v any}) (rule (deduce (?t :k/m {:v ?n})) (?t :k/n ?n))";
+    let own = "(rule (deduce (?t :k/n {:left ?n})) (?t :k/m {:v ?n}))";
     refused(&[CLAIM, second, own], "app.k/n").await?;
     let together = format!("{second}\n{own}");
     refused_concluding(&[CLAIM, &together], &["app.k/n", "concept.k/m"], "app.k/n").await
@@ -125,8 +125,9 @@ async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_one_that_wraps_its_own_member() -> Result<()> {
     let base = "(concept :k/n :the concept.k/n :as any)\n(concept :k/o :the app.k/o :as integer)\n(assert (t:1 :k/o 4))\n\
-                (rule (deduce (?t :concept.k/n {:left ?n})) (?t :k/o ?n))";
-    let own = "(rule (deduce (?t :concept.k/n {:left {:left ?n}})) (?t :concept.k/n {:left ?n}))";
+                (concept :concept-k/n :the concept.k/n :as {:left any})
+                (rule (deduce (?t :concept-k/n {:left ?n})) (?t :k/o ?n))";
+    let own = "(concept :concept-k/n :the concept.k/n :as {:left any}) (rule (deduce (?t :concept-k/n {:left {:left ?n}})) (?t :concept-k/n {:left ?n}))";
     refused(&[base, own], "concept.k/n").await
 }
 
@@ -138,18 +139,18 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
         (
             [
                 "(concept :k/c :the app.k/n :as any)\n(assert (t:1 :k/c 3))",
-                "(rule (deduce (?t :app.k/m {:left ?n})) (?t :k/c ?n))",
+                "(concept :app-k/m :the app.k/m :as {:left any}) (rule (deduce (?t :app-k/m {:left ?n})) (?t :k/c ?n))",
             ],
-            "(select (?t :app.k/m ?v))",
-            "(t:1 :app.k/m {:left 3})",
+            "(select (?t :app-k/m ?v))",
+            "(t:1 :app-k/m {:left 3})",
         ),
         (
             [
                 CLAIM,
-                "(rule (deduce (?t :app.k/c {:left ?n})) (?t :k/n ?n))",
+                "(concept :app-k/c :the app.k/c :as {:left any}) (rule (deduce (?t :app-k/c {:left ?n})) (?t :k/n ?n))",
             ],
-            "(select (?t :app.k/c ?v))",
-            "(t:1 :app.k/c {:left 3})",
+            "(select (?t :app-k/c ?v))",
+            "(t:1 :app-k/c {:left 3})",
         ),
     ] {
         let mut book = Notebook::open().await?;
@@ -163,10 +164,13 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
     Ok(())
 }
 
-/// Two rules that wrap a value and take it out again are saved, and so is
-/// a concept over a relation of many values, which reads no absence.
+/// Two rules that wrap a value and take it out again put it no deeper, nor
+/// does one whose value facts of another relation hold: they are saved. One
+/// that does on another loop than the one that tests for absence is refused for
+/// that test alone. A concept over a relation of many values reads no absence,
+/// and is saved.
 #[dialog_common::test]
-async fn it_saves_what_ran_before() -> Result<()> {
+async fn it_refuses_as_deepening_only_what_puts_a_value_deeper() -> Result<()> {
     let mut book = Notebook::open().await?;
     for text in [
         "(concept :k/a :the app.k/a :as any)\n(concept :k/b :the app.k/b :as any)\n\
@@ -180,26 +184,31 @@ async fn it_saves_what_ran_before() -> Result<()> {
     let (rows, _) = book.submit("(select (?t :k/a ?v))").await?;
     assert_eq!(rows, ["(t:1 :k/a 3)"]);
 
-    // The value is one that facts of another relation hold.
     let mut book = Notebook::open().await?;
-    book.submit(CLAIM).await?;
-    book.submit("(concept :k/i :the app.k/i :as integer)")
-        .await?;
-    book.submit("(rule (deduce (?t :k/n {:left ?n})) (?t :k/n ?n) (?t :k/i ?n))")
-        .await?;
+    for text in [
+        CLAIM,
+        "(concept :k/i :the app.k/i :as integer)",
+        "(rule (deduce (?t :k/n {:left ?n})) (?t :k/n ?n) (?t :k/i ?n))",
+    ] {
+        book.submit(text).await?;
+    }
 
-    // The rule that puts a value deeper is on a loop that runs, and the
-    // absence is tested on another.
     let mut book = Notebook::open().await?;
     for text in [
         "(concept :k/s :the app.k/s :as any)\n(concept :k/i :the app.k/i :as integer)\n\
          (concept :k/q :the app.k/q :as any)",
         "(rule (deduce (?t :k/s* {:b {:c ?x}})) (?t :k/s* {:a ?x}))",
         "(rule (deduce (?t :k/i 1)) (?t :k/s* _))",
-        "(rule (deduce (?t :k/s* {:z 1})) (?t :k/q ?q) (unless (?t :k/i 1)))",
     ] {
         book.submit(text).await?;
     }
+    let tests = "(rule (deduce (?t :k/s* {:z 1})) (?t :k/q ?q) (unless (?t :k/i 1)))";
+    let refused = book.submitted(tests).await;
+    let refused = refused.map_err(|error| format!("{error:#}"));
+    assert!(
+        matches!(&refused, Err(said) if said.contains("closes-cycle: ")),
+        "{refused:?}"
+    );
 
     let mut book = Notebook::open().await?;
     book.submit("(concept :k/n :the app.k/n :as any)\n(assert (t:1 :k/n* 3))")

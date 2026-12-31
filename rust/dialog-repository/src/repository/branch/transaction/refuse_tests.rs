@@ -15,7 +15,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Composite, Entity, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
@@ -23,7 +25,7 @@ use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::text::named;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::TERMS_FORMAT;
-use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor, InduceDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term, TypeError};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
@@ -474,6 +476,151 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             .perform(&operator)
             .await?;
         assert_eq!(written(&branch, &operator).await?, (1, true));
+    }
+    Ok(())
+}
+
+/// `rule`, a stored rule that reads one entry of a keyed collection by a named
+/// key, with a premise that says the key is an entity: what no release writes,
+/// and a peer can.
+fn keyed_by_an_entity(rule: &Value) -> Result<Value> {
+    let parts = |value: &Value| match value {
+        Value::Composite(held) => held.items().collect(),
+        _ => Vec::new(),
+    };
+    let entries = |value: &Value| match value {
+        Value::Composite(held) => held.entries().collect(),
+        _ => Vec::new(),
+    };
+    let at = |value: &Value, name: &str| {
+        let name = Value::String(name.into());
+        let mut entries: Vec<(Value, Value)> = entries(value);
+        entries.retain(|(key, _)| *key == name);
+        entries.pop().map(|(_, held)| held)
+    };
+    let said: Vec<Value> = parts(rule);
+    let [kind, body] = said.as_slice() else {
+        panic!("a rule is a word and a record: {rule:?}");
+    };
+    let mut when: Vec<Value> = at(body, "when").iter().flat_map(parts).collect();
+    let keys = when.iter().filter_map(|premise| {
+        let said: Vec<Value> = parts(premise);
+        at(&at(said.last()?, "the")?, "name")
+    });
+    let keys: Vec<Value> = keys.collect();
+    let [key] = keys.as_slice() else {
+        panic!("one entry read by its key: {rule:?}");
+    };
+    let entity = Value::Symbol("/entity".parse()?);
+    when.push(Value::Composite(Composite::list([entity, key.clone()])?));
+    let when = Value::Composite(Composite::set(when)?);
+    let body = entries(body).into_iter().map(|(key, held)| match key {
+        Value::String(name) if name == "when" => (Value::String(name), when.clone()),
+        key => (key, held),
+    });
+    let body = Value::Composite(Composite::map(body)?);
+    Ok(Value::Composite(Composite::list([kind.clone(), body])?))
+}
+
+/// A rule and an effect whose named key says it is an entity (#2712), as a
+/// peer stores them: a commit writing such a body is refused as undecodable
+/// and writes nothing. One that arrived is set aside and reported, and the
+/// relation it derives, the write it would fire on and every other read
+/// answer without it.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_key_says_it_is_an_entity() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let entry = json!({
+        "assert": { "the": { "domain": "doc.part", "keyed": "dictionary" }, "cardinality": "many" },
+        "where": {
+            "of": var("e"),
+            "is": var("v"),
+            "key": { "?": { "name": "k", "type": { "type": { "text": {} } } } }
+        }
+    });
+    let label = json!({
+        "assert": { "the": { "symbol:": "doc/label" }, "cardinality": "many" },
+        "where": { "of": var("e"), "is": var("l") }
+    });
+    let head = json!([{
+        "attribute": { "the": "out/f0", "cardinality": "many" }, "of": var("e"), "is": var("k")
+    }]);
+    let deduced: DeduceDescriptor =
+        serde_json::from_value(json!({ "deduce": head, "when": [entry] }))?;
+    let induced: InduceDescriptor =
+        serde_json::from_value(json!({ "induce": { "assert": head }, "when": [entry, label] }))?;
+    let (deduced, induced) = (deduced.compile()?, induced.compile()?);
+    let mut stored = [Changes::new(), Changes::new()];
+    deduced.clone().assert(&mut stored[0]);
+    induced.clone().assert(&mut stored[1]);
+    let rules = [
+        (deduced.this(), deduced.stored()),
+        (induced.this(), induced.stored()),
+    ];
+
+    for ((rule, body), mut peer) in rules.into_iter().zip(stored) {
+        let body = keyed_by_an_entity(&body)?;
+        let (operator, branch) = branch().await?;
+        let refused = write(&branch, &operator, &rule, body.clone()).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::InvalidRule { rule: named, reason: RuleError::Undecodable { .. } })
+                    if *named == rule
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(written(&branch, &operator).await?, (0, false));
+
+        // Its index entries as they were, and the other body.
+        peer.associate(
+            "dialog.rule/source".parse()?,
+            rule.clone(),
+            body,
+            Cardinality::One,
+        );
+        peer.associate(
+            "doc.part/first".parse()?,
+            "doc:1".parse()?,
+            Value::String("one".into()),
+            Cardinality::One,
+        );
+        arrive(&branch, &operator, peer).await?;
+        assert_eq!(written(&branch, &operator).await?, (1, false));
+        let read = async |the: &str| -> Result<usize> {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("is".into(), Term::var("is"));
+            let predicate = serde_json::from_value(json!({
+                "with": { "is": { "the": the, "as": "text:", "cardinality": "many" } }
+            }))?;
+            let rows = branch
+                .query()
+                .select(ConceptQuery { predicate, terms })
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            Ok(rows.len())
+        };
+        assert_eq!(read("out/f0").await?, 0, "it derives nothing");
+        assert_eq!(read("doc/label").await?, 1);
+        assert_eq!(set_aside(&branch, &operator).await?, [rule]);
+
+        // What the effect waits on, on the entity that has a part.
+        branch
+            .transaction()
+            .assert(
+                dialog_query::the!("doc/label")
+                    .of("doc:1".parse::<Entity>()?)
+                    .is("final".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(read("out/f0").await?, 0, "it writes nothing");
+        assert!(read("doc/label").await? > 0);
     }
     Ok(())
 }

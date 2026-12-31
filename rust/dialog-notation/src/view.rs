@@ -43,6 +43,8 @@ pub(crate) mod answering;
 #[cfg(feature = "repository")]
 pub mod followed;
 #[cfg(feature = "repository")]
+pub(crate) mod kept;
+#[cfg(feature = "repository")]
 pub mod leveled;
 pub mod lower;
 pub(crate) mod markup;
@@ -61,6 +63,7 @@ pub mod policy;
 pub(crate) mod policy;
 pub mod shape;
 pub(crate) mod stored;
+#[cfg(feature = "repository")]
 pub(crate) mod synced;
 
 pub(crate) use markup::shape;

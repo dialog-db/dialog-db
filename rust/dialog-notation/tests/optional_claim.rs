@@ -6,7 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
-use dialog_notation::Error;
+use dialog_notation::{Analyzer, Error, Segment};
 
 #[path = "support/session.rs"]
 mod session;
@@ -20,6 +20,7 @@ const CLAIMS: &str = "\
 (concept :app/title :the demo.app/title :as text)
 (concept :app/shown :the demo.app/shown :as text)
 (concept :app/seen :the demo.app/seen :as boolean)
+(concept :app/person :the demo.app/person :as {:nick (option any)})
 (concept :app/go :the demo.app/go :as {:who entity})";
 
 /// Ada has no nick; Bob has one.
@@ -60,7 +61,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         ),
         (
             "concept",
-            format!("(rule (deduce (?p :app.app/person {{:nick {nick}}})) {premises})"),
+            format!("(rule (deduce (?p :app/person {{:nick {nick}}})) {premises})"),
         ),
         (
             "effect",
@@ -106,8 +107,7 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
 }
 
 /// A member of a record that its claim says may be missing is read by the
-/// mark too, in a command as well. A concept no claim is written for is read as it was, since what
-/// it may leave out nobody said.
+/// mark too, in a command as well.
 #[dialog_common::test]
 async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -116,9 +116,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
             r#"(concept :app/card :the demo.app/card :as {:name text :nick (option text)})
              (concept :app/ask :the demo.app/ask :as {:who entity :why (option text)})
              (assert (person:ada :app/card {:name "Ada"}))
-             (assert (person:bob :app/card {:name "Bob" :nick "B"}))
-             (rule (deduce (?p :app.app/free {:name ?m :nick (option ?n)}))
-               (?p :app/name ?m) (?p :app/nick (option ?n)))"#,
+             (assert (person:bob :app/card {:name "Bob" :nick "B"}))"#,
         )
         .await?;
     for (form, text) in forms("(?p :app/card {:nick ?n})") {
@@ -153,9 +151,6 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
         .submit("(select (?p :app/name _) (?p :app/card {:nick _}))")
         .await?;
     assert_eq!(rows, [r#"(person:bob :app/name "Bob")"#]);
-    notebook
-        .submit("(select (?p :app.app/free {:nick ?n}))")
-        .await?;
     Ok(())
 }
 
@@ -464,7 +459,8 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
         r#"(assert (person:ada :app/title (option "Dr")))"#,
     )
     .await?;
-    assert!(matches!(error, Error::WritesOptional(..)), "{error}");
+    // A constant is never missing, whatever the claim says.
+    assert!(matches!(error, Error::MarksConstant(..)), "{error}");
     // Where it may be missing it is written, and left out where it is: of
     // many values, a subject may have none.
     for (name, fact) in [
@@ -483,5 +479,227 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (rows, _) = notebook.submit("(select (?p :app/shown ?n))").await?;
     assert_eq!(rows, [r#"(person:bob :app/shown "B")"#]);
+    Ok(())
+}
+
+/// Relations with a list and a record, and rules about syntax that give
+/// `(option ?v)` in each place a fact is written or read, one through another.
+const MARKING: &str = "\
+(concept :app/any :the demo.app/any :as any)
+(concept :app/found :the demo.app/found :as boolean)
+(concept :app/age :the demo.app/age :as (option integer))
+(rule (deduce (?f :syntax-expansion* `(assert (?p :app/nick (option ?v)))))
+  (?f :syntax-form `(app/call ?p ?v)))
+(rule (deduce (?f :syntax-expansion* `(app/call ?p ?v)))
+  (?f :syntax-form `(app/name-it ?p ?v)))
+(rule (deduce (?f :syntax-expansion* `(assert (?p :app/any {:a 1 :b (option ?v)}))))
+  (?f :syntax-form `(app/record ?p ?v)))
+(rule (deduce (?f :syntax-expansion* `(assert (?p :app/any [1 (option ?v)]))))
+  (?f :syntax-form `(app/list ?p ?v)))
+(rule (deduce (?f :syntax-expansion* `(app/list ?p ?v)))
+  (?f :syntax-form `(app/listed ?p ?v)))
+(rule (deduce (?f :syntax-expansion*
+    `(rule (deduce (?p :app/found true)) (?p :app/any [1 (option ?v)]))))
+  (?f :syntax-form `(app/find ?v)))
+(rule (deduce (?f :syntax-expansion*
+    `(rule (deduce (?p :app/seen true)) (?p :app/name _) (?p :app/nick (option ?v)))))
+  (?f :syntax-form `(app/nicked ?v)))";
+
+/// `option` marks a variable that may be missing. An author who marks a
+/// constant is told so wherever a fact is read or written, and nothing of the
+/// text is applied.
+#[dialog_common::test]
+async fn it_refuses_a_constant_marked_as_one_that_may_be_missing() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook.submit(MARKING).await?;
+    let name = "(?p :app/name _)";
+    for (text, constant) in [
+        (
+            format!(r#"(select {name} (?p :app/nick (option "B")))"#),
+            r#""B""#,
+        ),
+        (format!("(select {name} (?p :app/age (option 4)))"), "4"),
+        (
+            format!("(select {name} (?p :app/age (option (integer 4))))"),
+            "(integer 4)",
+        ),
+        (
+            format!("(select {name} (?p :app/mood (option :good)))"),
+            ":good",
+        ),
+        (
+            format!("(select {name} (?p :app/any (option [1 2])))"),
+            "[1 2]",
+        ),
+        (format!("(select {name} (?p :app/any [_ (option 2)]))"), "2"),
+        (
+            format!("(select {name} (?p :app/any {{:a (option 2)}}))"),
+            "2",
+        ),
+        (
+            format!(r#"(select {name} (unless (?p :app/nick (option "B"))))"#),
+            r#""B""#,
+        ),
+        (
+            format!(r#"(rule (deduce (?p :app/nick (option "B"))) {name})"#),
+            r#""B""#,
+        ),
+        (
+            format!(
+                r#"(rule (deduce (?p :app/seen true)) (deduce (?p :app/nick (option "B"))) {name})"#
+            ),
+            r#""B""#,
+        ),
+        (
+            format!("(rule (deduce (?p :app/any [1 (option 2)])) {name})"),
+            "2",
+        ),
+        (
+            format!("(rule (deduce (?p :app/any {{:a (option 2)}})) {name})"),
+            "2",
+        ),
+        (
+            r#"(rule (_ :app/go! {:who ?p}) (assert (?p :app/nick (option "B"))))"#.into(),
+            r#""B""#,
+        ),
+        (
+            r#"(rule (_ :app/go! {:who ?p}) (retract (?p :app/nick (option "B"))))"#.into(),
+            r#""B""#,
+        ),
+        ("(:app/go! {:who (option person:ada)})".into(), "person:ada"),
+        (
+            r#"(assert (person:ada :app/nick (option "B")))"#.into(),
+            r#""B""#,
+        ),
+        ("(assert (person:ada :app/any [1 (option 2)]))".into(), "2"),
+        ("(assert (person:ada :app/any {:a (option 2)}))".into(), "2"),
+        // What a rule about syntax gives is written by its author too.
+        (
+            r#"(rule (deduce (?f :syntax-expansion* `(assert (?p :app/nick (option "B")))))
+                 (?f :syntax-form `(app/b ?p)))"#
+                .into(),
+            r#""B""#,
+        ),
+    ] {
+        let whole = format!("(assert (person:cy :app/name \"Cy\")) {text}");
+        let error = refusal(&mut notebook, &whole).await?;
+        assert!(
+            matches!(&error, Error::MarksConstant(_, held) if held == constant),
+            "{text}: {error}"
+        );
+    }
+    let error = refusal(
+        &mut notebook,
+        r#"(assert (person:ada :app/nick (option "B")))"#,
+    )
+    .await?;
+    assert_eq!(
+        error.to_string(),
+        "`(option \"B\")`: `option` marks a variable that may be missing, and a constant can't \
+         be: write `\"B\"`"
+    );
+    let (rows, _) = notebook.submit("(select (?p :app/name ?n))").await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    Ok(())
+}
+
+/// Read form by form, a form that marks a constant is refused alone, a rule of
+/// several conclusions whole, and the forms around it stand at their places.
+#[dialog_common::test]
+async fn it_refuses_only_the_form_that_marks_a_constant() -> Result<()> {
+    let notebook = notebook().await?;
+    let document = format!(
+        "{CLAIMS}
+         (rule (deduce (?p :app/title ?n)) (deduce (?p :app/shown ?n)) (?p :app/name ?n))
+         (rule (deduce (?p :app/seen true)) (deduce (?p :app/nick (option \"B\")))
+           (?p :app/name _))
+         (assert (person:cy :app/name \"Cy\"))"
+    );
+    let forms = dialog_notation::parse(&document)?.len();
+    let analyzer = Analyzer::new()?;
+    let (branch, env) = (&notebook.branch, &notebook.operator);
+    for checked in [
+        dialog_notation::compiler::check_forms(&analyzer, &document),
+        dialog_notation::check_forms(&analyzer, branch, &document, env).await?,
+    ] {
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [said] if matches!(&said.refusal, Some(Error::MarksConstant(..)))
+                    && said.path.first() == Some(&Segment::Item(forms - 2))
+            ),
+            "{refused:?}"
+        );
+        let without = document.replace(
+            "(rule (deduce (?p :app/seen true)) (deduce (?p :app/nick (option \"B\")))
+           (?p :app/name _))",
+            "",
+        );
+        assert_ne!(without, document);
+        let without = dialog_notation::check(&analyzer, branch, &without, env).await?;
+        assert_eq!(without.refusals().count(), 0);
+        assert_eq!(checked.steps().len(), without.steps().len());
+    }
+    Ok(())
+}
+
+/// `(option _)` asks for no value, and a list `(option 1)` that is data, or in
+/// the pattern of a rule about syntax, marks nothing an author reads or writes.
+#[dialog_common::test]
+async fn it_takes_a_mark_that_is_no_constants() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook.submit(MARKING).await?;
+    let (rows, _) = notebook
+        .submit("(select (?p :app/name ?n) (?p :app/nick (option _)))")
+        .await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // A type says of a member that it may be missing, by a type.
+    for kind in ["{:a (option natural)}", "{:a (option [:x :y])}"] {
+        let text = format!("(select (?p :app/name _) (?p :app/any ({kind} ?r)))");
+        let (rows, _) = notebook.submit(&text).await.context(text)?;
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+    for text in [
+        "(assert (person:ada :app/any '(f (option 1))))",
+        "(assert (person:ada :app/any `(f (option 1))))",
+        "(rule (deduce (?f :syntax-expansion* `(assert (?p :app/seen true))))
+           (?f :syntax-form `(app/see ?p (option 1))))",
+    ] {
+        notebook.submit(text).await.context(text)?;
+    }
+    Ok(())
+}
+
+/// A rule about syntax marks its own variable, and a use that gives a constant
+/// for it says that value, through as many rules as it goes, also in a list and
+/// in a record.
+#[dialog_common::test]
+async fn it_takes_a_constant_given_for_a_marked_variable() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook.submit(MARKING).await?;
+    notebook
+        .submit(
+            r#"(app/name-it person:ada "A")
+               (app/record person:ada 2) (app/listed person:bob 2)"#,
+        )
+        .await?;
+    let (rows, _) = notebook.submit(r#"(select (?p :app/nick "A"))"#).await?;
+    assert_eq!(rows, [r#"(person:ada :app/nick "A")"#]);
+    let (mut rows, _) = notebook.submit("(select (?p :app/any ?v))").await?;
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            "(person:ada :app/any {:a 1 :b 2})",
+            "(person:bob :app/any [1 2])"
+        ]
+    );
+    notebook.submit("(app/find 2)").await?;
+    let (rows, _) = notebook.submit("(select (?p :app/found true))").await?;
+    assert_eq!(rows, ["(person:bob :app/found true)"]);
+    notebook.submit(r#"(app/nicked "B")"#).await?;
+    let (rows, _) = notebook.submit("(select (?p :app/seen true))").await?;
+    assert_eq!(rows, ["(person:bob :app/seen true)"]);
     Ok(())
 }

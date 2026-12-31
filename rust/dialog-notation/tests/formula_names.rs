@@ -11,7 +11,7 @@ use dialog_query::definition::{BuildError, Definition, Member, Premise};
 
 /// Every formula an author can write a rule with: its name, as it was written
 /// before, its input, the type of what is read and of what it gives.
-const FORMULAS: [(&str, &str, &str, &str, &str); 22] = [
+const FORMULAS: [(&str, &str, &str, &str, &str); 24] = [
     (
         "math-sum",
         "math/sum",
@@ -66,6 +66,20 @@ const FORMULAS: [(&str, &str, &str, &str, &str); 22] = [
         "{:text ?a :pattern ?b}",
         "text",
         "text",
+    ),
+    (
+        "text-suffix",
+        "text/suffix",
+        "{:of ?a :length 4}",
+        "text",
+        "text",
+    ),
+    (
+        "text-common-suffix-length",
+        "text/common-suffix-length",
+        "{:of ?a :with ?b}",
+        "text",
+        "natural",
     ),
     ("text-from", "text/from", "?a", "integer", "text"),
     (

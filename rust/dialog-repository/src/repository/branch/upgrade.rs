@@ -172,7 +172,7 @@
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
 use crate::repository::branch::commit::Commit;
-use crate::repository::branch::migrate::MigrateEnv;
+use crate::repository::branch::migrate::{MigrateEnv, Strays, strays};
 use crate::repository::branch::transaction::{concludes, installs_by, refuse_unwritable};
 use crate::rules::error::{
     Hydrated, RuleError, judge, refuse_heads, stored as stored_body, unknown_layer,
@@ -229,7 +229,8 @@ pub struct RulesUpgraded {
     /// Each body left of a rule that was uninstalled, which the upgrade
     /// withdrew and did not install again: the entity it was stored under, and
     /// the rule. It stood there without the index facts of what the rule
-    /// concludes, so the `uninstall` did not find it.
+    /// concludes, so the `uninstall` did not find it. Or another device's
+    /// migration had stored the rule anew and did not know that it was removed.
     pub uninstalled: Vec<(Entity, Entity)>,
     /// Each rule already under its identity whose body was in an
     /// earlier format and is now rewritten in the current one.
@@ -727,6 +728,28 @@ pub fn moved_to(body: &[u8]) -> Option<Entity> {
     Some(moved(&Value::Bytes(body.to_vec()))?.identity())
 }
 
+/// What an earlier release called the concept that the rule of `body` concludes,
+/// and what it is called now.
+pub(crate) fn concepts_of(body: &[u8]) -> Vec<(Entity, Entity)> {
+    let rule = moved(&Value::Bytes(body.to_vec()));
+    match rule.as_ref().and_then(Decoded::conclusion) {
+        Some(concept) => called(concept, &EarlierReads::of_head(body)).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// What earlier releases called `concept`, each beside what it is called now,
+/// where that is another name.
+fn called(
+    concept: &ConceptDescriptor,
+    floats: &EarlierReads,
+) -> impl Iterator<Item = (Entity, Entity)> {
+    let now = concept.this();
+    let earlier = called_before(concept, floats);
+    let names = earlier.into_iter().map(move |was| (was, now.clone()));
+    names.filter(|(was, now)| was != now)
+}
+
 /// The rule [`Branch::migrate`] makes of the one `body` holds.
 pub(crate) fn moved(body: &Value) -> Option<Decoded> {
     match Decoded::read(body) {
@@ -743,6 +766,55 @@ pub(crate) fn left_behind(entity: &Entity, body: &Value) -> Option<Left> {
         Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
         Read::Undecodable(why) => Some(Left::Undecodable(why)),
     }
+}
+
+/// What a stored body of an earlier release is here, for a reader that writes
+/// it anew rather than moving it on a branch.
+pub(crate) struct Anew {
+    /// The entity the rule has now.
+    pub(crate) rule: Entity,
+    /// Its body, as this release writes it.
+    pub(crate) body: Value,
+    /// The concept it concludes, and what earlier releases called that, where
+    /// it was something else.
+    pub(crate) concept: Entity,
+    pub(crate) called: Vec<Entity>,
+}
+
+/// The rule [`Branch::migrate`] makes of the body `bytes` stored under
+/// `entity`, or why it leaves that. Whether a commit takes the rule is for the
+/// caller to ask: the migration writes one that concludes where no rule may,
+/// and the branch sets it aside.
+pub(crate) fn anew(entity: &Entity, bytes: &[u8]) -> Result<Anew, Left> {
+    let body = Value::Bytes(bytes.to_vec());
+    let read = match Decoded::read(&body) {
+        Read::Rule(rule) => rule,
+        Read::Unmapped(unmapped) => return Err(Left::Unmapped(unmapped)),
+        Read::Undecodable(why) => return Err(Left::Undecodable(why)),
+    };
+    let rule = carry(entity, read, &body)?.rule;
+    let Some(conclusion) = rule.conclusion() else {
+        return Err(Left::Undecodable("it concludes nothing".to_string()));
+    };
+    let concept = conclusion.this();
+    let called = called_before(conclusion, &EarlierReads::of_head(bytes));
+    Ok(Anew {
+        rule: rule.identity(),
+        body: rule.stored(),
+        called: (called.into_iter())
+            .filter(|earlier| *earlier != concept)
+            .collect(),
+        concept,
+    })
+}
+
+/// What earlier releases named `concept`, the conclusion of a rule whose head
+/// read `reads` there.
+fn called_before(concept: &ConceptDescriptor, reads: &EarlierReads) -> [Entity; 2] {
+    [
+        concept_identity_v0(concept),
+        concept_identity_v1_of(concept, reads),
+    ]
 }
 
 /// Rename, in place, `term`, where it names a layer as `naming` says,
@@ -849,21 +921,46 @@ fn rename_layers(spelled: &mut Json) -> bool {
     renamed
 }
 
+/// What the concepts that rules conclude were called, and are called now.
+#[derive(Default)]
+pub(super) struct Concepts {
+    /// Those of the rules that are stored.
+    pub(super) stored: Vec<(Entity, Entity)>,
+    /// Those of the rules that moved since the rules here last ran, which may
+    /// be stored no longer, and what those rules were called.
+    pub(super) moved: Vec<(Entity, Entity)>,
+    /// What those of these rules that are stored still were called themselves.
+    pub(super) rules: Vec<(Entity, Entity)>,
+}
+
 /// Withdraw every rule body `batch` holds as an earlier release stored it and
 /// install the rule as this release does, in one link of the migration, and
 /// carry what a person wrote of a concept to the name it has now.
 pub(super) async fn convert<Env: MigrateEnv>(
     batch: TransactionBatch,
     env: &Env,
-) -> Result<(TransactionBatch, RulesUpgraded, Vec<(Entity, Entity)>), CommitError> {
+) -> Result<(TransactionBatch, RulesUpgraded, Concepts), CommitError> {
     let branch = batch.staged_view().clone();
-    let sources: Vec<_> = branch
-        .claims()
-        .select(Selector::new().the(source_attr()))
-        .perform(env)
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
+    let sources = async {
+        let sources = Selector::new().the(source_attr());
+        let sources = branch.claims().select(sources).perform(env).await?;
+        Ok::<_, CommitError>(sources.try_collect::<Vec<_>>().await?)
+    };
+    let strays = async {
+        match &batch.migrating {
+            Some(held) => {
+                let mark = held.mark.as_ref();
+                let came = (&held.arrived[..], &held.records[..]);
+                strays(&branch, mark, came, held.merged, env).await
+            }
+            None => Ok(Strays::default()),
+        }
+    };
+    let (sources, strays) = try_join(sources, Box::pin(strays)).await?;
+    let stored: BTreeSet<Entity> = sources
+        .iter()
+        .filter_map(|source| Some(source.to_owned().ok()?.of))
+        .collect();
 
     let mut upgraded = RulesUpgraded::default();
     // Rules an earlier release stored that type a cycle's relation
@@ -877,7 +974,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut conclusions: Vec<(ConceptDescriptor, EarlierReads)> = Vec::new();
     // What each concept a rule concludes was called, and those whose rule is
     // converted by this run.
-    let mut concepts: Vec<(Entity, Entity)> = Vec::new();
+    let mut concepts = Concepts::default();
     let mut converted: Vec<Entity> = Vec::new();
     let mut decoded = Vec::with_capacity(sources.len());
     // The entities that keep a body the upgrade leaves as it is: one
@@ -1056,6 +1153,16 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // the upgrade reached first. Withdrawn first, they are written
     // back whatever the order.
     let mut installs: Vec<Decoded> = Vec::new();
+    // A rule that was removed where the device that moved it did not know of
+    // it, unless a body of it is stored here still.
+    let held = strays.names.iter().filter(|(_, to)| stored.contains(to));
+    concepts.rules = held.cloned().collect();
+    concepts.moved = strays.names;
+    let mut removed = strays.removed;
+    removed.retain(|rule| {
+        let mut bodies = decoded.iter().filter(|(_, body)| body.identity() == *rule);
+        bodies.all(|(stored, _)| stored.of == *rule)
+    });
     // What was said of a rule that moves, by the entity it moves
     // from: it is no part of the rule, so it is moved beside it.
     let mut said: Vec<(Entity, CorpusRelation, Value)> = Vec::new();
@@ -1073,6 +1180,15 @@ pub(super) async fn convert<Env: MigrateEnv>(
             if !conclusions.iter().any(known) {
                 conclusions.push((concept.clone(), floats));
             }
+        }
+        if removed.contains(&identity) {
+            transaction = match rule {
+                Decoded::Deductive(rule) => transaction.retract(rule),
+                Decoded::Inductive(rule) => transaction.retract(rule),
+                Decoded::Syntax(rule) => transaction.retract(*rule),
+            };
+            upgraded.uninstalled.push((stored.of, identity));
+            continue;
         }
         if identity == stored.of {
             // Under its identity: rewritten if its body is in an
@@ -1184,39 +1300,61 @@ pub(super) async fn convert<Env: MigrateEnv>(
             Decoded::Syntax(rule) => transaction.assert((**rule).clone()),
         };
     }
+    // What another device's migration did not know of. An entity that holds a
+    // body still is moved above, with all that is said of it, and a rule that
+    // is no longer stored takes nothing.
+    let mut takes = strays.withdrawn;
+    let mut again: Vec<Fact> = Vec::new();
+    for (fact, to) in strays.left {
+        let writes = Change::Assert(fact.is.clone(), Cardinality::Many);
+        if stored.contains(&fact.of)
+            || !stored.contains(&to)
+            || removed.contains(&to)
+            || refuse_unwritable([&writes].into_iter()).is_err()
+        {
+            continue;
+        }
+        let (the, is) = (fact.the.clone(), fact.is.clone());
+        again.push(Fact { the, of: to, is });
+        takes.push(fact);
+    }
+    for fact in takes {
+        if by_machinery(fact.the.as_str()) {
+            withdrawn.push(Instruction::Retract(fact));
+        } else {
+            transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
+        }
+    }
     // Written once every withdrawal is in, as the rules are.
     for (from, the, is) in said {
-        let machinery = by_machinery(the.as_str());
         for (_, to) in upgraded.reinstalled.iter().filter(|(of, _)| *of == from) {
             let of = match is_source_storage(the.as_str()) {
                 true => maps_at(to),
                 false => to.clone(),
             };
             let (the, is) = (the.clone(), is.clone());
-            if machinery {
-                let fact = Fact { the, of, is };
-                withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
-            } else {
-                transaction = transaction.assert(statement(the, of, is));
-            }
+            again.push(Fact { the, of, is });
+        }
+    }
+    for fact in again {
+        if by_machinery(fact.the.as_str()) {
+            withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
+        } else {
+            transaction = transaction.assert(statement(fact.the, fact.of, fact.is));
         }
     }
     // A transient marker under a concluded concept's earlier
     // identities, moved to its current one.
     for (concept, floats) in conclusions {
-        let current = concept.this();
-        for earlier in [
-            concept_identity_v0(&concept),
-            concept_identity_v1_of(&concept, &floats),
-        ] {
+        for (earlier, current) in called(&concept, &floats) {
             let renamed = (earlier.clone(), current.clone());
-            if earlier != current && !concepts.contains(&renamed) {
+            if !concepts.stored.contains(&renamed) {
                 if converted.contains(&current) {
                     upgraded.concepts.push(renamed.clone());
                 }
-                concepts.push(renamed);
+                concepts.stored.push(renamed);
             }
-            if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
+            if upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                 continue;
             }
             if !marks.contains(&earlier) {
@@ -1245,7 +1383,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
 /// The entity the keyword is that `name`, a rule's `dialog.rule/name`,
 /// spells: `None` where it is no symbol, or one no keyword spells, which a
 /// peer alone wrote.
-fn keyword(name: &Value) -> Option<Value> {
+pub(crate) fn keyword(name: &Value) -> Option<Value> {
     let Value::Symbol(name) = name else {
         return None;
     };

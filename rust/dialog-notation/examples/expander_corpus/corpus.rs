@@ -85,10 +85,6 @@ pub const CORPUS: &[Macro] = &[
                 "(app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))",
             ),
             same(
-                "a relation in full",
-                "(app/view (?c :xyz.card/heading {:title ?t}) (?c :card/title ?t))",
-            ),
-            same(
                 "one part too few",
                 "(app/view (?c :card/heading {:title ?t}))",
             ),
@@ -108,7 +104,6 @@ pub const CORPUS: &[Macro] = &[
         waits: None,
         cases: &[
             same("a short name", "(app/memo-kind :memo/note)"),
-            same("a relation in full", "(app/memo-kind :xyz.memo/note)"),
             same("a starred relation", "(app/memo-kind :memo/note*)"),
         ],
     },
@@ -517,23 +512,6 @@ pub const CORPUS: &[Macro] = &[
             same(
                 "a short name",
                 "(rule (deduce (?i :grocery/item {:name ?n :done ?d})) (?i :grocery/name ?n) (?i :grocery/done ?d))",
-            ),
-            Case {
-                what: "a relation in full",
-                form: "(rule (deduce (?i :demo.grocery/entry {:name ?n})) (?i :grocery/name ?n))",
-                respelled: None,
-                decided: Some(Decided {
-                    forms: Some(
-                        "(deduce {:when #{(?i :grocery/name ?n)}
-                                  :assert #{(?i :demo.grocery/entry {:name ?n})}})",
-                    ),
-                    why: "the guide, `definitions.md`: a concept named in full is its own claim, \
-                          and one of a short name needs one",
-                }),
-            },
-            same(
-                "a starred relation in full",
-                "(rule (deduce (?i :demo.grocery/label* ?n)) (?i :grocery/name ?n))",
             ),
             Case {
                 what: "no premise",

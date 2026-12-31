@@ -32,7 +32,6 @@ use crate::supplied::{asked, html, parts};
 use crate::syntax::{Parameters, Syntax};
 
 const RULE: &str = "rule";
-const DEDUCE: &str = "deduce";
 const UNLESS: &str = "unless";
 
 /// The forms of a document that came to rules, each with its place in it, and
@@ -55,7 +54,6 @@ impl Sources {
     /// The forms as the text has them, where `taken` changed them.
     pub(crate) fn of_text(&mut self, taken: &Taken) {
         for (at, form) in self.forms.values_mut() {
-            *at = taken.form(*at);
             if let Some(text) = taken.text(*at) {
                 *form = text.clone();
             }
@@ -93,53 +91,51 @@ impl Claims {
         let spelled: Vec<Rule> = (spelled.iter())
             .map(|shown| self.rule(shown, Types::Claimed))
             .collect();
-        for written in each_rule(written) {
-            // The parts, and the variables whose `=` is closed among them.
-            let readings: Vec<(Vec<Syntax>, Vec<String>)> = match asked::read(&written) {
-                Ok(readings) => (readings.into_iter())
-                    .filter_map(|asked| match asked.of {
-                        asked::Of::Parts { parts, .. } => {
-                            let tied = asked.tied.into_iter().map(|(name, _)| name);
-                            Some((parts, tied.collect()))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-                // One of them is written as no pattern is.
-                Err(_) => {
-                    let said = said(&written).concat();
-                    let kept = said
-                        .iter()
-                        .map(|part| asked::kept(&part.structured(), false));
-                    vec![(kept.collect(), Vec::new())]
-                }
-            };
-            let ways = (readings.iter()).flat_map(|read| spelled.iter().map(move |to| (read, to)));
-            for ((parts, tied), to) in ways {
-                // A part left out would let the others stand where it does, and
-                // give their names to the wrong variables.
-                let Some((places, names)) = aligned(to, parts, self) else {
-                    continue;
-                };
-                let names = names.into_iter().map(|(shown, written)| Name {
-                    // `?0` is how `?~0` is shown.
-                    stored: match held.contains(&shown) {
-                        true => shown,
-                        false => format!("~{shown}"),
-                    },
-                    written,
-                });
-                let map = SourceMap::named(names).ok()?;
-                let order = grouped(&written, tied, places).filter(|order| !is_shown_order(order));
-                let map = map.ordered(order.unwrap_or_default());
-                let shown = self.as_written(to, &map);
-                let blanks = shown.map(|shown| unread(&shown, &untied(&written, tied)));
-                let map = map.blank(blanks.unwrap_or_default());
-                let shown = self.as_written(to, &map).filter(|_| !tied.is_empty());
-                let ties = shown.map(|shown| ties(&shown, &written, tied));
-                let map = map.tied(ties.unwrap_or_default());
-                return (!map.is_empty()).then_some(map);
+        // The parts, and the variables whose `=` is closed among them.
+        let readings: Vec<(Vec<Syntax>, Vec<String>)> = match asked::read(written) {
+            Ok(readings) => (readings.into_iter())
+                .filter_map(|asked| match asked.of {
+                    asked::Of::Parts { parts, .. } => {
+                        let tied = asked.tied.into_iter().map(|(name, _)| name);
+                        Some((parts, tied.collect()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            // One of them is written as no pattern is.
+            Err(_) => {
+                let said = said(written).concat();
+                let kept = said
+                    .iter()
+                    .map(|part| asked::kept(&part.structured(), false));
+                vec![(kept.collect(), Vec::new())]
             }
+        };
+        let ways = (readings.iter()).flat_map(|read| spelled.iter().map(move |to| (read, to)));
+        for ((parts, tied), to) in ways {
+            // A part left out would let the others stand where it does, and
+            // give their names to the wrong variables.
+            let Some((places, names)) = aligned(to, parts, self) else {
+                continue;
+            };
+            let names = names.into_iter().map(|(shown, written)| Name {
+                // `?0` is how `?~0` is shown.
+                stored: match held.contains(&shown) {
+                    true => shown,
+                    false => format!("~{shown}"),
+                },
+                written,
+            });
+            let map = SourceMap::named(names).ok()?;
+            let order = grouped(written, tied, places).filter(|order| !is_shown_order(order));
+            let map = map.ordered(order.unwrap_or_default());
+            let shown = self.as_written(to, &map);
+            let blanks = shown.map(|shown| unread(&shown, &untied(written, tied)));
+            let map = map.blank(blanks.unwrap_or_default());
+            let shown = self.as_written(to, &map).filter(|_| !tied.is_empty());
+            let ties = shown.map(|shown| ties(&shown, written, tied));
+            let map = map.tied(ties.unwrap_or_default());
+            return (!map.is_empty()).then_some(map);
         }
         None
     }
@@ -186,28 +182,6 @@ impl Claims {
         name_blanks(&mut form, &mut blanks);
         Some(form)
     }
-}
-
-/// The rules `written` is stored as: one for each `(deduce …)` it has.
-fn each_rule(written: &Syntax) -> Vec<Syntax> {
-    let Some(operand) = written
-        .operand()
-        .filter(|_| written.applies() == Some(RULE))
-    else {
-        return Vec::new();
-    };
-    let deduces = |item: &Syntax| wrapped(item, DEDUCE).is_some();
-    let heads = (operand.items.iter().enumerate()).filter(|(_, item)| deduces(item));
-    let heads: Vec<usize> = heads.map(|(at, _)| at).collect();
-    if heads.len() < 2 {
-        return vec![written.clone()];
-    }
-    let of = |head: usize| {
-        let items = operand.items.iter().enumerate();
-        let items = items.filter(|(at, item)| *at == head || !deduces(item));
-        apply(RULE, items.map(|(_, item)| item.clone()).collect())
-    };
-    heads.into_iter().map(of).collect()
 }
 
 /// The facts each part of `written` says, each to be a part of the rule stored.

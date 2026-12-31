@@ -52,8 +52,8 @@ use std::task::Poll;
 
 use crate::history::named::{ClaimName, Naming};
 use crate::history::{Cause, Claim, Record, RecordEntries, Version};
-use crate::key::claim_of_record;
 use crate::key::value_payload as build_value_payload;
+use crate::key::{CoverageNames, claim_of_record};
 use crate::{
     ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, Contender,
     CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart,
@@ -1797,7 +1797,8 @@ pub fn selector_range(
 /// ([`Update::record`](crate::Update::record)); no application does
 /// ([`is_reserved`]). The other attributes under `dialog.rule/`
 /// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
-/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
+/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/bypassed`,
+/// `dialog.rule/set-aside`)
 /// are reports the engine
 /// answers or writes of the rules a branch holds. `dialog.rule/name` is
 /// where the name of an effect was kept while it was part of the rule: no
@@ -1998,6 +1999,21 @@ pub enum WriteScope {
     Application,
     /// Machinery-written facts: reserved attributes are permitted.
     Machinery,
+    /// [`Machinery`](WriteScope::Machinery) writes into a tree that a release
+    /// that reads format level 0 alone goes on reading: what the batch
+    /// records of the values it takes out is recorded as that release does
+    /// it, by their hash alone.
+    MachineryAtLevel0,
+}
+
+impl WriteScope {
+    /// What the coverage keys of a batch name their values by.
+    fn coverage_names(self) -> CoverageNames {
+        match self {
+            WriteScope::Application | WriteScope::Machinery => CoverageNames::Typed,
+            WriteScope::MachineryAtLevel0 => CoverageNames::HashAlone,
+        }
+    }
 }
 
 /// What a batch stamps its writes with.
@@ -2905,6 +2921,7 @@ where
     // collides exactly when the record key does, and both then carry
     // the same folded lineage.
     if let Some(version) = &version {
+        let names = scope.coverage_names();
         let mut entries = Vec::with_capacity(history_records.len() * 2);
         // An amended version already has history recorded under it, and so has
         // one an earlier pass of the batch wrote: fold into the record at this
@@ -2963,7 +2980,7 @@ where
                 });
             }
             let named = naming.settle(!record.is_assertion());
-            if let Some((key, mut entry)) = record.coverage_entry(version) {
+            if let Some((key, mut entry)) = record.coverage_entry_by(version, manifest, names) {
                 if let State::Added(datum) = &mut entry {
                     datum.set_named(named);
                 }
@@ -2979,7 +2996,8 @@ where
             entries.push((key, entry));
         }
         if !replaced.is_settled() {
-            entries.extend(Box::pin(replaced.retractions(stamp, &transient, storage)).await?);
+            let retractions = replaced.retractions(stamp, names, &transient, storage);
+            entries.extend(Box::pin(retractions).await?);
         }
         transient = transient.write_all(entries, storage).await?;
     }

@@ -174,6 +174,8 @@ fn cost(
 /// A recursion whose premises read the primary takes no more than one whose
 /// premises read every layer, and one that says so of its own relation no
 /// more than one that does not. `split` finds the 600 pairs one link apart.
+/// Among the requests is the leaf that holds the rules' bodies, which lie
+/// together and apart from the facts.
 ///
 /// The requests are counted for the whole process, so it takes its turn with
 /// the other tests that count them.
@@ -182,14 +184,14 @@ fn it_reads_a_recursion_for_the_cost_of_the_layers_it_names() -> Result<()> {
     const PRIMARY: Option<&str> = Some("memory:");
     let _counting = crate::COUNTING.blocking_lock();
     for (split, hop, own, asked, rows, most) in [
-        (false, None, None, None, 7800, (8, 12)),
-        (false, None, None, PRIMARY, 7800, (8, 12)),
-        (false, PRIMARY, None, None, 7800, (8, 12)),
-        (false, PRIMARY, PRIMARY, PRIMARY, 7800, (8, 12)),
-        (true, None, None, None, 7800, (9, 13)),
-        (true, None, None, PRIMARY, 7800, (9, 13)),
-        (true, PRIMARY, None, None, 600, (8, 9)),
-        (true, PRIMARY, PRIMARY, PRIMARY, 600, (8, 8)),
+        (false, None, None, None, 7800, (7, 12)),
+        (false, None, None, PRIMARY, 7800, (7, 12)),
+        (false, PRIMARY, None, None, 7800, (8, 13)),
+        (false, PRIMARY, PRIMARY, PRIMARY, 7800, (8, 13)),
+        (true, None, None, None, 7800, (7, 13)),
+        (true, None, None, PRIMARY, 7800, (7, 13)),
+        (true, PRIMARY, None, None, 600, (8, 10)),
+        (true, PRIMARY, PRIMARY, PRIMARY, 600, (8, 9)),
     ] {
         let read = format!("split {split}, hop {hop:?}, own {own:?}, asked {asked:?}");
         let (found, trips, requests) = cost(hop, own, asked, split)?;

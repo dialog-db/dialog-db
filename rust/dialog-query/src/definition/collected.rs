@@ -22,6 +22,7 @@
 //! same read one step, which is worked out once.
 
 use std::collections::BTreeSet;
+use std::fmt::Display;
 use std::slice::from_ref;
 
 use dialog_corpus::Relation;
@@ -32,7 +33,7 @@ use super::{
     Collected, Collection, Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Items,
     Layer, Member, Names, Pick, Premise, Shape, Term, The, Write, Written,
 };
-use crate::corpus::{Composite, Value};
+use crate::corpus::{Composite, CompositeError, Value};
 use crate::notation::GATHERED;
 use crate::notation::fold::domain;
 
@@ -51,7 +52,7 @@ pub(super) struct Step {
 #[derive(Default)]
 pub(super) struct Steps {
     /// The steps, each after those it reads, and each once.
-    pub steps: Vec<Step>,
+    pub(super) steps: Vec<Step>,
     /// The variables that are an entity wherever the rule holds.
     entities: BTreeSet<String>,
     /// The names of the rule's variables, and those made here.
@@ -335,7 +336,7 @@ impl Steps {
             }],
             names: Names::new(),
         });
-        let unnamed = |error: &dyn std::fmt::Display| LowerError::Step(error.to_string());
+        let unnamed = |error: &dyn Display| LowerError::Step(error.to_string());
         let named = step.named().map_err(|error| unnamed(&error))?;
         let hash = named.value().reference();
         let the = format!("{}/{word}", domain(GATHERED, hash.as_bytes().as_slice()));
@@ -378,7 +379,7 @@ impl Steps {
         };
         let of_none = |held: Result<Composite, _>| {
             held.map(constant)
-                .map_err(|error: crate::corpus::CompositeError| LowerError::Step(error.to_string()))
+                .map_err(|error: CompositeError| LowerError::Step(error.to_string()))
         };
         // What the read gives, where more is done with it than to take it.
         let last = held.into == Collection::First;

@@ -1123,6 +1123,7 @@ fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
         .expand(form)
         .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
         .with_context(|| format!("{form} is no core form"))?;
+    let unless: Vec<phase::Member> = core.unless.iter().flatten().cloned().collect();
     let shown = |members: &[phase::Member]| {
         let mut shown: Vec<String> = members
             .iter()
@@ -1133,7 +1134,7 @@ fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
     };
     Ok([
         shown(&core.when),
-        shown(&core.unless),
+        shown(&unless),
         shown(&core.assert),
         shown(&core.retract),
     ])
@@ -3759,5 +3760,27 @@ async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
         why.contains("with the rule concluding :my.form/depth"),
         "{why}"
     );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn a_tag_inside_a_pattern_matches_only_its_call() -> Result<()> {
+    let rule = "(rule (deduce (?f :syntax-expansion* ?amount))
+        (?f :syntax-form `(shop/total #shop/cents ?amount)))";
+    assert_eq!(one(rule, "(shop/total #shop/cents 7)").await?, tree("7")?);
+    let other = "(shop/total (shop/dollars 7))";
+    assert_eq!(refusal(rule, other).await?, Error::Unknown(other.into()));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn competing_tag_expansions_warn_as_calls_do() -> Result<()> {
+    let rules = "(rule (deduce (?f :syntax-expansion* 1)) @name :shop/one
+                    (?f :syntax-form `#shop/price ?amount))
+                 (rule (deduce (?f :syntax-expansion* 2)) @name :shop/two
+                    (?f :syntax-form `(shop/price ?amount)))";
+    let tag = kept(rules, "#shop/price 7").await?;
+    assert_eq!(tag, kept(rules, "(shop/price 7)").await?);
+    assert_eq!(tag.1.len(), 1);
     Ok(())
 }

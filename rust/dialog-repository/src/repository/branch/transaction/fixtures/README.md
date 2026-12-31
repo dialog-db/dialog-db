@@ -595,8 +595,8 @@ wrote again. All on `main`:
 
 1. 0.5.0 writes a note, installs `labels` and `alias`, and names `user:ann`
    `Ann`.
-2. This release, as #2156 leaves it, migrates the branch, installs `later`,
-   and writes `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of
+2. This release, with the rule names of #1630, migrates the branch, installs
+   `later`, which has an `unless` for its own answer, and writes `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of
    `id:one`.
 3. 0.5.0 installs `noted`, which fires for Ann, and names `user:bob` `Bob`.
 
@@ -675,15 +675,14 @@ case holds the rule as it was written (`rule`), its `dialog.rule/` facts
 (`installed`), the facts committed after it, one a commit (`facts`), what the
 rule writes (`writes`) and the rows of that (`answers`). It was captured on a
 checkout of `v0.5.1`, by a test that commits both and reads the rows back.
-||||||| e269e27da
 
 # Fixtures of rules that conclude one entry of a collection
 
-`v0.5.1-named-keys.json` is five small programs of rules over the entries of
+`v0.5.1-named-keys.json` is eleven small programs of rules over the entries of
 one dictionary, as 0.5.1 (`fae15ac10`) stores them: the rules as they were
 written (`rules`), the facts beside them (`facts`), the `dialog.rule/` facts of
 each rule (`installed`), what 0.5.1 answered (`answered`), and what the rules
-conclude with the facts (`answers`). They are five of 3,000 random programs
+conclude with the facts (`answers`). They are eleven of 3,000 random programs
 that a test on a checkout of `v0.5.1` saved and read back.
 
 # Fixtures of rules whose head names a layer

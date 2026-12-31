@@ -58,6 +58,8 @@ pub(crate) fn rooting(premise: &Syntax, free: &str) -> Syntax {
 struct Branch {
     part: usize,
     shows: Names,
+    /// What its own rows are of, and what those inside show.
+    says: Names,
 }
 
 impl Branches<'_> {
@@ -109,13 +111,22 @@ impl Branches<'_> {
                 .map(|part| {
                     let under = (part..parts.len())
                         .filter(|other| *other == part || above(parts, part, *other));
-                    let mut shows: Names = under.flat_map(|part| named[part].clone()).collect();
+                    let mut shows = named[part].clone();
+                    let mut says = named[part].clone();
+                    for inner in under {
+                        shows.extend(named[inner].iter().cloned());
+                        says.extend(named[inner].intersection(shown).cloned());
+                    }
                     shows.retain(|name| !root.contains(name));
                     if shows.is_empty() {
                         shows = self.names(&given[part]);
                         shows.retain(|name| !root.contains(name));
                     }
-                    Branch { part, shows }
+                    says.retain(|name| shows.contains(name));
+                    if says.is_empty() {
+                        says = shows.clone();
+                    }
+                    Branch { part, shows, says }
                 })
                 .collect();
             if held.is_empty() {
@@ -142,7 +153,8 @@ impl Branches<'_> {
             for (shows, written) in shows.iter_mut().zip(&written) {
                 shows.retain(|name| written.contains(name) || !there.contains(name));
             }
-            let (moved, reads) = self.apart(&given[at], &all, &known, &root, &shows);
+            let says: Vec<Names> = held.iter().map(|held| held.says.clone()).collect();
+            let (moved, reads) = self.apart(&given[at], &all, &known, &root, &shows, &says);
             given[at].retain(|premise| !moved.contains(premise));
             // One on the way between two it names has to hold, though only
             // what it gathers was given it.
@@ -168,7 +180,8 @@ impl Branches<'_> {
     }
 
     /// Which of `from` need not hold for what names `root`, and which of `all`
-    /// each of the gathers reads that show `shows`. `known` hold beside them.
+    /// each of the gathers reads that show `shows`, and `says` what their
+    /// rows are of. `known` hold beside them.
     pub fn apart(
         &self,
         from: &Premises,
@@ -176,6 +189,7 @@ impl Branches<'_> {
         known: &Premises,
         root: &Names,
         shows: &[Names],
+        says: &[Names],
     ) -> (Premises, Vec<Premises>) {
         let gathered: Names = shows.iter().flatten().cloned().collect();
         let (holds, ends) = self.holding(all, known, root, shows);
@@ -186,20 +200,24 @@ impl Branches<'_> {
                 && !self.is_between(*premise, all, &ends, &ends)
         };
         let mut moved: Premises = from.iter().copied().filter(moves).collect();
-        let read = |shows| self.read_by(shows, all, root, &holds, &ends, &gathered);
-        let reads: Vec<Premises> = shows.iter().map(read).collect();
+        let reads: Vec<Premises> = shows
+            .iter()
+            .zip(says)
+            .map(|shows| self.read_by(shows, all, root, &holds, &ends, &gathered))
+            .collect();
         // None is dropped, whatever leads to it.
         moved.retain(|premise| reads.iter().any(|read| read.contains(premise)));
         (moved, reads)
     }
 
-    /// The premises among `all` the gather that shows `shows` reads.
+    /// The premises among `all` the gather that shows `shows` reads, whose rows
+    /// are of `says`.
     /// `named` are the names of `root` as ends: another way between two that are
     /// one is not this gather's for being that, nor one between two things that
     /// `holds` has there already.
     fn read_by(
         &self,
-        shows: &Names,
+        (shows, says): (&Names, &Names),
         all: &Premises,
         root: &Names,
         holds: &Premises,
@@ -217,7 +235,10 @@ impl Branches<'_> {
         }
         let mut stops = self.names(&read);
         stops.extend(ends);
-        let others: Names = gathered.difference(shows).cloned().collect();
+        // What stands on the way is this one's too, though another one shows it:
+        // what is said of nothing else holds here as well.
+        let mut others: Names = gathered.difference(shows).cloned().collect();
+        others.retain(|name| !stops.contains(name));
         let of_it = {
             let start = all.iter().filter(|premise| {
                 let mut names = self.read[**premise].iter();
@@ -234,10 +255,11 @@ impl Branches<'_> {
                 continue;
             }
             let (piece, names) = self.piece(*premise, all, &stops);
-            // One that hangs on what it shows says something of that.
+            // One that hangs on what it shows says something of that. Whose
+            // entries the rows inside are, and none says, is only on the way.
             let hangs = piece.iter().any(|premise| {
                 let mut names = self.read[*premise].iter();
-                names.any(|name| shows.contains(name))
+                names.any(|name| says.contains(name))
             });
             if hangs || names.is_disjoint(&others) {
                 read.extend(piece);
