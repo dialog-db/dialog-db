@@ -512,10 +512,10 @@ index 8ba5cfd0..8b76bc6d 100644
          }
          if (path.startsWith("/api/")) {
 diff --git a/rust/tonk-worker/src/router/account_state.rs b/rust/tonk-worker/src/router/account_state.rs
-index cef115a1..cb98ca83 100644
+index cef115a1..a1defa8c 100644
 --- a/rust/tonk-worker/src/router/account_state.rs
 +++ b/rust/tonk-worker/src/router/account_state.rs
-@@ -663,13 +663,31 @@ async fn retract_library_before_first_contact(tonk: &TonkState) {
+@@ -663,13 +663,36 @@ async fn retract_library_before_first_contact(tonk: &TonkState) {
  /// release does not match and shows its model missing. Nothing to move is
  /// one root read; a failure is logged by the gate and the sweep goes on.
  async fn migrate_adopted_profile_head(tonk: &TonkState) {
@@ -543,18 +543,23 @@ index cef115a1..cb98ca83 100644
 +    super::query::migrate_while_opening(tonk, branch).await
 +}
 +
++/// Whether the account has to be moved, and its server asked first.
++pub(crate) async fn account_waits(tonk: &TonkState) -> bool {
++    let profile = tonk.reactor.profile_repository();
++    let branch = profile.branch(&tonk.active_branch);
++    matches!(branch.moves_with_server(&tonk.operator).await, Ok(true))
++}
++
 +/// Move the account where that waits for its server, and nothing otherwise. A
 +/// failure is logged by the gate, and what was asked for goes on without it.
 +pub(crate) async fn move_waiting_account(tonk: &TonkState) {
-+    let profile = tonk.reactor.profile_repository();
-+    let branch = profile.branch(&tonk.active_branch);
-+    if let Ok(true) = branch.moves_with_server(&tonk.operator).await {
++    if account_waits(tonk).await {
 +        let _ = move_account(tonk).await;
 +    }
  }
  
  async fn hydrate_untrusted(tonk: &TonkState) -> Result<(), TonkWorkerError> {
-@@ -1146,6 +1164,12 @@ async fn sync_ready(tonk: &TonkState, _key: &str, publish: Publish) -> Result<()
+@@ -1146,6 +1169,12 @@ async fn sync_ready(tonk: &TonkState, _key: &str, publish: Publish) -> Result<()
      account_may_sync(tonk)
          .await
          .map_err(|error| error.to_string())?;
@@ -604,30 +609,87 @@ index 4e3e556b..4239c33a 100644
          .assert(replica.clone())
          .assert(replica.branch(PROFILE_BRANCH))
 diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
-index bbe8b625..c58bbe3c 100644
+index bbe8b625..70053866 100644
 --- a/rust/tonk-worker/src/router/sync.rs
 +++ b/rust/tonk-worker/src/router/sync.rs
-@@ -2123,6 +2123,15 @@ pub async fn drain_sync(state: &AppState) {
+@@ -1767,6 +1767,9 @@ pub struct SyncQueue {
+     /// [`space_loop`]). A wake that comes while that loop syncs is kept
+     /// for its next wait, so none is lost.
+     loops: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Notify>>>,
++    /// Whether a drain began a move of the account that is still under way
++    /// (see [`move_account_first`]).
++    account_moving: std::sync::Arc<std::sync::atomic::AtomicBool>,
+     /// Woken when a repo with no loop yet is marked: the loop that begins
+     /// space loops sleeps on it (see [`push_loops`]).
+     wake: std::sync::Arc<tokio::sync::Notify>,
+@@ -2087,6 +2090,41 @@ impl SyncQueue {
+     }
+ }
+ 
++/// How long a drain waits for the account to be moved before it syncs the
++/// spaces without it.
++const ACCOUNT_MOVE_WAIT: web_time::Duration = web_time::Duration::from_secs(10);
++
++/// Move the account where an earlier release left it, and wait `limit` for
++/// that. Whether the move is still under way then.
++///
++/// Its server may take the connection and never answer, which must not keep
++/// the spaces of another server from syncing. The move is not given up for
++/// that, since it can't be stopped halfway: it goes on by itself, and the
++/// drains after this one neither start another nor wait for it.
++async fn move_account_first(state: &AppState, limit: web_time::Duration) -> bool {
++    use std::sync::atomic::Ordering;
++
++    let tonk = state.read().await.clone();
++    if switching_profiles(&tonk) || !super::account_state::account_waits(&tonk).await {
++        return false;
++    }
++    let moving = tonk.sync_queue.account_moving.clone();
++    if moving.swap(true, Ordering::AcqRel) {
++        return true;
++    }
++    let (done, moved) = tokio::sync::oneshot::channel::<()>();
++    let (state, over) = (state.clone(), moving.clone());
++    super::query::spawn_detached(async move {
++        let _ = unless_swapped(&state, super::account_state::move_waiting_account(&tonk)).await;
++        over.store(false, Ordering::Release);
++        let _ = done.send(());
++    });
++    let deadline = crate::sleep(limit);
++    futures_util::pin_mut!(moved, deadline);
++    let _ = futures_util::future::select(moved, deadline).await;
++    moving.load(Ordering::Acquire)
++}
++
+ /// Drain the sync work-queue: reconcile every repository that has un-pushed
+ /// commits (the dirty set) plus every currently-open repository (so a viewer
+ /// pulls upstream edits without committing). The union is synced through the
+@@ -2123,6 +2161,11 @@ pub async fn drain_sync(state: &AppState) {
          log!("session authority renewal failed, keeping the current one: {error}");
      }
  
 +    // An account an earlier release left is moved before any space is synced.
 +    // The hub is drawn from it, and a space's push beside the move takes the
 +    // same thread and makes a person wait for seconds more.
-+    let tonk = state.read().await.clone();
-+    if !switching_profiles(&tonk) {
-+        let _ = unless_swapped(state, super::account_state::move_waiting_account(&tonk)).await;
-+    }
-+    drop(tonk);
++    let account_moving = move_account_first(state, ACCOUNT_MOVE_WAIT).await;
 +
      // Dirty repos first (push priority), then repos owed a retry, then every
      // other open repo (pull).
      let now = current_millis();
+@@ -2216,7 +2259,7 @@ pub async fn drain_sync(state: &AppState) {
+             Err(_) => false,
+         }
+     };
+-    if !account_already_swept && !account_watched {
++    if !account_already_swept && !account_watched && !account_moving {
+         let sweep = async {
+             // A clone, not a guard: the sweep pulls and pushes the account
+             // over the network, and a swap is already handled by
 diff --git a/rust/tonk-worker/src/router/untouched.rs b/rust/tonk-worker/src/router/untouched.rs
-index f8e16562..901ad905 100644
+index f8e16562..cbbe5ce8 100644
 --- a/rust/tonk-worker/src/router/untouched.rs
 +++ b/rust/tonk-worker/src/router/untouched.rs
-@@ -463,3 +463,63 @@ async fn the_agent_peer_leaves_a_space_and_a_profile_of_an_earlier_release() {
+@@ -463,3 +463,107 @@ async fn the_agent_peer_leaves_a_space_and_a_profile_of_an_earlier_release() {
      asked.close().await;
      service.stop().await.unwrap();
  }
@@ -670,6 +732,50 @@ index f8e16562..901ad905 100644
 +    follow(&started, &key, nowhere, &service.address.ucan_endpoint()).await;
 +    super::account_state::move_waiting_account(&tonk).await;
 +    assert!(!stands(&started, &key).await[2].0, "the server answers");
++    service.stop().await.unwrap();
++}
++
++/// The account's server takes the connection and never answers: a drain waits
++/// for the account a while, and then syncs the spaces of the other server,
++/// again and again, while one move of the account goes on.
++#[dialog_common::test]
++async fn it_syncs_the_spaces_while_the_account_s_server_never_answers() {
++    let _release = dialog_reactor::trial::helpers::as_of(dialog_reactor::trial::Build::Release);
++    let (state, service, key, _) = founder().await;
++    let tonk = state.read().await.clone();
++    let (_, swept) = super::account_state::ensure_account_state_swept(&tonk).await;
++    swept.expect("the account follows its server");
++    lay_out_earlier(&state, &key, 2..3).await;
++    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let endpoint = format!("http://{}", silent.local_addr().unwrap());
++    tokio::spawn(async move {
++        let mut held = Vec::new();
++        while let Ok((asked, _)) = silent.accept().await {
++            held.push(asked);
++        }
++    });
++    follow(&state, &key, &service.address.ucan_endpoint(), &endpoint).await;
++    let state = started_again(&state).await.expect("the worker starts");
++    let left = stands(&state, &key).await;
++    assert!(left[2].0, "{left:?}");
++
++    for title in ["Oats", "Rye"] {
++        let stored = stored_of(&service.address, &key).await;
++        write(&state, &key, title).await.unwrap();
++        let tonk = state.read().await.clone();
++        let synced = async {
++            // A drain gives way to one that another test runs.
++            while tonk.sync_queue.is_dirty(&key) {
++                drain_sync(&state).await;
++                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
++            }
++        };
++        let limit = std::time::Duration::from_secs(60);
++        let synced = tokio::time::timeout(limit, synced).await;
++        synced.expect("a drain comes to its end");
++        assert_ne!(stored_of(&service.address, &key).await, stored);
++    }
++    assert_eq!(stands(&state, &key).await[2], left[2]);
 +    service.stop().await.unwrap();
 +}
 +
