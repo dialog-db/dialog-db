@@ -225,6 +225,68 @@ async fn it_compares_a_number_taken_out_of_a_value_by_its_value() -> Result<()> 
     Ok(())
 }
 
+/// What a `coalesce` gives is compared by an `=` whatever type its fallback is
+/// of: with a constant of another type in its place the engine refuses it, so
+/// the `=` stays.
+#[dialog_common::test]
+async fn it_compares_what_coalesce_gives_with_any_constant() -> Result<()> {
+    let claims =
+        "(concept :c/opt :the xyz.c/opt :as (option any)) (concept :c/go :the xyz.c/go :as any) (concept :c/got :the xyz.c/got :as any)
+        (concept :c/b :the xyz.c/b :as any)
+        (assert (t:1 :c/b 1 :c/opt 3)) (assert (t:2 :c/b 1 :c/opt 'foo/bar)) (assert (t:3 :c/b 1))";
+    for (fallback, constant, found) in [
+        ("0", "3", "t:1"),
+        ("0", "3.0", "t:1"),
+        ("0.5", "3", "t:1"),
+        ("-1", "3", "t:1"),
+        ("0", "0.0", "t:3"),
+        ("\"x\"", "'foo/bar", "t:2"),
+        ("'foo/baz", "'foo/bar", "t:2"),
+        ("0", "'foo/bar", "t:2"),
+    ] {
+        for body in [
+            format!("({{:source ?a :fallback {fallback}}} coalesce ?w) (?w = {constant})"),
+            format!(
+                "({{:source ?a :fallback ?f}} coalesce ?w) (?f = {fallback}) ({constant} = ?w)"
+            ),
+        ] {
+            let body = format!("(?t :c/b ?b) (?t :c/opt (option ?a)) {body}");
+            for (rule, ask) in [
+                (
+                    format!("(rule (deduce (?t :c/got* true)) {body})"),
+                    "(select (?t :c/got* _))",
+                ),
+                (
+                    format!("(deduce {{:when #{{{body}}} :assert #{{(?t :c/got* true)}}}})"),
+                    "(select (?t :c/got* _))",
+                ),
+                (
+                    format!(
+                        "(induce {{:when #{{{body} (unless (?t :c/got* _))}} :assert #{{(?t :c/got* true)}}}})"
+                    ),
+                    "(select (?t :c/got* _))",
+                ),
+                (
+                    format!("(rule (_ :c/go! _) {body} (assert (?t :c/got* true)))"),
+                    "(select (?t :c/got* _))",
+                ),
+                (String::new(), &*format!("(select {body})")),
+            ] {
+                let mut notebook = notebook(&[]).await?;
+                notebook.submit(claims).await?;
+                notebook.submit(&rule).await?;
+                notebook
+                    .submit("(assert (t:1 :c/b 2)) (assert (t:2 :c/b 2)) (assert (t:3 :c/b 2))")
+                    .await?;
+                notebook.submit("(assert (g:1 :c/go! 1))").await?;
+                let (rows, _) = notebook.submit(ask).await?;
+                assert_eq!(subjects(&rows), set(&[found]), "{rule} {ask}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Asserting a number into a cardinality-one cell holding that number in
 /// another type changes nothing (the integer `1` over a stored `1.0`),
 /// and asserting it over another number replaces it (the `1` over a

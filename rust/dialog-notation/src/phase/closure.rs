@@ -14,6 +14,8 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
+mod made;
+
 use crate::Error;
 use crate::phase::place::Places;
 use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
@@ -242,6 +244,9 @@ fn closed_keeping(
     for part in iter::once(head).chain(body) {
         in_forms(part, &mut formed);
     }
+    let mut fallbacks = Vec::new();
+    body.iter()
+        .for_each(|premise| fallback(premise, &mut fallbacks));
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -276,6 +281,11 @@ fn closed_keeping(
         .collect();
     let held = (rows.into_iter()).filter(|row| row.iter().all(|name| fixed.contains(name)));
     folded.extend(held.flatten());
+    let fixed_to: BTreeMap<String, Syntax> = tied
+        .iter()
+        .filter_map(|(root, members)| Some((classes.constant(root)?, members)))
+        .flat_map(|(constant, members)| members.iter().map(|name| (name.clone(), constant.clone())))
+        .collect();
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     // The variable each stands for in a premise that keeps it where the
@@ -298,9 +308,23 @@ fn closed_keeping(
         let in_form = |constant: &Syntax| {
             named_symbol(constant).is_some() && members.iter().any(|name| formed.contains(name))
         };
-        let constant = classes
-            .constant(&root)
-            .filter(|constant| !typed && !(read && number(constant)) && !in_form(constant));
+        // The engine wants what a `coalesce` gives to be of its fallback's
+        // very type, `0` and no `3.0`, where an `=` compares the two.
+        let unlike_its_fallback = |constant: &Syntax| {
+            fallbacks.iter().any(|(given, fallback)| {
+                let fallback = match fallback {
+                    Syntax::Variable(name) => fixed_to.get(name).unwrap_or(fallback),
+                    fallback => fallback,
+                };
+                members.contains(given) && is_constant(fallback) && !of_one_type(fallback, constant)
+            })
+        };
+        let constant = classes.constant(&root).filter(|constant| {
+            !typed
+                && !(read && number(constant))
+                && !in_form(constant)
+                && !unlike_its_fallback(constant)
+        });
         let typed_within = within
             .iter()
             .flatten()
@@ -1066,6 +1090,31 @@ fn named_symbol(tree: &Syntax) -> Option<&Syntax> {
         .filter(|held| matches!(held, Syntax::Reference(_)))
 }
 
+/// Into `found`, the variable each `coalesce` in `premise` gives, with its
+/// fallback.
+fn fallback(premise: &Syntax, found: &mut Vec<(String, Syntax)>) {
+    if let Some((Syntax::Map(given), "coalesce", Syntax::Variable(name))) =
+        crate::phase::formula_parts(premise)
+    {
+        let fallback = given
+            .iter()
+            .find(|(key, _)| crate::phase::member(key) == Some("fallback"));
+        found.extend(fallback.map(|(_, fallback)| (name.clone(), fallback.clone())));
+    } else if premise.applies() == Some("unless")
+        && let Some(operand) = premise.operand()
+    {
+        operand.items.iter().for_each(|part| fallback(part, found));
+    }
+}
+
+/// Whether two constants are of one type, of which `0` and `3.0` are two.
+fn of_one_type(one: &Syntax, other: &Syntax) -> bool {
+    match (one, other) {
+        (Syntax::Constant(one), Syntax::Constant(other)) => one.data_type() == other.data_type(),
+        (one, other) => named_symbol(one).is_some() && named_symbol(other).is_some(),
+    }
+}
+
 /// Into `found`, the variables `tree` names after a backtick. A symbol there
 /// is written with no quote, and one such as `option` says something else
 /// there.
@@ -1135,11 +1184,6 @@ impl Classes {
 
     fn fix(&mut self, name: &str, constant: &Syntax) {
         let root = self.root(name);
-        // A symbol is one whichever mark is before its name.
-        let constant = match named_symbol(constant) {
-            Some(named) => &crate::phase::apply(QUOTE, vec![named.clone()]),
-            None => constant,
-        };
         self.constants
             .entry(root)
             .or_default()
@@ -1226,7 +1270,9 @@ impl Classes {
 /// without a point where there is one, so the closed definition is one
 /// whichever order the two are written in.
 fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
-    if held == other {
+    // A symbol is one whichever mark is before its name.
+    let one_symbol = || named_symbol(held).is_some() && named_symbol(held) == named_symbol(other);
+    if held == other || one_symbol() {
         return Some(held.clone());
     }
     let (Syntax::Constant(x), Syntax::Constant(y)) = (held, other) else {
@@ -1277,7 +1323,12 @@ pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error
     let Some((head, body)) = operand.items.split_first() else {
         return Ok(definition.clone());
     };
-    let (head, body) = closed_keeping(head, body, &untied(body), Keep::BodyNumbers)?;
+    let (head, body) = made::placed(closed_keeping(
+        head,
+        body,
+        &untied(body),
+        Keep::BodyNumbers,
+    )?);
     let mut items = vec![head];
     items.extend(body.into_iter().map(|(_, premise)| premise));
     Ok(Syntax::Application(
@@ -1404,7 +1455,12 @@ pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
 
 /// `head` and `body` closed as those of a [`closed_definition`] are.
 fn closed_deduction(head: &Syntax, body: &[Syntax]) -> Result<(Syntax, Vec<Syntax>), Vec<Error>> {
-    let (head, body) = closed_keeping(head, body, &untied(body), Keep::BodyNumbers)?;
+    let (head, body) = made::placed(closed_keeping(
+        head,
+        body,
+        &untied(body),
+        Keep::BodyNumbers,
+    )?);
     Ok((head, body.into_iter().map(|(_, premise)| premise).collect()))
 }
 

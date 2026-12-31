@@ -26,7 +26,9 @@ const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
     (concept :out/induce :the xyz.out/induce :as any)";
 
 /// A value, and the kind its type is elected in.
-const VALUES: [(&str, &str); 8] = [
+const VALUES: [(&str, &str); 10] = [
+    ("'foo/bar", "symbol"),
+    ("'foo/baz", "symbol"),
     (":a", "entity"),
     (":b", "entity"),
     ("\"a\"", "text"),
@@ -86,6 +88,7 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         ("rule", "(select (?t :out/rule* ?v))".to_string()),
                         ("concept", "(select (?t :k/v {:v ?v}))".to_string()),
                         ("select", format!("(select (?t :c/v ?v) {tie})")),
+                        ("written", format!("(select (?t :c/v {constant}))")),
                         ("effect", "(select (?t :out/effect* ?v))".to_string()),
                         ("induce", "(select (?t :out/induce* ?v))".to_string()),
                     ] {
@@ -590,5 +593,47 @@ async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by
             assert_eq!(notebook.submit(select).await?.0, expected, "{who}: {rule}");
         }
     }
+    Ok(())
+}
+
+/// A constant under `unless` leaves out what holds it among the values of its
+/// kind, whatever else stands beside it, in a select as in a stored rule.
+#[dialog_common::test]
+async fn it_leaves_out_what_holds_the_constant_among_its_kind() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (first, one) in VALUES {
+        for (second, other) in VALUES {
+            if first == second {
+                continue;
+            }
+            for (constant, holding) in [(first, one != other), (second, true)] {
+                let mut notebook = Notebook::open().await?;
+                for line in [
+                    CLAIMS.to_string(),
+                    format!("(assert (t:1 :c/w 0)) (assert (t:1 :c/v {first}))"),
+                    format!("(assert (t:1 :c/v {second}))"),
+                    format!(
+                        "(rule (deduce (?t :out/rule 1)) (?t :c/w _) (unless (?t :c/v {constant})))"
+                    ),
+                ] {
+                    notebook.submit(&line).await?;
+                }
+                for select in [
+                    format!("(select (?t :c/w _) (unless (?t :c/v {constant})))"),
+                    "(select (?t :out/rule _))".to_string(),
+                ] {
+                    if holds(&mut notebook, &select).await? == holding {
+                        wrong.push(format!("{first} then {second}: {select}, {constant}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     Ok(())
 }

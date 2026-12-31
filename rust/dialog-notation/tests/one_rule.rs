@@ -284,6 +284,73 @@ fn rule(text: &str) -> Result<String> {
 /// a `concept` and a `rule` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
     (
+        "a list made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [?b 1])) %)", &[B]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "(?w = [?b 1])"]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "([?b 1] = ?w)"]),
+            (
+                "(rule (deduce (?t :out/v ?w)) %)",
+                &[B, "(?w = [?b ?n])", "(?n = 1)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v ?w)}})",
+                &[B, "(?w = [?b 1])"],
+            ),
+        ],
+    ),
+    (
+        "a record made for the head alone",
+        &[
+            (
+                "(rule (deduce (?t :c/card {:name ?b :nick \"n\"})) %)",
+                &[B],
+            ),
+            (
+                "(rule (deduce (?t :c/card ?w)) %)",
+                &[B, "(?w = {:nick \"n\" :name ?b})"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :c/card ?w)}})",
+                &[B, "(?w = {:name ?b :nick \"n\"})"],
+            ),
+        ],
+    ),
+    (
+        "a set and a form made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [#{1 2} `(app/f ?b)])) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v [?s ?f])) %)",
+                &[B, "(?s = #{1 2})", "(?f = `(app/f ?b))"],
+            ),
+        ],
+    ),
+    (
+        "a list in a list made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [[?b 1] 2])) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v [?w 2])) %)",
+                &[B, "(?w = [?b 1])"],
+            ),
+            (
+                "(rule (deduce (?t :out/v ?u)) %)",
+                &[B, "(?w = [?b 1])", "(?u = [?w 2])"],
+            ),
+        ],
+    ),
+    (
+        "a list made for what a rule writes",
+        &[
+            ("(rule (?t :c/go! ?o) % (assert (?t :out/v [?o 1])))", &[B]),
+            (
+                "(rule (?t :c/go! ?o) % (assert (?t :out/v ?w)))",
+                &[B, "(?w = [?o 1])"],
+            ),
+        ],
+    ),
+    (
         "a number concluded of a type, in the row and the map",
         &[
             ("(rule (deduce (?t :c/n 3)) %)", &[B]),
@@ -716,6 +783,45 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A value made by `=` is put in its place only where that says the same. A
+/// record a premise reads may hold more than is written of it, and is that
+/// record alone after `=`; a `retract` names what is stored; a head that gathers
+/// tells its rows by the variables it names; and what may be missing is said of
+/// a variable.
+#[dialog_common::test]
+async fn it_keeps_a_made_value_that_says_something_else_in_its_place() -> Result<()> {
+    for (made, placed) in [
+        (
+            "(rule (deduce (?t :out/v true)) (?t :c/card ?w) (?w = {:name \"a\"}))",
+            "(rule (deduce (?t :out/v true)) (?t :c/card {:name \"a\"}))",
+        ),
+        (
+            "(rule (deduce (?t :out/v (count ?w))) (?t :c/b ?b) (?w = [?b 1]))",
+            "(rule (deduce (?t :out/v (count ?b))) (?t :c/b ?b))",
+        ),
+        (
+            "(rule (?t :c/go! ?o) (?w = [?o 1]) (retract (?t :c/other ?w)))",
+            "(rule (?t :c/go! ?o) (assert (?t :c/other [?o 1])))",
+        ),
+    ] {
+        assert_ne!(rule(made)?, rule(placed)?, "{made}");
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for text in [
+        "(assert (t:1 :c/card {:name \"a\"})) (assert (t:2 :c/card {:name \"a\" :nick \"n\"}))",
+        "(rule (deduce (?t :out/v \"tied\")) (?t :c/card ?w) (?w = {:name \"a\"}))",
+        "(rule (deduce (?t :c/other \"placed\")) (?t :c/card {:name \"a\"}))",
+    ] {
+        notebook.submit(text).await?;
+    }
+    let (tied, _) = notebook.submit("(select (?t :out/v ?v))").await?;
+    assert_eq!(tied, ["(t:1 :out/v \"tied\")"]);
+    let (placed, _) = notebook.submit("(select (?t :c/other ?v))").await?;
+    assert_eq!(placed.len(), 2, "{placed:?}");
     Ok(())
 }
 

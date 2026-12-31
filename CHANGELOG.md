@@ -270,8 +270,8 @@ Why: no value that a peer writes may stop a replica.
 
 #### Compatibility and migration
 
-- **A symbol or a number tied by `=`** (#2796). Nothing is rewritten. A stored rule that
-  holds the `=` keeps its name and answers as before. Written again, the rule is
+- **A symbol, a number, or a list or a record that is concluded, tied by `=`**
+  (#2796). Nothing is rewritten. A stored rule that holds the `=` keeps its name and answers as before. Written again, the rule is
   stored under the name of the one with the constant in its place, beside the
   old one, and both answer alike: uninstall the old one if it is in the way.
   Only a build of 0.6 before its first tag stored such a rule. An older build
@@ -987,8 +987,9 @@ into its place. A row was lost and nothing said so.
 `(?t :task/sort ?s) (?s = 'task/due)` is the same rule as
 `(?t :task/sort 'task/due)`, as it already was for a text, a name, an entity
 and a boolean. A symbol kept its `=`, and so did a number that a map, an
-`induce` or a rule that writes concludes, so one rule written in two ways was
-stored twice.
+`induce` or a rule that writes concludes, and a list, a set, a record or a form
+that any rule concludes or writes. So one rule written in two ways was stored
+twice.
 
 What this changes for you:
 
@@ -997,13 +998,30 @@ What this changes for you:
   either quote and with either side of the `=` first.
 - `(deduce {:when #{(?t :task/title _) (?n = 3)} :assert #{(?t :task/size ?n)}})`
   is stored under the name of the one that says `(?t :task/size 3)`, as
-  `(rule (deduce …) …)` was. So is a number compared with or computed with. A
-  number tied to what a condition reads was one rule already.
+  `(rule (deduce …) …)` was. So is a number compared with or computed with.
+- `(rule (deduce (?t :task/tags ?w)) (?t :task/title ?n) (?w = [1 ?n]))` is
+  stored under the name of the one that says `(?t :task/tags [1 ?n])`. So is a
+  set, a record or a form, in what a rule concludes or writes. The `=` stays
+  where a condition reads the variable: a record in a condition matches one that
+  holds more, and after `=` it is that record and no other.
+- Three results differ, each to what `(rule (deduce …) …)` gave already. A map
+  whose variable is tied to `1.0` and to `1` concludes `1`. A number tied only
+  into a comparison is compared as it is written. A map that ties what
+  `math-sum` gives to `3` concludes `3`, where it concluded `3.0`.
 - `('task/due = ?s)` is taken. It was refused as no condition, though
   `("due" = ?s)` was taken.
 - What can never hold is refused where it is written, as for a text: a symbol
   tied to a variable of another type, `(integer ?s)`, or a variable tied to two
-  symbols. Each was stored and answered nothing.
+  symbols. Each was stored and answered nothing, or left nothing out under
+  `unless`.
+- A symbol written in a `select` is looked for among the symbols, as a stored
+  rule looks for it. Where a thing had both a text and a symbol under a relation
+  of any type, the select found the symbol only if it was the one that wins
+  among all of them. An `unless` in a select kept such a thing for the same
+  reason.
+- What a `coalesce` gives may be compared with a constant of another type than
+  its fallback, `({:source ?a :fallback 0} coalesce ?w) (?w = 3.0)`, in every
+  form. `(rule (deduce …) …)` refused it.
 - The `=` stays where it says something else: beside a type written on the
   variable, `(symbol ?s)`, and where the variable is a part of a form after a
   backtick. It also stays for a symbol that spells a variable, `'?x`.
