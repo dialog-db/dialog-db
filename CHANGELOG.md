@@ -857,6 +857,31 @@ Nothing stored or synced changes its form.
 Why: a repeat was told by its form alone, whatever came between, so the
 answer was the one before last with nothing said.
 
+### A new message in a long list no longer reads the whole list
+
+[#2709](https://github.com/dialog-db/dialog-db/pull/2709), for [#2706](https://github.com/dialog-db/dialog-db/issues/2706).
+
+Asked under which key a list holds an entity, a read went through every entry
+of the list. A live query of the messages from a place that a fact holds asks
+that for each new message.
+
+What this changes for you:
+
+- Such a query reads the rows of the new message and at most a few dozen
+  entries of the list, however long the list is: 73 rows where it read 405 of
+  a list of 400.
+- The claims of the entity asked for are read beside those of the list, once 64
+  of the list's were read, and whichever ends first answers. So an entity that
+  very many lists hold costs no more than twice what it did, and 64 rows.
+- What is answered, its order, and the round trips it waits for stay as they
+  were. A replica that holds nothing yet may fetch a block more beside the
+  others.
+- It is so for a list with one entry a key. One that keeps several under a key
+  is read as before.
+
+Why: the cost of a new message grew with the list. Found by the test that Chris
+Joel wrote for the same cost on the `sapling` branch.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
