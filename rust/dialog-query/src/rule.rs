@@ -491,6 +491,22 @@ pub(crate) fn compile_internal<T: Compile>(
     compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now, None)
 }
 
+/// [`compile_internal`] for a head of a rule read from its definition, which
+/// names it and spells its variables. The head runs under those, so its own
+/// spelling is taken where somebody asks for it: a rule has a head or more, all
+/// of them are made whenever it is read, and few are ever asked. One too
+/// symmetric to be spelled is a head all the same
+/// ([`CanonicalSpelling::identity`](canonical::CanonicalSpelling::identity)).
+pub(crate) fn compile_defined_head(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+) -> Result<DeductiveRule, TypeError> {
+    let writes = Writes::of_concept(&conclusion, Polarity::Assert);
+    let spelling = Spelling::Deferred;
+    let head = compile_rule_as::<DeductiveRule>(conclusion, premises, Vec::new(), spelling, None)?;
+    Ok(head.spelled_later(writes))
+}
+
 /// [`compile_internal`] for a selecting rule some of whose fields read a
 /// derived relation through a selective aggregator: each such field is
 /// folded with its aggregator over the claims the body binds.

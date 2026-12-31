@@ -26,7 +26,7 @@ use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::rule::deductive::{DeductiveRule, Origin};
 use crate::rule::write::{Polarity, Write, Writes};
-use crate::rule::{compile_internal, compile_selective};
+use crate::rule::{compile_defined_head, compile_internal, compile_selective};
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind, reads_concluded};
 use crate::types::Any;
@@ -471,7 +471,11 @@ impl DeductiveRule {
             None => relation,
         };
         let conclusion = ConceptDescriptor::of_attribute(&relation);
-        match compile_internal::<DeductiveRule>(conclusion, body) {
+        let compiled = match self.is_as_defined() {
+            true => compile_defined_head(conclusion, body),
+            false => compile_internal::<DeductiveRule>(conclusion, body),
+        };
+        match compiled {
             Ok(rule) => Ok(Some(Head {
                 field: write.field(),
                 rule: match named {

@@ -22,7 +22,7 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::definition::text::{named, value};
 use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::query::Output as _;
-use dialog_query::rule::body::{BodyError, TERMS_FORMAT};
+use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term, TypeError};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -434,8 +434,17 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             .perform(&operator)
             .await;
         if kind == "stored" {
-            refused?;
-            assert!(set_aside(&branch, &operator).await?.is_empty());
+            // It gathers what it concludes, which closes a cycle.
+            assert!(
+                matches!(
+                    &refused,
+                    Err(CommitError::InvalidRule {
+                        reason: RuleError::Closes { .. },
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
             assert_eq!(DeductiveRule::restore(&rule.stored())?.this(), rule.this());
             continue;
         }
@@ -494,7 +503,7 @@ async fn it_sets_aside_a_rule_whose_key_says_it_is_an_entity() -> Result<()> {
                              :assert #{(:memory dialog/claim-many {:the :out/f0 :of ?1 :is ?0})}})";
     for form in [deduced, induced] {
         // The rule of a key that is a text, for its index entries.
-        let good = named(&form.replace("KEY", "text"));
+        let good = named(&form.replace("(KEY ?0)", "?0"));
         let mut indexes = Changes::new();
         match good.lower()? {
             Lowered::Deduce(rule) => rule.assert(&mut indexes),
@@ -885,92 +894,63 @@ fn numbered_as_they_come(triples: &str) -> NamedDefinition {
 /// it, saying so. A definition of the same rule that a peer wrote, its
 /// variables numbered as they come, is not numbered again as it is read, so
 /// nothing about it fails: it is a rule under the entity that names it, and
-/// answers.
+/// answers. So does one no release could name before, of 27 points.
 #[dialog_common::test]
 async fn it_refuses_a_rule_that_takes_too_much_to_number_and_reads_a_peers() -> Result<()> {
-    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(beside_triples(FEWER))?;
-    let refused = descriptor.compile();
-    assert!(
-        matches!(&refused, Err(TypeError::Unnamed { reason })
-            if reason.contains("too much to number the variables")),
-        "{refused:?}"
-    );
-
-    let (operator, branch) = branch().await?;
-    let (thing, root): (Entity, Entity) = ("thing:1".parse()?, "root:1".parse()?);
-    let mut changes = Changes::new();
-    for the in ["g/root", "g/point"] {
-        changes.associate(
-            the.parse()?,
-            thing.clone(),
-            Value::Entity(root.clone()),
-            Cardinality::One,
-        );
-    }
-    arrive(&branch, &operator, changes).await?;
-    let peers = numbered_as_they_come(FEWER);
-    let mut changes = Changes::new();
-    DeductiveRule::restore(peers.value())?.assert(&mut changes);
-    arrive(&branch, &operator, changes).await?;
-    assert_eq!(written(&branch, &operator).await?, (1, false));
-    for said in ["dialog.rule/invalid", "dialog.rule/error"] {
-        assert_eq!(reported(&branch, &operator, said).await?, vec![]);
-    }
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), Term::var("this"));
-    terms.insert("n".into(), Term::var("n"));
-    let rows = branch
-        .query()
-        .select(ConceptQuery {
-            predicate: serde_json::from_value(json!({ "with": {
-                "n": { "the": "out/n", "as": "entity:" }
-            }}))?,
-            terms,
-        })
-        .perform(&operator)
-        .try_vec()
-        .await?;
-    let found: Vec<_> = rows
-        .iter()
-        .map(|row| (row.entity().clone(), row.source().value_of("n").cloned()))
-        .collect();
-    assert_eq!(found, vec![(thing, Some(Value::Entity(root)))]);
-    Ok(())
-}
-
-/// A peer's definition too symmetric to compile here is set aside: the branch
-/// opens, the definition is reported under `dialog.rule/invalid` and
-/// `dialog.rule/error`, and the fact beside it reads as before.
-#[dialog_common::test]
-async fn it_sets_aside_a_peers_definition_too_symmetric_to_compile() -> Result<()> {
-    let (operator, branch) = branch().await?;
-    let peers = numbered_as_they_come(TRIPLES);
-    let read = DeductiveRule::restore(peers.value());
-    assert!(matches!(&read, Err(BodyError::IllTyped(_))), "{read:?}");
-    let mut changes = Changes::new();
-    changes.associate(
-        "dialog.rule/source".parse()?,
-        peers.entity().clone(),
-        peers.value().clone(),
-        Cardinality::Many,
-    );
-    arrive(&branch, &operator, changes).await?;
-    assert_eq!(written(&branch, &operator).await?, (1, false));
-    for said in ["dialog.rule/invalid", "dialog.rule/error"] {
-        let told = reported(&branch, &operator, said).await?;
+    for triples in [FEWER, TRIPLES] {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(beside_triples(triples))?;
+        let refused = descriptor.compile();
         assert!(
-            matches!(told.as_slice(), [(entity, why)]
-                if entity == peers.entity() && why.contains("too symmetric to name")),
-            "{said}: {told:?}"
+            match &refused {
+                Err(TypeError::Unnamed { reason }) => {
+                    reason.contains("too much to number the variables")
+                }
+                Err(TypeError::Unlabellable { .. }) => true,
+                _ => false,
+            },
+            "{refused:?}"
         );
+
+        let (operator, branch) = branch().await?;
+        let (thing, root): (Entity, Entity) = ("thing:1".parse()?, "root:1".parse()?);
+        let mut changes = Changes::new();
+        for the in ["g/root", "g/point"] {
+            changes.associate(
+                the.parse()?,
+                thing.clone(),
+                Value::Entity(root.clone()),
+                Cardinality::One,
+            );
+        }
+        arrive(&branch, &operator, changes).await?;
+        let peers = numbered_as_they_come(triples);
+        let mut changes = Changes::new();
+        DeductiveRule::restore(peers.value())?.assert(&mut changes);
+        arrive(&branch, &operator, changes).await?;
+        assert_eq!(written(&branch, &operator).await?, (1, false));
+        for said in ["dialog.rule/invalid", "dialog.rule/error"] {
+            assert_eq!(reported(&branch, &operator, said).await?, vec![]);
+        }
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("n".into(), Term::var("n"));
+        let (rows, report) = branch
+            .query()
+            .select(ConceptQuery {
+                predicate: serde_json::from_value(json!({ "with": {
+                    "n": { "the": "out/n", "as": "entity:" }
+                }}))?,
+                terms,
+            })
+            .perform(&operator)
+            .try_report()
+            .await?;
+        assert!(report.entries().is_empty(), "{:?}", report.entries());
+        let found: Vec<_> = rows
+            .iter()
+            .map(|row| (row.entity().clone(), row.source().value_of("n").cloned()))
+            .collect();
+        assert_eq!(found, vec![(thing, Some(Value::Entity(root)))]);
     }
-    let label: Vec<_> = branch
-        .claims()
-        .select(Selector::new().of("doc:1".parse()?))
-        .perform(&operator)
-        .await?
-        .collect()
-        .await;
-    assert_eq!(label.len(), 1, "the fact beside it reads as before");
     Ok(())
 }
