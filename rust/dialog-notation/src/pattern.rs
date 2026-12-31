@@ -147,6 +147,20 @@ fn split<P: Borrow<Syntax>>(parts: &[P]) -> Option<Run<'_, P>> {
     })
 }
 
+/// The parts before the last and the pattern of the last, where `parts`, those
+/// of a call or of a list in a pattern, say that a form may leave the last one
+/// out, `[?a (option ?b)]`. The mark means so of the last alone, where every
+/// part is written out: what stood behind one left out would move into its
+/// place. It is refused anywhere else ([`optional::placed`]).
+pub(crate) fn optional_last(parts: &[Syntax]) -> Option<(&[Syntax], &Syntax)> {
+    let (last, before) = parts.split_last()?;
+    let held = crate::phase::option(last)?;
+    before
+        .iter()
+        .all(|part| rest_of(part).is_none())
+        .then_some((before, held))
+}
+
 /// What each variable of a pattern took.
 pub type Bindings<'t> = BTreeMap<String, Binding<'t>>;
 
@@ -188,7 +202,8 @@ fn bind<'t>(mut bindings: Bindings<'t>, name: &str, binding: Binding<'t>) -> Opt
 
 /// What a run of patterns binds against a run of trees. `... p` takes
 /// any number of trees, each matching `p`, and every variable in `p`
-/// takes them all.
+/// takes them all. A last part written `(option p)` may be left out
+/// ([`optional_last`]).
 fn run<'t>(
     given: &'t [Syntax],
     wanted: &[Syntax],
@@ -201,15 +216,28 @@ fn run<'t>(
         after,
     } = split(wanted)?;
     let Some(repeated) = rest else {
-        if given.len() != wanted.len() {
+        let last = optional_last(wanted);
+        let left_out = last.filter(|(before, _)| before.len() == given.len());
+        if given.len() != wanted.len() && left_out.is_none() {
             return None;
         }
-        return given
-            .iter()
-            .zip(wanted)
-            .try_fold(bindings, |bindings, (item, pattern)| {
+        // The last of as many parts is matched by what its mark holds.
+        let marked = last.map(|(before, held)| (before.len(), held));
+        let bindings = given.iter().zip(wanted).enumerate().try_fold(
+            bindings,
+            |bindings, (at, (item, pattern))| {
+                let pattern = match marked {
+                    Some((last, held)) if last == at => held,
+                    _ => pattern,
+                };
                 matches_in(item, pattern, bindings, order)
-            });
+            },
+        )?;
+        return match left_out {
+            Some((_, held)) if burn_bulk(held) => no_members(held, bindings, order),
+            Some(_) => None,
+            None => Some(bindings),
+        };
     };
     if let Some(entry) = entry(repeated)? {
         return entries(given, before, entry, after, bindings, order);
@@ -1072,6 +1100,9 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
 ///   recurs. `_` takes anything, and `'_` a `_` alone ([`as_written`]).
 /// - Parts match in order and in number; `... p` takes
 ///   any number of them, each matching `p`, and `...` alone is `... _`.
+/// - The last part of a call or of a list, written `(option p)`, may be
+///   left out, as a key may ([`optional_last`]).
+/// - `'(option p)` is the form `(option p)`, and no mark.
 /// - A set, `#{…}`, matches a set: each pattern before or after `...`
 ///   takes a member of its own, in any order, and `... p` takes every
 ///   member left ([`among`]).
@@ -1121,6 +1152,7 @@ pub fn matches_in<'t>(
     if let Some(written) = as_written(pattern) {
         return same(tree, written)?.then_some(bindings);
     }
+    let pattern = crate::phase::quoted_option(pattern).unwrap_or(pattern);
     match pattern {
         // What a variable takes is bound where it stands: nothing of it
         // is copied.

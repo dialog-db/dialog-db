@@ -443,10 +443,13 @@ pub(crate) fn under_key(written: &Syntax) -> (bool, &Syntax) {
         Some(inner) => (true, inner),
         None => (false, written),
     };
-    match wrapped(held, "quote").filter(|quoted| option(quoted).is_some()) {
-        Some(quoted) => (may_be_absent, quoted),
-        None => (may_be_absent, held),
-    }
+    (may_be_absent, quoted_option(held).unwrap_or(held))
+}
+
+/// The form `(option x)` that `'(option x)` says in a pattern, wherever it
+/// stands there: with no quote it is the mark.
+pub(crate) fn quoted_option(written: &Syntax) -> Option<&Syntax> {
+    wrapped(written, "quote").filter(|quoted| option(quoted).is_some())
 }
 
 /// The type word and the term of a typed term, `(text ?x)`, as the engine
