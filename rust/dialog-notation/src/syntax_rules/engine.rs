@@ -4399,7 +4399,7 @@ mod tests {
              (rule (deduce (?f :app/part* ?t)) (?f :syntax-form `(app/one ?t)))
              (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n))))
                (?f :syntax-form `(app/one ?t))
-               (?f :app/part* (count ?n)))
+               (?f :app/part* ?each) (?n = (count ?each)))
              (rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
@@ -4477,7 +4477,7 @@ mod tests {
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
                (unless (?f :syntax-concept* _)))
              (rule (deduce (?f :syntax-error* \"it is expanded twice\"))
-               (?f :syntax-expansion* (count ?n))
+               (?f :syntax-expansion* _) (?f :syntax-expansion* ?each) (?n = (count ?each))
                (?n > 1))";
         let mut found = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {

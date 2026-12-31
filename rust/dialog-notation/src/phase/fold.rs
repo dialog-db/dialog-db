@@ -27,7 +27,7 @@
 mod named;
 
 use named::said as said_as;
-pub(crate) use named::{as_authored, as_lowered, as_stored, names_a_gather};
+pub(crate) use named::{as_authored, as_lowered, as_stored, misspelled, names_a_gather};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1022,7 +1022,7 @@ fn lift_head(
     if let Some(found) = blocked(rest, |premise| !plain(premise)) {
         return Err(blocking(found, "is none of these", "are none of these"));
     }
-    if let Some((premises, several)) = blocked(rest, folds) {
+    if let Some((premises, several)) = blocked(rest, |premise| folds(premise) || names_a_gather(premise).is_some()) {
         let (the, fold, read) = match several {
             false => ("the premise ", "folds", "the premise's read"),
             true => ("", "fold", "each premise's read"),

@@ -53,7 +53,7 @@ const ITEMS: &str = "(?l :list/item* ?i) (?i :item/title ?t) (?i :item/at ?at)";
 /// Each rule, and what it says of `l:1`.
 fn cases() -> Vec<(String, &'static str)> {
     let any =
-        |value: &str, more: &str| format!("(rule (deduce (?l :out/any {value})) {ITEMS} {more})");
+        |value: &str, more: &str| format!("(rule (deduce (?l :out/any {value})) {NAME} {ITEMS} {more})");
     let n = |value: &str, more: &str| {
         format!("(rule (deduce (?l :out/n {{:n {value}}})) {NAME} {ITEMS} {more})")
     };
@@ -131,13 +131,13 @@ fn cases() -> Vec<(String, &'static str)> {
         ),
         // In a condition.
         (
-            format!("(rule (deduce (?l :out/any ?n)) {NAME} (?l :list/item* (count ?n)) (?n > 1))"),
+            format!("(rule (deduce (?l :out/any ?n)) {NAME} (?l :list/item* ?each) (?n = (count ?each)) (?n > 1))"),
             "3",
         ),
         (
             format!(
                 "(rule (deduce (?l :out/two {{:n ?n :m ?s}})) {NAME}
-                 (?l :list/item* (count ?n)) (?l :list/item* (distinct ?s)))"
+                 (?l :list/item* ?each) (?n = (count ?each)) (?l :list/item* ?each2) (?s = (distinct ?each2)))"
             ),
             "{:m #{i:1 i:2 i:3} :n 3}",
         ),
@@ -149,25 +149,25 @@ fn cases() -> Vec<(String, &'static str)> {
             r#"{:html [:div [:button {:onclick (:item/check! {:item l:1})} "All"]]}"#,
         ),
         (
-            format!("(rule (deduce (?l :out/any ?s)) {NAME} (?l :list/item* (distinct ?s)))"),
+            format!("(rule (deduce (?l :out/any ?s)) {NAME} (?l :list/item* ?each) (?s = (distinct ?each)))"),
             "#{i:1 i:2 i:3}",
         ),
         (
             "(rule (deduce (?l :out/n {:n [... {?at [?i ?n]}]})) (?l :list/name _) \
-             (?l :list/item* ?i) (?i :item/at ?at) (?i :item/tag* (count ?n)))"
+             (?l :list/item* ?i) (?i :item/at ?at) (?i :item/tag* ?each) (?n = (count ?each)))"
                 .into(),
             "{:n [[i:2 0] [i:1 2] [i:3 1]]}",
         ),
         (
             format!(
                 "(rule (deduce (?l :out/any ?name)) {NAME} \
-                 (?l :list/item* (count ?n)) (unless (?n > 5)))"
+                 (?l :list/item* ?each) (?n = (count ?each)) (unless (?n > 5)))"
             ),
             r#""One""#,
         ),
         // What a condition counts, read by another condition.
         (
-            "(rule (deduce (?l :out/any ?n)) (?l :list/size ?n) (?l :list/item* (count ?n)))"
+            "(rule (deduce (?l :out/any ?n)) (?l :list/size ?n) (?l :list/item* ?each) (?n = (count ?each)))"
                 .into(),
             "3",
         ),
@@ -313,7 +313,7 @@ async fn it_gathers_nothing_of_a_list_whose_items_may_be_missing() -> Result<()>
 async fn it_keeps_a_rule_that_writes_what_it_counts_as_one() -> Result<()> {
     for (gather, answer) in [("count", "3"), ("distinct", "#{i:1 i:2 i:3}")] {
         let rule = format!(
-            "(induce {{:when #{{(?l :list/name \"One\") (?l :list/item* ({gather} ?n))
+            "(induce {{:when #{{(?l :list/name \"One\") (?l :list/item* ?i) (?n = ({gather} ?i))
                               (unless (?l :out/any _))}}
                       :assert #{{(?l :out/any ?n)}}}})"
         );
@@ -340,7 +340,7 @@ async fn it_names_no_step_of_a_rule_that_would_act_for_good() -> Result<()> {
     }
     let refused = notebook
         .submit(
-            "(induce {:when #{(?l :list/name \"One\") (?l :list/item* (count ?n))}
+            "(induce {:when #{(?l :list/name \"One\") (?l :list/item* ?each) (?n = (count ?each))}
                       :assert #{(?l :out/any ?n)}})",
         )
         .await

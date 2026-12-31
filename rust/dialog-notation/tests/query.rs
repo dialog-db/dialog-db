@@ -491,7 +491,7 @@ async fn it_refuses_a_concept_of_an_entity_that_only_gathers() -> Result<()> {
     )
     .await;
     assert!(
-        matches!(&error, Error::Shape(ShapeError::Unrooted(subject)) if subject == "t"),
+        matches!(&error, Error::Shape(ShapeError::Unrooted { free: subject, .. }) if subject == "t"),
         "{error:?}"
     );
     Ok(())
@@ -813,11 +813,11 @@ async fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
     let mut notebook = todos().await?;
     for (select, answered) in [
         (
-            "(select (?t :todo/title ?title) (?t :todo/tag* (distinct ?g)) (?g = #{\"home\" \"errand\"}))",
+            "(select (?t :todo/title ?title) (?t :todo/tag* ?each) (?g = (distinct ?each)) (?g = #{\"home\" \"errand\"}))",
             vec![r#"(todo:1 :todo/title "Buy milk")"#],
         ),
         (
-            "(select (todo:2 :todo/title ?title) (todo:2 :todo/tag* (distinct ?g)) (?g = #{}))",
+            "(select (todo:2 :todo/title ?title) (todo:2 :todo/tag* ?each) (?g = (distinct ?each)) (?g = #{}))",
             vec![r#"(todo:2 :todo/title "Call mum")"#],
         ),
     ] {

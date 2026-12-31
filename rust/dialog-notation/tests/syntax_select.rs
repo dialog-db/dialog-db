@@ -137,7 +137,7 @@ async fn a_premise_with_two_expansions_means_either() -> Result<()> {
         ),
         // Dialog's own count, over its relation alone.
         (
-            "(select (?t :todo/title ?x) (?t :todo/tag* (count ?n)) (?n > 1) (app/over ?t))",
+            "(select (?t :todo/title ?x) (?t :todo/tag* ?each) (?n = (count ?each)) (?n > 1) (app/over ?t))",
             &TITLES[..1],
         ),
     ] {

@@ -171,7 +171,7 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
 /// count written where a case or a text is held is refused as a natural.
 #[dialog_common::test]
 fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
-    let premises = "(?t :c/text _) (?t :out/any* (count ?v))";
+    let premises = "(?t :c/text _) (?t :out/any* ?each) (?v = (count ?each))";
     let error = refused(&format!("(rule (deduce (?t :out/v* ?v)) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.bound == "natural"),

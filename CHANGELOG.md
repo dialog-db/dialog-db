@@ -920,9 +920,13 @@ What this changes for you:
   keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
   `["a" "b" "b"]`.
   In a page, an item whose key changes is moved, not drawn anew.
-- `(count ?x)` in a head is `0`, and `(distinct ?x)` is `#{}`, where nothing is
-  found, alone, in a record and in a page. Something other than what is counted
-  has to say what it is counted for:
+- What leads only to the thing counted may be missing, and everything else has to
+  hold. So `(count ?x)` is `0`, `(distinct ?x)` is `#{}` and a list is empty where
+  nothing is found, in a head, in a record, in a page and in each of its rows.
+  Which conditions may find nothing follows from the variables alone: those that
+  lead from what the head names to `?x`, and to nothing else the head names. Each
+  count has its own, so a project with items and no members has its items counted.
+  Something other than what is counted has to say what it is counted for:
 
   ```clj
   (rule (deduce (?shop :shop/left (count ?item)))
@@ -930,10 +934,29 @@ What this changes for you:
     (?item :grocery/shop ?shop))
   ```
 
-  Without `(?shop :shop/name _)` the rule is refused, as `gathers-unbound`, and
-  the message shows such a condition. It answered for the shops with an item, and
-  gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
+  Without `(?shop :shop/name _)` the rule is refused
+  (`ShapeError::Unrooted { free, line }`, which held the subject's name alone), and
+  the message shows the condition to add. It answered for the shops with an item,
+  and gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
   nothing, as before.
+- A count or a set that a condition reads is named by `=`, and the word means the
+  same in a head and in a condition: `?x` is what is counted.
+
+  ```clj
+  (rule (deduce (?shop :shop/busy true))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop)
+    (?n = (count ?item))
+    (?n > 3))
+  ```
+
+  It is grouped by everything else the head names. `(?shop :shop/item* (count
+  ?n))`, where `?n` was the number, is refused, and the message shows the new
+  form; so is `(distinct ?s)` there, also in the conditions of a rule about syntax
+  and under `unless`. The first fact of a `select` still takes it. A rule that
+  writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
+  condition can't set the number beside one of the things counted, `(?n > ?at)`,
+  and one read for several variables at once is concluded by a rule of its own.
 - Where a rule that others gather from can't be used, the rule that reads it is set
   aside whole, and answers nothing. It answered an empty list.
 

@@ -120,7 +120,7 @@ async fn it_meets_numbers_as_stored_whatever_type_they_are_written_into() -> Res
     let mut wrong = Vec::new();
     for makes in [
         vec!["(?b :b/word ?w)", "(?w text-length ?n)"],
-        vec!["(?b :b/s* (count ?n))"],
+        vec!["(?b :b/s* ?each)", "(?n = (count ?each))"],
         vec!["(?b :b/two ?n)"],
         vec!["(?b :b/two ?m)", "(?m = ?n)"],
     ] {

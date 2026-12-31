@@ -440,7 +440,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
     let write = "(rule (deduce (?t :out/integer* ?v)) (?t :app.k/w ?v))";
     for (concepts, expected) in [
         ("(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))", 5),
-        ("(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (count ?v)))", 2),
+        ("(rule (deduce (?x :app.k/w ?v)) (?x :c/v* _) (?x :c/v* ?each) (?v = (count ?each)))", 2),
         ("(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))", 4),
         (
             "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",

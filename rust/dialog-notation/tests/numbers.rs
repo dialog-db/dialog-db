@@ -120,7 +120,7 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
         (natural, "(?p :board/int (min ?n))", "natural", "integer"),
         (
             natural8,
-            "(?p :board/score* (count ?n))",
+            "(?p :board/score* ?each) (?n = (count ?each))",
             "natural8",
             "natural",
         ),

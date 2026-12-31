@@ -387,7 +387,7 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(option ?x)` | The value, or nothing where there is none |
 | `(unless condition)` | Holds when nothing matches the condition |
 | `(?in name ?out)`, `({:a ?x :b ?y} name ?out)` | A formula: `?out` is computed from the input. Several inputs are a record |
-| `(count ?x)` | In the fact a rule deduces: how many `?x` there are, 0 for none |
+| `(count ?x)` | In the fact a rule deduces: how many `?x` there are, 0 for none. The condition `(?n = (count ?x))` names it for others to read, `(?n > 3)` |
 
 <div class="aside">
 

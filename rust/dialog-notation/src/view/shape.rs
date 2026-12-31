@@ -4566,8 +4566,11 @@ fn rooted(
     let mut asks: Vec<BTreeSet<usize>> = given.iter().map(|reads| reads.premises.clone()).collect();
     let mut named: Vec<BTreeSet<String>> = Vec::new();
     for (at, part) in parts.iter().enumerate() {
-        let mut names = given[at].tells.clone();
-        names.extend(part.holes.iter().cloned());
+        let mut names: BTreeSet<String> = part.holes.iter().cloned().collect();
+        // A row is of something too. A count is of the values alone.
+        if part.gather.is_none() {
+            names.extend(given[at].tells.iter().cloned());
+        }
         if at == 0 {
             names.extend(subject.iter().cloned());
         }

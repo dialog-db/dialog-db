@@ -106,22 +106,22 @@ const SET_NO_NAME: &str = r#"(rule (deduce (?f :app-do/assert* ?fact))
 const INDUCE: &str = r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts})))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app-do/assert* (distinct ?asserts))
-  (?f :app-do/retract* (distinct ?retracts)))"#;
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each))
+  (?f :app-do/retract* ?each2) (?retracts = (distinct ?each2)))"#;
 
 /// The same under another name, with other names for its variables and
 /// its premises in the opposite order.
 const INDUCE_RESPELLED: &str = r#"(rule (deduce (?form :syntax-induction* `(induce {:when #{... ?when} :assert ?a :retract ?r})))
   @name :app.do/pull
-  (?form :app-do/retract* (distinct ?r))
-  (?form :app-do/assert* (distinct ?a))
+  (?form :app-do/retract* ?each) (?r = (distinct ?each))
+  (?form :app-do/assert* ?each2) (?a = (distinct ?each2))
   (?form :syntax-form `(app/do {:when #{... ?when} ... ?rest})))"#;
 
 /// The same under no name, its premises in a third order.
 const INDUCE_NO_NAME: &str = r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts})))
-  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each))
   (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app-do/retract* (distinct ?retracts)))"#;
+  (?f :app-do/retract* ?each2) (?retracts = (distinct ?each2)))"#;
 
 /// Retagging, a form the rules with a set and a rest take.
 const RETAG: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
@@ -259,7 +259,7 @@ fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<
     let without = r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts})))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app-do/assert* (distinct ?asserts)))"#;
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each)))"#;
     let induce = one_entity(
         &before,
         &[INDUCE, INDUCE_RESPELLED, INDUCE_NO_NAME],

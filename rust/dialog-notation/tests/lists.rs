@@ -749,7 +749,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
         assert!(
             match text == inside {
                 true => matches!(refused.as_slice(),
-                    [Error::Shape(ShapeError::Unrooted(subject))] if subject == "list"),
+                    [Error::Shape(ShapeError::Unrooted { free: subject, .. })] if subject == "list"),
                 false => matches!(refused.as_slice(),
                     [Error::Unsupported(message)] if message.contains("in the rule's head")),
             },

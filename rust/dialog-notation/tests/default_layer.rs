@@ -368,9 +368,9 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         (concept :todo/poke :the app.todo/poke :as {:item entity})
         (concept :todo/counted :the app.todo/counted :as natural)
         (concept :todo/tagged :the app.todo/tagged :as any)
-        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (count ?n))}
+        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* ?each) (?n = (count ?each))}
                  :assert #{(?t :todo/counted ?n)}})
-        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (distinct ?s))}
+        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* ?each) (?s = (distinct ?each))}
                  :assert #{(?t :todo/tagged ?s)}})"#;
     let mut notebook = titled().await?;
     notebook
@@ -426,7 +426,7 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
         (concept :todo/note :the app.todo/note :as text)
         (assert (todo:9 :todo/note "beside"))
         (rule (_ :todo/poke! {:item ?t}) @name :app.todo/count
-          (?t :todo/tag* (count ?n))
+          (?t :todo/tag* ?each) (?n = (count ?each))
           (assert (?t :todo/counted ?n)))"#;
     let checked = check(
         &Analyzer::new()?.with_policies(dialog_html::policies()),

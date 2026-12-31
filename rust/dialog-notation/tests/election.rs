@@ -2488,12 +2488,12 @@ const FOLDED: &str = r#"
 (assert (b:2 :board/name "Away"))
 (concept :board/tally :the app.board/tally :as {:n any :all any})
 (rule (deduce (?b :board/tally {:n ?n :all ?s}))
-  (?b :board/name _) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
+  (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?b :board/score* ?each2) (?s = (distinct ?each2)))
 (concept :board/busy :the app.board/busy :as {:n natural})
 (rule (deduce (?b :board/busy {:n ?n}))
-  (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))
+  (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))
 (concept :board/many :the app.board/many :as natural)
-(rule (deduce (?b :board/many ?n)) (?b :board/name _) (?b :board/score* (count ?n)))
+(rule (deduce (?b :board/many ?n)) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))
 (concept :board/set :the app.board/set :as any)
 (rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))
 (concept :board/peak :the app.board/peak :as integer)
@@ -2502,11 +2502,11 @@ const FOLDED: &str = r#"
 (rule (deduce (?b :board/edge {:low ?x})) (?b :board/score* (min ?x)))
 (concept :board/tally-page :the app.board/tally-page :as {:html any})
 (view/html (?b :board/tally-page ?h)
-  (?b :board/name ?m) (?b :board/score* (count ?n)) (?b :board/score* (max ?x))
+  (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?b :board/score* (max ?x))
   (?h = [:p ?m " " ?n " " ?x]))
 (concept :board/count-page :the app.board/count-page :as {:html any})
 (view/html (?b :board/count-page ?h)
-  (?b :board/name ?m) (?b :board/score* (count ?n))
+  (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each))
   (?h = [:p ?m " " ?n]))"#;
 
 /// An aggregator is a read's term in a premise as an elector is
@@ -2529,11 +2529,11 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
             &["(b:1 :board/score* 2)"],
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))",
+            "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))",
             &["(b:2 :board/name \"Away\")"],
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))",
+            "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))",
             &["(b:1 :board/name \"Home\")"],
         ),
         (
@@ -2579,7 +2579,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
     let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
     page.poll(&replica).await?;
-    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let select = "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let query = check(&replica.analyzer, select)
         .steps()
         .iter()
@@ -2648,8 +2648,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
     for (text, twofold) in [
         (
             format!(
-                "{SCORES}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) \
-                 (?b :board/name (count ?n)))"
+                "{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) \
+                 (?b :board/name ?each2) (?n = (count ?each2)))"
             ),
             true,
         ),

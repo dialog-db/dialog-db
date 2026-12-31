@@ -4725,7 +4725,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             matches!(error, Error::Undeclared(_))
         }),
         (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* (count ?n)))",
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* ?each) (?n = (count ?each)))",
             |error| matches!(error, Error::Unsupported(why) if why.contains("folds as well")),
         ),
         ("(select (?t :out/m (max ?n)) (?t :c/name ?n))", |error| {
@@ -5674,9 +5674,9 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
             "rows, and (?h :c/v* (option ?z)) is none of these: ",
         ),
         (
-            "(?h :c/v* (count ?x))",
-            "(?h :c/v* (distinct ?y))",
-            "rows, and the premise (?h :c/v* (count ?x)) folds as well: fold the premise's read ",
+            "(?x = (count ?n))",
+            "(?y = (distinct ?n))",
+            "rows, and the premise (?x = (count ?n)) folds as well: fold the premise's read ",
         ),
         (
             "(?q = ?r)",
@@ -5710,9 +5710,9 @@ fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()>
             "rows, and 2 premises of the form `(? :c/v* (option ?))` are none of these: ",
         ),
         (
-            "(?a :c/v* (count ?b))",
-            "(?h :c/v* (count ?x))",
-            "rows, and 2 premises of the form `(? :c/v* (count ?))` fold as well: fold each \
+            "(?b = (count ?n))",
+            "(?x = (count ?n))",
+            "rows, and 2 premises of the form `(? = (count ?))` fold as well: fold each \
              premise's read ",
         ),
         (

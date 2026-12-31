@@ -233,7 +233,18 @@ impl Asked<'_> {
             .filter(of_group)
             .cloned()
             .collect();
-        let group = self.least(group);
+        let all = group;
+        let group = self.least(all.clone(), &hung);
+        // What says the others is part of what is counted: it holds one value
+        // of each for the one that is left.
+        let mut dropped: Names = all.difference(&group).cloned().collect();
+        for (at, gives) in self.determined(group.clone(), &hung).1.into_iter().rev() {
+            if gives.is_disjoint(&dropped) {
+                continue;
+            }
+            dropped.extend(self.names[at].iter().cloned());
+            hung.insert(at);
+        }
         let mut group = group.iter();
         let (Some(subject), None) = (group.next(), group.next()) else {
             return Err(Error::Unsupported(format!(
@@ -243,7 +254,14 @@ impl Asked<'_> {
             )));
         };
         let gives = |at: &&usize| self.binds[**at] && self.names[**at].contains(subject);
-        if !self.holds.iter().any(|at| gives(&at)) {
+        // One that reads what is counted into the value it holds, `(?l
+        // :list/limit ?n)`, has to hold too.
+        let reads = |at: &usize| {
+            self.names[*at].contains(name) && super::super::fact_parts(self.written[*at]).is_some()
+                && formula_parts(self.written[*at]).is_none()
+        };
+        let mut holds = self.holds.iter().copied().chain((0..self.written.len()).filter(reads));
+        if !holds.any(|at| gives(&&at)) {
             let first = hung.iter().find(gives).expect("the group is of these");
             let others = self.names[*first].iter().filter(|held| *held != subject);
             let blank = others.map(|held| (held.clone(), Syntax::Blank)).collect();
@@ -323,7 +341,7 @@ impl Asked<'_> {
     }
 
     /// `group` without what the rest of it has one value of.
-    fn least(&self, group: Names) -> Names {
+    fn least(&self, group: Names, first: &Premises) -> Names {
         let subjects: Names = (self.written.iter())
             .filter_map(|premise| match fact_parts(premise)? {
                 (Some(Syntax::Variable(subject)), ..) => Some(subject.clone()),
@@ -336,18 +354,26 @@ impl Asked<'_> {
         for name in values.into_iter().chain(entities) {
             let mut others = least.clone();
             others.remove(name);
-            if self.determined(others.clone()).contains(name) {
+            if self.determined(others.clone(), first).0.contains(name) {
                 least = others;
             }
         }
         least
     }
 
-    /// What `known` have one value of, and they themselves.
-    fn determined(&self, mut known: Names) -> Names {
+    /// What `known` have one value of, and they themselves, and the premises that
+    /// say so, those among `first` before others, each with what it adds.
+    fn determined(&self, mut known: Names, first: &Premises) -> (Names, Vec<(usize, Names)>) {
+        let others = (0..self.written.len()).filter(|at| !first.contains(at));
+        let order: Vec<usize> = first.iter().copied().chain(others).collect();
+        let mut said = Vec::new();
         loop {
             let before = known.len();
-            for premise in self.written {
+            for at in &order {
+                let premise = self.written[*at];
+                if self.names[*at].contains(&self.one.name) {
+                    continue;
+                }
                 let Some((Some(subject), relation, value)) = fact_parts(premise) else {
                     continue;
                 };
@@ -357,11 +383,16 @@ impl Asked<'_> {
                     .iter()
                     .all(|name| known.contains(name));
                 if single && of_known && crate::phase::applied_layer(premise).is_none() {
-                    known.extend(super::names(&value));
+                    let gives: Names = super::names(&value).into_iter().collect();
+                    let gives: Names = gives.difference(&known).cloned().collect();
+                    known.extend(gives.iter().cloned());
+                    if !gives.is_empty() {
+                        said.push((*at, gives));
+                    }
                 }
             }
             if known.len() == before {
-                return known;
+                return (known, said);
             }
         }
     }
@@ -410,7 +441,7 @@ fn applied(word: &str, held: Syntax) -> Syntax {
 /// `rule`, a rule about syntax as its author writes it, with each count or set
 /// it names, `(?f :app/part* ?p) (?ps = (distinct ?p))`, said in the read that
 /// finds what is gathered, `(?f :app/part* (distinct ?ps))`. That is how such a
-/// rule is stored, and no author writes it.
+/// rule is stored, and no author writes it ([`misspelled`]).
 pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
     if let Syntax::Said(form, said) = rule {
         return Ok(Syntax::Said(Box::new(as_stored(form)?), said.clone()));
@@ -420,19 +451,7 @@ pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
     };
     let mut operand = operand.clone();
     let of_map = super::when(&operand).is_some();
-    let mut premises: Vec<Syntax> = match super::when(&operand) {
-        Some(when) => super::members(when),
-        None => operand.items.clone(),
-    };
-    for premise in &premises {
-        let negated = match (premise.applies(), premise.operand()) {
-            (Some("unless"), Some(negated)) => negated.items.as_slice(),
-            _ => std::slice::from_ref(premise),
-        };
-        if let Some(error) = negated.iter().find_map(super::unnamed_gather) {
-            return Err(error);
-        }
-    }
+    let mut premises = premises_in(&operand);
     let gathers: Vec<(Syntax, Named)> = (premises.iter())
         .filter_map(|premise| Some((premise.clone(), names_a_gather(premise)?)))
         .collect();
@@ -478,6 +497,27 @@ pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
         return Ok(rule.clone());
     };
     Ok(Syntax::Application(operator.clone(), operand))
+}
+
+/// The refusal of the first read of `rule`, a rule about syntax as a document
+/// writes it, that says a count or a set as [`as_stored`] does.
+pub(crate) fn misspelled(rule: &Syntax) -> Option<Error> {
+    premises_in(rule.bare().operand()?).iter().find_map(|premise| {
+        let negated = match (premise.applies(), premise.operand()) {
+            (Some("unless"), Some(negated)) => negated.items.as_slice(),
+            _ => std::slice::from_ref(premise),
+        };
+        negated.iter().find_map(super::unnamed_gather)
+    })
+}
+
+/// The premises of the rule `operand` is of, with the heads of one that is
+/// not written as a map.
+fn premises_in(operand: &Parameters) -> Vec<Syntax> {
+    match super::when(operand) {
+        Some(when) => super::members(when),
+        None => operand.items.clone(),
+    }
 }
 
 /// `premises`, of a rule about syntax as it is stored, as its author writes
@@ -527,33 +567,42 @@ fn binds(premise: &Syntax) -> bool {
 /// Whether every `name` in `head` stands where a value is shown, so that what
 /// is gathered can be said in its place.
 fn shows(head: &Syntax, name: &str) -> bool {
-    let mentions = |tree: &Syntax| super::names(tree).iter().any(|held| held == name);
-    if !mentions(head) {
+    match fact_parts(head) {
+        Some((subject, relation, value)) => {
+            !subject.is_some_and(|subject| names_it(subject, name))
+                && !names_it(relation, name)
+                && shows_in(&value, name)
+        }
+        None if matches!(head.applies(), Some("deduce" | "assert")) => {
+            let facts = head.operand().map_or(&[][..], |operand| &operand.items);
+            facts.iter().all(|fact| shows(fact, name))
+        }
+        None => !names_it(head, name),
+    }
+}
+
+fn names_it(tree: &Syntax, name: &str) -> bool {
+    super::names(tree).iter().any(|held| held == name)
+}
+
+/// [`shows`] of a value. What a form or an event holds is no place for one.
+fn shows_in(tree: &Syntax, name: &str) -> bool {
+    if !names_it(tree, name) {
         return true;
     }
-    if let Some(rows) = crate::pattern::rest_of(head) {
-        return shows(rows, name);
+    if let Some(rows) = crate::pattern::rest_of(tree) {
+        return shows_in(rows, name);
     }
-    if let Some((subject, relation, value)) = fact_parts(head) {
-        return !subject.is_some_and(mentions) && !mentions(relation) && shows(&value, name);
-    }
-    match head {
+    match tree {
         Syntax::Variable(_) => true,
-        Syntax::Tuple(items) => items.iter().all(|item| shows(item, name)),
-        Syntax::Map(entries) => {
-            (entries.iter()).all(|(key, value)| !mentions(key) && shows(value, name))
-        }
-        // The rows of a spread, and the fact of a conclusion.
-        Syntax::Application(_, operand) => {
-            matches!(head.applies(), Some("distinct" | "deduce" | "assert"))
-                && !operand
-                    .items
-                    .iter()
-                    .any(|item| matches!(item, Syntax::Variable(_)))
-                && operand.items.iter().all(|item| shows(item, name))
-                && !operand.terms.values().any(mentions)
-        }
-        _ => false,
+        Syntax::Tuple(items) => items.iter().all(|item| shows_in(item, name)),
+        Syntax::Map(entries) => (entries.iter())
+            .all(|(key, value)| !names_it(key, name) && shows_in(value, name)),
+        // The rows of a spread.
+        _ => match wrapped(tree, "distinct") {
+            Some(row @ (Syntax::Tuple(_) | Syntax::Map(_))) => shows_in(row, name),
+            _ => false,
+        },
     }
 }
 

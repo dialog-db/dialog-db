@@ -131,11 +131,11 @@ const FOLDED: &str = r#"
     (concept :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
     (rule (deduce (?n :nb/outline {:title ?t :blocks ?b}))
       (?n :nb/title ?t)
-      (?n :nb/blocks* {_ (distinct ?b)}))
+      (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each)))
 "#;
 
-/// The read whose term is `(distinct ?b)` is folded by Dialog-DB, by one
-/// stored rule beside the outline's: what a select reads in a premise is
+/// The read whose term is `(distinct ?b)` is folded by Dialog-DB, as part
+/// of the outline's rule: what a select reads in a premise is
 /// folded by one rule laid over it alone. A notebook with no block is a
 /// group the title binds, `#{}`, and two keys of one block are one
 /// value: the set a `distinct` gives, as the outline holds it.
@@ -148,17 +148,17 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     let rules = checked
         .steps()
         .iter()
-        .filter(|step| matches!(step, dialog_notation::Step::Deduce(_)))
+        .filter(|step| matches!(step, dialog_notation::Step::Shaped(_)))
         .count();
     assert_eq!(
         rules,
-        2,
-        "the fold and the outline: {:?}",
+        1,
+        "the outline, and no fold beside it: {:?}",
         checked.diagnostics()
     );
     let select = dialog_notation::compiler::check(
         &analyzer,
-        "(select (?n :nb/title ?t) (?n :nb/blocks* {_ (distinct ?b)}))",
+        "(select (?n :nb/title ?t) (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each)))",
     );
     let laid = select.steps().iter().find_map(|step| match step {
         dialog_notation::Step::Query(query) => Some(query.laid.len()),
@@ -176,8 +176,7 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     Ok(())
 }
 
-/// What a fold folds is the one read it stands in: one variable folded
-/// by two reads is refused, `Error::Twofold`, naming both.
+/// A name is of one fold: one of two is refused, `Error::Twofold`, naming both.
 #[dialog_common::test]
 async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -187,20 +186,20 @@ async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
         r#"(concept :nb/two :the xyz.nb/two :as {:blocks any :title text})
            (rule (deduce (?n :nb/two {:title ?t :blocks ?b}))
              (?n :nb/title ?t)
-             (?n :nb/blocks* {_ (distinct ?b)})
-             (?n :nb/title (distinct ?b)))"#,
+             (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each))
+             (?n :nb/title ?each2) (?b = (distinct ?each2)))"#,
     )
     .await;
     assert!(
         matches!(&error, Error::Twofold(first, second)
-            if first.contains(":nb/blocks*") && second.contains(":nb/title")),
+            if first.contains("(distinct ?each)") && second.contains("(distinct ?each2)")),
         "{error:?}"
     );
     Ok(())
 }
 
 /// A keyed collection folded with its key left out is refused, pointing
-/// at the read of the value at every key, `{_ (distinct ?b)}`.
+/// at an entry as it is written, `{key value}`.
 #[dialog_common::test]
 async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -210,11 +209,11 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
         r#"(concept :nb/old :the xyz.nb/old :as {:blocks any :title text})
            (rule (deduce (?n :nb/old {:title ?t :blocks ?b}))
              (?n :nb/title ?t)
-             (?n :nb/blocks* (distinct ?b)))"#,
+             (?n :nb/blocks* ?each) (?b = (distinct ?each)))"#,
     )
     .await;
     assert!(
-        matches!(&error, Error::Refused(why) if why.contains("{_ (distinct ?b)}")),
+        matches!(&error, Error::Unsupported(why) if why.contains("`{key value}`")),
         "{error:?}"
     );
     Ok(())

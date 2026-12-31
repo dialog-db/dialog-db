@@ -180,12 +180,12 @@ const PREMISES: &[&str] = &[
 /// Rules with each kind of head, `%` standing for their premises.
 const RULES: &[&str] = &[
     "(rule (deduce (?p :out/n ?n)) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n _) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/n (max ?n))) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/a (min ?n))) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/a (max ?w :by ?n))) (?p :c/n ?n) (?p :c/i ?w) %)",
     "(rule (deduce (?p :out/n ?n :in :session)) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n _) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/n (max ?n) :in ?l)) (?p :c/n ?n :in ?l) %)",
     "(rule (deduce (?p :out/r {:n ?n :l [?n 1]})) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/w ?v)) (?p :c/n ?n) (?p :c/w ?v) %)",

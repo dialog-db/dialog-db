@@ -1960,7 +1960,7 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
           :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?tags collection-member ?tag)}
           :assert #{(?f :app-tag/one* ?tag)}})",
         "(deduce {
-          :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?f :app-tag/one* (count ?tag))}
+          :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?f :app-tag/one* ?each) (?tag = (count ?each))}
           :assert #{(?f :syntax-expansion* `(assert (?who :app/count ?tag)))}})",
         "(deduce {
           :when   #{(?f :syntax-form `(app/say {:text ?text :to ?who}))}
