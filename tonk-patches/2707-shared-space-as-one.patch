@@ -1,0 +1,3579 @@
+From 6bf517b4aebfc87eba4b6290162146d3bb96ed51 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 08:59:05 +0000
+Subject: [PATCH] feat: a shared space is pulled, moved and sent as one, and
+ read while it waits
+
+A space that 0.5 wrote and that has a server is moved with
+`branch.migration().to_push()`: pulled, moved and pushed, and begun again with
+a pull, four rounds, where another device was first. Where the server is not
+reached or refuses, nothing here is changed and the space waits. It goes on by
+itself when the browser is online again. "Update without the server" is gone.
+
+While it waits, what is here is read from a branch of its own,
+`tonk-reading-<hash>`, which has no upstream and takes no commit. `main` stays
+as it was, so what was not sent goes with the move later. A paused space asks
+before it sends once, and stays paused.
+
+Needs dialog's #2707 and #2681. The pin is their join, 47bba699b, and moves to
+a tag once both are in.
+
+Refs dialog-db/dialog-db#2676
+Refs dialog-db/dialog-db#2657
+---
+ Cargo.lock                                    |  54 +-
+ Cargo.toml                                    |  42 +-
+ prototypes/agent-peer-worker/Cargo.lock       |  54 +-
+ prototypes/agent-peer-worker/Cargo.toml       |   6 +-
+ rust/dialog-reactor/src/branch/reference.rs   | 146 +++++-
+ rust/dialog-reactor/src/branch/state.rs       |  47 +-
+ rust/dialog-reactor/src/error.rs              |  13 +
+ rust/dialog-reactor/src/moving.rs             | 141 +++--
+ rust/dialog-reactor/src/transaction.rs        |   1 +
+ rust/dialog-reactor/tests/moves.rs            | 489 ++++++++++++++++--
+ rust/tonk-cli/src/elements.rs                 |   2 +-
+ rust/tonk-cli/src/eval.rs                     |   9 +-
+ rust/tonk-cli/src/log.rs                      |   4 +-
+ rust/tonk-cli/src/render.rs                   |   4 +-
+ rust/tonk-cli/src/schema.rs                   |   4 +-
+ rust/tonk-cli/src/site.rs                     |  41 +-
+ rust/tonk-cli/src/views.rs                    |   8 +-
+ rust/tonk-cli/tests/cli/site.rs               |  45 ++
+ rust/tonk-display/src/element.rs              |  27 +-
+ rust/tonk-host/src/consumer.rs                |   2 +-
+ rust/tonk-host/src/lib.rs                     |   4 +-
+ rust/tonk-host/src/ops.rs                     |  22 +-
+ rust/tonk-host/src/url.rs                     |   2 +-
+ rust/tonk-host/src/waits.rs                   |  60 ++-
+ rust/tonk-migration/src/lib.rs                |   2 +-
+ rust/tonk-migration/src/migrate.rs            |  61 ++-
+ rust/tonk-migration/tests/whole.rs            |  88 +++-
+ rust/tonk-portal/src/bridge.rs                |   4 +-
+ rust/tonk-portal/src/site.rs                  | 243 ++++++++-
+ rust/tonk-portal/src/site/boot.rs             |  43 +-
+ .../src/router/account_deletion.rs            |   2 +-
+ rust/tonk-worker/src/router/evaluate.rs       |   4 +-
+ rust/tonk-worker/src/router/join.rs           |  12 +-
+ rust/tonk-worker/src/router/library.rs        |   4 +
+ rust/tonk-worker/src/router/query.rs          | 179 ++++++-
+ rust/tonk-worker/src/router/repository.rs     |  60 ++-
+ rust/tonk-worker/src/router/sync.rs           |  25 +-
+ rust/tonk-worker/src/router/transact.rs       |  20 +-
+ rust/tonk-worker/src/worker.rs                |   9 +-
+ 39 files changed, 1679 insertions(+), 304 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index b31a08a8..46be54f8 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1020,7 +1020,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-capability"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1046,7 +1046,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-common"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-trait",
+@@ -1079,7 +1079,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-corpus"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "arrayref",
+  "async-stream",
+@@ -1121,7 +1121,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-credentials"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "aes-gcm",
+  "async-trait",
+@@ -1147,7 +1147,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-csv"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "csv-async",
+@@ -1161,7 +1161,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-did-web"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1184,7 +1184,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-effects"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1199,7 +1199,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-html"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "blake3",
+  "dialog-corpus",
+@@ -1214,7 +1214,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-identity"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "dialog-capability",
+@@ -1232,7 +1232,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-macros"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "blake3",
+  "convert_case 0.6.0",
+@@ -1244,7 +1244,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-network"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "dialog-capability",
+@@ -1261,7 +1261,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-notation"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "base58",
+  "dialog-capability",
+@@ -1280,7 +1280,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-number"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "num-bigint",
+  "num-integer",
+@@ -1292,7 +1292,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-peer"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-trait",
+@@ -1334,7 +1334,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-peer-iroh"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1358,7 +1358,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-query"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-stream",
+  "async-trait",
+@@ -1437,7 +1437,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-fs"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "dialog-capability",
+@@ -1454,7 +1454,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-s3"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-trait",
+@@ -1495,7 +1495,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-ucan"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-trait",
+@@ -1532,7 +1532,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-ucan-s3"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-trait",
+@@ -1570,7 +1570,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-repository"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-stream",
+@@ -1616,7 +1616,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-search-tree"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-stream",
+@@ -1649,7 +1649,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-storage"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-stream",
+@@ -1692,7 +1692,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-ucan"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1713,7 +1713,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-ucan-core"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "base64",
+  "dialog-common",
+@@ -1742,7 +1742,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-varsig"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "dialog-common",
+  "ed25519-dalek 2.2.0",
+@@ -2901,7 +2901,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+ [[package]]
+ name = "merkle-reference"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "blake3",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index ca346fc9..fd7aa2cf 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -206,27 +206,27 @@ web-sys = { version = "0.3" }
+ # durable layer is a tree the primary points at, and a stack shares
+ # one evaluation of a query among its subscribers (`Stack::subscribe`,
+ # `Stack::settle`).
+-dialog-stack = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-corpus = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-capability = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-common = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-credentials = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-csv = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-effects = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-peer = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-query = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-notation = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0", default-features = false }
+-dialog-html = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-remote-s3 = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-remote-ucan-s3 = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-remote-ucan = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-did-web = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-repository = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-search-tree = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-storage = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-ucan = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-ucan-core = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-varsig = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
++dialog-stack = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-corpus = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-capability = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-common = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-credentials = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-csv = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-effects = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-peer = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-query = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-notation = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0", default-features = false }
++dialog-html = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-remote-s3 = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-remote-ucan-s3 = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-remote-ucan = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-did-web = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-repository = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-search-tree = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-storage = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-ucan = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-ucan-core = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-varsig = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
+ 
+ [profile.dev]
+ opt-level = 1
+diff --git a/prototypes/agent-peer-worker/Cargo.lock b/prototypes/agent-peer-worker/Cargo.lock
+index be47ee4f..97131c2b 100644
+--- a/prototypes/agent-peer-worker/Cargo.lock
++++ b/prototypes/agent-peer-worker/Cargo.lock
+@@ -769,7 +769,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-capability"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -795,7 +795,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-common"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "base58",
+  "base64",
+@@ -823,7 +823,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-corpus"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "arrayref",
+  "async-stream",
+@@ -865,7 +865,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-credentials"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "aes-gcm",
+  "async-trait",
+@@ -891,7 +891,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-csv"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "csv-async",
+@@ -905,7 +905,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-did-web"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -928,7 +928,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-effects"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -943,7 +943,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-html"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "blake3",
+  "dialog-corpus",
+@@ -958,7 +958,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-identity"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "dialog-capability",
+@@ -976,7 +976,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-macros"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "blake3",
+  "convert_case 0.6.0",
+@@ -988,7 +988,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-network"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "dialog-capability",
+@@ -1005,7 +1005,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-notation"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "base58",
+  "dialog-capability",
+@@ -1024,7 +1024,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-number"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "num-bigint",
+  "num-integer",
+@@ -1036,7 +1036,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-peer"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1077,7 +1077,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-peer-iroh"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1101,7 +1101,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-query"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-stream",
+  "async-trait",
+@@ -1174,7 +1174,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-fs"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "dialog-capability",
+@@ -1191,7 +1191,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-s3"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1220,7 +1220,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-ucan"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1252,7 +1252,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-remote-ucan-s3"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1282,7 +1282,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-repository"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-stream",
+  "async-trait",
+@@ -1327,7 +1327,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-search-tree"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "anyhow",
+  "async-stream",
+@@ -1360,7 +1360,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-storage"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-stream",
+  "async-trait",
+@@ -1393,7 +1393,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-ucan"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "async-trait",
+  "base58",
+@@ -1414,7 +1414,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-ucan-core"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "base64",
+  "dialog-common",
+@@ -1443,7 +1443,7 @@ dependencies = [
+ [[package]]
+ name = "dialog-varsig"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "dialog-common",
+  "ed25519-dalek 2.2.0",
+@@ -2324,7 +2324,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+ [[package]]
+ name = "merkle-reference"
+ version = "0.5.0"
+-source = "git+https://github.com/dialog-db/dialog-db.git?rev=5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76#5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76"
++source = "git+https://github.com/dialog-db/dialog-db.git?rev=47bba699b5ff9eabc0b0c16c14d292059e6b8035#47bba699b5ff9eabc0b0c16c14d292059e6b8035"
+ dependencies = [
+  "blake3",
+ ]
+diff --git a/prototypes/agent-peer-worker/Cargo.toml b/prototypes/agent-peer-worker/Cargo.toml
+index 2d22a05d..02821eba 100644
+--- a/prototypes/agent-peer-worker/Cargo.toml
++++ b/prototypes/agent-peer-worker/Cargo.toml
+@@ -19,9 +19,9 @@ base64 = "0.22"
+ blake3 = "1.5"
+ bytes = "1"
+ console_error_panic_hook = "0.1"
+-dialog-ucan-core = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-credentials = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
+-dialog-varsig = { git = "https://github.com/dialog-db/dialog-db.git", rev = "5ecc3d7e7bdfaa49e8cd0f1571bf6174722a0b76", version = "0.5.0" }
++dialog-ucan-core = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-credentials = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
++dialog-varsig = { git = "https://github.com/dialog-db/dialog-db.git", rev = "47bba699b5ff9eabc0b0c16c14d292059e6b8035", version = "0.5.0" }
+ futures-util = "0.3"
+ http = "1"
+ http-body-util = "0.1"
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index c5a9bb8e..a7ea6ed0 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -9,9 +9,10 @@ use std::sync::Arc;
+ 
+ use dialog_query::ConceptQuery;
+ 
++use dialog_capability::Principal as _;
+ use dialog_common::ConditionalSend;
+ use dialog_corpus::Exporter;
+-use dialog_repository::{Download, Importer};
++use dialog_repository::{Download, Importer, Revision};
+ 
+ use crate::env::{BranchOpenProvider, LoadProvider, SettleProvider};
+ use crate::error::ReactorError;
+@@ -63,8 +64,16 @@ where
+         return Ok(moving::late(branch, moved));
+     }
+     trial::admitted(libraries, branch.of())?;
+-    moving::catch_up(branch, Download::Operational, env).await?;
+-    moving::relocate(branch, libraries, env).await
++    for round in 1.. {
++        if !moving::catch_up(branch, Download::Operational, env).await? {
++            return moving::relocate(branch, libraries, env).await;
++        }
++        match moving::relocate_and_send(branch, libraries, env).await {
++            Err(error) if round < moving::ROUNDS && moving::is_overtaken(&error) => {}
++            moved => return moved.map_err(|error| moving::unsent(branch, error)),
++        }
++    }
++    unreachable!("the last round returns")
+ }
+ 
+ /// The move, as the [`Upgrade`] a profile is opened with: before anything
+@@ -319,14 +328,126 @@ impl<'a> BranchReference<'a> {
+     {
+         let branch = &state.branch;
+         trial::admitted(self.reactor().libraries(), branch.of())?;
+-        if tonk_account::peer::upstream(branch).is_some() && !state.moves_alone() {
+-            match self.pull(Download::QueriedRanges).perform(env).await {
+-                Ok(_) => {}
+-                Err(error) => moving::waits(branch, error)?,
++        let libraries = self.reactor().libraries();
++        let shared = tonk_account::peer::upstream(branch).is_some();
++        let asks = shared && libraries.asks_before_sending() && !state.sends_paused();
++        if asks && moving::is_paused(branch, &self.reactor().profile().did(), env).await? {
++            return Err(ReactorError::Paused);
++        }
++        for round in 1.. {
++            if shared {
++                let pulled = self.pull(Download::QueriedRanges).perform(env).await;
++                pulled.map_err(|error| moving::waits(branch, error))?;
++                state.miss_aside(None);
++            }
++            let _transacting = state.transactor().lock().await;
++            if !shared {
++                return moving::relocate(branch, libraries, env).await;
+             }
++            match moving::relocate_and_send(branch, libraries, env).await {
++                Err(error) if round < moving::ROUNDS && moving::is_overtaken(&error) => {}
++                moved => return moved.map_err(|error| moving::unsent(branch, error)),
++            }
++        }
++        unreachable!("the last round returns")
++    }
++
++    /// Refuse a write to a branch that is there to be read only
++    /// ([`read_aside`](Self::read_aside)). Every commit through the reactor
++    /// asks this; who commits to the branch by its handle asks it itself.
++    ///
++    /// # Errors
++    ///
++    /// [`ReactorError::ReadOnly`].
++    pub fn may_write(&self) -> Result<(), ReactorError> {
++        match moving::is_aside(self.name) {
++            true => Err(ReactorError::ReadOnly),
++            false => Ok(()),
++        }
++    }
++
++    /// The branch to read what is here from, while this one waits for its
++    /// server, for access to it, or for its person to let it send: `None`
++    /// where it waits for none of these.
++    ///
++    /// It is made of what this device holds, and moved by itself. It has no
++    /// upstream and takes no commit, and this branch stays as it was: what it
++    /// has not sent is moved and sent with it once it can be.
++    ///
++    /// The whole branch has to be here, as the move lays its tree out anew:
++    /// what this device never read is fetched first where the server gives
++    /// it. A device that is refused and holds a part can't be shown it.
++    ///
++    /// # Errors
++    ///
++    /// Why it was not made. It is not tried again for the same head before
++    /// the server has answered a pull.
++    pub async fn read_aside<Env>(&self, env: &Env) -> Result<Option<String>, ReactorError>
++    where
++        Env: LoadProvider + BranchOpenProvider + MoveProvider,
++    {
++        let session = self.acquire(env).await?;
++        let state = &session.state;
++        let _moving = state.moving().lock().await;
++        let fetches = match state.waiting() {
++            Some(Waiting::Proof | Waiting::Paused) => true,
++            Some(Waiting::Server) => false,
++            _ => return Ok(None),
++        };
++        let Some(head) = state.branch.revision() else {
++            return Ok(None);
++        };
++        if let Some((missed, reason)) = state.missed_aside()
++            && missed == head
++        {
++            return Err(ReactorError::Upgrade { reason });
++        }
++        let made = self.make_aside(state, &head, fetches, env).await;
++        if let Err(error) = &made {
++            state.miss_aside(Some((head, error.to_string())));
+         }
+-        let _transacting = state.transactor().lock().await;
+-        moving::relocate(branch, self.reactor().libraries(), env).await
++        made.map(Some)
++    }
++
++    async fn make_aside<Env>(
++        &self,
++        state: &BranchState,
++        head: &Revision,
++        fetches: bool,
++        env: &Env,
++    ) -> Result<String, ReactorError>
++    where
++        Env: LoadProvider + BranchOpenProvider + MoveProvider,
++    {
++        let name = moving::aside(head);
++        let repository = self.repository.acquire(env).await?;
++        let open = repository.repository().branch(name.as_str()).open();
++        let aside = open
++            .perform(env)
++            .await
++            .map_err(|error| ReactorError::unopened(self.repository.name(), &name, error))?;
++        if aside.revision().is_some() && !moving::is_shut(&aside, env).await? {
++            return Ok(name);
++        }
++        if fetches
++            && let Err(error) = state
++                .branch
++                .download(Download::Everything)
++                .perform(env)
++                .await
++        {
++            dialog_common::log!(
++                "'{}' is shown from what is here: {error}",
++                state.branch.name()
++            );
++        }
++        aside
++            .reset(head.clone())
++            .perform(env)
++            .await
++            .map_err(moving::failed)?;
++        moving::relocate(&aside, self.reactor().libraries(), env).await?;
++        Ok(name)
+     }
+ 
+     /// Whether [`migrate_once`](Self::migrate_once) would move anything, or is
+@@ -657,14 +778,19 @@ mod tests {
+             let Err(error) = refused else {
+                 panic!("a save waits for the move");
+             };
+-            // The block that is missing, and not that a move is due.
++            // The block that is missing, and not that a move is due. Which of
++            // the move's reads meets it first, and so names it, is up to the
++            // shape of the tree.
+             assert!(
+                 matches!(
+                     error,
+                     crate::ReactorError::Commit(dialog_repository::CommitError::Fact(_))
++                        | crate::ReactorError::Upgrade { .. }
+                 ),
+                 "{error:?}"
+             );
++            let says = error.to_string();
++            assert!(says.contains("Block not found in storage"), "{says}");
+         }
+ 
+         assert_eq!(state().acquire(&peer).await?.handle().revision(), head);
+diff --git a/rust/dialog-reactor/src/branch/state.rs b/rust/dialog-reactor/src/branch/state.rs
+index 6a578c84..22a6b4f4 100644
+--- a/rust/dialog-reactor/src/branch/state.rs
++++ b/rust/dialog-reactor/src/branch/state.rs
+@@ -8,7 +8,7 @@ use std::sync::Arc;
+ use bytes::Bytes;
+ use dialog_corpus::{Entity, Statement};
+ use dialog_query::ConceptQuery;
+-use dialog_repository::{Branch, CommitError, Ephemeral, Stack, session_layer};
++use dialog_repository::{Branch, CommitError, Ephemeral, Revision, Stack, session_layer};
+ use parking_lot::Mutex;
+ use tokio::sync::mpsc;
+ 
+@@ -24,6 +24,8 @@ pub enum Waiting {
+     Server,
+     /// A proof that this device may read the space.
+     Proof,
++    /// Its person, who paused it and is asked whether it may send once.
++    Paused,
+     /// Its person, who has to ask for it ([`crate::trial`]).
+     Person,
+     /// An update of tonk: a later release moved what its server holds.
+@@ -37,6 +39,7 @@ impl Waiting {
+         match error {
+             ReactorError::Waits { refused: true, .. } => Some(Self::Proof),
+             ReactorError::Waits { .. } => Some(Self::Server),
++            ReactorError::Paused => Some(Self::Paused),
+             ReactorError::Held { .. } => Some(Self::Person),
+             ReactorError::NewerFormat { source, .. } => Newer::of(source).map(Self::Update),
+             _ => None,
+@@ -57,6 +60,7 @@ impl Waiting {
+                 let reason = crate::trial::refusal();
+                 return ReactorError::Held { reason };
+             }
++            Self::Paused => return ReactorError::Paused,
+             Self::Proof => true,
+             Self::Server => false,
+         };
+@@ -128,8 +132,13 @@ pub struct BranchState {
+     migration_failed: std::sync::atomic::AtomicBool,
+     /// What the move waited for the last time it was tried.
+     waiting: Mutex<Option<Waiting>>,
+-    /// Whether a person chose to have it moved without its server.
+-    alone: std::sync::atomic::AtomicBool,
++    /// Whether a person let it send its move though they paused it.
++    sends_paused: std::sync::atomic::AtomicBool,
++    /// The head no branch to read from could be made of, and why
++    /// ([`BranchReference::read_aside`]).
++    ///
++    /// [`BranchReference::read_aside`]: crate::BranchReference::read_aside
++    missed_aside: Mutex<Option<(Revision, String)>>,
+     /// How often something was brought to this branch, by which what an
+     /// earlier release wrote can have come late.
+     arrivals: std::sync::atomic::AtomicU64,
+@@ -184,7 +193,8 @@ impl BranchState {
+             migration_claimed: std::sync::atomic::AtomicBool::new(false),
+             migration_failed: std::sync::atomic::AtomicBool::new(false),
+             waiting: Mutex::new(None),
+-            alone: std::sync::atomic::AtomicBool::new(false),
++            sends_paused: std::sync::atomic::AtomicBool::new(false),
++            missed_aside: Mutex::new(None),
+             arrivals: std::sync::atomic::AtomicU64::new(1),
+             looked: std::sync::atomic::AtomicU64::new(0),
+             look_failed: std::sync::atomic::AtomicBool::new(false),
+@@ -232,19 +242,30 @@ impl BranchState {
+         }
+     }
+ 
+-    /// Have the next try move the branch without its server, as a person may
+-    /// choose where that has no proof for this device
+-    /// ([`ReactorError::Waits`](crate::ReactorError::Waits)). What the server
+-    /// holds is joined after it, once there is access.
+-    pub fn move_alone(&self) {
+-        self.alone.store(true, std::sync::atomic::Ordering::Release);
++    /// Have the next try move the branch and send that, though its person
++    /// paused it ([`ReactorError::Paused`](crate::ReactorError::Paused)): they
++    /// said so. It stays paused.
++    pub fn send_paused(&self) {
++        self.sends_paused
++            .store(true, std::sync::atomic::Ordering::Release);
+         self.retry_migration();
+         self.hurry();
+     }
+ 
+-    /// Whether the branch is to move without its server.
+-    pub(crate) fn moves_alone(&self) -> bool {
+-        self.alone.load(std::sync::atomic::Ordering::Acquire)
++    /// Whether the branch is to send its move though it is paused.
++    pub(crate) fn sends_paused(&self) -> bool {
++        self.sends_paused.load(std::sync::atomic::Ordering::Acquire)
++    }
++
++    /// The head no branch to read from could be made of, and why.
++    pub(crate) fn missed_aside(&self) -> Option<(Revision, String)> {
++        self.missed_aside.lock().clone()
++    }
++
++    /// Keep that no branch to read from could be made, or that it may be tried
++    /// again.
++    pub(crate) fn miss_aside(&self, missed: Option<(Revision, String)>) {
++        *self.missed_aside.lock() = missed;
+     }
+ 
+     /// What the move waited for the last time it was tried, until it is made.
+diff --git a/rust/dialog-reactor/src/error.rs b/rust/dialog-reactor/src/error.rs
+index 7792ca28..6c79ca94 100644
+--- a/rust/dialog-reactor/src/error.rs
++++ b/rust/dialog-reactor/src/error.rs
+@@ -68,6 +68,19 @@ pub enum ReactorError {
+         /// person may have to sign in, or the proof has still to come.
+         refused: bool,
+     },
++    /// What an earlier release stored has to move, its server has to take
++    /// that, and the person paused the branch: they are asked first
++    /// ([`BranchState::send_paused`](crate::BranchState::send_paused)).
++    /// Nothing was written.
++    #[error("its sync is paused, and to finish an update it has to send once")]
++    Paused,
++    /// A write to a branch that is there to be read only: what a space an
++    /// earlier release wrote is shown from while it can't be moved
++    /// ([`BranchReference::read_aside`](crate::BranchReference::read_aside)).
++    #[error(
++        "this space can only be read here until its update is finished: a change would be lost"
++    )]
++    ReadOnly,
+     /// What an earlier release stored has to move, and its person has not
+     /// asked for it ([`crate::trial`]). Nothing was written.
+     #[error("{reason}")]
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index 6f1b856d..8f99be60 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -11,17 +11,16 @@ use std::collections::HashSet;
+ use std::pin::Pin;
+ 
+ use async_trait::async_trait;
+-use dialog_capability::access::AuthorizeError;
+ use dialog_common::{ConditionalSend, ConditionalSync};
+ use dialog_corpus::{DialogCorpusError, Entity, Fact, Instruction, Relation, Selector, Value};
+ use dialog_notation::Analyzer;
+-use dialog_repository::{Branch, CommitError, Download};
++use dialog_repository::{Branch, CommitError, Download, PushError, Revision, SyncError};
+ use futures_util::StreamExt as _;
+ use tonk_migration::{
+-    Install, Library, MigrationError, Report, Standing, migrate, needed, standing,
++    Install, Library, MigrationError, Report, Standing, migrate, migrate_and_push, needed, standing,
+ };
+ 
+-use crate::env::{CommitProvider, PullProvider, SelectProvider};
++use crate::env::{CommitProvider, PullProvider, PushProvider, SelectProvider};
+ use crate::error::ReactorError;
+ use crate::installs::{self, Installed};
+ 
+@@ -37,6 +36,13 @@ pub trait Libraries: ConditionalSend + ConditionalSync {
+     /// space `subject` to be moved (see [`crate::trial`]). Whoever carries
+     /// the libraries has to answer it.
+     fn converts(&self, subject: &Did) -> bool;
++
++    /// Whether whoever carries the libraries can ask a person whether a
++    /// branch they paused may send its move ([`ReactorError::Paused`]). It
++    /// is not sent before they said so then.
++    fn asks_before_sending(&self) -> bool {
++        false
++    }
+ }
+ 
+ /// The library in this binary: what a program without an origin to read it
+@@ -85,8 +91,8 @@ impl Libraries for NoLibraries {
+ }
+ 
+ /// What moving a branch asks of its environment.
+-pub trait MoveProvider: SelectProvider + CommitProvider + PullProvider {}
+-impl<T: SelectProvider + CommitProvider + PullProvider> MoveProvider for T {}
++pub trait MoveProvider: SelectProvider + CommitProvider + PullProvider + PushProvider {}
++impl<T: SelectProvider + CommitProvider + PullProvider + PushProvider> MoveProvider for T {}
+ 
+ /// Whether `branch` can neither be read nor written by this release before it
+ /// is moved. The device's own records and the head's root say it.
+@@ -143,7 +149,7 @@ fn unasked(error: MigrationError) -> ReactorError {
+     }
+ }
+ 
+-fn failed(error: impl std::fmt::Display) -> ReactorError {
++pub(crate) fn failed(error: impl std::fmt::Display) -> ReactorError {
+     ReactorError::Upgrade {
+         reason: error.to_string(),
+     }
+@@ -154,13 +160,44 @@ fn failed(error: impl std::fmt::Display) -> ReactorError {
+ const ATTEMPTS: usize = 4;
+ 
+ /// Move `branch`, if it has to be, with the libraries read from `libraries`.
+-/// Nothing is pulled: see [`catch_up`].
++/// Nothing is pulled and nothing sent: see [`catch_up`] and
++/// [`relocate_and_send`].
+ pub(crate) fn relocate<'a, Env: MoveProvider>(
+     branch: &'a Branch,
+     libraries: &'a dyn Libraries,
+     env: &'a Env,
+ ) -> Moving<'a> {
+-    Box::pin(run(branch, libraries, env))
++    Box::pin(run(branch, libraries, false, env))
++}
++
++/// [`relocate`] for a branch with an upstream, which has to take the move
++/// before the branch has it: of the devices that share a space one moves it,
++/// and the others take that. Where the upstream went on since the pull it is
++/// refused, and nothing is written here ([`is_overtaken`]).
++pub(crate) fn relocate_and_send<'a, Env: MoveProvider>(
++    branch: &'a Branch,
++    libraries: &'a dyn Libraries,
++    env: &'a Env,
++) -> Moving<'a> {
++    Box::pin(run(branch, libraries, true, env))
++}
++
++/// How often a move that has to be sent begins again with a pull, where
++/// another device was first.
++pub(crate) const ROUNDS: usize = 4;
++
++/// Whether a move was refused as its upstream went on since the pull.
++pub(crate) fn is_overtaken(error: &ReactorError) -> bool {
++    matches!(error, ReactorError::Push(PushError::NonFastForward { .. }))
++}
++
++/// What a move that failed for good means for `branch`: one the server did not
++/// take waits, as a pull before it does.
++pub(crate) fn unsent(branch: &Branch, error: ReactorError) -> ReactorError {
++    if !matches!(error, ReactorError::Push(_) | ReactorError::Pull(_)) {
++        return error;
++    }
++    waits(branch, error)
+ }
+ 
+ /// A move under way. A type of its own, for what it borrows is known to it
+@@ -176,6 +213,7 @@ pub(crate) type Moving<'a> =
+ async fn run<Env: MoveProvider>(
+     branch: &Branch,
+     libraries: &dyn Libraries,
++    send: bool,
+     env: &Env,
+ ) -> Result<Option<Report>, ReactorError> {
+     for attempt in 1.. {
+@@ -196,8 +234,11 @@ async fn run<Env: MoveProvider>(
+             withdraw: &install.withdraw,
+             record: &record,
+         };
+-        let moved = migrate(branch, &replacing, &analyzer, env);
+-        match moved.await {
++        let moved = match send {
++            true => Box::pin(migrate_and_push(branch, &replacing, &analyzer, env)).await,
++            false => Box::pin(migrate(branch, &replacing, &analyzer, env)).await,
++        };
++        match moved {
+             Ok(report) => return Ok(report),
+             // Another tab, or a sync, moved the head: what it published is
+             // asked again.
+@@ -207,6 +248,8 @@ async fn run<Env: MoveProvider>(
+                 branch.refresh(env).await.map_err(failed)?;
+             }
+             Err(MigrationError::Commit(error)) => return Err(error.into()),
++            Err(MigrationError::Sync(SyncError::Push(error))) => return Err(error.into()),
++            Err(MigrationError::Sync(SyncError::Pull(error))) => return Err(error.into()),
+             Err(error) => return Err(failed(error)),
+         }
+     }
+@@ -479,7 +522,8 @@ impl<'a> Shipped<'a> {
+ }
+ 
+ /// Bring `branch` up to where its upstream stands, before it moves, and send
+-/// nothing. A rule another device deleted, or an edit it made, is then here
++/// nothing. Whether the move that follows is to be sent
++/// ([`relocate_and_send`]). A rule another device deleted, or an edit it made, is then here
+ /// and not brought back or written over by a move made without it.
+ ///
+ /// A branch with no upstream has nobody to agree with. Nor has one this
+@@ -493,37 +537,74 @@ pub(crate) async fn catch_up<Env: MoveProvider>(
+     branch: &Branch,
+     download: Download,
+     env: &Env,
+-) -> Result<(), ReactorError> {
++) -> Result<bool, ReactorError> {
+     if tonk_account::peer::upstream(branch).is_none() {
+-        return Ok(());
++        return Ok(false);
+     }
+     let pulled = async {
+         let prepared = branch.pull(download).prepare(env).await?;
+         prepared.commit(env).await
+     };
+     match pulled.await {
+-        Ok(_) => Ok(()),
+-        Err(error) => waits(branch, error.into()),
++        Ok(_) => Ok(true),
++        Err(error) => Err(waits(branch, error.into())),
+     }
+ }
+ 
+-/// What a pull before a move that failed with `error` means for the move.
+-pub(crate) fn waits(branch: &Branch, error: ReactorError) -> Result<(), ReactorError> {
++/// What a move means for `branch` whose pull or push failed with `error`: it
++/// waits, also where this device's access was revoked. Moved alone it could
++/// not be joined with what the others moved once there is access again. What
++/// is there is read from a line of its own meanwhile.
++pub(crate) fn waits(branch: &Branch, error: ReactorError) -> ReactorError {
+     if let Some(newer) = Newer::of(&error) {
+-        return Err(newer.error(branch));
++        return newer.error(branch);
+     }
+-    let refusal = crate::refusal::authorization_reason(&error);
+-    if matches!(refusal, Some(AuthorizeError::Revoked { .. })) {
+-        dialog_common::log!(
+-            "'{}' moves by itself: this device's access was revoked ({error})",
+-            branch.name()
+-        );
+-        return Ok(());
+-    }
+-    Err(ReactorError::Waits {
+-        refused: refusal.is_some(),
++    ReactorError::Waits {
++        refused: crate::refusal::authorization_reason(&error).is_some(),
+         reason: error.to_string(),
+-    })
++    }
++}
++
++/// Whether this device's person paused `branch`. The preference is a fact of
++/// theirs on it, which an earlier release wrote as this one does.
++pub(crate) async fn is_paused<Env: MoveProvider>(
++    branch: &Branch,
++    peer: &Did,
++    env: &Env,
++) -> Result<bool, ReactorError> {
++    let replica = tonk_schema::Replica::new(peer.clone(), branch.of().clone());
++    let enabled = Selector::new()
++        .the(
++            "xyz.tonk.sync/enabled"
++                .parse::<Relation>()
++                .expect("a relation"),
++        )
++        .of(replica.this().clone());
++    let enabled = branch.claims().select(enabled).to_owned();
++    let mut enabled = Box::pin(enabled.perform(env).await.map_err(failed)?);
++    while let Some(fact) = enabled.next().await {
++        if fact.map_err(failed)?.is == Value::Boolean(false) {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
++/// What the name of a branch to read from begins with.
++const ASIDE: &str = "tonk-reading-";
++
++/// The branch that shows what a space holds at `revision` while the space
++/// can't be moved. Each head has one of its own, so that none is ever written
++/// again, and another run of tonk finds the one it made.
++pub(crate) fn aside(revision: &Revision) -> String {
++    let revision = blake3::hash(format!("{revision:?}").as_bytes()).to_hex();
++    format!("{ASIDE}{}", &revision[..16])
++}
++
++/// Whether the branch `name` is one to read from only.
++pub(crate) fn is_aside(name: &str) -> bool {
++    name.strip_prefix(ASIDE)
++        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+ }
+ 
+ #[cfg(test)]
+diff --git a/rust/dialog-reactor/src/transaction.rs b/rust/dialog-reactor/src/transaction.rs
+index 63300ba6..eedad375 100644
+--- a/rust/dialog-reactor/src/transaction.rs
++++ b/rust/dialog-reactor/src/transaction.rs
+@@ -236,6 +236,7 @@ impl Commit<'_> {
+         let repo = self.branch.repository.name().to_owned();
+         let name = self.branch.name.to_owned();
+         let origin = self.origin;
++        self.branch.may_write()?;
+         let cached = self.branch.acquire(env).await?;
+         // A tree laid out the way an earlier release wrote is read, never
+         // written into: move it first, once per branch per process. A
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index d54df456..96a19af0 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -8,13 +8,14 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::Path;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU8, Ordering};
+ use std::{fs, io};
+ 
+ use anyhow::{Context as _, Result};
+ use base58::ToBase58 as _;
+-use dialog_capability::Subject;
+ use dialog_capability::access::AuthorizeError;
+ use dialog_capability::identity::{Fields, READS_UP_TO};
++use dialog_capability::{Did, Subject};
+ use dialog_corpus::{Cardinality, Fact, Relation, Selector, Statement, Update, Value};
+ use dialog_effects::authority::Attest;
+ use dialog_effects::storage::{Directory, Location};
+@@ -22,8 +23,8 @@ use dialog_peer::helpers::{test_grant, test_state, test_system};
+ use dialog_peer::{OpenCredential, Peer, Session};
+ use dialog_reactor::trial::Converting;
+ use dialog_reactor::{
+-    BranchOpenProvider, LoadProvider, MoveProvider, Reactor, ReactorError, RepositoryState,
+-    SettleProvider, Waiting, installs,
++    BranchOpenProvider, Libraries, LoadProvider, MoveProvider, Reactor, ReactorError,
++    RepositoryState, SettleProvider, Waiting, installs,
+ };
+ use dialog_remote_ucan::UcanAddress;
+ use dialog_remote_ucan::helpers::UcanServer;
+@@ -31,7 +32,8 @@ use dialog_repository::helpers::{Counting, Failing, Order};
+ use dialog_repository::{Branch, Download, Repository, RepositoryExt as _, SiteAddress};
+ use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+ use dialog_varsig::Principal as _;
+-use futures_util::TryStreamExt as _;
++use futures_util::future::BoxFuture;
++use futures_util::{FutureExt as _, TryStreamExt as _};
+ use tempfile::TempDir;
+ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+ use tonk_document::Stored;
+@@ -149,8 +151,11 @@ impl Garden {
+     /// A reactor over the space, as each tab's worker and each run of the
+     /// command line tool has one of its own.
+     async fn reactor(&self) -> Result<Reactor> {
+-        let reactor = Reactor::new(self.peer.credential().clone())
+-            .with_libraries(Arc::new(Converting(Bundled)));
++        self.reactor_with(Arc::new(Converting(Bundled))).await
++    }
++
++    async fn reactor_with(&self, libraries: Arc<dyn Libraries>) -> Result<Reactor> {
++        let reactor = Reactor::new(self.peer.credential().clone()).with_libraries(libraries);
+         let state = RepositoryState::new(Arc::new(self.space().await?));
+         reactor
+             .repos()
+@@ -360,7 +365,7 @@ async fn it_moves_to_one_head_for_two_that_open_it() -> Result<()> {
+ 
+ /// A branch another one is the upstream of pulls it before it moves: what was
+ /// written there and here since they parted is in the space that moved, and
+-/// what was written here is not sent on by the move.
++/// both have it then: the move is there once it is here.
+ #[tokio::test]
+ async fn it_pulls_before_it_moves() -> Result<()> {
+     let garden = Garden::open().await?;
+@@ -380,7 +385,172 @@ async fn it_pulls_before_it_moves() -> Result<()> {
+ 
+     let device = garden.branch("device").await?;
+     assert_eq!(garden.facts(&device, names).await?, late);
+-    assert_eq!(garden.branch("main").await?.revision(), served);
++    let main = garden.branch("main").await?;
++    assert_ne!(main.revision(), served);
++    assert_eq!(main.revision(), device.revision());
++    Ok(())
++}
++
++/// The libraries, with something that happens while a move reads the first of
++/// them: after its pull, and before it is sent.
++struct Meanwhile(tokio::sync::Mutex<Option<BoxFuture<'static, ()>>>);
++
++impl Meanwhile {
++    fn new(happens: impl Future<Output = ()> + Send + 'static) -> Arc<Self> {
++        Arc::new(Self(tokio::sync::Mutex::new(Some(happens.boxed()))))
++    }
++
++    async fn is_over(&self) -> bool {
++        self.0.lock().await.is_none()
++    }
++}
++
++#[async_trait::async_trait]
++impl Libraries for Meanwhile {
++    async fn text(&self, source: &str) -> Result<String, String> {
++        let happens = self.0.lock().await.take();
++        if let Some(happens) = happens {
++            happens.await;
++        }
++        Converting(Bundled).text(source).await
++    }
++
++    fn converts(&self, space: &Did) -> bool {
++        Converting(Bundled).converts(space)
++    }
++}
++
++/// Two devices open a space at the same time, and the other one's move reaches
++/// the server first. This one's is refused, and it takes the other's: the
++/// space is moved once.
++#[tokio::test]
++async fn it_takes_the_move_of_a_device_that_was_first() -> Result<()> {
++    let garden = Garden::open().await?;
++    let server = UcanServer::start(1 << 24).await?;
++    let other = garden.copy().await?;
++    garden.serve("main", &server.endpoint).await?;
++    other.serve("main", &server.endpoint).await?;
++    let other = Arc::new(other);
++    let first = other.clone();
++    let meanwhile = Meanwhile::new(async move {
++        let reactor = first.reactor().await.expect("a reactor");
++        let opened = reactor.repository("garden").branch("main");
++        let moved = opened.migrate_once(&first.session).await;
++        assert!(moved.expect("it moves").is_some());
++    });
++
++    let reactor = garden.reactor_with(meanwhile.clone()).await?;
++    let opened = reactor.repository("garden").branch("main");
++    opened.migrate_once(&garden.session).await?;
++    assert!(meanwhile.is_over().await);
++
++    let (mine, theirs) = (garden.branch("main").await?, other.branch("main").await?);
++    assert!(!mine.needs_migration(&garden.session).await?);
++    assert!(mine.revision().is_some());
++    assert_eq!(mine.revision(), theirs.revision());
++    Ok(())
++}
++
++/// What stands before a server and lets nobody through while it is closed, or
++/// answers that the device's access was revoked.
++#[derive(Clone)]
++struct Gate {
++    endpoint: String,
++    state: Arc<AtomicU8>,
++}
++
++impl Gate {
++    const OPEN: u8 = 0;
++    const CLOSED: u8 = 1;
++    const REVOKED: u8 = 2;
++
++    fn is(&self, state: u8) {
++        self.state.store(state, Ordering::SeqCst);
++    }
++
++    async fn before(server: &UcanServer) -> Result<Self> {
++        let listens = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
++        let endpoint = format!("http://{}", listens.local_addr()?);
++        let behind = server.endpoint.trim_start_matches("http://");
++        let behind = behind.trim_end_matches('/').to_owned();
++        let state = Arc::new(AtomicU8::new(Self::OPEN));
++        let gate = Self {
++            endpoint,
++            state: state.clone(),
++        };
++        tokio::spawn(async move {
++            while let Ok((asked, _)) = listens.accept().await {
++                tokio::spawn(Self::pass(asked, behind.clone(), state.clone()));
++            }
++        });
++        Ok(gate)
++    }
++
++    async fn pass(mut asked: tokio::net::TcpStream, behind: String, state: Arc<AtomicU8>) {
++        if state.load(Ordering::SeqCst) == Self::REVOKED {
++            let reason = AuthorizeError::Revoked {
++                subject: test_system().await.did(),
++                certificate: None,
++                revocation: None,
++            };
++            let body = serde_json::to_string(&reason).expect("a reason is written");
++            let mut request = vec![0; 1 << 16];
++            let _ = asked.read(&mut request).await;
++            let length = body.len();
++            let answer = format!(
++                "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\n\
++                 content-length: {length}\r\nconnection: close\r\n\r\n{body}"
++            );
++            let _ = asked.write_all(answer.as_bytes()).await;
++            return;
++        }
++        // One that was let through before is cut off as well.
++        let shut = async {
++            while state.load(Ordering::SeqCst) == Self::OPEN {
++                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
++            }
++        };
++        let passes = async {
++            if let Ok(mut served) = tokio::net::TcpStream::connect(behind).await {
++                let _ = tokio::io::copy_bidirectional(&mut asked, &mut served).await;
++            }
++        };
++        tokio::select! {
++            () = passes => {}
++            () = shut => {}
++        }
++    }
++}
++
++/// The server is lost after the pull and before it took the move: the space
++/// waits for it as it would have without the pull, and stays what 0.5 stored.
++#[tokio::test]
++async fn it_waits_where_its_server_is_lost_before_it_took_the_move() -> Result<()> {
++    let garden = Garden::open().await?;
++    let service = UcanServer::start(1 << 24).await?;
++    let gate = Gate::before(&service).await?;
++    let branch = garden.serve("main", &gate.endpoint).await?;
++    let before = branch.revision();
++
++    let closes = gate.clone();
++    let meanwhile = Meanwhile::new(async move { closes.is(Gate::CLOSED) });
++    let reactor = garden.reactor_with(meanwhile.clone()).await?;
++    let opened = || reactor.repository("garden").branch("main");
++    let refused = opened().migrate_once(&garden.session).await;
++    assert!(
++        matches!(refused, Err(ReactorError::Waits { refused: false, .. })),
++        "{refused:?}"
++    );
++    assert!(meanwhile.is_over().await);
++    let branch = garden.branch("main").await?;
++    assert_eq!(branch.revision(), before);
++    assert!(branch.needs_migration(&garden.session).await?);
++
++    // Once it is back the next try moves it.
++    gate.is(Gate::OPEN);
++    let state = opened().acquire(&garden.session).await?.state;
++    state.retry_migration();
++    assert!(opened().migrate_once(&garden.session).await?.is_some());
+     Ok(())
+ }
+ 
+@@ -529,58 +699,287 @@ async fn it_asks_for_an_update_where_a_later_release_moved_its_server() -> Resul
+     Ok(())
+ }
+ 
+-/// A person may choose not to wait for a proof: the space moves with what is
+-/// on the device, and only when they said so.
++/// A device whose access was taken moves nothing by itself: what it has not
++/// sent stays where it is, and is read from a branch of its own. That can't be
++/// written to, is found again by another run, and goes nowhere. Once there is
++/// access again the edit is moved and sent with the rest.
+ #[tokio::test]
+-async fn it_moves_without_its_server_when_a_person_says_so() -> Result<()> {
++async fn it_keeps_what_it_had_not_sent_until_it_has_access_again() -> Result<()> {
+     let garden = Garden::open().await?;
+-    garden.serve("main", "http://127.0.0.1:9").await?;
+-    let unproven = garden.unproven().await?;
++    let server = UcanServer::start(1 << 24).await?;
++    let gate = Gate::before(&server).await?;
++    let other = garden.copy().await?;
++    // The other device moved the space and sent it, with what it had.
++    other.serve("main", &server.endpoint).await?;
++    let theirs = other.reactor().await?;
++    let theirs = theirs.repository("garden").branch("main");
++    assert!(theirs.migrate_once(&other.session).await?.is_some());
++
++    let main = garden.serve("main", &gate.endpoint).await?;
++    write_earlier(&garden, &main, "Unsent").await?;
++    let before = main.revision();
++    let names = "xyz.pets.pet/name";
++    let unsent = ("pet:Unsent".to_owned(), "Unsent".to_owned());
++    gate.is(Gate::REVOKED);
++
+     let reactor = garden.reactor().await?;
+     let opened = || reactor.repository("garden").branch("main");
++    let refused = opened().migrate_once(&garden.session).await;
++    assert!(
++        matches!(refused, Err(ReactorError::Waits { refused: true, .. })),
++        "{refused:?}"
++    );
++    let aside = opened().read_aside(&garden.session).await?;
++    let aside = aside.context("it is read from a branch of its own")?;
++    let read = garden.branch(&aside).await?;
++    assert!(!read.needs_migration(&garden.session).await?);
++    assert!(tonk_account::peer::upstream(&read).is_none());
++    assert!(garden.facts(&read, names).await?.contains(&unsent));
++    let shown = read.revision();
++    let written = reactor.repository("garden").branch(&aside).transaction();
++    let written = written.assert(text(names, "pet:Lost", "Lost")?).commit();
++    let written = written.perform(&garden.session).await;
++    assert!(
++        matches!(written, Err(ReactorError::ReadOnly)),
++        "{:?}",
++        written.err()
++    );
++    let again = garden.reactor().await?;
++    let again = again.repository("garden").branch("main");
++    let refused = again.migrate_once(&garden.session).await;
++    assert!(matches!(refused, Err(ReactorError::Waits { .. })));
++    assert_eq!(
++        again.read_aside(&garden.session).await?,
++        Some(aside.clone())
++    );
++    assert_eq!(garden.branch(&aside).await?.revision(), shown);
++    assert_eq!(garden.branch("main").await?.revision(), before);
++
++    gate.is(Gate::OPEN);
++    opened()
++        .acquire(&garden.session)
++        .await?
++        .state
++        .retry_migration();
++    assert!(opened().migrate_once(&garden.session).await?.is_some());
++    assert_eq!(opened().read_aside(&garden.session).await?, None);
++    // It is in what the server holds, for everyone.
++    theirs
++        .pull(Download::QueriedRanges)
++        .perform(&other.session)
++        .await?;
++    let theirs = other.branch("main").await?;
++    assert!(other.facts(&theirs, names).await?.contains(&unsent));
++    Ok(())
++}
++
++/// One who may only read opens a space nobody has moved: the server gives
++/// what it holds and takes nothing. They read it from a branch of its own, and
++/// what a writer moved once that is there. (This release sends nothing the
++/// earlier one wrote, so the server here holds nothing before the writer does.)
++#[tokio::test]
++async fn it_shows_a_reader_what_a_writer_has_still_to_move() -> Result<()> {
++    let garden = Garden::open().await?;
++    let server = UcanServer::start(1 << 24).await?;
++    let gate = Gate::before(&server).await?;
++    let writer = garden.copy().await?;
++    writer.serve("main", &server.endpoint).await?;
++    garden.serve("main", &gate.endpoint).await?;
++
++    let refuses = gate.clone();
++    let meanwhile = Meanwhile::new(async move { refuses.is(Gate::REVOKED) });
++    let reactor = garden.reactor_with(meanwhile).await?;
++    let opened = || reactor.repository("garden").branch("main");
++    let refused = opened().migrate_once(&garden.session).await;
++    assert!(
++        matches!(refused, Err(ReactorError::Waits { refused: true, .. })),
++        "{refused:?}"
++    );
++    gate.is(Gate::OPEN);
++    let aside = opened().read_aside(&garden.session).await?;
++    let read = garden.branch(&aside.context("a branch to read")?).await?;
++    let names = "xyz.pets.pet/name";
++    let main = garden.branch("main").await?;
++    assert_eq!(
++        garden.facts(&read, names).await?,
++        garden.facts(&main, names).await?
++    );
++
++    let writes = writer.reactor().await?;
++    let writes = writes.repository("garden").branch("main");
++    assert!(writes.migrate_once(&writer.session).await?.is_some());
++    opened()
++        .acquire(&garden.session)
++        .await?
++        .state
++        .retry_migration();
++    opened().migrate_once(&garden.session).await?;
++    let (mine, theirs) = (garden.branch("main").await?, writer.branch("main").await?);
++    assert_eq!(mine.revision(), theirs.revision());
++    assert_eq!(opened().read_aside(&garden.session).await?, None);
++    Ok(())
++}
++
++/// Converting lays the whole tree out anew, so a device that holds what it
++/// read and no more, and is refused the rest, can't be shown it by this
++/// release. It is told so, and the space stays as it was.
++#[tokio::test]
++async fn it_leaves_a_space_that_is_here_in_part_as_it_is() -> Result<()> {
++    let garden = Garden::open().await?;
++    let server = UcanServer::start(1 << 24).await?;
++    let gate = Gate::before(&server).await?;
++    gate.is(Gate::REVOKED);
++    let main = garden.serve("main", &gate.endpoint).await?;
++    write_many(&garden, &main).await?;
++    let names = "xyz.pets.pet/name";
++    let pets = garden.facts(&main, names).await?;
++
++    // The device looked at its pets, and never at what else there is: of
++    // that it holds what reading the pets fetched beside them.
++    let mut away = BTreeMap::new();
++    for (path, held) in garden.stored()? {
++        if held.windows(15).any(|held| held == b"said said said ") {
++            fs::remove_file(&path)?;
++            away.insert(path, held);
++        }
++    }
++    let all = away.len();
++    let (garden, main) = loop {
++        let garden = Garden::opened(garden.root.clone()).await?;
++        let main = garden.branch("main").await?;
++        let missing = match garden.facts(&main, names).await {
++            Ok(read) => {
++                assert_eq!(read, pets);
++                break (garden, main);
++            }
++            Err(error) => error.to_string(),
++        };
++        let looked_at = away.keys().find(|path| {
++            path.rsplit('/')
++                .next()
++                .is_some_and(|name| missing.contains(name))
++        });
++        let looked_at = looked_at.cloned().context(missing)?;
++        fs::write(&looked_at, &away[&looked_at])?;
++        away.remove(&looked_at);
++    };
++    assert!(
++        away.len() > 10 && away.len() * 10 > all * 9,
++        "{} of {all}",
++        away.len()
++    );
++    let elsewhere = garden.facts(&main, "xyz.other.thing/text").await;
++    assert!(elsewhere.is_err(), "the rest is not here");
++
++    let reactor = garden.reactor().await?;
++    let opened = reactor.repository("garden").branch("main");
++    let refused = opened.migrate_once(&garden.session).await;
++    assert!(matches!(
++        refused,
++        Err(ReactorError::Waits { refused: true, .. })
++    ));
+     for _ in 0..2 {
+-        opened().acquire(&unproven).await?.state.retry_migration();
+-        let refused = opened().migrate_once(&unproven).await;
++        let aside = opened.read_aside(&garden.session).await;
+         assert!(
+-            matches!(refused, Err(ReactorError::Waits { refused: true, .. })),
+-            "{refused:?}"
++            matches!(
++                aside,
++                Err(ReactorError::Upgrade { .. } | ReactorError::Commit(_))
++            ),
++            "{aside:?}"
+         );
+     }
+-    opened().acquire(&unproven).await?.state.move_alone();
+-    assert!(opened().migrate_once(&unproven).await?.is_some());
++    let still = garden.branch("main").await?;
++    assert_eq!(still.revision(), main.revision());
++    assert_eq!(garden.facts(&still, names).await?, pets);
+     Ok(())
+ }
+ 
+-/// A server that says this device's access was revoked has nothing to wait
+-/// for: the space moves with what is on the device.
++/// Write so much beside the pets that a device which reads those has no need
++/// of most of it.
++async fn write_many(garden: &Garden, branch: &Branch) -> Result<()> {
++    let env = &garden.session;
++    branch.migrate().perform(env).await?;
++    let mut write = branch.transaction();
++    for at in 0..20_000 {
++        let said = format!("{at} {}", "said ".repeat(20));
++        write = write.assert(text("xyz.other.thing/text", &format!("thing:{at}"), &said)?);
++    }
++    let write = write.commit().perform(env).await?;
++    write.publish().perform(env).await?;
++    branch.rekey_storage(0).perform(env).await?;
++    let mut head = branch.revision().context("a head")?;
++    head.format = Fields::at_level(0);
++    head.signature = Attest::new(head.payload()).perform(env).await?;
++    branch.reset(head).perform(env).await?;
++    assert!(branch.needs_migration(env).await?);
++    Ok(())
++}
++
++/// The libraries of a program that can ask its person.
++struct Asking;
++
++#[async_trait::async_trait]
++impl Libraries for Asking {
++    async fn text(&self, source: &str) -> Result<String, String> {
++        Converting(Bundled).text(source).await
++    }
++
++    fn converts(&self, space: &Did) -> bool {
++        Converting(Bundled).converts(space)
++    }
++
++    fn asks_before_sending(&self) -> bool {
++        true
++    }
++}
++
++/// A space its person paused sends nothing before they said so, and is read
++/// meanwhile. Then it is moved and sent, and stays paused.
+ #[tokio::test]
+-async fn it_moves_by_itself_once_its_access_is_revoked() -> Result<()> {
++async fn it_asks_before_a_paused_space_is_sent() -> Result<()> {
+     let garden = Garden::open().await?;
+-    let reason = AuthorizeError::Revoked {
+-        subject: garden.peer.did(),
+-        certificate: None,
+-        revocation: None,
++    let server = UcanServer::start(1 << 24).await?;
++    let main = garden.serve("main", &server.endpoint).await?;
++    let env = &garden.session;
++    let replica = tonk_schema::Replica::new(garden.peer.did(), main.of().clone());
++    main.migrate().perform(env).await?;
++    let paused = Fact {
++        the: "xyz.tonk.sync/enabled".parse()?,
++        of: replica.this().clone(),
++        is: Value::Boolean(false),
+     };
+-    let body = serde_json::to_string(&reason)?;
+-    let service = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+-    let endpoint = format!("http://{}", service.local_addr()?);
+-    tokio::spawn(async move {
+-        while let Ok((mut asked, _)) = service.accept().await {
+-            let mut request = vec![0; 1 << 16];
+-            let _ = asked.read(&mut request).await;
+-            let length = body.len();
+-            let answer = format!(
+-                "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\n\
+-                 content-length: {length}\r\nconnection: close\r\n\r\n{body}"
+-            );
+-            let _ = asked.write_all(answer.as_bytes()).await;
+-        }
+-    });
+-    garden.serve("main", &endpoint).await?;
++    let write = main.transaction().assert(Raw(paused)).commit();
++    write.perform(env).await?.publish().perform(env).await?;
++    write_earlier(&garden, &main, "Unsent").await?;
++    let before = main.revision();
+ 
+-    let reactor = garden.reactor().await?;
+-    let opened = reactor.repository("garden").branch("main");
+-    assert!(opened.migrate_once(&garden.session).await?.is_some());
++    let reactor = garden.reactor_with(Arc::new(Asking)).await?;
++    let opened = || reactor.repository("garden").branch("main");
++    let refused = opened().migrate_once(env).await;
++    assert!(matches!(refused, Err(ReactorError::Paused)), "{refused:?}");
++    let state = opened().acquire(env).await?.state;
++    assert_eq!(state.waiting(), Some(Waiting::Paused));
++    let aside = opened()
++        .read_aside(env)
++        .await?
++        .context("a branch to read")?;
++    let read = garden.branch(&aside).await?;
++    assert!(!garden.facts(&read, "xyz.pets.pet/name").await?.is_empty());
++    assert_eq!(garden.branch("main").await?.revision(), before);
++    let other = garden.serve("other", &server.endpoint).await?;
++    other.pull(Download::MinimalRanges).perform(env).await?;
++    assert!(other.revision().is_none(), "nothing was sent");
++
++    state.send_paused();
++    assert!(opened().migrate_once(env).await?.is_some());
++    other.pull(Download::MinimalRanges).perform(env).await?;
++    let main = garden.branch("main").await?;
++    assert_eq!(other.revision(), main.revision());
++    let still = garden.facts(&main, "xyz.tonk.sync/enabled").await?;
++    assert!(
++        still.iter().any(|(_, is)| is == "Boolean(false)"),
++        "{still:?}"
++    );
+     Ok(())
+ }
+ 
+diff --git a/rust/tonk-cli/src/elements.rs b/rust/tonk-cli/src/elements.rs
+index 11b1e327..ed303d75 100644
+--- a/rust/tonk-cli/src/elements.rs
++++ b/rust/tonk-cli/src/elements.rs
+@@ -84,7 +84,7 @@ async fn entries(
+     entity: &Entity,
+     field: &str,
+ ) -> Result<BTreeMap<String, String>> {
+-    let session = site.branch().await?;
++    let session = site.branch_to_read().await?;
+     let claims: Vec<dialog_query::Claim> = session
+         .handle()
+         .query()
+diff --git a/rust/tonk-cli/src/eval.rs b/rust/tonk-cli/src/eval.rs
+index f848a611..784c9f50 100644
+--- a/rust/tonk-cli/src/eval.rs
++++ b/rust/tonk-cli/src/eval.rs
+@@ -296,10 +296,11 @@ pub async fn run_documents(
+         ),
+         false => None,
+     };
+-    let session = site
+-        .branch()
+-        .await
+-        .map_err(|error| branch_failed("open", &error))?;
++    let session = match writes {
++        true => site.branch().await,
++        false => site.branch_to_read().await,
++    };
++    let session = session.map_err(|error| branch_failed("open", &error))?;
+     let stack = session.state.stack();
+     let env = &site.operator;
+     if turn.is_some() {
+diff --git a/rust/tonk-cli/src/log.rs b/rust/tonk-cli/src/log.rs
+index f9792213..789331c4 100644
+--- a/rust/tonk-cli/src/log.rs
++++ b/rust/tonk-cli/src/log.rs
+@@ -149,7 +149,7 @@ fn io(error: impl std::fmt::Display) -> LogError {
+ /// The newest `limit` revisions of the active branch, newest first, each before
+ /// any of its ancestors.
+ pub async fn revisions(site: &TonkSite, limit: usize) -> Result<Vec<RevisionRow>, LogError> {
+-    let session = site.branch().await.map_err(io)?;
++    let session = site.branch_to_read().await.map_err(io)?;
+     let entries = session
+         .handle()
+         .log(&site.operator, limit)
+@@ -228,7 +228,7 @@ pub async fn changes(
+     limit: usize,
+ ) -> Result<Vec<ChangeRow>, LogError> {
+     let names = schema::name_claims_by_entity(site).await.map_err(io)?;
+-    let session = site.branch().await.map_err(io)?;
++    let session = site.branch_to_read().await.map_err(io)?;
+     let history = session.handle().history(&site.operator);
+     let selector = match filter.revision {
+         Some(version) => HistorySelector::At(version),
+diff --git a/rust/tonk-cli/src/render.rs b/rust/tonk-cli/src/render.rs
+index f76950b2..c0dd3fd9 100644
+--- a/rust/tonk-cli/src/render.rs
++++ b/rust/tonk-cli/src/render.rs
+@@ -21,7 +21,7 @@ impl TonkSite {
+     async fn place(&self, place: Option<&str>) -> Result<BranchSession, RenderError> {
+         let read = |error: dialog_reactor::ReactorError| RenderError::Read(error.to_string());
+         let Some(place) = place else {
+-            return self.branch().await.map_err(read);
++            return self.branch_to_read().await.map_err(read);
+         };
+         let (branch, space) = match place.split_once('@') {
+             Some((branch, space)) => (branch, Some(space)),
+@@ -31,7 +31,7 @@ impl TonkSite {
+         if space.is_some_and(|space| space != own) {
+             return Err(RenderError::Elsewhere(place.into()));
+         }
+-        self.named_branch(branch).await.map_err(read)
++        self.named_branch_to_read(branch).await.map_err(read)
+     }
+ }
+ 
+diff --git a/rust/tonk-cli/src/schema.rs b/rust/tonk-cli/src/schema.rs
+index 9e63e398..70a39517 100644
+--- a/rust/tonk-cli/src/schema.rs
++++ b/rust/tonk-cli/src/schema.rs
+@@ -93,7 +93,7 @@ pub struct Schema {
+ impl Schema {
+     /// What the active branch of `site` holds.
+     pub async fn read(site: &TonkSite) -> Result<Schema> {
+-        let session = site.branch().await?;
++        let session = site.branch_to_read().await?;
+         let stack = session.state.stack();
+         let source: Relation = "dialog.rule/source".parse().context("a name of dialog's")?;
+         let memory: Entity = MEMORY.parse().context("a layer of dialog's")?;
+@@ -397,7 +397,7 @@ pub(crate) async fn name_claims_by_entity(site: &TonkSite) -> Result<HashMap<Ent
+         .parse()
+         .context("db.name/referent should be a valid attribute URI")?;
+     let the_term: attribute::Relation = name_attr.into();
+-    let session = site.branch().await?;
++    let session = site.branch_to_read().await?;
+     let claims: Vec<dialog_query::Claim> = session
+         .handle()
+         .query()
+diff --git a/rust/tonk-cli/src/site.rs b/rust/tonk-cli/src/site.rs
+index 146d3052..939a6244 100644
+--- a/rust/tonk-cli/src/site.rs
++++ b/rust/tonk-cli/src/site.rs
+@@ -353,16 +353,41 @@ impl TonkSite {
+         Ok(session)
+     }
+ 
++    /// Acquire the branch `name` to read it, and to write nothing. While it
++    /// can't be moved to this release that is the branch which shows what is
++    /// here ([`dialog_reactor::BranchReference::read_aside`]), and why is said
++    /// on the standard error.
++    pub async fn named_branch_to_read(&self, name: &str) -> Result<BranchSession, ReactorError> {
++        let waits = match self.named_branch(name).await {
++            Err(error @ ReactorError::Waits { .. }) => error,
++            opened => return opened,
++        };
++        let space = self.reactor.repository(REPO_NAME);
++        let Ok(Some(aside)) = space.branch(name).read_aside(&self.operator).await else {
++            return Err(waits);
++        };
++        eprintln!("this can only be read here for now: {waits}");
++        space.branch(&aside).acquire(&self.operator).await
++    }
++
++    /// Acquire the site's active branch to read it, as
++    /// [`Self::named_branch_to_read`] does.
++    pub async fn branch_to_read(&self) -> Result<BranchSession, ReactorError> {
++        self.named_branch_to_read(&self.active().await?).await
++    }
++
++    async fn active(&self) -> Result<String, ReactorError> {
++        let active = crate::branches::active_name(self).await;
++        active.map_err(|error| ReactorError::BranchNotFound {
++            repo: REPO_NAME.to_owned(),
++            branch: "active".to_owned(),
++            reason: error.to_string(),
++        })
++    }
++
+     /// Acquire the site's active branch, as [`Self::named_branch`] does.
+     pub async fn branch(&self) -> Result<BranchSession, ReactorError> {
+-        let name = crate::branches::active_name(self).await.map_err(|error| {
+-            ReactorError::BranchNotFound {
+-                repo: REPO_NAME.to_owned(),
+-                branch: "active".to_owned(),
+-                reason: error.to_string(),
+-            }
+-        })?;
+-        self.named_branch(&name).await
++        self.named_branch(&self.active().await?).await
+     }
+ }
+ 
+diff --git a/rust/tonk-cli/src/views.rs b/rust/tonk-cli/src/views.rs
+index 60afc33a..cb5c6c17 100644
+--- a/rust/tonk-cli/src/views.rs
++++ b/rust/tonk-cli/src/views.rs
+@@ -79,7 +79,7 @@ pub(crate) async fn claims_for_attribute(
+         .parse()
+         .map_err(|e| anyhow!("{uri} should be a valid attribute URI: {e:?}"))?;
+     let the_term: attribute::Relation = the.into();
+-    let session = site.branch().await?;
++    let session = site.branch_to_read().await?;
+     session
+         .handle()
+         .query()
+@@ -116,7 +116,7 @@ async fn name_claims_by_entity(site: &TonkSite) -> Result<HashMap<Entity, String
+         .parse()
+         .context("db.name/referent should be a valid attribute URI")?;
+     let the_term: attribute::Relation = name_attr.into();
+-    let session = site.branch().await?;
++    let session = site.branch_to_read().await?;
+     let claims: Vec<dialog_query::Claim> = session
+         .handle()
+         .query()
+@@ -168,7 +168,7 @@ fn name_from_id_entity(entity: &Entity) -> Option<String> {
+ /// `tonk_schema::concept::lookup_named_entity`, the canonical
+ /// name→entity helper.
+ pub async fn entity_for_name(site: &TonkSite, name: &str) -> Result<Option<Entity>> {
+-    let session = site.branch().await?;
++    let session = site.branch_to_read().await?;
+     tonk_schema::concept::lookup_named_entity(name, session.handle(), &site.operator)
+         .await
+         .map_err(|e| anyhow!("name lookup failed for {name}: {e:?}"))
+@@ -196,7 +196,7 @@ pub async fn facts_for_entity(
+     let Some(entity) = entity else {
+         return Ok(None);
+     };
+-    let session = site.branch().await?;
++    let session = site.branch_to_read().await?;
+     let claims: Vec<dialog_query::Claim> = session
+         .handle()
+         .query()
+diff --git a/rust/tonk-cli/tests/cli/site.rs b/rust/tonk-cli/tests/cli/site.rs
+index 72cea5c9..de41d4e0 100644
+--- a/rust/tonk-cli/tests/cli/site.rs
++++ b/rust/tonk-cli/tests/cli/site.rs
+@@ -1663,6 +1663,51 @@ async fn it_moves_a_space_of_an_earlier_release_when_it_is_opened() -> anyhow::R
+     Ok(())
+ }
+ 
++/// A space whose move can't be sent is read all the same, and refuses to be
++/// written, which leaves it as it was. The branch it is read from is not one
++/// of the space's.
++#[dialog_common::test]
++async fn it_reads_a_space_that_waits_for_its_server() -> anyhow::Result<()> {
++    let test = crate::common::TestSite::new().await?;
++    test.eval_inline("(assert (id:x :repo/name \"Kept\"))")
++        .await?;
++    tonk_cli::remote::add(&test.site, "offline", "http://127.0.0.1:9/ucan/", None).await?;
++    tonk_cli::remote::set_upstream(&test.site, "offline").await?;
++    let session = test.site.branch().await?;
++    let earlier = session.handle().rekey_storage(0);
++    earlier.perform(&test.site.operator).await?;
++    let head = session.handle().revision();
++
++    tonk_cli::trial::converting(async {
++        let asked = "(select (?space :repo/name ?name))";
++        let rows = test.eval_inline(asked).await?;
++        assert!(rows.stdout.contains("Kept"), "{}", rows.stdout);
++        let schema = tonk_cli::schema::Schema::read(&test.site).await?;
++        assert!(!schema.list().is_empty());
++
++        let written = test.eval_inline("(assert (id:x :repo/name \"Lost\"))");
++        let written = written.await.map(drop);
++        let written = written.expect_err("it can't be written");
++        assert!(
++            format!("{written:#}").contains("connect once"),
++            "{written:#}"
++        );
++        let main = test.site.branch().await;
++        assert!(
++            matches!(main, Err(dialog_reactor::ReactorError::Waits { .. })),
++            "{:?}",
++            main.err()
++        );
++        anyhow::Ok(())
++    })
++    .await?;
++    session.handle().refresh(&test.site.operator).await?;
++    assert_eq!(session.handle().revision(), head);
++    let names = tonk_cli::branches::list(&test.site).await?;
++    assert_eq!(names.len(), 1, "{:?}", names[names.len() - 1].name);
++    Ok(())
++}
++
+ /// Every file under `at` with what it holds.
+ fn stored(at: &std::path::Path) -> std::io::Result<Vec<(std::path::PathBuf, Vec<u8>)>> {
+     let mut found = Vec::new();
+diff --git a/rust/tonk-display/src/element.rs b/rust/tonk-display/src/element.rs
+index 6d7b4215..95d7e14b 100644
+--- a/rust/tonk-display/src/element.rs
++++ b/rust/tonk-display/src/element.rs
+@@ -2017,7 +2017,7 @@ mod tests {
+         let says = display.text_content().unwrap_or_default();
+         assert!(says.contains(waits::NO_SERVER.title), "{says}");
+         assert!(says.contains(waits::NO_SERVER.message), "{says}");
+-        assert!(!says.contains(waits::ALONE), "{says}");
++        assert!(!says.contains(waits::SEND), "{says}");
+         assert_eq!(host.asked.length(), 1);
+ 
+         let button = display.query_selector("button").unwrap().unwrap();
+@@ -2026,10 +2026,10 @@ mod tests {
+         assert_eq!(host.asked(1), host.asked(0));
+     }
+ 
+-    /// Without a proof for the space it says that signing in may be needed,
+-    /// and leaves it to the person to go on without the server.
++    /// Without access it says so, and a paused space sends its update when its
++    /// person says so.
+     #[dialog_common::test]
+-    async fn it_lets_a_person_move_a_space_without_its_server() {
++    async fn it_lets_a_person_send_the_update_of_a_paused_space() {
+         // Tonk's own page, whatever page another test here was in.
+         let window = web_sys::window().unwrap();
+         Reflect::delete_property(&window, &"tonk".into()).unwrap();
+@@ -2057,15 +2057,18 @@ mod tests {
+         assert_eq!(state_of(&display), "waiting");
+         let says = display.text_content().unwrap_or_default();
+         assert!(says.contains(waits::NO_ACCESS.message), "{says}");
++        assert_eq!(display.query_selector_all("button").unwrap().length(), 1);
+         assert_eq!(chosen.length(), 0);
+ 
+-        let buttons = display.query_selector_all("button").unwrap();
+-        assert_eq!(buttons.length(), 2);
+-        let alone: HtmlElement = buttons.item(1).unwrap().unchecked_into();
+-        assert_eq!(alone.text_content().as_deref(), Some(waits::ALONE));
+-        alone.click();
++        let paused = json!({ "control": "waits-to-send" });
++        call(&display, "notice", &js(&paused), &json!({}));
++        let says = display.text_content().unwrap_or_default();
++        assert!(says.contains(waits::PAUSED.message), "{says}");
++        let send = display.query_selector("button").unwrap().unwrap();
++        assert_eq!(send.text_content().as_deref(), Some(waits::SEND));
++        send.unchecked_into::<HtmlElement>().click();
+         settle().await;
+-        assert_eq!(chosen.get(0), "alone");
++        assert_eq!(chosen.get(0), "send");
+ 
+         // One that takes an update of the app offers no move.
+         let outdated = json!({ "control": "update-needed" });
+@@ -2099,7 +2102,7 @@ mod tests {
+         for with in ["main@did:key:zSpace", "main@profile:tonk"] {
+             let page = json!({ "context": { "origin": "https://tonk.example", "with": with } });
+             Reflect::set(&window, &"tonk".into(), &js(&page)).unwrap();
+-            for control in ["earlier-release", "waits-for-access"] {
++            for control in ["earlier-release", "waits-to-send"] {
+                 call(
+                     &display,
+                     "notice",
+@@ -2111,7 +2114,7 @@ mod tests {
+             }
+         }
+         Reflect::set(&window, &"tonk".into(), &before).unwrap();
+-        assert_eq!(offered, [0, 1, 1, 2]);
++        assert_eq!(offered, [0, 0, 1, 1]);
+     }
+ 
+     #[dialog_common::test]
+diff --git a/rust/tonk-host/src/consumer.rs b/rust/tonk-host/src/consumer.rs
+index 5d470591..d5a49a0e 100644
+--- a/rust/tonk-host/src/consumer.rs
++++ b/rust/tonk-host/src/consumer.rs
+@@ -191,7 +191,7 @@ pub async fn move_space(consumer: &Element, choice: Move) -> Result<(), ErrorDet
+     let detail = Object::new();
+     let choice = match choice {
+         Move::Convert => "convert",
+-        Move::Alone => "alone",
++        Move::Send => "send",
+     };
+     Reflect::set(&detail, &"choice".into(), &choice.into()).ok();
+     let promise = dispatch_one_shot(consumer, events::MOVE, &detail)?;
+diff --git a/rust/tonk-host/src/lib.rs b/rust/tonk-host/src/lib.rs
+index 148bd695..f9d3385e 100644
+--- a/rust/tonk-host/src/lib.rs
++++ b/rust/tonk-host/src/lib.rs
+@@ -81,8 +81,8 @@ pub mod events {
+ pub enum Move {
+     /// To convert what an earlier release wrote.
+     Convert,
+-    /// To move it without its server, which has no proof for this device.
+-    Alone,
++    /// To send the move once though the space is paused.
++    Send,
+ }
+ 
+ // Wasm-only — the installed host, transport, and event-dispatch
+diff --git a/rust/tonk-host/src/ops.rs b/rust/tonk-host/src/ops.rs
+index bcd3f0e1..3c75d8b6 100644
+--- a/rust/tonk-host/src/ops.rs
++++ b/rust/tonk-host/src/ops.rs
+@@ -145,6 +145,13 @@ const WAITING_CONTROL: &str = "waits-for-connection";
+ /// The same where this device has no proof yet that it may read the space.
+ const REFUSED_CONTROL: &str = "waits-for-access";
+ 
++/// The same where the person paused the space, and is asked whether it may
++/// send once.
++const PAUSED_CONTROL: &str = "waits-to-send";
++
++/// The space waits, and all of it is fetched first so that it can be read.
++const FETCHING_CONTROL: &str = "fetches-to-read";
++
+ /// The same where the person has not asked for a move at all.
+ const HELD_CONTROL: &str = "earlier-release";
+ 
+@@ -193,10 +200,13 @@ fn handle_control_frame(
+         return true;
+     }
+     match control.name.as_str() {
+-        name @ (UPGRADING_CONTROL | WAITING_CONTROL | REFUSED_CONTROL | HELD_CONTROL
+-        | OUTDATED_CONTROL) => {
++        name @ (UPGRADING_CONTROL | WAITING_CONTROL | REFUSED_CONTROL | PAUSED_CONTROL
++        | FETCHING_CONTROL | HELD_CONTROL | OUTDATED_CONTROL) => {
+             let payload = js_sys::Object::new();
+             let _ = Reflect::set(&payload, &"control".into(), &name.into());
++            if let Some(reads) = &control.reads {
++                let _ = Reflect::set(&payload, &"reads".into(), &reads.as_str().into());
++            }
+             invoke_method(consumer, "notice", &payload, None);
+         }
+         UPGRADE_FAILED_CONTROL => {
+@@ -225,13 +235,17 @@ fn handle_control_frame(
+     true
+ }
+ 
+-/// A control frame's fields: its name and, for a failure, the reason.
++/// A control frame's fields: its name, for a failure the reason, and for a
++/// space that waits the branch to read from.
+ #[derive(serde::Deserialize)]
+ struct ControlFrame {
+     #[serde(rename = "control")]
+     name: String,
+     #[serde(default)]
+     reason: Option<String>,
++    /// The branch that shows what is here while the space waits.
++    #[serde(default)]
++    reads: Option<String>,
+ }
+ 
+ /// The control frame `frame` carries, if it is one: a JSON object whose
+@@ -622,7 +636,7 @@ fn handle_move(ev: &CustomEvent) {
+     };
+     let choice = match get_string(&detail, "choice").as_deref() {
+         Some("convert") => Move::Convert,
+-        Some("alone") => Move::Alone,
++        Some("send") => Move::Send,
+         _ => {
+             let error = ErrorDetail::new(ErrorKind::Parse, "tonk-move: no such detail.choice");
+             return install_rejected_promise(&detail, error);
+diff --git a/rust/tonk-host/src/url.rs b/rust/tonk-host/src/url.rs
+index 40a10008..2477c601 100644
+--- a/rust/tonk-host/src/url.rs
++++ b/rust/tonk-host/src/url.rs
+@@ -81,7 +81,7 @@ pub(crate) fn move_url(
+ ) -> String {
+     let choice = match choice {
+         Move::Convert => "move/convert",
+-        Move::Alone => "move/alone",
++        Move::Send => "move/send",
+     };
+     endpoint(space, branch, profile, choice)
+ }
+diff --git a/rust/tonk-host/src/waits.rs b/rust/tonk-host/src/waits.rs
+index eb2c023f..e5941961 100644
+--- a/rust/tonk-host/src/waits.rs
++++ b/rust/tonk-host/src/waits.rs
+@@ -15,33 +15,67 @@ pub struct Waits {
+     pub title: &'static str,
+     /// Its explanation.
+     pub message: &'static str,
++    /// Its explanation where what is here is shown beside it, to be read.
++    pub reading: &'static str,
+     /// Its buttons, each with the move it chooses, or with none for asking
+     /// the worker again.
+     pub choices: &'static [(&'static str, Option<Move>)],
+ }
+ 
+-/// What the button says that goes on without the server.
+-pub const ALONE: &str = "Update without the server";
++/// What the button says that sends the move of a paused space.
++pub const SEND: &str = "Update and send once";
+ 
+ /// The space has to be pulled before it is moved, and its server can't be
+ /// reached. What is said of the data holds: the worker writes nothing before.
+ pub const NO_SERVER: Waits = Waits {
+     icon: "plug",
+     title: "This space has to connect once to finish an update",
+-    message: "Nothing is lost: everything in it is on this device, with the changes you have \
+-              not sent yet. It goes on by itself once you are connected.",
++    message: "Connect once and it goes on by itself. Everything you wrote is still on this \
++              device and will be sent. The space can't be shown before that, as not all of it \
++              is on this device.",
++    reading: "You can read it now. A change can't be saved until it has connected once, as an \
++              update has to be finished first. It goes on by itself once you are connected, and \
++              nothing you have not sent is lost.",
+     choices: &[("Try again", None)],
+ };
+ 
+-/// The same where this device has no proof yet that it may read the space.
++/// The server doesn't let this device send the update: its access ended, or it
++/// may only read, or it isn't signed in.
+ pub const NO_ACCESS: Waits = Waits {
+     icon: "lock",
+-    title: "This space has to connect once to finish an update",
+-    message: "Nothing is lost: everything in it is on this device, with the changes you have \
+-              not sent yet. This device has no access to the space's server yet. Signing in may \
+-              be needed. You can also update without the server: what others changed meanwhile is \
+-              added once there is access.",
+-    choices: &[("Try again", None), (ALONE, Some(Move::Alone))],
++    title: "You have no access to change this space",
++    message: "The space needs an update, and this device can't make it: your access has ended, \
++              or lets you only read, or you are not signed in. Sign in, or ask the space's \
++              owner for access. What you wrote and had not sent is kept on this device, and is \
++              sent once you have access again. The space can't be shown before that, as not all \
++              of it is on this device.",
++    reading: "You can read it now, as it was when this device last connected. Your access has \
++              ended, or lets you only read, or you are not signed in. To change it, sign in, or \
++              ask the space's owner for access. What you wrote and had not sent is kept on this \
++              device, and is sent once you have access again.",
++    choices: &[("Try again", None)],
++};
++
++/// The space can be read here while it waits, once all of it is on this device.
++pub const FETCHING: Waits = Waits {
++    icon: "download",
++    title: "This space is being fetched",
++    message: "All of it has to be on this device once before it can be shown. With a large space \
++              that takes a while.",
++    reading: "",
++    choices: &[],
++};
++
++/// The person paused the space, and its update has to be sent.
++pub const PAUSED: Waits = Waits {
++    icon: "pause",
++    title: "This space is paused, and has an update to finish",
++    message: "To finish it the space has to send once, with everything you changed and have not \
++              sent yet. It stays paused after that.",
++    reading: "You can read it now. To change it, its update has to be finished, and for that the \
++              space has to send once, with everything you changed and have not sent yet. It \
++              stays paused after that.",
++    choices: &[(SEND, Some(Move::Send))],
+ };
+ 
+ /// This build is a trial, which moves only what a person asks it to.
+@@ -51,6 +85,7 @@ pub const EARLIER_RELEASE: Waits = Waits {
+     message: "This is a trial of the next version. It has changed nothing here, and shows \
+               nothing until the space is converted. That is for good, and once it is sent, for \
+               everyone it is shared with. Try it on a copy first.",
++    reading: "",
+     choices: &[("Convert this space", Some(Move::Convert))],
+ };
+ 
+@@ -62,6 +97,7 @@ pub const OUTDATED: Waits = Waits {
+     title: "This app needs an update",
+     message: "A newer version of tonk moved this space. Nothing is lost: everything in it is on \
+               this device, with the changes you have not sent yet. Update the app to open it.",
++    reading: "",
+     choices: &[],
+ };
+ 
+@@ -84,6 +120,8 @@ pub fn of(control: &str) -> Option<&'static Waits> {
+     match control {
+         "waits-for-connection" => Some(&NO_SERVER),
+         "waits-for-access" => Some(&NO_ACCESS),
++        "waits-to-send" => Some(&PAUSED),
++        "fetches-to-read" => Some(&FETCHING),
+         "earlier-release" => Some(&EARLIER_RELEASE),
+         "update-needed" => Some(&OUTDATED),
+         _ => None,
+diff --git a/rust/tonk-migration/src/lib.rs b/rust/tonk-migration/src/lib.rs
+index 059e4c67..255dadd7 100644
+--- a/rust/tonk-migration/src/lib.rs
++++ b/rust/tonk-migration/src/lib.rs
+@@ -32,7 +32,7 @@ use serde_json::Value;
+ 
+ pub use migrate::{
+     Changed, Entry, Install, Library, MigrationError, Report, Standing, beside, changed, migrate,
+-    needed, standing,
++    migrate_and_push, needed, standing,
+ };
+ pub use seed::{is_document, yielding};
+ pub use store::{ReadError, space};
+diff --git a/rust/tonk-migration/src/migrate.rs b/rust/tonk-migration/src/migrate.rs
+index 251addac..1c209d36 100644
+--- a/rust/tonk-migration/src/migrate.rs
++++ b/rust/tonk-migration/src/migrate.rs
+@@ -10,7 +10,8 @@ use dialog_notation::{
+     Analyzer, ApplyError, Checked, Declaration, Did, DocumentReport, FormReport, check, stage,
+ };
+ use dialog_repository::{
+-    Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
++    Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, SyncEnv, SyncError,
++    Transaction, TransactionBatch,
+ };
+ use futures_util::future::try_join4;
+ use sha2_0_10::{Digest as _, Sha256};
+@@ -52,6 +53,9 @@ pub enum MigrationError {
+     /// Dialog did not migrate or commit.
+     #[error(transparent)]
+     Commit(#[from] CommitError),
++    /// Dialog did not push what it migrated ([`migrate_and_push`]).
++    #[error(transparent)]
++    Sync(#[from] SyncError),
+ }
+ 
+ /// What became of one thing a person's space held.
+@@ -447,6 +451,47 @@ pub async fn migrate<E: MigrateEnv + Reader>(
+     analyzer: &Analyzer,
+     env: &E,
+ ) -> Result<Option<Report>, MigrationError> {
++    let Some((entries, batch)) = Box::pin(chain(branch, install, analyzer, false, env)).await?
++    else {
++        return Ok(None);
++    };
++    let migrated = Box::pin(batch.migrate().perform(env)).await?;
++    Ok(Some(Report { entries, migrated }))
++}
++
++/// [`migrate`] for a branch that has a remote: `branch` goes forward only once
++/// the remote took all of it, so no other device holds a move of its own beside
++/// this one. Nothing is left to push then.
++///
++/// Pull before this. Where another device was first the remote refuses it,
++/// [`PushError::NonFastForward`] under [`MigrationError::Sync`], and the branch
++/// is as it was, as it is after every other error: pull, and call this again.
++/// `None` where there is nothing to bring over, and nothing is pushed then.
++///
++/// [`PushError::NonFastForward`]: dialog_repository::PushError::NonFastForward
++pub async fn migrate_and_push<E: SyncEnv + Reader>(
++    branch: &Branch,
++    install: &Install<'_>,
++    analyzer: &Analyzer,
++    env: &E,
++) -> Result<Option<Report>, MigrationError> {
++    let Some((entries, batch)) = Box::pin(chain(branch, install, analyzer, true, env)).await?
++    else {
++        return Ok(None);
++    };
++    let migrated = Box::pin(batch.migrate().push(branch).perform(env)).await?;
++    Ok(Some(Report { entries, migrated }))
++}
++
++/// All that a run writes, in one chain that has not moved the branch yet, begun
++/// to be pushed where `to_push` says so.
++async fn chain<E: MigrateEnv + Reader>(
++    branch: &Branch,
++    install: &Install<'_>,
++    analyzer: &Analyzer,
++    to_push: bool,
++    env: &E,
++) -> Result<Option<(Vec<Entry>, TransactionBatch)>, MigrationError> {
+     if !needed(branch, env).await? {
+         return Ok(None);
+     }
+@@ -504,7 +549,11 @@ pub async fn migrate<E: MigrateEnv + Reader>(
+         .map_err(MigrationError::Read)?;
+     let mut outcomes = convert(&held);
+     loop {
+-        let Some(begun) = Box::pin(branch.migration().perform(env)).await? else {
++        let begin = match to_push {
++            true => branch.migration().to_push(),
++            false => branch.migration(),
++        };
++        let Some(begun) = Box::pin(begin.perform(env)).await? else {
+             return Ok(None);
+         };
+         let attempt = attempt(
+@@ -512,7 +561,7 @@ pub async fn migrate<E: MigrateEnv + Reader>(
+             analyzer, env, again,
+         );
+         match Box::pin(attempt).await? {
+-            Attempt::Done(report) => return Ok(Some(*report)),
++            Attempt::Done(entries, batch) => return Ok(Some((entries, *batch))),
+             // The chain went with the text that was refused. What rests on
+             // that text is refused by the check, the next time round.
+             Attempt::Refused(refused) => {
+@@ -525,7 +574,8 @@ pub async fn migrate<E: MigrateEnv + Reader>(
+ }
+ 
+ enum Attempt {
+-    Done(Box<Report>),
++    /// What became of each thing, and the chain with all of it.
++    Done(Vec<Entry>, Box<TransactionBatch>),
+     /// The outcomes at these places are not written, each with why.
+     Refused(Vec<(usize, String)>),
+ }
+@@ -928,8 +978,7 @@ async fn attempt<E: MigrateEnv + Reader>(
+     }
+     transaction = transaction.assert(Ran);
+     let batch = Box::pin(transaction.commit().perform(env)).await?;
+-    let migrated = Box::pin(batch.migrate().perform(env)).await?;
+-    Ok(Attempt::Done(Box::new(Report { entries, migrated })))
++    Ok(Attempt::Done(entries, Box::new(batch)))
+ }
+ 
+ /// Whether `of` is a route of the library's own.
+diff --git a/rust/tonk-migration/tests/whole.rs b/rust/tonk-migration/tests/whole.rs
+index 47586d8c..3efca71d 100644
+--- a/rust/tonk-migration/tests/whole.rs
++++ b/rust/tonk-migration/tests/whole.rs
+@@ -19,14 +19,14 @@ use dialog_notation::{Analyzer, answer, apply, check_on};
+ use dialog_peer::helpers::{test_grant, test_state, test_system};
+ use dialog_peer::{OpenCredential, Peer, Session};
+ use dialog_repository::helpers::{Counting, Order};
+-use dialog_repository::{Branch, Download, Repository, RepositoryExt as _};
++use dialog_repository::{Branch, Download, PushError, Repository, RepositoryExt as _, SyncError};
+ use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+ use dialog_varsig::Principal as _;
+ use futures_util::{FutureExt as _, TryStreamExt as _};
+ use tempfile::TempDir;
+ use tonk_migration::{
+     Changed, Entry, Install, Kept, Library, MigrationError, Note, Origin, Report, Standing, beside,
+-    changed, is_document, migrate, needed, standing, yielding,
++    changed, is_document, migrate, migrate_and_push, needed, standing, yielding,
+ };
+ 
+ const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
+@@ -1616,7 +1616,12 @@ type Row<'a> = (&'a str, &'a str, Value);
+ /// What an import or a peer leaves in a space: `rows`, as they are stored and
+ /// not through what checks a document (#2563).
+ async fn brings(garden: &Garden, branch: &Branch, rows: &[Row<'_>]) -> Result<()> {
+-    let far = garden.branch("far").await?;
++    brings_from(garden, "far", branch, rows).await
++}
++
++/// The same from the device `far`.
++async fn brings_from(garden: &Garden, far: &str, branch: &Branch, rows: &[Row<'_>]) -> Result<()> {
++    let far = garden.branch(far).await?;
+     let mut transaction = far.transaction();
+     for (the, of, is) in rows {
+         transaction = transaction.assert(Said(Fact {
+@@ -1997,6 +2002,83 @@ impl Far {
+     }
+ }
+ 
++/// Two devices move a space at once, each ending in a push. One of them is
++/// refused, is left as it was, and takes what the other one made.
++#[tokio::test]
++async fn it_moves_a_shared_space_on_one_device_alone() -> Result<()> {
++    let garden = Garden::open().await?;
++    let session = &garden.session;
++    let shared = garden.branch("shared").await?;
++    let main = garden.branch("main").await?;
++    let other = garden.branch("other").await?;
++    for device in [&main, &other] {
++        device.set_upstream(&shared).perform(session).await?;
++    }
++    // As 0.5 pushed it.
++    let head = main.revision().context("a head")?;
++    shared.reset(head).perform(session).await?;
++    let pull = async |device: &Branch| -> Result<()> {
++        device
++            .pull(Download::QueriedRanges)
++            .perform(session)
++            .await?;
++        device.refresh(session).await?;
++        Ok(())
++    };
++    pull(&main).await?;
++    pull(&other).await?;
++    // What each wrote and has not sent.
++    for (device, pet) in [(&main, "Main"), (&other, "Other")] {
++        let of = format!("p:{pet}");
++        let name = Value::String(pet.into());
++        brings_from(&garden, pet, device, &[("xyz.pets.pet/name", &of, name)]).await?;
++    }
++
++    let analyzer = fresh()?;
++    let libraries = libraries(LIBRARY);
++    let install = Install {
++        libraries: &libraries,
++        withdraw: &[],
++        record: &|_, _| Vec::new(),
++    };
++    let moves = async |device: &Branch| {
++        Box::pin(migrate_and_push(device, &install, &analyzer, session)).await
++    };
++    // The other one has pulled, and is overtaken.
++    let head = other.revision();
++    moves(&main).await?.context("a report")?;
++    let refused = moves(&other).await;
++    assert!(
++        matches!(
++            refused,
++            Err(MigrationError::Sync(SyncError::Push(
++                PushError::NonFastForward { .. }
++            )))
++        ),
++        "{refused:?}"
++    );
++    other.refresh(session).await?;
++    assert_eq!(other.revision(), head);
++    assert_eq!(standing(&other, session).await?, Standing::Earlier);
++
++    pull(&other).await?;
++    moves(&other).await?.context("a report")?;
++    pull(&main).await?;
++    for device in [&main, &other, &shared] {
++        device.refresh(session).await?;
++        assert_eq!(standing(device, session).await?, Standing::Current);
++        let pets = garden.says(device, "(select (?p :pets/pet ?r))").await?;
++        for pet in ["Ann", "Bob", "Cat", "Main", "Other"] {
++            let named = pets.iter().filter(|said| said.contains(pet)).count();
++            assert_eq!(named, 1, "{pet}: {pets:?}");
++        }
++    }
++    let tree = |device: &Branch| device.revision().map(|head| head.tree);
++    assert_eq!(tree(&main), tree(&other));
++    assert_eq!(tree(&main), tree(&shared));
++    Ok(())
++}
++
+ /// A space that was converted is asked once on a device. After that an
+ /// opening and a pull of a plain edit read no definition, in a round trip at
+ /// most beside the head's root.
+diff --git a/rust/tonk-portal/src/bridge.rs b/rust/tonk-portal/src/bridge.rs
+index 8ca0b22e..8c973a5e 100644
+--- a/rust/tonk-portal/src/bridge.rs
++++ b/rust/tonk-portal/src/bridge.rs
+@@ -1371,7 +1371,7 @@ fn handle_evaluate(host: &Element, port: &MessagePort, data: &JsValue) {
+         .ok()
+         .and_then(|v| v.as_bool())
+         .unwrap_or(true);
+-    let host = host.clone();
++    let host = crate::site::claimant(host);
+     let port = port.clone();
+     spawn_local(async move {
+         match host_consumer::evaluate(&host, &document, transact).await {
+@@ -3149,7 +3149,7 @@ mod tests {
+     fn it_lets_no_page_of_a_space_have_it_converted() {
+         for path in [
+             "/api/repository/did:key:zSpace/branch/main/move/convert",
+-            "/api/repository/did:key:zSpace/branch/main/query/../move/alone?x",
++            "/api/repository/did:key:zSpace/branch/main/query/../move/send?x",
+             "/api/repository/did:key:zSpace/branch/main\\move\\convert",
+         ] {
+             assert!(chooses_a_move(&relayed_path(path).unwrap()), "{path}");
+diff --git a/rust/tonk-portal/src/site.rs b/rust/tonk-portal/src/site.rs
+index be7d6f31..0c5800bc 100644
+--- a/rust/tonk-portal/src/site.rs
++++ b/rust/tonk-portal/src/site.rs
+@@ -56,7 +56,7 @@ pub(crate) struct TonkSite {
+     inner: StateCell,
+     /// The self-heal subscription on this site's own `tonk:site` stamp.
+     /// Held for the element's lifetime; its `Drop` cancels upstream.
+-    heal: Rc<RefCell<Option<Subscription>>>,
++    heal: Slot,
+     /// Whether a resolve pass is already queued for this turn, and why.
+     /// The renderer writes `with`, `allow` and `path` one `setAttribute` at
+     /// a time; each fires a callback, and they all coalesce into the one
+@@ -68,6 +68,17 @@ pub(crate) struct TonkSite {
+     connected_before: bool,
+ }
+ 
++/// What a site watches. Dropping a subscription cancels it.
++#[derive(Default)]
++struct Watches {
++    /// Its stamp on the branch it names.
++    stamp: Option<Subscription>,
++    /// Its stamp on the branch that is read meanwhile ([`READS_ATTR`]).
++    aside: Option<Subscription>,
++}
++
++type Slot = Rc<RefCell<Watches>>;
++
+ /// Why `<tonk-site>` is resolving its route, so a guest frame it builds is
+ /// counted under the cause that made it build one.
+ #[derive(Clone, Copy)]
+@@ -125,10 +136,11 @@ impl CustomElement for TonkSite {
+         // its probe with it: a probe left behind would read as "already
+         // watching" when the element is reconnected, and the heal would
+         // never subscribe again.
+-        self.heal.borrow_mut().take();
++        self.heal.take();
+         if let Ok(Some(probe)) = this.query_selector(":scope > [data-site-heal]") {
+             probe.remove();
+         }
++        stop_reading(this);
+     }
+ 
+     fn attribute_changed_callback(
+@@ -312,6 +324,10 @@ fn resolve_and_render(this: &HtmlElement, cell: StateCell, trigger: Trigger) {
+         Ok(None) => return,
+         Err(message) => return render_site_error(&host, &message),
+     };
++    let (with, allow) = match aside(&host) {
++        Some(aside) => read_from(&with, allow, aside),
++        None => (with, allow),
++    };
+     // Clear a previous pass's visible error (a re-stamp can heal a
+     // malformed site) so the error text never lingers next to the iframe.
+     if host.get_attribute("data-state").as_deref() == Some("malformed") {
+@@ -395,7 +411,7 @@ fn resolve_and_render(this: &HtmlElement, cell: StateCell, trigger: Trigger) {
+         // A claim the worker could not take once (a restarting worker, a
+         // dropped port) gets one more try a second later. A second failure
+         // is shown: without the stamp the guest would wait forever.
+-        let target: Element = host.clone().into();
++        let target = claimant(&host);
+         let Err(error) = tonk_host::consumer::claim(&target, &request).await else {
+             return;
+         };
+@@ -420,6 +436,110 @@ fn resolve_and_render(this: &HtmlElement, cell: StateCell, trigger: Trigger) {
+ /// this one's format: the self-heal's stream says so.
+ const MOVING_ATTR: &str = "data-site-moving";
+ 
++/// Where a site reads from while its space waits to be moved: the `with` this
++/// is meant for, and the location of the branch that shows what is here. The
++/// self-heal's stream names it, and the site returns to its own branch as soon
++/// as that answers.
++const READS_ATTR: &str = "data-site-reads";
++
++/// The branch `host` reads from in place of the one it names, if it does.
++fn aside(host: &Element) -> Option<Location> {
++    let reads = host.get_attribute(READS_ATTR)?;
++    let (with, aside) = reads.split_once(' ')?;
++    if host.get_attribute("with").as_deref() != Some(with) {
++        return None;
++    }
++    aside.parse().ok()
++}
++
++/// What a guest of `with` that may reach `allow` reads at `aside` and may
++/// reach there: that in place of `with`, and nothing more.
++fn read_from(with: &Location, allow: Allow, aside: Location) -> (Location, Allow) {
++    let allow = match allow {
++        Allow::Any => Allow::Any,
++        Allow::Only(locations) => {
++            let reached = locations
++                .into_iter()
++                .map(|location| match location.same_reach(with) {
++                    true => aside.clone(),
++                    false => location,
++                });
++            Allow::Only(reached.collect())
++        }
++    };
++    (aside, allow)
++}
++
++/// The element that claims for the site: it routes by its own `with`.
++pub(crate) fn claimant(host: &Element) -> Element {
++    let reader = aside(host).and_then(|_| {
++        let reader = host.query_selector(":scope > [data-site-reader]");
++        reader.ok().flatten()
++    });
++    reader.unwrap_or_else(|| host.clone())
++}
++
++/// Have the site show the branch `name` of its space until its own answers.
++fn start_reading(host: &HtmlElement, cell: &StateCell, slot: &Slot, name: &str) {
++    let Some(with) = host.get_attribute("with") else {
++        return;
++    };
++    let Ok(own) = with.parse::<Location>() else {
++        return;
++    };
++    let mut location = own;
++    location.branch = Some(name.to_owned());
++    if aside(host).as_ref() == Some(&location) {
++        return;
++    }
++    stop_reading(host);
++    let document = window().and_then(|window| window.document());
++    let Some(Ok(reader)) = document.map(|document| document.create_element("span")) else {
++        return;
++    };
++    let at = location.to_string();
++    let _ = reader.set_attribute("hidden", "");
++    let _ = reader.set_attribute("data-site-reader", "");
++    let _ = reader.set_attribute("with", &at);
++    let _ = host.append_child(&reader);
++    let _ = host.set_attribute(READS_ATTR, &format!("{with} {at}"));
++    resolve_and_render(host, cell.clone(), Trigger::Navigation);
++
++    // Its stamp is lost with the worker as any is.
++    let host_for_frame = host.clone();
++    let reset: Closure<dyn FnMut(JsValue, JsValue)> =
++        Closure::new(move |payload: JsValue, _opts: JsValue| {
++            if js_sys::Array::from(&payload).length() == 0 {
++                heal_claim(&host_for_frame);
++            }
++        });
++    let _ = js_sys::Reflect::set(&reader, &"reset".into(), &reset.into_js_value());
++    let Some(body) = heal_query(&site_entity(host)) else {
++        return;
++    };
++    let slot = slot.clone();
++    spawn_local(async move {
++        let tag = JsValue::from_str("site-reader");
++        match consumer::subscribe_claimed(&reader, &body, Some(&tag)).await {
++            Ok(subscription) if reader.is_connected() => {
++                slot.borrow_mut().aside = Some(subscription);
++            }
++            Ok(_) => {}
++            Err(error) => tonk_common::log!("tonk-site: reader subscribe failed: {error:?}"),
++        }
++    });
++}
++
++/// Return to the branch the site names. `false` where it is there already.
++fn stop_reading(host: &HtmlElement) -> bool {
++    let read = host.has_attribute(READS_ATTR);
++    let _ = host.remove_attribute(READS_ATTR);
++    if let Ok(Some(reader)) = host.query_selector(":scope > [data-site-reader]") {
++        reader.remove();
++    }
++    read
++}
++
+ /// How long a failed `tonk:load` claim waits before its one retry.
+ const CLAIM_RETRY_MS: i32 = 1_000;
+ 
+@@ -446,7 +566,7 @@ const CLAIM_RETRY_MS: i32 = 1_000;
+ /// Deferred a microtask: inside a render pass this callback can be
+ /// delivered after the element was detached again (the reaction-queue
+ /// hazard), and the dispatch must come from a connected tree.
+-fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Option<Subscription>>>) {
++fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Slot) {
+     let host = this.clone();
+     spawn_local(async move {
+         let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED))
+@@ -473,8 +593,11 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+                 return;
+             }
+             existing.remove();
+-            // Dropping the subscription cancels the old branch's watch.
+-            slot.borrow_mut().take();
++            // Dropping the subscriptions cancels the old branch's watch.
++            slot.take();
++            if aside(&host).is_none() {
++                stop_reading(&host);
++            }
+         }
+         let Some(document) = window().and_then(|w| w.document()) else {
+             return;
+@@ -489,10 +612,19 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+ 
+         let site = site_entity(&host);
+         let (host_for_frame, cell_for_frame) = (host.clone(), cell.clone());
++        let slot_for_frame = slot.clone();
+         let reset: Closure<dyn FnMut(JsValue, JsValue)> =
+             Closure::wrap(Box::new(move |payload: JsValue, _opts: JsValue| {
+                 let _ = host_for_frame.remove_attribute(MOVING_ATTR);
+                 let stamped = js_sys::Array::from(&payload).length() != 0;
++                if stop_reading(&host_for_frame) {
++                    // It is moved: what the space itself holds is shown, in
++                    // the place of what was here before.
++                    slot_for_frame.borrow_mut().aside = None;
++                    boot::remove_failure(&host_for_frame);
++                    let cell = cell_for_frame.clone();
++                    return resolve_and_render(&host_for_frame, cell, Trigger::Navigation);
++                }
+                 boot::answered(&host_for_frame, &cell_for_frame, stamped);
+                 if !stamped {
+                     heal_claim(&host_for_frame);
+@@ -510,8 +642,19 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+                     Some("pending") => heal_claim(&host_for_notice),
+                     control => {
+                         let _ = host_for_notice.set_attribute(MOVING_ATTR, "");
+-                        match control.and_then(waits::of) {
+-                            Some(waits) => {
++                        let reads = js_sys::Reflect::get(&payload, &"reads".into()).ok();
++                        let reads = reads.and_then(|reads| reads.as_string());
++                        match (control.and_then(waits::of), reads) {
++                            (Some(waits), Some(reads)) => {
++                                boot::answered(&host_for_notice, &cell, true);
++                                start_reading(&host_for_notice, &cell, &slot_for_notice, &reads);
++                                let (host, cell) = (host_for_notice.clone(), cell.clone());
++                                let slot = slot_for_notice.clone();
++                                boot::read(&host_for_notice, waits, move || {
++                                    watch_again(&host, cell.clone(), slot.clone());
++                                });
++                            }
++                            (Some(waits), None) => {
+                                 let (host, cell) = (host_for_notice.clone(), cell.clone());
+                                 let slot = slot_for_notice.clone();
+                                 boot::wait(&host_for_notice, &cell.clone(), waits, move || {
+@@ -519,7 +662,7 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+                                 });
+                             }
+                             // It is being moved now, which the guest says.
+-                            None => boot::answered(&host_for_notice, &cell, true),
++                            (None, _) => boot::answered(&host_for_notice, &cell, true),
+                         }
+                     }
+                 }
+@@ -535,7 +678,9 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+         match consumer::subscribe_claimed(&probe, &body, Some(&tag)).await {
+             // A probe replaced while its subscribe was in flight drops the
+             // late subscription rather than overwrite its successor's.
+-            Ok(subscription) if probe.is_connected() => *slot.borrow_mut() = Some(subscription),
++            Ok(subscription) if probe.is_connected() => {
++                slot.borrow_mut().stamp = Some(subscription);
++            }
+             Ok(_) => {}
+             Err(error) => {
+                 tonk_common::log!("tonk-site: heal subscribe failed: {error:?}");
+@@ -546,11 +691,11 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+ 
+ /// Watch the site's stamp by a new stream. The worker that waits to move the
+ /// branch tries at once for it, and it says anew what is waited for.
+-fn watch_again(host: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Option<Subscription>>>) {
++fn watch_again(host: &HtmlElement, cell: StateCell, slot: Slot) {
+     if let Ok(Some(probe)) = host.query_selector(":scope > [data-site-heal]") {
+         probe.remove();
+     }
+-    slot.borrow_mut().take();
++    slot.borrow_mut().stamp = None;
+     install_self_heal(host, cell, slot);
+ }
+ 
+@@ -575,7 +720,7 @@ fn heal_claim(host: &Element) {
+     };
+     let site = site_entity(&html_host);
+     let request = load_claim(&site, &path);
+-    let host = host.clone();
++    let host = claimant(host);
+     spawn_local(async move {
+         if let Err(error) = consumer::claim(&host, &request).await {
+             tonk_common::log!("tonk-site: heal claim failed for {path}: {error:?}");
+@@ -835,7 +980,7 @@ mod tests {
+         let _ = host.set_attribute("with", "main@did:key:zSpace");
+         fake.container.append_child(&host).expect("attach site");
+ 
+-        let slot = Rc::new(RefCell::new(None));
++        let slot = Slot::default();
+         install_self_heal(&host, StateCell::default(), slot.clone());
+         flush().await;
+         assert_eq!(
+@@ -843,7 +988,7 @@ mod tests {
+             Some("site-heal"),
+             "the heal subscription opens once the site connects"
+         );
+-        assert!(slot.borrow().is_some());
++        assert!(slot.borrow().stamp.is_some());
+ 
+         let probe = host
+             .query_selector("[data-site-heal]")
+@@ -1067,15 +1212,77 @@ mod tests {
+         flush().await;
+         assert!(!first.is_connected() && probe().is_connected());
+         // The new stream says anew what is waited for.
+-        waits_for("waits-for-access");
+-        button(waits::ALONE).click();
++        waits_for("waits-to-send");
++        button(waits::SEND).click();
+         flush().await;
+-        assert_eq!(chosen.borrow().last().unwrap(), "alone");
++        assert_eq!(chosen.borrow().last().unwrap(), "send");
+         let said = notice().unwrap().text_content().unwrap();
+         assert!(said.contains("a rule does not read"), "{said}");
+         fake.container.remove();
+     }
+ 
++    /// While its space waits, a site shows what is here from the branch the
++    /// stream names, says above it why it can't be changed, and lets its guest
++    /// reach that branch in place of its own. It returns by itself.
++    #[dialog_common::test]
++    async fn it_shows_what_is_here_while_its_space_waits() {
++        register();
++        let fake = FakeHost::install();
++        let host = site("main@did:key:zReader");
++        let allow = "main@did:key:zReader main@did:key:zOther";
++        host.set_attribute("allow", allow).unwrap();
++        fake.container.append_child(&host).expect("attach site");
++        flush().await;
++        let probe = |name: &str| host.query_selector(&format!(":scope > [{name}]")).unwrap();
++        let hears = |method: &str, payload: &JsValue| {
++            let probe = probe("data-site-heal").expect("the site watches its stamp");
++            let method: Function = Reflect::get(&probe, &method.into()).unwrap().into();
++            method.call2(&probe, payload, &JsValue::NULL).unwrap();
++        };
++        let frame = || host.query_selector("iframe").unwrap().unwrap();
++        let own = frame();
++
++        let said = Object::new();
++        Reflect::set(&said, &"control".into(), &"waits-for-access".into()).unwrap();
++        Reflect::set(&said, &"reads".into(), &"tonk-reading-1".into()).unwrap();
++        for _ in 0..2 {
++            hears("notice", &said);
++            flush().await;
++        }
++        // One that is taken down is gone a moment later.
++        boot::sleep(200).await;
++        let aside: Location = "tonk-reading-1@did:key:zReader".parse().unwrap();
++        assert_eq!(super::aside(&host), Some(aside.clone()));
++        let reader = probe("data-site-reader").expect("it claims there");
++        assert_eq!(reader.get_attribute("with"), Some(aside.to_string()));
++        assert_eq!(claimant(&host), reader);
++        let shown = frame();
++        assert_ne!(shown, own, "the guest is another branch's");
++        let says = probe("data-site-failure").expect("it says why");
++        let text = says.text_content().unwrap();
++        assert!(text.contains(waits::NO_ACCESS.reading), "{text}");
++        assert!(says.next_element_sibling().is_some());
++
++        let (with, reach) = read_from(
++            &"main@did:key:zReader".parse().unwrap(),
++            allow.parse().unwrap(),
++            aside.clone(),
++        );
++        assert_eq!(with, aside);
++        assert!(reach.permits(&aside));
++        assert!(reach.permits(&"main@did:key:zOther".parse().unwrap()));
++        assert!(!reach.permits(&"main@did:key:zReader".parse().unwrap()));
++
++        hears("reset", &js_sys::Array::new().into());
++        flush().await;
++        assert_eq!(super::aside(&host), None);
++        assert!(probe("data-site-reader").is_none() && probe("data-site-failure").is_none());
++        boot::sleep(200).await;
++        assert_ne!(frame(), shown);
++        assert_eq!(claimant(&host), *host.unchecked_ref::<Element>());
++        fake.container.remove();
++    }
++
+     /// A page that is loaded after all takes back that it could not be.
+     #[dialog_common::test]
+     async fn it_takes_back_that_a_page_could_not_be_loaded() {
+diff --git a/rust/tonk-portal/src/site/boot.rs b/rust/tonk-portal/src/site/boot.rs
+index 161151f3..2fed931b 100644
+--- a/rust/tonk-portal/src/site/boot.rs
++++ b/rust/tonk-portal/src/site/boot.rs
+@@ -138,18 +138,33 @@ pub(super) fn wait(
+         return;
+     };
+     let _ = notice.set_attribute("role", "status");
++    let cell = cell.clone();
++    let failed = move |host: &HtmlElement, message: &str| fail(host, &cell, message);
++    add_choices(host, &notice, waits, ask, failed);
++}
++
++/// Add to `notice` the buttons for what a person can do about what the space
++/// waits for. `ask` has the worker try again, and `failed` says why a move
++/// they chose was not made.
++fn add_choices(
++    host: &HtmlElement,
++    notice: &Element,
++    waits: &'static Waits,
++    ask: impl Fn() + Clone + 'static,
++    failed: impl Fn(&HtmlElement, &str) + Clone + 'static,
++) {
+     for &(label, choice) in waits.choices {
+         let Some(choice) = choice else {
+             let (ask, shown) = (ask.clone(), notice.clone());
+-            add_button(&notice, label, move || {
++            add_button(notice, label, move || {
+                 set_busy(&shown);
+                 ask();
+             });
+             continue;
+         };
+-        let (host, cell, shown) = (host.clone(), cell.clone(), notice.clone());
+-        add_button(&notice, label, move || {
+-            let (host, cell, shown) = (host.clone(), cell.clone(), shown.clone());
++        let (host, failed, shown) = (host.clone(), failed.clone(), notice.clone());
++        add_button(notice, label, move || {
++            let (host, failed) = (host.clone(), failed.clone());
+             // One press is enough, and the move takes a moment. The stream
+             // says when it is made.
+             set_busy(&shown);
+@@ -157,7 +172,7 @@ pub(super) fn wait(
+                 if let Err(error) = consumer::move_space(&host, choice).await {
+                     tonk_common::log!("tonk-site: the space was not moved: {error:?}");
+                     if host.is_connected() {
+-                        fail(&host, &cell, &format!("{NOT_MOVED}: {}", error.message));
++                        failed(&host, &format!("{NOT_MOVED}: {}", error.message));
+                     }
+                 }
+             });
+@@ -165,6 +180,22 @@ pub(super) fn wait(
+     }
+ }
+ 
++/// Say above the guest, which shows what is here, why it can't be changed and
++/// what a person can do about it. `ask` has the worker try again.
++pub(super) fn read(host: &HtmlElement, waits: &'static Waits, ask: impl Fn() + Clone + 'static) {
++    remove_failure(host);
++    let Some(notice) = notice(Some(waits.title), waits.reading) else {
++        return;
++    };
++    let _ = notice.set_attribute("role", "status");
++    add_choices(host, &notice, waits, ask, |host, message| {
++        if let Ok(Some(text)) = host.query_selector(&format!(":scope > [{FAILURE_ATTR}] > p")) {
++            text.set_text_content(Some(message));
++        }
++    });
++    let _ = host.insert_before(&notice, host.first_child().as_ref());
++}
++
+ /// The branch behind `host` answers again: what was said of its wait goes,
+ /// and the guest is shown. So does the word that the page could not be
+ /// `loaded`, once it is.
+@@ -265,7 +296,7 @@ fn notice(title: Option<&str>, message: &str) -> Option<Element> {
+     Some(notice)
+ }
+ 
+-fn remove_failure(host: &HtmlElement) {
++pub(super) fn remove_failure(host: &HtmlElement) {
+     if let Ok(Some(notice)) = host.query_selector(&format!(":scope > [{FAILURE_ATTR}]")) {
+         notice.remove();
+     }
+diff --git a/rust/tonk-worker/src/router/account_deletion.rs b/rust/tonk-worker/src/router/account_deletion.rs
+index 5ce96f92..d3f96787 100644
+--- a/rust/tonk-worker/src/router/account_deletion.rs
++++ b/rust/tonk-worker/src/router/account_deletion.rs
+@@ -278,7 +278,7 @@ async fn purge_inner(
+             .subject
+             .parse()
+             .map_err(|error| format!("reviewed space DID became invalid: {error:?}"))?;
+-        super::repository::remove_space_inner(state, &subject)
++        super::repository::erase_space(state, &subject)
+             .await
+             .map_err(|error| format!("the local replica of {subject} was not removed: {error}"))?;
+         let tonk = state.read().await;
+diff --git a/rust/tonk-worker/src/router/evaluate.rs b/rust/tonk-worker/src/router/evaluate.rs
+index 24af7aa5..30cee77e 100644
+--- a/rust/tonk-worker/src/router/evaluate.rs
++++ b/rust/tonk-worker/src/router/evaluate.rs
+@@ -378,7 +378,7 @@ pub async fn evaluate_profile(
+ /// committed document landed in the branch's `channel:` layer — `None`
+ /// for dry runs, pure queries, and documents that carried none. The
+ /// caller performs it after answering, exactly as `/transact` does.
+-async fn evaluate_on_branch<'a>(
++pub(super) async fn evaluate_on_branch<'a>(
+     tonk_state: &'a crate::worker::TonkState,
+     tonk_branch: crate::reactor::BranchReference<'a>,
+     client: Option<super::ClientId>,
+@@ -403,6 +403,8 @@ async fn evaluate_on_branch<'a>(
+     // is there. A write tries it again, as a commit does, and is refused with
+     // what the space waits for.
+     let moved_to_write = async || {
++        let may = tonk_branch.may_write();
++        may.map_err(super::transact::reactor_to_error)?;
+         if session.state.waiting().is_none() {
+             return Ok(false);
+         }
+diff --git a/rust/tonk-worker/src/router/join.rs b/rust/tonk-worker/src/router/join.rs
+index cd41b76a..64bd66f1 100644
+--- a/rust/tonk-worker/src/router/join.rs
++++ b/rust/tonk-worker/src/router/join.rs
+@@ -1555,8 +1555,8 @@ fn classify_authorization(authorization: &AuthorizeError) -> JoinFailure {
+ 
+ /// Have the content a join pulled into `branch` moved to this release where
+ /// an earlier one wrote it, before it is read or written. `false` where that
+-/// waits for a person ([`ReactorError::Held`]): the space is left as it is,
+-/// and its page offers to convert it.
++/// waits, for a person ([`ReactorError::Held`]) or for access to a server that takes it
++/// ([`ReactorError::Waits`]): the space is left as it is, and its page says so.
+ async fn move_content(
+     tonk: &TonkState,
+     branch: &Branch,
+@@ -1579,7 +1579,13 @@ async fn move_content(
+     session.state.retry_migration();
+     match super::query::move_once(tonk, content).await {
+         Ok(_) => {}
+-        Err(ReactorError::Held { .. }) => return Ok(false),
++        // Who joins to read can't send a move, and is shown what is here. A
++        // server that was lost fails the join, which is made again then.
++        Err(
++            ReactorError::Held { .. }
++            | ReactorError::Waits { refused: true, .. }
++            | ReactorError::Paused,
++        ) => return Ok(false),
+         Err(error @ ReactorError::NewerFormat { .. }) => return Err(classify_pull(&error)),
+         Err(error) => return Err(failed("migrate", error.to_string())),
+     }
+diff --git a/rust/tonk-worker/src/router/library.rs b/rust/tonk-worker/src/router/library.rs
+index 362eb672..f4687e42 100644
+--- a/rust/tonk-worker/src/router/library.rs
++++ b/rust/tonk-worker/src/router/library.rs
+@@ -165,6 +165,10 @@ impl dialog_reactor::Libraries for Shipped {
+         let asked = std::env::var_os(dialog_reactor::trial::CONVERT);
+         dialog_reactor::trial::asked(asked.as_deref()) || CONVERTING.lock().contains(subject)
+     }
++
++    fn asks_before_sending(&self) -> bool {
++        true
++    }
+ }
+ 
+ /// The spaces a person asked to have converted, on the space's page. Until
+diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
+index cf1e6b6b..01789371 100644
+--- a/rust/tonk-worker/src/router/query.rs
++++ b/rust/tonk-worker/src/router/query.rs
+@@ -243,10 +243,20 @@ const WAITING_FRAME: &[u8] = br#"{"control":"waits-for-connection"}"#;
+ 
+ /// The same where the server was reached, or need not be asked, and there is
+ /// no proof that this device may read the space: the person may have to sign
+-/// in, or the proof has still to come. The page offers to move without it
+-/// ([`choose_move`]).
++/// in, or the proof has still to come, or the access was taken.
+ const REFUSED_FRAME: &[u8] = br#"{"control":"waits-for-access"}"#;
+ 
++/// The same where the person paused the space: the move has to be sent, so
++/// they are asked ([`choose_move`]).
++const PAUSED_FRAME: &[u8] = br#"{"control":"waits-to-send"}"#;
++
++/// The frame a stream sends while all of a space that waits is fetched, so that
++/// what is here can be shown. What it waits for is said after that.
++const FETCHING_FRAME: &[u8] = br#"{"control":"fetches-to-read"}"#;
++
++/// How long that may take before it is said.
++const FETCHING_QUIETLY: web_time::Duration = web_time::Duration::from_secs(1);
++
+ /// The frame a stream sends when its branch was written by an earlier release
+ /// and its person has not asked for the move
+ /// ([`ReactorError::Held`], [`dialog_reactor::trial`]). Nothing was written.
+@@ -326,7 +336,7 @@ pub(super) async fn move_when_reached(
+     target: &QueryTarget,
+     page: &tokio::sync::mpsc::UnboundedSender<Bytes>,
+ ) -> Result<(), ReactorError> {
+-    let mut told: Option<Waiting> = None;
++    let mut told: Option<(Waiting, Option<String>)> = None;
+     let mut pause = RETRY_FIRST;
+     loop {
+         let opened = {
+@@ -339,9 +349,8 @@ pub(super) async fn move_when_reached(
+             Err(error) if is_absence(&error) => return Ok(()),
+             Err(error) => return Err(error),
+         };
+-        if let Some(waits) = branch.waiting().filter(|waits| told != Some(*waits)) {
+-            told = Some(waits);
+-            let _ = page.send(Bytes::from_static(waiting_frame(waits)));
++        if let Some(waits) = branch.waiting() {
++            tell(state, target, waits, &mut told, page).await;
+         }
+         branch.hurry();
+         let _trying = branch.trying().await;
+@@ -355,21 +364,19 @@ pub(super) async fn move_when_reached(
+             Ok(()) => None,
+         };
+         let Some(waits) = waits else {
+-            if let (Ok(()), Some(_), QueryTarget::Space { repo, .. }) = (&moved, told, target) {
++            if let (Ok(()), Some(_), QueryTarget::Space { repo, .. }) = (&moved, &told, target) {
+                 let tonk = state.read().await;
+                 super::session::stamp_waiting_sites(&tonk, repo).await;
+             }
+             return moved;
+         };
+-        if told != Some(waits) {
+-            told = Some(waits);
+-            let _ = page.send(Bytes::from_static(waiting_frame(waits)));
+-            if let (Waiting::Update(_), QueryTarget::Space { repo, .. }) = (waits, target) {
+-                super::navigate::notify_outdated(Some(repo), false);
+-            }
++        let first = told.as_ref().map(|(waits, _)| *waits) != Some(waits);
++        tell(state, target, waits, &mut told, page).await;
++        if first && let (Waiting::Update(_), QueryTarget::Space { repo, .. }) = (waits, target) {
++            super::navigate::notify_outdated(Some(repo), false);
+         }
+         tokio::select! {
+-            _ = crate::sleep(pause), if waits.passes() => {}
++            _ = crate::sleep(spread(pause)), if waits.passes() => {}
+             _ = branch.hurried() => pause = RETRY_FIRST,
+             _ = page.closed() => return Ok(()),
+         }
+@@ -377,11 +384,68 @@ pub(super) async fn move_when_reached(
+     }
+ }
+ 
++/// Say on `page` what its branch waits for, and which branch shows what is
++/// here meanwhile, unless it was `told` that already.
++async fn tell(
++    state: &AppState,
++    target: &QueryTarget,
++    waits: Waiting,
++    told: &mut Option<(Waiting, Option<String>)>,
++    page: &tokio::sync::mpsc::UnboundedSender<Bytes>,
++) {
++    let reads = match target {
++        QueryTarget::Profile { .. } => None,
++        QueryTarget::Space { .. } => {
++            let tonk = state.read().await.clone();
++            let aside = target.branch(&tonk);
++            let mut aside = std::pin::pin!(aside.read_aside(&tonk.operator));
++            let aside = tokio::select! {
++                biased;
++                aside = &mut aside => aside,
++                _ = crate::sleep(FETCHING_QUIETLY) => {
++                    // From a server out of reach nothing is fetched.
++                    if told.is_none() && waits != Waiting::Server {
++                        let _ = page.send(Bytes::from_static(FETCHING_FRAME));
++                    }
++                    aside.await
++                }
++            };
++            aside.unwrap_or_else(|error| {
++                tonk_common::log!("what is here is not shown while it waits: {error}");
++                None
++            })
++        }
++    };
++    let says = Some((waits, reads));
++    if *told == says {
++        return;
++    }
++    *told = says;
++    let reads = told.as_ref().and_then(|(_, reads)| reads.as_deref());
++    let _ = page.send(match reads {
++        None => Bytes::from_static(waiting_frame(waits)),
++        Some(reads) => {
++            let frame = serde_json::from_slice(waiting_frame(waits));
++            let mut frame: serde_json::Value = frame.expect("a frame is JSON");
++            frame["reads"] = reads.into();
++            Bytes::from(frame.to_string())
++        }
++    });
++}
++
++/// `pause`, or up to half of it more or less. Many devices wait for a server
++/// that was down, and each would refuse the others' moves if they all came
++/// back in the same second.
++fn spread(pause: web_time::Duration) -> web_time::Duration {
++    pause.mul_f64(0.5 + rand::random::<f64>())
++}
++
+ /// What a stream says while its branch waits to be moved.
+ fn waiting_frame(waits: Waiting) -> &'static [u8] {
+     match waits {
+         Waiting::Server => WAITING_FRAME,
+         Waiting::Proof => REFUSED_FRAME,
++        Waiting::Paused => PAUSED_FRAME,
+         Waiting::Person => HELD_FRAME,
+         Waiting::Update(_) => OUTDATED_FRAME,
+     }
+@@ -393,8 +457,8 @@ fn waiting_frame(waits: Waiting) -> &'static [u8] {
+ pub(crate) enum Choice {
+     /// To convert it at all ([`dialog_reactor::trial`]).
+     Convert,
+-    /// To move it without its server, which has no proof for this device.
+-    Alone,
++    /// To send the move though the space is paused. It stays paused.
++    Send,
+ }
+ 
+ /// `POST /api/repository/{repo}/branch/{branch}/move/{choice}`: a person chose
+@@ -424,7 +488,7 @@ pub(crate) async fn choose_move(
+     let session = session.map_err(reactor_to_error)?;
+     match choice {
+         Choice::Convert => super::library::convert(session.handle().of()),
+-        Choice::Alone => session.state.move_alone(),
++        Choice::Send => session.state.send_paused(),
+     }
+     session.state.retry_migration();
+     let moved = move_once(&tonk, branch).await;
+@@ -698,7 +762,7 @@ fn reactor_to_error(err: ReactorError) -> TonkWorkerError {
+         | ReactorError::UnreadableHead { .. }
+         | ReactorError::Push(_)
+         | ReactorError::Upgrade { .. } => TonkWorkerError::Internal(err.to_string()),
+-        ReactorError::Held { .. } => held(&err),
++        ReactorError::Held { .. } | ReactorError::Paused | ReactorError::ReadOnly => held(&err),
+         ReactorError::Waits { .. } => waits_for_connection(),
+     }
+ }
+@@ -714,11 +778,19 @@ pub(super) fn waits_for_connection() -> TonkWorkerError {
+     }
+ }
+ 
+-/// What a request that needs a move nobody asked for is answered.
++/// What a request is answered that needs a move its person has not agreed to,
++/// or writes to what is there to be read only.
+ pub(super) fn held(error: &ReactorError) -> TonkWorkerError {
+     TonkWorkerError::Upstream {
+         status: 409,
+-        code: Some("EARLIER_RELEASE".to_string()),
++        code: Some(
++            match error {
++                ReactorError::Paused => "WAITS_TO_SEND",
++                ReactorError::ReadOnly => "READ_ONLY",
++                _ => "EARLIER_RELEASE",
++            }
++            .to_string(),
++        ),
+         message: error.to_string(),
+     }
+ }
+@@ -822,6 +894,8 @@ mod tests {
+                 | ReactorError::UnreadableHead { .. }
+                 | ReactorError::Push(_)
+                 | ReactorError::Waits { .. }
++                | ReactorError::Paused
++                | ReactorError::ReadOnly
+                 | ReactorError::Held { .. }
+                 | ReactorError::Upgrade { .. } => false,
+             }
+@@ -1073,6 +1147,71 @@ mod tests {
+         assert!(waiting().await, "the import looked through another branch");
+     }
+ 
++    /// A space that this device has no access to says so and names the branch
++    /// that shows what is here. A page reads that as any branch and can write
++    /// nothing to it.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    #[dialog_common::test]
++    async fn it_names_a_branch_to_read_while_a_space_waits() {
++        use crate::router::transact::tests::space_of_an_earlier_release;
++
++        let state = crate::router::command::tests::native::test_state().await;
++        let space = space_of_an_earlier_release(&state).await;
++        let repo = space.to_string();
++        crate::router::library::convert(&space);
++        crate::router::transact::tests::serve_out_of_reach(&state, &space).await;
++        let target = QueryTarget::Space {
++            repo: repo.clone(),
++            branch: "main".to_owned(),
++        };
++        let (page, mut frames) = tokio::sync::mpsc::unbounded_channel();
++        let waits = {
++            let state = state.clone();
++            let target = target.clone();
++            tokio::spawn(async move { move_when_reached(&state, &target, &page).await })
++        };
++        let mut said = serde_json::Value::Null;
++        // It may take long enough for the page to be told that it is fetched.
++        while said.is_null() || said["control"] == "fetches-to-read" {
++            let frame = frames.recv().await.expect("it says what it waits for");
++            said = serde_json::from_slice(&frame).expect("a frame is JSON");
++        }
++        assert_eq!(said["control"], "waits-for-access");
++        let aside = said["reads"]
++            .as_str()
++            .expect("it names a branch")
++            .to_owned();
++        drop(frames);
++        waits.await.expect("it ends").expect("the page is gone");
++
++        let tonk = state.read().await;
++        let aside = tonk.reactor.repository(&repo).branch(&aside);
++        assert!(
++            !aside
++                .migration_pending(&tonk.operator)
++                .await
++                .expect("it opens")
++        );
++        let text = "(concept :test/note :the test.note/text :as text)";
++        for expected_revision in [None, Some(None)] {
++            let query = crate::router::evaluate::EvaluateQuery {
++                transact: true,
++                preview: false,
++                confirmed: false,
++                expected_revision,
++            };
++            let body = Bytes::from_static(text.as_bytes());
++            let written =
++                crate::router::evaluate::evaluate_on_branch(&tonk, aside, None, body, query).await;
++            let refused = written.map(drop).expect_err("it is there to be read only");
++            assert!(
++                matches!(&refused, TonkWorkerError::Upstream { code: Some(code), .. }
++                    if code == "READ_ONLY"),
++                "{refused:?}"
++            );
++        }
++    }
++
+     /// The first read of a branch laid out the way an earlier dialog release
+     /// wrote moves its storage; a second read finds it moved and moves
+     /// nothing. What such a release stored that dialog no longer commits,
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 7bd27827..528d1b0e 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -2985,9 +2985,42 @@ async fn report_space_removal(
+ /// The self-replica (subject == profile) is refused: its row is hidden
+ /// chrome in the Hub, and deleting the profile's own storage would take
+ /// every space with it.
++///
++/// A space that still waits for the move to this release, and has a server,
++/// keeps its storage: what was written there and not sent can't have been sent
++/// by this release. Whoever joins it again here finds it, and it goes with the
++/// move.
+ pub(crate) async fn remove_space_inner(
+     state: &AppState,
+     subject: &Did,
++) -> Result<(), RepositoryError> {
++    remove(state, subject, true).await
++}
++
++/// Remove a space as [`remove_space_inner`] does, with whatever is in it.
++pub(crate) async fn erase_space(state: &AppState, subject: &Did) -> Result<(), RepositoryError> {
++    remove(state, subject, false).await
++}
++
++/// Whether `subject` has a server and waits to be moved to this release. One
++/// that can't be read is taken for such a space.
++async fn waits_to_be_moved(tonk: &TonkState, subject: &Did) -> bool {
++    let repository = tonk.reactor.repository(subject.repo_key());
++    let branch = repository.branch(CONTENT_BRANCH);
++    let pending = branch.migration_pending(&tonk.operator).await;
++    if !pending.unwrap_or(true) {
++        return false;
++    }
++    let opened = branch.acquire(&tonk.operator).await;
++    opened.map_or(true, |opened| {
++        opened.handle().upstreams().iter().next().is_some()
++    })
++}
++
++async fn remove(
++    state: &AppState,
++    subject: &Did,
++    keeps_unsent: bool,
+ ) -> Result<(), RepositoryError> {
+     // Syncs hold no guard over the state across their round trips, so the
+     // write guards below no longer wait for one of this space to finish.
+@@ -2996,6 +3029,10 @@ pub(crate) async fn remove_space_inner(
+     // is gone. Only this space's syncs wait; nothing else does.
+     let gate = state.read().await.sync_queue.gate(subject.repo_key());
+     let _closed = gate.write().await;
++    let kept = keeps_unsent && {
++        let tonk = state.read().await;
++        waits_to_be_moved(&tonk, subject).await
++    };
+     {
+         let tonk = state.write().await;
+         if let Err(error) = require_real_space(&tonk, subject).await
+@@ -3039,7 +3076,12 @@ pub(crate) async fn remove_space_inner(
+             }
+         }
+     };
+-    if other_profiles {
++    if kept {
++        log!(
++            "keeping storage for '{}': what was not sent may be in it",
++            subject.repo_key()
++        );
++    } else if other_profiles {
+         log!(
+             "keeping storage for '{}': another profile on this browser may replicate it",
+             subject.repo_key()
+@@ -9656,6 +9698,22 @@ mod tests {
+             .expect("a repeated remove is a no-op, not an error");
+     }
+ 
++    /// What was written to a space and not sent is not thrown away with it
++    /// while the space waits for its move. One without a server, which could
++    /// have sent nothing, goes as before.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    #[dialog_common::test]
++    async fn it_keeps_what_a_waiting_space_has_not_sent() {
++        use crate::router::transact::tests::{serve_out_of_reach, space_of_an_earlier_release};
++
++        let state = crate::router::command::tests::native::test_state().await;
++        let space = space_of_an_earlier_release(&state).await;
++        let waits = async || super::waits_to_be_moved(&*state.read().await, &space).await;
++        assert!(!waits().await, "it has no server");
++        serve_out_of_reach(&state, &space).await;
++        assert!(waits().await);
++    }
++
+     /// The self-replica (subject == profile) is refused: deleting the
+     /// profile's own storage would take every space with it.
+     #[dialog_common::test]
+diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
+index de05966e..bf9a1bb4 100644
+--- a/rust/tonk-worker/src/router/sync.rs
++++ b/rust/tonk-worker/src/router/sync.rs
+@@ -2165,16 +2165,6 @@ pub async fn drain_sync(state: &AppState) {
+     if swaps.begun() != began {
+         return;
+     }
+-    let late = async {
+-        // A clone, not a guard: the definitions can come over the network.
+-        let tonk = state.read().await.clone();
+-        super::query::convert_late(&tonk).await;
+-    };
+-    if unless_swapped(state, late).await.is_none() {
+-        log!("drain_sync: what came late gave way to a profile switch");
+-        return;
+-    }
+-
+     // The account rides profile main, which no repository — and so no
+     // reactor entry — represents in the pull population above. Sweep it
+     // explicitly each drain, unless a dirty mark already routed it
+@@ -2225,6 +2215,21 @@ pub async fn drain_sync(state: &AppState) {
+             log!("drain_sync: account state did not fully reconcile: {error}");
+         }
+     }
++
++    // Last, for each look can read definitions from a server, and nothing else
++    // of the sync is to wait for one that is slow.
++    let late = async {
++        // A clone, not a guard: the definitions can come over the network.
++        let tonk = state.read().await.clone();
++        reporting(
++            "the look at what came late",
++            super::query::convert_late(&tonk),
++        )
++        .await;
++    };
++    if unless_swapped(state, late).await.is_none() {
++        log!("drain_sync: what came late gave way to a profile switch");
++    }
+ }
+ 
+ /// Run `work`, logging every 30 s it is still running, so a sync that
+diff --git a/rust/tonk-worker/src/router/transact.rs b/rust/tonk-worker/src/router/transact.rs
+index 06fd3706..f0fb5e8a 100644
+--- a/rust/tonk-worker/src/router/transact.rs
++++ b/rust/tonk-worker/src/router/transact.rs
+@@ -641,7 +641,9 @@ pub(super) fn reactor_to_error(err: ReactorError) -> TonkWorkerError {
+         | ReactorError::Push(_)
+         | ReactorError::Upgrade { .. } => TonkWorkerError::Internal(err.to_string()),
+         ReactorError::Waits { .. } => super::query::waits_for_connection(),
+-        ReactorError::Held { .. } => super::query::held(&err),
++        ReactorError::Held { .. } | ReactorError::Paused | ReactorError::ReadOnly => {
++            super::query::held(&err)
++        }
+     }
+ }
+ 
+@@ -802,6 +804,22 @@ pub(crate) mod tests {
+         space
+     }
+ 
++    /// Name a server for `space`'s branch that nothing answers at.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    pub(crate) async fn serve_out_of_reach(state: &AppState, space: &dialog_varsig::Did) {
++        let tonk = state.read().await;
++        let key = space.to_string();
++        let main = tonk.reactor.repository(&key).branch("main");
++        let main = main.acquire(&tonk.operator).await.expect("it opens");
++        let address = dialog_remote_ucan::UcanAddress::new("http://127.0.0.1:9");
++        let address = dialog_repository::SiteAddress::Ucan(address);
++        let there = tonk_account::peer::connect(address, space.clone(), &tonk.operator).await;
++        let there = there.expect("it connects").branch("main").open();
++        let there = there.perform(&tonk.operator).await.expect("it is named");
++        let served = main.handle().set_upstream(there).perform(&tonk.operator);
++        served.await.expect("it is synced there");
++    }
++
+     /// The first thing a page sends of a space 0.5 wrote is `:tonk/load`, and
+     /// the library that declares it comes with the move. The command is
+     /// answered when the space is moved, and told why where its person has
+diff --git a/rust/tonk-worker/src/worker.rs b/rust/tonk-worker/src/worker.rs
+index d9dea361..5e7236a3 100644
+--- a/rust/tonk-worker/src/worker.rs
++++ b/rust/tonk-worker/src/worker.rs
+@@ -2502,7 +2502,14 @@ impl TonkServiceWorker {
+         future_to_promise(async move {
+             if offline {
+                 crate::router::mark_offline(&state).await;
+-            } else if scheduler.may_drain(js_sys::Date::now(), pending_local_work(&state).await) {
++                return Ok(JsValue::UNDEFINED);
++            }
++            // A space that waits for its server to be moved is tried now, and
++            // not when the time between two tries is over.
++            for branch in state.read().await.reactor.cached_branch_states() {
++                branch.hurry();
++            }
++            if scheduler.may_drain(js_sys::Date::now(), pending_local_work(&state).await) {
+                 scheduler.begin_drain();
+                 crate::router::drain_sync(&state).await;
+                 scheduler.end_drain(js_sys::Date::now());
+-- 
+2.43.0
+
