@@ -1,0 +1,44 @@
+finished: 4 of 4
+   16380 a reference is left by the old name, its rule removed
+   13344 a save between a pull and its move: refused, then made after it
+   15756 a save between a pull and its move: taken
+   81198 no edit contradicted
+   32302 no edit contradicted: wrong
+     114 nobody edited
+   13842 two people changed the same thing
+    1041 two people changed the same thing: wrong
+rounds until nothing changes: {1: 39668, 2: 55486}  rows with no result: 0
+
+no edit contradicted:
+   17836 what was removed is back: comment, rule.remove, reads old comment
+           72944: 0.5.1 [A:e:rule.remove] 0.6 [A:m A:f:CAB]
+   17836 what was removed is back: rule, rule.remove, reads on
+           72944: 0.5.1 [A:e:rule.remove] 0.6 [A:m A:f:CAB]
+   15270 what was removed is back: name, rule.remove, reads old name
+           72944: 0.5.1 [A:e:rule.remove] 0.6 [A:m A:f:CAB]
+   11973 what was removed is back: ref, ref.remove, reads X
+           27284: 0.5.1 [A:e:ref.remove] 0.6 [A:m A:f:CAB]
+    5824 an edit is lost: ref, ref.change, reads X
+           4454: 0.5.1 [A:e:ref.change] 0.6 [A:m A:f:CAB]
+    2491 what was removed is back: name, rule.remove, reads name
+           90648: 0.5.1 [] 0.6 [A:l:rule.remove B:m B:l:rule.name A:f:ABC]
+     703 an edit is lost: name, rule.remove, reads old name
+           72798: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [C:m A:f:ABC]
+     703 an edit is lost: rule, rule.remove, reads on
+           72798: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [C:m A:f:ABC]
+     703 an edit is lost: comment, rule.remove, reads old comment
+           72798: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [C:m A:f:ABC]
+     660 an edit is lost: ref, ref.remove, reads X
+           26844: 0.5.1 [A:e:ref.remove B:e:ref.remove] 0.6 [C:m A:f:ABC]
+     620 an edit is lost: name, rule.name, reads old name
+           4167: 0.5.1 [A:e:ref.change B:e:rule.name] 0.6 [B:m A:f:ABC]
+      92 an edit is lost: name, rule.name, reads name
+           53612: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.name] 0.6 [B:m C:m A:f:CAB]
+
+two people changed the same thing:
+     697 an edit is lost: ref, ref.change/ref.remove, reads X
+           4014: 0.5.1 [A:e:ref.change B:e:ref.remove] 0.6 [C:m A:f:ABC]
+     212 an edit is lost: ref, ref.change, reads X
+           3867: 0.5.1 [A:e:ref.change B:e:ref.change] 0.6 [C:m A:f:ABC]
+     132 an edit is lost: name, rule.name, reads old name
+           72651: 0.5.1 [A:e:rule.remove B:e:rule.name] 0.6 [C:m A:f:ABC]

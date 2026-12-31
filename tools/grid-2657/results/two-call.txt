@@ -1,3 +1,11 @@
+GRIDVOID s1048 A:e:rule.remove
+GRIDVOID s745 A:e:rule.name
+GRIDVOID s846 A:e:rule.comment
+GRIDVOID s1010 B:e:rule.name
+GRIDVOID s1014 B:e:rule.comment
+GRIDVOID s1018 B:e:rule.uncomment
+GRIDVOID s1022 B:e:rule.remove
+GRIDVOID s947 A:e:rule.uncomment
 finished: 4 of 4
     5036 a reference is left by the old name, its rule removed
    18102 a save between a pull and its move: refused, then made after it
@@ -6,7 +14,7 @@ finished: 4 of 4
     5182 no edit contradicted: wrong
       10 nobody edited
     2261 two people changed the same thing
-rounds until nothing changes: {0: 418, 1: 26250, 2: 18814}  rows with no result: 0
+rounds until nothing changes: {0: 8868, 1: 27396, 2: 9218}  rows with no result: 0
 
 no edit contradicted:
      682 an edit is lost: name, rule.name, reads old name

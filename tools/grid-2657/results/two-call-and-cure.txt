@@ -1,0 +1,8 @@
+finished: 4 of 4
+    5036 a reference is left by the old name, its rule removed
+   18102 a save between a pull and its move: refused, then made after it
+   20582 a save between a pull and its move: taken
+   43211 no edit contradicted
+      10 nobody edited
+    2261 two people changed the same thing
+rounds until nothing changes: {0: 8868, 1: 27396, 2: 9218}  rows with no result: 0

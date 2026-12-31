@@ -1,0 +1,37 @@
+finished: 4 of 4
+    2910 a reference is left by the old name, its rule removed
+    8134 a save between a pull and its move: refused, then made after it
+    8498 a save between a pull and its move: taken
+   43211 no edit contradicted
+   11058 no edit contradicted: wrong
+      10 nobody edited
+    2261 two people changed the same thing
+rounds until nothing changes: {0: 48, 1: 23986, 2: 21448}  rows with no result: 0
+
+no edit contradicted:
+    2377 what was removed is back: ref, ref.remove, reads X
+           3896: 0.5.1 [A:e:ref.remove] 0.6 [B:m A:f:AB]
+    2377 what was removed is back: list, list.remove, reads X
+           13493: 0.5.1 [A:e:list.remove] 0.6 [B:m A:f:AB]
+    2285 what was removed is back: comment, rule.uncomment, reads old comment
+           26289: 0.5.1 [A:e:rule.uncomment] 0.6 [B:m A:f:AB]
+    2282 what was removed is back: rule, rule.remove, reads on
+           29488: 0.5.1 [A:e:rule.remove] 0.6 [B:m A:f:AB]
+    2215 what was removed is back: name, rule.remove, reads old name
+           29488: 0.5.1 [A:e:rule.remove] 0.6 [B:m A:f:AB]
+    2148 what was removed is back: comment, rule.remove, reads old comment
+           29488: 0.5.1 [A:e:rule.remove] 0.6 [B:m A:f:AB]
+    1171 an edit is lost: ref, ref.change, reads X
+           697: 0.5.1 [A:e:ref.change] 0.6 [B:m A:f:AB]
+    1171 an edit is lost: list, list.change, reads X
+           10294: 0.5.1 [A:e:list.change] 0.6 [B:m A:f:AB]
+     168 an edit is lost: name, rule.name, reads old name
+           16761: 0.5.1 [A:e:list.add B:e:rule.name] 0.6 [B:m A:f:AB]
+     154 an edit is lost: comment, rule.comment, reads old comment
+           16772: 0.5.1 [A:e:list.add B:e:rule.comment] 0.6 [B:m A:f:AB]
+      67 what was removed is back: name, rule.remove, reads name
+           32057: 0.5.1 [] 0.6 [A:l:rule.remove B:m B:l:rule.name A:f:AB]
+      67 what was removed is back: comment, rule.remove, reads comment
+           32074: 0.5.1 [] 0.6 [A:l:rule.remove B:m B:l:rule.comment A:f:AB]
+      47 what was removed is back: comment, rule.uncomment, reads comment
+           24156: 0.5.1 [A:e:rule.comment A:s] 0.6 [B:l:rule.uncomment A:m A:f:AB]
