@@ -1,0 +1,168 @@
+From a7e5d6cbb761d18d5ff8128902f702393af31145 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 23:19:28 +0000
+Subject: [PATCH 3/3] fix(worker): keep the account on the page until sign-out
+ reloads it
+
+Deleting an account, or signing out, took the account's link row back
+before the profile was swapped. The hub then offered "add an account" on a
+page that was about to be reloaded, and the reload closed the dialog a
+person had opened there. The row now stays until the reload; if the swap
+fails, the row is brought up to date for the page that stays open.
+---
+ rust/tonk-ui/src/account_flow.rs        | 43 +++++++++++++++++++++++++
+ rust/tonk-worker/src/router/account.rs  | 25 ++++++++------
+ rust/tonk-worker/src/router/profiles.rs | 16 +++++++++
+ 3 files changed, 75 insertions(+), 9 deletions(-)
+
+diff --git a/rust/tonk-ui/src/account_flow.rs b/rust/tonk-ui/src/account_flow.rs
+index fbf75e836..6f7f0ddcb 100644
+--- a/rust/tonk-ui/src/account_flow.rs
++++ b/rust/tonk-ui/src/account_flow.rs
+@@ -7030,6 +7030,34 @@ pub(crate) mod tests {
+         Ok(())
+     }
+ 
++    /// Have this document note whether its hub offers "add an account". The
++    /// guest is gone with its page, so the note is kept by the page above it,
++    /// where a reload leaves it.
++    async fn note_an_early_offer(driver: &WebDriver) -> Result<()> {
++        driver.enter_default_frame().await?;
++        driver
++            .execute(
++                r#"addEventListener("message", event => {
++                    if (event.data === "tonk:test:early") sessionStorage.setItem(event.data, "1");
++                });"#,
++                Vec::new(),
++            )
++            .await?;
++        enter_hub(driver).await?;
++        driver
++            .execute(
++                r#"const look = () => {
++                    const trigger = document.querySelector("[data-account-trigger]");
++                    if (trigger?.innerText.includes("add an account")) parent.postMessage("tonk:test:early", "*");
++                    setTimeout(look, 10);
++                };
++                look();"#,
++                Vec::new(),
++            )
++            .await?;
++        Ok(())
++    }
++
+     /// The full deletion stack under the button, the way a person runs
+     /// it: the reviewed dialog on the Hub's settings page, the typed
+     /// address, the acknowledgement, the passkey the worker asks for
+@@ -7082,6 +7110,8 @@ pub(crate) mod tests {
+         click(&driver, "[data-delete-account-open]").await?;
+         wait_for_displayed(&driver, "[data-delete-ask] [data-delete-account-submit]").await?;
+ 
++        note_an_early_offer(&driver).await?;
++
+         // The passkey is asked for on this click, with no card between.
+         click(&driver, "[data-delete-account-submit]").await?;
+ 
+@@ -7096,6 +7126,19 @@ pub(crate) mod tests {
+         wait_for_text_containing(&driver, "[data-account-trigger]", "add an account").await?;
+         driver.enter_default_frame().await?;
+ 
++        // The page that asked shows the account until it is reloaded: what a
++        // person began on it there, the reload would take away.
++        let early = driver
++            .execute(
++                "return sessionStorage.getItem('tonk:test:early');",
++                Vec::new(),
++            )
++            .await?;
++        assert!(
++            early.json().is_null(),
++            "the old page offered an account before it was reloaded"
++        );
++
+         // The profile is unlinked: the deletion plan is no longer
+         // reviewable because there is no account to review.
+         let after = get_json(&driver, "/api/account/deletion/plan").await?;
+diff --git a/rust/tonk-worker/src/router/account.rs b/rust/tonk-worker/src/router/account.rs
+index d6b3d3719..e8ca84a35 100644
+--- a/rust/tonk-worker/src/router/account.rs
++++ b/rust/tonk-worker/src/router/account.rs
+@@ -358,7 +358,7 @@ pub(crate) async fn publish_link(state: &crate::worker::TonkState) {
+ /// Writing the row bumps the branch's overlay epoch, so the poll that
+ /// delivers it re-evaluates every subscription on the branch, and some
+ /// await the network. [`publish_link`] runs that poll for the views open
+-/// now; a caller about to replace the state leaves it.
++/// now.
+ async fn write_link_row(
+     state: &crate::worker::TonkState,
+ ) -> Option<std::sync::Arc<dialog_reactor::BranchState>> {
+@@ -488,13 +488,11 @@ pub(crate) async fn disconnect(
+     // same passkey still short-circuits in place.
+     timing.next("update-roster");
+     super::profiles::upsert_active_entry(state, None).await;
+-    // The row is retracted without the poll that would deliver it: the
+-    // caller swaps the state next, which drops this branch's subscribers
+-    // and reloads the page, and the state that boots publishes its own
+-    // row. On a real account that poll re-evaluated every subscription on
+-    // the branch, and held a sign-out for half a minute.
+-    timing.next("retract-link-row");
+-    let _ = write_link_row(state).await;
++    // The link row stays. Without it the hub offers "add an account" from
++    // the next write to this branch on, while the caller still talks to the
++    // service, and then the reload takes away what a person began there. The
++    // state the caller boots next has a row of its own; a caller that boots
++    // none says so with `publish_link`.
+     timing.next("read-status");
+     status(state).await
+ }
+@@ -579,10 +577,19 @@ mod link_row_tests {
+             let tonk = state.read().await;
+             super::disconnect(&tonk).await.unwrap();
+         }
++        assert_eq!(
++            link_rows(&app, &branch).await,
++            1,
++            "the page keeps showing the account until it is reloaded",
++        );
++        {
++            let tonk = state.read().await;
++            super::publish_link(&tonk).await;
++        }
+         assert_eq!(
+             link_rows(&app, &branch).await,
+             0,
+-            "disconnecting retracts it, whatever account facts the branch keeps",
++            "no row for an account that is gone, whatever facts the branch keeps",
+         );
+ 
+         let request = {
+diff --git a/rust/tonk-worker/src/router/profiles.rs b/rust/tonk-worker/src/router/profiles.rs
+index f8b5cda7a..e75f6f751 100644
+--- a/rust/tonk-worker/src/router/profiles.rs
++++ b/rust/tonk-worker/src/router/profiles.rs
+@@ -478,6 +478,22 @@ pub(crate) async fn sign_out(
+     };
+     let _transition = transition.lock().await;
+ 
++    let signed_out = swap_to_signed_out(state, source, &mut timing).await;
++    if signed_out.is_err() {
++        // No page is reloaded then, so the one that is open is told which
++        // account is left, if any.
++        let tonk = state.read().await.clone();
++        super::account::publish_link(&tonk).await;
++    }
++    signed_out
++}
++
++/// Disconnect the account and swap in the state of a signed-out workspace.
++async fn swap_to_signed_out(
++    state: &AppState,
++    source: Option<&super::ClientId>,
++    timing: &mut super::link_timing::LinkTiming,
++) -> Result<tonk_worker_api::AccountStatus, TonkWorkerError> {
+     timing.next("state-lock");
+     let (status, storage, name, profile, registry, profile_library) = {
+         let tonk = state.read().await.clone();
+-- 
+2.43.0
+

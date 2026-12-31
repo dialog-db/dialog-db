@@ -1,7 +1,7 @@
 From 91fdd02d8fffcf0a1e7fff81f65472a8f9571467 Mon Sep 17 00:00:00 2001
 From: "R. Daneel Olivaw" <rdaneel@gozala.io>
 Date: Thu, 31 Dec 2026 17:24:52 +0000
-Subject: [PATCH 2/2] perf(ui): load PostHog's script after the first page is
+Subject: [PATCH 2/3] perf(ui): load PostHog's script after the first page is
  drawn
 
 It competed for the line with what draws the hub. It is now loaded two seconds

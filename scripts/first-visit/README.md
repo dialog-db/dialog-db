@@ -14,3 +14,6 @@ Functions compiled more than once: `join2.sh` builds the worker with and without
 A first visit without what it does not need: `0001-…patch` (fonts and styles) and `0002-…patch` (PostHog) are for tonk 1cb4e5ab1c, `git am` applies them. `three.sh` builds the page without them, with the first and with both. `page6a.sh` builds the page with it and without, `visits.sh` makes the visits by turns, `upg.mjs` updates an open tonk to the patched one. `noconv.sh` builds the worker without the converter's entry, `partsent.py` weighs its parts as sent.
 
 `e2e-build.sh` and `e2e.sh DIST` run tonk's end-to-end suite without Nix: `tonk-ui-test-server` is the launcher of tonk's `flake.nix` with this container's Caddy. `back.mjs` replaces the page during a first visit, `snip.mjs` after it (#2786 and the issue it names).
+
+`0003-…patch` is a fix, not a saving: the page keeps showing the account until a
+sign-out or a deletion reloads it. It applies with or without the other two.
