@@ -10,15 +10,14 @@
 //!
 //! [`WHOLE`] lists rules whose spellings differ in more than that: the row
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
-//! about syntax.
+//! about syntax, and [`SEVERAL`] rules that conclude or write several facts.
 //!
 //! A view, and a concept with a field that counts or gathers, are stored as
 //! several rules: `tests/lists.rs` holds that the spelling of one does not
 //! change them.
 //!
 //! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
-//! a constant under a key or in a list, a rule asserting several facts, a
-//! variable a type is written on, which keeps its `=`, a number read as two
+//! a constant under a key or in a list, a variable a type is written on, which keeps its `=`, a number read as two
 //! types, a head field named
 //! in digits, and a body that arrives already stored, which nothing here
 //! lifts.
@@ -636,6 +635,103 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The spellings of a rule of several facts, a `(deduce …)` or an `(assert …)`
+/// each or several relations in one, and how many rules each is: one a fact
+/// where it deduces, and one where it writes.
+const SEVERAL: &[(&str, usize, &[&str])] = &[
+    (
+        "two facts deduced",
+        2,
+        &[
+            "(rule (deduce (?t :c/s ?b)) (deduce (?t :c/k :red)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/k :red)) (deduce (?t :c/s ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b :c/k :red)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/k :red :c/s ?b)) (?t :c/b ?b))",
+            "(rule (?t :c/b ?b) (deduce (?t :c/s ?b :c/k :red)))",
+            "(rule (deduce (?t :c/s ?b :c/k ?k)) (?t :c/b ?b) (?k = :red))",
+            "(rule (deduce (?x :c/s ?y :c/k :red)) @name :app/r (?x :c/b ?y))",
+            "(rule (deduce (?t :c/s ?b)) (?t :c/b ?b)) (rule (deduce (?t :c/k :red)) (?t :c/b ?b))",
+        ],
+    ),
+    (
+        "three facts deduced",
+        3,
+        &[
+            "(rule (deduce (?t :c/s ?b :c/k :red :out/v ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :out/v ?b)) (deduce (?t :c/s ?b :c/k :red)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/k :red)) (deduce (?t :c/s ?b)) (deduce (?t :out/v ?b)) (?t :c/b ?b))",
+        ],
+    ),
+    (
+        "one of them of every value",
+        2,
+        &[
+            "(rule (deduce (?t :c/s ?b)) (deduce (?t :out/v* ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b :out/v* ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :out/v* ?b :c/s ?b)) (?t :c/b ?b))",
+        ],
+    ),
+    (
+        "one of them a count",
+        2,
+        &[
+            "(rule (deduce (?t :c/s ?b)) (deduce (?t :out/v (count ?o))) (?t :c/b ?b) (?t :c/other* ?o))",
+            "(rule (deduce (?t :c/s ?b :out/v (count ?o))) (?t :c/b ?b) (?t :c/other* ?o))",
+            "(rule (deduce (?t :out/v (count ?o) :c/s ?b)) (?t :c/b ?b) (?t :c/other* ?o))",
+        ],
+    ),
+    (
+        "one of them a relation in full",
+        2,
+        &[
+            "(rule (deduce (?t :c/s ?b)) (deduce (?t :xyz.q/new ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b :xyz.q/new ?b)) (?t :c/b ?b))",
+        ],
+    ),
+    (
+        "one fact said twice",
+        1,
+        &[
+            "(rule (deduce (?t :c/s ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b :c/s ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b)) (deduce (?t :c/s ?b)) (?t :c/b ?b))",
+        ],
+    ),
+    (
+        "two facts written",
+        1,
+        &[
+            "(rule (assert (?t :c/s ?b)) (assert (?t :c/k :red)) (?t :c/b ?b))",
+            "(rule (assert (?t :c/s ?b :c/k :red)) (?t :c/b ?b))",
+            "(rule (assert (?t :c/k :red :c/s ?b)) (?t :c/b ?b))",
+        ],
+    ),
+    (
+        "two facts in the map",
+        1,
+        &[
+            "(deduce {:when #{(?t :c/b ?b)} :assert #{(?t :c/s ?b) (?t :c/k :red)}})",
+            "(deduce {:when #{(?t :c/b ?b)} :assert #{(?t :c/k :red :c/s ?b)}})",
+        ],
+    ),
+];
+
+/// Several facts are the same rules in one row and in a form each, in either
+/// order.
+#[dialog_common::test]
+fn it_stores_several_facts_as_the_same_rules_in_a_row_and_apart() -> Result<()> {
+    for (case, count, ways) in SEVERAL {
+        let mut entities = BTreeSet::new();
+        for text in *ways {
+            entities.insert(rule(text)?);
+        }
+        assert_eq!(entities.len(), 1, "{case}: {entities:?}");
+        let rules = entities.iter().flat_map(|rules| rules.split(' ')).count();
+        assert_eq!(rules, *count, "{case}: {entities:?}");
+    }
     Ok(())
 }
 
