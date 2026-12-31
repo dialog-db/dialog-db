@@ -23,6 +23,7 @@
 //! form as it is written: resolving gives it the entity its relation and
 //! value derive ([`super::subject`]).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::Error;
@@ -173,6 +174,38 @@ impl Core {
         self.keys
             .iter()
             .find_map(|(key, value)| (key == name).then_some(value))
+    }
+
+    /// The core with each relation it is named for: itself where it is named for
+    /// one or none, and of one named for the set of what it concludes one a
+    /// fact, `:name` the relation of that fact.
+    pub(crate) fn each(&self) -> Vec<Cow<'_, Core>> {
+        let one = !self.key("name").is_some_and(crate::select::is_set);
+        if one {
+            return vec![Cow::Borrowed(self)];
+        }
+        let each = self.assert.iter().map(|concluded| {
+            let mut core = Core {
+                assert: vec![concluded.clone()],
+                ..self.clone()
+            };
+            let relation = super::fact_parts(&concluded.form).map(|(_, relation, _)| relation);
+            for (key, value) in &mut core.keys {
+                if let (true, Some(relation)) = (key == "name", relation) {
+                    *value = relation.clone();
+                }
+            }
+            Cow::Owned(core)
+        });
+        each.collect()
+    }
+
+    /// The core as it is resolved and stored: a rule of several facts has no
+    /// `:name`, which is what each of them is declared by ([`Self::each`]).
+    pub(crate) fn unnamed(&self) -> Core {
+        let mut core = self.clone();
+        (core.keys).retain(|(key, value)| key != "name" || !crate::select::is_set(value));
+        core
     }
 
     /// Put the keys in the order they are printed in.

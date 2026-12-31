@@ -1768,12 +1768,6 @@ impl Analyzer {
         };
         let taken = crate::rule::take(&mut parsed);
         let mut analysis = self.clone().take(&parsed.trees);
-        for at in &mut analysis.origin {
-            *at = taken.form(*at);
-        }
-        for (again, first) in &mut analysis.repeats {
-            (*again, *first) = (taken.form(*again), taken.form(*first));
-        }
         for said in &mut analysis.diagnostics {
             said.path = taken.way(&said.path);
         }
