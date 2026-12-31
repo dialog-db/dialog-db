@@ -930,7 +930,7 @@ where
         // The keys written without a look, on the tree the commit builds on:
         // one that builds on none has all there is to see.
         let mut keys = Vec::new();
-        let looks = !self.unlooked || base_revision.is_none();
+        let looks = !self.unlooked || at_level_0 || base_revision.is_none();
         // Whether the version stands in the tree already.
         let stamp = match &self.amend {
             Some(_) => Stamp::Amend(version),

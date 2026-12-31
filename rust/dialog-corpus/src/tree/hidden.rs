@@ -14,7 +14,7 @@ use futures_util::future::{try_join_all, try_join3};
 use super::Corpus;
 use crate::history::Version;
 use crate::key::varkey::unparsed;
-use crate::key::{coverage_key_of, history_key_of};
+use crate::key::{CoverageNames, coverage_key_of, history_key_of};
 use crate::merge::covered_keys;
 use crate::reads::*;
 use crate::{Datum, DialogCorpusError, Key, State};
@@ -209,7 +209,9 @@ where
         record.version = Some(*version);
         record.supersedes = versions.into_iter().collect();
         record.retraction = true;
-        let covers = coverage_key_of(key, version)
+        // A tree that a release of level 0 goes on reading has no such write:
+        // whoever commits to one looks (`Mint::unlooked`).
+        let covers = coverage_key_of(key, version, CoverageNames::Typed)
             .ok_or_else(|| DialogCorpusError::CorruptEntry(unparsed(key.as_ref())))?;
         entries.push((covers, State::Added(record.clone())));
         entries.push((history_key_of(key, version), State::Added(record)));

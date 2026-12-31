@@ -102,7 +102,7 @@ mod tests {
     use dialog_effects::archive::ArchiveError;
     use dialog_effects::{Rejection, blob};
     use dialog_search_tree::helpers::{Blocks, test_subject};
-    use dialog_search_tree::{DialogSearchTreeError, nodes};
+    use dialog_search_tree::{DialogSearchTreeError, Manifest, nodes};
     use dialog_storage::DialogStorageError;
     use futures_util::stream;
 
@@ -437,7 +437,7 @@ mod tests {
         by: Version,
         fact: &Fact,
     ) -> Result<Vec<Version>> {
-        let key = coverage_key(&by, &fact.of, &fact.the, &fact.is);
+        let key = coverage_key(&by, &fact.of, &fact.the, &fact.is, &Manifest::default());
         Ok(match tree.get(&key, whole).await? {
             Some(crate::State::Added(datum)) => datum.supersedes.clone(),
             _ => Vec::new(),

@@ -62,12 +62,23 @@ async fn devices() -> Result<((Branch, Env), (Branch, Env))> {
 }
 
 async fn devices_of(entities: usize) -> Result<((Branch, Env), (Branch, Env))> {
-    beside(entities, test_session_with_peer().await).await
+    beside(texts(entities)?, test_session_with_peer().await).await
 }
 
-/// [`devices_of`], the second of which is `peer` with its `session`.
+/// `entities` entities, each with its text.
+fn texts(entities: usize) -> Result<Changes> {
+    let mut texts = Changes::new();
+    for at in 0..entities {
+        let of = format!("id:{at}").parse()?;
+        texts.associate("note/text".parse()?, of, text(at), Cardinality::Many);
+    }
+    Ok(texts)
+}
+
+/// [`devices`] of a space that holds `held`, the second of which is `peer` with
+/// its `session`.
 async fn beside<S: PeerSpace>(
-    entities: usize,
+    held: Changes,
     (session, peer): (Peer<S, Session>, Peer<S>),
 ) -> Result<((Branch, Env), (Branch, Env<S>))> {
     let seed = Seed::new(2322);
@@ -95,15 +106,6 @@ async fn beside<S: PeerSpace>(
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    let mut held = Changes::new();
-    for at in 0..entities {
-        held.associate(
-            "note/text".parse()?,
-            format!("id:{at}").parse()?,
-            text(at),
-            Cardinality::Many,
-        );
-    }
     let commit = upstream.transaction().integrate(held).commit();
     commit.publish().perform(&operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
@@ -424,6 +426,58 @@ async fn it_takes_out_what_it_did_not_see_where_a_merge_has_no_base() -> Result<
     Ok(())
 }
 
+/// The text and the entity spelled `id:5`: two values, though their bytes are
+/// the same and so are their hashes.
+fn spelled_alike() -> Result<[Value; 2]> {
+    let spelled = "id:5".to_string();
+    let entity = spelled.parse()?;
+    Ok([Value::String(spelled), Value::Entity(entity)])
+}
+
+/// Two values spelled the same are written in one commit, so a record that
+/// covers its version tells them apart by the type alone. Taking the one out
+/// with the remote away takes out what stood there of it, and leaves the other,
+/// on a branch that merges from no base and on one that stitches the trees of
+/// two long lines, for which the records of what is covered alone are read.
+#[dialog_common::test]
+async fn it_leaves_the_value_of_another_type_that_is_spelled_the_same() -> Result<()> {
+    let [string, entity] = spelled_alike()?;
+    for (out, stays) in [(&string, &entity), (&entity, &string)] {
+        let mut held_first = texts(ENTITIES)?;
+        for value in [out, stays] {
+            let (the, of) = ("note/text".parse()?, "id:1300".parse()?);
+            held_first.associate(the, of, value.clone(), Cardinality::Many);
+        }
+        let devices = beside(held_first, test_session_with_peer().await).await?;
+        let ((other, there), (branch, env)) = devices;
+        let side = other.subject().branch("side").open();
+        let side = side.perform(&there).await?;
+        pull(&side, &other, &there).await?;
+        for (branch, env) in [(&side, &there), (&other, &there), (&branch, &env)] {
+            save(branch, env, says("id:7", text(1), Cardinality::Many)?).await?;
+            write_much(branch, env).await?;
+        }
+
+        env.offline(true);
+        let again = says("id:1300", out.clone(), Cardinality::Many)?;
+        save(&branch, &env, again).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
+        take_out(&branch, &env, "id:1300", out.clone()).await?;
+        env.offline(false);
+        branch.push().perform(&env).await?;
+
+        let remote = remote_of(&other, &there).await?;
+        for (name, branch) in [("no base", &side), ("long lines", &other)] {
+            let from = branch.pull(Download::MinimalRanges).from(remote.clone());
+            from.perform(&there).await?;
+            let left = held(branch, &there, "id:1300").await?;
+            assert!(!left.contains(out), "{name}: {out:?} was taken out");
+            assert!(left.contains(stays), "{name}: {stays:?} was not");
+        }
+    }
+    Ok(())
+}
+
 /// With the remote away and a note open, no branch of the device merges with
 /// another, whichever of the two wrote: the pull is refused, says what for and
 /// that it may be tried again, and moves neither head. With the remote there it
@@ -635,7 +689,7 @@ async fn it_looks_again_at_a_head_it_stepped_to() -> Result<()> {
 async fn it_looks_again_at_a_head_it_stepped_to_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let device = filesystem_session_with_peer(root.path()).await?;
-    looks_again(beside(ENTITIES, device).await?).await
+    looks_again(beside(texts(ENTITIES)?, device).await?).await
 }
 
 async fn looks_again<S: PeerSpace>(

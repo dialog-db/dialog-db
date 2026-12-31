@@ -71,6 +71,30 @@ impl Step {
 
 const KEYS: usize = 3;
 
+/// The fact that a key of the schedule stands for.
+type Told = (String, Value);
+
+/// How the facts of a schedule are spelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spelled {
+    /// Each its own way, in an entity of its own.
+    Apart,
+    /// The first two are values of one entity that differ in their type alone.
+    Alike,
+}
+
+fn facts(rng: &mut Numbers, spelled: Spelled) -> Result<Vec<Told>> {
+    let keys = (0..KEYS).map(|_| 100 + rng.below(ENTITIES - 100));
+    let mut facts: Vec<Told> = keys.map(|key| (format!("id:{key}"), text(key))).collect();
+    if spelled == Spelled::Alike {
+        let of = facts[0].0.clone();
+        for (fact, is) in facts.iter_mut().zip(spelled_alike()?) {
+            *fact = (of.clone(), is);
+        }
+    }
+    Ok(facts)
+}
+
 /// Numbers that a seed fixes, the same on every platform (splitmix64).
 struct Numbers(u64);
 
@@ -125,8 +149,14 @@ struct World {
 }
 
 impl World {
-    async fn new() -> Result<Self> {
-        let ((other, there), (branch, env)) = devices().await?;
+    async fn new(facts: &[Told]) -> Result<Self> {
+        let mut held = texts(ENTITIES)?;
+        for (of, is) in facts {
+            let (the, of) = ("note/text".parse()?, of.parse()?);
+            held.associate(the, of, is.clone(), Cardinality::Many);
+        }
+        let devices = beside(held, test_session_with_peer().await).await?;
+        let ((other, there), (branch, env)) = devices;
         let (mut branches, mut envs, mut remotes) = (vec![], vec![], vec![]);
         for (main, env) in [(branch, env), (other, there)] {
             save(&main, &env, says("id:7", text(1), Cardinality::Many)?).await?;
@@ -165,17 +195,18 @@ impl World {
         Ok(())
     }
 
-    async fn take(&self, step: Step, keys: &[usize]) -> Result<()> {
-        let of = |key: usize| format!("id:{}", keys[key]);
+    async fn take(&self, step: Step, facts: &[Told]) -> Result<()> {
         match step {
             Step::Away(away) => self.envs[0].offline(away),
             Step::Save(at, key) => {
-                let says = says(&of(key), text(keys[key]), Cardinality::Many)?;
+                let (of, is) = &facts[key];
+                let says = says(of, is.clone(), Cardinality::Many)?;
                 save(&self.branches[at], &self.envs[at], says).await?;
             }
             Step::TakeOut(at, key) => {
                 let (branch, env) = (&self.branches[at], &self.envs[at]);
-                take_out(branch, env, &of(key), text(keys[key])).await?;
+                let (of, is) = &facts[key];
+                take_out(branch, env, of, is.clone()).await?;
             }
             Step::Much(at) => write_much(&self.branches[at], &self.envs[at]).await?,
             Step::Pull(at) => self.pull(at).await?,
@@ -200,7 +231,7 @@ impl World {
     }
 
     /// Every branch syncs until all hold the same, and what that is.
-    async fn settled(&self, keys: &[usize]) -> Result<Vec<BTreeMap<usize, usize>>> {
+    async fn settled(&self, facts: &[Told]) -> Result<Vec<BTreeMap<String, Vec<Value>>>> {
         self.envs[0].offline(false);
         for _ in 0..3 {
             for at in 0..4 {
@@ -211,12 +242,11 @@ impl World {
         }
         let mut held_by = Vec::new();
         for (branch, env) in self.branches.iter().zip(&self.envs) {
-            let mut facts = BTreeMap::new();
-            for key in keys {
-                let found = held(branch, env, &format!("id:{key}")).await?.len();
-                facts.insert(*key, found);
+            let mut found = BTreeMap::new();
+            for (of, _) in facts {
+                found.insert(of.clone(), held(branch, env, of).await?);
             }
-            held_by.push(facts);
+            held_by.push(found);
         }
         Ok(held_by)
     }
@@ -232,12 +262,12 @@ enum Remote {
 }
 
 /// Runs the schedule of `seed` both ways, and says how many saves were noted.
-async fn compare(seed: u64, remote: Remote) -> Result<usize> {
+async fn compare(seed: u64, remote: Remote, spelled: Spelled) -> Result<usize> {
     let mut rng = Numbers(seed);
-    let keys: Vec<usize> = (0..KEYS).map(|_| 100 + rng.below(ENTITIES - 100)).collect();
+    let facts = facts(&mut rng, spelled)?;
     let schedule = schedule(&mut rng);
 
-    let world = World::new().await?;
+    let world = World::new(&facts).await?;
     let (mut taken, mut noted, mut away) = (Vec::new(), 0, false);
     let mut lacking = BTreeSet::new();
     let steps = schedule.into_iter().flat_map(|step| match step {
@@ -250,7 +280,7 @@ async fn compare(seed: u64, remote: Remote) -> Result<usize> {
         if let Step::Away(now) = step {
             away = now;
         }
-        match world.take(step, &keys).await {
+        match world.take(step, &facts).await {
             Ok(()) => taken.push(step),
             Err(error) if step.may_be_refused(away, &error) => {}
             // Whatever that device asks a remote that lacks a part of the tree.
@@ -275,20 +305,20 @@ async fn compare(seed: u64, remote: Remote) -> Result<usize> {
     }
     let aside = world.branches[0].unlooked().aside().len();
     world.envs[0].heal();
-    let found = world.settled(&keys).await?;
+    let found = world.settled(&facts).await?;
     let left = world.branches[0].unlooked().noted(&world.envs[0]).await?;
 
-    let ideal = World::new().await?;
+    let ideal = World::new(&facts).await?;
     for step in &taken {
         if !matches!(step, Step::Away(_)) {
-            ideal.take(*step, &keys).await?;
+            ideal.take(*step, &facts).await?;
             ideal.refresh().await?;
         }
     }
-    let wanted = ideal.settled(&keys).await?;
+    let wanted = ideal.settled(&facts).await?;
     ensure!(
         found == wanted,
-        "seed {seed}: {found:?}, and with the remote there {wanted:?}, after {taken:?} over {keys:?}"
+        "seed {seed}: {found:?}, and with the remote there {wanted:?}, after {taken:?} over {facts:?}"
     );
     let cell = world.branches[0].unlooked();
     ensure!(
@@ -313,12 +343,24 @@ async fn it_comes_to_what_an_online_device_would() -> Result<()> {
     for seed in [
         1038, 1060, 1163, 1166, 2012, 2096, 2126, 2162, 2165, 2182, 2186,
     ] {
-        noted += compare(seed, Remote::Whole).await?;
+        noted += compare(seed, Remote::Whole, Spelled::Apart).await?;
     }
     assert!(
         noted > 11,
         "too few saves were made without a look: {noted}"
     );
+    Ok(())
+}
+
+/// The same where two values of an entity are spelled the same.
+///
+/// The seeds are those of 300 at which a record that names a value by its hash
+/// alone comes to other facts.
+#[dialog_common::test]
+async fn it_comes_to_the_same_with_values_spelled_the_same() -> Result<()> {
+    for seed in [121, 155, 262] {
+        compare(seed, Remote::Whole, Spelled::Alike).await?;
+    }
     Ok(())
 }
 
@@ -330,7 +372,7 @@ async fn it_comes_to_what_an_online_device_would() -> Result<()> {
 async fn it_comes_to_the_same_where_a_part_turns_up_late() -> Result<()> {
     let mut aside = 0;
     for seed in [1022, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008] {
-        aside += compare(seed, Remote::Behind).await?;
+        aside += compare(seed, Remote::Behind, Spelled::Apart).await?;
     }
     assert!(aside > 1, "too few saves were set aside: {aside}");
     Ok(())
