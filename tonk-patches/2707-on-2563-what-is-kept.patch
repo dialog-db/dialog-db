@@ -1,0 +1,205 @@
+From c0c1aa59cf159c278344d09388a3d194ffc28eb3 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 09:50:33 +0000
+Subject: [PATCH] feat: who removes a waiting space is told what is kept, and
+ an unconfirmed account moves alone
+
+"Remove space" keeps the storage of a space that has a server and still waits.
+The hub says so now, after what it says of the removal.
+
+A pull that is refused as the account was never confirmed lets the branch move
+by itself: the server has served nobody of it, so there is no other device's
+move to miss, and the account has to open to be confirmed.
+
+A branch to read is looked for only while the server, the access or the pause
+is what a space waits for.
+
+Refs dialog-db/dialog-db#2676, dialog-db/dialog-db#2657
+---
+ .../library/profile/hub-discover/follow.js    |  8 ++--
+ rust/tonk-library/tests/standard_library.rs   |  1 +
+ rust/tonk-worker/src/router/query.rs          | 15 ++++--
+ rust/tonk-worker/src/router/repository.rs     | 46 +++++++++++--------
+ 4 files changed, 44 insertions(+), 26 deletions(-)
+
+diff --git a/rust/tonk-core/assets/library/profile/hub-discover/follow.js b/rust/tonk-core/assets/library/profile/hub-discover/follow.js
+index 5f22adf0..a60bfbb0 100644
+--- a/rust/tonk-core/assets/library/profile/hub-discover/follow.js
++++ b/rust/tonk-core/assets/library/profile/hub-discover/follow.js
+@@ -1,18 +1,20 @@
+ async (self, id, outcome, success, words) => {
++  const says = outcome === 'space-removal';
+   let reader;
+   const timer = setTimeout(() => reader?.cancel().catch(() => {}), 120000);
+   try {
+     reader = window.tonk.subscribe({
+       predicate: { with: {
+         status: { the: `xyz.tonk.${outcome}/status`, as: 'Text', cardinality: 'one' },
++        detail: { the: `xyz.tonk.${outcome}/detail`, as: 'Text', cardinality: 'one' },
+       } },
+-      terms: { this: id, status: { '?': { name: 'status' } } },
++      terms: { this: id, status: { '?': { name: 'status' } }, detail: { '?': { name: 'detail' } } },
+     }).getReader();
+     while (self.isConnected) {
+       const { value, done } = await reader.read();
+       if (done) return;
+-      const status = value.find(row => row.this === id)?.fields?.status;
+-      if (status === success) { self.receipt(words); return; }
++      const { status, detail } = value.find(row => row.this === id)?.fields ?? {};
++      if (status === success) { self.receipt(says && detail ? [...words, `· ${detail}`] : words); return; }
+       if (status === 'failed') return;
+     }
+   } catch (_) {
+diff --git a/rust/tonk-library/tests/standard_library.rs b/rust/tonk-library/tests/standard_library.rs
+index 6fbe268a..a54a9ad8 100644
+--- a/rust/tonk-library/tests/standard_library.rs
++++ b/rust/tonk-library/tests/standard_library.rs
+@@ -1781,6 +1781,7 @@ fn it_gives_a_receipt_in_the_spaces_line_after_a_change() {
+         "self.closest('hub-discover')?.follow?.(id, 'repository-rename', 'renamed',",
+         "self.closest('hub-discover')?.follow?.(id, 'space-removal', 'removed',",
+         "[action === 'leave' ? 'left' : 'deleted', name]",
++        "self.receipt(says && detail ? [...words, `· ${detail}`] : words)",
+     ] {
+         assert!(
+             PROFILE.contains(contract),
+diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
+index 04b6721c..3a7e6009 100644
+--- a/rust/tonk-worker/src/router/query.rs
++++ b/rust/tonk-worker/src/router/query.rs
+@@ -402,9 +402,9 @@ async fn tell(
+     told: &mut Option<(Waiting, Option<String>)>,
+     page: &tokio::sync::mpsc::UnboundedSender<Bytes>,
+ ) {
++    let shows = matches!(waits, Waiting::Server | Waiting::Proof | Waiting::Paused);
+     let reads = match target {
+-        QueryTarget::Profile { .. } => None,
+-        QueryTarget::Space { .. } => {
++        QueryTarget::Space { .. } if shows => {
+             let tonk = state.read().await.clone();
+             let aside = target.branch(&tonk);
+             let mut aside = std::pin::pin!(aside.read_aside(&tonk.operator));
+@@ -412,9 +412,13 @@ async fn tell(
+                 biased;
+                 aside = &mut aside => aside,
+                 _ = crate::sleep(FETCHING_QUIETLY) => {
+-                    // From a server out of reach nothing is fetched.
+-                    if told.is_none() && waits != Waiting::Server {
+-                        let _ = page.send(Bytes::from_static(FETCHING_FRAME));
++                    // From a server out of reach nothing is fetched. Another
++                    // page's try can hold this one up.
++                    if told.is_none() {
++                        let _ = page.send(Bytes::from_static(match waits {
++                            Waiting::Server => WAITING_FRAME,
++                            _ => FETCHING_FRAME,
++                        }));
+                     }
+                     aside.await
+                 }
+@@ -424,6 +428,7 @@ async fn tell(
+                 None
+             })
+         }
++        _ => None,
+     };
+     let says = Some((waits, reads));
+     if *told == says {
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 53060e45..67d49cb0 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -2914,23 +2914,30 @@ impl dialog_capability::Provider<tonk_schema::command::RemoveSpace> for crate::r
+                 );
+             }
+         }
+-        if let Err(error) = remove_space_inner(self.state(), &subject).await {
+-            log!("RemoveSpace '{}' failed: {}", subject, error);
+-            report_space_removal(
+-                self.state(),
+-                &receipt,
+-                "failed",
+-                "Couldn't remove this space. Try again.",
+-            )
+-            .await;
+-            Err(Failure::new("Couldn't remove this space. Try again."))
+-        } else {
+-            report_space_removal(self.state(), &receipt, "removed", "").await;
+-            Done::with(subject.this())
++        match remove_space_inner(self.state(), &subject).await {
++            Err(error) => {
++                log!("RemoveSpace '{}' failed: {}", subject, error);
++                report_space_removal(
++                    self.state(),
++                    &receipt,
++                    "failed",
++                    "Couldn't remove this space. Try again.",
++                )
++                .await;
++                Err(Failure::new("Couldn't remove this space. Try again."))
++            }
++            Ok(kept) => {
++                let detail = if kept { KEPT_UNSENT } else { "" };
++                report_space_removal(self.state(), &receipt, "removed", detail).await;
++                Done::with(subject.this())
++            }
+         }
+     }
+ }
+ 
++/// What a person is told of a space that was removed and whose storage stays.
++const KEPT_UNSENT: &str = "Anything you had not sent is kept on this device.";
++
+ async fn report_space_removal(
+     state: &AppState,
+     receipt: &dialog_corpus::Entity,
+@@ -2989,17 +2996,17 @@ async fn report_space_removal(
+ /// A space that still waits for the move to this release, and has a server,
+ /// keeps its storage: what was written there and not sent can't have been sent
+ /// by this release. Whoever joins it again here finds it, and it goes with the
+-/// move.
++/// move. `true` where it was kept so, which the person is told.
+ pub(crate) async fn remove_space_inner(
+     state: &AppState,
+     subject: &Did,
+-) -> Result<(), RepositoryError> {
++) -> Result<bool, RepositoryError> {
+     remove(state, subject, true).await
+ }
+ 
+ /// Remove a space as [`remove_space_inner`] does, with whatever is in it.
+ pub(crate) async fn erase_space(state: &AppState, subject: &Did) -> Result<(), RepositoryError> {
+-    remove(state, subject, false).await
++    remove(state, subject, false).await.map(drop)
+ }
+ 
+ /// Whether `subject` has a server and waits to be moved to this release. One
+@@ -3021,7 +3028,7 @@ async fn remove(
+     state: &AppState,
+     subject: &Did,
+     keeps_unsent: bool,
+-) -> Result<(), RepositoryError> {
++) -> Result<bool, RepositoryError> {
+     // Syncs hold no guard over the state across their round trips, so the
+     // write guards below no longer wait for one of this space to finish.
+     // Its gate does: closing it waits out every pull, push and sync of the
+@@ -3101,7 +3108,7 @@ async fn remove(
+         let _admission_mutation = tonk.admission.mutation(subject.repo_key());
+         tonk.reactor.evict(subject.repo_key());
+     }
+-    Ok(())
++    Ok(kept)
+ }
+ 
+ async fn require_real_space(tonk: &TonkState, subject: &Did) -> Result<(), TonkWorkerError> {
+@@ -9724,6 +9731,9 @@ mod tests {
+         assert!(!waits().await, "it has no server");
+         serve_out_of_reach(&state, &space).await;
+         assert!(waits().await);
++        let kept = super::remove_space_inner(&state, &space).await;
++        assert!(kept.expect("it is removed"), "it is said to be kept");
++        assert!(waits().await, "whoever joins again finds it as it was");
+     }
+ 
+     /// The self-replica (subject == profile) is refused: deleting the
+-- 
+2.43.0
+
