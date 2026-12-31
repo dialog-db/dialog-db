@@ -228,6 +228,28 @@ What this changes for you:
 
 Why: `(option ?x)` means one thing wherever it stands.
 
+### Breaking: `option` around a constant is refused
+
+[#2755](https://github.com/dialog-db/dialog-db/pull/2755), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+`option` marks a variable that may be missing. A constant can't be missing, so a
+text that says `(option "ad")` is refused, and told to write `"ad"`.
+
+What this changes for you:
+
+- It is refused with the new `Error::MarksConstant` wherever a text reads or
+  writes a fact: in a condition, under `unless`, in what a rule deduces, asserts,
+  retracts or sends, in a list and in a record, and in what a macro of the text
+  writes. Before, a head, a condition and an `assert` took it, and a list and a
+  record refused it as not supported yet.
+- A macro still says `(option ?note)` of its own variable, and a use that gives
+  `"oat"` for it writes `"oat"`. That now works in a list and in a record too,
+  where it was refused.
+- `(option _)` stays as it is, and so does `(option 1)` in a form that is data,
+  in a macro's pattern and in the markup of a view.
+
+Why: the mark said nothing there, and one place took it where another refused it.
+
 ### A key that says it is no text is refused
 
 [#2720](https://github.com/dialog-db/dialog-db/pull/2720).
@@ -26580,6 +26602,9 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **`(option …)` around a constant** (#2755). Nothing is rewritten, and no rule
+  gets another identity. A stored rule or macro that holds one loads and answers
+  as before: there it means the constant. Only writing it again is refused.
 - **A macro whose pattern says `(option …)` of a part** (#2750). Nothing is
   rewritten, and no rule gets another identity. A stored macro that says it of
   the last part of a call or a list, and marks the variable in what it writes,

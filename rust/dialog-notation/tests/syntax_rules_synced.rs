@@ -1093,6 +1093,52 @@ async fn it_sets_aside_a_stored_rule_that_marks_a_part_before_the_last() -> Resu
     Ok(())
 }
 
+/// A rule an earlier release or a peer stored may give `(option "k")`, which a
+/// text is refused for: it goes on giving that value, in a fact and in a list.
+/// A text checked form by form is refused for the one form that marks it.
+#[dialog_common::test]
+async fn it_uses_a_stored_rule_that_marks_a_constant() -> Result<()> {
+    let names = "(concept :app/nick :the demo.app/nick :as (option text))
+        (concept :app/any :the demo.app/any :as any)";
+    let mut rules = Vec::new();
+    for (word, fact) in [
+        ("app/k", "(?p :app/nick (option \"k\"))"),
+        ("app/ks", "(?p :app/any [1 (option \"k\")])"),
+    ] {
+        let rule = format!(
+            "(rule (deduce (?f :syntax-expansion* `(assert {fact}))) (?f :syntax-form `({word} ?p)))"
+        );
+        rules.push(stored(&tree(&rule)?, &[])?);
+    }
+    let (reader, branch) = replica(rules).await?;
+    let mut analyzer = Analyzer::new()?;
+    let text = format!("{names} (app/k person:1) (app/ks person:1)");
+    let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
+    assert!(checked.diagnostics().is_empty(), "{checked:?}");
+    assert_eq!(
+        held(&branch, "demo.app/nick", &reader).await?,
+        ["person:1 String(\"k\")"]
+    );
+    assert_eq!(held(&branch, "demo.app/any", &reader).await?.len(), 1);
+
+    let text = format!(
+        "{names} (assert (person:2 :app/nick (option \"z\"))) (app/k person:3) \
+         (assert (person:4 :app/nick \"y\"))"
+    );
+    let checked = check_forms(&analyzer, &branch, &text, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said]
+            if matches!(said.refusal, Some(Error::MarksConstant(..)))
+                && said.path.first() == Some(&Segment::Item(2))
+                && said.span.is_some()),
+        "{refusals:?}"
+    );
+    let stood = |step: &&Step| matches!(step, Step::Assert(_));
+    assert_eq!(checked.steps().iter().filter(stood).count(), 2);
+    Ok(())
+}
+
 /// Two stored rules that give a form different expansions are warned of until a
 /// document writes the approval the warning says, by the entities they are
 /// stored under. It syncs as they do, and one in the text itself counts.
