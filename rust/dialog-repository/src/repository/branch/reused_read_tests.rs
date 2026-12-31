@@ -345,10 +345,10 @@ async fn it_answers_by_the_facts_there_are_with_no_room_to_keep_what_it_read() -
 /// How many things there are.
 const MANY: usize = 20_000;
 
-/// What a replica that holds none of the tree waits for, one round trip after
-/// another, to go on from `begun` of [`MANY`] things to the one of `few` of the
+/// The round trips a replica that holds none of the tree waits for, one after
+/// another, and the blocks they bring, to go on from `begun` of [`MANY`] things to the one of `few` of the
 /// kind that each is linked with: `from` it to that, or from that to it.
-async fn trips(from: bool, few: usize, begun: usize) -> Result<usize> {
+async fn trips(from: bool, few: usize, begun: usize) -> Result<(usize, usize)> {
     let (this, link) = if from { ("y", "?z") } else { ("z", "?y") };
     let rules: [Rule; 2] = [
         ("way/on", vec![("thing/begun", "a", "?z")], vec![]),
@@ -391,26 +391,26 @@ async fn trips(from: bool, few: usize, begun: usize) -> Result<usize> {
     let read = source.select(every()?).perform(&env).try_vec();
     let (rows, trips) = env.rounds(Order::Together, read).await;
     assert_eq!(rows?.len(), 2 * begun, "each begun, and what it leads to");
-    Ok(trips.len())
+    Ok((trips.len(), trips.iter().sum()))
 }
 
 /// What is kept is read for no row in particular, and so may lie in blocks the
 /// plan does not read for any: all that lead to a thing, where a row asks for
-/// one. It is read only where the replica holds it, and a cold read waits for
-/// no more round trips than when each row was read by itself: where many link
-/// to few of the kind, and where few rows go on from there.
+/// one. It is read only where the replica holds it, so a cold read waits for no
+/// more round trips, and brings no more blocks, than when each row is read by
+/// itself, which is what is counted here.
 #[dialog_common::test]
 async fn it_waits_for_no_block_that_the_rows_do_not_ask_for() -> Result<()> {
     for (from, few, begun, most) in [
-        (true, 60, 300, 26),
-        (true, 1_000, 2, 0),
-        (false, 60, 300, 37),
-        (false, 1_000, 2, 0),
+        (true, 60, 300, (26, 26)),
+        (true, 1_000, 2, (10, 12)),
+        (false, 60, 300, (37, 79)),
+        (false, 1_000, 2, (13, 75)),
     ] {
-        let trips = trips(from, few, begun).await?;
+        let (trips, blocks) = trips(from, few, begun).await?;
         assert!(
-            trips <= most,
-            "{trips} for {begun} to {few}, from them: {from}"
+            trips <= most.0 && blocks <= most.1,
+            "{trips} trips and {blocks} blocks for {begun} to {few}, from them: {from}"
         );
     }
     Ok(())
