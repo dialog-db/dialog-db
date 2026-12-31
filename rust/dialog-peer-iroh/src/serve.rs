@@ -382,6 +382,12 @@ where
         &self,
         chain: &InvocationChain<dialog_varsig::AnySignature>,
     ) -> Result<(), Refusal> {
+        let (audience, subject) = (chain.invocation.audience(), chain.subject());
+        if audience != subject {
+            return Err(Refusal::Unauthorized(format!(
+                "the invocation is addressed to '{audience}', not to its subject '{subject}'"
+            )));
+        }
         let resolver = PerformingResolver::new(self.resolver.as_ref());
         let environment = Environment::new(chain.proof_store(), resolver, &*self.revocations);
         chain
