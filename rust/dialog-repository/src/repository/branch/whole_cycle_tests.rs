@@ -14,6 +14,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::attribute::statement::AttributeStatement;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::session::FactDetail;
 use dialog_query::types::Any;
 use dialog_query::{
     Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Premise, Proposition,
@@ -492,7 +493,8 @@ async fn pull_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 }
 
 /// A field that picks folds its relation, which a cycle through that
-/// relation cannot. A commit that closes the cycle is refused. From a peer,
+/// relation cannot. A commit that closes the cycle is refused, saying that it
+/// asks for the pick, which the rows of a cycle do not keep. From a peer,
 /// the rule that concludes the concept from itself is set
 /// aside and reported, and the concept answers one row, the claim picked of
 /// those stored and derived, as it does with no such rule.
@@ -528,8 +530,10 @@ async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         assert!(
             matches!(
                 &committed,
-                Err(CommitError::InvalidRule { rule: named, reason: RuleError::Closes { .. } })
-                    if *named == rule.this()
+                Err(CommitError::InvalidRule {
+                    rule: named,
+                    reason: RuleError::Unkept { asked: FactDetail::Pick, .. },
+                }) if *named == rule.this()
             ),
             "{pick}: {committed:?}"
         );

@@ -203,7 +203,8 @@ async fn refused<S: PeerSpace>(
 }
 
 /// Written here it is refused, with the relation and what its `unless`
-/// reads named, and nothing is written.
+/// reads named, and nothing is written. One no definition says is refused as
+/// that.
 async fn written_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -221,7 +222,11 @@ async fn written_scenario<S: PeerSpace>(
         )
         .await?;
         for (name, rule) in testing_itself(order)? {
-            refused(&branch, operator, &rule, name).await?;
+            if unsaid(&rule).is_some() {
+                assert_never_held(&branch, operator, &rule).await?;
+            } else {
+                refused(&branch, operator, &rule, name).await?;
+            }
             answers_as_held(&branch, operator, held, name).await?;
             assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
         }

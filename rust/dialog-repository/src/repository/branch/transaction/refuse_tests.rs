@@ -16,7 +16,8 @@ use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
 use dialog_corpus::{
-    Cardinality, Changes, Composite, Entity, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, Entity, Fact, Instruction, Selector, Statement as _,
+    Update as _, Value,
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
@@ -523,7 +524,7 @@ fn keyed_by_an_entity(rule: &Value) -> Result<Value> {
 }
 
 /// A rule and an effect whose named key says it is an entity (#2712), as a
-/// peer stores them: a commit writing such a body is refused as undecodable
+/// peer stores them: a commit writing such a body is refused as ill-typed
 /// and writes nothing. One that arrived is set aside and reported, and the
 /// relation it derives, the write it would fire on and every other read
 /// answer without it.
@@ -558,21 +559,37 @@ async fn it_sets_aside_a_rule_whose_key_says_it_is_an_entity() -> Result<()> {
         (induced.this(), induced.stored()),
     ];
 
-    for ((rule, body), mut peer) in rules.into_iter().zip(stored) {
+    for ((written_as, body), stored) in rules.into_iter().zip(stored) {
         let body = keyed_by_an_entity(&body)?;
+        // The name its body has: under another it would be no rule at all.
+        let rule = NamedDefinition::of(&body)?.entity().clone();
         let (operator, branch) = branch().await?;
         let refused = write(&branch, &operator, &rule, body.clone()).await;
         assert!(
             matches!(
                 &refused,
-                Err(CommitError::InvalidRule { rule: named, reason: RuleError::Undecodable { .. } })
+                Err(CommitError::InvalidRule { rule: named, reason: RuleError::IllTyped { .. } })
                     if *named == rule
             ),
             "{refused:?}"
         );
         assert_eq!(written(&branch, &operator).await?, (0, false));
 
-        // Its index entries as they were, and the other body.
+        // Its index entries as they were, under its name, and the other body.
+        let mut peer = Changes::from_iter(stored.into_iter().map(|instruction| {
+            let named = |mut fact: Fact| {
+                if fact.of == written_as {
+                    fact.of = rule.clone();
+                }
+                fact
+            };
+            match instruction {
+                Instruction::Assert(fact, cardinality) => {
+                    Instruction::Assert(named(fact), cardinality)
+                }
+                other => other,
+            }
+        }));
         peer.associate(
             "dialog.rule/source".parse()?,
             rule.clone(),

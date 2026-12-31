@@ -1491,7 +1491,7 @@ async fn it_names_an_older_rule_that_has_to_be_written_again() -> Result<()> {
         ),
         (
             older("deduce", layered("control:"), "doc/title")?,
-            "channel",
+            "control: is no layer",
         ),
         (
             older("deduce", layered("no:layer"), "doc/title")?,
