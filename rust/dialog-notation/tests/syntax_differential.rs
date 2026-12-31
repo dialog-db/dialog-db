@@ -1012,11 +1012,18 @@ const ONE_WAY_ACCEPTS: &str = "15. a rule one way accepts and the other refuses"
 /// lowered to.
 const WORDING: &str = "12. both refuse, in different words";
 
+/// Two rules that conclude one value of a relation from one form, stored
+/// in one commit: the rule whose entity sorts later gives the value
+/// (#2149), and the inversion lowers each rule to another rule, of another
+/// entity, so the two ways may keep different ones.
+const TIE_BY_ENTITY: &str = "16. two rules of one value stored together, told by their entities";
+
 /// The parts of the cases where the two ways differ today, each with
 /// its reason: the entry of `design/macros/engine-gaps.md` it belongs
 /// to. A case named whole is one whose rules the engine-alone lowering
 /// refuses and the inversion accepts. See the [module](self).
 const GAPS: &[(&str, &str)] = &[
+    ("own/one/two-rules-one-value/0", TIE_BY_ENTITY),
     ("own/keys/keyword-named-in-order/0", PAIRS_BY_PATTERN),
     ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
     ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),

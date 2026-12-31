@@ -67,10 +67,10 @@ All the forms in one source text are applied together. If one is refused, none i
 Three rules hold for every definition, and the steps below exist to keep them.
 
 - **A definition is named by what it means.** Its name is a hash of its canonical form. Variable names, the order of premises, a comment and an `@name` are no part of that. Two people who write the same rule have one rule.
-- **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica.
+- **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica. A definition has an age, as a fact has: the commit that first stored it. Storing it again does not make it younger, and every replica that holds it reads the same age.
 - **A type comes from the rule itself.** A variable has the type that the concepts it is read through give it, and no type at all if none does. What other rules a replica happens to hold does not change it. If two uses in one rule cannot agree, the rule is refused before anything is stored.
 
-A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts.
+A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts. The newest fact wins, whichever definition answers from it. Where two definitions answer from facts of the same age, the definition stored later gives the value, so a rule written to replace another is the one that is read, and of two stored in one commit the one whose name sorts later. A stored value wins over a concluded one of the same age. A pick, `(last ?v)`, `(max ?v)` or `(min ?v)`, does not ask which definition a value came from: between two of the same age and rank it goes by a hash of the value.
 
 ## The way down
 
