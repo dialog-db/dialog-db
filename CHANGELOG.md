@@ -806,6 +806,59 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
 
+### Breaking: a rule is stored as one, however many facts it deduces
+
+PULLREQUEST. It takes the place of [#2565](https://github.com/dialog-db/dialog-db/pull/2565), which no release has.
+
+A rule deduces its facts when every condition of its body holds, all of them,
+and otherwise none. It was meant to be stored as the one map it means,
+`(deduce {:when #{condition…} :assert #{fact…}})`, in every spelling. It was
+not: a rule with a `deduce` for each of two facts was stored as two rules, and
+so was the map where its facts took a value as different types.
+
+What this changes for you:
+
+- These are stored as one rule, of one name, in whatever order the facts stand:
+
+  ```clj
+  (rule (deduce (?t :a/b ?v)) (deduce (?t :a/c ?w)) condition…)
+  (rule (deduce (?t :a/b ?v :a/c ?w)) condition…)
+  (deduce {:when #{condition…} :assert #{(?t :a/b ?v) (?t :a/c ?w)}})
+  ```
+
+- `(uninstall rule:…)` takes all its facts away. To take one away, uninstall the
+  rule and write it again without that fact, as any rule is changed.
+- A variable has one type in the whole rule, taken from every use of it. A value
+  read as `any` and deduced as a `natural8` and as a `natural` is read as a
+  `natural8`, so the condition doesn't hold for 300 and neither fact is deduced.
+  Two rules, one for each fact, are each of their own.
+- Facts that take one variable as types no value has both of, a text and a
+  number, are refused where the rule is written.
+- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
+  another fact what they give in a rule of their own.
+- `(select (?def :syntax ?form))` gives such a rule as `(rule (deduce FACT)
+  (deduce FACT) condition…)`. It gave the primitive map. A pattern may name
+  several of its facts, `` `(rule (deduce (_ :a/b _)) (deduce (_ :a/c _)) ... _) ``,
+  which was refused.
+- Two `(rule …)` with the same conditions are two rules, as before.
+
+Why: a rule split into several has no one name to find, change or uninstall it
+by. A body stored apart from its facts would share it between rules too, and
+could be taken back while a fact that needs it stays; a rule stored whole is
+there or is not.
+
+#### Compatibility and migration
+
+- A rule that deduces several facts, each in a `deduce` of its own or of types
+  that differ, has another name than an unreleased build gave its parts. Those
+  parts stay in force under their own names: saving the text again puts the one
+  rule beside them. Uninstall them to be rid of them.
+- A rule of one fact, and one that writes, is stored as before. So is a rule of
+  0.5 that concludes a concept of several fields: `Branch::migrate` keeps it as
+  the one rule it is.
+- No new kind of rule is stored. An older release reads this one as it reads any
+  map of several facts.
+
 ### One `deduce` may conclude several relations of an entity
 
 [#2684](https://github.com/dialog-db/dialog-db/pull/2684).
@@ -815,13 +868,11 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 What this changes for you:
 
-- Both spellings are stored as the same rules, one for each relation, whichever is
-  written first. An `@name` is said of each, as before.
+- Both spellings are stored as the same rule, whichever relation is written
+  first.
 - A layer is said of one relation. `(deduce (?t :a/b ?v :a/c ?w :in :session))` is
   refused: write each in a `(deduce …)` of its own.
 - `(deduce FACT FACT)` stays refused, and the message shows the row.
-- A pattern of `:syntax` that holds such a row is refused, as one with several
-  `deduce`s is: each rule is stored by itself.
 - Nothing stored changes, and an older release reads what this one stores.
 
 Why: a fact names several relations wherever else it is written, in a question, a
@@ -2665,46 +2716,6 @@ What this changes for you:
 
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
-
-### Breaking: a `deduce` with several conclusions gives each its own rows
-
-[#2565](https://github.com/dialog-db/dialog-db/pull/2565), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
-
-`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
-reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
-Both conclusions were left with what the narrower type holds, so `:w/whole` had
-4 and not 300, and nothing said so.
-
-What this changes for you:
-
-- Each conclusion answers what a rule of it alone does, in either order and
-  whatever the body does with the value: compares it, joins by it or excludes it.
-  So does one beside a conclusion that writes a constant or another variable, or
-  that takes the value as one of the cases its concept lists.
-- Such a `deduce` is stored as a rule for each group of conclusions that are of
-  one body, as a `rule` with several `deduce`s is one for each. What is applied is
-  told as all of them, the comment above goes with each, and each is uninstalled
-  by its own entity.
-- Conclusions that take the value as an `integer` and as a `float`, or as a text
-  and as a number, are taken. They were refused. A conclusion that is refused
-  alone is refused beside others too, for the same reason.
-- A rule with one conclusion, one whose conclusions agree on the body, and a
-  rule that writes are as before.
-
-Why: a conclusion says what is true of a match. Another conclusion beside it is
-no reason for it to be true of fewer.
-
-#### Compatibility and migration
-
-- A `deduce` whose conclusions do not agree has other names than it had. The
-  others keep theirs. No new kind of rule is stored: each is the rule its
-  conclusions would be written alone.
-- One stored before stays in force under its own name and answers what it did.
-  Applied again from the same text, the new ones stand beside it, and together
-  they answer each conclusion's rows. Uninstall the old one to be rid of it.
-- `Branch::migrate` moves a rule stored by 0.5 as the one rule it is,
-  under the same entity on every replica. It does not read the notation, so it
-  makes no two of one.
 
 ### A page keeps what someone is typing when its host starts over
 
