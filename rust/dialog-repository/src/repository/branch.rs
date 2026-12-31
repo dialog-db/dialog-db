@@ -1002,6 +1002,15 @@ impl Branch {
             .collect()
     }
 
+    /// Whether this branch pulls from or pushes to a branch at a peer, one
+    /// that could not be resolved included.
+    pub(crate) fn has_remote(&self) -> bool {
+        let upstreams = self.upstreams();
+        upstreams
+            .iter()
+            .any(|upstream| !matches!(upstream, Upstream::Local { .. }))
+    }
+
     /// What this branch's tracking cell holds.
     pub(crate) fn tracked(&self) -> Tracking {
         self.tracking.content().unwrap_or_default()

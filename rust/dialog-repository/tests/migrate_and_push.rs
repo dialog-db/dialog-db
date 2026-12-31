@@ -681,6 +681,7 @@ mod remote {
     }
 
     struct Device {
+        peer: Peer<VolatileSpace>,
         session: Peer<VolatileSpace, Session>,
         branch: Branch,
         tracked: ConnectedBranch,
@@ -725,10 +726,25 @@ mod remote {
                 .perform(&session)
                 .await?;
             Ok(Self {
+                peer,
                 session,
                 branch,
                 tracked,
             })
+        }
+
+        /// It may write in the space from now on.
+        async fn may_write(&self) -> Result<()> {
+            let owner = Ed25519Signer::import(&[7; 32]).await?;
+            let owner: Repository<SignerCredential> = SignerCredential::from(owner).into();
+            let all = owner.access().claim(&owner).delegate(self.peer.did());
+            let grant = all.perform(&self.session).await?;
+            self.peer
+                .access()
+                .save(grant)
+                .perform(&self.session)
+                .await?;
+            Ok(())
         }
 
         async fn sync(&self) -> Result<(), SyncError> {
@@ -787,6 +803,129 @@ mod remote {
         assert!(!device.branch.needs_migration(&device.session).await?);
         device.writes("second").await?;
         assert_eq!(device.note().await?, [Value::String("second".into())]);
+        Ok(())
+    }
+
+    /// A branch that has a remote is not migrated without it by a plain
+    /// [`Branch::migrate`], which writes nothing here or there, whether the
+    /// remote answers or not. Where nothing is due there is nothing to refuse.
+    #[dialog_common::test]
+    async fn it_refuses_to_migrate_past_a_remote() -> Result<()> {
+        let shared = shared()?;
+        let device = Device::join(shared.path(), 1, May::Write).await?;
+        let (branch, session) = (&device.branch, &device.session);
+        branch.migrate().perform(session).await?;
+        let pull = branch.pull(Download::Everything);
+        pull.perform(session).await?;
+        let (head, before) = (branch.revision(), files(shared.path())?);
+        for reached in [true, false] {
+            let (site, away) = (shared.path().join("site"), shared.path().join("away"));
+            if !reached {
+                fs::rename(&site, &away)?;
+            }
+            let refused = branch.migrate().perform(session).await;
+            if !reached {
+                if site.exists() {
+                    fs::remove_dir_all(&site)?;
+                }
+                fs::rename(&away, &site)?;
+            }
+            assert!(
+                matches!(&refused, Err(CommitError::MigratesWithRemote { branch }) if branch == "main"),
+                "{refused:?}"
+            );
+            branch.refresh(session).await?;
+            assert_eq!(branch.revision(), head);
+            assert_eq!(files(shared.path())?, before);
+            device.waits().await?;
+        }
+
+        device.sync().await?;
+        let head = branch.revision();
+        let migrated = branch.migrate().perform(session).await?;
+        assert!(migrated.is_empty(), "{migrated:?}");
+        branch.refresh(session).await?;
+        assert_eq!(branch.revision(), head);
+        Ok(())
+    }
+
+    /// A device whose remote holds nothing of the branch and takes nothing, as
+    /// that of an account whose address is not confirmed yet, says that it is
+    /// alone, and saves on. Once the remote takes it, it is pushed as it is.
+    #[dialog_common::test]
+    async fn it_migrates_alone_what_its_remote_has_not_taken() -> Result<()> {
+        let shared = shared()?;
+        let device = Device::join(shared.path(), 1, May::Read).await?;
+        let (branch, session) = (&device.branch, &device.session);
+        let pull = branch.pull(Download::Everything);
+        pull.perform(session).await?;
+        branch
+            .unset_upstream(device.tracked.clone())
+            .perform(session)
+            .await?;
+        let origin = device.tracked.repository().clone();
+        let own = origin.branch("own").open().perform(session).await?;
+        branch.set_upstream(own.clone()).perform(session).await?;
+
+        let before = files(shared.path())?;
+        let refused = device.sync().await;
+        assert!(
+            matches!(
+                refused,
+                Err(SyncError::Push(PushError::Upload(
+                    UploadError::RemoteWrite(ArchiveError::Authorization(_))
+                )))
+            ),
+            "{refused:?}"
+        );
+        let refused = branch.migrate().perform(session).await;
+        assert!(
+            matches!(refused, Err(CommitError::MigratesWithRemote { .. })),
+            "{refused:?}"
+        );
+        device.waits().await?;
+
+        branch.migrate().alone().perform(session).await?;
+        branch.refresh(session).await?;
+        assert!(!branch.needs_migration(session).await?);
+        device.writes("second").await?;
+        assert_eq!(device.note().await?, [Value::String("second".into())]);
+        assert_eq!(files(shared.path())?, before, "nothing is sent");
+
+        device.may_write().await?;
+        branch.push().perform(session).await?;
+        assert_eq!(own.fetch().perform(session).await?, branch.revision());
+        Ok(())
+    }
+
+    /// A branch this release migrated, which comes back in the layout of an
+    /// earlier one, is laid out anew alone, and pulls and pushes after.
+    #[dialog_common::test]
+    async fn it_lays_a_migrated_branch_out_anew_alone() -> Result<()> {
+        let shared = shared()?;
+        let device = Device::join(shared.path(), 1, May::Write).await?;
+        let (branch, session) = (&device.branch, &device.session);
+        device.sync().await?;
+        device.writes("second").await?;
+        branch.rekey_storage(0).perform(session).await?;
+        branch.refresh(session).await?;
+        assert!(branch.needs_migration(session).await?);
+        let head = branch.revision();
+        let refused = branch.migrate().perform(session).await;
+        assert!(
+            matches!(refused, Err(CommitError::MigratesWithRemote { .. })),
+            "{refused:?}"
+        );
+        branch.refresh(session).await?;
+        assert_eq!(branch.revision(), head);
+
+        branch.migrate().alone().perform(session).await?;
+        branch.refresh(session).await?;
+        assert!(!branch.needs_migration(session).await?);
+        device.sync().await?;
+        let other = Device::join(shared.path(), 2, May::Write).await?;
+        other.sync().await?;
+        assert_eq!(other.note().await?, [Value::String("second".into())]);
         Ok(())
     }
 
