@@ -3187,7 +3187,7 @@ async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narro
 /// ?x)` or `(collect ?x)`, in a concept's field is refused at the check as
 /// `Error::Unfolded`, naming what a field takes: the set or the count of the
 /// values, or one elected. Nothing is kept of it. A `(list ?x)` says no order,
-/// and is refused with how a list is written.
+/// and is refused with the spread that says one.
 #[dialog_common::test]
 fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
     let folded = |word: &str| {
@@ -3198,7 +3198,7 @@ fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
     };
     let list = folded("list")?;
     assert!(
-        matches!(&list, Some(Error::Refused(why)) if why.contains("(?xs = (list {:of ?x :order ?at}))")),
+        matches!(&list, Some(Error::Refused(why)) if why.contains("[... {?at ?x}]")),
         "{list:?}"
     );
     for word in ["sum", "avg", "count-distinct", "collect"] {

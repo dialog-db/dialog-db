@@ -63,29 +63,25 @@ fn cases() -> Vec<(String, &'static str)> {
     let page = |markup: &str, more: &str| {
         format!("(view/html (?l :out/page {markup}) {NAME} {ITEMS} {more})")
     };
-    let list = "(?xs = (list {:of ?t :order ?at}))";
-    let by_name = "(?xs = (list {:of ?i :order [?t ?at]}))";
+    let by_name = "(?key = [?t ?at])";
     vec![
         // The whole value.
         (any("(count ?i)", ""), "3"),
-        (any("?n", "(?n = (count ?i))"), "3"),
         (any("(distinct ?t)", ""), r#"#{"a" "b"}"#),
-        (any("?s", "(?s = (distinct ?t))"), r#"#{"a" "b"}"#),
         (any("(max ?at)", ""), "2"),
         (any("(min ?at)", ""), "1"),
         (any("(min ?t :by ?at)", ""), r#""a""#),
-        (any("?xs", list), r#"["a" "b"]"#),
-        (any("?xs", by_name), "[i:2 i:1 i:3]"),
-        (any("[:row ... ?xs]", list), r#"[:row "a" "b"]"#),
+        (any("[... {?at ?t}]", ""), r#"["a" "b" "b"]"#),
+        (any("[... {?key ?i}]", by_name), "[i:2 i:1 i:3]"),
+        (any("[:row ... {?at ?t}]", ""), r#"[:row "a" "b" "b"]"#),
         (
-            any("?xs", "(?xs = (list {:of {:t ?t :i ?i} :order ?at}))"),
+            any("[... {?at {:t ?t :i ?i}}]", ""),
             r#"[{:i i:2 :t "a"} {:i i:1 :t "b"} {:i i:3 :t "b"}]"#,
         ),
         // Parts of a record.
         (n("(count ?i)", ""), "{:n 3}"),
-        (n("?n", "(?n = (count ?i))"), "{:n 3}"),
         (n("(distinct ?t)", ""), r#"{:n #{"a" "b"}}"#),
-        (n("?xs", list), r#"{:n ["a" "b"]}"#),
+        (n("[... {?at ?t}]", ""), r#"{:n ["a" "b" "b"]}"#),
         (n("[... {?at ?i}]", ""), "{:n [i:2 i:1 i:3]}"),
         (n("[... (distinct ?i)]", ""), "{:n [i:1 i:2 i:3]}"),
         (two("(count ?i)", "?name", ""), r#"{:m "One" :n 3}"#),
@@ -93,7 +89,7 @@ fn cases() -> Vec<(String, &'static str)> {
             two("(count ?i)", "(distinct ?t)", ""),
             r#"{:m #{"a" "b"} :n 3}"#,
         ),
-        (two("(count ?i)", "?xs", list), r#"{:m ["a" "b"] :n 3}"#),
+        (two("(count ?i)", "[... {?at ?t}]", ""), r#"{:m ["a" "b" "b"] :n 3}"#),
         (
             two("[... {?at ?i}]", "[... (distinct ?t)]", ""),
             r#"{:m ["a" "b"] :n [i:2 i:1 i:3]}"#,
@@ -190,8 +186,8 @@ fn cases() -> Vec<(String, &'static str)> {
             r#"{:html [:ul [:li "a"] [:li "b"]]}"#,
         ),
         (
-            page("[:ul ... ?xs]", "(?xs = (list {:of [:li ?t] :order ?at}))"),
-            r#"{:html [:ul [:li "a"] [:li "b"]]}"#,
+            page("[:ul ... {?at [:li ?t]}]", ""),
+            r#"{:html [:ul [:li "a"] [:li "b"] [:li "b"]]}"#,
         ),
         (
             page(

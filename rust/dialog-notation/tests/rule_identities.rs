@@ -93,9 +93,8 @@ use dialog_notation::{Analyzer, Step};
 const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
-                   (?row = [:li [:span ?status] ?title])
-                   (?rows = (list {:of ?row :order ?position}))}
-         :assert #{(?list :list/rows ?rows)}})
+                   (?row = [:li [:span ?status] ?title])}
+         :assert #{(?list :list/rows [... {?position ?row}])}})
 (concept :todo/remove :the app.todo/remove :as {:list entity :position text})
 (induce {:when    #{(_ :todo/remove! {:list ?list :position ?position})
                     (?list :list/item {?position ?todo})}

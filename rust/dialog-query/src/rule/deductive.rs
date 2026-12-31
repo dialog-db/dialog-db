@@ -205,8 +205,13 @@ impl DeductiveRule {
     }
 
     /// This rule as one an engine evaluates and no branch stores
-    /// ([`unstored`](Self::unstored)), whatever definition it has.
+    /// ([`unstored`](Self::unstored)), whatever definition it has. One that
+    /// gathers stays what its definition says: that alone says what it reads
+    /// what it gathers by.
     pub fn laid(mut self) -> Self {
+        if !self.steps().is_empty() {
+            return self;
+        }
         Arc::make_mut(&mut self.analysis).definition = None;
         self.identity = Memo::default();
         self

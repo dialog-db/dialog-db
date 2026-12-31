@@ -136,13 +136,11 @@ fn shapes() -> Vec<String> {
         of("{:name ?n :items [... (distinct [?n ?t])]}", ITEMS),
         // A count beside rows that show the item it reads the titles of.
         of("{:many (count ?t) :items [... (distinct [?t ?i])]}", ITEMS),
-        // A list a premise names, each pair in it once however many tags it is
+        // Titles in the order of a price, each item once however many tags it is
         // found by.
         of(
-            "{:titles ?x}",
-            &format!(
-                "{ITEMS} (?i :item/tag* _) (?i :item/price ?p) (?x = (list {{:of ?t :order ?p}}))"
-            ),
+            "{:titles [... {?p ?t}]}",
+            &format!("{ITEMS} (?i :item/tag* _) (?i :item/price ?p)"),
         ),
     ]
 }

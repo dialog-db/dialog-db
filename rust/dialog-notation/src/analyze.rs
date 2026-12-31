@@ -156,9 +156,11 @@ impl State {
                 }
                 let mut primitive = primitive.clone();
                 if let Some(folds) = phased.folds.get(&at) {
-                    // A select's are laid beside it. A rule is one record, and
-                    // what its premises fold is in it.
+                    // A select's are laid beside it, and so are those of what a
+                    // rule about syntax is lowered to, which no branch stores. A
+                    // rule is one record, and what its premises fold is in it.
                     let whole = !phased.laid.contains(&at)
+                        && !self.words.is_lowered()
                         && primitive.iter().all(crate::phase::compile::is_rule);
                     if whole {
                         let with = |form: &Syntax| crate::phase::compile::with_folds(form, folds);

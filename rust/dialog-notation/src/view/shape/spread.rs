@@ -254,7 +254,7 @@ impl Gather {
 
     /// The node of `(word ?x)` written where a value stands, where `tree`
     /// is one.
-    pub(crate) fn written(tree: &Syntax) -> Option<Syntax> {
+    fn written(tree: &Syntax) -> Option<Syntax> {
         let Syntax::Application(operator, operand) = tree else {
             return None;
         };

@@ -119,8 +119,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(concept :t/g :the xyz.t/g :as any) (concept :t/k :the xyz.t/k :as any) \
                  (concept :t/p :the xyz.t/p :as any) (concept :o/u :the xyz.o/u :as any) \
-                 (rule (deduce (?g :o/u ?vs)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v) \
-                  (?vs = (list {:of ?v :order ?k})))",
+                 (rule (deduce (?g :o/u [... {?k ?v}])) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
@@ -174,126 +173,81 @@ fn of_entries(value: &str, named: &str) -> String {
     )
 }
 
-/// A list a rule names is the finished set of its pairs, in order: a pair found
-/// through two matches is in it once, one title at two positions twice, and of
-/// two at one position both, in the order of their values. A spread of the same
-/// rows holds each entry's.
+/// A spread holds an item for each entry it is read of, in the order of the
+/// key: a title of two items twice, and an item at two positions twice. What an
+/// entry is found through besides, each tag of its item, adds none. It is there
+/// for a list with entries where nothing else names the list, and empty for one
+/// without where something does.
 #[dialog_common::test]
-async fn it_lists_each_pair_once_in_its_order() -> Result<()> {
-    for (value, named, listed) in [
-        (
-            "?xs",
-            "(?xs = (list {:of ?t :order ?at}))",
-            r#"["b" "c" "a" "a"]"#,
-        ),
-        (
-            "{:all ?xs}",
-            "(?xs = (list {:of ?t :order ?at}))",
-            r#"{:all ["b" "c" "a" "a"]}"#,
-        ),
-        (
-            "[0 ... ?xs]",
-            "(?xs = (list {:of ?t :order ?at}))",
-            r#"[0 "b" "c" "a" "a"]"#,
-        ),
-        (
-            "?xs",
-            "(?xs = (list {:of ?i :order [?at ?t]}))",
-            "[i:b i:d i:c i:a i:a]",
-        ),
-        (
-            "?xs",
-            "(?xs = (list {:of {:t ?t} :order ?t}))",
-            r#"[{:t "a"} {:t "b"} {:t "c"}]"#,
-        ),
+async fn it_spreads_an_item_for_each_entry() -> Result<()> {
+    let key = "(?key = [?at ?t])";
+    for (value, beside, listed) in [
         ("[... {?at ?t}]", "", r#"["b" "c" "b" "a" "a"]"#),
-        ("?n", "(?n = (count ?i))", "4"),
+        ("{:all [... {?at ?t}]}", "", r#"{:all ["b" "c" "b" "a" "a"]}"#),
+        ("[0 ... {?at ?t}]", "", r#"[0 "b" "c" "b" "a" "a"]"#),
+        ("[... {?at ?i}]", "", "[i:b i:c i:d i:a i:a]"),
+        ("[... {?key ?i}]", key, "[i:b i:d i:c i:a i:a]"),
+        ("{:n (count ?i)}", "", "{:n 4}"),
         (
-            "{:n ?n :all ?all}",
-            "(?n = (count ?t)) (?all = (distinct ?t))",
+            "{:n (count ?t) :all (distinct ?t)}",
+            "",
             r#"{:all #{"a" "b" "c"} :n 3}"#,
         ),
     ] {
-        let mut notebook = Notebook::open().await?;
-        let rule = of_entries(value, named);
-        notebook.submit(&format!("{ENTRIES} {rule}")).await?;
-        notebook.submit(HELD).await?;
-        let (rows, said) = notebook.submit("(select (?l :l/titles _))").await?;
-        assert_eq!(
-            rows,
-            [format!("(l:1 :l/titles {listed})")],
-            "{rule}: {said:?}"
-        );
+        for (named, of_none) in [("(?l :l/name _)", true), ("", false)] {
+            let mut notebook = Notebook::open().await?;
+            let rule = of_entries(value, beside).replace("(?l :l/name _)", named);
+            notebook.submit(&format!("{ENTRIES} {rule}")).await?;
+            notebook.submit(HELD).await?;
+            notebook.submit(r#"(assert (l:2 :l/name "none"))"#).await?;
+            let (rows, said) = notebook.submit("(select (?l :l/titles _))").await?;
+            assert_eq!(
+                rows.first().map(String::as_str),
+                Some(format!("(l:1 :l/titles {listed})").as_str()),
+                "{rule}: {said:?}"
+            );
+            assert_eq!(rows.len(), 1 + usize::from(of_none), "{rule}: {rows:?}");
+        }
     }
     Ok(())
 }
 
-/// A fold a rule names is stored as the one its head says, where a head can say
-/// it, and a list of the entities its rows are read of as the spread of them.
+/// An item that stands at two keys of a keyed collection is spread at each, and
+/// two at one key both stand there. A set of the same rows holds each once.
 #[dialog_common::test]
-fn it_stores_a_fold_named_as_the_one_in_place() -> Result<()> {
-    let stored = |rule: &str| -> Result<Vec<Value>> {
-        let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));
-        let said: Vec<_> = checked.refusals().map(|it| it.message.clone()).collect();
-        assert!(said.is_empty(), "{rule}: {said:?}");
-        let records = checked.steps().iter().flat_map(|step| match step {
-            Step::Deduce(rule) => vec![rule.stored()],
-            Step::Shaped(shaped) => shaped.stored.iter().map(|rule| rule.stored()).collect(),
-            _ => Vec::new(),
-        });
-        Ok(records.collect())
-    };
-    let listed = "(?xs = (list {:of ?e :order ?at}))";
-    for (named, in_place) in [
-        (
-            of_entries("?n", "(?n = (count ?i))"),
-            of_entries("(count ?i)", ""),
-        ),
-        (
-            of_entries("{:n ?n}", "(?n = (count ?i))"),
-            of_entries("{:n (count ?i)}", ""),
-        ),
-        (
-            of_entries("{:n ?n}", "(?n = (distinct ?i))"),
-            of_entries("{:n (distinct ?i)}", ""),
-        ),
-        (
-            of_entries("{:n ?xs}", listed),
-            of_entries("{:n [... {?at ?e}]}", ""),
-        ),
-    ] {
-        let named = stored(&named)?;
-        assert_eq!(named.len(), 1);
-        assert_eq!(named, stored(&in_place)?);
-    }
+async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :l/slot :the xyz.l.slot :as {keyword keyword})
+             (concept :l/all :the xyz.l/all :as {:list any :set any})
+             (rule (deduce (?l :l/all {:list [... {?k ?v}] :set [... (distinct ?v)]})) (?l :l/slot* {?k ?v}))
+             (assert (l:1 :l/slot* {:a :A})) (assert (l:1 :l/slot* {:a :B})) (assert (l:1 :l/slot* {:b :B}))",
+        )
+        .await?;
+    let (rows, said) = notebook.submit("(select (?l :l/all ?all))").await?;
+    assert_eq!(
+        rows,
+        ["(l:1 :l/all {:list [:A :B :B] :set [:A :B]})"],
+        "{said:?}"
+    );
     Ok(())
 }
 
-/// A list stands in no head, one without an order is none, and no premise reads
-/// what a fold gives.
+/// `list` is no word of a rule: each spelling of it is refused with the spread
+/// that says it. A set is not worked out beside `=`.
 #[dialog_common::test]
-fn it_refuses_a_list_out_of_its_place() -> Result<()> {
-    let named = "(?xs = (list {:of ?t :order ?at}))";
+fn it_refuses_a_list_with_the_spread_that_says_it() -> Result<()> {
+    let spread = "`[... {?at ?t}]`";
     for (value, beside, says) in [
-        ("(list ?t :by ?at)", "", named),
-        ("{:all (list ?t :by ?at)}", "", named),
-        ("[... (distinct (list ?t :by ?at))]", "", named),
-        ("(list {:of ?t :order ?at})", "", named),
-        ("(list ?t)", "", named),
-        ("?xs", "(?xs = (list ?t :by ?at))", named),
-        ("?xs", "(?xs = (list {:of ?t}))", "is no list"),
-        ("?xs", "(?xs = (list {:of ?t :order 1}))", "is no list"),
-        ("?xs", "(?xs = (list {:of ?t :order []}))", "is no list"),
-        (
-            "?n",
-            "(?xs = (list {:of ?t :order ?at})) (?xs length ?n)",
-            "only the head takes it",
-        ),
-        (
-            "?xs",
-            "(?xs = (count ?t)) (unless (?xs > 3))",
-            "only the head takes it",
-        ),
+        ("(list ?t :by ?at)", "", spread),
+        ("(list {?at ?t})", "", spread),
+        ("{:all (list {?at ?t})}", "", spread),
+        ("(list {:of ?t :order ?at})", "", spread),
+        ("(list ?t)", "", spread),
+        ("?xs", "(?xs = (list {?at ?t}))", spread),
+        ("?xs", "(?xs = (list {:of ?t :order ?at}))", spread),
+        ("?xs", "(?xs = (distinct ?t))", "beside `=`"),
     ] {
         let rule = of_entries(value, beside);
         let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));

@@ -135,7 +135,7 @@ pub struct Shaped {
     /// The parts, the root first.
     pub parts: Vec<Part>,
     /// One layer per part, the conditions of its level's query.
-    pub(crate) layers: Vec<Layer>,
+    layers: Vec<Layer>,
     /// The chains, each the parts down one line, as the mount takes
     /// them.
     chains: Vec<(Chain, Vec<usize>)>,
