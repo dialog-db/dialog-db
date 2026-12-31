@@ -6773,6 +6773,80 @@ async fn it_asks_the_same_of_an_entry_shown_by_its_key_alone() -> Result<()> {
     Ok(())
 }
 
+/// So it does inside a row of its own, whose key says which collection the entry
+/// is of.
+#[dialog_common::test]
+async fn it_asks_the_same_of_an_entry_at_its_key_inside_another_entry() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    let facts = r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/one e:0))
+        (assert (e:0 :s/log {"b" e:1})) (assert (e:1 :s/log {"c" e:2}))"#;
+    write(&mut notebook, facts).await?;
+    let view = r#"(view/html (?p :s/view ?view)
+        (?p :s/title _) (?p :s/one ?c) (?c :s/log {?k ?row})
+        (?row :s/log {?in ?a}) (?a :s/log {?deep ?b})
+        (?view = [:main ... {?k [:section
+          [:div ... (distinct [:p {:at ?in} [:ul ... {?deep [:li]}]])]
+          [:div ... (distinct [:p {:at ?in}])]]}]))"#;
+    let documents = [model::DOC, view];
+    let ask = "(select (page:1 :s/view {:html ?view}))";
+    let mut page = Page::new(&notebook, &documents, ask)?;
+    page.step(&notebook).await?;
+    let first = r#"<div><p at="c"><ul></ul></p></div>"#;
+    assert_eq!(
+        page.html(),
+        format!("<main><section>{first}<div></div></section></main>")
+    );
+    write(&mut notebook, r#"(assert (e:2 :s/log {"d" e:3}))"#).await?;
+    page.step(&notebook).await?;
+    let first = r#"<div><p at="c"><ul><li></li></ul></p></div>"#;
+    let second = r#"<div><p at="c"></p></div>"#;
+    assert_eq!(
+        page.html(),
+        format!("<main><section>{first}{second}</section></main>")
+    );
+    Ok(())
+}
+
+/// Two lists that go through one thing neither shows: the first has a row
+/// though the second is empty, also where a list inside its rows holds entries
+/// of that thing.
+#[dialog_common::test]
+async fn it_keeps_a_list_beside_an_empty_one_of_the_same_hidden_thing() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    let facts = r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))
+        (assert (e:1 :s/by e:2))"#;
+    write(&mut notebook, facts).await?;
+    let view = r#"(view/html (?p :s/view ?view)
+        (?p :s/title _) (?p :s/has* ?a) (?a :s/by ?by)
+        (?a :s/log {?k ?b}) (?b :s/name ?n) (?a :s/log {?at ?c})
+        (?view = [:main
+          [:div ... (distinct [:p {:of ?by} [:ul ... {?k [:li ?n]}]])]
+          [:ol ... {?at [:li {:of ?c}]}]]))"#;
+    let documents = [model::DOC, view];
+    let ask = "(select (page:1 :s/view {:html ?view}))";
+    let mut page = Page::new(&notebook, &documents, ask)?;
+    page.step(&notebook).await?;
+    assert_eq!(
+        page.html(),
+        r#"<main><div><p of="e:2"><ul></ul></p></div><ol></ol></main>"#
+    );
+    write(&mut notebook, r#"(assert (e:1 :s/log {"b" e:3}))"#).await?;
+    page.step(&notebook).await?;
+    assert_eq!(
+        page.html(),
+        r#"<main><div><p of="e:2"><ul></ul></p></div><ol></ol></main>"#
+    );
+    write(&mut notebook, r#"(assert (e:3 :s/name "x"))"#).await?;
+    page.step(&notebook).await?;
+    assert_eq!(
+        page.html(),
+        r#"<main><div><p of="e:2"><ul><li>x</li></ul></p></div><ol><li of="e:3"></li></ol></main>"#
+    );
+    Ok(())
+}
+
 /// What is said of a thing that no row of a list shows holds for that list too,
 /// where another list shows the thing.
 #[dialog_common::test]

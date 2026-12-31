@@ -371,7 +371,7 @@ async fn it_names_no_step_of_a_rule_that_would_act_for_good() -> Result<()> {
 async fn it_answers_prints_and_uninstalls_each() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, answer) in cases() {
-        let mut said = async || -> Result<Vec<String>> {
+        let said = async || -> Result<Vec<String>> {
             let mut said = Vec::new();
             let records = stored(&rule)?;
             let [(entity, _)] = records.as_slice() else {

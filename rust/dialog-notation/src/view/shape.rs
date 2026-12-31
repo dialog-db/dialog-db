@@ -357,7 +357,12 @@ pub enum ShapeError {
          say it by a condition of its own, `{line}` for those with one at least, or another \
          that names ?{free} for all of them"
     )]
-    Unrooted { free: String, line: String },
+    Unrooted {
+        /// Its name.
+        free: String,
+        /// The condition that says it apart.
+        line: String,
+    },
     /// A call whose pattern is not the shape of the callee's value, or
     /// whose subject is not the callee's.
     #[error(
@@ -2224,7 +2229,7 @@ impl Shaped {
     /// `premises`, each as the engine reads one. `required` are the
     /// variables that may have no value and are read required for the rows
     /// that show them ([`elided`]): no other part reads those premises.
-    pub fn new(
+    pub(crate) fn new(
         name: &str,
         subject: &Syntax,
         value: &Syntax,
@@ -4312,7 +4317,6 @@ fn told(
         parts,
         written,
         premises,
-        &read,
         &beside.placed,
         &introduced,
         &subject_names,
@@ -4586,13 +4590,13 @@ fn rooted(
     parts: &[Part],
     written: &[Syntax],
     premises: &[Syntax],
-    read: &[Vec<String>],
     placed: &BTreeSet<String>,
     introduced: &[Vec<String>],
     subject: &[String],
     given: &mut [ways::Reads],
 ) -> Result<(), ShapeError> {
     let is_branch = |part: usize| part > 0 && !spread::is_element(&written[part]);
+    let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     if !(1..parts.len()).any(is_branch) {
         return Ok(());
     }
@@ -4608,9 +4612,11 @@ fn rooted(
         if part.gather.is_none() {
             names.extend(given[at].tells.iter().cloned());
             // Of the entry too, where it shows no more than its key and that
-            // says which one it is.
-            let above = (0..=at).filter(|other| *other == at || above(parts, *other, at));
-            let known = above.flat_map(|other| &parts[other].holes).chain(subject);
+            // says which one it is, inside the rows it stands in.
+            let outer = (0..at).filter(|other| above(parts, *other, at));
+            let outer =
+                outer.flat_map(|other| parts[other].holes.iter().chain(&given[other].tells));
+            let known = outer.chain(&part.holes).chain(subject);
             let known = determined(&known.cloned().collect(), premises);
             let held = premises.iter().filter_map(entry).filter(|(_, key)| {
                 at > 0 && !key.is_empty() && key.iter().all(|key| part.holes.contains(key))
@@ -4637,7 +4643,7 @@ fn rooted(
         }
     }
     let branches = Branches {
-        read,
+        read: &read,
         binds: &binds,
     };
     let shown = parts.iter().flat_map(|part| &part.holes);
