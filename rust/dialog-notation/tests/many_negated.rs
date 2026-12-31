@@ -472,7 +472,7 @@ async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Resu
                 let value = values[arranged / values.len().pow(at) % values.len()];
                 document += &format!("(assert (p:{at} {relation} {value}))\n");
                 if value != "q:0" {
-                    kept.insert(format!("(p:{at} {relation} {value})"));
+                    kept.insert(format!("[p:{at} {value}]"));
                 }
             }
             asked.push((relation, kept));

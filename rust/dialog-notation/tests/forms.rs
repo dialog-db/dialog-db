@@ -365,14 +365,10 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
     Ok(())
 }
 
-/// A select's first fact is read as well as reported, beside the facts
-/// after it: two reads of one subject answer the rows both hold, and
-/// writing the report again as a premise answers the same. Before, the
-/// report was no premise, so `(select (?i :grocery/name ?n) (?i
-/// :grocery/count ?c))` was refused at check, "the report holds ?n,
-/// which no premise binds".
+/// Each fact among a select's conditions is read: two reads of one subject
+/// answer the rows both hold, and one written twice answers the same.
 #[dialog_common::test]
-async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<()> {
+async fn it_reads_every_fact_among_a_selects_conditions() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(

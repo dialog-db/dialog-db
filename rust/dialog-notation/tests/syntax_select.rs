@@ -223,8 +223,8 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
 async fn a_select_beside_one_of_its_expansions_answers_its_own() -> Result<()> {
     let either = "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/over ?t))";
     let done = "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/done true))";
-    let over = TITLES[..3].to_vec();
-    let only = vec![TITLES[0], TITLES[2]];
+    let over = ROWS[..3].to_vec();
+    let only = vec![ROWS[0], ROWS[2]];
     let distinct = |answers: Vec<Vec<String>>| {
         let mut seen = Vec::new();
         for rows in answers {

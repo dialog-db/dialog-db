@@ -68,19 +68,19 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
     let mut notebook = notebook().await?;
     let mut wrong = Vec::new();
     for select in [
-        "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?n)))",
-        "(select {:p ?p :x ?x} (?p :a/t ?x) (?p :a/n (option ?y)))",
-        "(select {:p ?p :title ?title} (?p :a/t ?title) (?p :a/n (option ?count)))",
-        "(select {:p ?p :n ?n} (?p :a/t ?n) (?p :a/n (option ?t)))",
-        "(select {:p ?p :n ?n} (?p :a/t ?n) (?p :a/n (option ?m)))",
-        "(select {:p ?p :r1 ?r1} (?p :a/t ?r1) (?p :a/n (option ?r0)))",
-        "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/b (option ?b)))",
-        "(select {:p ?p :b ?b} (?p :a/t ?b) (?p :a/n (option ?n)) (?p :a/b (option ?t)))",
+        "(select [?p ?t] (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(select [?p ?x] (?p :a/t ?x) (?p :a/n (option ?y)))",
+        "(select [?p ?title] (?p :a/t ?title) (?p :a/n (option ?count)))",
+        "(select [?p ?n] (?p :a/t ?n) (?p :a/n (option ?t)))",
+        "(select [?p ?n] (?p :a/t ?n) (?p :a/n (option ?m)))",
+        "(select [?p ?r1] (?p :a/t ?r1) (?p :a/n (option ?r0)))",
+        "(select [?p ?t] (?p :a/t ?t) (?p :a/b (option ?b)))",
+        "(select [?p ?b] (?p :a/t ?b) (?p :a/n (option ?n)) (?p :a/b (option ?t)))",
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
         rows.sort();
         if said.iter().any(|said| said.refusal.is_some())
-            || rows != [r#"{:p z:1 :b "one"}"#, r#"{:p z:2 :b "two"}"#]
+            || rows != [r#"[z:1 "one"]"#, r#"[z:2 "two"]"#]
         {
             wrong.push(format!("{select}: {rows:?} {said:?}"));
         }

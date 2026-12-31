@@ -519,12 +519,15 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
             "(select [?p ?y] (?p :df/v ?y) (?q :a/n ?y))",
             set(&["f:1", "f:3"]),
         ),
-        ("(select [?y] (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
+        ("(select [n:2 ?y] (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
         ("(select [?q ?y] (?q :a/i ?y) (?p :df/v ?y))", set(&["i:1"])),
         ("(select [?p ?y] (?p :df/v ?y) (?q :a/i ?y))", set(&["f:1"])),
-        ("(select [?y] (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
+        ("(select [z:9 ?y] (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
         ("(select [?p ?y] (?p :df/v ?y) (z:9 :dn/v ?y))", set(&[])),
-        ("(select [?y] (z:9 :a/n ?y) (?p :di/v ?y))", set(&["z:9"])),
+        (
+            "(select [z:9 ?y] (z:9 :a/n ?y) (?p :di/v ?y))",
+            set(&["z:9"]),
+        ),
         (
             "(select [?q ?y] (?q :a/n ?y) (?p :dm/v* ?y))",
             set(&["n:1", "n:3"]),

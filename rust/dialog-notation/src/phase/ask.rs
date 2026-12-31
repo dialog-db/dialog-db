@@ -294,11 +294,9 @@ fn lowered(
         operand.items.insert(1, first);
     }
     let first = &operand.items[0];
-    // A select asking a supplied formula (`syntax-read`, `syntax-expand`)
-    // cannot store its shape as a `concept` (Dialog-DB refuses a stored
-    // rule holding a supplied formula), so an undeclared single-relation
-    // fact head `(?c :cell/form {:at ?n …})` projects the row from what
-    // the premises bind.
+    // A head's row is of what the premises bind. So is the row of a fact that
+    // finds stored forms by a pattern, `(?def :syntax `(app/x ?y))`: it is read
+    // by a supplied formula, which no stored rule may hold.
     let mut projected = if answered {
         super::answer::row(tree, asks_supplied(&operand.items[1..]))
     } else if asks_supplied(&operand.items[1..])
@@ -459,12 +457,8 @@ fn lowered(
     }
     let read_from = usize::from(projected.is_some());
     let mut read = asking.premises(&operand.items, read_from, &Path::new(), Side::Holds)?;
-    // A select reports its first part. A fact of several relations asked
-    // on its own reports each relation and reads them all. A fact
-    // reported beside other premises is read too, as every other fact of
-    // a select is: `(select (?b :board/name ?n) (?b :board/score* ?x))`
-    // reads both and reports the name, and writing the report again as a
-    // premise reads it once more, which answers the same.
+    // A select of one fact reports it, each relation of it where it is of
+    // several, and reads them all.
     if let Some(report) = projected {
         // The head asked, the first of its kind, gives the form reported.
         let stored = super::keyword(crate::supplied::STORED);

@@ -369,7 +369,7 @@ async fn it_keeps_subscriptions_of_one_fold_side_by_side() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook.submit(FACTS).await?;
     let one = notebook.select("(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/name ?n))")?;
-    let two = notebook.select("(select {:s ?s :m (max ?x)} (?s :c/name ?y) (?s :c/v* ?x))")?;
+    let two = notebook.select("(select {:t ?s :m (max ?x)} (?s :c/name ?y) (?s :c/v* ?x))")?;
     let least = notebook.select("(select {:t ?t :m (min ?v)} (?t :c/v* ?v) (?t :c/name ?n))")?;
     ensure!(named(&one)? == named(&two)?, "one fold");
     ensure!(named(&one)? != named(&least)?, "two folds");

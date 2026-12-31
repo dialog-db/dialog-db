@@ -383,7 +383,7 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
         );
     }
     let absent = desk
-        .submit("(select {:def ?def :fact ?fact} (?def :found/absent ?fact) (?def :syntax `(rule (unless ?fact) ... _)))")
+        .submit("(select {:def ?def :fact ?fact} (?def :syntax `(rule (unless ?fact) ... _)))")
         .await?;
     assert_eq!(absent.len(), 3, "{absent:?}");
     assert!(

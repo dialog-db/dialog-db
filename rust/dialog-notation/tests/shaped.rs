@@ -226,9 +226,9 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
                 notebook.submit(&format!("{HELD} {rules}")).await?;
                 notebook.submit(FACTS).await?;
                 let (rows, _) = notebook.submit(&select).await?;
-                let of = |subject: &str| rows.iter().find(|row| row.starts_with(subject));
+                let of = |subject: &str| rows.iter().find(|row| row.contains(subject));
                 assert_eq!(rows.len(), 2, "{rules} {select}: {rows:?}");
-                let (Some(two), Some(none)) = (of("(x:1 "), of("(x:3 ")) else {
+                let (Some(two), Some(none)) = (of("x:1"), of("x:3")) else {
                     panic!("{rules} {select}: {rows:?}");
                 };
                 let (found, empty) = match word {

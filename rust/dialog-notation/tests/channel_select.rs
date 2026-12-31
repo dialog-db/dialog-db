@@ -59,11 +59,11 @@ const FOUND: &[(&str, &str)] = &[
     ("(select (?i :g/up ?n))", r#"(item:3 :g/up "Bread")"#),
     (
         "(select {:i ?i :n ?n} (?i :g/name ?n :in LAYER) (unless (?i :g/name _ :in :channel)))",
-        r#"(item:3 :g/name "Bread")"#,
+        r#"{:i item:3 :n "Bread"}"#,
     ),
     (
         "(select {:i ?i :n ?n} (?i :g/name ?n :in LAYER) (unless (?i :g/name! _)))",
-        r#"(item:3 :g/name "Bread")"#,
+        r#"{:i item:3 :n "Bread"}"#,
     ),
     ("(select (?i :g/quiet ?n))", r#"(item:3 :g/quiet "Bread")"#),
 ];

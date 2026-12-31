@@ -361,7 +361,7 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
                     .iter()
                     .find(|(at, _)| at == subject)
                     .expect("a subject of the facts");
-                format!("({subject} :c/u {{:v {value}}})")
+                format!("{{:p {subject} :v {value}}}")
             })
             .collect()
     };
@@ -376,11 +376,11 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
         ),
         (
             "(select {:p ?p} (?p :c/u {:v 0.1}) (?q :a/f2 ?w))",
-            x(&["x:2"]),
+            vec!["{:p x:2}".to_string()],
         ),
         (
             "(select {:p ?p} (?p :c/u {:v _}) (?p :a/any 0.5))",
-            x(&["x:4"]),
+            vec!["{:p x:4}".to_string()],
         ),
         (
             "(select {:p ?p :v ?v} (?p :c/u {:v ?v}) (?q :c/u {:v ?v}))",

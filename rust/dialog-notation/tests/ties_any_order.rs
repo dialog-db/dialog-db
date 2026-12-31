@@ -70,6 +70,11 @@ fn fold(out: &str) -> String {
     format!("(rule (deduce (?c :out/{out} (max ?n))) %)")
 }
 
+/// A rule writing `?n` into `:out/<out>`, its premises at `%`.
+fn conclude(out: &str) -> String {
+    format!("(rule (deduce (?c :out/{out} ?n)) %)")
+}
+
 /// A view whose button sends `?n` to `:send/<out>`.
 fn send(out: &str) -> String {
     format!(
@@ -285,9 +290,9 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
         ("t", "(?c :c/t ?a)", "float"),
         ("i", "(?c :c/f ?a)", "float"),
     ] {
-        for form in [fold(out), send(out)] {
+        for form in [conclude(out), send(out)] {
             let write = match form.starts_with("(rule") {
-                true => format!("(?c :out/{out} (max ?n))"),
+                true => format!("(?c :out/{out} ?n)"),
                 false => format!(":onclick (:send/{out}! {{:x ?n}})"),
             };
             // A rule none of whose rows could hold is refused for that first.

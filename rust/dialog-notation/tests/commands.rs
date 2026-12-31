@@ -714,12 +714,8 @@ async fn derived(notebook: &mut Notebook, payload: &str) -> Result<(String, Stri
     let [row] = found.as_slice() else {
         anyhow::bail!("{payload}: {found:?}");
     };
-    let parts: Vec<&str> = row
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .split_whitespace()
-        .collect();
-    Ok((parts[2].to_string(), parts[0].to_string()))
+    let parts: Vec<&str> = row.trim_matches(['[', ']']).split_whitespace().collect();
+    Ok((parts[1].to_string(), parts[0].to_string()))
 }
 
 /// The todo list end to end: its data asserted, two `:todo/create!` with

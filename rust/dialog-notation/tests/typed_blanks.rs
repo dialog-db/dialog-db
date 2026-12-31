@@ -65,7 +65,7 @@ async fn rows(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
 fn entities(rows: &[String]) -> Vec<&str> {
     let mut found: Vec<&str> = rows
         .iter()
-        .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next())
+        .filter_map(|row| row.trim_matches(['(', '[', ']']).split(' ').next())
         .collect();
     found.sort_unstable();
     found.dedup();
@@ -91,9 +91,14 @@ async fn it_answers_a_typed_blank_wherever_it_is_written() -> Result<()> {
     for (fact, expected) in TYPED {
         let variable = named(fact);
         for after in ["", " (?x :m/b* ?v)"] {
-            let blank = rows(&mut notebook, &asking(&format!("{fact}{after}"))).await?;
+            // Beside another premise a select says what to show.
+            let asking = |fact: &str| match after {
+                "" => format!("(select {fact})"),
+                _ => format!("(select [?x] {fact}{after})"),
+            };
+            let blank = rows(&mut notebook, &asking(fact)).await?;
             assert_eq!(entities(&blank), expected, "{fact}{after}");
-            let written = rows(&mut notebook, &asking(&format!("{variable}{after}"))).await?;
+            let written = rows(&mut notebook, &asking(&variable)).await?;
             assert_eq!(blank, written, "{fact}{after} beside {variable}{after}");
         }
         let second = rows(

@@ -1088,7 +1088,8 @@ impl Query {
     /// `unless` as negations. A view lowers onto these, never onto the
     /// rule read back. Third, the variable of the premises the entity a
     /// row is about is, to ask them with as `this`; `None` where the
-    /// query's entity is a constant.
+    /// query's entity is a constant, or where a select says its answers
+    /// with a record or a list, which are about no entity.
     #[cfg(feature = "inspect")]
     pub fn premised(&self) -> Premised {
         self.premised_by()

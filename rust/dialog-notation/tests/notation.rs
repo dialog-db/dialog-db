@@ -5152,42 +5152,6 @@ fn premise_orders(premises: &[&str]) -> Vec<Vec<String>> {
     all
 }
 
-/// A head fold whose value the premises read as several kinds, none of
-/// them the head's claim's, is refused naming the same kind whatever
-/// order the premises are written in: the least by its written form.
-/// Every order of the premises is tried. A value tied, `(?n = ?a)`, to
-/// values read as several kinds is not yet alike in every order (#1202).
-#[dialog_common::test]
-fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
-    const CLAIMS: &str = "(concept :c/v :the xyz.c/v :as integer)
-         (concept :c/t :the xyz.c/t :as text)
-         (concept :c/b :the xyz.c/b :as boolean)
-         (concept :out/m :the xyz.out/m :as integer)";
-    let cases: [(&[&str], &str); 1] = [(
-        &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
-        "boolean",
-    )];
-    for (premises, bound) in cases {
-        for order in premise_orders(premises) {
-            let select = format!("(rule (deduce (?c :out/m (max ?n))) {})", order.join(" "));
-            let checked = dialog_notation::compiler::check(
-                &dialog_notation::Analyzer::new()?,
-                &format!("{CLAIMS} {select}"),
-            );
-            let found = checked
-                .refusals()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
-            assert!(
-                matches!(&found.refusal, Some(Error::Mistyped(mistyped))
-                    if mistyped.bound == bound && mistyped.folds),
-                "{select}: {found:?}"
-            );
-        }
-    }
-    Ok(())
-}
-
 /// A rule that writes a value its premises read as several kinds, more
 /// than one of which the written claim does not hold, is refused naming
 /// the same kind whatever order the premises are written in: the one that

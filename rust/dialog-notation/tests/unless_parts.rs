@@ -130,7 +130,7 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
                 }
                 // The same read in a select, of one value of `?v` at a time.
                 for (at, value) in VALUES.iter().enumerate() {
-                    let ask = format!("(select (c:1 :c/x* ?x) (c:{at} :c/v* ?v)");
+                    let ask = format!("(select [?x] (c:1 :c/x* ?x) (c:{at} :c/v* ?v)");
                     let mut counts = Vec::new();
                     for more in [
                         String::new(),

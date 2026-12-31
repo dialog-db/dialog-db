@@ -443,10 +443,10 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                             vec![(format!("(select [?c ?l] (?c :c/l ?l) {body})"), None)];
                         asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));
                         // An optional read first is no select yet (#1124).
-                        // A greatest read first is that of the select's rows.
+                        // Nor does a count beside one say of which entities.
                         let first = order[0].starts_with("(?c :c/")
                             && !order[0].contains("option")
-                            && !order[0].contains("(max");
+                            && !(optional && order[0].contains("(count"));
                         if first {
                             asked.push((asking(&body), None));
                         }

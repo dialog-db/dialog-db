@@ -10,7 +10,7 @@ use dialog_notation::Error;
 
 #[path = "support/asking.rs"]
 mod asking;
-use asking::asking;
+use asking::{as_facts, asking};
 
 #[path = "support/session.rs"]
 mod session;
@@ -151,7 +151,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     let (rows, _) = notebook
         .submit(&asking(&format!("{read} (text ?n)")))
         .await?;
-    assert_eq!(rows, [bob]);
+    assert_eq!(as_facts(rows), [bob]);
     // The record says which entity it is of.
     let (rows, _) = notebook
         .submit("(select {:p ?p} (?p :app/name _) (?p :app/card {:nick _}))")
@@ -249,9 +249,11 @@ async fn it_gives_a_row_with_the_value_or_with_none() -> Result<()> {
     let (rows, _) = notebook.submit(&asking(read)).await?;
     assert_eq!(rows, [ada, bob]);
     let (rows, _) = notebook
-        .submit(&asking(&format!("{read} (text ?n)")))
+        .submit(&format!(
+            "(select [?p ?name ?n] (?p :app/name ?name) {read} (text ?n))"
+        ))
         .await?;
-    assert_eq!(rows, [bob]);
+    assert_eq!(rows, [r#"[person:bob "Bob" "B"]"#]);
     let (rows, _) = notebook
         .submit(&format!(
             "(rule (deduce (?p :app/shown ?n)) {read} (text ?n))\n(select (?p :app/shown ?n))"

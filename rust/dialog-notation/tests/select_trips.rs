@@ -335,8 +335,9 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
     Ok(())
 }
 
-/// A select that gathers waits for the trips, and asks for the blocks, of one
-/// that shows the rows it gathers over: what it gathers is computed from them.
+/// A select that gathers waits for the trips of one that shows the rows it
+/// gathers over: what it gathers is computed from them. A list of rows asks for
+/// a block more in each layer, beside the others.
 #[tokio::test(start_paused = true)]
 async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -346,17 +347,20 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
         "{:t ?t :most (max ?x)}",
         "{:t ?t :many (count ?x) :all (distinct ?y)}",
         "{:most (max ?x)}",
-        "[... {?t ?x}]",
+        "[... {?y [?t ?x]}]",
     ]
     .map(|head| format!("(select {head} {premises})"));
     for layers in [1, 3] {
         let costs = costs(&texts, layers).await?;
-        let read = |cost: &Cost| (cost.trips, cost.requests);
         for (text, cost) in texts.iter().zip(&costs) {
             // Seen with `--nocapture`.
-            println!("{layers} layers: {:?} {text}", read(cost));
+            println!("{layers} layers: {}/{} {text}", cost.trips, cost.requests);
             assert!(!cost.answers[0].is_empty(), "{text}");
-            assert_eq!(read(cost), read(&costs[0]), "{layers} layers: {text}");
+            assert_eq!(cost.trips, costs[0].trips, "{layers} layers: {text}");
+            assert!(
+                cost.requests <= costs[0].requests + layers as u64,
+                "{layers} layers: {text}"
+            );
         }
     }
     Ok(())

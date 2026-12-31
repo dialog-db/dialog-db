@@ -5,7 +5,9 @@
 //!
 //! ```clj
 //! (concept :app/nick :the demo.app/nick :as (option text))
-//! (select (?p :app/name ?name) (?p :app/nick (option ?nick)))
+//! (select {:name ?name :nick (option ?nick)}
+//!   (?p :app/name ?name)
+//!   (?p :app/nick (option ?nick)))
 //! ```
 //!
 //! A member of a record that its claim types `(option …)` is read so too,

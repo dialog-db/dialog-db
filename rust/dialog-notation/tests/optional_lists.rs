@@ -992,7 +992,7 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
     for (text, found) in [
         // What the error says to write.
         (
-            read("?all) (?all collection-member {:a (text ?x)}"),
+            "(select [?l] (?l :list/all ?all) (?all collection-member {:a (text ?x)}))".into(),
             vec!["l:1", "l:3"],
         ),
         (read("[{:a (text _)}]"), vec!["l:1"]),
