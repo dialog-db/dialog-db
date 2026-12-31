@@ -488,7 +488,7 @@ fn claims(at: usize, tree: &Syntax, walks: &Walks) -> Vec<Syntax> {
 }
 
 /// The entity of the claim `tree` takes back, `(uninstall concept:…)`, where it does.
-fn retracted_claim(tree: &Syntax) -> Option<String> {
+pub(crate) fn retracted_claim(tree: &Syntax) -> Option<String> {
     let retracts = matches!(tree.applies(), Some(UNINSTALL | crate::compile::UNRULED));
     let [Syntax::Constant(dialog_corpus::Value::Entity(of))] =
         tree.operand().filter(|_| retracts)?.items.as_slice()
@@ -515,37 +515,22 @@ fn declare_with(
             }
         }
     }
-    // A claim that a later line of the document takes back, and none claims again
-    // after that, gives way to one it could not stand beside: a document may
-    // keep every line it ever had.
-    let taken: Vec<(usize, String)> = trees
-        .iter()
-        .enumerate()
-        .filter_map(|(at, tree)| Some((at, retracted_claim(tree)?)))
-        .collect();
-    let goes = |at: usize, claim: &Claim| {
-        let of = claim.refers();
-        let last = taken.iter().filter(|(_, taken)| *taken == of);
-        let last = last.map(|(at, _)| *at).max();
-        let again = |last: usize| {
-            read.iter()
-                .any(|(other, claim)| *other > last && claim.refers() == of)
-        };
-        last.is_some_and(|last| last > at && !again(last))
-    };
-    let gives_way = |(at, claim): &(usize, Claim)| {
-        goes(*at, claim)
-            && read.iter().any(|(other, beside)| {
+    // A claim the document takes back as well, wherever, gives way to one it
+    // could not stand beside: a document may keep every line it ever had.
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
+    let goes = |claim: &Claim| retracted.contains(&claim.refers());
+    let gives_way = |(_, claim): &(usize, Claim)| {
+        goes(claim)
+            && read.iter().any(|(_, beside)| {
                 super::claim::bare(&beside.name) == super::claim::bare(&claim.name)
                     && overlaps(&beside.value, &claim.value)
-                    && !goes(*other, beside)
+                    && !goes(beside)
             })
     };
     let (gone, read): (Vec<_>, Vec<_>) = read.iter().cloned().partition(gives_way);
     // Each claim is held against every other the document has of its name, and
     // refused alike wherever it stands. A name two of them leave open means
     // neither.
-    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
     let mut named: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
     for (_, claim) in &read {
         relations.claim_here(&claim.name);

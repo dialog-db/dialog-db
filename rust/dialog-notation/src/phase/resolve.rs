@@ -212,6 +212,14 @@ pub(crate) fn resolve_whole(
             if core.kind.once() {
                 super::subject::settle(&mut resolved.primitive, core)?;
             }
+            // What a rule deduces is stored nowhere, so it has no place to say.
+            if judged == Judged::Whole && core.kind != Kind::Deduce {
+                let unplaced = core.assert.iter().filter_map(|member| {
+                    let error = super::core::unplaced(&member.form)?;
+                    Some((member.written(&[]), error))
+                });
+                Refusals::gathered(unplaced.collect())?;
+            }
             Ok(resolved)
         })
         .map_err(|refusals| refusals.said(&|error| given.said(error)))
@@ -419,12 +427,37 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         }
     }
     refused.extend(judged);
+    if refused.is_empty() && judge == Judged::Whole {
+        refused.extend(several(core, &primitive));
+    }
     Refusals::gathered(refused)?;
     Ok(Resolved {
         primitive,
         uses,
         warnings: unmet(core, relations),
     })
+}
+
+/// The facts of `core`, resolved as `primitive`, that give a relation several
+/// values under a name with no star ([`super::compile::several`]).
+fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
+    // What cannot be read is refused where it is compiled.
+    let Ok(several) = super::compile::several(primitive) else {
+        return Vec::new();
+    };
+    let parts = |at: usize| fact_parts(&core.assert[at].form);
+    let value = |at: usize| core.assert[at].written(&[Segment::Item(1)]);
+    let starred = several.starred.into_iter().filter_map(|(at, hole)| {
+        let (_, relation, _) = parts(at)?;
+        let error = Error::SeveralWritten(relation.to_string(), hole);
+        Some((value(at), error))
+    });
+    let constants = several.constants.into_iter().filter_map(|(before, at)| {
+        let ((_, relation, one), (_, _, two)) = (parts(before)?, parts(at)?);
+        let error = Error::TwoWritten(relation.to_string(), one.to_string(), two.to_string());
+        Some((value(at), error))
+    });
+    starred.chain(constants).collect()
 }
 
 /// What is wrong with the parts of `core` taken together, each of its

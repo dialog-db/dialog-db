@@ -2447,11 +2447,10 @@ impl Relations {
     /// are named sorted, so the refusal is the same whichever of them came
     /// first.
     ///
-    /// Of those that stand, a claim made before the document is taken back by a
-    /// line anywhere in it. One the document makes again stands after such a line
-    /// unless the line is below it, which is said of it apart; so is a claim that
-    /// one of `retracted`, the entities the document retracts, takes back above
-    /// where it is made.
+    /// Of those that stand, one made before the document is taken back by a line
+    /// in it or before it. One the document makes again is by a line in it alone,
+    /// which is said of it apart; so is one that `retracted`, the entities the
+    /// document retracts, names.
     pub(crate) fn conflicting(
         &self,
         claim: &Claim,
@@ -3245,6 +3244,12 @@ impl Relations {
             .cloned()
             .collect();
         of.iter().for_each(|claim| self.leave(claim));
+    }
+
+    /// Whether `claim` is held, as it is or declared again.
+    pub(crate) fn holds(&self, claim: &Claim) -> bool {
+        let known = self.claims.get(&claim.name);
+        known.is_some_and(|known| known.iter().any(|known| known.is_again(claim)))
     }
 
     fn leave(&mut self, supplied: &Claim) {

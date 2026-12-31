@@ -274,7 +274,9 @@ A command is written without an entity, and a fact always has one. Dialog derive
 (?invocation :grocery/toggle {:item item:3} :in :channel)
 ```
 
-The layer is no part of it. That is why [adding](./commands.md#adding-an-item) could use the command's entity for the new item, and why the same `add` on two devices gave [one butter](./sharing.md#two-people-one-list).
+A fact written without an entity has to say where it goes, by a `!` or an `:in`. `(assert (:grocery/toggle {:item item:3}))` says neither and is an error: with the `!` forgotten it would be stored for good, and toggle nothing.
+
+The layer is no part of the entity. That is why [adding](./commands.md#adding-an-item) could use the command's entity for the new item, and why the same `add` on two devices gave [one butter](./sharing.md#two-people-one-list).
 
 ## The forms so far
 

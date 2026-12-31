@@ -54,14 +54,14 @@ impl<'a> Approvals<'a> {
         }
     }
 
-    /// These, with what `forms` assert and without what they retract, the
-    /// last word on two rules standing: a text is applied whole, so an
+    /// These, with what `forms` assert and without what they retract and do
+    /// not assert, in whatever order: a text is applied whole, so an
     /// approval stands with the rules and the forms written beside it. A
     /// relation is an approval by what `kept` says it is kept under.
     pub(super) fn beside(mut self, forms: &[Syntax], kept: &Kept) -> Approvals<'a> {
         for form in forms {
             for (pair, stands) in approves(form, kept) {
-                self.written.insert(pair, stands);
+                *self.written.entry(pair).or_default() |= stands;
             }
         }
         self

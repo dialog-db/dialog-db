@@ -27,10 +27,10 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
         .submit(
             "(concept :n/v :the xyz.n/v :as integer)
              (concept :n/w :the xyz.n/w :as integer)
-             (assert (x:1 :n/v 3))
-             (assert (x:1 :n/v 4))",
+             (assert (x:1 :n/v 3))",
         )
         .await?;
+    notebook.submit("(assert (x:1 :n/v 4))").await?;
     let read = "(select (?x :n/v ?v))";
     assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
     notebook
