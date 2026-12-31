@@ -31,6 +31,23 @@ What this changes for you:
 
 Why: it is a tool of our own tests. Sapling refused a guest kernel for it.
 
+### A tag calls a rule about syntax
+
+[#2607](https://github.com/dialog-db/dialog-db/pull/2607), for [#2555](https://github.com/dialog-db/dialog-db/issues/2555).
+
+A document can write `#shop/cents 315` for `(shop/cents 315)`. Where
+several forms touch after a tag, each gives the call one argument.
+
+**What this changes for you:**
+
+- Applications can give a tag a meaning by defining the corresponding
+  syntax rule. Quotes keep the call as data.
+- Older readers still need the call spelling in a document. The stored
+  rule is the same for either spelling.
+
+**Why:** A library can give its users a short spelling for a value or a
+template without installing a reader on every device.
+
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
