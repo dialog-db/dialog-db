@@ -67,9 +67,9 @@ use dialog_repository::spaces;
 use dialog_repository::{Branch, BranchReference};
 use dialog_ucan::{Parameters, Scope, Ucan, UcanDelegation};
 use dialog_ucan_core::subject::Subject as UcanSubject;
-use dialog_ucan_core::{DelegationBuilder, DelegationChain};
+use dialog_ucan_core::{Delegation, DelegationBuilder, DelegationChain};
 use dialog_varsig::eddsa::Ed25519Signature;
-use dialog_varsig::{Did, Principal as _, Signer as _, Verifier as _};
+use dialog_varsig::{AnySignature, Did, Principal as _, Signer as _, Verifier as _};
 
 /// A write a session asked for: sessions read the peer's space and write
 /// nothing to it.
@@ -897,22 +897,56 @@ async fn rehold<S: PeerSpace>(
         let held = held::Held::revealed(old, &principal, &held).await?;
         held::hand_over(branch, &held, new, peer).await?;
     }
+    // What an earlier attempt recorded for the new one before it stopped may
+    // still be delegated to the old one. A holder's delegation is the last of
+    // it that goes, so what is not delegated to it is done with.
+    for delegation in peer.issued_to(&old.did).await.map_err(unavailable)? {
+        let Some(principal) = last_link(&delegation).map(|link| link.issuer().clone()) else {
+            continue;
+        };
+        let held = secrets::held_principal(branch, &principal, peer)
+            .await
+            .map_err(unavailable)?;
+        if held.is_some_and(|held| held.to == *new) {
+            held::forget(branch, &principal, &old.did, peer).await?;
+        }
+    }
     Ok(())
+}
+
+/// The link of `delegation` nearest to who it is for.
+fn last_link(delegation: &UcanDelegation) -> Option<&Delegation<AnySignature>> {
+    delegation.chain().proofs().last()
 }
 
 /// Have the principal `signer` is the key of delegate its authority to
 /// `owner`, and retain the delegation where the peer proves from. A
 /// principal that holds no grant is its own authority, as a space is, and
 /// delegates itself. One that holds grants, as an invite does, delegates
-/// each on with the chain proving it: space → … → invite → owner.
+/// each on with the chain proving it: space → … → invite → owner. What
+/// `delegated`, its delegations to `owner` so far, passes on already is not
+/// delegated again.
 async fn reissue<S: PeerSpace, M: Mode>(
     signer: &Ed25519Signer,
     owner: &Did,
+    delegated: &[UcanDelegation],
     peer: &Peer<S, M>,
 ) -> Result<Vec<UcanDelegation>, CredentialError> {
     let principal = signer.did();
     let grants = peer.issued_to(&principal).await.map_err(unavailable)?;
     if grants.is_empty() {
+        let whole = |link: &Delegation<AnySignature>| {
+            *link.subject() == UcanSubject::Specific(principal.clone())
+                && link.command().0.is_empty()
+                && link.policy().is_empty()
+                && link.expiration().is_none()
+        };
+        if let Some(already) = delegated
+            .iter()
+            .find(|one| last_link(one).is_some_and(whole))
+        {
+            return Ok(vec![already.clone()]);
+        }
         let delegation = DelegationBuilder::new()
             .issuer(Signer::from(signer.clone()))
             .audience(owner)
@@ -931,6 +965,19 @@ async fn reissue<S: PeerSpace, M: Mode>(
             .map(|(_, granted)| granted)
             .next()
             .ok_or_else(|| unopened("a delegation with no certificate"))?;
+        let passes_on = |link: &Delegation<AnySignature>| {
+            link.subject() == granted.subject()
+                && link.command() == granted.command()
+                && link.policy() == granted.policy()
+                && link.expiration() == granted.expiration()
+        };
+        if let Some(already) = delegated
+            .iter()
+            .find(|one| last_link(one).is_some_and(passes_on))
+        {
+            issued.push(already.clone());
+            continue;
+        }
         let scope = Scope {
             subject: granted.subject().clone(),
             command: granted.command().clone(),
@@ -1234,7 +1281,7 @@ impl<S: PeerSpace> Peer<S, Local> {
             .await
             .map_err(unavailable)?;
         let signer = Ed25519Signer::import(&seed).await.map_err(unavailable)?;
-        reissue(&signer, &persona, self).await?;
+        reissue(&signer, &persona, &[], self).await?;
         Ok(())
     }
 }
