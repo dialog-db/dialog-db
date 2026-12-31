@@ -1732,7 +1732,8 @@ pub enum Error {
     #[error(
         "{0} holds ?{1}, which no premise binds to markup: a view's head holds its markup, \
          `(view/html (?p :todo/page [:main …]) premise…)`, or a variable one `=` among its \
-         premises binds to it, `(?{1} = [:main …])`, outside any `unless`"
+         premises binds to it, `(?{1} = [:main …])`, or another view's, read as \
+         `(?p :todo/list ?{1})`, outside any `unless`"
     )]
     Unmarked(String, String),
     /// A variable bound by `=` to a list written out that holds another
