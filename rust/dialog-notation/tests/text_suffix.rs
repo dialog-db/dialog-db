@@ -58,3 +58,50 @@ async fn it_ends_a_name_with_what_tells_its_key_apart() -> Result<()> {
     );
     Ok(())
 }
+
+/// A length is read of a field of any type of number. One that counts nothing,
+/// below zero or with a fraction, gives no ending.
+#[dialog_common::test]
+async fn it_takes_a_length_of_every_type_of_number() -> Result<()> {
+    for (kind, written) in [
+        ("natural", "2"),
+        ("integer", "2"),
+        ("float", "2.0"),
+        ("any", "2"),
+    ] {
+        let mut notebook = Notebook::open_with(renderers()).await?;
+        notebook
+            .submit(&format!(
+                r#"
+(concept :key/text :the app.key/text :as text)
+(concept :key/keep :the app.key/keep :as {kind})
+(concept :key/end :the app.key/end :as text)
+(assert (k:1 :key/text "abcdé" :key/keep {written}))
+(rule (deduce (?k :key/end ?end))
+  (?k :key/text ?text) (?k :key/keep ?length)
+  ({{:of ?text :length ?length}} text-suffix ?end))"#
+            ))
+            .await?;
+        let (rows, _) = notebook.submitted("(select (?k :key/end ?end))").await?;
+        assert_eq!(rows, ["(k:1 :key/end \"dé\")"], "{kind}");
+    }
+    for (kind, written) in [("integer", "-1"), ("float", "2.5"), ("float", "-2.0")] {
+        let mut notebook = Notebook::open_with(renderers()).await?;
+        notebook
+            .submit(&format!(
+                r#"
+(concept :key/text :the app.key/text :as text)
+(concept :key/keep :the app.key/keep :as {kind})
+(assert (k:1 :key/text "abcdé" :key/keep {written}))"#
+            ))
+            .await?;
+        let (rows, _) = notebook
+            .submitted(
+                "(select (?k :key/text ?text) (?k :key/keep ?length) \
+                 ({:of ?text :length ?length} text-suffix ?end))",
+            )
+            .await?;
+        assert!(rows.is_empty(), "{kind} {written}: {rows:?}");
+    }
+    Ok(())
+}

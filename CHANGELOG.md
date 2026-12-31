@@ -823,7 +823,8 @@ long keys the shortest ending that tells it from the others.
 What this changes for you:
 
 - `({:of ?key :length 4} text-suffix ?end)` binds `?end` to the last four
-  characters of `?key`, or to all of it where it has no more.
+  characters of `?key`, or to all of it where it has no more. The length is a
+  number of any type; one below zero or with a fraction gives no ending.
 - `({:of ?key :with ?other} text-common-suffix-length ?n)` binds `?n` to a
   natural, `0` where the last characters differ.
 - Both count characters (Unicode scalar values), so neither cuts one in half.

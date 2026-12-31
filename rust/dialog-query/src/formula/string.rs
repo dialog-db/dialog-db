@@ -4,7 +4,9 @@
 //! concatenation, length calculation, case conversion, and basic string processing.
 
 pub use crate::Formula;
+use crate::corpus::Value;
 use crate::formula::Input;
+use crate::formula::number::{Number, Numeric};
 
 /// Concatenate formula that joins two strings
 #[derive(Debug, Clone, Formula)]
@@ -127,23 +129,29 @@ impl Like {
 ///
 /// A character is a Unicode scalar value, as [`CommonSuffixLength`] counts
 /// them. [`Length`] counts bytes, so the two agree on ASCII text alone.
+///
+/// The length is a number of any type: `2` and `2.0` keep two characters. No
+/// rows for one that counts nothing, below zero or with a fraction.
 #[derive(Debug, Clone, Formula)]
-pub struct Suffix {
+pub struct Suffix<N: Number = Numeric> {
     /// The text to cut
     pub of: String,
     /// How many characters to keep, from the end
-    pub length: u128,
+    pub length: N,
     /// The last `length` characters of `of`
     #[output]
     pub is: String,
 }
 
-impl Suffix {
+impl<N: Number> Suffix<N> {
     /// Cut `of` to its last `length` characters
-    pub fn compute(input: Input<Self>) -> Vec<Self> {
+    pub fn compute(input: SuffixInput<N>) -> Vec<Self> {
+        let Some(length) = counted(input.length.clone()) else {
+            return vec![];
+        };
         let count = input.of.chars().count();
         // A length past what a text can have keeps all of it.
-        let keep = usize::try_from(input.length).unwrap_or(usize::MAX);
+        let keep = usize::try_from(length).unwrap_or(usize::MAX);
         let skip = count.saturating_sub(keep);
         let start = input
             .of
@@ -151,11 +159,24 @@ impl Suffix {
             .nth(skip)
             .map_or(input.of.len(), |(at, _)| at);
         vec![Suffix {
-            of: input.of.clone(),
-            length: input.length,
             is: input.of[start..].to_string(),
+            of: input.of,
+            length: input.length,
         }]
     }
+}
+
+/// `number` as how many there are of something: `None` below zero, and where
+/// it has a fraction.
+fn counted<N: Number>(number: N) -> Option<u128> {
+    let value: Value = number.clone().into();
+    if let Value::UnsignedInt(count) = value {
+        return Some(count);
+    }
+    let whole = number.floor()?;
+    value
+        .same_number(&Value::SignedInt(whole))
+        .then(|| u128::try_from(whole).ok())?
 }
 
 /// Common suffix length formula: the number of characters at the end
