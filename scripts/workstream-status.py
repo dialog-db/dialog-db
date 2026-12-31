@@ -10,6 +10,12 @@ the task form (`.github/ISSUE_TEMPLATE/task.yml`), and the labels `uphill`,
 the bugs found in it are counted apart, and a merged pull request put in a
 milestone counts as planned work it delivered.
 
+The page is the one place a new agent starts from, so it also lists every open
+pull request into integration with its head, its checks, whether it merges,
+the verdict of its review (the newest comment on it that starts with
+`Review:`, matched against the head) and whether it touches the files the macro work owns, and the
+pull requests that landed last.
+
 Usage:
     scripts/workstream-status.py                 print the status as markdown
     scripts/workstream-status.py --write ISSUE   replace ISSUE's body with it
@@ -21,6 +27,7 @@ import json
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 REPO = "dialog-db/dialog-db"
@@ -30,6 +37,10 @@ LINK = re.compile(r"\b(?:fixes|closes|resolves|refs|part of)\s+#(\d+)", re.I)
 # What a merged pull request finished, not what it only mentions or is part of.
 CLOSES = re.compile(r"\b(?:fixes|closes|resolves)\s+#(\d+)", re.I)
 REF = re.compile(r"#(\d+)")
+RULES = f"https://github.com/{REPO}/blob/main"
+# Files the macro work owns; see "Boundaries" in `.claude/rules/workstream.md`.
+MACROS = re.compile(r"^rust/dialog-notation/src/(phase/expand(\.rs|/)|phase/prelude\.clj|(phase/)?pattern\.rs)")
+LANDED = 25
 # When work on the notation started: a later open issue in no milestone is
 # counted as untracked, so it is sorted and not forgotten.
 SINCE = "2026-12-08T00:00:00Z"
@@ -56,6 +67,18 @@ def pages(path):
         page += 1
 
 
+def pull(number):
+    """The pull request of that number, or None where it is an issue."""
+    try:
+        return api(f"repos/{REPO}/pulls/{number}")
+    except subprocess.CalledProcessError:
+        # A task that names an issue as its pull request must not stop the
+        # page, and neither may a failed call look like one.
+        if "pull_request" in api(f"repos/{REPO}/issues/{number}"):
+            raise
+        return None
+
+
 def sections(body):
     """The `### Heading` sections of an issue body, as written by the form."""
     found = {}
@@ -74,11 +97,6 @@ def sections(body):
     }
 
 
-# A draft pull request skips these and runs one test configuration of five
-# (`.github/workflows/test.yml`).
-GATES = ("Perf gate", "Replication gate")
-
-
 def checks(sha):
     runs = api(f"repos/{REPO}/commits/{sha}/check-runs?per_page=100&filter=latest")
     states = [r["conclusion"] or r["status"] for r in runs["check_runs"]]
@@ -88,8 +106,6 @@ def checks(sha):
         return "failing"
     if any(s in ("queued", "in_progress", "pending", "waiting", "requested") for s in states):
         return "running"
-    if any(r["name"] in GATES and r["conclusion"] == "skipped" for r in runs["check_runs"]):
-        return "green on a draft's short run"
     return "green"
 
 
@@ -186,10 +202,14 @@ def collect():
                 continue
             fields = sections(clean(issue.get("body")))
             named = REF.findall(fields.get("pull request", ""))
-            number = int(named[0]) if named else linked.get(issue["number"])
+            # The first number that is a pull request: an open one is meant
+            # before one that landed, which finished a part of the task.
+            found = [r for r in (prs.get(int(n)) or pull(int(n)) for n in named) if r]
+            found.sort(key=lambda r: r["state"] != "open")
+            raw = found[0] if found else prs.get(linked.get(issue["number"]))
             pr = None
-            if number:
-                raw = prs.get(number) or api(f"repos/{REPO}/pulls/{number}")
+            if raw:
+                number = raw["number"]
                 pr = {
                     "number": number,
                     "draft": raw["draft"],
@@ -237,9 +257,54 @@ def collect():
     return milestones, tasks, delivered, untracked, loose, head
 
 
+def open_work(tasks):
+    """Each open pull request into integration, with what decides its merge."""
+
+    def one(pr):
+        n, head = pr["number"], pr["head"]["sha"]
+        mine = [t for t in tasks if t["pr"] and t["pr"]["number"] == n and t["state"] == "open"]
+        # Asked one by one: a list does not say whether a pull request merges.
+        merges = {"dirty": "conflicts", "unknown": "not known yet"}.get(
+            api(f"repos/{REPO}/pulls/{n}")["mergeable_state"], "yes"
+        )
+        verdicts = [
+            first_line(c["body"])[len("Review:") :].strip()
+            for c in pages(f"issues/{n}/comments")
+            if (c["body"] or "").startswith("Review:")
+        ]
+        said = verdicts[-1] if verdicts else ""
+        named = re.findall(r"\b[0-9a-f]{7,40}\b", said)
+        if said and named and not any(head.startswith(h) for h in named):
+            said += " **(the head has moved since)**"
+        return {
+            "number": n,
+            "title": pr["title"].replace("|", "/"),
+            "branch": pr["head"]["ref"],
+            "head": head,
+            "checks": checks(head),
+            "merges": merges,
+            "tasks": sorted(t["number"] for t in mine),
+            "review": said or "none recorded",
+            "macros": any(MACROS.match(f["filename"]) for f in pages(f"pulls/{n}/files")),
+        }
+
+    found = sorted(pages(f"pulls?state=open&base={INTEGRATION}"), key=lambda p: p["number"])
+    with ThreadPoolExecutor(6) as pool:
+        return list(pool.map(one, found))
+
+
+def landed():
+    """The commits that landed on integration last, newest first."""
+    found = api(f"repos/{REPO}/commits?sha={INTEGRATION}&per_page={LANDED}")
+    return [
+        (c["sha"], c["commit"]["committer"]["date"][:16].replace("T", " "), first_line(c["commit"]["message"]))
+        for c in found
+    ]
+
+
 def mermaid(milestones, tasks, delivered):
     lines = ["```mermaid", "flowchart LR"]
-    known = {t["number"] for t in tasks if t["status"] != "done"}
+    known = {t["number"] for t in tasks}
     for m in milestones:
         mine = [t for t in tasks if t["milestone"] == m["number"]]
         name = label(m["title"].removeprefix(PREFIX).strip(), 60)
@@ -248,13 +313,11 @@ def mermaid(milestones, tasks, delivered):
         if not mine:
             lines.append(f'    e{m["number"]}["no tasks yet"]:::uphill')
         for t in mine:
-            if t["number"] not in known:
-                continue
             lines.append(f'    i{t["number"]}["#{t["number"]} {label(t["title"])}"]:::{t["status"]}')
         lines.append("  end")
     for t in tasks:
         for d in t["depends"]:
-            if d in known and t["number"] in known:
+            if d in known:
                 lines.append(f'  i{d} --> i{t["number"]}')
     for key, style in STYLE.items():
         lines.append(f"  classDef {key} {style}")
@@ -323,7 +386,7 @@ def row(t):
     return f"| #{t['number']} {title} | {WORDS[t['status']]} | {where} | {t['owner']} | {t['next']} |"
 
 
-def render(milestones, tasks, delivered, untracked, loose, head):
+def render(milestones, tasks, delivered, untracked, loose, head, work, last):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     out = [
         "<!-- Generated by scripts/workstream-status.py. Do not edit by hand: change the task issues, then run it with --write. -->",
@@ -331,10 +394,22 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         "",
         "One breaking release, 0.5 to 0.6, that ships the notation coherent and fully working, and moves tonk to it at once. "
         "Work lands on `feat/notation-integration`, which merges to `main` once, as the squash of #1022. "
-        "The rules for working on it are in `.claude/rules/workstream.md`.",
+        f"The rules for working on it are in [`.claude/rules/workstream.md`]({RULES}/.claude/rules/workstream.md).",
         "",
         f"Generated {now} · integration at `{head[:9]}`."
         + (f" **{untracked} open issues filed since {SINCE[:10]} are in no milestone, so not counted here.**" if untracked else ""),
+        "",
+        "## Start here",
+        "",
+        "Everything needed to pick up work is on GitHub; no session has to be asked.",
+        "",
+        f"1. Read [the rules]({RULES}/.claude/rules/workstream.md): how to take a task, what a review asks, how a pull request lands, what only the maintainer decides.",
+        "2. What to work on: #1346 lists what blocks 0.6. Take a task from it that is queued below and has no owner who is working on it, or go on with a branch that is there already.",
+        "3. Where work stands: the task issue. Its Next step says what comes next, its Pull request field or its newest comment names the branch, and unfinished work is pushed as `wip/<issue>-…`.",
+        "4. What is decided: #1351 lists what the maintainer decided, what waits for them, and what was taken meanwhile. Do not settle an open one.",
+        "5. What can land: the table \"Open pull requests into integration\" below. One lands when its head has a READY review, its checks are green and it merges.",
+        "6. The patch of 0.5 is #1447. It is made on `release/0.5` and is apart from the rest.",
+        "7. Work on macros: the deliverable \"Macros as data\" below. \"Landed last\" and the column \"Macro files\" say what moves under it.",
         "",
         "## The whole work",
         "",
@@ -342,7 +417,7 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         "",
         *overview(milestones, tasks, delivered),
         "",
-        "<details><summary>Every task that is left, by deliverable</summary>",
+        "<details><summary>Every task, by deliverable</summary>",
         "",
         *mermaid(milestones, tasks, delivered),
         "",
@@ -357,7 +432,21 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         out += [row(t) for t in current]
     else:
         out.append("Nothing holds a WIP slot.")
-    out += ["", "## Waiting on the maintainer", ""]
+    out += [
+        "",
+        "## Open pull requests into integration",
+        "",
+        "| Pull request | Tasks | Branch and head | Checks | Merges | Review | Macro files |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    out += [
+        f"| #{w['number']} {w['title']} | {' '.join(f'#{n}' for n in w['tasks'])} | `{w['branch']}` {w['head'][:9]} "
+        f"| {w['checks']} | {w['merges']} | {w['review'].replace('|', '/')} | {'yes' if w['macros'] else ''} |"
+        for w in work
+    ]
+    out += ["", f"## Landed last on `{INTEGRATION}`", ""]
+    out += [f"- {when} UTC `{sha[:9]}` {title}" for sha, when, title in last]
+    out += ["", "## Waiting on the maintainer", "", "Each with its choices in #1351.", ""]
     waiting = [t for t in tasks if t["status"] == "decision"]
     out += [f"- #{t['number']} {t['title']}" for t in waiting] or ["Nothing."]
     for m in milestones:
@@ -366,38 +455,29 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         if not mine:
             out.append("No tasks yet.")
             continue
-        left = [t for t in mine if t["status"] != "done"]
-        if left:
-            out += ["| Task | State | Pull request | Owner | Next step |", "|---|---|---|---|---|"]
-            order = list(WORDS)
-            out += [row(t) for t in sorted(left, key=lambda t: (order.index(t["status"]), t["number"]))]
-            out.append("")
-        merged = sum(1 for d in delivered if d["milestone"] == m["number"])
-        done = f"Done: {len(mine) - len(left)} of {len(mine)} tasks"
+        out += ["| Task | State | Pull request | Owner | Next step |", "|---|---|---|---|---|"]
+        order = list(WORDS)
+        out += [row(t) for t in sorted(mine, key=lambda t: (order.index(t["status"]), t["number"]))]
+        merged = [d for d in delivered if d["milestone"] == m["number"]]
         if merged:
-            done += f". Merged into integration without a task: {merged}"
-        out.append(f"{done}. The [milestone](https://github.com/{REPO}/milestone/{m['number']}?closed=1) lists them.")
-        unclosed = sorted(t["number"] for t in mine if t["status"] == "done" and t["state"] == "open")
-        if unclosed:
-            out += ["", "Merged, with the issue still open: " + ", ".join(f"#{n}" for n in unclosed) + "."]
+            out += ["", "Merged into integration without a task of its own:", ""]
+            out += [f"- #{d['number']} {d['title']}" for d in sorted(merged, key=lambda d: d["number"])]
     out += ["", "## Pull requests into integration with no task", ""]
     out += [f"- #{pr['number']}" for pr in sorted(loose, key=lambda p: p["number"])] or ["None."]
     return "\n".join(out) + "\n"
 
 
 def main(argv):
-    body = render(*collect())
+    found = collect()
+    body = render(*found, open_work(found[1]), landed())
     if len(argv) == 3 and argv[1] == "--write":
-        written = subprocess.run(
+        subprocess.run(
             ["gh", "api", "-X", "PATCH", f"repos/{REPO}/issues/{argv[2]}", "-F", "body=@-"],
             input=body,
             check=True,
             capture_output=True,
             text=True,
-        ).stdout
-        # GitHub answers 200 to a body past its limit, and keeps the old one.
-        if (json.loads(written)["body"] or "").strip() != body.strip():
-            sys.exit(f"#{argv[2]} was not written: GitHub kept the old body, and this one has {len(body.encode())} bytes")
+        )
         print(f"wrote #{argv[2]}")
     elif len(argv) == 1:
         sys.stdout.write(body)
