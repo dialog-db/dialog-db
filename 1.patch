@@ -1,0 +1,2205 @@
+From 9a71ab4dcb6873f0f563b6f20db797779048ad24 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 30 Dec 2026 23:43:17 +0000
+Subject: [PATCH] fix(migration): a space of this release opens in whatever
+ layout its head comes
+
+The layout of a head alone said of which release a space is. What this release
+writes into a space, and what the device has seen of it, say so now. A space
+of this release is brought to the current layout without asking.
+
+What a branch lacks says nothing: an account of 0.9.5 holds no definition, and
+a trial leaves it as it is.
+
+A trial does move one space of an earlier release unasked: one that something
+of this release was written into. The promise that an old space stays as it is
+until its button is pressed holds until then. Neither 0.9.5 makes such a one,
+nor a trial that nobody asked, which writes nothing into an old space.
+---
+ Cargo.lock                                    |   2 +
+ rust/dialog-reactor/src/branch/reference.rs   |  40 ++-
+ rust/dialog-reactor/src/moving.rs             |  35 +-
+ rust/dialog-reactor/src/trial.rs              |   2 +
+ rust/dialog-reactor/tests/moves.rs            | 333 +++++++++++++++++-
+ .../tests/stores/account.json.zst             | Bin 0 -> 46833 bytes
+ rust/dialog-reactor/tests/stores/account.rs   |  36 ++
+ rust/tonk-cli/Cargo.toml                      |   1 +
+ rust/tonk-cli/src/trial.rs                    |   2 +-
+ rust/tonk-cli/tests/cli/site.rs               |   7 +-
+ rust/tonk-cli/tests/cli/untouched.rs          |  70 +++-
+ rust/tonk-migration/Cargo.toml                |   3 +
+ rust/tonk-migration/src/asked.rs              |  34 +-
+ rust/tonk-migration/src/helpers.rs            |  73 ++++
+ rust/tonk-migration/src/lib.rs                |   6 +-
+ rust/tonk-migration/src/migrate.rs            | 114 +++++-
+ rust/tonk-migration/src/store.rs              |  36 ++
+ rust/tonk-worker/Cargo.toml                   |   1 +
+ rust/tonk-worker/src/router/drawn_view.rs     |   2 +
+ rust/tonk-worker/src/router/released.rs       |   2 +
+ rust/tonk-worker/src/router/transact.rs       |   2 +
+ rust/tonk-worker/src/router/untouched.rs      |   7 +-
+ 22 files changed, 769 insertions(+), 39 deletions(-)
+ create mode 100644 rust/dialog-reactor/tests/stores/account.json.zst
+ create mode 100644 rust/dialog-reactor/tests/stores/account.rs
+ create mode 100644 rust/tonk-migration/src/helpers.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 60a16fa6..70835749 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5144,6 +5144,7 @@ dependencies = [
+  "tonk-identity",
+  "tonk-invite",
+  "tonk-library",
++ "tonk-migration",
+  "tonk-render",
+  "tonk-schema",
+  "tonk-worker-api",
+@@ -5754,6 +5755,7 @@ dependencies = [
+  "tonk-invite",
+  "tonk-language-server",
+  "tonk-library",
++ "tonk-migration",
+  "tonk-render",
+  "tonk-schema",
+  "tonk-worker-api",
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index 11019469..725eba53 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -24,7 +24,6 @@ use crate::push::Push;
+ use crate::query::QueryEffect;
+ use crate::subscribe::Subscribe;
+ use crate::transaction::TransactionBuilder;
+-use crate::trial;
+ use crate::{BranchSession, BranchState, Report, RepositoryReference, Waiting};
+ 
+ /// Names a branch within a repository. Acquire the underlying
+@@ -64,8 +63,10 @@ where
+         let moved = moving::relocate(branch, libraries, env).await;
+         return Ok(moving::late(branch, moved));
+     }
+-    trial::admitted(libraries, branch.of())?;
+-    moving::catch_up(branch, Download::Operational, env).await?;
++    moving::may_move(branch, libraries, env).await?;
++    if moving::is_earlier(branch, env).await? {
++        moving::catch_up(branch, Download::Operational, env).await?;
++    }
+     moving::relocate(branch, libraries, env).await
+ }
+ 
+@@ -196,7 +197,7 @@ impl<'a> BranchReference<'a> {
+         let state = &session.state;
+         // Said to everyone who asks, not only to the first.
+         if state.migration_claimed() && state.waiting() == Some(Waiting::Person) {
+-            trial::admitted(self.reactor().libraries(), state.branch.of())?;
++            moving::may_move(&state.branch, self.reactor().libraries(), env).await?;
+             state.retry_migration();
+         }
+         // Without the lock first: a branch with nothing to move is the common
+@@ -217,7 +218,10 @@ impl<'a> BranchReference<'a> {
+         // neither a server out of reach nor a failure keeps a write from it.
+         let late = moving::is_late(&state.branch, env).await?;
+         state.set_migrating(true);
+-        let outcome = match late {
++        // Nor has one a server to ask whose head was brought back in an
++        // earlier layout: what it holds is of this release.
++        let ours = late || !moving::is_earlier(&state.branch, env).await?;
++        let outcome = match ours {
+             true => {
+                 let _transacting = state.transactor().lock().await;
+                 moving::relocate(&state.branch, self.reactor().libraries(), env).await
+@@ -278,6 +282,10 @@ impl<'a> BranchReference<'a> {
+     /// pull and push through the reactor asks this first; who syncs the branch
+     /// by its handle asks it itself.
+     ///
++    /// A branch of this release that a device brought back in an earlier layout
++    /// is moved here, since Dialog pushes none that waits for that. A handle
++    /// that was opened before has to be refreshed after.
++    ///
+     /// # Errors
+     ///
+     /// [`ReactorError::Held`], with how to ask for the move.
+@@ -287,12 +295,22 @@ impl<'a> BranchReference<'a> {
+     {
+         let session = self.acquire(env).await?;
+         let branch = &session.state.branch;
+-        let refused = trial::admitted(self.reactor().libraries(), branch.of());
+-        if refused.is_err()
+-            && self.is_due(&session.state, env).await?
+-            && !moving::is_late(branch, env).await?
++        // That is asked of local records alone.
++        if !branch.needs_migration(env).await? {
++            return Ok(());
++        }
++        moving::may_move(branch, self.reactor().libraries(), env).await?;
++        if moving::is_earlier(branch, env).await? {
++            return Ok(());
++        }
++        let _moving = session.state.moving().lock().await;
++        let _transacting = session.state.transactor().lock().await;
++        if moving::relocate(branch, self.reactor().libraries(), env)
++            .await?
++            .is_some()
+         {
+-            return refused;
++            session.state.reopen_migration();
++            self.reactor().schedule_poll(Arc::clone(&session.state));
+         }
+         Ok(())
+     }
+@@ -306,7 +324,7 @@ impl<'a> BranchReference<'a> {
+         Env: LoadProvider + BranchOpenProvider + MoveProvider + SettleProvider,
+     {
+         let branch = &state.branch;
+-        trial::admitted(self.reactor().libraries(), branch.of())?;
++        moving::may_move(branch, self.reactor().libraries(), env).await?;
+         if tonk_account::peer::upstream(branch).is_some() && !state.moves_alone() {
+             match self.pull(Download::QueriedRanges).perform(env).await {
+                 Ok(_) => {}
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index 88c663dd..c07018cf 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -18,7 +18,7 @@ use dialog_notation::Analyzer;
+ use dialog_repository::{Branch, Download};
+ use futures_util::StreamExt as _;
+ use tonk_migration::{
+-    Install, Library, MigrationError, Report, Standing, migrate, needed, standing,
++    Install, Library, MigrationError, Report, Standing, is_unconverted, migrate, needed, standing,
+ };
+ 
+ use crate::env::{CommitProvider, PullProvider, SelectProvider};
+@@ -105,7 +105,33 @@ pub(crate) async fn is_late<Env: MoveProvider>(
+     env: &Env,
+ ) -> Result<bool, ReactorError> {
+     let standing = standing(branch, env).await.map_err(failed)?;
+-    Ok(standing == Standing::Late && !branch.needs_migration(env).await?)
++    Ok(standing == Standing::Late)
++}
++
++/// Whether an earlier release wrote `branch`, and nothing has moved it.
++pub(crate) async fn is_earlier<Env: MoveProvider>(
++    branch: &Branch,
++    env: &Env,
++) -> Result<bool, ReactorError> {
++    tonk_migration::is_earlier(branch, env)
++        .await
++        .map_err(failed)
++}
++
++/// Refuse to move `branch` where that is for its person to ask: an earlier
++/// release made it. One of this release that a device brought back in the
++/// layout of an earlier one is moved unasked, for nothing can be written to it
++/// before.
++pub(crate) async fn may_move<Env: MoveProvider>(
++    branch: &Branch,
++    libraries: &dyn Libraries,
++    env: &Env,
++) -> Result<(), ReactorError> {
++    let Err(refused) = admitted(libraries, branch.of()) else {
++        return Ok(());
++    };
++    let asks = is_unconverted(branch, env).await.map_err(failed)?;
++    if asks { Err(refused) } else { Ok(()) }
+ }
+ 
+ /// What moving that came to: a failure is only said, and tried again when the
+@@ -159,10 +185,7 @@ async fn run<Env: MoveProvider>(
+         if !is_due(branch, env).await? {
+             return Ok(None);
+         }
+-        // One that is of this release already has nothing left to ask.
+-        if !is_late(branch, env).await? {
+-            admitted(libraries, branch.of())?;
+-        }
++        may_move(branch, libraries, env).await?;
+         let install = Prepared::for_branch(branch, libraries, env).await?;
+         let analyzer = Analyzer::new().map_err(failed)?;
+         let analyzer = analyzer.with_policies(tonk_document::policies());
+diff --git a/rust/dialog-reactor/src/trial.rs b/rust/dialog-reactor/src/trial.rs
+index cc50420f..69777389 100644
+--- a/rust/dialog-reactor/src/trial.rs
++++ b/rust/dialog-reactor/src/trial.rs
+@@ -19,6 +19,8 @@ use dialog_repository::Revision;
+ 
+ use crate::{Libraries, ReactorError};
+ 
++pub use tonk_migration::is_unconverted;
++
+ /// Which build this is. Releasing 0.6 is changing this to
+ /// [`Build::Release`], and nothing else.
+ pub const BUILD: Build = Build::Trial;
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 8f6eff39..d7b81927 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -14,15 +14,17 @@ use anyhow::{Context as _, Result};
+ use dialog_capability::Subject;
+ use dialog_capability::access::AuthorizeError;
+ use dialog_capability::identity::{Fields, READS_UP_TO};
+-use dialog_corpus::{Cardinality, Fact, Relation, Selector, Statement, Update, Value};
++use dialog_corpus::{Cardinality, Changes, Fact, Relation, Selector, Statement, Update, Value};
+ use dialog_effects::authority::Attest;
+ use dialog_effects::storage::{Directory, Location};
++use dialog_notation::{Analyzer, answer, apply, check_on};
+ use dialog_peer::helpers::{test_grant, test_state, test_system};
+ use dialog_peer::{OpenCredential, Peer, Session};
+ use dialog_reactor::trial::Converting;
+ use dialog_reactor::{Reactor, ReactorError, RepositoryState, Waiting, installs};
+ use dialog_remote_ucan::UcanAddress;
+ use dialog_remote_ucan::helpers::UcanServer;
++use dialog_repository::helpers::arrive;
+ use dialog_repository::{Branch, Download, Repository, RepositoryExt as _, SiteAddress};
+ use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+ use dialog_varsig::Principal as _;
+@@ -43,6 +45,10 @@ const EARLIER: &[u8] = include_bytes!("../../tonk-migration/tests/stores/earlier
+ /// The space `stores/table.sh` makes: tonk's `table.yaml` put in by hand.
+ const TABLE: &[u8] = include_bytes!("stores/table.json.zst");
+ 
++/// The account of `stores/account.rs`, which synced with a service and names a
++/// space. A branch of its profile, it holds no library.
++const ACCOUNT: &[u8] = include_bytes!("stores/account.json.zst");
++
+ /// The branch as it was before the last pet, by the name tonk gave it.
+ const BEFORE: &str = "restore-5-ddd1fe30e478cb99";
+ 
+@@ -645,6 +651,52 @@ async fn it_moves_nothing_it_was_not_asked_to() -> Result<()> {
+     Ok(())
+ }
+ 
++/// An account of the earlier release holds nothing that says of which release
++/// it is. A program that converts nothing leaves it byte for byte, and one
++/// that converts moves it: other devices of that release keep it meanwhile.
++#[tokio::test]
++async fn it_leaves_an_account_that_nobody_asked_to_move() -> Result<()> {
++    let garden = Garden::of(ACCOUNT).await?;
++    let env = &garden.session;
++    let space = || -> Result<BTreeMap<String, Vec<u8>>> {
++        let mut stored = garden.stored()?;
++        stored.retain(|path, _| path.contains("/moved/"));
++        Ok(stored)
++    };
++    let main = garden.branch("main").await?;
++    let head = main.revision().context("a head")?;
++    assert!(garden.facts(&main, CONCEPT).await?.is_empty());
++    let stored = space()?;
++    for _ in 0..2 {
++        let reactor = garden.reactor().await?.with_libraries(Arc::new(Bundled));
++        let opened = || reactor.repository("garden").branch("main");
++        assert!(opened().migration_pending(env).await?);
++        let refused = opened().migrate_once(env).await;
++        assert!(
++            matches!(refused, Err(ReactorError::Held { .. })),
++            "{refused:?}"
++        );
++        let save = opened().transaction();
++        let save = save.assert(text("xyz.pets.pet/name", "pet:after", "Rex")?);
++        let saved = save.commit().perform(env).await;
++        assert!(
++            matches!(saved, Err(ReactorError::Held { .. })),
++            "{:?}",
++            saved.err()
++        );
++    }
++    let left = garden.branch("main").await?;
++    assert_eq!(left.revision(), Some(head));
++    assert!(!stored.is_empty() && space()? == stored);
++
++    let reactor = garden.reactor().await?;
++    let opened = || reactor.repository("garden").branch("main");
++    opened().acquire(env).await?.state.move_alone();
++    assert!(opened().migrate_once(env).await?.is_some());
++    assert!(!opened().migration_pending(env).await?);
++    Ok(())
++}
++
+ /// Write the pet `name` to `branch` as a device on the earlier release does:
+ /// in its layout, under a head minted in its format.
+ async fn write_earlier(garden: &Garden, branch: &Branch, name: &str) -> Result<()> {
+@@ -877,3 +929,282 @@ async fn it_moves_a_component_that_was_put_in_by_hand() -> Result<()> {
+     );
+     Ok(())
+ }
++
++/// Take what `the` says of anything off `branch`, as a peer can.
++async fn takes_away(garden: &Garden, branch: &Branch, the: &str) -> Result<usize> {
++    let env = &garden.session;
++    let facts = Selector::new().the(the.parse::<Relation>()?);
++    let facts = branch.claims().select(facts).to_owned().perform(env);
++    let facts: Vec<Fact> = facts.await?.try_collect().await?;
++    let taken = facts.len();
++    let mut away = Changes::new();
++    for fact in facts {
++        Raw(fact).retract(&mut away);
++    }
++    arrive(branch, env, away).await?;
++    Ok(taken)
++}
++
++/// The mark a conversion leaves.
++const RAN: &str = "xyz.tonk.migration/ran";
++
++/// A concept as this release stores it.
++const CONCEPT: &str = "dialog.concept/value";
++
++/// What `main` holds of a library, and the pets that a person has.
++async fn holds(garden: &Garden) -> Result<[BTreeSet<(String, String)>; 3]> {
++    let main = garden.branch("main").await?;
++    Ok([
++        garden.facts(&main, "dialog.rule/derives").await?,
++        garden.facts(&main, CONCEPT).await?,
++        garden.facts(&main, "xyz.pets.pet/name").await?,
++    ])
++}
++
++/// `main` pulls a head that a peer brought back to an earlier layout, by a
++/// program that was told to convert nothing. It opens, reads, saves and is
++/// pushed.
++async fn stays_open(garden: &Garden, told: &str) -> Result<()> {
++    let env = &garden.session;
++    let reactor = garden.reactor().await?.with_libraries(Arc::new(Bundled));
++    let main = || reactor.repository("garden").branch("main");
++    let far = garden.branch("far").await?;
++    let session = main().acquire(env).await?;
++    session.handle().set_upstream(&far).perform(env).await?;
++    main().pull(Download::MinimalRanges).perform(env).await?;
++    assert!(
++        session.handle().needs_migration(env).await?,
++        "{told}: the head came as the peer left it"
++    );
++    let moved = main().migrate_once(env).await;
++    assert!(matches!(moved, Ok(Some(_))), "{told}: {moved:?}");
++    assert!(!main().migration_pending(env).await?, "{told}");
++    let save = main().transaction();
++    let save = save.assert(text("xyz.pets.pet/name", "pet:after", "Rex")?);
++    save.commit().perform(env).await?;
++    let pushed = main().push().perform(env).await?;
++    assert!(pushed.is_some(), "{told}");
++    let far = garden.branch("far").await?;
++    assert!(!far.needs_migration(env).await?, "{told}: cured for all");
++    Ok(())
++}
++
++/// A space of this release whose head a peer brings back in the layout of an
++/// earlier one is opened by a program that converts nothing, whatever the peer
++/// took away with it, and is as it was.
++#[tokio::test]
++async fn it_stays_open_where_its_head_comes_in_an_earlier_layout() -> Result<()> {
++    for (told, taken) in [
++        ("as it is", &[][..]),
++        ("without the mark", &[RAN]),
++        ("without its concepts", &[RAN, CONCEPT]),
++    ] {
++        let garden = Garden::open().await?;
++        let env = &garden.session;
++        let reactor = garden.reactor().await?;
++        let main = || reactor.repository("garden").branch("main");
++        main().migrate_once(env).await?.context("a move")?;
++        assert!(!main().migration_pending(env).await?);
++        let main = garden.branch("main").await?;
++        let far = garden.branch("far").await?;
++        far.reset(main.revision().context("a head")?)
++            .perform(env)
++            .await?;
++        for the in taken {
++            assert!(takes_away(&garden, &far, the).await? > 0, "{the}");
++        }
++        write_earlier(&garden, &far, "Far").await?;
++        let before = holds(&garden).await?;
++        stays_open(&garden, told).await?;
++        let after = holds(&garden).await?;
++        assert!(after[0].is_superset(&before[0]), "{told}: the rules");
++        assert_eq!(after[2].difference(&before[2]).count(), 2, "{told}");
++        if taken.len() < 2 {
++            assert_eq!(after[0], before[0], "{told}: no library a second time");
++            assert_eq!(after[1], before[1], "{told}: the concepts");
++        } else {
++            assert!(after[1].len() > 100, "{told}: the library is put in again");
++        }
++    }
++    Ok(())
++}
++
++/// The same on a device that joins the space with that head, and has not seen
++/// it before: what the space holds says so, whichever of it a peer took away.
++#[tokio::test]
++async fn it_opens_a_space_it_joins_in_an_earlier_layout() -> Result<()> {
++    for taken in [&[][..], &[RAN], &[RAN, CONCEPT]] {
++        let garden = Garden::open().await?;
++        let env = &garden.session;
++        // Nothing here asks what the space is once it is converted, so that
++        // this device keeps no answer.
++        let main = garden.branch("main").await?;
++        let converting = Converting(Bundled);
++        dialog_reactor::migrate(&main, &converting, env)
++            .await?
++            .context("a move")?;
++        for the in taken {
++            assert!(takes_away(&garden, &main, the).await? > 0, "{the}");
++        }
++        write_earlier(&garden, &main, "Far").await?;
++        let reactor = garden.reactor().await?.with_libraries(Arc::new(Bundled));
++        let main = || reactor.repository("garden").branch("main");
++        let moved = main().migrate_once(env).await;
++        assert!(matches!(moved, Ok(Some(_))), "{taken:?}: {moved:?}");
++        let save = main().transaction();
++        let save = save.assert(text("xyz.pets.pet/name", "pet:after", "Rex")?);
++        save.commit().perform(env).await?;
++    }
++    Ok(())
++}
++
++/// A peer that writes what this release writes into a space of an earlier one
++/// keeps nothing of it from being converted: it comes to what it comes to
++/// without that, the library with it.
++#[tokio::test]
++async fn it_converts_in_full_whatever_a_peer_says_of_a_space() -> Result<()> {
++    let mut came_to = Vec::new();
++    for forged in [false, true] {
++        let garden = Garden::open().await?;
++        let env = &garden.session;
++        let main = garden.branch("main").await?;
++        write_earlier(&garden, &main, "Far").await?;
++        if forged {
++            main.migrate().perform(env).await?;
++            let mut write = Changes::new();
++            text(RAN, "tonk:migration", "0.6")?.assert(&mut write);
++            text(CONCEPT, "tonk/member:", "nothing")?.assert(&mut write);
++            arrive(&main, env, write).await?;
++            write_earlier(&garden, &main, "Far").await?;
++        }
++        let reactor = garden.reactor().await?;
++        let reactor = match forged {
++            true => reactor.with_libraries(Arc::new(Bundled)),
++            false => reactor,
++        };
++        let main = reactor.repository("garden").branch("main");
++        let report = main.migrate_once(env).await?.context("a move")?;
++        let entries: Vec<String> = report
++            .entries
++            .iter()
++            .map(|entry| format!("{} {}", entry.of, entry.became.is_ok()))
++            .collect();
++        let [rules, mut concepts, pets] = holds(&garden).await?;
++        concepts.retain(|concept| concept.1 != "nothing");
++        came_to.push((entries, rules, concepts, pets));
++    }
++    let [honest, forged] = &came_to[..] else {
++        anyhow::bail!("two spaces");
++    };
++    assert!(
++        honest.0.len() > 5 && honest.2.len() > 100,
++        "{}",
++        honest.2.len()
++    );
++    assert_eq!(honest, forged);
++    Ok(())
++}
++
++/// Check `text` on `branch`, as `tonk eval` does, and write what it asserts.
++/// The rows it answers.
++async fn says(garden: &Garden, branch: &Branch, text: &str) -> Result<Vec<String>> {
++    let env = &garden.session;
++    let mut analyzer = Analyzer::new()?;
++    let checked = check_on(&analyzer, branch, text, env).await?;
++    if let Some(refused) = checked.refusals().next() {
++        anyhow::bail!("{text}: {}", refused.message);
++    }
++    if !text.starts_with("(select") {
++        apply(&mut analyzer, branch, &checked, env).await?;
++        branch.refresh(env).await?;
++        return Ok(Vec::new());
++    }
++    let mut rows = Vec::new();
++    for form in answer(branch, &checked, env).await.forms {
++        rows.extend(form.answered?.iter().map(ToString::to_string));
++    }
++    rows.sort();
++    Ok(rows)
++}
++
++/// A member's device writes a concept of this release into a space of an
++/// earlier one that nobody converted, past tonk. Another device converts the
++/// rest of it, in whichever layout the head comes: what the earlier release
++/// made and what the member wrote both answer.
++#[tokio::test]
++async fn it_converts_the_rest_of_a_space_that_a_member_wrote_into() -> Result<()> {
++    for earlier in [false, true] {
++        let garden = Garden::open().await?;
++        let env = &garden.session;
++        let far = garden.branch("far").await?;
++        let main = garden.branch("main").await?;
++        let head = main.revision().context("a head")?;
++        far.reset(head).perform(env).await?;
++        far.migrate().perform(env).await?;
++        let note = "(concept :note/title :the com.example.note/title :as text)
++                    (assert (id:note :note/title \"Milk\"))";
++        says(&garden, &far, note).await?;
++        if earlier {
++            write_earlier(&garden, &far, "Far").await?;
++        }
++
++        let reactor = garden.reactor().await?.with_libraries(Arc::new(Bundled));
++        let main = || reactor.repository("garden").branch("main");
++        let session = main().acquire(env).await?;
++        session.handle().set_upstream(&far).perform(env).await?;
++        session
++            .handle()
++            .reset(far.revision().context("a head")?)
++            .perform(env)
++            .await?;
++        let report = main().migrate_once(env).await?.context("a move")?;
++        assert!(report.entries.len() > 5, "{earlier}: {report:?}");
++        assert!(!main().migration_pending(env).await?, "{earlier}");
++
++        let main = garden.branch("main").await?;
++        let pets = says(&garden, &main, "(select (?p :pets/pet ?pet))").await?;
++        assert!(pets.len() >= 3, "{earlier}: {pets:?}");
++        let notes = says(&garden, &main, "(select (?n :note/title ?title))").await?;
++        assert_eq!(notes, ["(id:note :note/title \"Milk\")"], "{earlier}");
++        let [_, concepts, _] = holds(&garden).await?;
++        assert!(concepts.len() > 100, "{earlier}: the library is put in");
++    }
++    Ok(())
++}
++
++/// The branch beside `main` holds nothing that says of which release it is.
++/// `main` says it for both.
++#[tokio::test]
++async fn it_asks_main_of_the_branch_beside_it() -> Result<()> {
++    let garden = Garden::open().await?;
++    let env = &garden.session;
++    let meta = garden.branch("meta").await?;
++    let note = meta.transaction();
++    let note = note.assert(text("xyz.pets.pet/name", "pet:a", "A")?);
++    note.commit()
++        .perform(env)
++        .await?
++        .publish()
++        .perform(env)
++        .await?;
++    write_earlier(&garden, &meta, "Beside").await?;
++
++    // Of a space that nobody converted it waits, as `main` does.
++    let asks = garden.reactor().await?.with_libraries(Arc::new(Bundled));
++    let beside = || asks.repository("garden").branch("meta");
++    let held = beside().migrate_once(env).await;
++    assert!(matches!(held, Err(ReactorError::Held { .. })), "{held:?}");
++    let held = beside().may_sync(env).await;
++    assert!(matches!(held, Err(ReactorError::Held { .. })), "{held:?}");
++
++    let converts = garden.reactor().await?;
++    let main = converts.repository("garden").branch("main");
++    main.migrate_once(env).await?.context("a move")?;
++    let asks = garden.reactor().await?.with_libraries(Arc::new(Bundled));
++    let beside = || asks.repository("garden").branch("meta");
++    beside().migrate_once(env).await?.context("a move")?;
++    let save = beside().transaction();
++    let save = save.assert(text("xyz.pets.pet/name", "pet:after", "Rex")?);
++    save.commit().perform(env).await?;
++    Ok(())
++}
+diff --git a/rust/dialog-reactor/tests/stores/account.json.zst b/rust/dialog-reactor/tests/stores/account.json.zst
+new file mode 100644
+index 0000000000000000000000000000000000000000..3265762274bb609e7eefb11aa6f116ab6d679c1c
+GIT binary patch
+literal 46833
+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
+BU>*Pf
+
+literal 0
+HcmV?d00001
+
+diff --git a/rust/dialog-reactor/tests/stores/account.rs b/rust/dialog-reactor/tests/stores/account.rs
+new file mode 100644
+index 00000000..e5c9843d
+--- /dev/null
++++ b/rust/dialog-reactor/tests/stores/account.rs
+@@ -0,0 +1,36 @@
++//! Writes the store of `account.json.zst`: add it to 0.9.5's
++//! `tonk-cli/tests/cli/account_authority.rs`, import `dialog_varsig::Principal`,
++//! and run it with `--features integration-tests` and `OUT` set. The packed
++//! store is `_profile/did:key:…` of `OUT` as `moved/`, as `garden.json.zst` of
++//! tonk-migration is. The account is made up and its service is gone.
++
++#[dialog_common::test]
++async fn it_writes_an_account(env: AccessServiceAddress) -> Result<()> {
++    let remote = format!("{}/", env.access_service_url.trim_end_matches('/'));
++    let fixture = common::AccountFixture::with_account_remote(&remote).await?;
++    fixture.activate_with(&env).await?;
++    let site = TonkSite::init_at_with(&fixture.tmp.path().join("garden"), account_config(&fixture))
++        .await?;
++    configure_upstream(&site, &env.access_service_url).await?;
++    env.provision_subject(site.repository.did().as_str())
++        .await?;
++    tonk_cli::sync::push(&site).await?;
++    fixture
++        .record_directory_space(9, Some("Orchard"), Some(&remote))
++        .await?;
++    let operator = fixture.operator().await?;
++    tonk_cli::account_state::ensure_with_operator_and_store(
++        &fixture.profile,
++        operator,
++        fixture.store.clone(),
++    )
++    .await?;
++    let out = std::env::var("OUT")?;
++    let done = std::process::Command::new("cp")
++        .arg("-r")
++        .arg(fixture.tmp.path())
++        .arg(out)
++        .status()?;
++    anyhow::ensure!(done.success());
++    Ok(())
++}
+diff --git a/rust/tonk-cli/Cargo.toml b/rust/tonk-cli/Cargo.toml
+index 3963dd87..4a8d5fec 100644
+--- a/rust/tonk-cli/Cargo.toml
++++ b/rust/tonk-cli/Cargo.toml
+@@ -105,5 +105,6 @@ futures-util = { workspace = true }
+ rand = { workspace = true }
+ tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+ tonk-access-service = { workspace = true, features = ["helpers"] }
++tonk-migration = { workspace = true, features = ["helpers"] }
+ unicode-width = { workspace = true }
+ wasm-bindgen-test = { workspace = true }
+diff --git a/rust/tonk-cli/src/trial.rs b/rust/tonk-cli/src/trial.rs
+index 1bdca590..b2bc153f 100644
+--- a/rust/tonk-cli/src/trial.rs
++++ b/rust/tonk-cli/src/trial.rs
+@@ -97,7 +97,7 @@ pub async fn admit(location: &Location) -> Result<()> {
+     let space = Repository::from(credential);
+     for name in [MAIN_BRANCH, ACCESS_BRANCH] {
+         let branch = space.branch(name).open().perform(&peer).await?;
+-        anyhow::ensure!(!branch.needs_migration(&peer).await?, refusal);
++        anyhow::ensure!(!trial::is_unconverted(&branch, &peer).await?, refusal);
+     }
+     Ok(())
+ }
+diff --git a/rust/tonk-cli/tests/cli/site.rs b/rust/tonk-cli/tests/cli/site.rs
+index baa4340b..8103adb4 100644
+--- a/rust/tonk-cli/tests/cli/site.rs
++++ b/rust/tonk-cli/tests/cli/site.rs
+@@ -1638,6 +1638,7 @@ async fn it_moves_a_space_of_an_earlier_release_when_it_is_opened() -> anyhow::R
+     test.eval_inline("(assert (id:x :repo/name \"Kept\"))")
+         .await?;
+     let session = test.site.branch().await?;
++    tonk_migration::helpers::disown(session.handle(), &test.site.operator).await?;
+     let earlier = session.handle().rekey_storage(0);
+     earlier.perform(&test.site.operator).await?;
+     assert!(
+@@ -1658,7 +1659,10 @@ async fn it_moves_a_space_of_an_earlier_release_when_it_is_opened() -> anyhow::R
+     let head = moved.handle().revision();
+     assert_eq!(test.site.branch().await?.handle().revision(), head);
+     let rows = test
+-        .eval_inline("(select (?space :repo/name ?name))")
++        .eval_inline(
++            "(concept :kept/name :the xyz.tonk.repo/name :as text)
++             (select (?space :kept/name ?name))",
++        )
+         .await?;
+     assert!(rows.stdout.contains("Kept"), "{}", rows.stdout);
+     Ok(())
+@@ -1695,6 +1699,7 @@ async fn it_leaves_a_site_of_an_earlier_release_as_it_is() -> anyhow::Result<()>
+     // and the device keeps that there was nothing.
+     TonkSite::open_with(&test.site.root, test.config.clone()).await?;
+     let session = test.site.branch().await?;
++    tonk_migration::helpers::disown(session.handle(), &test.site.operator).await?;
+     let earlier = session.handle().rekey_storage(0);
+     earlier.perform(&test.site.operator).await?;
+     let root = test.site.root.clone();
+diff --git a/rust/tonk-cli/tests/cli/untouched.rs b/rust/tonk-cli/tests/cli/untouched.rs
+index 44b3cca9..24a11ec4 100644
+--- a/rust/tonk-cli/tests/cli/untouched.rs
++++ b/rust/tonk-cli/tests/cli/untouched.rs
+@@ -14,6 +14,7 @@ use futures_util::TryStreamExt as _;
+ use tonk_access_service::helpers::AccessServiceAddress;
+ use tonk_cli::site::{SiteConfig, TonkSite};
+ use tonk_cli::{account_state, eval, sync};
++use tonk_migration::helpers::strip;
+ 
+ use crate::common::{AccountFixture, isolated_config};
+ 
+@@ -33,9 +34,15 @@ async fn stands(branch: &Branch, site: &TonkSite) -> Result<(bool, Option<Revisi
+     Ok((earlier, branch.revision()))
+ }
+ 
+-/// Leave `branch` as an earlier release did: in its layout, under a head
+-/// minted in its format.
++/// Leave `branch` as an earlier release did.
+ async fn lay_out_earlier(branch: &Branch, site: &TonkSite) -> Result<()> {
++    tonk_migration::helpers::disown(branch, site.operator.inner()).await?;
++    lay_back(branch, site).await
++}
++
++/// Lay `branch` out as an earlier release did, under a head minted in its
++/// format, with what it holds as it is.
++async fn lay_back(branch: &Branch, site: &TonkSite) -> Result<()> {
+     let peer = site.operator.inner();
+     branch.rekey_storage(0).perform(peer).await?;
+     let mut head = branch.revision().context("a head")?;
+@@ -54,6 +61,65 @@ async fn account(fixture: &AccountFixture) -> Result<Branch> {
+     branch.await?.context("the account is there")
+ }
+ 
++/// A space of this release stays open where a device brings its branches back
++/// in the layout of an earlier one, with nothing asked: it opens, saves, and
++/// what is pushed puts it right for everyone. So it does on a device that has
++/// not seen the space before, where its concepts were taken away too.
++#[dialog_common::test]
++async fn it_opens_a_space_that_was_brought_back_in_an_earlier_layout(
++    env: AccessServiceAddress,
++) -> Result<()> {
++    let remote = format!("{}/", env.access_service_url.trim_end_matches('/'));
++    let fixture = AccountFixture::with_account_remote(&remote).await?;
++    fixture.activate_with(&env).await?;
++    let config = SiteConfig {
++        require_account: true,
++        ..fixture.config.clone()
++    };
++    let root = fixture.tmp.path().join("brought");
++    let site = TonkSite::init_at_with(&root, config.clone()).await?;
++    tonk_cli::remote::add(
++        &site,
++        "origin",
++        &env.access_service_url,
++        Some(site.repository.did()),
++    )
++    .await?;
++    tonk_cli::remote::set_upstream(&site, "origin").await?;
++    env.provision_subject(site.repository.did().as_str())
++        .await?;
++    write(&site, "Milk").await?;
++    sync::push(&site).await?;
++    sync::pull(&site).await?;
++
++    let branch = async |name: &str| {
++        let branch = site.repository.branch(name).open();
++        branch.perform(&site.operator).await
++    };
++    let names = ["main", tonk_cli::remote::META_BRANCH];
++    for taken in [&[][..], &["xyz.tonk.migration", "dialog.concept"]] {
++        for name in names {
++            let branch = branch(name).await?;
++            if !taken.is_empty() {
++                strip(&branch, taken, site.operator.inner()).await?;
++            }
++            lay_back(&branch, &site).await?;
++            assert!(stands(&branch, &site).await?.0, "{name} is laid out so");
++        }
++        let site = TonkSite::open_with(&root, config.clone()).await?;
++        write(&site, "Tea").await?;
++        sync::push(&site).await?;
++        sync::pull(&site).await?;
++        // This writes to the branch beside `main`, which nothing pushes.
++        tonk_cli::remote::set_upstream(&site, "origin").await?;
++        for name in names {
++            let branch = branch(name).await?;
++            assert!(!stands(&branch, &site).await?.0, "{name} is put right");
++        }
++    }
++    Ok(())
++}
++
+ /// Every command there is opens its site, which opens the profile and so the
+ /// account. The heads of the space and of the account, and everything the
+ /// service stores, are what they were after each was refused, also where a
+diff --git a/rust/tonk-migration/Cargo.toml b/rust/tonk-migration/Cargo.toml
+index afb9e1e6..21ba8f3e 100644
+--- a/rust/tonk-migration/Cargo.toml
++++ b/rust/tonk-migration/Cargo.toml
+@@ -6,6 +6,9 @@ authors.workspace = true
+ license.workspace = true
+ edition.workspace = true
+ 
++[features]
++helpers = ["dialog-repository/helpers"]
++
+ [dependencies]
+ dialog-corpus = { workspace = true }
+ dialog-notation = { workspace = true, features = ["repository"] }
+diff --git a/rust/tonk-migration/src/asked.rs b/rust/tonk-migration/src/asked.rs
+index 6d1bff9d..b22ee7f7 100644
+--- a/rust/tonk-migration/src/asked.rs
++++ b/rust/tonk-migration/src/asked.rs
+@@ -24,7 +24,7 @@ use crate::store::{DOMAINS, INDEXES, ReadError, SOURCE, defining, is_of_0_5, ope
+ /// Which converter asked. Another may answer otherwise of the same space, so
+ /// count it up with every change to what it reads, converts or keeps: each
+ /// device asks once more then, and not at each release of the application.
+-const BY: &str = "11";
++const BY: &str = "12";
+ 
+ /// The cell of the branch that holds the answer. It stays on the device.
+ const CELL: &str = "tonk-migration";
+@@ -37,12 +37,40 @@ struct Asked {
+     tree: [u8; 32],
+     /// The addresses of 0.5 that a fact is not to name any more.
+     named: BTreeSet<String>,
++    /// Whether this device has seen the space as one of 0.6, whoever asked. It
++    /// stays so: no peer can write here, or take it away.
++    #[serde(default)]
++    ours: bool,
+ }
+ 
+ fn cell(branch: &Branch) -> Cell<Asked> {
+     branch.subject().branch(branch.name()).cell(CELL)
+ }
+ 
++/// Whether this device has seen the space at `branch` as one of 0.6.
++pub(crate) async fn known<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
++    let cell = cell(branch);
++    cell.resolve().perform(env).await?;
++    Ok(cell.content().is_some_and(|asked| asked.ours))
++}
++
++/// Forget what this device knows of `branch`.
++#[cfg(feature = "helpers")]
++pub(crate) async fn forget<E: MigrateEnv>(branch: &Branch, env: &E) -> Result<(), ReadError> {
++    let cell = cell(branch);
++    cell.resolve().perform(env).await?;
++    if cell.content().is_some() {
++        let forgotten = Asked {
++            by: String::new(),
++            tree: [0; 32],
++            named: BTreeSet::new(),
++            ours: false,
++        };
++        cell.publish(forgotten).perform(env).await?;
++    }
++    Ok(())
++}
++
+ /// Whether `branch` held nothing to convert when it was asked last, and
+ /// nothing has come to it since that could be. `false` says nothing: the
+ /// space has to be read.
+@@ -69,11 +97,12 @@ pub(crate) async fn still<E: MigrateEnv + Reader>(
+ }
+ 
+ /// Keep that `branch` holds nothing to convert at `head`, where no fact is to
+-/// name one of the addresses `named`.
++/// name one of the addresses `named`, and whether it is one of 0.6.
+ pub(crate) async fn keep<E: MigrateEnv + Reader>(
+     branch: &Branch,
+     head: &Revision,
+     named: BTreeSet<String>,
++    ours: bool,
+     env: &E,
+ ) {
+     let cell = cell(branch);
+@@ -81,6 +110,7 @@ pub(crate) async fn keep<E: MigrateEnv + Reader>(
+         by: BY.into(),
+         tree: *head.tree.hash(),
+         named,
++        ours,
+     };
+     // Not kept, it is asked again.
+     if cell.resolve().perform(env).await.is_ok() {
+diff --git a/rust/tonk-migration/src/helpers.rs b/rust/tonk-migration/src/helpers.rs
+new file mode 100644
+index 00000000..0dfb616d
+--- /dev/null
++++ b/rust/tonk-migration/src/helpers.rs
+@@ -0,0 +1,73 @@
++//! What a test makes a space of an earlier release with.
++
++use dialog_corpus::{Cardinality, Changes, Statement, Update};
++use dialog_notation::live::Reader;
++use dialog_repository::{Branch, MigrateEnv, helpers::arrive};
++
++use crate::MigrationError;
++use crate::asked;
++use crate::migrate::DOMAIN;
++use crate::store::{facts, is_part, valued};
++
++struct Taken(dialog_corpus::Fact);
++
++impl Statement for Taken {
++    fn assert(self, update: &mut impl Update) {
++        update.associate(self.0.the, self.0.of, self.0.is, Cardinality::Many);
++    }
++
++    fn retract(self, update: &mut impl Update) {
++        update.dissociate(self.0.the, self.0.of, self.0.is);
++    }
++}
++
++/// Take from `branch` the facts of `domains`, and forget here that it was of
++/// this release, as on a device that joins it.
++pub async fn strip<E: MigrateEnv + Reader>(
++    branch: &Branch,
++    domains: &[&str],
++    env: &E,
++) -> Result<(), MigrationError> {
++    let read = MigrationError::Read;
++    let mut away = Changes::new();
++    for domain in domains {
++        for fact in facts(branch, domain, env).await.map_err(read)? {
++            Taken(fact).retract(&mut away);
++        }
++    }
++    if branch.revision().is_some() {
++        arrive(branch, env, away).await?;
++    }
++    asked::forget(branch, env).await.map_err(read)
++}
++
++/// Take from `branch` what says that it is of this release, and forget here
++/// that it was. Laid out as an earlier release did, it is one of that release.
++pub async fn disown<E: MigrateEnv + Reader>(
++    branch: &Branch,
++    env: &E,
++) -> Result<(), MigrationError> {
++    let read = MigrationError::Read;
++    let mut away = Changes::new();
++    for domain in [DOMAIN, "dialog.concept"] {
++        for fact in facts(branch, domain, env).await.map_err(read)? {
++            // 0.5 marks a command so as well.
++            if fact.the.as_str() != "dialog.concept/transient" {
++                Taken(fact).retract(&mut away);
++            }
++        }
++    }
++    for rule in valued(branch, "dialog.rule/derives", env)
++        .await
++        .map_err(read)?
++    {
++        if is_part(&rule) {
++            Taken(rule).retract(&mut away);
++        }
++    }
++    if branch.revision().is_some() {
++        arrive(branch, env, away).await?;
++    }
++    let forgotten = asked::forget(branch, env).await;
++    forgotten.map_err(read)
++}
+diff --git a/rust/tonk-migration/src/lib.rs b/rust/tonk-migration/src/lib.rs
+index 059e4c67..6b0fe362 100644
+--- a/rust/tonk-migration/src/lib.rs
++++ b/rust/tonk-migration/src/lib.rs
+@@ -15,6 +15,8 @@
+ mod asked;
+ mod cell;
+ mod concept;
++#[cfg(feature = "helpers")]
++pub mod helpers;
+ mod html;
+ mod migrate;
+ mod names;
+@@ -31,8 +33,8 @@ use serde::{Deserialize, Serialize};
+ use serde_json::Value;
+ 
+ pub use migrate::{
+-    Changed, Entry, Install, Library, MigrationError, Report, Standing, beside, changed, migrate,
+-    needed, standing,
++    Changed, Entry, Install, Library, MigrationError, Report, Standing, beside, changed,
++    is_earlier, is_unconverted, migrate, needed, standing,
+ };
+ pub use seed::{is_document, yielding};
+ pub use store::{ReadError, space};
+diff --git a/rust/tonk-migration/src/migrate.rs b/rust/tonk-migration/src/migrate.rs
+index 251addac..d46caa5f 100644
+--- a/rust/tonk-migration/src/migrate.rs
++++ b/rust/tonk-migration/src/migrate.rs
+@@ -10,9 +10,10 @@ use dialog_notation::{
+     Analyzer, ApplyError, Checked, Declaration, Did, DocumentReport, FormReport, check, stage,
+ };
+ use dialog_repository::{
+-    Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
++    Branch, CommitError, MigrateEnv, Migrated, Migration, Repository, StoredRule, Transaction,
++    TransactionBatch,
+ };
+-use futures_util::future::try_join4;
++use futures_util::future::{try_join, try_join3, try_join5};
+ use sha2_0_10::{Digest as _, Sha256};
+ 
+ use crate::asked;
+@@ -20,8 +21,8 @@ use crate::names::{HOME, hashed};
+ use crate::route;
+ use crate::seed::{self, is_document};
+ use crate::store::{
+-    ReadError, defines, defining, deriving, facts, library_runs, names_the_one, naming, opens,
+-    space, valued,
++    ReadError, deduces, defines, defining, deriving, facts, library_runs, names_the_one, naming,
++    opens, space, stated, states, valued,
+ };
+ use crate::text::{self, Latest, Place, aged, latest, place};
+ use crate::{
+@@ -123,10 +124,85 @@ pub enum Standing {
+     /// device brought them. Convert them with [`migrate`]. The space works
+     /// without: open it whatever comes of that.
+     Late,
++    /// A space of 0.6 whose head is stored as 0.5 stored one: another device
++    /// brought it. Dialog takes no commit on it before [`migrate`], and there
++    /// is nothing to ask a person.
++    Relaid,
+     /// A space that 0.5 made and nothing has converted.
+     Earlier,
+ }
+ 
++/// The branch that says of which release a space is.
++const MAIN: &str = "main";
++
++/// Whether 0.5 wrote `branch` and nothing has converted it. It asks nothing of
++/// a server where the head is stored as 0.6 stores one.
++///
++/// How a head is stored does not tell by itself, for another device may have
++/// brought a space of 0.6 back in the layout of 0.5. This device knows a branch
++/// that it has seen as one of 0.6. Of another, what the branch holds tells: the
++/// mark of a run, or a concept or a rule as only 0.6 stores one.
++///
++/// That there is nothing of 0.5 to convert does not tell: an account of 0.5 is
++/// a `main` as well and has no library, and to move it shuts out every device
++/// that still runs 0.5. So a branch that nothing speaks for is one of 0.5, and
++/// its person is asked.
++pub async fn is_earlier<E: MigrateEnv + Reader>(
++    branch: &Branch,
++    env: &E,
++) -> Result<bool, MigrationError> {
++    let earlier = branch.needs_migration(env).await?;
++    Ok(earlier && !says_so(branch, env).await.map_err(MigrationError::Read)?)
++}
++
++/// Whether the space that `branch` is of is one that 0.5 made and nobody has
++/// converted, so that a person has to be asked. A branch beside `main`, such as
++/// `meta`, may hold nothing that says so, and where `main` is converted nobody
++/// is asked again.
++///
++/// Whoever writes what says so into a space of 0.5 has it converted without a
++/// person asked, and in full: they could convert it themselves.
++pub async fn is_unconverted<E: MigrateEnv + Reader>(
++    branch: &Branch,
++    env: &E,
++) -> Result<bool, MigrationError> {
++    if !is_earlier(branch, env).await? {
++        return Ok(false);
++    }
++    let main = main_says_so(branch, env).await;
++    Ok(!main.map_err(MigrationError::Read)?)
++}
++
++/// Whether one of two says so, asked together.
++async fn either(
++    one: impl Future<Output = Result<bool, ReadError>>,
++    other: impl Future<Output = Result<bool, ReadError>>,
++) -> Result<bool, ReadError> {
++    let (one, other) = try_join(one, other).await?;
++    Ok(one || other)
++}
++
++async fn main_says_so<E: MigrateEnv + Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
++    if branch.name() == MAIN {
++        return Ok(false);
++    }
++    let main = Repository::from(branch.of().clone()).branch(MAIN).open();
++    says_so(&main.perform(env).await?, env).await
++}
++
++async fn says_so<E: MigrateEnv + Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
++    if asked::known(branch, env).await? {
++        return Ok(true);
++    }
++    let (marks, states, deduces) = try_join3(
++        facts(branch, DOMAIN, env),
++        states(branch, env),
++        deduces(branch, env),
++    )
++    .await?;
++    Ok(has_run(&marks) || states || deduces)
++}
++
+ /// What the space at `branch` is. Ask it whenever the branch is opened and
+ /// after a pull or an import.
+ ///
+@@ -155,16 +231,17 @@ pub async fn standing<E: MigrateEnv + Reader>(
+         return Ok(Standing::Current);
+     }
+     if earlier {
+-        let marks = facts(branch, DOMAIN, env).await.map_err(read)?;
+-        return Ok(match has_run(&marks) {
+-            true => Standing::Late,
++        return Ok(match says_so(branch, env).await.map_err(read)? {
++            true => Standing::Relaid,
+             false => Standing::Earlier,
+         });
+     }
+     // Together: none waits for what another finds, and a device that holds
+     // little of the space fetches it.
+     let marks = facts(branch, DOMAIN, env);
+-    let (marks, runs, defines, held) = Box::pin(try_join4(
++    let (ours, marks, runs, defines, held) = Box::pin(try_join5(
++        // What stands beside a `main` of 0.6 as one of 0.6 is.
++        either(says_so(branch, env), main_says_so(branch, env)),
+         marks,
+         library_runs(branch, env),
+         defines(branch, env),
+@@ -218,7 +295,7 @@ pub async fn standing<E: MigrateEnv + Reader>(
+     if let Some(head) = head
+         && branch.revision().is_some_and(|now| now.tree == head.tree)
+     {
+-        asked::keep(branch, &head, named, env).await;
++        asked::keep(branch, &head, named, ours, env).await;
+     }
+     Ok(Standing::Current)
+ }
+@@ -251,6 +328,17 @@ fn names_one<'a>(fact: &Fact, kept: &'a BTreeMap<Entity, Origin>) -> Option<&'a
+     value.or_else(|| kept.get(&fact.of).filter(|_| hashed(fact.of.as_str())))
+ }
+ 
++/// Whether a branch that declares the concepts `held` has `libraries`, or those
++/// of another version: most of what they declare is there. `None` where they
++/// declare nothing to know them by.
++fn has_library(libraries: &[Library<'_>], held: &BTreeSet<String>) -> Option<bool> {
++    let texts = libraries.iter().map(|library| library.text);
++    let declares = texts.flat_map(|text| text.split("(concept :").skip(1));
++    let names = declares.filter_map(|rest| rest.split([' ', '\n', ')']).next());
++    let names: BTreeSet<String> = names.map(|name| format!("{name}:")).collect();
++    (!names.is_empty()).then(|| names.intersection(held).count() * 2 >= names.len())
++}
++
+ /// Whether the facts of [`DOMAIN`] say that a run has gone over the branch.
+ fn has_run(marks: &[Fact]) -> bool {
+     marks.iter().any(|fact| fact.the == relation(DOMAIN, RAN))
+@@ -462,8 +550,12 @@ pub async fn migrate<E: MigrateEnv + Reader>(
+         || library_runs(branch, env)
+             .await
+             .map_err(MigrationError::Read)?;
+-    // A space that 0.6 made has the new library, or is one that takes none.
+-    let ran = has_run(&marks) || !again;
++    // A space that 0.6 made has the new library, or is one that takes none. A
++    // mark does not say that it is there, for anyone can write one.
++    let ran = !again || {
++        let stated = stated(branch, env).await.map_err(MigrationError::Read)?;
++        has_library(install.libraries, &stated).unwrap_or_else(|| has_run(&marks))
++    };
+     let marks: BTreeSet<Mark> = marks.into_iter().filter_map(Mark::read).collect();
+     // Where a library states a document anew, what stands there is asked too.
+     let documents = install.withdraw.iter().filter(|fact| is_document(fact));
+diff --git a/rust/tonk-migration/src/store.rs b/rust/tonk-migration/src/store.rs
+index b515d47a..1b89f2d5 100644
+--- a/rust/tonk-migration/src/store.rs
++++ b/rust/tonk-migration/src/store.rs
+@@ -110,6 +110,42 @@ pub(crate) async fn library_runs<E: Reader>(branch: &Branch, env: &E) -> Result<
+     Ok(rules.any(|rule| library.running(&rule.of.to_string())))
+ }
+ 
++/// The concepts `branch` holds as 0.6 stores one, each by its entity,
++/// `tonk/member:`. 0.5 stores none.
++pub(crate) async fn stated<E: Reader>(
++    branch: &Branch,
++    env: &E,
++) -> Result<BTreeSet<String>, ReadError> {
++    let concepts = Selector::new().the("dialog.concept/value".parse()?);
++    let concepts = branch.claims().select(concepts).to_owned().perform(env);
++    let concepts: Vec<Fact> = concepts.await?.try_collect().await?;
++    Ok(concepts.iter().map(|of| of.of.to_string()).collect())
++}
++
++/// Whether there is one of [`stated`].
++pub(crate) async fn states<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
++    let concepts = Selector::new().the("dialog.concept/value".parse()?);
++    let concepts = branch.claims().select(concepts).to_owned().perform(env);
++    let mut concepts = Box::pin(concepts.await?);
++    Ok(concepts.try_next().await?.is_some())
++}
++
++/// The start of what a rule of the notation is found by, where it stands for a
++/// part of another: Dialog keeps the domain, and no 0.5 wrote there.
++const PART: &str = "on:dialog.n.";
++
++/// Whether `branch` holds a rule that only the notation writes: tonk's library
++/// has some.
++pub(crate) async fn deduces<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
++    let rules = valued(branch, "dialog.rule/derives", env).await?;
++    Ok(rules.iter().any(is_part))
++}
++
++/// Whether `rule` says of a rule that it is one of [`deduces`].
++pub(crate) fn is_part(rule: &Fact) -> bool {
++    matches!(&rule.is, Value::Entity(on) if on.as_str().starts_with(PART))
++}
++
+ /// Whether the rule at `of` is one that 0.5 wrote, or that Dialog's own
+ /// migration made of one. One whose body is gone is neither.
+ pub(crate) async fn is_of_0_5<E: Reader>(
+diff --git a/rust/tonk-worker/Cargo.toml b/rust/tonk-worker/Cargo.toml
+index 9ce0059d..2508104b 100644
+--- a/rust/tonk-worker/Cargo.toml
++++ b/rust/tonk-worker/Cargo.toml
+@@ -166,6 +166,7 @@ rand = { workspace = true }
+ tonk-access-service = { workspace = true, features = ["helpers"] }
+ tonk-fab = { path = "../tonk-fab" }
+ tonk-inspector = { workspace = true }
++tonk-migration = { workspace = true, features = ["helpers"] }
+ tonk-render = { workspace = true }
+ tower = { workspace = true }
+ wasm-bindgen-test = { workspace = true }
+diff --git a/rust/tonk-worker/src/router/drawn_view.rs b/rust/tonk-worker/src/router/drawn_view.rs
+index f36af67b..4850bb21 100644
+--- a/rust/tonk-worker/src/router/drawn_view.rs
++++ b/rust/tonk-worker/src/router/drawn_view.rs
+@@ -762,6 +762,8 @@ mod tests {
+             let tonk = host.state.read().await.clone();
+             let main = tonk.reactor.repository(&repo).branch("main");
+             let session = main.acquire(&tonk.operator).await.unwrap();
++            let disowned = tonk_migration::helpers::disown(session.handle(), &tonk.operator).await;
++            disowned.expect("nothing says that it is of this release");
+             let earlier = session.handle().rekey_storage(0);
+             earlier.perform(&tonk.operator).await.expect("laid out");
+         }
+diff --git a/rust/tonk-worker/src/router/released.rs b/rust/tonk-worker/src/router/released.rs
+index 12ef4bac..a4682148 100644
+--- a/rust/tonk-worker/src/router/released.rs
++++ b/rust/tonk-worker/src/router/released.rs
+@@ -47,6 +47,8 @@ async fn it_starts_on_a_profile_of_an_earlier_release_once_it_is_released() {
+     let profile = tonk.reactor.profile_repository().branch("main");
+     let main = profile.acquire(&tonk.operator).await.unwrap();
+     let main = main.handle();
++    let disowned = tonk_migration::helpers::disown(main, &tonk.operator).await;
++    disowned.expect("nothing says that it is of this release");
+     let laid_out = main.rekey_storage(0).perform(&tonk.operator).await;
+     laid_out.expect("the profile is laid out the earlier way");
+     let head = main.revision();
+diff --git a/rust/tonk-worker/src/router/transact.rs b/rust/tonk-worker/src/router/transact.rs
+index 9600f448..94434248 100644
+--- a/rust/tonk-worker/src/router/transact.rs
++++ b/rust/tonk-worker/src/router/transact.rs
+@@ -797,6 +797,8 @@ pub(crate) mod tests {
+         let written = branch.transaction().assert(facts).commit();
+         let written = written.perform(&tonk.operator).await.unwrap();
+         written.publish().perform(&tonk.operator).await.unwrap();
++        let disowned = tonk_migration::helpers::disown(&branch, &tonk.operator).await;
++        disowned.expect("nothing says that it is of this release");
+         let earlier = branch.rekey_storage(0).perform(&tonk.operator).await;
+         earlier.expect("the branch is laid out the earlier way");
+         space
+diff --git a/rust/tonk-worker/src/router/untouched.rs b/rust/tonk-worker/src/router/untouched.rs
+index f8e16562..54ae5552 100644
+--- a/rust/tonk-worker/src/router/untouched.rs
++++ b/rust/tonk-worker/src/router/untouched.rs
+@@ -66,6 +66,8 @@ pub(super) async fn lay_out_earlier(state: &AppState, key: &str, which: std::ops
+     let tonk = state.read().await.clone();
+     for session in &sessions(&tonk, key).await[which] {
+         let branch = session.handle();
++        let disowned = tonk_migration::helpers::disown(branch, &tonk.operator).await;
++        disowned.expect("nothing says that it is of this release");
+         let earlier = branch.rekey_storage(0).perform(&tonk.operator).await;
+         earlier.expect("laid out");
+         let mut head = branch.revision().expect("a head");
+@@ -355,9 +357,10 @@ async fn every_stream_of_a_page_is_told_what_its_space_waits_for() {
+ 
+     let chosen = post(&state, &key, "move/convert", String::new()).await;
+     assert!(chosen.status().is_success(), "{chosen:?}");
+-    // Each goes on with the moved space, in which nobody defined this view.
++    // Each goes on with the moved space, from which the test took the note's
++    // definition with all else that this release wrote.
+     for page in &mut pages {
+-        hear(page, r#"{"absent":"view"}"#).await;
++        hear(page, r#"{"absent":"model"}"#).await;
+     }
+     drop(pages);
+     service.stop().await.unwrap();
+-- 
+2.43.0
+
