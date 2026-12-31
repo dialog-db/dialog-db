@@ -230,7 +230,7 @@ Why: `(option ?x)` means one thing wherever it stands.
 
 ### Breaking: `option` around a constant is refused
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+[#2755](https://github.com/dialog-db/dialog-db/pull/2755), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
 
 `option` marks a variable that may be missing. A constant can't be missing, so a
 text that says `(option "ad")` is refused, and told to write `"ad"`.
@@ -26346,7 +26346,7 @@ and names the rule.
 
 ### Compatibility and migration
 
-- **`(option …)` around a constant** (#NNNN). Nothing is rewritten, and no rule
+- **`(option …)` around a constant** (#2755). Nothing is rewritten, and no rule
   gets another identity. A stored rule or macro that holds one loads and answers
   as before: there it means the constant. Only writing it again is refused.
 - **A macro whose pattern says `(option …)` of a part** (#2750). Nothing is
