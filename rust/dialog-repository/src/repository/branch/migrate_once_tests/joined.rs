@@ -461,11 +461,17 @@ const CONCLUDES: [[usize; 2]; 2] = [[2, 5], [7, 8]];
 /// by its earlier name: what it waited before anything was read for this.
 const RETURNS: [[usize; 3]; 2] = [[2, 2, 2], [6, 5, 6]];
 
+/// The same where a third person changed what the rule reads, for 30 cells and
+/// for 300. For 300 it is one more than where nothing is written again: a write
+/// reads where the value lies.
+const THIRD: [[usize; 2]; 2] = [[0, 3], [5, 7]];
+
 /// The name of what the reference names, before a migration and after it.
 const NAMED: (&str, &str) = ("page:old", "page:new");
 
-/// Share the space `packed` holds, with `cells` in which a person stored a label over that of a rule, which concludes it from a
-/// reference by its earlier name. The device that has it holds none of its
+/// Share the space `packed` holds, with `cells` in which a person stored a label
+/// over that of a rule, which concludes it from a reference by its earlier name.
+/// The device that has it holds none of its
 /// blocks, and its rules last ran on 0.5.0.
 async fn labelled(packed: &[u8], cells: usize) -> Result<Joined> {
     let first = Joined::open(packed).await?;
@@ -601,6 +607,72 @@ async fn it_asks_the_rules_only_of_what_a_device_had_not_sent() -> Result<()> {
             let waits = renames(&device, Order::LastFirstAlone).await?;
             println!("{rules} rules, {edit}: {waits:?}");
             assert!(waits.len() <= most, "{rules} rules, {edit}: {waits:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Where a third person changed what the rule reads, it writes that again: what
+/// came names it. Of many it waits alone for where they lie, as above.
+#[dialog_common::test]
+async fn it_writes_again_what_a_third_person_changed_in_few_round_trips() -> Result<()> {
+    for ((rules, packed), most) in SHARED.into_iter().zip(THIRD) {
+        for (cells, most) in [30, 300].into_iter().zip(most) {
+            let device = labelled(packed, cells).await?;
+            let (branch, env) = (&device.branch, &device.env);
+            let mark = branch.induction_cell();
+            mark.resolve().perform(env).await?;
+            let mark = mark.content().expect("a mark");
+            let mover = Joined::again_as(device.shared.path(), 88).await?;
+            let third = Joined::again_as(device.shared.path(), 99).await?;
+            for other in [&mover, &third] {
+                ran_at(&other.branch, mark.clone(), &other.env).await?;
+            }
+            let (mut theirs, mut mine) = (Changes::new(), Changes::new());
+            for at in 0..cells {
+                let (one, of) = (Cardinality::One, cell(at)?);
+                theirs.associate(TEXT.parse()?, of.clone(), text("theirs"), one);
+                theirs.dissociate(VIEW.0.parse()?, of.clone(), entity(NAMED.0));
+                mine.associate(VIEW.0.parse()?, of, entity("page:mine"), one);
+            }
+            // What the mover writes again is later than the third person's change.
+            for turn in 0..4 {
+                let mut note = Changes::new();
+                let (the, of) = ("plain/mover".parse()?, "id:one".parse()?);
+                note.associate(the, of, text(&format!("{turn}")), Cardinality::One);
+                arrive(&mover.branch, &mover.env, note).await?;
+                mover.branch.refresh(&mover.env).await?;
+            }
+            // And that than what this device changed, so nothing of its own is it.
+            let mut note = Changes::new();
+            let (the, of) = ("plain/note".parse()?, "id:one".parse()?);
+            note.associate(the, of, text("theirs"), Cardinality::One);
+            for changes in [note, theirs] {
+                arrive(&third.branch, &third.env, changes).await?;
+                third.branch.refresh(&third.env).await?;
+                let head = third.branch.revision().expect("a head");
+                let format = mark.format.clone();
+                ran_at(&third.branch, Revision { format, ..head }, &third.env).await?;
+            }
+            for other in [&mover, &third] {
+                let pull = other.branch.pull(Download::MinimalRanges);
+                pull.perform(&other.env).await?;
+                other.branch.refresh(&other.env).await?;
+                renames(other, Order::Together).await?;
+                other.branch.refresh(&other.env).await?;
+                other.branch.push().perform(&other.env).await?;
+            }
+            arrive(branch, env, mine).await?;
+            branch.refresh(env).await?;
+            let head = branch.revision().expect("a head");
+            let format = mark.format.clone();
+            ran_at(branch, Revision { format, ..head }, env).await?;
+            let pull = branch.pull(Download::MinimalRanges);
+            pull.perform(env).await?;
+            branch.refresh(env).await?;
+            let waits = renames(&device, Order::LastFirstAlone).await?;
+            println!("{rules} rules, {cells} cells, a third: {waits:?}");
+            assert!(waits.len() <= most, "{rules} rules, {cells}: {waits:?}");
         }
     }
     Ok(())

@@ -168,6 +168,40 @@ async fn it_reads_a_value_that_a_person_saved_anew_elsewhere() -> Result<()> {
     Ok(())
 }
 
+/// What makes the rule's the later may be of a third person, whose device saw no
+/// value of the rule's: they changed the text and took the view back, and this
+/// one had chosen another view and not sent it.
+#[dialog_common::test]
+async fn it_reads_a_rules_value_that_a_third_person_made_the_later() -> Result<()> {
+    for more in 0..4 {
+        let two = overruled(0, None).await?;
+        let (store, of) = (&two.store, "id:later");
+        let c = &store.branch("third").await?;
+        store.pull(c, &two.b).await?;
+        ran(store, c, &two.wrote).await?;
+        for turn in 0..more {
+            let note = text(&format!("note {turn}"));
+            two.says(&two.a, "plain/note", of, note).await?;
+        }
+        store.migrate(&two.a).await?;
+        two.says(c, VIEW.0, of, entity("mine:c")).await?;
+        two.says(&two.b, "plain/note", of, text("mine")).await?;
+        two.says(&two.b, TEXT, of, text("theirs")).await?;
+        for view in store.values(&two.b, VIEW.0, of).await? {
+            two.takes(&two.b, VIEW.0, of, view).await?;
+        }
+        let read = rows(&[("id:earlier", "the rule's"), (of, "theirs")]);
+        for (to, from) in [(&two.b, &two.a), (&two.a, &two.b), (c, &two.a), (&two.a, c)] {
+            store.pull(to, from).await?;
+            store.migrate(to).await?;
+        }
+        for branch in [&two.a, c] {
+            assert_eq!(shown(&two, branch).await?, read, "{more}");
+        }
+    }
+    Ok(())
+}
+
 /// A reference that a person takes back after the migration and then writes by
 /// hand is as new as that, though the migration had written the same.
 #[dialog_common::test]

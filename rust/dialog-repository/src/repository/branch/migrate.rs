@@ -1317,6 +1317,7 @@ async fn carry_names<Env: MigrateEnv>(
     let moves = Moves {
         came: &came.dated,
         unsent,
+        records,
     };
     let beside = async {
         // The other side fails where nothing is told.

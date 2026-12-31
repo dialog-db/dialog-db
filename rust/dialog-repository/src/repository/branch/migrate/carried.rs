@@ -271,8 +271,8 @@ fn came(arrived: &[Instruction], names: &Names) -> BTreeSet<Cell> {
 /// that commit took the value back and wrote it again.
 #[derive(Clone)]
 pub(crate) struct Came {
-    version: Version,
-    record: Record,
+    pub(super) version: Version,
+    pub(super) record: Record,
     again: bool,
 }
 

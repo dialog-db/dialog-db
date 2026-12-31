@@ -418,9 +418,10 @@ What this changes for you:
 - A rule that finds its relation by a variable is not known to read the
   reference, and what it concludes may still be read over a stored value.
 - The migration takes longer by what it takes to read each such value: about half
-  a millisecond, so 1.6 s for 3,000. Where the space is larger than a few hundred
-  such values take, its first migration may wait for the remote once more. A device
-  that pulls a space which another has migrated waits no more often.
+  a millisecond, so 1.6 s for 3,000. With some hundred such values the
+  migration may wait for the remote once more, on the device that migrates first
+  and on one that pulls such changes of a third. With 30 or 3,000 the first
+  migration waits no more often.
 - `HistorySelector` has `Between`, the records of one writer from one version to
   another.
 
