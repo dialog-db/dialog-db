@@ -925,7 +925,8 @@ What this changes for you:
 - A variable has one type in the whole rule, taken from every use of it. A value
   read as `any` and deduced as a `natural8` and as a `natural` is read as a
   `natural8`, so the condition doesn't hold for 300 and neither fact is deduced.
-  Two rules, one for each fact, are each of their own.
+  Two rules, one for each fact, are each of their own. A rule that writes,
+  `(assert …)` or `(retract …)`, writes each fact as before.
 - Facts that take one variable as types no value has both of, a text and a
   number, are refused where the rule is written.
 - `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
@@ -946,7 +947,9 @@ there or is not.
 - A rule that deduces several facts, each in a `deduce` of its own or of types
   that differ, has another name than an unreleased build gave its parts. Those
   parts stay in force under their own names: saving the text again puts the one
-  rule beside them. Uninstall them to be rid of them.
+  rule beside them. Uninstall them to be rid of them. So has a map whose facts
+  take the number two conditions share as a narrower type than either reads it
+  as: the type is said once, in the body.
 - A rule of one fact, and one that writes, is stored as before. So is a rule of
   0.5 that concludes a concept of several fields: `Branch::migrate` keeps it as
   the one rule it is.

@@ -392,7 +392,8 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         },
         false => Vec::new(),
     };
-    if core.assert.len() + core.retract.len() > 1 {
+    // Of a rule that writes, each fact says the type itself.
+    if core.kind == Kind::Deduce && core.assert.len() > 1 {
         match demanded.met.typed(&demanded.always) {
             Ok(typed) => primitive.when.extend(typed),
             Err(error) => refused.push((Vec::new(), error)),

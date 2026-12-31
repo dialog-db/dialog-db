@@ -745,6 +745,28 @@ fn it_stores_several_facts_as_one_rule_in_every_spelling() -> Result<()> {
     Ok(())
 }
 
+/// A rule that writes several facts is stored as it was before a rule that
+/// deduces several was one: the type a fact is claimed as is said by the fact.
+#[dialog_common::test]
+fn it_stores_a_rule_that_writes_several_facts_as_it_did() -> Result<()> {
+    let claims = "(concept :c/more :the xyz.c/more :as any)
+                  (concept :c/flag :the xyz.c/flag :as boolean)";
+    for (writes, stored) in [
+        (
+            "(assert (?t :c/n ?n)) (retract (?t :c/flag true))",
+            "rule:F6rNHqE2mH8UhvSvG1bpqr7F3uJMDnfHanmN3xjPVcvx",
+        ),
+        (
+            "(assert (?t :c/n ?n)) (assert (?t :c/flag true))",
+            "rule:5TM4oVwa1DetuWP1HvzEpx63TNkSo7J7JaLonf9PpeKU",
+        ),
+    ] {
+        let text = format!("{claims} (rule (?t :c/other ?n) (?t :c/more ?n) {writes})");
+        assert_eq!(rule(&text)?, stored, "{writes}");
+    }
+    Ok(())
+}
+
 /// Two rules of one body are two, each of what it says.
 #[dialog_common::test]
 fn it_stores_two_rules_of_one_body_as_two() -> Result<()> {
