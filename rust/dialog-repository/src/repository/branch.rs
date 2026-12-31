@@ -311,6 +311,8 @@ mod reserved_names_tests;
 #[cfg(test)]
 mod retract_cell_tests;
 #[cfg(test)]
+mod reused_read_tests;
+#[cfg(test)]
 mod review_port_a_2_tests;
 #[cfg(test)]
 mod review_port_a_3_tests;
