@@ -1,4 +1,4 @@
-From a69208628eb254f849344c39bda5dd4c1c206acc Mon Sep 17 00:00:00 2001
+From c74dc10cd63eef8fdfafaa148c37cc4b33c5a027 Mon Sep 17 00:00:00 2001
 From: "R. Daneel Olivaw" <rdaneel@gozala.io>
 Date: Thu, 31 Dec 2026 04:43:04 +0000
 Subject: [PATCH] fix(reactor): a save and an opening wait for no look at late
@@ -11,18 +11,19 @@ library is put in again.
 
 Refs dialog-db/dialog-db#2713
 ---
- rust/dialog-reactor/src/branch/reference.rs |  92 +++++----
- rust/dialog-reactor/src/branch/state.rs     |  63 ++++--
- rust/dialog-reactor/src/lib.rs              |  15 ++
- rust/dialog-reactor/src/moving.rs           |  33 +++-
- rust/dialog-reactor/src/pull.rs             |   1 +
- rust/dialog-reactor/tests/moves.rs          | 207 +++++++++++++++++---
- rust/tonk-cli/src/site.rs                   |   2 +
- rust/tonk-worker/src/router/query.rs        | 181 +++++++++++++----
- rust/tonk-worker/src/router/repository.rs   |   6 +
- rust/tonk-worker/src/router/sync.rs         |   9 +
- rust/tonk-worker/src/router/transfer.rs     |  25 +++
- 11 files changed, 510 insertions(+), 124 deletions(-)
+ rust/dialog-reactor/src/branch/reference.rs   |  92 +++---
+ rust/dialog-reactor/src/branch/state.rs       |  63 ++++-
+ rust/dialog-reactor/src/lib.rs                |  15 +
+ rust/dialog-reactor/src/moving.rs             |  33 ++-
+ rust/dialog-reactor/src/pull.rs               |   1 +
+ rust/dialog-reactor/tests/moves.rs            | 207 ++++++++++++--
+ rust/tonk-cli/src/site.rs                     |   2 +
+ rust/tonk-worker/src/router/query.rs          | 261 +++++++++++++++---
+ rust/tonk-worker/src/router/repository.rs     |   4 +
+ .../src/router/repository/library_tests.rs    |  55 ++++
+ rust/tonk-worker/src/router/sync.rs           |   9 +
+ rust/tonk-worker/src/router/transfer.rs       |  29 ++
+ 12 files changed, 647 insertions(+), 124 deletions(-)
 
 diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
 index 11019469..c5a9bb8e 100644
@@ -707,7 +708,7 @@ index 739d2f09..146d3052 100644
      }
  
 diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
-index a1a47b65..0ac8a030 100644
+index a1a47b65..cf1e6b6b 100644
 --- a/rust/tonk-worker/src/router/query.rs
 +++ b/rust/tonk-worker/src/router/query.rs
 @@ -121,27 +121,35 @@ fn request_client(request: &Request) -> Option<String> {
@@ -797,7 +798,7 @@ index a1a47b65..0ac8a030 100644
          Err(error) if is_absence(&error) => Ok(()),
          Err(error) => {
              tonk_common::log!("upgrade on '{}' failed: {error}", branch.repository.name());
-@@ -190,6 +174,57 @@ pub(super) async fn migrate_while_opening(
+@@ -190,6 +174,62 @@ pub(super) async fn migrate_while_opening(
      }
  }
  
@@ -828,34 +829,39 @@ index a1a47b65..0ac8a030 100644
 +}
 +
 +/// Convert what an earlier release wrote and something brought late to the
-+/// branches that are open ([`crate::reactor::BranchReference::convert_late`]).
-+/// The background sync runs it, so nothing a person waits for waits for it but
-+/// an import, which can bring some itself.
++/// branches that are open ([`convert_late_on`]). The background sync runs it,
++/// so nothing a person waits for waits for it.
 +pub(super) async fn convert_late(tonk: &crate::worker::TonkState) {
-+    let mut converted = false;
 +    for (repo, name) in tonk.reactor.unlooked() {
-+        let branch = tonk.reactor.repository(&repo).branch(&name);
-+        match branch.convert_late(&tonk.operator).await {
-+            Ok(Some(moved)) => {
-+                log_moved(&repo, &moved);
-+                send(tonk, branch).await;
-+                converted = true;
-+            }
-+            Ok(None) => {}
-+            Err(error) => {
-+                tonk_common::log!("what came late to '{repo}' was not looked at: {error}");
-+            }
-+        }
++        convert_late_on(tonk, tonk.reactor.repository(&repo).branch(&name)).await;
 +    }
-+    if converted {
-+        tonk.reactor.run_scheduled_polls(&tonk.operator).await;
++}
++
++/// Convert what came late to `branch`
++/// ([`crate::reactor::BranchReference::convert_late`]), say what became of it,
++/// and have it pushed and shown. A failure is only logged.
++pub(super) async fn convert_late_on(
++    tonk: &crate::worker::TonkState,
++    branch: crate::reactor::BranchReference<'_>,
++) {
++    let name = branch.repository.name();
++    match branch.convert_late(&tonk.operator).await {
++        Ok(Some(moved)) => {
++            log_moved(name, &moved);
++            send(tonk, branch).await;
++            tonk.reactor.run_scheduled_polls(&tonk.operator).await;
++        }
++        Ok(None) => {}
++        Err(error) => {
++            tonk_common::log!("what came late to '{name}' was not looked at: {error}");
++        }
 +    }
 +}
 +
  /// The control frame a stream opens with while its branch is being moved
  /// to this release's storage format. The host hands it to the page as a
  /// notice; the rows follow when the move is done.
-@@ -888,6 +923,76 @@ mod tests {
+@@ -888,6 +928,151 @@ mod tests {
          );
      }
  
@@ -929,26 +935,162 @@ index a1a47b65..0ac8a030 100644
 +        assert_eq!(kept().await, 1);
 +    }
 +
++    /// An import converts what came late to its own branch and waits for no
++    /// other, whose definitions may have to come from a server.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    #[dialog_common::test]
++    async fn an_import_looks_through_no_other_space() {
++        use axum::extract::{Path, State};
++        use dialog_corpus::{Cardinality, Fact, Statement, Update, Value};
++
++        struct Raw(Fact);
++        impl Statement for Raw {
++            fn assert(self, update: &mut impl Update) {
++                update.associate(self.0.the, self.0.of, self.0.is, Cardinality::One);
++            }
++            fn retract(self, update: &mut impl Update) {
++                update.dissociate(self.0.the, self.0.of, self.0.is);
++            }
++        }
++
++        let state = crate::router::command::tests::native::test_state().await;
++        let made = crate::router::repository::put_repository(
++            State(state.clone()),
++            Path("target".to_owned()),
++            axum::http::HeaderMap::new(),
++            axum::body::Bytes::from("{}"),
++        );
++        let (_, made) = made.await.expect("a space");
++        let repo = made.0.name.clone();
++        {
++            let tonk = state.read().await;
++            let branch = tonk.reactor.profile_repository().branch("late");
++            let session = branch.acquire(&tonk.operator).await.expect("it opens");
++            let handle = session.handle().clone();
++            let mut brought = handle.transaction();
++            for (the, is) in [
++                (
++                    "db.attribute/id",
++                    Value::String("xyz.late.plant/name".into()),
++                ),
++                ("db.attribute/as", Value::Entity("text:".parse().unwrap())),
++                ("db.attribute/pick", Value::Entity("last:".parse().unwrap())),
++            ] {
++                brought = brought.assert(Raw(Fact {
++                    the: the.parse().unwrap(),
++                    of: "the:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy"
++                        .parse()
++                        .unwrap(),
++                    is,
++                }));
++            }
++            let brought = brought.commit().perform(&tonk.operator).await;
++            brought
++                .unwrap()
++                .publish()
++                .perform(&tonk.operator)
++                .await
++                .unwrap();
++        }
++        let waiting = async || {
++            let tonk = state.read().await;
++            tonk.reactor
++                .unlooked()
++                .iter()
++                .any(|(_, branch)| branch == "late")
++        };
++        assert!(waiting().await);
++        let path = crate::router::evaluate::EvaluatePath {
++            repo,
++            branch: "main".to_owned(),
++        };
++        let csv = "the,of,as,is,cause\nxyz.pets.pet/name,pet:rex,text,Rex,\n";
++        let taken = crate::router::transfer::import(State(state.clone()), Path(path), csv.into());
++        let _ = taken.await.expect("it is taken");
++        assert!(waiting().await, "the import looked through another branch");
++    }
++
      /// The first read of a branch laid out the way an earlier dialog release
      /// wrote moves its storage; a second read finds it moved and moves
      /// nothing. What such a release stored that dialog no longer commits,
 diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
-index 8cc408bb..cdc9144c 100644
+index 8cc408bb..7bd27827 100644
 --- a/rust/tonk-worker/src/router/repository.rs
 +++ b/rust/tonk-worker/src/router/repository.rs
-@@ -4802,6 +4802,12 @@ pub(super) async fn install_seed(
+@@ -4802,6 +4802,10 @@ pub(super) async fn install_seed(
      if behind().await?.is_none() {
          return Ok(false);
      }
 +    // A library of an earlier release that came late is among what is behind.
 +    // The move takes it back, so it goes first.
 +    let content = tonk.reactor.repository(key).branch(CONTENT_BRANCH);
-+    if let Err(error) = content.convert_late(&tonk.operator).await {
-+        log!("seed upgrade: what came late to '{key}' was not looked at: {error}");
-+    }
++    super::query::convert_late_on(tonk, content).await;
      let install = install_claims_for(tonk, &source, &library).await?;
      let subject = space_entity(key)?;
  
+diff --git a/rust/tonk-worker/src/router/repository/library_tests.rs b/rust/tonk-worker/src/router/repository/library_tests.rs
+index 53397531..29d3d186 100644
+--- a/rust/tonk-worker/src/router/repository/library_tests.rs
++++ b/rust/tonk-worker/src/router/repository/library_tests.rs
+@@ -734,3 +734,58 @@ async fn shipped_text(source: &str) -> String {
+     let text = library::document(source).await.unwrap();
+     format!("{text}\n; the next release\n")
+ }
++
++/// What an upgrade converts on its way is pushed as a move is.
++#[dialog_common::test]
++async fn it_pushes_what_an_upgrade_converts() {
++    use dialog_corpus::{Cardinality, Fact, Statement, Update, Value};
++
++    struct Raw(Fact);
++    impl Statement for Raw {
++        fn assert(self, update: &mut impl Update) {
++            update.associate(self.0.the, self.0.of, self.0.is, Cardinality::One);
++        }
++        fn retract(self, update: &mut impl Update) {
++            update.dissociate(self.0.the, self.0.of, self.0.is);
++        }
++    }
++
++    let tonk = test_state().await;
++    let space = Branch::space(&tonk, &library("first", &[])).await;
++    let session = space.session().await;
++    let mut brought = session.handle().transaction();
++    for (the, is) in [
++        (
++            "db.attribute/id",
++            Value::String("xyz.late.plant/name".into()),
++        ),
++        ("db.attribute/as", Value::Entity("text:".parse().unwrap())),
++        ("db.attribute/pick", Value::Entity("last:".parse().unwrap())),
++    ] {
++        brought = brought.assert(Raw(Fact {
++            the: the.parse().unwrap(),
++            of: "the:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy"
++                .parse()
++                .unwrap(),
++            is,
++        }));
++    }
++    let brought = brought.commit().perform(&tonk.operator).await;
++    brought
++        .unwrap()
++        .publish()
++        .perform(&tonk.operator)
++        .await
++        .unwrap();
++    tonk.sync_queue.forget(space.key());
++    let waits = || {
++        let unlooked = tonk.reactor.unlooked();
++        unlooked
++            .iter()
++            .any(|(repo, at)| repo == space.key() && at == CONTENT_BRANCH)
++    };
++    assert!(waits());
++    space.upgrade(&library("second", &[])).await;
++    assert!(!waits(), "the upgrade converted it");
++    assert!(tonk.sync_queue.is_dirty(space.key()), "nothing pushes it");
++}
 diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
 index 0f9c3b00..de05966e 100644
 --- a/rust/tonk-worker/src/router/sync.rs
@@ -970,22 +1112,26 @@ index 0f9c3b00..de05966e 100644
      // The account rides profile main, which no repository — and so no
      // reactor entry — represents in the pull population above. Sweep it
 diff --git a/rust/tonk-worker/src/router/transfer.rs b/rust/tonk-worker/src/router/transfer.rs
-index a8425649..fb63c7ee 100644
+index a8425649..960d5351 100644
 --- a/rust/tonk-worker/src/router/transfer.rs
 +++ b/rust/tonk-worker/src/router/transfer.rs
-@@ -330,6 +330,11 @@ pub async fn import(
+@@ -330,6 +330,15 @@ pub async fn import(
          )));
      }
  
 +    // What an earlier release wrote among it is converted here, before a sync
 +    // sends it: a device that got it as it was would convert it as well, and
 +    // bring back what a person takes away here meanwhile.
-+    super::query::convert_late(&tonk_state).await;
++    // On a copy, not a guard: the definitions can come over the network.
++    let tonk = tonk_state.clone();
++    drop(tonk_state);
++    let branch = tonk.reactor.repository(&path.repo).branch(&path.branch);
++    super::query::convert_late_on(&tonk, branch).await;
 +
      // Announce the moved head on the branch channel so subscribed
      // UIs refresh their revision/sync badges, the same as
      // `evaluate`. The reactor already re-polled SSE subscriptions.
-@@ -398,6 +403,26 @@ mod earlier_export_tests {
+@@ -398,6 +407,26 @@ mod earlier_export_tests {
          let taken = import(State(state.clone()), Path(path()), converted.into()).await;
          assert!(taken.expect("it is taken").0.revision.is_some());
          assert!(rows(&state, &path()).await > before);
