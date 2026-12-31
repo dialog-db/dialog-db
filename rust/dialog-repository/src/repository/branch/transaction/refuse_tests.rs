@@ -20,9 +20,9 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::definition::NamedDefinition;
-use dialog_query::definition::text::named;
+use dialog_query::definition::text::{named, value};
 use dialog_query::query::Output as _;
-use dialog_query::rule::body::TERMS_FORMAT;
+use dialog_query::rule::body::{BodyError, TERMS_FORMAT};
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term, TypeError};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -573,20 +573,28 @@ const TRIPLES: &str = "abwacradmaepafkaguahvaioajxalnaqyastaz{bcgbdhbenbfqbimbjo
      jlujnpjvzjw{kmxknokpzkqvkrwkt{lmolqslrzlxympvmqtmrsmuymwznqzntxnu{opyoqwotzov{pquprxry{swy\
      tvyuvx";
 
+/// Every two of 15 points in exactly one triple, as [`TRIPLES`] of 27.
+const FEWER: &str = "abiaceadgaflahkajmanobchbdlbembfobgjbkncdmcfgcilcjnckodekdfidhndjoefnegheioejlfhmfjkgingklgmohijhloikmlmn";
+
 /// A body too symmetric to name canonically: `out/n(this) := n` from
 /// `g/root(this) = n` beside 27 variables, every two of them read together by
 /// exactly one premise ([`TRIPLES`]). They look alike until several are told
 /// apart, and few renamings keep the body, so telling them apart takes more
 /// steps than the canonical labelling has (#1219).
 fn too_symmetric() -> Json {
+    beside_triples(TRIPLES)
+}
+
+/// `out/n(this) := n` from `g/root(this) = n` beside a premise for each of
+/// `triples`, the points its variables.
+fn beside_triples(triples: &str) -> Json {
     let var = |name: String| json!({ "?": { "name": name } });
     let mut when = vec![json!({
         "assert": { "with": { "n": { "the": "g/root", "as": "entity:" } } },
         "where": { "this": var("this".into()), "n": var("n".into()) }
     })];
     let field = json!({ "the": "g/point", "as": "entity:" });
-    let points: Vec<char> = TRIPLES.chars().collect();
-    assert_eq!(points.len(), 117 * 3);
+    let points: Vec<char> = triples.chars().collect();
     when.extend(points.chunks(3).map(|points| {
         let [a, b, c] = [points[0], points[1], points[2]];
         json!({
@@ -743,6 +751,129 @@ async fn it_refuses_a_rule_too_symmetric_to_name_and_sets_aside_a_peers() -> Res
             .any(|(entity, why)| *entity == rule && why.starts_with("older:")),
         "{error:?}"
     );
+    let label: Vec<_> = branch
+        .claims()
+        .select(Selector::new().of("doc:1".parse()?))
+        .perform(&operator)
+        .await?
+        .collect()
+        .await;
+    assert_eq!(label.len(), 1, "the fact beside it reads as before");
+    Ok(())
+}
+
+/// The definition of [`beside_triples`], written out by one who numbers its
+/// variables as they come: `(deduce {:version "1" :when … :assert …})`.
+fn numbered_as_they_come(triples: &str) -> NamedDefinition {
+    let points: Vec<char> = triples.chars().collect();
+    let mut names: Vec<char> = points.clone();
+    names.sort();
+    names.dedup();
+    let at = |point: &char| {
+        2 + names
+            .iter()
+            .position(|name| name == point)
+            .expect("a point")
+    };
+    let claim = |the: &str, of: usize, is: usize| {
+        format!("(_ dialog/claim-one {{:the :{the} :of ?{of} :is (entity ?{is})}})")
+    };
+    let mut when = vec![claim("g/root", 0, 1)];
+    for (triple, three) in points.chunks(3).enumerate() {
+        let read = 2 + names.len() + triple;
+        when.extend(three.iter().map(|point| claim("g/point", read, at(point))));
+    }
+    let value = value(&format!(
+        "(deduce {{:version \"1\" :when #{{{}}} :assert #{{{}}}}})",
+        when.join(" "),
+        claim("out/n", 0, 1)
+    ));
+    NamedDefinition::of(&value).expect("a definition")
+}
+
+/// A rule that takes too much to number is refused where its author compiles
+/// it, saying so. A definition of the same rule that a peer wrote, its
+/// variables numbered as they come, is not numbered again as it is read, so
+/// nothing about it fails: it is a rule under the entity that names it, and
+/// answers.
+#[dialog_common::test]
+async fn it_refuses_a_rule_that_takes_too_much_to_number_and_reads_a_peers() -> Result<()> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(beside_triples(FEWER))?;
+    let refused = descriptor.compile();
+    assert!(
+        matches!(&refused, Err(TypeError::Unnamed { reason })
+            if reason.contains("too much to number the variables")),
+        "{refused:?}"
+    );
+
+    let (operator, branch) = branch().await?;
+    let (thing, root): (Entity, Entity) = ("thing:1".parse()?, "root:1".parse()?);
+    let mut changes = Changes::new();
+    for the in ["g/root", "g/point"] {
+        changes.associate(
+            the.parse()?,
+            thing.clone(),
+            Value::Entity(root.clone()),
+            Cardinality::One,
+        );
+    }
+    arrive(&branch, &operator, changes).await?;
+    let peers = numbered_as_they_come(FEWER);
+    let mut changes = Changes::new();
+    DeductiveRule::restore(peers.value())?.assert(&mut changes);
+    arrive(&branch, &operator, changes).await?;
+    assert_eq!(written(&branch, &operator).await?, (1, false));
+    for said in ["dialog.rule/invalid", "dialog.rule/error"] {
+        assert_eq!(reported(&branch, &operator, said).await?, vec![]);
+    }
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("n".into(), Term::var("n"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "n": { "the": "out/n", "as": "entity:" }
+            }}))?,
+            terms,
+        })
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    let found: Vec<_> = rows
+        .iter()
+        .map(|row| (row.entity().clone(), row.source().value_of("n").cloned()))
+        .collect();
+    assert_eq!(found, vec![(thing, Some(Value::Entity(root)))]);
+    Ok(())
+}
+
+/// A peer's definition too symmetric to compile here is set aside: the branch
+/// opens, the definition is reported under `dialog.rule/invalid` and
+/// `dialog.rule/error`, and the fact beside it reads as before.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_definition_too_symmetric_to_compile() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    let peers = numbered_as_they_come(TRIPLES);
+    let read = DeductiveRule::restore(peers.value());
+    assert!(matches!(&read, Err(BodyError::IllTyped(_))), "{read:?}");
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        peers.entity().clone(),
+        peers.value().clone(),
+        Cardinality::Many,
+    );
+    arrive(&branch, &operator, changes).await?;
+    assert_eq!(written(&branch, &operator).await?, (1, false));
+    for said in ["dialog.rule/invalid", "dialog.rule/error"] {
+        let told = reported(&branch, &operator, said).await?;
+        assert!(
+            matches!(told.as_slice(), [(entity, why)]
+                if entity == peers.entity() && why.contains("too symmetric to name")),
+            "{said}: {told:?}"
+        );
+    }
     let label: Vec<_> = branch
         .claims()
         .select(Selector::new().of("doc:1".parse()?))
