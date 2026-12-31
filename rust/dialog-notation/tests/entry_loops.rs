@@ -371,8 +371,8 @@ async fn it_reads_an_entry_no_rule_names_by_a_loop_over_every_key() -> Result<()
 }
 
 /// A rule deciding `"d"` by a value of `"a"` that rests on `"d"` is on a loop
-/// of the two, and no rewrite of the entry it concludes: it is set aside, as
-/// one between two relations is, and the rest answers.
+/// of the two, and no rewrite of the entry it concludes: from a peer it is set
+/// aside, as one between two relations is, and the rest answers.
 #[dialog_common::test]
 async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> {
     let mut left = Vec::new();
@@ -389,7 +389,7 @@ async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> 
             "(rule (deduce (?p @a ?t)) (?p @d ?t))",
             "(rule (deduce (?p @d \"yes\")) (?p @a \"open\"))",
         ] {
-            notebook.submit(&program.spelled(spelling, form)).await?;
+            notebook.lands(&program.spelled(spelling, form)).await?;
         }
         let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
                      (select (?r :rule/quarantined* ?c))";
@@ -404,7 +404,7 @@ async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> 
 /// Read whole, the collection is on a loop with `:r/tag`, which the rule of
 /// `"a"` tests for. By its entries it is on none while `"b"` is not concluded
 /// from `"a"`, and every rule answers. Once it is, that rule closes the loop: it
-/// is set aside, as the one installed last, and no other.
+/// is refused, and from a peer set aside, as the one installed last, and no other.
 #[dialog_common::test]
 async fn it_sets_a_rule_aside_for_a_loop_of_the_entries_alone() -> Result<()> {
     let tests = "(rule (deduce (?p @a ?t)) (?p :r/base* ?t) (unless (?p :r/tag* ?t)))";
@@ -433,7 +433,7 @@ async fn it_sets_a_rule_aside_for_a_loop_of_the_entries_alone() -> Result<()> {
                 .into_iter()
                 .chain(order)
                 {
-                    notebook.submit(&program.spelled(spelling, form)).await?;
+                    notebook.lands(&program.spelled(spelling, form)).await?;
                 }
                 let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
                      (select (?r :rule/quarantined* _))";

@@ -6,8 +6,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error, Step};
-use dialog_repository::Download;
+use dialog_notation::{Analyzer, ApplyError, Error, Step};
+use dialog_repository::{CommitError, Download, RuleError};
 
 #[path = "support/asking.rs"]
 mod asking;
@@ -187,12 +187,12 @@ fn it_gives_a_rule_one_identity() -> Result<()> {
     Ok(())
 }
 
-/// A rule that denies the entry it concludes is set aside and reported, as one
-/// of a plain relation is, and the read answers without it. One that denies an
-/// entry at another key denies nothing it concludes.
+/// A rule that denies the entry it concludes is refused where it is saved, as
+/// one of a plain relation is, and nothing of it is written. One that denies
+/// an entry at another key denies nothing it concludes.
 #[dialog_common::test]
-async fn it_sets_aside_a_rule_that_denies_what_it_concludes() -> Result<()> {
-    for (absent, aside) in [
+async fn it_refuses_a_rule_that_denies_what_it_concludes() -> Result<()> {
+    for (absent, refused) in [
         ("(?x :m/e* {:d 3})", true),
         ("(?x :m/e* {_ 3})", true),
         ("(?x :m/d* 3)", true),
@@ -200,25 +200,37 @@ async fn it_sets_aside_a_rule_that_denies_what_it_concludes() -> Result<()> {
     ] {
         let mut notebook = Notebook::open().await?;
         notebook
-            .submit(&format!(
-                "{CLAIMS} (concept :m/d :the xyz.m.e/d :as any)
-                 (rule (deduce (?x :m/e* {{:d ?v}})) (?x :m/b* ?v) (unless {absent}))"
-            ))
+            .submit(&format!("{CLAIMS} (concept :m/d :the xyz.m.e/d :as any)"))
             .await?;
+        let rule = format!("(rule (deduce (?x :m/e* {{:d ?v}})) (?x :m/b* ?v) (unless {absent}))");
+        let saved = notebook.submitted(&rule).await;
+        match refused {
+            true => {
+                let error = saved.expect_err("it denies what it concludes");
+                assert!(
+                    matches!(
+                        error.downcast_ref(),
+                        Some(ApplyError::Commit(CommitError::InvalidRule {
+                            reason: RuleError::TestsItself { .. },
+                            ..
+                        }))
+                    ),
+                    "{absent}: {error:?}"
+                );
+            }
+            false => assert!(saved.is_ok(), "{absent}: {saved:?}"),
+        }
         notebook
             .submit("(assert (c:1 :m/b* 1)) (assert (c:2 :m/b* 2)) (assert (c:2 :m/e* {:q 3}))")
             .await?;
         let (rows, said) = notebook.submit("(select (?x :m/e* {?k ?v}))").await?;
         let written = "(c:2 :m/e* {\"q\" 3})".to_string();
         let derived = "(c:1 :m/e* {\"d\" 1})".to_string();
-        match aside {
+        match refused {
             true => assert_eq!(rows, [written], "{absent}"),
             false => assert_eq!(rows, [derived, written], "{absent}"),
         }
-        let reported = said
-            .iter()
-            .any(|said| said.message.contains("is set aside"));
-        assert_eq!(reported, aside, "{absent}: {said:?}");
+        assert!(said.is_empty(), "{absent}: {said:?}");
     }
     Ok(())
 }

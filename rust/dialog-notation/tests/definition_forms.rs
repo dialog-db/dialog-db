@@ -191,15 +191,18 @@ impl<E: Writer> Desk<'_, E> {
 async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() -> Result<()> {
     let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    let desk = Desk {
-        branch: &branch,
-        operator: &operator,
-    };
-    desk.submit(CLAIMS).await?;
-    let claims = desk.found("?form").await?.len();
     let mut wrong = Vec::new();
-    for written in DEFINITIONS {
+    // Each on a branch of its own: some of them close a loop together, which
+    // the commit of the last of them refuses.
+    for (at, written) in DEFINITIONS.iter().enumerate() {
+        let branch = repo.branch(format!("definition-{at}")).open();
+        let branch = branch.perform(&operator).await?;
+        let desk = Desk {
+            branch: &branch,
+            operator: &operator,
+        };
+        desk.submit(CLAIMS).await?;
+        let claims = desk.found("?form").await?.len();
         let def = match desk.entity(written).await {
             Ok(def) => def.to_string(),
             Err(error) => {
@@ -212,12 +215,13 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
             .submit(&format!("(select ({def} :syntax ?form))"))
             .await?;
         let all = desk.found("?form").await?;
-        let Some((_, form)) = all.into_iter().find(|(of, _)| *of == def) else {
+        assert_eq!(all.len(), claims + 1, "{written}");
+        let Some((_, form)) = all.iter().find(|(of, _)| *of == def) else {
             wrong.push(format!("{written} is not given"));
             continue;
         };
         assert_eq!(one, [format!("({def} :syntax '{form})")], "{written}");
-        match desk.entity(&form).await {
+        match desk.entity(form).await {
             Ok(saved) if saved.to_string() == def => {}
             saved => wrong.push(format!("{written} is given as {form}, saved as {saved:?}")),
         }
@@ -227,20 +231,19 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
                 wrong.push(format!("`{pattern} finds {found:?}, and not {def}, {form}"));
             }
         }
+        // Saved as they are given they are what is stored already, and the
+        // check has nothing to say of how a claim is written.
+        for (_, form) in &all {
+            let checked = check_on(&Analyzer::new()?, desk.branch, form, desk.operator).await?;
+            if form.starts_with("(concept") {
+                assert_eq!(checked.diagnostics().len(), 0, "{form}");
+            }
+        }
+        let forms: Vec<&str> = all.iter().map(|(_, form)| form.as_str()).collect();
+        desk.submit(&forms.join("\n")).await?;
+        assert_eq!(desk.found("?form").await?, all, "{written}");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let all = desk.found("?form").await?;
-    assert_eq!(all.len(), claims + DEFINITIONS.len());
-    // Saved as they are given they are what is stored already, and the check
-    // has nothing to say of how a claim is written.
-    for (_, form) in &all {
-        let checked = check_on(&Analyzer::new()?, desk.branch, form, desk.operator).await?;
-        if form.starts_with("(concept") {
-            assert_eq!(checked.diagnostics().len(), 0, "{form}");
-        }
-        desk.submit(form).await?;
-    }
-    assert_eq!(desk.found("?form").await?, all);
     Ok(())
 }
 

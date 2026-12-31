@@ -20,7 +20,7 @@ use super::unrun::writer;
 use super::*;
 use crate::helpers::{Counting, Failing, Fault, Order, connect};
 use crate::repository::branch::cold_lookup_tests::replica_of;
-use crate::{SiteAddress, TreeReference};
+use crate::{SiteAddress, TransactionBatch, TreeReference};
 
 const SHARED: [(usize, &[u8]); 2] = [
     (
@@ -58,7 +58,7 @@ impl Joined {
     }
 
     async fn join(shared: TempDir) -> Result<Self> {
-        let (replica, branch, env) = Self::adopt(shared.path()).await?;
+        let (replica, branch, env) = Self::adopt(shared.path(), 2036).await?;
         Ok(Self {
             replica,
             branch,
@@ -67,9 +67,12 @@ impl Joined {
         })
     }
 
-    async fn adopt(shared: &Path) -> Result<(Repository<SignerCredential>, Branch, Env)> {
+    async fn adopt(
+        shared: &Path,
+        seed: u64,
+    ) -> Result<(Repository<SignerCredential>, Branch, Env)> {
         let site = shared.join("site");
-        let keys = Seed::new(2036);
+        let keys = Seed::new(seed);
         let (session, peer) = keys.session_with_peer().await;
         Provider::<Speculation>::execute(&session, ())
             .await
@@ -99,13 +102,44 @@ impl Joined {
 
     /// Another device that joins the space `shared` holds.
     async fn again(shared: &Path) -> Result<Self> {
-        let (replica, branch, env) = Self::adopt(shared).await?;
+        Self::again_as(shared, 2036).await
+    }
+
+    /// The same for one with the keys of `seed`.
+    async fn again_as(shared: &Path, seed: u64) -> Result<Self> {
+        let (replica, branch, env) = Self::adopt(shared, seed).await?;
         Ok(Self {
             replica,
             branch,
             env,
             shared: tempfile::tempdir()?,
         })
+    }
+
+    /// Migrates as an application does that replaces its whole library, and
+    /// pushes that.
+    async fn replaces(&self, rules: usize) -> Result<()> {
+        let (branch, env) = (&self.branch, &self.env);
+        let begun = branch.migration().perform(env).await?;
+        let Migration {
+            batch, rules: old, ..
+        } = begun.expect("the branch has a head");
+        let mut transaction = batch.transaction();
+        for rule in old {
+            transaction = transaction.retract(rule);
+        }
+        let batch = transaction.commit().perform(env).await?;
+        let mut transaction = batch.transaction();
+        for at in (1..rules).step_by(2) {
+            let (out, more) = (format!("app.out/r{at}"), format!("app.more/r{at}"));
+            let effect = writer(&format!("app.in/r{at}"), &[&out, &more])?;
+            transaction = transaction.assert(effect);
+        }
+        let batch = transaction.commit().perform(env).await?;
+        batch.migrate().perform(env).await?;
+        branch.refresh(env).await?;
+        branch.push().perform(env).await?;
+        Ok(())
     }
 
     async fn holds(&self, the: &str, is: &[&str]) -> Result<()> {
@@ -321,27 +355,8 @@ const REPLACES: [[usize; 2]; 2] = [[2, 2], [5, 10]];
 async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
     for ((rules, packed), most) in SHARED.into_iter().zip(REPLACES) {
         let first = Joined::open(packed).await?;
-        let (branch, env) = (&first.branch, &first.env);
-        let ran = branch.revision().expect("a head");
-        let begun = branch.migration().perform(env).await?;
-        let Migration {
-            batch, rules: old, ..
-        } = begun.expect("the branch has a head");
-        let mut transaction = batch.transaction();
-        for rule in old {
-            transaction = transaction.retract(rule);
-        }
-        let batch = transaction.commit().perform(env).await?;
-        let mut transaction = batch.transaction();
-        for at in (1..rules).step_by(2) {
-            let (out, more) = (format!("app.out/r{at}"), format!("app.more/r{at}"));
-            let effect = writer(&format!("app.in/r{at}"), &[&out, &more])?;
-            transaction = transaction.assert(effect);
-        }
-        let batch = transaction.commit().perform(env).await?;
-        batch.migrate().perform(env).await?;
-        branch.refresh(env).await?;
-        branch.push().perform(env).await?;
+        let ran = first.branch.revision().expect("a head");
+        first.replaces(rules).await?;
 
         let shared = first.shared;
         for (replaced, most) in [false, true].into_iter().zip(most) {
@@ -358,17 +373,73 @@ async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
                         ..ran.clone()
                     },
                 };
-                cell.publish(mark).perform(&device.env).await?;
+                cell.publish(mark.clone()).perform(&device.env).await?;
+                // Another, which wrote none of the head: it reads no history.
+                let other = Joined::again_as(shared.path(), 77).await?;
+                let cell = other.branch.induction_cell();
+                cell.resolve().perform(&other.env).await?;
+                cell.publish(mark).perform(&other.env).await?;
                 device.env.reset();
                 let migrate = device.branch.migrate().perform(&device.env);
                 let (migrated, waits) = device.env.rounds(order, migrate).await;
                 migrated?;
                 assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
                 device.branch.refresh(&device.env).await?;
+                assert_eq!(looked_through(&other).await?, 0, "it had no edit");
                 let last = rules - 1;
                 device.writes(&format!("app.in/r{last}"), "b").await?;
                 device.holds(&format!("app.more/r{last}"), &["b"]).await?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// How many history records a migration of `device` reads for what another
+/// device's did not know of.
+async fn looked_through(device: &Joined) -> Result<usize> {
+    let batch = TransactionBatch::migrating(&device.branch, None, &device.env).await?;
+    let migrating = batch.and_then(|batch| batch.migrating).expect("a head");
+    Ok(migrating.records.len())
+}
+
+/// The same where the device had an edit of its own that it had not sent: it
+/// merges what the other wrote, and looks for what that one did not know of. It
+/// waits no more often than it would without looking.
+#[dialog_common::test]
+async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Result<()> {
+    for ((rules, packed), most) in SHARED.into_iter().zip([2, 7]) {
+        for order in Order::ALL {
+            let first = Joined::open(packed).await?;
+            let device = Joined::again_as(first.shared.path(), 77).await?;
+            let (branch, env) = (&device.branch, &device.env);
+            let ran = branch.revision().expect("a head");
+            let mut note = Changes::new();
+            let (the, of) = ("plain/note".parse()?, "id:one".parse()?);
+            note.associate(the, of, text("mine"), Cardinality::One);
+            arrive(branch, env, note).await?;
+            branch.refresh(env).await?;
+            // What a test writes is of this release: 0.5.0 ran here.
+            let format = ran.format.clone();
+            let head = branch.revision().expect("a head");
+            let cell = branch.induction_cell();
+            cell.resolve().perform(env).await?;
+            cell.publish(Revision { format, ..head })
+                .perform(env)
+                .await?;
+
+            first.replaces(rules).await?;
+            env.reset();
+            branch.pull(Download::MinimalRanges).perform(env).await?;
+            branch.refresh(env).await?;
+            assert!(branch.needs_migration(env).await?);
+            let migrate = branch.migrate().perform(env);
+            let (migrated, waits) = env.rounds(order, migrate).await;
+            migrated?;
+            println!("{rules} rules, {order:?}: {waits:?}");
+            assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
+            branch.refresh(env).await?;
+            device.holds("plain/note", &["mine"]).await?;
         }
     }
     Ok(())
