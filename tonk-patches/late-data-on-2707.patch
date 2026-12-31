@@ -1,4 +1,4 @@
-From 78d25cf153d69ef7c0457eff95c9686a49412246 Mon Sep 17 00:00:00 2001
+From 013ba06bff339d392ef959945b23e00a162a9d6f Mon Sep 17 00:00:00 2001
 From: "R. Daneel Olivaw" <rdaneel@gozala.io>
 Date: Thu, 31 Dec 2026 14:10:18 +0000
 Subject: [PATCH] feat: data of 0.5 that comes late is converted by the push
@@ -13,28 +13,33 @@ command that reads says that it is there.
 
 One who may only read sees such data once somebody who may write has converted
 it. Until then a library upgrade of that space waits too.
+It is looked at again once this device has access: after a push that the server
+took, and after a join.
 ---
  rust/dialog-reactor/src/branch/reference.rs   |  94 ++++++-
- rust/dialog-reactor/src/branch/state.rs       |  20 +-
+ rust/dialog-reactor/src/branch/state.rs       |  29 +-
  rust/dialog-reactor/src/moving.rs             |   4 +-
- rust/dialog-reactor/tests/moves.rs            | 239 ++++++++++++++++++
+ rust/dialog-reactor/src/push.rs               |   9 +-
+ rust/dialog-reactor/tests/moves.rs            | 262 ++++++++++++++++++
  rust/tonk-cli/src/auto_sync.rs                |   4 +-
  rust/tonk-cli/src/site.rs                     |  23 +-
  rust/tonk-cli/src/sync.rs                     |  41 ++-
- rust/tonk-cli/tests/cli/sync.rs               | 146 ++++++++++-
+ rust/tonk-cli/tests/cli/sync.rs               | 146 +++++++++-
  .../library/profile/space-line/sync-words.js  |   2 +-
  rust/tonk-fab/src/sync_status.rs              |   4 +-
  rust/tonk-schema/src/replica.rs               |  11 +
  rust/tonk-worker/src/router/account_state.rs  |  97 +++++++
+ rust/tonk-worker/src/router/join.rs           |   6 +
  rust/tonk-worker/src/router/query.rs          |  24 +-
- rust/tonk-worker/src/router/repository.rs     |   8 +
+ rust/tonk-worker/src/router/repository.rs     |  10 +-
  .../src/router/repository/library_tests.rs    |  94 +++++--
+ rust/tonk-worker/src/router/still_sent.rs     |  31 +++
  rust/tonk-worker/src/router/sync.rs           |   8 +-
  rust/tonk-worker/src/router/transfer.rs       |   2 +-
- 17 files changed, 772 insertions(+), 49 deletions(-)
+ 20 files changed, 849 insertions(+), 52 deletions(-)
 
 diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
-index b3cf8b448..774c70ccf 100644
+index 22fc69595..fdd0024ee 100644
 --- a/rust/dialog-reactor/src/branch/reference.rs
 +++ b/rust/dialog-reactor/src/branch/reference.rs
 @@ -268,10 +268,72 @@ impl<'a> BranchReference<'a> {
@@ -158,7 +163,7 @@ index b3cf8b448..774c70ccf 100644
              self.reactor().schedule_poll(Arc::clone(state));
          }
 diff --git a/rust/dialog-reactor/src/branch/state.rs b/rust/dialog-reactor/src/branch/state.rs
-index d097d609e..2452f14ab 100644
+index d097d609e..45927cc0f 100644
 --- a/rust/dialog-reactor/src/branch/state.rs
 +++ b/rust/dialog-reactor/src/branch/state.rs
 @@ -151,6 +151,8 @@ pub struct BranchState {
@@ -178,19 +183,31 @@ index d097d609e..2452f14ab 100644
              look_failed: std::sync::atomic::AtomicBool::new(false),
              migrating: std::sync::atomic::AtomicBool::new(false),
              holds: std::sync::atomic::AtomicUsize::new(0),
-@@ -317,8 +320,9 @@ impl BranchState {
+@@ -317,18 +320,40 @@ impl BranchState {
          self.looked.load(std::sync::atomic::Ordering::Acquire) < self.arrivals()
      }
  
 -    /// Look again for what came late.
 -    pub(crate) fn look_again(&self) {
-+    /// Look again for what came late, or for what has waited since. Whoever brings something to the branch by
-+    /// its handle, and not through the reactor, says so with this.
++    /// Look again for what came late, or for what has waited since. Whoever
++    /// brings something to the branch by its handle, and not through the
++    /// reactor, says so with this, and whoever is let in to it anew.
 +    pub fn look_again(&self) {
          self.arrivals
              .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
      }
-@@ -329,6 +333,18 @@ impl BranchState {
+ 
++    /// A push was `taken`, so this device may write there. What came late and
++    /// was refused before is looked at again.
++    pub(crate) fn sent(&self, taken: bool) {
++        if taken && self.keeps_late() {
++            self.look_again();
++        }
++    }
++
+     /// Mark the last look as failed.
+     pub(crate) fn fail_look(&self) {
+         self.look_failed
              .store(true, std::sync::atomic::Ordering::Release);
      }
  
@@ -210,10 +227,10 @@ index d097d609e..2452f14ab 100644
      /// that was out of reach may be there now.
      pub(crate) fn retry_look(&self) {
 diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
-index 5f8a1639a..11243c9ec 100644
+index 5058cac5a..de3106a4d 100644
 --- a/rust/dialog-reactor/src/moving.rs
 +++ b/rust/dialog-reactor/src/moving.rs
-@@ -277,7 +277,9 @@ async fn run<Env: MoveProvider>(
+@@ -289,7 +289,9 @@ async fn run<Env: MoveProvider>(
              Err(error) if attempt < ATTEMPTS && moved_meanwhile(&error) => {
                  branch.refresh(env).await.map_err(failed)?;
              }
@@ -224,11 +241,38 @@ index 5f8a1639a..11243c9ec 100644
              Err(MigrationError::Sync(SyncError::Push(error))) => return Err(error.into()),
              Err(MigrationError::Sync(SyncError::Pull(error))) => return Err(error.into()),
              Err(error) => return Err(failed(error)),
+diff --git a/rust/dialog-reactor/src/push.rs b/rust/dialog-reactor/src/push.rs
+index d20247535..8c940c660 100644
+--- a/rust/dialog-reactor/src/push.rs
++++ b/rust/dialog-reactor/src/push.rs
+@@ -120,7 +120,10 @@ impl<'a> Push<'a> {
+         };
+ 
+         let error = match push().perform(env).await {
+-            Ok(pushed) => return Ok(pushed),
++            Ok(pushed) => {
++                cached.state.sent(pushed.is_some());
++                return Ok(pushed);
++            }
+             Err(error) if is_missing_local_tree_node(&error) => error,
+             Err(error) => return Err(error.into()),
+         };
+@@ -159,7 +162,9 @@ impl<'a> Push<'a> {
+         // The retry confirms upstream regardless: the first attempt
+         // failed on a shape that means our local view was incomplete,
+         // so this is no longer the caller's "I just read it" case.
+-        Ok(cached.handle().push().perform(env).await?)
++        let pushed = cached.handle().push().perform(env).await?;
++        cached.state.sent(pushed.is_some());
++        Ok(pushed)
+     }
+ }
+ 
 diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
-index 140306c6a..266cfb8af 100644
+index 67aa78d33..dedc25940 100644
 --- a/rust/dialog-reactor/tests/moves.rs
 +++ b/rust/dialog-reactor/tests/moves.rs
-@@ -1328,6 +1328,245 @@ async fn it_stays_open_with_what_a_peer_brings_late() -> Result<()> {
+@@ -1646,6 +1646,268 @@ async fn it_stays_open_with_what_a_peer_brings_late() -> Result<()> {
      Ok(())
  }
  
@@ -423,6 +467,29 @@ index 140306c6a..266cfb8af 100644
 +    let branch = one.branch("main").await?;
 +    assert!(!needed(&branch, env).await?);
 +    assert_eq!(one.facts(&branch, HOLDS).await?.len(), 3);
++    Ok(())
++}
++
++/// A device that has its access back, and nothing new to pull, converts what
++/// it was refused once the server took a push of it.
++#[tokio::test]
++async fn it_converts_late_data_once_a_push_is_taken_again() -> Result<()> {
++    let server = UcanServer::start(1 << 24).await?;
++    let gate = Gate::before(&server).await?;
++    let (one, _) = two_with_a_late_concept(&gate.endpoint).await?;
++    let env = &one.session;
++    let reactor = one.reactor().await?;
++    let main = || reactor.repository("garden").branch("main");
++    gate.is(Gate::REVOKED);
++    assert!(main().convert_late(env).await?.is_none());
++    save(&reactor, "Rex", env).await?;
++    assert!(main().push().perform(env).await.is_err());
++    gate.is(Gate::OPEN);
++    assert!(main().convert_late(env).await?.is_none(), "nobody asks");
++
++    assert!(main().push().perform(env).await?.is_some());
++    main().convert_late(env).await?.context("a report")?;
++    assert!(!main().acquire(env).await?.state.keeps_late());
 +    Ok(())
 +}
 +
@@ -874,10 +941,10 @@ index 830509357..c149edc11 100644
      pub fn pending_status() -> SyncStatusAttr {
          SyncStatusAttr(Self::PENDING.parse().expect("sync:pending parses"))
 diff --git a/rust/tonk-worker/src/router/account_state.rs b/rust/tonk-worker/src/router/account_state.rs
-index 6400da4d3..4cc578ffc 100644
+index 1e0e8dbd4..063f03472 100644
 --- a/rust/tonk-worker/src/router/account_state.rs
 +++ b/rust/tonk-worker/src/router/account_state.rs
-@@ -4644,6 +4644,103 @@ pub(crate) mod tests {
+@@ -4673,6 +4673,103 @@ pub(crate) mod tests {
          assert_eq!(service.address.stored().await.unwrap(), stored);
      }
  
@@ -981,8 +1048,25 @@ index 6400da4d3..4cc578ffc 100644
      /// A push does not replace a head this version cannot read.
      #[cfg(not(target_arch = "wasm32"))]
      #[dialog_common::test]
+diff --git a/rust/tonk-worker/src/router/join.rs b/rust/tonk-worker/src/router/join.rs
+index 6f153559c..e3d2cce83 100644
+--- a/rust/tonk-worker/src/router/join.rs
++++ b/rust/tonk-worker/src/router/join.rs
+@@ -1121,6 +1121,12 @@ async fn perform_join(
+     tonk.reactor.run_scheduled_polls(&tonk.operator).await;
+ 
+     save_authority(tonk, &prepared.subject, prepared.chain.clone()).await?;
++    // What came late and was refused before may be sent now.
++    let content = tonk.reactor.repository(prepared.subject.repo_key());
++    let content = content.branch(DEFAULT_BRANCH).acquire(&tonk.operator).await;
++    if let Ok(session) = content {
++        session.state.look_again();
++    }
+     if can_write {
+         retain_claim_authority(tonk, &prepared.key, &prepared.chain).await;
+     }
 diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
-index 3c796b4a3..b23837254 100644
+index 7734ad0a8..3b8ade887 100644
 --- a/rust/tonk-worker/src/router/query.rs
 +++ b/rust/tonk-worker/src/router/query.rs
 @@ -215,15 +215,37 @@ pub(super) async fn convert_late(tonk: &crate::worker::TonkState) {
@@ -1025,7 +1109,7 @@ index 3c796b4a3..b23837254 100644
              tonk_common::log!("what came late to '{name}' was not looked at: {error}");
          }
 diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
-index 057a86cc2..3f2d22cac 100644
+index 9ed863257..029d2b6da 100644
 --- a/rust/tonk-worker/src/router/repository.rs
 +++ b/rust/tonk-worker/src/router/repository.rs
 @@ -4861,6 +4861,14 @@ pub(super) async fn install_seed(
@@ -1043,8 +1127,17 @@ index 057a86cc2..3f2d22cac 100644
      let install = install_claims_for(tonk, &source, &library).await?;
      let subject = space_entity(key)?;
  
+@@ -9327,7 +9335,7 @@ mod rename_outcome_tests {
+ }
+ 
+ #[cfg(all(test, not(target_arch = "wasm32")))]
+-mod library_tests;
++pub(super) mod library_tests;
+ 
+ #[cfg(test)]
+ pub(crate) mod profile_library_tests {
 diff --git a/rust/tonk-worker/src/router/repository/library_tests.rs b/rust/tonk-worker/src/router/repository/library_tests.rs
-index 939815b66..38def5745 100644
+index 939815b66..0df868120 100644
 --- a/rust/tonk-worker/src/router/repository/library_tests.rs
 +++ b/rust/tonk-worker/src/router/repository/library_tests.rs
 @@ -5,6 +5,8 @@
@@ -1089,7 +1182,7 @@ index 939815b66..38def5745 100644
 +}
 +
 +/// Bring a field of 0.5 to `branch`, past what checks a document.
-+async fn bring_late(tonk: &TonkState, branch: &dialog_repository::Branch) {
++pub(in crate::router) async fn bring_late(tonk: &TonkState, branch: &dialog_repository::Branch) {
 +    let mut brought = branch.transaction();
      for (the, is) in [
          (
@@ -1169,8 +1262,47 @@ index 939815b66..38def5745 100644
 +    assert!(!session.state.keeps_late());
 +    assert_eq!(space.installs().await, 1);
 +}
+diff --git a/rust/tonk-worker/src/router/still_sent.rs b/rust/tonk-worker/src/router/still_sent.rs
+index 359f5dced..a1aee180d 100644
+--- a/rust/tonk-worker/src/router/still_sent.rs
++++ b/rust/tonk-worker/src/router/still_sent.rs
+@@ -181,3 +181,34 @@ async fn a_guest_who_may_only_read_is_refused_once() {
+     assert!(!unsent(&guest, &key).await, "nothing is left to send");
+     service.stop().await.unwrap();
+ }
++
++/// Data of 0.5 that came late to a guest who may only read is converted by the
++/// guest once it is let in to write, though nothing new came.
++#[dialog_common::test]
++async fn a_guest_let_in_to_write_converts_what_came_late() {
++    let (tonk, service, _root, remote) = ready_account_state(None).await;
++    let state: AppState = Arc::new(crate::StateLock::new(tonk));
++    let key = create_space_inner(&state, "Garden", None).await.unwrap();
++    enable_sync_inner(&state, &key, &remote).await.unwrap();
++    super::sync_repository(&state, &key).await.unwrap();
++    let to_read = link_to(&state, &key, "read").await;
++    let to_write = link_to(&state, &key, "write").await;
++    let host = state.read().await.clone();
++    let theirs = main_of(&state, &key).await;
++    super::repository::library_tests::bring_late(&host, &theirs.branch).await;
++    super::sync_repository(&state, &key).await.unwrap();
++
++    let guest = super::command::tests::native::test_state().await;
++    let tonk = guest.read().await.clone();
++    let joined = super::join::join_invite(&tonk, &to_read).await;
++    joined.expect("it joins to read");
++    super::query::convert_late(&tonk).await;
++    let main = main_of(&guest, &key).await;
++    assert!(main.keeps_late(), "its own is refused");
++
++    let joined = super::join::join_invite(&tonk, &to_write).await;
++    joined.expect("it joins to write");
++    super::query::convert_late(&tonk).await;
++    assert!(!main_of(&guest, &key).await.keeps_late());
++    service.stop().await.unwrap();
++}
 diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
-index d114223d4..073022378 100644
+index 585047372..2ea417548 100644
 --- a/rust/tonk-worker/src/router/sync.rs
 +++ b/rust/tonk-worker/src/router/sync.rs
 @@ -122,7 +122,13 @@ pub async fn publish_sync_status_attr(
