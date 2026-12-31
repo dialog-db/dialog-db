@@ -185,6 +185,17 @@ pub fn warning_attr() -> CorpusRelation {
     THE.clone()
 }
 
+/// The `dialog.rule/bypassed` attribute: a rule a branch holds that puts a
+/// record together from facts of the record's subject, valued with a subject
+/// whose record is stored whole beside it. The stored record is read as any
+/// other, and holds none of those facts for whoever reads them. Whoever writes
+/// one is warned, and one that a peer wrote is told here. Never stored: a
+/// branch answers it from the rules and the records it holds.
+pub fn bypassed_attr() -> CorpusRelation {
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/bypassed").into());
+    THE.clone()
+}
+
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
 /// evaluate, valued with the diagnostic, its kind first (`older`,
 /// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`), and `beside`

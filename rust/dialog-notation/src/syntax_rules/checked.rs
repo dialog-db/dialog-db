@@ -321,28 +321,7 @@ async fn check_drawn<E: Reader>(
     by: By,
 ) -> Result<Checked, Error> {
     let taken = crate::rule::take(&mut parsed);
-    // The refusals of a rule of several conclusions, which is refused with any
-    // of them, and its forms: they are read again as if it was not written.
-    let mut said: Vec<Diagnostic> = Vec::new();
-    let mut gone: BTreeSet<usize> = BTreeSet::new();
-    let mut checked = loop {
-        let mut checked = check_taken(analyzer, from_branch, parsed.clone(), env, by).await?;
-        checked.leave_out(&gone);
-        let refused = checked.refused_forms();
-        let beside = taken.beside(&refused);
-        if by == By::Whole || beside.is_empty() {
-            break checked;
-        }
-        let of = beside.iter().map(|at| taken.form(*at)).collect();
-        let of = taken.of(&of);
-        let theirs = |said: &Diagnostic| refused_at(said).is_some_and(|at| of.contains(&at));
-        said.extend(checked.diagnostics.into_iter().filter(theirs));
-        for at in &of {
-            parsed.trees[*at] = Syntax::Blank;
-        }
-        gone.extend(of);
-    };
-    checked.diagnostics.extend(said);
+    let mut checked = check_taken(analyzer, from_branch, parsed, env, by).await?;
     checked.of_text(taken);
     Ok(checked)
 }
@@ -385,6 +364,41 @@ async fn check_taken<E: Reader>(
     Ok(checked)
 }
 
+/// A tag is a call, but where no rule knows it the author needs the
+/// spelling they used. Quoted forms are data. A surrounding macro takes
+/// its arguments as written and can give a nested tag its own meaning.
+fn unknown_tags(parsed: &Parsed, rules: &Rules) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (path, note) in &parsed.written.notes {
+        let Some(tag) = note.spelling.as_deref().and_then(|s| s.strip_prefix('#')) else {
+            continue;
+        };
+        let Some((Segment::Item(at), rest)) = path.split_first() else {
+            continue;
+        };
+        let Some(root) = parsed.trees.get(*at) else {
+            continue;
+        };
+        if rules.takes(tag)
+            || (0..rest.len()).any(|n| {
+                phase::node_at(root, &rest[..n])
+                    .and_then(Syntax::applies)
+                    .is_some_and(|word| matches!(word, "quote" | "quasiquote") || rules.takes(word))
+            })
+        {
+            continue;
+        }
+        if phase::node_at(root, rest).and_then(Syntax::applies) == Some(tag) {
+            diagnostics.push(Diagnostic::refused(
+                Some(root.clone()),
+                path.clone(),
+                Error::Refused(format!("no syntax rule defines the tag `#{tag}`")),
+            ));
+        }
+    }
+    diagnostics
+}
+
 async fn check_whole<E: Reader>(
     analyzer: &Analyzer,
     from_branch: StoredRules<'_>,
@@ -416,6 +430,10 @@ async fn check_whole<E: Reader>(
         env,
     )
     .await?;
+    let unknown = unknown_tags(&parsed, &expanded.by.0);
+    if !unknown.is_empty() {
+        return Ok(refused(analyzer, unknown, parsed.written));
+    }
     // Where no rule takes part the text is what the compiler says it is.
     if !written_any && expanded.by.0.lowered().is_empty() {
         let written = parsed.written.clone();
@@ -497,9 +515,12 @@ async fn check_by_form<E: Reader>(
         env,
     )
     .await?;
+    let unknown = unknown_tags(&parsed, &expanded.by.0);
+    gone.extend(unknown.iter().filter_map(refused_at));
+    said.extend(unknown);
     said.extend(expanded.said);
     if !written_any && expanded.by.0.lowered().is_empty() {
-        let mut checked = check_forms_parsed(analyzer, &parsed, &BTreeSet::new());
+        let mut checked = check_forms_parsed(analyzer, &parsed, &gone);
         said.append(&mut checked.diagnostics);
         checked.diagnostics = said;
         placed(&mut checked, parsed.written);
@@ -510,7 +531,18 @@ async fn check_by_form<E: Reader>(
     facts.retain(|(at, _)| !refused.contains(at));
     let mut before = std::mem::take(&mut parsed.diagnostics);
     let Parsed { trees, written, .. } = parsed;
-    let (forms, by) = (expanded.forms, expanded.by);
+    // Keep the expansion paired with its source index when a tag
+    // refusal has already ruled out that form.
+    let by = expanded.by;
+    let (others, forms) = if gone.is_empty() {
+        (others, expanded.forms)
+    } else {
+        others
+            .into_iter()
+            .zip(expanded.forms)
+            .filter(|(at, _)| !gone.contains(at))
+            .unzip()
+    };
     let mut checked = compiled(
         analyzer,
         &trees,
@@ -1323,6 +1355,37 @@ fn compiled(
                 diagnostic.span = None;
             }
             diagnostic.path[0] = Segment::Item(*from);
+            // The compiler sees only a call, sometimes in a value handed
+            // through another macro. Recover the tag at its original place
+            // only for the refusal of that exact call.
+            if let Some(error @ Error::Refused(_)) = &diagnostic.refusal {
+                let root = &trees[*from];
+                for (path, note) in written.notes.range(vec![Segment::Item(*from)]..) {
+                    if path.first() != diagnostic.path.first() {
+                        break;
+                    }
+                    let Some(tag) = note.spelling.as_deref().and_then(|s| s.strip_prefix('#'))
+                    else {
+                        continue;
+                    };
+                    if let Some(call) = phase::node_at(root, &path[1..])
+                        && call.applies() == Some(tag)
+                        && *error == crate::primitive::not_a_term(call)
+                    {
+                        let why = if rules.takes(tag) {
+                            format!("no syntax rule matches the tag `#{tag}` with these arguments")
+                        } else {
+                            format!("no syntax rule defines the tag `#{tag}`")
+                        };
+                        *diagnostic = Diagnostic::refused(
+                            Some(root.clone()),
+                            path.clone(),
+                            Error::Refused(why),
+                        );
+                        break;
+                    }
+                }
+            }
         }
     }
     // Several forms may be made of one, and what is said alike of two is

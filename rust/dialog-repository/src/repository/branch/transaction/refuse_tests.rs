@@ -19,8 +19,8 @@ use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Upda
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
-use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::text::{named, value};
+use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::{BodyError, TERMS_FORMAT};
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
@@ -474,6 +474,96 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             .perform(&operator)
             .await?;
         assert_eq!(written(&branch, &operator).await?, (1, true));
+    }
+    Ok(())
+}
+
+/// A rule and an effect whose named key says it is an entity (#2712), as a
+/// peer stores them: a commit writing such a definition is refused as ill-typed
+/// and writes nothing. One that arrived is set aside and reported, and the
+/// relation it derives, the write it would fire on and every other read
+/// answer without it.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_key_says_it_is_an_entity() -> Result<()> {
+    let deduced = "(deduce {:when #{(_ dialog/claim-many
+                                      {:the {:domain :doc.part :name (KEY ?0)} :of ?1 :is _})}
+                             :assert #{(_ dialog/claim-many {:the :out/f0 :of ?1 :is ?0})}})";
+    let induced = "(induce {:when #{(_ dialog/claim-many
+                                      {:the {:domain :doc.part :name (KEY ?0)} :of ?1 :is _})
+                                     (_ dialog/claim-many {:the :doc/label :of ?1 :is _})}
+                             :assert #{(:memory dialog/claim-many {:the :out/f0 :of ?1 :is ?0})}})";
+    for form in [deduced, induced] {
+        // The rule of a key that is a text, for its index entries.
+        let good = named(&form.replace("KEY", "text"));
+        let mut indexes = Changes::new();
+        match good.lower()? {
+            Lowered::Deduce(rule) => rule.assert(&mut indexes),
+            Lowered::Induce(rule) => rule.assert(&mut indexes),
+        }
+        let bad = named(&form.replace("KEY", "entity"));
+        let (rule, body) = (bad.entity().clone(), bad.value().clone());
+        let mut peer = Changes::new();
+        for (_, the, change) in indexes.iter() {
+            let is = match change.value() {
+                is if is == good.value() => body.clone(),
+                is => is.clone(),
+            };
+            peer.associate(the.clone(), rule.clone(), is, Cardinality::Many);
+        }
+        let (operator, branch) = branch().await?;
+        let refused = write(&branch, &operator, &rule, body).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::InvalidRule { rule: named, reason: RuleError::IllTyped { .. } })
+                    if *named == rule
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(written(&branch, &operator).await?, (0, false));
+
+        peer.associate(
+            "doc.part/first".parse()?,
+            "doc:1".parse()?,
+            Value::String("one".into()),
+            Cardinality::One,
+        );
+        arrive(&branch, &operator, peer).await?;
+        assert_eq!(written(&branch, &operator).await?, (1, false));
+        let read = async |the: &str| -> Result<usize> {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("is".into(), Term::var("is"));
+            let predicate = serde_json::from_value(json!({
+                "with": { "is": { "the": the, "as": "text:", "cardinality": "many" } }
+            }))?;
+            let rows = branch
+                .query()
+                .select(ConceptQuery { predicate, terms })
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            Ok(rows.len())
+        };
+        assert_eq!(read("out/f0").await?, 0, "it derives nothing");
+        assert_eq!(read("doc/label").await?, 1);
+        assert_eq!(set_aside(&branch, &operator).await?, [rule]);
+
+        // What the effect waits on, on the entity that has a part.
+        branch
+            .transaction()
+            .assert(
+                dialog_query::the!("doc/label")
+                    .of("doc:1".parse::<Entity>()?)
+                    .is("final".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(read("out/f0").await?, 0, "it writes nothing");
+        assert!(read("doc/label").await? > 0);
     }
     Ok(())
 }

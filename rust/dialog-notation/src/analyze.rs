@@ -306,7 +306,11 @@ impl State {
             }
         }
         for (_, definition) in &definitions {
-            for premise in definition.when.iter().chain(&definition.unless) {
+            for premise in definition
+                .when
+                .iter()
+                .chain(definition.unless.iter().flatten())
+            {
                 if let Premise::Constraint { right, .. } = premise {
                     handled(right, &self.relations, &mut self.handled);
                 }
@@ -1764,12 +1768,6 @@ impl Analyzer {
         };
         let taken = crate::rule::take(&mut parsed);
         let mut analysis = self.clone().take(&parsed.trees);
-        for at in &mut analysis.origin {
-            *at = taken.form(*at);
-        }
-        for (again, first) in &mut analysis.repeats {
-            (*again, *first) = (taken.form(*again), taken.form(*first));
-        }
         for said in &mut analysis.diagnostics {
             said.path = taken.way(&said.path);
         }
@@ -1959,7 +1957,7 @@ pub(crate) fn read_values(
     definition
         .when
         .into_iter()
-        .chain(definition.unless)
+        .chain(definition.unless.into_iter().flatten())
         .filter_map(|premise| match premise {
             Premise::Fact(fact)
                 if matches!(&fact.the, The::Attribute(read) if read == attribute) =>
@@ -1986,7 +1984,8 @@ pub(crate) fn read_attributes(tree: &crate::syntax::Syntax) -> Vec<String> {
     let Ok(definition) = Definition::read(tree) else {
         return Vec::new();
     };
-    let premises = definition.when.into_iter().chain(definition.unless);
+    let unless = definition.unless.into_iter().flatten();
+    let premises = definition.when.into_iter().chain(unless);
     premises
         .filter_map(|premise| match premise {
             Premise::Fact(fact) => match fact.the {

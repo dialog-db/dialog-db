@@ -9,6 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::fmt::Debug;
 
 use anyhow::Result;
+use dialog_capability::history::HistoryError;
 use dialog_capability::identity::{Fields, MINTS, READS_UP_TO};
 use dialog_corpus::{DialogCorpusError, Fact, Instruction, Value};
 use dialog_effects::authority::Attest;
@@ -323,6 +324,50 @@ async fn it_raises_the_level_where_it_writes_and_not_where_it_pulls() -> Result<
     Ok(())
 }
 
+/// Two branches 0.5 wrote, each with a commit the other lacks: a pull of
+/// this release merges them, and its head is at the level this release mints.
+/// 0.5 reads level 0 alone, so it opens the branch no longer, though nobody
+/// wrote to it here. The upstream stays as it was, until it takes that head.
+#[dialog_common::test]
+async fn it_raises_the_level_where_a_pull_merges_two_branches_of_level_0() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let theirs = repo.branch("theirs").open().perform(&operator).await?;
+    commit(&theirs, "post:1", &operator).await?;
+    at_level(&theirs, 0, &operator).await?;
+    let ours = repo.branch("ours").open().perform(&operator).await?;
+    ours.set_upstream(&theirs).perform(&operator).await?;
+    ours.pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+
+    commit(&ours, "post:ours", &operator).await?;
+    let mine = at_level(&ours, 0, &operator).await?;
+    commit(&theirs, "post:theirs", &operator).await?;
+    let upstream = at_level(&theirs, 0, &operator).await?;
+    assert_eq!(mine.format.level()?, 0);
+    assert_eq!(upstream.format.level()?, 0);
+
+    ours.pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    let merged = ours.revision().expect("a merged head");
+    assert_ne!(merged, mine);
+    assert_ne!(merged, upstream);
+    assert_eq!(merged.format.level()?, MINTS);
+    let theirs = repo.branch("theirs").open().perform(&operator).await?;
+    assert_eq!(theirs.revision(), Some(upstream), "the upstream stays");
+
+    // And a branch at level 0 that merges nothing takes that head as it is.
+    theirs
+        .pull(Download::MinimalRanges)
+        .from(&ours)
+        .perform(&operator)
+        .await?;
+    assert_eq!(theirs.revision(), Some(merged));
+    Ok(())
+}
+
 /// A branch is not reset to a revision at a newer format: refused by name,
 /// and the head stays.
 #[dialog_common::test]
@@ -491,4 +536,26 @@ async fn it_shows_a_refused_head_to_no_other_handle() -> Result<()> {
     assert_eq!(others, 0, "of {reads} reads");
     assert_eq!(stale.revision(), Some(held));
     Ok(())
+}
+
+/// Every refusal of a head a newer release wrote ends in the same words. An
+/// application that holds only the text of one goes by them, as one on 0.5
+/// does, whose peer keeps no more of it.
+#[dialog_common::test]
+fn it_says_to_upgrade_in_the_same_words_everywhere() {
+    let (level, reads_up_to, code) = (PAST, READS_UP_TO, 0x7f);
+    let refusals = [
+        HistoryError::NewerFormat { level, reads_up_to }.to_string(),
+        HistoryError::UnknownField { code }.to_string(),
+        DialogCorpusError::NewerFormat { level, reads_up_to }.to_string(),
+        DialogCorpusError::UnknownField { code }.to_string(),
+        ResolveError::NewerFormat { level, reads_up_to }.to_string(),
+        ResolveError::UnknownField { code }.to_string(),
+    ];
+    for refusal in refusals {
+        assert!(
+            refusal.ends_with("; upgrade dialog to read it"),
+            "{refusal}"
+        );
+    }
 }

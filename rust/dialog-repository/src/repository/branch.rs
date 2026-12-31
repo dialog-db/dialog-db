@@ -170,7 +170,11 @@ mod cold_retract_tests;
 #[cfg(test)]
 mod cold_scan_tests;
 #[cfg(test)]
+mod cold_unless_fact_tests;
+#[cfg(test)]
 mod cold_unless_tests;
+#[cfg(test)]
+mod cold_window_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
@@ -310,6 +314,8 @@ mod report_tests;
 mod reserved_names_tests;
 #[cfg(test)]
 mod retract_cell_tests;
+#[cfg(test)]
+mod reused_read_tests;
 #[cfg(test)]
 mod review_port_a_2_tests;
 #[cfg(test)]

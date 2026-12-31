@@ -537,6 +537,54 @@ impl Conjunction {
         false
     }
 
+    /// Whether this plan may merge its reads, as it does for the rows whose
+    /// ranges are balanced ([`merges`](Self::merges)).
+    pub(crate) fn may_merge(&self) -> bool {
+        self.merge_variable().is_some()
+    }
+
+    /// Whether this plan merges its reads for `row`, and does not go from what
+    /// one finds to the next.
+    pub(crate) async fn merges<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        match self.merge_variable() {
+            Some(variable) if row.value_of(&variable).is_none() => {
+                self.scans_balanced_for(row, env).await
+            }
+            _ => false,
+        }
+    }
+
+    /// What this plan, of one read, reads of what is stored for each of `rows`,
+    /// or `None` where it is of more, or a rule derives what it reads.
+    pub(crate) async fn stored_ranges<'a, Env>(
+        &self,
+        rows: impl Iterator<Item = &Match>,
+        env: &'a Env,
+    ) -> Option<Vec<Selector<Constrained>>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let [step] = &self.steps[..] else {
+            return None;
+        };
+        let mut ranges = Vec::new();
+        for row in rows {
+            ranges.push(match step {
+                Plan::Scan(_, query) => query.stored_range(row, env).await?,
+                Plan::Concept(header, query) => {
+                    let narrowing = header.narrowing.as_deref();
+                    let bounds = header.ranges.as_deref();
+                    query.stored_range(row, bounds, narrowing, env).await?
+                }
+                _ => return None,
+            });
+        }
+        Some(ranges)
+    }
+
     /// What the first read of this plan reads of what is stored for `row`,
     /// or `None` where something else answers it too, as a rule may.
     async fn first_range<'a, Env>(&self, row: &Match, env: &'a Env) -> Option<Selector<Constrained>>
@@ -2014,6 +2062,21 @@ mod tests {
             let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
             assert_eq!(begun.is_some(), chosen);
         }
+        Ok(())
+    }
+
+    /// The body of an effect a save fires begins as it was planned, with the
+    /// row that fired it as without.
+    #[dialog_common::test]
+    fn it_plans_no_other_beginning_for_what_a_save_fires() -> anyhow::Result<()> {
+        let body = || Planner::from(reads_by_value("most", "rare").to_vec());
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("fired"), Value::from(1i64))?;
+        let mut scope = Environment::new();
+        scope.add("fired");
+        assert!(body().plan(&scope)?.others.is_some());
+        let seeded = body().plan_seeded(&scope, &row)?.expect("it can match");
+        assert!(seeded.others.is_none());
         Ok(())
     }
 

@@ -54,6 +54,7 @@ pub mod premises;
 #[cfg(test)]
 mod strict_tests;
 
+mod records;
 pub(crate) mod reference;
 /// A rule's source map: its variables as its author wrote them.
 pub mod source;

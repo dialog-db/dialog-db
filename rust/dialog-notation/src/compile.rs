@@ -3112,7 +3112,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3126,6 +3126,8 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
     ("text-upper-case", &["of"]),
     ("text-lower-case", &["of"]),
     ("text-like", &["text", "pattern"]),
+    ("text-suffix", &["of", "length"]),
+    ("text-common-suffix-length", &["of", "with"]),
     ("text-from", &["value"]),
     ("boolean-and", &["left", "right"]),
     ("boolean-or", &["left", "right"]),
@@ -3935,7 +3937,8 @@ impl Scope {
     }
 
     fn read(&mut self, read: &Read) -> Result<Json, Error> {
-        if self.facts {
+        // What must not hold together is one read of its entity.
+        if self.facts && !(self.negated && read.fields.len() > 1) {
             return match read.fields.as_slice() {
                 [field] => self.fact(read, field),
                 _ => Err(Error::Refused(format!(
@@ -5010,6 +5013,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             });
             let written = match key.or(field.map(|field| &field.term)) {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                _ if variable.starts_with('?') => variable,
                 _ => format!("what the head gives `{variable}:`"),
             };
             Error::Refused(format!(

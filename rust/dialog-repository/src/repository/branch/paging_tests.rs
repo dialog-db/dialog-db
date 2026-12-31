@@ -27,9 +27,14 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
-use dialog_corpus::{Entity, Value};
-use dialog_peer::helpers::test_session_with_peer;
+use std::collections::BTreeSet;
+
+use anyhow::{Context as _, Result};
+use dialog_corpus::{Entity, Statement as _, Value};
+use dialog_credentials::Credential;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::attribute::AttributeStatement;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -37,11 +42,17 @@ use dialog_query::{
     Cardinality, ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule,
     Parameters, Term,
 };
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
 use serde_json::{Value as Json, json};
 
-use crate::helpers::test_repo;
-use crate::{Branch, Delta, Subscription};
+use crate::helpers::{connect, test_repo};
+use crate::{
+    Branch, Delta, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
+    Subscription, session_layer,
+};
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -638,16 +649,18 @@ async fn pin(shape: Shape, reads: &[(&str, u64, usize, usize, usize)]) -> Result
 
 /// A window over a field of each message. The key's scan takes the constant range, the
 /// comparisons keep the window, and the body is read for those rows only.
-/// Bounds held as facts read the whole list, and a move about four times it:
-/// the delta-join that the move starts reads the rest of the rule on each
-/// side of the change, with no range.
+/// Bounds held as facts read the whole list, and the first move reads it
+/// twice: it changes a cell that every row is derived through, tries the
+/// join that finds those rows for as many rows as the whole evaluation
+/// read, and evaluates whole. The moves after it evaluate whole at once
+/// ([`it_moves_a_window_for_the_rows_of_one_fresh_read`]).
 #[dialog_common::test]
 async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
     pin(
         Shape::Field,
         &[
-            ("test.paging.l1", 512, 150, 565, 2_515),
-            ("test.paging.l1", 10_000, 150, 10_053, 40_467),
+            ("test.paging.l1", 512, 150, 565, 1_132),
+            ("test.paging.l1", 10_000, 150, 10_053, 20_108),
         ],
     )
     .await
@@ -664,8 +677,8 @@ async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Res
     pin(
         Shape::Field,
         &[
-            ("test.paging.l7", 512, 150, 565, 2_515),
-            (MODEL, 10_000, 150, 10_053, 40_467),
+            ("test.paging.l7", 512, 150, 565, 1_132),
+            (MODEL, 10_000, 150, 10_053, 20_108),
         ],
     )
     .await
@@ -680,10 +693,10 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
     pin(
         Shape::Derived,
         &[
-            (MODEL, 512, 1_586, 1_589, 6_664),
-            (MODEL, 10_000, 30_050, 30_053, 120_520),
-            ("test.paging.l7", 512, 1_586, 1_589, 6_664),
-            ("test.paging.l7", 10_000, 30_050, 30_053, 120_520),
+            (MODEL, 512, 1_586, 1_589, 3_180),
+            (MODEL, 10_000, 30_050, 30_053, 60_108),
+            ("test.paging.l7", 512, 1_586, 1_589, 3_180),
+            ("test.paging.l7", 10_000, 30_050, 30_053, 60_108),
         ],
     )
     .await
@@ -695,12 +708,12 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
 /// by the values the window's facts bind, row by row, so they read the same
 /// at both sizes too: the window's facts and its range. Before, they read
 /// every entry of the list: 1,130 rows of 512 and 20,106 of 10,000, and a
-/// move by one row 2,767 and 40,719.
+/// move by one row 2,767 and 40,719. A move reads what a first read does.
 #[dialog_common::test]
 async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()> {
     pin(
         Shape::Keyed,
-        &[(MODEL, 512, 200, 206, 919), (MODEL, 10_000, 200, 206, 919)],
+        &[(MODEL, 512, 200, 206, 208), (MODEL, 10_000, 200, 206, 208)],
     )
     .await
 }
@@ -741,6 +754,23 @@ async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds()
     Ok(())
 }
 
+/// A window of constant bounds over entries that an attribute premise reads
+/// gives its own rows, at 512 entries and at 10,000 alike: the bounds narrow
+/// the scan of the entries whether they are constants or facts.
+#[dialog_common::test]
+async fn it_reads_a_window_s_worth_of_entries_under_constant_bounds() -> Result<()> {
+    for held in [Held::Constant, Held::ConstantAnyList] {
+        let small = window(MODEL, Shape::Entries, held, 512).await?;
+        let large = window(MODEL, Shape::Entries, held, 10_000).await?;
+        assert_eq!(
+            (small.first, large.first),
+            (4 * WIDTH as usize, 4 * WIDTH as usize),
+            "rows read by a constant window of {WIDTH}, {held:?}, over 512 and over 10,000"
+        );
+    }
+    Ok(())
+}
+
 /// A window over the entries of a collection that an inductive rule writes,
 /// one for each message, keyed by the key the message holds. The entries are
 /// stored, so the window reads them as it reads a collection the app writes:
@@ -750,7 +780,7 @@ async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds()
 async fn it_pins_the_rows_a_window_reads_over_an_induced_collection() -> Result<()> {
     pin(
         Shape::Induced,
-        &[(MODEL, 512, 200, 206, 919), (MODEL, 10_000, 200, 206, 919)],
+        &[(MODEL, 512, 200, 206, 208), (MODEL, 10_000, 200, 206, 208)],
     )
     .await
 }
@@ -900,11 +930,7 @@ async fn it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_mov
         let small = walk(shape, 512).await?;
         let large = walk(shape, 10_000).await?;
         assert_eq!(small, large, "{shape:?}: rows read at 512 and at 10,000");
-        assert_eq!(
-            small,
-            vec![206, 919, 1_164, 1_164, 1_164],
-            "{shape:?}: rows read"
-        );
+        assert_eq!(small, vec![206, 208, 208, 208, 208], "{shape:?}: rows read");
     }
     Ok(())
 }
@@ -995,7 +1021,7 @@ async fn it_reads_a_window_s_worth_of_entries_read_by_an_attribute_premise() -> 
     let small = walk(Shape::Entries, 512).await?;
     let large = walk(Shape::Entries, 10_000).await?;
     assert_eq!(small, large, "rows read at 512 and at 10,000");
-    assert_eq!(small, vec![206, 919, 1_164, 1_164, 1_164], "rows read");
+    assert_eq!(small, vec![206, 208, 208, 208, 208], "rows read");
     Ok(())
 }
 
@@ -1130,7 +1156,7 @@ async fn it_moves_a_window_alike_whatever_order_its_rule_lists_its_premises_in()
         let written = walk_in(shape, 10_000, Order::Written).await?;
         assert_eq!(
             written,
-            vec![206, 919, 1_164, 1_164, 1_164],
+            vec![206, 208, 208, 208, 208],
             "{shape:?}: rows read as written"
         );
         for order in RESPELLED {
@@ -1207,5 +1233,745 @@ fn it_identifies_a_window_s_rule_alike_however_it_is_spelled() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// What a list holds beside the messages of its window, in
+/// [`it_answers_a_moved_window_as_a_fresh_read_does`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Beside {
+    Nothing,
+    /// Rows of the window's own concept, written as facts: more of them
+    /// than the window shows, and none touched by a move.
+    Stored,
+}
+
+/// The entity, key and body of each of `rows`, as text, sorted: to compare
+/// two answers.
+fn said(rows: &[ConceptConclusion]) -> Vec<String> {
+    let mut rows = listed(rows);
+    rows.sort();
+    rows
+}
+
+/// What [`said`] says of each of `rows`, in the order they are in.
+fn listed(rows: &[ConceptConclusion]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            let field = |name: &str| row.source().value_of(name).cloned();
+            format!("{} {:?} {:?}", row.entity(), field("key"), field("body"))
+        })
+        .collect()
+}
+
+/// Moves a window over a list, posting a message and changing one in the
+/// window between the moves. After each step the kept rows are the ones a
+/// fresh read gives. Returns, for each move, the rows it read and the rows
+/// the fresh read of the same window read.
+async fn moves(shape: Shape, held: Held, beside: Beside) -> Result<Vec<(usize, usize)>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut list = List {
+        shape,
+        model: MODEL.to_string(),
+        size: 400,
+        order: Order::Written,
+    };
+    list.write(&branch, &operator).await?;
+    list.bound(&branch, &operator, 100, 100 + WIDTH).await?;
+    let mut transaction = branch.transaction();
+    for rule in list.rules(held, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    if beside == Beside::Stored {
+        for n in 0..3 * WIDTH {
+            let this: Entity = format!("message:{}", 10_000 + n).parse()?;
+            let model = &list.model;
+            transaction = transaction
+                .assert(fact(
+                    format!("{model}.page/key"),
+                    &this,
+                    list.key(10_000 + n),
+                )?)
+                .assert(fact(
+                    format!("{model}.page/body"),
+                    &this,
+                    Value::String("stored".into()),
+                )?);
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut kept = branch.subscribe(list.query()?).counting();
+    polled(&mut kept, &operator).await?;
+    let mut reads = Vec::new();
+    for (step, lower) in [105, 110, 300, 0, 5, 350].into_iter().enumerate() {
+        let before = rows_read(&kept)?;
+        list.bound(&branch, &operator, lower, lower + WIDTH).await?;
+        polled(&mut kept, &operator).await?;
+        let moved = rows_read(&kept)? - before;
+        let mut fresh = branch.subscribe(list.query()?).counting();
+        polled(&mut fresh, &operator).await?;
+        assert_eq!(
+            said(kept.results()),
+            said(fresh.results()),
+            "{shape:?} {held:?} at {lower}"
+        );
+        reads.push((moved, rows_read(&fresh)?));
+
+        // One more message, and another body for one in the window.
+        let post = List {
+            shape,
+            model: list.model.clone(),
+            size: list.size + 1,
+            order: Order::Written,
+        };
+        post.write(&branch, &operator).await?;
+        list.size += 1;
+        let changed: Entity = format!("message:{}", lower + 3).parse()?;
+        branch
+            .transaction()
+            .assert(fact(
+                format!("{}/body", list.model),
+                &changed,
+                Value::String(format!("changed at {step}")),
+            )?)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        kept.poll(&operator).await?;
+        let mut fresh = branch.subscribe(list.query()?);
+        polled(&mut fresh, &operator).await?;
+        assert_eq!(
+            said(kept.results()),
+            said(fresh.results()),
+            "{shape:?} {held:?} after a post"
+        );
+    }
+    Ok(reads)
+}
+
+/// A window held as facts of a named entity moves by one evaluation of its
+/// query: every row is derived through the window's cells, so a change to
+/// one asks the query again, and reads what a fresh read reads (and the few
+/// facts that the changed cells hold), from the second move on. The answers are a fresh read's after
+/// each move, with messages posted and changed in between.
+#[dialog_common::test]
+async fn it_moves_a_window_for_the_rows_of_one_fresh_read() -> Result<()> {
+    for shape in [Shape::Field, Shape::Derived, Shape::Keyed, Shape::Entries] {
+        let reads = moves(shape, Held::Fact, Beside::Nothing).await?;
+        // Where the evaluation reads the whole list, the first move tries
+        // the join for as many rows. Where it reads the window alone, no
+        // join can read less, and none is tried.
+        let tried = match shape {
+            Shape::Field | Shape::Derived => 2,
+            _ => 1,
+        };
+        for (at, (moved, fresh)) in reads.into_iter().enumerate() {
+            let times = if at == 0 { tried } else { 1 };
+            assert!(
+                moved <= times * fresh + 16,
+                "{shape:?}: move {at} read {moved} rows, a fresh read {fresh}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Kept rows come in a fresh read's order after each move, also where a row
+/// was maintained since the last one. In between, a row that a change made
+/// again comes after the rows it did not touch, which keep their order.
+#[dialog_common::test]
+async fn it_keeps_a_fresh_read_s_order_after_each_move() -> Result<()> {
+    for shape in [Shape::Field, Shape::Derived, Shape::Keyed, Shape::Entries] {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let list = List {
+            shape,
+            model: MODEL.to_string(),
+            size: 200,
+            order: Order::Written,
+        };
+        list.write(&branch, &operator).await?;
+        list.bound(&branch, &operator, 40, 60).await?;
+        let mut transaction = branch.transaction();
+        for rule in list.rules(Held::Fact, 0, 0)? {
+            transaction = transaction.assert(&rule);
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        let mut kept = branch.subscribe(list.query()?);
+        polled(&mut kept, &operator).await?;
+        for lower in [45, 120, 118, 0] {
+            list.bound(&branch, &operator, lower, lower + 20).await?;
+            polled(&mut kept, &operator).await?;
+            let mut fresh = branch.subscribe(list.query()?);
+            polled(&mut fresh, &operator).await?;
+            assert_eq!(
+                listed(kept.results()),
+                listed(fresh.results()),
+                "{shape:?} moved to {lower}"
+            );
+
+            let changed: Entity = format!("message:{}", lower + 7).parse()?;
+            let body = format!("changed at {lower}");
+            branch
+                .transaction()
+                .assert(fact(
+                    format!("{MODEL}/body"),
+                    &changed,
+                    Value::String(body.clone()),
+                )?)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            polled(&mut kept, &operator).await?;
+            let mut fresh = branch.subscribe(list.query()?);
+            polled(&mut fresh, &operator).await?;
+            let (now, mut expected): (Vec<_>, Vec<_>) = listed(fresh.results())
+                .into_iter()
+                .partition(|row| row.contains(&body));
+            assert_eq!(now.len(), 1, "{shape:?}: one row holds the change");
+            expected.extend(now);
+            assert_eq!(
+                listed(kept.results()),
+                expected,
+                "{shape:?} changed at {lower}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The same window, where its concept also holds stored rows of its own: a
+/// move leaves those be, and the answers are a fresh read's all the same.
+#[dialog_common::test]
+async fn it_moves_a_window_whose_concept_has_stored_rows() -> Result<()> {
+    moves(Shape::Keyed, Held::Fact, Beside::Stored).await?;
+    Ok(())
+}
+
+/// A window whose entity the rule leaves free: other windows' rows are none
+/// of what a move touches, so which rows are is found by a join on each side
+/// of the change, as before. The answers are a fresh read's.
+#[dialog_common::test]
+async fn it_moves_a_window_no_rule_names() -> Result<()> {
+    for shape in [Shape::Keyed, Shape::Entries] {
+        moves(shape, Held::FactEachWindow, Beside::Nothing).await?;
+    }
+    Ok(())
+}
+
+/// A small seeded generator, so a random walk replays exactly.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+}
+
+/// A random walk of a window over a keyed list of a stack: moves near and
+/// far, messages posted, bodies changed and retracted, entries retracted,
+/// and a bound of the window retracted, each written into one of `layers`
+/// (`None` is the primary). Some cells come to hold a value in more than
+/// one layer, so a write may change nothing that is read. After each step
+/// the kept rows are a fresh read's.
+async fn wander(seed: u64, layers: &[Option<Entity>]) -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let list = List {
+        shape: Shape::Keyed,
+        model: MODEL.to_string(),
+        size: 120,
+        order: Order::Written,
+    };
+    list.write(&branch, &operator).await?;
+    list.bound(&branch, &operator, 20, 40).await?;
+    let mut transaction = branch.transaction();
+    for rule in list.rules(Held::Fact, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    for layer in layers.iter().flatten() {
+        if *layer != session_layer() {
+            transaction =
+                transaction.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let mut kept = stack.subscription(list.query()?);
+    kept.poll(&operator).await?;
+
+    let mut random = Xorshift(seed);
+    let mut posted = list.size;
+    let mut seen = BTreeSet::new();
+    let mut lower = 20;
+    for step in 0..60 {
+        let model = &list.model;
+        let window = List::window()?;
+        let bound =
+            |side: &str, at: u64| fact(format!("{model}.window/{side}"), &window, list.key(at));
+        let entry = |at: u64| -> Result<AttributeStatement> {
+            Ok(AttributeStatement {
+                the: format!("{}/{}", list.entries(), entry_key(at)).parse()?,
+                of: List::entity()?,
+                is: Value::Entity(format!("message:{at}").parse()?),
+                cardinality: Some(Cardinality::Many),
+            })
+        };
+        let body = |at: u64, is: String| {
+            let this: Entity = format!("message:{at}").parse()?;
+            fact(format!("{model}/body"), &this, Value::String(is))
+        };
+        let shown = lower + random.below(20);
+        let (what, asserted, retracted) = match random.below(8) {
+            0 | 1 => {
+                lower += random.below(9);
+                (
+                    "near",
+                    vec![bound("lower", lower)?, bound("upper", lower + 20)?],
+                    vec![],
+                )
+            }
+            2 => {
+                lower = random.below(posted);
+                (
+                    "far",
+                    vec![bound("lower", lower)?, bound("upper", lower + 20)?],
+                    vec![],
+                )
+            }
+            3 => {
+                posted += 1;
+                let body = body(posted - 1, format!("post {step}"))?;
+                ("post", vec![entry(posted - 1)?, body], vec![])
+            }
+            4 => ("edit", vec![body(shown, format!("edit {step}"))?], vec![]),
+            5 => (
+                "no body",
+                vec![],
+                vec![body(shown, format!("message {shown}"))?],
+            ),
+            6 => ("no entry", vec![], vec![entry(shown)?]),
+            _ => ("no bound", vec![], vec![bound("upper", lower + 20)?]),
+        };
+        let layer = layers[random.below(layers.len() as u64) as usize].clone();
+        let mut transaction = stack.transaction();
+        for statement in asserted {
+            transaction = match layer.clone() {
+                Some(layer) => transaction.assert(statement.at(layer)),
+                None => transaction.assert(statement),
+            };
+        }
+        for statement in retracted {
+            transaction = match layer.clone() {
+                Some(layer) => transaction.retract(statement.at(layer)),
+                None => transaction.retract(statement),
+            };
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        kept.poll(&operator).await?;
+        let mut fresh = stack.subscription(list.query()?);
+        fresh.poll(&operator).await?;
+        assert_eq!(
+            said(kept.results()),
+            said(fresh.results()),
+            "seed {seed}, step {step}: {what} in {layer:?}"
+        );
+        seen.insert((what, !fresh.results().is_empty()));
+    }
+    assert!(
+        seen.iter().filter(|(_, rows)| *rows).count() >= 5,
+        "seed {seed}: the walk shows rows through most kinds of step: {seen:?}"
+    );
+    Ok(())
+}
+
+/// See [`wander`]: over the primary alone.
+#[dialog_common::test]
+async fn it_answers_as_a_fresh_read_through_a_random_walk() -> Result<()> {
+    for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
+        wander(seed, &[None]).await?;
+    }
+    Ok(())
+}
+
+/// See [`wander`]: over the primary, a durable layer and `session:`.
+#[dialog_common::test]
+async fn it_answers_as_a_fresh_read_through_a_random_walk_over_three_layers() -> Result<()> {
+    let layers = [None, Some("memory:notes".parse()?), Some(session_layer())];
+    for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
+        wander(seed, &layers).await?;
+    }
+    Ok(())
+}
+
+/// The branch of a peer that writes, and one of another that pulls from it
+/// what it reads, by way of a remote.
+struct Peers {
+    writer: (Branch, Operator),
+    reader: (Branch, Operator),
+}
+
+impl Peers {
+    /// Two peers of one repository, the reader with nothing pulled yet.
+    async fn meet(seed: u64) -> Result<Self> {
+        let keys = Seed::new(seed);
+        let (author, profile) = test_session_with_peer().await;
+        let repo = profile
+            .space(unique_name("list"))
+            .create()
+            .with_credential(keys.signer("space").await?)
+            .perform(&author)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("paging"));
+        let site = FileSystem::open(&location).await?;
+        repo.did()
+            .credential()
+            .key("self")
+            .save(Credential::Signer(repo.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect("origin", address.clone(), repo.did(), &author).await?;
+        let served = remote.branch("main").open().perform(&author).await?;
+        let written = repo.branch("main").open().perform(&author).await?;
+        written.set_upstream(served).perform(&author).await?;
+
+        let (session, reader) = test_session_with_peer().await;
+        let grant = repo
+            .access()
+            .claim(&repo)
+            .delegate(reader.did())
+            .perform(&author)
+            .await?;
+        reader.access().save(grant).perform(&session).await?;
+        let replica = reader
+            .space(unique_name("replica"))
+            .create()
+            .with_credential(keys.signer("replica").await?)
+            .perform(&session)
+            .await?;
+        let origin = connect("origin", address, repo.did(), &session).await?;
+        let tracked = origin.branch("main").open().perform(&session).await?;
+        let read = replica.branch("main").open().perform(&session).await?;
+        read.set_upstream(tracked).perform(&session).await?;
+        Ok(Self {
+            writer: (written, author),
+            reader: (read, session),
+        })
+    }
+
+    /// Hand the reader all that the writer committed.
+    async fn sync(&self) -> Result<()> {
+        let ((written, author), (read, session)) = (&self.writer, &self.reader);
+        written.push().perform(author).await?.context("pushed")?;
+        read.pull(Download::MinimalRanges).perform(session).await?;
+        read.refresh(session).await?;
+        Ok(())
+    }
+}
+
+/// A random walk of a window as [`wander`]'s, where another peer writes each
+/// step and the live query's replica pulls it. A pull brings one commit or
+/// several. The peer moves the window near and far and back to where it was,
+/// posts, changes and retracts bodies and entries inside the window, outside
+/// it and where the window was before, and moves the window in one commit
+/// with a change of a row it left, of one it comes to, or with a post. After
+/// each poll the kept rows are a fresh read's.
+///
+/// They are compared as a set, and in order only where the window moved: a
+/// row that a change made again comes after those it did not touch, until the
+/// next move ([`it_keeps_a_fresh_read_s_order_after_each_move`]).
+///
+/// A change of every row is answered by the join, by the whole evaluation
+/// after the join was stopped, and by the whole evaluation after it was
+/// stopped itself. That the join answers after the whole evaluation was
+/// stopped is not reached: on this list it reads more than twice as much.
+/// The turns are tested by their numbers alone, in `subscription/pace.rs`
+/// (`it_reads_a_few_times_the_cheaper_way_at_most`).
+async fn follow(seed: u64, layers: &[Option<Entity>]) -> Result<()> {
+    const WIDE: u64 = 12;
+    let peers = Peers::meet(seed).await?;
+    let (written, author) = &peers.writer;
+    let (read, session) = &peers.reader;
+    let list = List {
+        shape: Shape::Keyed,
+        model: MODEL.to_string(),
+        size: 120,
+        order: Order::Written,
+    };
+    list.write(written, author).await?;
+    list.bound(written, author, 20, 20 + WIDE).await?;
+    let mut transaction = written.transaction();
+    for rule in list.rules(Held::Fact, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    for layer in layers.iter().flatten() {
+        transaction = transaction.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    transaction.commit().publish().perform(author).await?;
+    peers.sync().await?;
+    let writes = written.stack().perform(author).await?;
+    let reads = read.stack().perform(session).await?;
+    let mut kept = reads.subscription(list.query()?);
+    kept.poll(session).await?;
+    assert_eq!(kept.results().len(), WIDE as usize, "the first window");
+
+    let mut random = Xorshift(seed);
+    let (mut posted, mut lower, mut before) = (list.size, 20, 60);
+    let mut seen = BTreeSet::new();
+    let mut brought = Vec::new();
+    let mut polled = lower;
+    let mut ways = BTreeSet::new();
+    for step in 0..80 {
+        let model = &list.model;
+        let window = List::window()?;
+        let bounds = |at: u64| -> Result<Vec<AttributeStatement>> {
+            [("lower", at), ("upper", at + WIDE)]
+                .into_iter()
+                .map(|(side, at)| fact(format!("{model}.window/{side}"), &window, list.key(at)))
+                .collect()
+        };
+        let entry = |at: u64| -> Result<AttributeStatement> {
+            Ok(AttributeStatement {
+                the: format!("{}/{}", list.entries(), entry_key(at)).parse()?,
+                of: List::entity()?,
+                is: Value::Entity(format!("message:{at}").parse()?),
+                cardinality: Some(Cardinality::Many),
+            })
+        };
+        let body = |at: u64, is: String| {
+            let this: Entity = format!("message:{at}").parse()?;
+            fact(format!("{model}/body"), &this, Value::String(is))
+        };
+        // A row of the window, of the one before it, or any.
+        let place = |random: &mut Xorshift, lower: u64, before: u64| {
+            let within = random.below(WIDE);
+            match random.below(3) {
+                0 => lower + within,
+                1 => before + within,
+                _ => random.below(posted),
+            }
+        };
+        let near = lower + random.below(9);
+        let far = random.below(posted);
+        let row = place(&mut random, lower, before);
+        let mut moved = None;
+        let mut asserted = Vec::new();
+        let mut retracted = Vec::new();
+        let what = match random.below(10) {
+            0 => {
+                moved = Some(near);
+                "near"
+            }
+            1 => {
+                moved = Some(far);
+                "far"
+            }
+            2 => {
+                moved = Some(before);
+                "back"
+            }
+            3 => {
+                asserted.push(entry(posted)?);
+                asserted.push(body(posted, format!("post {step}"))?);
+                posted += 1;
+                "post"
+            }
+            4 => {
+                asserted.push(body(row, format!("edit {step}"))?);
+                "edit"
+            }
+            5 => {
+                retracted.push(body(row, format!("message {row}"))?);
+                "no body"
+            }
+            6 => {
+                retracted.push(entry(row)?);
+                "no entry"
+            }
+            7 => {
+                moved = Some(before);
+                let left = lower + random.below(WIDE);
+                asserted.push(body(left, format!("left {step}"))?);
+                "back, and an edit where it was"
+            }
+            8 => {
+                moved = Some(near);
+                let shown = near + random.below(WIDE);
+                asserted.push(body(shown, format!("shown {step}"))?);
+                retracted.push(entry(near + random.below(WIDE))?);
+                "near, with an edit and an entry gone"
+            }
+            _ => {
+                moved = Some((posted + 1).saturating_sub(WIDE));
+                asserted.push(entry(posted)?);
+                asserted.push(body(posted, format!("post {step}"))?);
+                posted += 1;
+                "to the end, with a post"
+            }
+        };
+        if let Some(to) = moved {
+            asserted.extend(bounds(to)?);
+            before = lower;
+            lower = to;
+        }
+        brought.push(what);
+        let layer = layers[random.below(layers.len() as u64) as usize].clone();
+        let mut transaction = writes.transaction();
+        for statement in asserted {
+            transaction = match layer.clone() {
+                Some(layer) => transaction.assert(statement.at(layer)),
+                None => transaction.assert(statement),
+            };
+        }
+        for statement in retracted {
+            transaction = match layer.clone() {
+                Some(layer) => transaction.retract(statement.at(layer)),
+                None => transaction.retract(statement),
+            };
+        }
+        transaction.commit().publish().perform(author).await?;
+        // Now and then the next pull brings this step with the one after it.
+        if random.below(4) == 0 {
+            continue;
+        }
+        peers.sync().await?;
+        // How a change of every row is answered decides what is read, never
+        // the rows: each way is made to go first, and to give way.
+        let (maintained, evaluated) = (kept.maintenances(), kept.recomputes());
+        let first = match random.below(4) {
+            0 => "the cheaper",
+            1 => {
+                kept.answer_first(false, usize::MAX);
+                "the join"
+            }
+            2 => {
+                kept.answer_first(false, 0);
+                "the join, stopped"
+            }
+            _ => {
+                kept.answer_first(true, 0);
+                "the whole, stopped"
+            }
+        };
+        kept.poll(session).await?;
+        let mut fresh = reads.subscription(list.query()?);
+        fresh.poll(session).await?;
+        assert_eq!(
+            said(kept.results()),
+            said(fresh.results()),
+            "seed {seed}, step {step}: {brought:?}, the last in {layer:?}"
+        );
+        if polled != lower {
+            if kept.maintenances() > maintained {
+                ways.insert((first, "the join"));
+            }
+            if kept.recomputes() > evaluated {
+                ways.insert((first, "the whole"));
+            }
+            assert_eq!(
+                listed(kept.results()),
+                listed(fresh.results()),
+                "seed {seed}, step {step}: the order after {brought:?}"
+            );
+        }
+        polled = lower;
+        for what in brought.drain(..) {
+            seen.insert((what, !fresh.results().is_empty()));
+        }
+    }
+    for way in [
+        ("the join", "the join"),
+        ("the join, stopped", "the whole"),
+        ("the whole, stopped", "the whole"),
+    ] {
+        assert!(ways.contains(&way), "seed {seed}: {way:?} of {ways:?}");
+    }
+    let shown = seen.iter().filter(|(_, rows)| *rows).count();
+    assert!(
+        shown >= 9,
+        "seed {seed}: most kinds of step show rows: {seen:?}"
+    );
+    Ok(())
+}
+
+/// See [`follow`]: over the primary alone.
+#[dialog_common::test]
+async fn it_answers_as_a_fresh_read_after_each_pull_of_a_peer_s_moves_and_edits() -> Result<()> {
+    for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
+        follow(seed, &[None]).await?;
+    }
+    Ok(())
+}
+
+/// See [`follow`]: the peer writes into the primary and a durable layer.
+#[dialog_common::test]
+async fn it_answers_as_a_fresh_read_after_each_pull_over_two_layers() -> Result<()> {
+    let layers = [None, Some("memory:notes".parse()?)];
+    for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
+        follow(seed, &layers).await?;
+    }
+    Ok(())
+}
+
+/// A long scroll does not make its later moves dearer: the two hundredth
+/// move reads the rows the tenth read. What a subscription watches is
+/// gathered afresh by each evaluation of its query, so the ranges of the
+/// windows it left are not watched any more.
+#[dialog_common::test]
+async fn it_reads_no_more_late_in_a_long_scroll() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let list = List {
+        shape: Shape::Keyed,
+        model: MODEL.to_string(),
+        size: 1_200,
+        order: Order::Written,
+    };
+    list.write(&branch, &operator).await?;
+    list.bound(&branch, &operator, 0, WIDTH).await?;
+    let mut transaction = branch.transaction();
+    for rule in list.rules(Held::Fact, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut kept = branch.subscribe(list.query()?).counting();
+    polled(&mut kept, &operator).await?;
+    let mut reads = Vec::new();
+    for step in 1..=200 {
+        let before = rows_read(&kept)?;
+        let lower = step * 5;
+        list.bound(&branch, &operator, lower, lower + WIDTH).await?;
+        let delta = polled(&mut kept, &operator).await?;
+        assert_eq!(delta.asserted.len(), 5, "rows that came at {lower}");
+        reads.push(rows_read(&kept)? - before);
+    }
+    assert_eq!(reads[9], reads[199], "{reads:?}");
+
+    // A message of a window left long ago is watched no more.
+    let left: Entity = "message:3".parse()?;
+    let body = fact(format!("{MODEL}/body"), &left, Value::String("late".into()))?;
+    branch
+        .transaction()
+        .assert(body)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let before = rows_read(&kept)?;
+    assert!(kept.poll(&operator).await?.is_none());
+    assert_eq!(rows_read(&kept)?, before, "the edit is out of the window");
     Ok(())
 }

@@ -260,7 +260,12 @@ fn pairs_together(node: &Syntax, key: &str, value: &str, pattern: bool) -> usize
 /// The two variables of each `... {?key ?value}` the patterns of `rule` say
 /// of which something else in the rule names one.
 fn written_apart(rule: &Core) -> BTreeSet<(String, String)> {
-    let every = || rule.when.iter().chain(&rule.unless).chain(&rule.assert);
+    let every = || {
+        rule.when
+            .iter()
+            .chain(rule.unless.iter().flatten())
+            .chain(&rule.assert)
+    };
     let mut named = Vec::new();
     every().for_each(|member| member.form.mentioned(&mut named));
     rule.when
@@ -587,7 +592,7 @@ fn membered(rule: &Core) -> BTreeSet<String> {
     }
     // A premise that reads the members of what a variable took,
     // `(?members collection-member ?member)`, reads the forms too.
-    for member in rule.when.iter().chain(&rule.unless) {
+    for member in rule.when.iter().chain(rule.unless.iter().flatten()) {
         if let Some((Syntax::Variable(name), "collection-member", _)) =
             phase::formula_parts(&member.form)
         {
@@ -724,7 +729,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
     // rule for each case. Whether anything is in what `...` took is not:
     // it is empty where the key is left out, and has no member.
     let mut shared = BTreeSet::new();
-    for member in &rule.unless {
+    for member in rule.unless.iter().flatten() {
         if form_premise(&member.form).is_none() {
             let mut named = Vec::new();
             match phase::formula_parts(&member.form) {
@@ -856,8 +861,10 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                 if elsewhere {
                     continue 'choices;
                 }
-                core.unless.retain(|member| {
-                    form_premise(&member.form).is_some() || !names(&member.form, one)
+                core.unless.retain(|fact| {
+                    fact.iter().all(|member| {
+                        form_premise(&member.form).is_some() || !names(&member.form, one)
+                    })
                 });
             }
             // What took the members is nothing, wherever a template
@@ -884,7 +891,12 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                         )));
                     }
                 }
-                if let Some(member) = core.unless.iter().find(|member| names(&member.form, rest)) {
+                if let Some(member) = core
+                    .unless
+                    .iter()
+                    .flatten()
+                    .find(|member| names(&member.form, rest))
+                {
                     return Err(unsupported(format!(
                         "{}: ?{rest}, the members of a key a form may leave out, read under \
                          `unless`",
@@ -1147,7 +1159,12 @@ struct Lowering {
 impl Lowering {
     fn of(rule: &Core) -> Lowering {
         let mut named = Vec::new();
-        for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
+        for member in rule
+            .when
+            .iter()
+            .chain(rule.unless.iter().flatten())
+            .chain(&rule.assert)
+        {
             member.form.mentioned(&mut named);
         }
         let mut uses: BTreeMap<String, usize> = BTreeMap::new();
@@ -1573,7 +1590,7 @@ impl Lowering {
         // the rule leaves to another: a rule of its own says which forms
         // fit the pattern, and this rule takes none of them.
         let mut fitting = Vec::new();
-        for member in &rule.unless {
+        for member in rule.unless.iter().flatten() {
             let negated = match form_premise(&member.form) {
                 Some((subject, value)) => {
                     let fits = self.fits(&member.form, subject, value)?;

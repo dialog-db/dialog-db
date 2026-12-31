@@ -76,7 +76,8 @@ const SEEN: &str = r#"
 "#;
 
 async fn submitted(notebook: &mut Notebook, text: &str) -> Result<()> {
-    let (_, diagnostics) = notebook.submit(text).await?;
+    // As a peer's where the text closes a cycle, which no commit takes.
+    let diagnostics = notebook.lands(text).await?.unwrap_or_default();
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(())
 }
@@ -677,15 +678,13 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
     Ok(())
 }
 
-/// Known limit for milestone 1.1: a collection with a real entry-level
-/// cycle (the entry under `"a"` concluded from itself) is analysed whole,
-/// so a rule reading the entry under `"b"` and a rule concluding the
-/// entry under `"c"` under a negation of what the first concludes are
-/// still taken for a cycle. The concluder is set aside and reported in
-/// `dialog.rule/quarantined`, the same whichever read comes first, while
-/// the recursion on `"a"` still reaches its fixpoint.
+/// A loop of one entry (the entry under `"a"` concluded from itself) says
+/// nothing of the others: a rule reading the entry under `"b"` and a rule
+/// concluding the entry under `"c"` under a negation of what the first
+/// concludes are on no cycle. Every rule answers, none is set aside, and
+/// the recursion on `"a"` reaches its fixpoint, whichever read comes first.
 #[dialog_common::test]
-async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Result<()> {
+async fn it_sets_aside_no_rule_on_other_keys_of_a_collection_on_a_cycle() -> Result<()> {
     const ENTRIES: &str = r#"
 (concept :list/item :the xyz.list.item :as {text entity})
 (concept :todo/title :the xyz.todo/title :as text)
@@ -705,8 +704,10 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
             "(select (?t :todo/done ?v))",
             &[r#"(todo:x :todo/done "y")"#],
         ),
-        // The concluder set aside, nothing is under "c".
-        (r#"(select (?l :list/item* {"c" ?t}))"#, &[]),
+        (
+            r#"(select (?l :list/item* {"c" ?t}))"#,
+            &[r#"(list:todos :list/item* {"c" todo:y})"#],
+        ),
         (
             r#"(select (?l :list/item* {"a" ?t}))"#,
             &[
@@ -720,13 +721,12 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
                 r#"(list:todos :list/item* {"a" todo:x})"#,
                 r#"(list:todos :list/item* {"a" todo:z})"#,
                 r#"(list:todos :list/item* {"b" todo:x})"#,
+                r#"(list:todos :list/item* {"c" todo:y})"#,
             ],
         ),
     ];
-    let mut set_aside: Option<String> = None;
     for (first, _) in ends {
         let mut notebook = installed(ENTRIES, &[RECURSION, READ_B, CONCLUDE_C]).await?;
-        let mut left = Vec::new();
         let reads = ends
             .iter()
             .copied()
@@ -735,22 +735,12 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
         for (select, expected) in reads {
             let (rows, left_out) = read(&mut notebook, select).await?;
             assert_eq!(rows, expected, "{select}, {first} read first");
-            anyhow::ensure!(!left_out.is_empty(), "{select} reports the rule set aside");
-            left.extend(left_out);
-        }
-        let quarantined = quarantined(&mut notebook).await?;
-        let [quarantined] = <[String; 1]>::try_from(quarantined)
-            .map_err(|rows| anyhow::anyhow!("one rule is set aside: {rows:?}"))?;
-        for rule in left {
             assert!(
-                quarantined.contains(&rule.to_string()),
-                "a read leaves out the quarantined rule alone, not {rule}: {quarantined}"
+                left_out.is_empty(),
+                "{select}, {first} read first: {left_out:?}"
             );
         }
-        match &set_aside {
-            Some(known) => assert_eq!(*known, quarantined, "the same rule from {first}"),
-            None => set_aside = Some(quarantined),
-        }
+        assert_eq!(quarantined(&mut notebook).await?, Vec::<String>::new());
     }
     Ok(())
 }
@@ -822,6 +812,171 @@ async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() ->
         assert!(has("open") && has("own"), "{read}: {keys:?}");
         assert!(has("yes"), "a derived entry, {read}: {keys:?}");
         assert_eq!(has("beside"), in_layers, "the session's, {read}: {keys:?}");
+    }
+    Ok(())
+}
+
+/// Every order of the places below `count`.
+fn every_order(count: usize) -> Vec<Vec<usize>> {
+    let Some(last) = count.checked_sub(1) else {
+        return vec![Vec::new()];
+    };
+    let mut orders = Vec::new();
+    for order in every_order(last) {
+        for at in 0..=order.len() {
+            let mut order = order.clone();
+            order.insert(at, last);
+            orders.push(order);
+        }
+    }
+    orders
+}
+
+/// Asserts that `rules` over `prelude` answer each select of `reads` with its
+/// rows and set none of them aside, in every install order and whichever
+/// select is read first.
+async fn answers_in_every_order(
+    prelude: &str,
+    rules: &[&str],
+    reads: &[(&str, &[&str])],
+) -> Result<()> {
+    for order in every_order(rules.len()) {
+        for first in 0..reads.len() {
+            let ordered: Vec<&str> = order.iter().map(|at| rules[*at]).collect();
+            let mut notebook = installed(prelude, &ordered).await?;
+            for turn in 0..reads.len() {
+                let (select, rows) = reads[(first + turn) % reads.len()];
+                let answered = answers(&mut notebook, select).await?;
+                assert_eq!(answered, rows, "{select}, {order:?} from {first}");
+            }
+            let aside = quarantined(&mut notebook).await?;
+            assert_eq!(aside, Vec::<String>::new(), "{order:?} from {first}");
+        }
+    }
+    Ok(())
+}
+
+/// A page inherits its parent's theme, one with a title that is not archived
+/// is live, and one of a retired theme is archived. The loop is of the entry
+/// under `"theme"`; the one under `"status"` rests on it and is on none.
+#[dialog_common::test]
+async fn it_reads_an_entry_that_rests_on_a_loop_of_another() -> Result<()> {
+    answers_in_every_order(
+        r#"(concept :page/prop :the wiki.prop :as {text text})
+           (concept :page/parent :the wiki.page/parent :as entity)
+           (concept :page/title :the wiki.page/title :as text)
+           (concept :page/archived :the wiki.page/archived :as boolean)
+           (assert (p:1 :page/title "Home"))
+           (assert (p:1 :page/prop* {"theme" "retired"}))
+           (assert (p:2 :page/parent p:1))
+           (assert (p:3 :page/title "x"))"#,
+        &[
+            r#"(rule (deduce (?a :page/prop* {"theme" ?v}))
+                 (?a :page/parent ?b) (?b :page/prop* {"theme" ?v}))"#,
+            r#"(rule (deduce (?p :page/prop* {"status" "live"}))
+                 (?p :page/title _) (unless (?p :page/archived true)))"#,
+            r#"(rule (deduce (?p :page/archived true)) (?p :page/prop* {"theme" "retired"}))"#,
+        ],
+        &[
+            (
+                "(select (?p :page/archived ?x))",
+                &["(p:1 :page/archived true)", "(p:2 :page/archived true)"],
+            ),
+            (
+                r#"(select (?p :page/prop* {"status" ?x}))"#,
+                &[r#"(p:3 :page/prop* {"status" "live"})"#],
+            ),
+            (
+                "(select (?p :page/prop* {?k ?x}))",
+                &[
+                    r#"(p:1 :page/prop* {"theme" "retired"})"#,
+                    r#"(p:2 :page/prop* {"theme" "retired"})"#,
+                    r#"(p:3 :page/prop* {"status" "live"})"#,
+                ],
+            ),
+            (
+                r#"(select (?p :page/prop* {"theme" ?x}))"#,
+                &[
+                    r#"(p:1 :page/prop* {"theme" "retired"})"#,
+                    r#"(p:2 :page/prop* {"theme" "retired"})"#,
+                ],
+            ),
+        ],
+    )
+    .await
+}
+
+/// A loop of the entry under `"seen"` says nothing of a rule concluding the
+/// one under `"other"` where a relation outside of the loop has no value.
+#[dialog_common::test]
+async fn it_reads_an_entry_beside_a_loop_of_another() -> Result<()> {
+    answers_in_every_order(
+        r#"(concept :m/meta :the x.meta :as {text text})
+           (concept :m/up :the x.m/up :as entity)
+           (concept :m/title :the x.m/title :as text)
+           (concept :m/tag :the x.m/tag :as text)
+           (concept :m/hot :the x.other/hot :as text)
+           (assert (p:1 :m/title "Home"))
+           (assert (p:1 :m/meta* {"seen" "s"}))
+           (assert (p:2 :m/up p:1))
+           (assert (p:3 :m/meta* {"far" "z"}))"#,
+        &[
+            r#"(rule (deduce (?a :m/meta* {"seen" ?v})) (?a :m/up ?b) (?b :m/meta* {"seen" ?v}))"#,
+            r#"(rule (deduce (?p :m/tag* "a")) (?p :m/title _))"#,
+            r#"(rule (deduce (?p :m/meta* {"other" "x"})) (?p :m/up _) (unless (?p :m/hot* "y")))"#,
+            r#"(rule (deduce (?p :m/hot* "y")) (?p :m/tag* "a"))"#,
+        ],
+        &[
+            ("(select (?p :m/hot* ?x))", &[r#"(p:1 :m/hot* "y")"#]),
+            (
+                "(select (?p :m/meta* {?k ?x}))",
+                &[
+                    r#"(p:1 :m/meta* {"seen" "s"})"#,
+                    r#"(p:2 :m/meta* {"other" "x"})"#,
+                    r#"(p:2 :m/meta* {"seen" "s"})"#,
+                    r#"(p:3 :m/meta* {"far" "z"})"#,
+                ],
+            ),
+            ("(select (?p :m/tag* ?x))", &[r#"(p:1 :m/tag* "a")"#]),
+        ],
+    )
+    .await
+}
+
+/// A rule concluding an entry at a key it binds may conclude the one the
+/// other rule reads: a cycle through a negation, found from every read. Of
+/// the two, the one installed last is set aside.
+#[dialog_common::test]
+async fn it_finds_a_cycle_through_a_key_a_rule_binds() -> Result<()> {
+    const PRELUDE: &str = r#"
+        (concept :m/meta :the x.meta :as {text text})
+        (concept :m/hot :the x.other/hot :as text)
+        (concept :m/key :the x.m/key :as text)
+        (assert (p:1 :m/key "seen"))"#;
+    const ANY: &str =
+        r#"(rule (deduce (?p :m/meta* {?k "x"})) (?p :m/key ?k) (unless (?p :m/hot* "y")))"#;
+    const HOT: &str = r#"(rule (deduce (?p :m/hot* "y")) (?p :m/meta* {"seen" _}))"#;
+    let hot = "(select (?p :m/hot* ?x))";
+    let meta = "(select (?p :m/meta* {?k ?x}))";
+    let seen = vec![r#"(p:1 :m/meta* {"seen" "x"})"#.to_string()];
+    for (rules, met) in [([ANY, HOT], seen), ([HOT, ANY], Vec::new())] {
+        let mut aside = BTreeSet::new();
+        for reads in [[hot, meta], [meta, hot]] {
+            let mut notebook = installed(PRELUDE, &rules).await?;
+            for select in reads {
+                let (rows, left_out) = read(&mut notebook, select).await?;
+                let expected = match select == meta {
+                    true => met.clone(),
+                    false => Vec::new(),
+                };
+                assert_eq!(rows, expected, "{select} of {rules:?}");
+                anyhow::ensure!(!left_out.is_empty(), "{select} reports the rule set aside");
+            }
+            let quarantined = quarantined(&mut notebook).await?;
+            assert_eq!(quarantined.len(), 1, "{quarantined:?}");
+            aside.extend(quarantined);
+        }
+        assert_eq!(aside.len(), 1, "the same rule from every read: {aside:?}");
     }
     Ok(())
 }

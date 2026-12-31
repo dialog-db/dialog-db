@@ -14,7 +14,7 @@ use crate::attribute::query::AttributeQuery;
 use crate::attribute::{AttributeDescriptor, Relation, The};
 pub use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::descriptor::ConceptFieldDescriptor;
-use crate::concept::query::ConceptQuery;
+use crate::concept::query::{ConceptQuery, LAYER};
 use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::corpus::{Entity, Type as ValueType};
 use crate::definition::{Definition, Lowered, NamedDefinition};
@@ -456,14 +456,22 @@ impl DeductiveRule {
         let mut read =
             |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
                 // A read of written facts alone is the scan it is. A read
-                // asking for a fact's cause, its layer or whether it was deduced
-                // stays an attribute read, which reads the deduced facts
-                // beside the written ones as it is evaluated and binds what
-                // it asks of each (see `AttributeQuery::evaluate`).
+                // asking for a fact's cause or whether it was deduced stays an
+                // attribute read, which reads the deduced facts beside the
+                // written ones as it is evaluated and binds what it asks of
+                // each (see `AttributeQuery::evaluate`). So does one binding
+                // its layer, but for an asserted read of an entry: on a cycle
+                // of rules the entries are read from the rows the cycle holds,
+                // which only a read of the collection's concept is, and those
+                // are of a layer each.
+                let layer = query
+                    .layer()
+                    .name()
+                    .map(|_| Term::<Any>::from(query.layer()));
                 if query.written_only()
                     || !query.cause().is_blank()
                     || !query.deduced().is_blank()
-                    || query.layer().name().is_some()
+                    || (layer.is_some() && at.is_none())
                 {
                     return None;
                 }
@@ -477,7 +485,7 @@ impl DeductiveRule {
                     Term::Constant(the) => {
                         let relation = The::from(Relation::try_from(the.clone()).ok()?);
                         if derived(&relation) {
-                            if collections {
+                            if collections || layer.is_some() {
                                 return None;
                             }
                             (relation, None)
@@ -526,6 +534,10 @@ impl DeductiveRule {
                     AttributeDescriptor::over(relation, "", query.cardinality(), None);
                 if let layer @ Term::Constant(_) = query.layer() {
                     attribute = attribute.in_layer(layer.clone());
+                }
+                if let Some(layer) = layer {
+                    attribute = attribute.in_layer(Term::var(LAYER));
+                    terms.insert(LAYER.to_string(), layer);
                 }
                 let field = ConceptFieldDescriptor::required(attribute);
                 Some(Proposition::Concept(ConceptQuery {

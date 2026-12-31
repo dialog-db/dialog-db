@@ -266,84 +266,6 @@ pub(crate) fn resolve_written_whole(
     Ok(resolved)
 }
 
-/// The rules `core` is stored as: one for each group of its conclusions that
-/// are concluded of the same body.
-///
-/// Each conclusion of a `deduce` answers what it does in a rule of its own
-/// (#2365). What a conclusion takes a value as types the body it is concluded
-/// of: a read of `any`, and with it what the body compares and joins, or the
-/// cases it may be. So where two ask unlike of one body, no one body is both,
-/// and each is a rule of its own. Those that agree stay one rule, the one they
-/// always were, and any other form is one rule.
-///
-/// A conclusion that is refused alone is a rule of its own here, so it is
-/// refused for itself and not for what stands beside it.
-pub(crate) fn apart(core: &Core, relations: &Relations, judged: Judged) -> Vec<Core> {
-    if core.kind != Kind::Deduce || core.assert.len() < 2 {
-        return vec![core.clone()];
-    }
-    let given = super::subject::given(&super::optional::present(core)).core;
-    let mut groups: Vec<(Option<Body>, Core)> = Vec::new();
-    for (written, conclusion) in core.assert.iter().zip(&given.assert) {
-        let alone = Core {
-            assert: vec![conclusion.clone()],
-            ..given.clone()
-        };
-        let body =
-            resolve_given(&alone, relations, judged)
-                .ok()
-                .map(|Resolved { primitive, .. }| {
-                    let (mut read, mut seen) = (Vec::new(), Vec::new());
-                    for premise in &primitive.when {
-                        if let Premise::Fact(fact) = premise {
-                            numbers_seen(&fact.is, &mut read);
-                        }
-                    }
-                    for fact in &primitive.assert {
-                        numbers_seen(&fact.is, &mut seen);
-                    }
-                    // What a premise reads as the type is one already.
-                    seen.retain(|number| !read.contains(number));
-                    (primitive.when, primitive.unless, seen)
-                });
-        let same = groups
-            .iter_mut()
-            .find(|(other, _)| body.is_some() && *other == body);
-        match same {
-            Some((_, group)) => group.assert.push(written.clone()),
-            None => {
-                let group = Core {
-                    assert: vec![written.clone()],
-                    ..core.clone()
-                };
-                groups.push((body, group));
-            }
-        }
-    }
-    groups.into_iter().map(|(_, group)| group).collect()
-}
-
-/// What a conclusion is concluded of: its premises, those under `unless`, and
-/// each number they meet in that it sees as a type of its own
-/// ([`typed_head`]), of which a row that is not one concludes nothing.
-type Body = (Vec<Premise>, Vec<Premise>, Vec<Syntax>);
-
-/// The parts of `is`, what a fact holds, that see a variable as a number of a
-/// type, `(natural8 ?n)`.
-fn numbers_seen(is: &Syntax, found: &mut Vec<Syntax>) {
-    match is {
-        Syntax::Map(entries) => (entries.iter()).for_each(|(_, value)| numbers_seen(value, found)),
-        Syntax::Tuple(items) => items.iter().for_each(|item| numbers_seen(item, found)),
-        Syntax::Application(_, operand) => match (is.applies(), operand.items.as_slice()) {
-            (Some(word), [Syntax::Variable(_)]) if super::claim::number(word) => {
-                found.push(is.clone());
-            }
-            _ => (operand.items.iter()).for_each(|item| numbers_seen(item, found)),
-        },
-        _ => {}
-    }
-}
-
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Resolved, Refusals> {
     let narrowed = narrowed_records(core, relations);
@@ -369,7 +291,10 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
     };
     let when = forms(&core.when);
     let types = match super::view::compares_a_number(&when)
-        || super::view::compares_a_number(&forms(&core.unless))
+        || core
+            .unless
+            .iter()
+            .any(|fact| super::view::compares_a_number(&forms(fact)))
         || (!demanded.asked.is_empty()
             && when
                 .iter()
@@ -378,11 +303,21 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         true => super::view::bound_types(&when, relations),
         false => std::collections::BTreeMap::new(),
     };
+    let negated: Vec<Member> = core.unless.iter().flatten().cloned().collect();
+    // Which premise of `unless` each of them is of: a use names that, and a
+    // fact of several relations is one.
+    let premise_of: Vec<usize> = core
+        .unless
+        .iter()
+        .enumerate()
+        .flat_map(|(at, fact)| fact.iter().map(move |_| at))
+        .collect();
+    let mut resolved_negated = Vec::new();
     // Each premise is read by itself, so each refused is said.
     let mut refused: Vec<Refusal> = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
-        ("unless", &core.unless, &mut primitive.unless),
+        ("unless", &negated, &mut resolved_negated),
     ] {
         let mut read = |at: usize, member: &Member| -> Result<Premise, Refusal> {
             let near = super::view::compared_nearest(&member.form, &types).map(|form| Member {
@@ -418,10 +353,22 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
             Ok(premise)
         };
         for (at, member) in members.iter().enumerate() {
+            let at = match set {
+                "unless" => premise_of[at],
+                _ => at,
+            };
             match read(at, member) {
                 Ok(premise) => into.push(premise),
                 Err(refusal) => refused.push(refusal),
             }
+        }
+    }
+    if refused.is_empty() {
+        let mut each = resolved_negated.into_iter();
+        for members in &core.unless {
+            let premises: Vec<Premise> = each.by_ref().take(members.len()).collect();
+            refused.extend(held_together(members, &premises).err());
+            primitive.unless.push(premises);
         }
     }
     // What the premises say together is judged once each stands: what a
@@ -445,6 +392,13 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         },
         false => Vec::new(),
     };
+    // Of a rule that writes, each fact says the type itself.
+    if core.kind == Kind::Deduce && core.assert.len() > 1 {
+        match demanded.met.typed(&demanded.always) {
+            Ok(typed) => primitive.when.extend(typed),
+            Err(error) => refused.push((Vec::new(), error)),
+        }
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -507,6 +461,7 @@ fn together(
     let unless: Vec<Syntax> = core
         .unless
         .iter()
+        .flatten()
         .map(|member| member.form.clone())
         .collect();
     // Each at the member it is of, one asked as `(unless …)` below too.
@@ -523,7 +478,7 @@ fn together(
                 let at = core
                     .when
                     .iter()
-                    .chain(&core.unless)
+                    .chain(core.unless.iter().flatten())
                     .find(|member| member.form == form || negates(&form, member))
                     .map(|member| member.written(&[]))
                     .unwrap_or_default();
@@ -543,7 +498,7 @@ fn together(
     let asked: Vec<Syntax> = premises
         .iter()
         .cloned()
-        .chain(core.unless.iter().map(|member| {
+        .chain(core.unless.iter().flatten().map(|member| {
             Syntax::Application(
                 Box::new(Syntax::Reference("unless".into())),
                 crate::syntax::Parameters {
@@ -573,7 +528,7 @@ fn written_misfits(
         members.iter().map(|member| member.form.clone()).collect()
     };
     let premises = forms(&core.when);
-    let unless = forms(&core.unless);
+    let unless: Vec<Syntax> = core.unless.iter().flat_map(|fact| forms(fact)).collect();
     let mut refused = Vec::new();
     // A listed type says which cases it lists, so a write of what it does not
     // list is refused so, before a write of another type. It is judged by
@@ -624,7 +579,7 @@ fn written_misfits(
         let at = core
             .when
             .iter()
-            .chain(&core.unless)
+            .chain(core.unless.iter().flatten())
             .chain(&core.assert)
             .chain(&core.retract)
             .find(|member| member.form == formula)
@@ -1847,6 +1802,25 @@ impl Met {
         })
     }
 
+    /// The type of each number a read was left as it is stored of, as a
+    /// premise, `(natural ?n)`, and none left for a head to type. In a rule of
+    /// several facts the type is of the body, which holds for all of them or for
+    /// none.
+    fn typed(&self, always: &Asks) -> Result<Vec<Premise>, Error> {
+        let mut typed = Vec::new();
+        for class in std::mem::take(&mut *self.left.borrow_mut()) {
+            let names = self.classes.iter().filter(|(_, of)| **of == class);
+            for (name, _) in names {
+                if let Some(kind) = narrowing(name, always)? {
+                    let of = Syntax::Variable(name.clone());
+                    typed.push(Premise::Type { kind, of });
+                    break;
+                }
+            }
+        }
+        Ok(typed)
+    }
+
     /// Whether a read that gives `name` was left as it is stored.
     fn left(&self, name: &str) -> bool {
         let class = self.classes.get(name);
@@ -1912,7 +1886,7 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
 fn met(core: &Core, relations: &Relations) -> Met {
     let root = super::view::tied_classes(core.when.iter().map(|member| &member.form));
     let mut given: std::collections::BTreeMap<String, (usize, Vec<String>)> = Default::default();
-    for member in core.when.iter().chain(&core.unless) {
+    for member in core.when.iter().chain(core.unless.iter().flatten()) {
         let mut names = Vec::new();
         match (taken_apart(&member.form), formula_parts(&member.form)) {
             (Some((_, pattern)), _) => pattern.variables(&mut names),
@@ -5623,6 +5597,90 @@ pub(super) fn typed_reads(
         known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
     }
     known
+}
+
+/// Whether `premises`, one premise of `unless` each of `members` is a
+/// part of, may be one fact that must not hold: reads of one entity,
+/// none gathering its claims, and none that rules another out. Two values
+/// of a relation that holds one never hold together, so such an `unless`
+/// would leave nothing out, and is refused as one that can never match is
+/// (#1171).
+pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<(), Refusal> {
+    let [_, _, ..] = premises else {
+        return Ok(());
+    };
+    let mut facts: Vec<&Fact> = Vec::new();
+    for (member, premise) in members.iter().zip(premises) {
+        let fact = match premise {
+            Premise::Fact(fact)
+                if super::wrapped(&fact.is, "distinct").is_none()
+                    && facts.first().is_none_or(|first| first.of == fact.of) =>
+            {
+                fact
+            }
+            _ => {
+                return Err((
+                    member.written(&[]),
+                    Error::Unsupported(format!(
+                        "{} beside another relation in one premise of `unless`: what must not \
+                         hold together is one fact of several relations, `(unless (?t :todo/done \
+                         true :todo/hidden true))`, each read with a value of its own. Conclude \
+                         what holds together by a rule of its own, and write that under `unless`",
+                        member.form
+                    )),
+                ));
+            }
+        };
+        let apart = facts.iter().find(|other| {
+            other.the == fact.the
+                && other.layer == fact.layer
+                && fact.selector == Selector::One
+                && never_both(&other.is, &fact.is)
+        });
+        if let Some(other) = apart {
+            // The two are named in one order, whichever is written first.
+            let mut values = [&other.is, &fact.is].map(|is| written_out(is).1.to_string());
+            values.sort();
+            let [one, two] = values;
+            return Err((
+                member.written(&[]),
+                Error::Refused(format!(
+                    "{one} and {two} are both read of one relation in one premise of `unless`, and it \
+                     holds one value a subject: they never hold together, so the `unless` leaves \
+                     nothing out. Two premises, `(unless A B)`, leave out where either holds"
+                )),
+            ));
+        }
+        facts.push(fact);
+    }
+    Ok(())
+}
+
+/// Whether no one value is read as `one` and as `two`, each written out. Two
+/// claims of one relation may read one stored number as two, `5.5` as 5 where
+/// they read an integer, so only values read as one type are told apart.
+fn never_both(one: &Syntax, two: &Syntax) -> bool {
+    match (written_out(one), written_out(two)) {
+        ((one_word, Syntax::Constant(one)), (two_word, Syntax::Constant(two))) => {
+            one_word == two_word && !same_value(one, two)
+        }
+        _ => false,
+    }
+}
+
+/// `is` without the type its claim reads a number as
+/// ([`typed_number`](super::typed_number)), and the word of that type.
+fn written_out(is: &Syntax) -> (Option<&str>, &Syntax) {
+    match super::typed_number(is) {
+        Some((word, number)) => (Some(word), number),
+        None => (None, is),
+    }
+}
+
+/// Whether `one` and `two` are one value, a number whatever type it is
+/// written in.
+fn same_value(one: &Value, two: &Value) -> bool {
+    super::closure::one_number(one, two).unwrap_or(one == two)
 }
 
 /// The first positive `=` tying a variable, directly or through other

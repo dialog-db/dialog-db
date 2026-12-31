@@ -358,6 +358,15 @@ pub const QUASIQUOTE: &str = "quasiquote";
 /// and no document can, a name having no bracket in it.
 pub(crate) const TYPED: &str = "[typed]";
 
+/// The refusal for a call left in a value after expansion.
+pub(crate) fn not_a_term(node: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{node} is not a term: it applies no formula, and parentheses are not data \
+         without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
+         backtick before it, `` `(todo ?t) ``"
+    ))
+}
+
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
         Syntax::Variable(name) => Term::Variable(name.clone()),
@@ -415,13 +424,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 fits: fits.cloned(),
             }
         }
-        Syntax::Application(..) => {
-            return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and parentheses are not data \
-                 without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
-                 backtick before it, `` `(todo ?t) ``"
-            )));
-        }
+        Syntax::Application(..) => return Err(not_a_term(node)),
         other => return Err(Error::Refused(format!("{other} is not a term"))),
     })
 }
@@ -738,8 +741,10 @@ impl Field {
 
 fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
     let wrapped = wrapped(node)?;
+    let written = label;
+    let label = label.split_once(AGAIN).map_or(label, |(label, _)| label);
     Ok(Field {
-        label: label.to_string(),
+        label: written.to_string(),
         // A field name with a `/` names another relation's field, as the
         // notation joins reads of one entity: that relation's domain, a
         // derived attribute's as Dialog-DB knows it.
@@ -765,6 +770,11 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         optional: wrapped.optional,
     })
 }
+
+/// What stands between a field's name and which one it is, `xyz.m/a#2`,
+/// where one read names an attribute more than once
+/// ([`crate::phase::compile::one_read`]). No attribute's name holds it.
+pub(crate) const AGAIN: char = '#';
 
 pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     let (Some(domain), Some(operand), true) = (node.applies(), node.operand(), node.is_read())

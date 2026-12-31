@@ -18,9 +18,12 @@ use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
+use dialog_common::ConditionalSend;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn};
-use futures_util::StreamExt as _;
+use futures_util::future::ready;
+use futures_util::stream::{iter, once, select};
+use futures_util::{Stream, StreamExt as _};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -430,6 +433,192 @@ fn elected_meeting(
     admitted_whole(electing, placement, base, winner, standing, layer.as_ref())
 }
 
+/// How many claims of an entity are read before the claims of the value asked
+/// for are read beside them ([`seek_member`]). An entity that has fewer is
+/// read as if there were no other way.
+const FEW: usize = 64;
+
+/// One claim read by [`seek_member`], or the end of a way to the answer.
+enum Sought {
+    /// A claim of the entity.
+    Held(FactView),
+    /// Every claim of the entity was read.
+    HeldAll,
+    /// A claim of the value, by whatever entity.
+    Holder,
+    /// A cell of the entity in which the value was claimed, elected.
+    Cell(FactView),
+    /// Every such cell was read.
+    CellsAll,
+}
+
+/// The cells of one entity that a given entity stands in, under an attribute
+/// that is not known: which key a list holds a message under.
+///
+/// There are two ways to them. The claims of the entity, which are many where
+/// the list is long; and the claims of the value, which are many where many
+/// others hold it. Which is the longer is not known before both are read. So
+/// the entity's are read, and once they are more than [`FEW`], the value's
+/// beside them, a claim of each in turn, until one way is at its end. That
+/// reads at most twice what the shorter way does, and [`FEW`]. The first way
+/// is never held up for the second, so no answer waits for more round trips.
+///
+/// A claim of the value names a cell and does not say that the value stands
+/// in it. The cell is read and elected as the first way elects it.
+fn seek_member<'a, 'b, Env>(
+    env: &'a Env,
+    scan: &'b AttributeQueryAll,
+    resolved: &'b AttributeQueryAll,
+    base: &'b Match,
+    held: Selector<Constrained>,
+    ranking: Option<&'b Ranking>,
+    placement: &'b mut Option<Placement>,
+) -> impl Selection + 'b
+where
+    'a: 'b,
+    Env: crate::Scope<'a>,
+{
+    try_stream! {
+        let electing = scan.reading(resolved, base);
+        let pinned = resolved.pinned_layer();
+        let mut window: Option<FactView> = None;
+        // The attributes answered, so that the second way says none twice.
+        let mut answered: HashSet<CorpusRelation> = HashSet::new();
+
+        let mut held = Provider::<Select<'_>>::execute(env, held).await?;
+        for _ in 0..FEW {
+            let Some(fact) = held.next().await else {
+                let last = window
+                    .take()
+                    .map(|winner| elected(scan, resolved, electing, placement, base, winner, pinned))
+                    .transpose()?
+                    .flatten();
+                if let Some(row) = last {
+                    yield row;
+                }
+                return;
+            };
+            let Some(winner) = slide(&mut window, fact?, ranking, scan.is())? else {
+                continue;
+            };
+            let relation = winner.relation()?;
+            if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
+                answered.insert(relation);
+                yield row;
+            }
+        }
+
+        let held = held
+            .map(|fact| Ok::<_, EvaluationError>(Sought::Held(fact?)))
+            .chain(once(ready(Ok(Sought::HeldAll))));
+        let cells = member_cells(env, resolved, ranking, scan.is())
+            .chain(once(ready(Ok(Sought::CellsAll))));
+        let mut sought = pin!(select(held, cells));
+        let mut cells = Vec::new();
+        while let Some(step) = sought.next().await {
+            match step? {
+                Sought::Holder => {}
+                Sought::Cell(winner) => cells.push(winner),
+                Sought::Held(fact) => {
+                    let Some(winner) = slide(&mut window, fact, ranking, scan.is())? else {
+                        continue;
+                    };
+                    let relation = winner.relation()?;
+                    if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
+                        answered.insert(relation);
+                        yield row;
+                    }
+                }
+                Sought::HeldAll => {
+                    let last = window
+                        .take()
+                        .map(|winner| elected(scan, resolved, electing, placement, base, winner, pinned))
+                        .transpose()?
+                        .flatten();
+                    if let Some(row) = last {
+                        yield row;
+                    }
+                    return;
+                }
+                Sought::CellsAll => {
+                    for winner in take(&mut cells) {
+                        if answered.contains(&winner.relation()?) {
+                            continue;
+                        }
+                        if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
+                            yield row;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The cells of the entity of `resolved` in which its value is claimed, each
+/// elected among all its claims: found by the claims of the value.
+fn member_cells<'a, 'b, Env>(
+    env: &'a Env,
+    resolved: &'b AttributeQueryAll,
+    ranking: Option<&'b Ranking>,
+    is: &'b Term<Any>,
+) -> impl Stream<Item = Result<Sought, EvaluationError>> + ConditionalSend + 'b
+where
+    'a: 'b,
+    Env: crate::Scope<'a>,
+{
+    let scan = |the: Term<Relation>, of: Term<Entity>, is: Term<Any>| {
+        AttributeQueryAll::lookup(the, of, is, resolved.cause().clone())
+            .with_layer(resolved.layer().clone())
+    };
+    try_stream! {
+        let Some(Value::Entity(entity)) = resolved.of().as_constant() else {
+            return;
+        };
+        let holders = scan(resolved.the().clone(), Term::blank(), resolved.is().clone());
+        let mut holders = Provider::<Select<'_>>::execute(env, (&holders).try_into()?).await?;
+        let mut found: Vec<CorpusRelation> = Vec::new();
+        while let Some(holder) = holders.next().await {
+            let holder = holder?;
+            if holder.of_str()? == entity.as_str() {
+                let relation = holder.relation()?;
+                if !found.contains(&relation) {
+                    found.push(relation);
+                }
+            }
+            yield Sought::Holder;
+        }
+        let mut cells = Vec::new();
+        for relation in found {
+            let cell = scan(
+                Term::Constant(Value::Symbol(relation)),
+                resolved.of().clone(),
+                Term::blank(),
+            );
+            cells.push(Selector::try_from(&cell)?);
+        }
+        let mut cells = pin!(iter(cells)
+            .map(|cell| async move {
+                let mut claims = Provider::<Select<'_>>::execute(env, cell).await?;
+                let mut window = None;
+                while let Some(claim) = claims.next().await {
+                    slide(&mut window, claim?, ranking, is)?;
+                }
+                Ok::<_, EvaluationError>(window)
+            })
+            .buffered(CELLS_AT_ONCE));
+        while let Some(winner) = cells.next().await {
+            if let Some(winner) = winner? {
+                yield Sought::Cell(winner);
+            }
+        }
+    }
+}
+
+/// How many cells [`member_cells`] reads at once.
+const CELLS_AT_ONCE: usize = 16;
+
 /// Winner verification.
 ///
 /// When the entity is unknown, results from the base scan (VAE or AEV) are
@@ -762,6 +951,8 @@ impl AttributeQueryOnly {
     /// - **Sliding window**: entity known (EAV), or attribute known without
     ///   value (AEV). Results are grouped by `(attribute, entity)` so we
     ///   pick the winner in a single pass.
+    ///   Where the value is an entity and the attribute is not known, the
+    ///   claims of the value are read beside them (see [`seek_member`]).
     /// - **Challenge**: value known without entity ({is}, {the, is}, {of, is}
     ///   without entity), or a range on the value with the entity free. Each
     ///   candidate is verified by a secondary `(attribute, entity)` lookup
@@ -894,7 +1085,20 @@ impl AttributeQueryOnly {
                     // the layers as one cell, and reads its rows bare:
                     // with `in` a constant the selector reads that
                     // layer alone.
-                    if scan.binds_layer() {
+                    if resolved.finds_a_member() && !scan.binds_layer() {
+                        let mut found = Box::pin(seek_member(
+                            env,
+                            &selector,
+                            &resolved,
+                            &base,
+                            input,
+                            ranking.as_ref(),
+                            &mut placement,
+                        ));
+                        while let Some(extension) = selection.during(found.next()).await {
+                            yield extension?;
+                        }
+                    } else if scan.binds_layer() {
                         let mut layered = Box::pin(elect_layered(
                             env,
                             &selector,
@@ -1050,6 +1254,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use crate::attribute::AttributeStatement;
     use crate::query::Output;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -1797,6 +2002,97 @@ mod tests {
              (and certainly no Absent fallback) should be produced"
         );
 
+        Ok(())
+    }
+
+    /// Asked under which attributes an entity holds another, the answer is
+    /// that of a read of all the entity's claims, whichever way ends first:
+    /// over entities of few claims and of many, members that few hold and
+    /// that many do, and cells where the member lost to another claim.
+    #[dialog_common::test]
+    async fn it_finds_a_member_as_a_read_of_every_claim_does() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut random = 0x9e37_79b9_u64;
+        let mut below = |bound: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % bound
+        };
+        let few = FEW as u64;
+        let sizes = [1, few - 1, few, few + 1, 2 * few + 5, 5 * few];
+        let holder = |at: usize| format!("list:{at}").parse::<Entity>();
+        let member = |at: u64| format!("item:{at}").parse::<Entity>();
+        // Two commits, each a claim of its own in the cells that both name,
+        // of which the read elects one, and a third that takes some back.
+        let mut told = Vec::new();
+        for round in 0..2 {
+            let mut transaction = branch.transaction();
+            for (at, size) in sizes.into_iter().enumerate() {
+                for key in 0..size {
+                    if round == 1 && below(4) != 0 {
+                        continue;
+                    }
+                    // Item 0 is all over the lists, and most others are rare.
+                    let item = [0, 1 + below(3), 4 + below(400)][below(3) as usize];
+                    let entry = AttributeStatement {
+                        the: format!("list.entry/k{key:04}").parse()?,
+                        of: holder(at)?,
+                        is: Value::Entity(member(item)?),
+                        cardinality: Some(Cardinality::Many),
+                    };
+                    told.push(entry.clone());
+                    transaction = transaction.assert(entry);
+                }
+            }
+            transaction.commit().publish().perform(&operator).await?;
+        }
+        let mut transaction = branch.transaction();
+        for entry in told.drain(..).filter(|_| below(5) == 0) {
+            transaction = transaction.retract(entry);
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let read = |of: Entity, is: Term<Any>| {
+            AttributeQueryOnly::new(Term::var("the"), Term::from(of), is, Term::blank())
+                .perform(&source)
+                .try_vec()
+        };
+        let (mut found, mut lost) = (0, 0);
+        for (at, size) in sizes.into_iter().enumerate() {
+            let every = read(holder(at)?, Term::var("is")).await?;
+            let left = every.len() as u64;
+            assert!(left <= size && left >= size / 2, "{left} of {size}");
+            for item in (0..12).chain([4 + below(400), 4 + below(400), 999]) {
+                let item = Value::Entity(member(item)?);
+                let expected: Vec<_> = every
+                    .iter()
+                    .filter(|claim| *claim.is() == item)
+                    .map(|claim| claim.the().clone())
+                    .collect();
+                let answered: Vec<_> = read(holder(at)?, Term::Constant(item.clone()))
+                    .await?
+                    .iter()
+                    .map(|claim| claim.the().clone())
+                    .collect();
+                assert_eq!(answered, expected, "{item:?} in list {at}");
+                let claims = AttributeQueryAll::new(
+                    Term::var("the"),
+                    Term::from(holder(at)?),
+                    Term::Constant(item),
+                    Term::blank(),
+                )
+                .perform(&source)
+                .try_vec()
+                .await?;
+                found += answered.len();
+                lost += claims.len() - answered.len();
+            }
+        }
+        assert!(found > 100 && lost > 20, "{found} found, {lost} lost");
         Ok(())
     }
 

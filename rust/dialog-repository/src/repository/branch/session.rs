@@ -41,7 +41,9 @@ use dialog_query::rule::deductive::together::Source as FactSource;
 use dialog_query::rule::statement::{Reach, derives_entities, finding_attrs, on_entity};
 use dialog_query::rule::warning::Warning;
 use dialog_query::selection::Match;
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
+use dialog_query::session::{
+    Deepening, ProgramAnalysis, Quarantine, QuarantineReason, Tested, TypedCycle,
+};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
@@ -97,7 +99,7 @@ use crate::rules::source;
 use crate::rules::{
     Before, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
     SaidOver, Selecting, SettledHere, SharedRuleCache, assemble, builtin, builtin_derived,
-    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    builtin_deriving, bypassed_attr, conclusion_attr, derived_relation, derives_attr, derives_keys,
     derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, is_body, own_body,
     quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
     stored_source_selector, transient_attr, warning_attr,
@@ -1148,6 +1150,9 @@ pub(crate) struct Ahead {
     ambient: OnceLock<Arc<PreloadQueue>>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
+    /// The env's own queue, and how many blocks it had fetched when the poll
+    /// the query is a part of began.
+    poll: OnceLock<(Arc<PreloadQueue>, u64)>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
@@ -1460,6 +1465,13 @@ impl<'a> QueryEnv<'a> {
     /// `ambient`, the env's own queue: see [`collect`](Self::collect).
     pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
         self.ahead.drive(ambient);
+        self
+    }
+
+    /// This environment, for a part of a poll that began when `ambient`, the
+    /// env's own queue, had fetched `began` blocks.
+    pub(crate) fn within_poll(self, ambient: Arc<PreloadQueue>, began: u64) -> Self {
+        let _ = self.ahead.poll.set((ambient, began));
         self
     }
 
@@ -2355,14 +2367,10 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
-        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            let count = Arc::clone(count);
+        if let Some(meter) = self.demand.as_ref().and_then(crate::Demand::meter) {
+            let meter = Arc::clone(meter);
             return Resume::later(self.select::<Bare>(input).map(move |rows| {
-                rows.map(|rows| -> FactStream<'a> {
-                    Box::pin(rows.inspect(move |_| {
-                        count.fetch_add(1, AtomicOrdering::Relaxed);
-                    }))
-                })
+                rows.map(|rows| -> FactStream<'a> { Box::pin(meter.over(rows)) })
             }));
         }
         Resume::later(self.select::<Bare>(input))
@@ -2376,14 +2384,12 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
-        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            let count = Arc::clone(count);
+        if let Some(meter) = self.demand.as_ref().and_then(crate::Demand::meter) {
+            let meter = Arc::clone(meter);
             return Resume::later(self.select::<Named>(input).map(move |read| {
                 read.map(|read| Layered {
                     layers: read.layers,
-                    rows: Box::pin(read.rows.inspect(move |_| {
-                        count.fetch_add(1, AtomicOrdering::Relaxed);
-                    })),
+                    rows: Box::pin(meter.over(read.rows)),
                 })
             }));
         }
@@ -3088,6 +3094,7 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         let mut outlook = Outlook {
             place,
             held: after,
+            waited: (ahead.poll.get()).is_some_and(|(ambient, began)| ambient.fetched() > *began),
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {
@@ -3099,7 +3106,9 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         // hint, and asking the routes costs more than the rest of this.
         outlook.likelihood = match ambient.listening() {
             true => Some(Likelihood::Likely),
-            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+            // The poll of a live query evaluates more than once. What one
+            // of them waited for says as much of the next.
+            false => (outlook.waited || ambient.fetched() > began).then_some(Likelihood::Needed),
         };
         outlook
     }
@@ -4796,12 +4805,10 @@ impl QueryEnv<'_> {
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
     /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
-    /// that makes a value deeper each time round
-    /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
-    /// reads would leave out of a cycle typed twice already
-    /// ([`left_out_at_once`](Self::left_out_at_once)), or one over which a
-    /// rule asks of its cycle what the rows do not keep
-    /// ([`asks_a_cycle`](Self::asks_a_cycle)). `waiting` are the
+    /// through an absence test, or over which a rule asks of its cycle what
+    /// the rows do not keep ([`cycle_closed`](Self::cycle_closed)), or one
+    /// new here that reads would leave out of a cycle typed twice already
+    /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
@@ -4829,11 +4836,8 @@ impl QueryEnv<'_> {
                 return Ok(Some(caused));
             }
         }
-        if let Some(closed) = staged.deepening_closed(&written, &program).await? {
+        if let Some(closed) = staged.cycle_closed(&written, &program).await? {
             return Ok(Some(closed));
-        }
-        if let Some(asks) = staged.asks_a_cycle(&written, &program).await? {
-            return Ok(Some(asks));
         }
         match typed_twice.is_empty() {
             true => Ok(None),
@@ -4841,70 +4845,32 @@ impl QueryEnv<'_> {
         }
     }
 
-    /// The rule of `written` over which a rule that puts a value deeper each
-    /// time round is set aside ([`ProgramAnalysis::deepening`]) in `whole`,
-    /// the rules in force once they are committed, if one is: the first,
-    /// taken in the order of their identities, over which one is that the
-    /// rules held leave in force.
+    /// The rule of `written` over which `whole`, the rules in force once they
+    /// are committed, has a cycle through an absence test that the rules held
+    /// leave nothing aside over ([`QuarantineReason::Cycle`]), if it has one:
+    /// the first, taken in the order of their identities, from which on it
+    /// does. Where the cycle puts a value deeper each time round
+    /// ([`ProgramAnalysis::deepening`]), the error says that. Else, where a
+    /// rule asks of a relation on it what its rows do not keep
+    /// ([`QuarantineReason::Unkept`]), it says that: the rule that asks, or
+    /// the one that makes the cycle a rule held asks it of. One question
+    /// answers all three, so a commit with more than one of them is told of
+    /// the same one however its rules are ordered.
     ///
-    /// Every read would set that rule aside, so nothing that answers is
-    /// refused. A cycle may go through rules held that are aside already, as
-    /// a rule closing one with them would answer no more than they do. What
-    /// is broken without anything written refuses no commit, nor does
-    /// writing a rule of it again.
-    async fn deepening_closed(
+    /// Every read would set a rule aside over it that answered before, or one
+    /// written, so nothing that answers in full is refused. The cycle may go
+    /// through rules held that are aside already, as a rule closing one with
+    /// them would answer no more than they do. What is broken without
+    /// anything written refuses no commit, nor does writing a rule of it
+    /// again.
+    async fn cycle_closed(
         &self,
         written: &Written,
         whole: &Program,
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        if whole.deepening().is_empty() {
+        if whole.clone().analysis().quarantined().is_empty() {
             return Ok(None);
         }
-        let caused = self.first_setting_aside(written, whole, |program, anew| {
-            let mut deepening = program.deepening().into_iter();
-            deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)))
-        });
-        let caused = caused.await?;
-        Ok(caused.map(|(rule, found)| (rule.this(), RuleError::deepens(rule, found))))
-    }
-
-    /// The rule of `written` over which a rule that asks of a relation on its
-    /// own cycle what the cycle's rows do not keep
-    /// ([`QuarantineReason::Unkept`]) is set aside in `whole`, as
-    /// [`deepening_closed`](Self::deepening_closed) finds one: the rule that
-    /// asks, or the one that makes the cycle a rule held asks it of.
-    async fn asks_a_cycle(
-        &self,
-        written: &Written,
-        whole: &Program,
-    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        let mut rules = whole
-            .entries
-            .iter()
-            .flat_map(|(_, _, bundle)| bundle.installed());
-        if !rules.any(ProgramAnalysis::asks) {
-            return Ok(None);
-        }
-        let caused = self.first_setting_aside(written, whole, |_, anew| {
-            let unkept =
-                |aside: &Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
-            anew.iter().find(|aside| unkept(aside)).cloned()
-        });
-        let caused = caused.await?;
-        Ok(caused.map(|(rule, aside)| (rule.this(), RuleError::unkept(rule, &aside))))
-    }
-
-    /// The first rule of `written`, taken in the order of their identities,
-    /// over which `found` finds something, with what it finds, where it finds
-    /// something in `whole`, the rules in force once they are committed. It is
-    /// asked of the rules in force and of those of them set aside that the
-    /// rules held leave in force.
-    async fn first_setting_aside<'w, T>(
-        &self,
-        written: &'w Written,
-        whole: &Program,
-        found: impl Fn(&Program, &[Quarantine]) -> Option<T>,
-    ) -> Result<Option<(&'w DeductiveRule, T)>, EvaluationError> {
         // Walked from all that `whole` holds, as a rule may be reached there
         // only through one written.
         let every: Vec<ConceptDescriptor> = whole
@@ -4917,15 +4883,44 @@ impl QueryEnv<'_> {
             Box::pin(taking.program_from(&every)).await
         };
         let held = program(0).await?.analysis();
+        // One rule may be rewritten another way with more rules in force, and
+        // is the same by what it is held under.
         let left_in = |quarantine: &Quarantine| {
-            let mut aside = held.quarantined().iter();
-            !aside.any(|held| held.rule == quarantine.rule)
+            !held.quarantined().iter().any(|held| {
+                held.rule == quarantine.rule
+                    || held.concept == quarantine.concept
+                        && held.held.iter().any(|rule| quarantine.held.contains(rule))
+            })
         };
         let closed = |program: &Program| {
-            let analysis = program.without(&[]).into_owned().analysis();
+            let analysis = program.clone().analysis();
             let aside = analysis.quarantined().iter();
             let anew: Vec<Quarantine> = aside.filter(|it| left_in(it)).cloned().collect();
-            (!anew.is_empty()).then(|| found(program, &anew)).flatten()
+            if anew.is_empty() {
+                return None;
+            }
+            let mut deepening = program.deepening().into_iter();
+            let deeper =
+                deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)));
+            if let Some(deeper) = deeper {
+                return Some(Closed::Deepens(deeper));
+            }
+            let asks =
+                |aside: &&Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
+            let least = |one: &&Quarantine, other: &&Quarantine| one.rule.cmp(&other.rule);
+            if let Some(asks) = anew.iter().filter(asks).min_by(least) {
+                return Some(Closed::Asks(asks.clone()));
+            }
+            anew.iter()
+                .filter_map(|aside| match &aside.reason {
+                    QuarantineReason::Cycle { cycle, tested } => Some((cycle, &aside.rule, tested)),
+                    // The rows a read made say that one, and no rule does.
+                    QuarantineReason::TypedRecursion { .. }
+                    | QuarantineReason::Unkept { .. }
+                    | QuarantineReason::Unsettled { .. } => None,
+                })
+                .min_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)))
+                .map(|(cycle, _, tested)| Closed::Tests(cycle.clone(), tested.clone()))
         };
         let Some(mut found) = closed(whole) else {
             return Ok(None);
@@ -4939,7 +4934,14 @@ impl QueryEnv<'_> {
             }
         }
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
-        Ok(rule.map(|rule| (rule, found)))
+        Ok(rule.map(|rule| {
+            let reason = match found {
+                Closed::Deepens(deepening) => RuleError::deepens(rule, deepening),
+                Closed::Asks(aside) => RuleError::unkept(rule, &aside),
+                Closed::Tests(cycle, tested) => RuleError::closes(rule, cycle, tested),
+            };
+            (rule.this(), reason)
+        }))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -4977,6 +4979,15 @@ impl QueryEnv<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `rule` is held here already, whatever is staged over it: a
+    /// line or a session layer lists it as deriving what it concludes.
+    pub(crate) async fn holds_rule(&self, rule: &DeductiveRule) -> Result<bool, EvaluationError> {
+        let keys: Vec<Entity> = (rule.conclusion().with().iter())
+            .flat_map(|(_, field)| derives_keys(&ConceptDescriptor::of_attribute(field)))
+            .collect();
+        self.lists_under(&rule.this(), &keys).await
     }
 
     /// Whether a line or a session layer lists `rule` as deriving one of
@@ -5271,6 +5282,9 @@ static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 /// The `dialog.rule/warning` attribute, compared on every select.
 static WARNING: LazyLock<CorpusRelation> = LazyLock::new(warning_attr);
 
+/// The `dialog.rule/bypassed` attribute, compared on every select.
+static BYPASSED: LazyLock<CorpusRelation> = LazyLock::new(bypassed_attr);
+
 /// What a report says of `source` when it is a layer that does not read.
 pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
     match source.unread()? {
@@ -5297,6 +5311,7 @@ fn is_report(the: &CorpusRelation) -> bool {
         &SOURCE_INVALID,
         &HELD_NOWHERE,
         &WARNING,
+        &BYPASSED,
         &DORMANT,
     ]
     .iter()
@@ -5352,6 +5367,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
             Some(the) if *the == *HELD_NOWHERE => self.select_held_nowhere(input).await,
             Some(the) if *the == *WARNING => self.select_warning(input).await,
+            Some(the) if *the == *BYPASSED => self.select_bypassed(input).await,
             _ => self.select_dormant(input).await,
         }
     }
@@ -5694,6 +5710,74 @@ impl<'a> QueryEnv<'a> {
         warnings.sort_by_cached_key(|(rule, why)| (rule.clone(), why.to_string()));
         warnings.dedup();
         Ok(warnings)
+    }
+
+    /// `dialog.rule/bypassed` rows: one per record that is stored whole under a
+    /// relation a rule puts together from facts of the record's subject
+    /// ([`DeductiveRule::records`]), of the rule's entity and valued with that
+    /// subject, narrowed by the selector's entity and value. Nothing stored
+    /// under the attribute is read. A branch with no such rule reads its rules
+    /// alone, and the relations of the others are read together.
+    async fn select_bypassed(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let failed = |error: EvaluationError| {
+            DialogCorpusError::Storage(format!("records beside rules: {error}"))
+        };
+        let bodies = self
+            .rule_bodies_held(input.entity())
+            .await
+            .map_err(failed)?;
+        let mut rules: BTreeMap<CorpusRelation, BTreeSet<Entity>> = BTreeMap::new();
+        for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
+            let Some(Hydrated::Deductive(rule)) = rule else {
+                continue;
+            };
+            for the in rule.records() {
+                if let Ok(the) = the.to_string().parse::<CorpusRelation>() {
+                    rules.entry(the).or_default().insert(entity.clone());
+                }
+            }
+        }
+        let input = &input;
+        let each = rules.iter().flat_map(|(the, rules)| {
+            self.sources.iter().map(move |source| {
+                let stored = Selector::new().the(the.clone());
+                let stored = match input.value() {
+                    Some(Value::Entity(of)) => stored.of(of.clone()),
+                    _ => stored,
+                };
+                async move {
+                    let stored = self.select_declared(source, stored).await?;
+                    Ok::<_, DialogCorpusError>((rules, stored))
+                }
+            })
+        });
+        let mut rows: BTreeSet<(Entity, Entity)> = BTreeSet::new();
+        for (rules, stored) in try_join_all(each).await? {
+            let records = stored
+                .iter()
+                .filter(|fact| matches!(&fact.is, Value::Composite(held) if held.is_map()));
+            for record in records {
+                rows.extend(rules.iter().map(|rule| (rule.clone(), record.of.clone())));
+            }
+        }
+        let rows: Vec<Fact> = rows
+            .into_iter()
+            .map(|(rule, of)| Fact {
+                the: BYPASSED.clone(),
+                of: rule,
+                is: Value::Entity(of),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
     }
 
     /// The type of each declaration of `identifier` the primary holds, `None`
@@ -8177,6 +8261,17 @@ impl<'a> QueryEnv<'a> {
     }
 }
 
+/// A cycle through an absence test that a commit closes.
+enum Closed {
+    /// It puts a value deeper each time round.
+    Deepens(Deepening),
+    /// A rule asks of a relation on it what its rows do not keep, and this one
+    /// is set aside.
+    Asks(Quarantine),
+    /// The concepts of any other, sorted, and its plainest test.
+    Tests(Vec<Entity>, Option<Tested>),
+}
+
 /// The rules reachable from some concepts, by the node each concept is
 /// analysed as.
 #[derive(Clone)]
@@ -8351,7 +8446,7 @@ impl Program {
         let twice: HashSet<&Entity> = typed
             .iter()
             .filter(|cycle| cycle.is_typed_twice())
-            .map(TypedCycle::relation)
+            .map(TypedCycle::concept)
             .collect();
         self.entries
             .iter()

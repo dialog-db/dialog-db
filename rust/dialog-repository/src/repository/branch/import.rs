@@ -10,6 +10,10 @@
 //!   by, is written afresh from the body, never taken from the file. How the
 //!   rule stands with the others of the branch is not looked at: one that
 //!   closes a cycle is set aside and reported by the branch, as a peer's is.
+//! - A rule an earlier release wrote goes in as the one
+//!   [`Branch::migrate`](crate::Branch::migrate) makes of it, under the entity
+//!   it has now, and what the file says of it and of the concept it concludes
+//!   goes with it. One the migration would leave, or make no rule, stays out.
 //! - A declaration of an attribute, its revocation and the mark of a command go
 //!   in where they read as one, and so does what the author of a definition said
 //!   of it, such as its name: no reader trusts it for more.
@@ -40,7 +44,7 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::{
-    CLAIM_VALUE, CorpusNode, META, is_attribute_storage, is_reserved, is_rule_storage,
+    CLAIM_VALUE, CorpusNode, META, META_NAME, is_attribute_storage, is_reserved, is_rule_storage,
 };
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Fact, Importer, Instruction, Update as _,
@@ -62,10 +66,11 @@ use crate::placement::{declaration, layer_type_attr};
 use crate::rules::error::install;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
-use dialog_query::rule::statement::index_attrs;
+use dialog_query::rule::statement::{index_attrs, name_attr};
 
 use super::attributes::stored;
 use super::transaction::refuse_unwritable_value;
+use super::upgrade::{Anew, anew, keyword};
 
 /// What an import did.
 #[derive(Debug)]
@@ -141,13 +146,21 @@ pub enum LeftOut {
         reason: Box<CommitError>,
     },
     /// A rule, with all that was said of it, and the error a commit
-    /// installing it is refused by. A body of an earlier release is
-    /// [`RuleError::Older`](crate::RuleError::Older).
+    /// installing it is refused by.
     Rule {
         /// The entity the rule was stored under.
         rule: Entity,
         /// Why it stays out.
         reason: Box<CommitError>,
+    },
+    /// A rule an earlier release wrote that
+    /// [`Branch::migrate`](crate::Branch::migrate) makes no rule of this
+    /// release from. It has to be written again.
+    Unmoved {
+        /// The entity the rule was stored under.
+        rule: Entity,
+        /// Why it stays out, for a person to read.
+        reason: String,
     },
     /// A declaration of an attribute, or a part of one.
     Attribute {
@@ -164,6 +177,10 @@ impl Display for LeftOut {
             Self::Row { row, reason } => write!(f, "row {row}: {reason}"),
             Self::Fact { fact, reason } => write!(f, "{} of {}: {reason}", fact.the, fact.of),
             Self::Rule { rule, reason } => write!(f, "rule {rule}: {reason}"),
+            Self::Unmoved { rule, reason } => write!(
+                f,
+                "rule {rule}: an earlier release wrote it, and it has to be written again: {reason}"
+            ),
             Self::Attribute { attribute, reason } => {
                 write!(f, "the declaration on {attribute}: {reason}")
             }
@@ -181,6 +198,11 @@ fn is_claim(value: &Value) -> bool {
     !claim.is_set() && matches!(part("the"), Some(Value::Symbol(_))) && part("type").is_some()
 }
 
+/// Whether `reason` refuses a rule's body as one an earlier release wrote.
+fn is_older(reason: &CommitError) -> bool {
+    matches!(reason, CommitError::InvalidRule { reason, .. } if reason.older().is_some())
+}
+
 /// A file's facts, sorted by what each is to a branch.
 #[derive(Default)]
 struct Sorted {
@@ -194,6 +216,13 @@ struct Sorted {
     attributes: BTreeMap<Entity, Vec<Fact>>,
     /// What is said of definitions by their authors, their names among it.
     meta: Vec<Fact>,
+    /// What goes in as it stands, but for the names an earlier release gave.
+    said: Vec<Fact>,
+    /// The rules an earlier release wrote, each with the entities it has now:
+    /// one entity could hold several.
+    moved: BTreeMap<Entity, Vec<Entity>>,
+    /// The concepts those conclude, by what an earlier release called them.
+    concepts: BTreeMap<Entity, Entity>,
 }
 
 impl Sorted {
@@ -204,6 +233,42 @@ impl Sorted {
         match is_reserved(the.as_str()) {
             true => self.taken.record(the, of, is, Cardinality::Many),
             false => self.taken.associate(the, of, is, Cardinality::Many),
+        }
+    }
+
+    /// Take in what the file says beside its rules, once those are read: what an
+    /// earlier release called a rule or a concept is named as it is now, as
+    /// [`Branch::migrate`](crate::Branch::migrate) does.
+    fn take_said(&mut self) {
+        let transient = transient_attr();
+        for mut fact in take(&mut self.said) {
+            let reserved = is_reserved(fact.the.as_str());
+            if let Value::Entity(named) = &fact.is
+                && !reserved
+            {
+                // An entity that held several rules names none of them.
+                let rule = match self.moved.get(named).map(Vec::as_slice) {
+                    Some([rule]) => Some(rule),
+                    _ => None,
+                };
+                if let Some(now) = rule.or_else(|| self.concepts.get(named)) {
+                    fact.is = Value::Entity(now.clone());
+                }
+            }
+            if fact.the == transient
+                && let Some(now) = self.concepts.get(&fact.of)
+            {
+                fact.of = now.clone();
+            }
+            match self.moved.get(&fact.of).cloned() {
+                Some(rules) => rules.into_iter().for_each(|rule| {
+                    self.take(Fact {
+                        of: rule,
+                        ..fact.clone()
+                    })
+                }),
+                None => self.take(fact),
+            }
         }
     }
 
@@ -227,11 +292,11 @@ impl Sorted {
         let the = fact.the.as_str();
         if fact.the == layer_type_attr() {
             match declaration(&fact.of, &fact.is) {
-                Ok(_) => self.take(fact),
+                Ok(_) => self.said.push(fact),
                 Err(reason) => self.leave(fact, reason),
             }
         } else if !is_reserved(the) {
-            self.take(fact);
+            self.said.push(fact);
         } else if is_rule_storage(the) {
             self.rules.entry(fact.of.clone()).or_default().push(fact);
         } else if is_attribute_storage(the) {
@@ -241,7 +306,7 @@ impl Sorted {
         } else if (fact.the == transient_attr() && fact.is == Value::Boolean(true))
             || (the == CLAIM_VALUE && is_claim(&fact.is))
         {
-            self.take(fact);
+            self.said.push(fact);
         } else if fact.the == revoked_attr() {
             match revocation(&fact.is) {
                 Ok(_) => self.revoked.push(fact),
@@ -261,58 +326,121 @@ impl Sorted {
         let (mut bodies, said): (Vec<_>, Vec<_>) =
             facts.into_iter().partition(|fact| fact.the == source);
         // As a branch reads an entity holding several, the least that is a
-        // rule is the rule, and the rest are no part of it.
+        // rule is the rule, and the rest are no part of it. An earlier release
+        // gave several rules one entity, and each of those is one still.
         bodies.sort_by_cached_key(|fact| fact.is.to_bytes());
         let mut installed = None;
+        let mut moved: Vec<(Anew, Changes)> = Vec::new();
+        let mut unmoved: Vec<String> = Vec::new();
         let mut refused: Vec<(Fact, CommitError)> = Vec::new();
         for body in bodies {
-            if installed.is_some() {
-                self.withhold(body);
-                continue;
-            }
             match install(&rule, &body.is, cache) {
-                Ok(changes) => installed = Some(changes),
-                // A body of 0.5 is left out here (`RuleError::Older`). What
-                // rewrites one belongs in this place: it would give the rule
-                // under the entity it has now, installed as any other, and
-                // move what else was said of it there.
+                Ok(changes) if installed.is_none() => installed = Some(changes),
+                Err(reason) if is_older(&reason) => match Self::reinstall(&rule, &body.is, cache) {
+                    Ok(anew) => moved.push(anew),
+                    Err(why) => unmoved.push(why),
+                },
                 Err(reason) => refused.push((body, reason)),
+                Ok(_) => self.withhold(body),
             }
-        }
-        let Some(mut installed) = installed else {
-            let nearness = |reason: &CommitError| match reason {
-                CommitError::InvalidRule { reason, .. } => reason.nearness(),
-                _ => u8::MAX,
-            };
-            match (refused.into_iter().rev().map(|(_, reason)| reason)).max_by_key(nearness) {
-                Some(reason) => {
-                    self.meta.retain(|said| said.of != rule);
-                    self.left_out.push(LeftOut::Rule {
-                        rule,
-                        reason: Box::new(reason),
-                    });
-                }
-                // What a rule is found by, and no rule.
-                None => said.into_iter().for_each(|fact| self.withhold(fact)),
-            }
-            return;
-        };
-        for (body, reason) in refused {
-            self.leave(body, reason);
         }
         // One uninstalled where the file was written is found by nothing there,
         // and is taken in as it was.
         let indexes = index_attrs();
-        if !said.iter().any(|fact| indexes.contains(&fact.the)) {
-            installed.take_cells(|the| indexes.contains(the));
+        let found = said.iter().any(|fact| indexes.contains(&fact.the));
+        let older = !unmoved.is_empty();
+        let reasons = unmoved.into_iter();
+        self.left_out.extend(reasons.map(|reason| LeftOut::Unmoved {
+            rule: rule.clone(),
+            reason,
+        }));
+        if installed.is_none() && moved.is_empty() {
+            let nearness = |reason: &CommitError| match reason {
+                CommitError::InvalidRule { reason, .. } => reason.nearness(),
+                _ => u8::MAX,
+            };
+            let refused = refused.into_iter().rev().map(|(_, reason)| reason);
+            if let Some(reason) = refused.max_by_key(nearness) {
+                self.left_out.push(LeftOut::Rule {
+                    rule: rule.clone(),
+                    reason: Box::new(reason),
+                });
+            } else if !older {
+                // What a rule is found by, and no rule.
+                return said.into_iter().for_each(|fact| self.withhold(fact));
+            }
+            return self.meta.retain(|said| said.of != rule);
         }
-        for fact in said {
-            let mut written = installed.cell(None, &fact.the, &fact.of).iter();
-            if !written.any(|written| *written.value() == fact.is) {
-                self.withhold(fact);
+        for (body, reason) in refused {
+            self.leave(body, reason);
+        }
+        // What is said of the entity stays with the rule that keeps it, and
+        // goes with those that leave it where none does.
+        match &installed {
+            Some(installed) => {
+                for fact in said {
+                    let mut written = installed.cell(None, &fact.the, &fact.of).iter();
+                    let written = written.any(|written| *written.value() == fact.is);
+                    // An index of a rule that moved is none of the one here,
+                    // and is written from the body where that went.
+                    if !written && (moved.is_empty() || !indexes.contains(&fact.the)) {
+                        self.withhold(fact);
+                    }
+                }
+            }
+            None => {
+                let rules: Vec<Entity> = moved.iter().map(|(anew, _)| anew.rule.clone()).collect();
+                for fact in said {
+                    if indexes.contains(&fact.the) {
+                        continue;
+                    }
+                    // A name an effect had as a part of its body.
+                    let name = (fact.the == name_attr()).then(|| keyword(&fact.is));
+                    match (name.flatten(), META_NAME.parse()) {
+                        (Some(is), Ok(the)) => {
+                            let of = rule.clone();
+                            self.meta.push(Fact { the, of, is });
+                        }
+                        _ => self.withhold(fact),
+                    }
+                }
+                self.moved.insert(rule, rules);
             }
         }
+        for (anew, changes) in moved {
+            self.concepts.extend(anew.called);
+            self.put(changes, found);
+        }
+        if let Some(installed) = installed {
+            self.put(installed, found);
+        }
+    }
+
+    /// Take in what installs a rule: its body alone, where it is `found` by
+    /// nothing in the file.
+    fn put(&mut self, mut installed: Changes, found: bool) {
+        if !found {
+            let indexes = index_attrs();
+            installed.take_cells(|the| indexes.contains(the));
+        }
         self.taken.merge(installed);
+    }
+
+    /// What installs the rule that `body`, which an earlier release stored under
+    /// `rule`, is here, or why it is none.
+    fn reinstall(
+        rule: &Entity,
+        body: &Value,
+        cache: &RuleCache,
+    ) -> Result<(Anew, Changes), String> {
+        let Value::Bytes(bytes) = body else {
+            return Err("its body is no bytes".to_string());
+        };
+        let anew = anew(rule, bytes).map_err(|left| left.to_string())?;
+        match install(&anew.rule, &anew.body, cache) {
+            Ok(changes) => Ok((anew, changes)),
+            Err(reason) => Err(reason.to_string()),
+        }
     }
 
     /// Declare the attribute stored on `attribute` as `facts`, or say why not.
@@ -403,9 +531,9 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
         for (attribute, facts) in take(&mut sorted.attributes) {
             sorted.declare(attribute, facts);
         }
-        for said in take(&mut sorted.meta) {
-            sorted.take(said);
-        }
+        let meta = take(&mut sorted.meta);
+        sorted.said.extend(meta);
+        sorted.take_said();
         Ok(FactsRead {
             facts: sorted.taken,
             declared: sorted.declared,

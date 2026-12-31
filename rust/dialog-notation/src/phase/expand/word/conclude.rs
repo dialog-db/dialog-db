@@ -15,7 +15,7 @@ use crate::phase::claim::attribute_shape;
 use crate::syntax::{Parameters, Syntax, WHILE};
 
 use super::super::super::{
-    apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
+    apply, apply_parts, fact_parts, formula_parts, keyword, member, members, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
@@ -52,16 +52,15 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
     else {
         return Ok(None);
     };
+    if let Some(heads) = members(head).filter(|_| is_fact(head)) {
+        return several(form, &heads, &attributes, body);
+    }
     if let Some((subject, relation, value, layer)) = derived(head) {
         unnamed(form, operand)?;
-        let bound = bound(subject, relation, value, body).map_err(|error| refused(form, error))?;
-        if let Some((value, premises)) = bound {
-            let head = fact(subject, relation, value, layer);
-            let items = std::iter::once(head)
-                .chain(written(&attributes))
-                .chain(premises)
-                .collect();
-            return Ok(Made::one("bound", rule(items)));
+        let bound = bound(&[head], body).map_err(|error| refused(form, error))?;
+        if let Some((heads, premises)) = bound {
+            let items = heads.into_iter().chain(written(&attributes));
+            return Ok(Made::one("bound", rule(items.chain(premises).collect())));
         }
         if let Some(name) = relation.as_label() {
             let election = Election::of(value).map_err(|error| refused(form, error))?;
@@ -98,11 +97,69 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
     match is_fact(head) {
         true => Err(wrong(
             head,
-            "is no head of a rule written with `assert`: it is one relation of one subject, `(?t :todo/card {:title \
-             ?x})`",
+            "is no fact a rule concludes: that is a subject and, for each relation, the relation \
+             and its value, `(?t :todo/card {:title ?x})`",
         )),
         false => Ok(None),
     }
+}
+
+/// One step of a rule that concludes each of `heads`: the one `deduce` that
+/// asserts them all, named for the relation of each, and the claims of those
+/// written in full. A list an `=` binds is put into each of them first
+/// ([`bound`]).
+fn several(
+    form: &Syntax,
+    heads: &[&Syntax],
+    attributes: &[(&Syntax, &Syntax)],
+    body: &[Syntax],
+) -> Result<Option<Made>, Refused> {
+    if let Some((heads, premises)) = bound(heads, body).map_err(|error| refused(form, error))? {
+        let items = std::iter::once(set(heads)).chain(written(attributes));
+        return Ok(Made::one("bound", rule(items.chain(premises).collect())));
+    }
+    let mut claims = Vec::new();
+    let mut concluded = Vec::new();
+    let mut names = Vec::new();
+    let one = |head: &Syntax| {
+        let items = std::iter::once(head.clone()).chain(written(attributes));
+        rule(items.chain(body.iter().cloned()).collect())
+    };
+    for head in heads {
+        let Some(made) = expand(&one(head), "")? else {
+            return Ok(None);
+        };
+        for made in made.forms {
+            let fields = match made.operand().map(|operand| &operand.terms) {
+                Some(fields) if made.applies() == Some("deduce") => fields,
+                _ => {
+                    claims.push(made);
+                    continue;
+                }
+            };
+            let facts = fields.get("assert").and_then(members);
+            concluded.extend(facts.into_iter().flatten().cloned());
+            names.extend(fields.get("name").cloned());
+        }
+    }
+    let concluded = set(concluded);
+    let name = match members(&concluded).map_or(0, |facts| facts.len()) {
+        1 => names.swap_remove(0),
+        _ => set(names),
+    };
+    let rule = core(
+        form,
+        "deduce",
+        vec![
+            ("when", set(body.to_vec())),
+            ("assert", concluded),
+            ("name", name),
+        ],
+        attributes,
+    )?;
+    let mut forms = claims;
+    forms.push(rule);
+    Ok(Some(Made { step: STEP, forms }))
 }
 
 /// The rule of `items`, a head, its attributes and its premises.
@@ -158,9 +215,12 @@ fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
     apply("concept", items)
 }
 
-/// What a concept whose head's record holds a field that is a variable one
-/// `=` among its premises binds to a list written out, `(?view = [:ul ...
-/// (distinct [:li ?title])])`, is with the list in its head: the head's value,
+/// The heads of a rule, and its premises.
+type HeadsAndPremises = (Vec<Syntax>, Vec<Syntax>);
+
+/// What a rule one of whose `heads` holds a record with a field that is a
+/// variable one `=` among its premises binds to a list written out, `(?view = [:ul ...
+/// (distinct [:li ?title])])`, is with the list in every head: each head's value,
 /// the spreads of rows in the list read as the repeats a shape reads
 /// (`crate::view::shape::spread`), and the premises but that one, each
 /// with the list put where the variable is written ([`put`]). Whatever
@@ -183,27 +243,24 @@ fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
 /// list, is refused, [`Error::BoundTwice`] ([`bound_at`]); a premise
 /// reading the variable where the list cannot be put,
 /// [`Error::Unsubstituted`]. `None` where the head has no such field.
-fn bound(
-    subject: &Syntax,
-    relation: &Syntax,
-    value: &Syntax,
-    premises: &[Syntax],
-) -> Result<Option<(Syntax, Vec<Syntax>)>, Error> {
-    let Syntax::Map(entries) = value else {
-        return Ok(None);
-    };
-    if relation.as_label().is_none() {
-        return Ok(None);
-    }
+fn bound(heads: &[&Syntax], premises: &[Syntax]) -> Result<Option<HeadsAndPremises>, Error> {
     let mut variables: Vec<&str> = Vec::new();
-    for (_, entry) in entries {
-        if let Syntax::Variable(name) = entry
-            && !variables.contains(&name.as_str())
-        {
-            variables.push(name);
+    for head in heads {
+        let Some((_, relation, Syntax::Map(entries), _)) = derived(head) else {
+            continue;
+        };
+        if relation.as_label().is_none() {
+            continue;
+        }
+        for (_, entry) in entries {
+            if let Syntax::Variable(name) = entry
+                && !variables.contains(&name.as_str())
+            {
+                variables.push(name);
+            }
         }
     }
-    let mut made: Option<(Syntax, Vec<Syntax>)> = None;
+    let mut made: Option<(Vec<Syntax>, Vec<Syntax>)> = None;
     for variable in variables {
         let premises = made.as_ref().map_or(premises, |(_, premises)| premises);
         let Some(at) = bound_at(variable, premises).map_err(|(_, error)| error)? else {
@@ -214,16 +271,26 @@ fn bound(
             continue;
         };
         let list = crate::view::shape::spread::collapsed(list).map_err(Error::from)?;
-        if mentions(subject, variable) {
-            return Err(Error::Unsubstituted(
-                variable.to_string(),
-                binding.to_string(),
-                fact(subject, relation, value.clone(), None).to_string(),
-            ));
-        }
         let given = BTreeMap::from([(variable.to_string(), list.clone())]);
-        let held = made.as_ref().map_or(value, |(value, _)| value);
-        let filled = crate::view::shape::filled(held, &given);
+        let held = match &made {
+            Some((heads, _)) => heads.clone(),
+            None => heads.iter().map(|head| (*head).clone()).collect(),
+        };
+        let filled = held
+            .into_iter()
+            .map(|head| match derived(&head) {
+                Some((subject, ..)) if mentions(subject, variable) => Err(Error::Unsubstituted(
+                    variable.to_string(),
+                    binding.to_string(),
+                    head.to_string(),
+                )),
+                Some((subject, relation, value, layer)) => {
+                    let value = crate::view::shape::filled(value, &given);
+                    Ok(fact(subject, relation, value, layer))
+                }
+                None => Ok(head),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let rest = premises
             .iter()
             .enumerate()

@@ -23,6 +23,7 @@
 //! form as it is written: resolving gives it the entity its relation and
 //! value derive ([`super::subject`]).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::Error;
@@ -141,8 +142,10 @@ pub struct Core {
     /// What must hold.
     pub when: Vec<Member>,
     /// What must not: each premise an `(unless …)` among the premises
-    /// holds, in the order written.
-    pub unless: Vec<Member>,
+    /// holds, in the order written. A fact of several relations is one
+    /// premise of several members, which do not hold together; any other
+    /// is one member.
+    pub unless: Vec<Vec<Member>>,
     /// What is concluded, or asserted.
     pub assert: Vec<Member>,
     /// What is retracted: an `induce`'s or a `retract`'s only.
@@ -171,6 +174,38 @@ impl Core {
         self.keys
             .iter()
             .find_map(|(key, value)| (key == name).then_some(value))
+    }
+
+    /// The core with each relation it is named for: itself where it is named for
+    /// one or none, and of one named for the set of what it concludes one a
+    /// fact, `:name` the relation of that fact.
+    pub(crate) fn each(&self) -> Vec<Cow<'_, Core>> {
+        let one = !self.key("name").is_some_and(crate::select::is_set);
+        if one {
+            return vec![Cow::Borrowed(self)];
+        }
+        let each = self.assert.iter().map(|concluded| {
+            let mut core = Core {
+                assert: vec![concluded.clone()],
+                ..self.clone()
+            };
+            let relation = super::fact_parts(&concluded.form).map(|(_, relation, _)| relation);
+            for (key, value) in &mut core.keys {
+                if let (true, Some(relation)) = (key == "name", relation) {
+                    *value = relation.clone();
+                }
+            }
+            Cow::Owned(core)
+        });
+        each.collect()
+    }
+
+    /// The core as it is resolved and stored: a rule of several facts has no
+    /// `:name`, which is what each of them is declared by ([`Self::each`]).
+    pub(crate) fn unnamed(&self) -> Core {
+        let mut core = self.clone();
+        (core.keys).retain(|(key, value)| key != "name" || !crate::select::is_set(value));
+        core
     }
 
     /// Put the keys in the order they are printed in.
@@ -211,7 +246,7 @@ impl Core {
         when.extend(
             self.unless
                 .iter()
-                .map(|member| super::apply(UNLESS, vec![member.form.clone()])),
+                .map(|fact| super::apply(UNLESS, vec![together(forms(fact))])),
         );
         let sets = [
             ("when", when),
@@ -423,7 +458,9 @@ impl Core {
                     Some(premises) => {
                         for (index, premise) in premises.iter().enumerate() {
                             let path = [path.as_slice(), &[Segment::Item(index)]].concat();
-                            placed(premise, path, &mut core.unless);
+                            let mut fact = Vec::new();
+                            placed(premise, path, &mut fact);
+                            core.unless.push(fact);
                         }
                     }
                     None => placed(part, path, into),
@@ -455,6 +492,16 @@ impl Core {
 
 /// The word of what must not hold, among the premises of a rule.
 const UNLESS: &str = "unless";
+
+/// What must not hold together as one premise of `unless`: itself where
+/// it is one, else their set, as the reader gives a fact of several
+/// relations.
+pub(crate) fn together(mut forms: Vec<Syntax>) -> Syntax {
+    match forms.len() {
+        1 => forms.remove(0),
+        _ => set(forms),
+    }
+}
 
 /// The premises `part`, a member of a rule's `:when`, says do not hold,
 /// where it is `(unless premise…)`.

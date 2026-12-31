@@ -2,7 +2,8 @@
 //!
 //! A pattern is written as the form of a definition is, and a definition may
 //! be written in several ways that are stored as one. So a pattern is read by
-//! its parts: a fact of several relations is a fact of each, and an `=` that
+//! its parts: a fact of several relations is a fact of each, but under `unless`,
+//! where they do not hold together and are one part, in any order; and an `=` that
 //! ties a variable is also read with the tied value in the variable's place.
 //! A part that no stored definition is given as is refused, saying how it is
 //! written, since finding nothing would say that there is no such definition.
@@ -342,13 +343,6 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         Syntax::Blank | Syntax::Variable(_) => of_parts(),
         Syntax::Reference(name) => match name.as_str() {
             "rule" => {
-                let deduces = |item: &&Syntax| item.applies() == Some("deduce");
-                if items.iter().filter(deduces).count() > 1 {
-                    return Err(Error::Unsupported(format!(
-                        "{pattern}: a rule with several `(deduce …)` is stored as one rule for \
-                         each; ask for one of them at a time"
-                    )));
-                }
                 let parts = of_parts()?;
                 concludes(pattern, &parts)?;
                 Ok(parts)
@@ -481,14 +475,20 @@ fn part(item: &Syntax, worded: bool) -> Result<Vec<Syntax>, Error> {
                  keys say which are concluded"
             )));
         }
-        let held = match rest_of(held) {
-            Some(_) => vec![held.clone()],
-            None => part(held, false)?,
+        let held = match (rest_of(held), members(held)) {
+            (Some(_), _) => vec![held.clone()],
+            // The primitive form of a fact of several relations.
+            (None, Some(facts)) if word == "unless" => {
+                let facts = facts.into_iter().map(|fact| part(fact, false));
+                facts.collect::<Result<Vec<_>, _>>()?.concat()
+            }
+            _ => part(held, false)?,
         };
         return match held.as_slice() {
-            [_, _, ..] if word == "unless" => Err(Error::Unsupported(format!(
-                "{item}: write each relation in an `(unless …)` of its own"
-            ))),
+            // What does not hold together is one part.
+            [_, _, ..] if word == "unless" => {
+                Ok(vec![apply(word, vec![Syntax::Tuple(held.clone())])])
+            }
             held => Ok((held.iter())
                 .map(|fact| apply(word, vec![fact.clone()]))
                 .collect()),

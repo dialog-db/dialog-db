@@ -560,8 +560,17 @@ async fn order_free<S: PeerSpace>(
             held.push(at);
             held.sort_unstable();
             let committed = install(&branch, operator, &[rules[at]]).await;
-            if committed.is_err() {
-                assert_eq!(refused_for(name, &committed), rules[at].this());
+            if let Err(error) = &committed {
+                assert!(
+                    matches!(
+                        error,
+                        CommitError::InvalidRule {
+                            rule,
+                            reason: RuleError::TypedRecursion { .. } | RuleError::Closes { .. },
+                        } if *rule == rules[at].this()
+                    ),
+                    "{name}: {error:?}"
+                );
             }
             let refused = committed.is_err();
             let verdict = *verdicts.entry(held.clone()).or_insert(refused);
@@ -591,7 +600,7 @@ async fn order_free<S: PeerSpace>(
 /// Whether a commit is refused does not depend on the order its rules
 /// and those beneath were written in: for an integer cycle with a text
 /// rule beside it; for a text cycle through a negation with an integer
-/// rule beside it, which the negation alone breaks; and for a program
+/// rule beside it, which the negation alone has refused; and for a program
 /// with both, a cycle typed twice sharing a rule with a cycle through a
 /// negation. That program without its rule of text is accepted: the cycle
 /// reads `x/v` as text and concludes it an integer alone.
@@ -623,7 +632,7 @@ async fn ordering_scenario<S: PeerSpace>(
     let back = copy(order, "y/u", Some("text:"), "x/v", Some("text:"))?;
     assert_eq!(
         order_free(&repo, operator, "negation", &[&texts, &back, &i1]).await?,
-        Vec::<Vec<usize>>::new()
+        vec![vec![0, 1], vec![0, 1, 2]]
     );
     // `y/w` from `x/v` as text, unless `y/u`, closes both: with I2 the
     // cycle typed twice, with `back` the one through the negation.
@@ -759,9 +768,10 @@ async fn keyed_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let collection = on("k.d/_symbol")?;
+    let entry = on("k.d/c")?;
     let named = serde_json::json!({ "text:": "c" });
     let bound = serde_json::json!({ "?": { "name": "k" } });
-    for (head, key) in [("named", &named), ("bound", &bound)] {
+    for (head, key, typed) in [("named", &named, &entry), ("bound", &bound, &collection)] {
         for keyed in [true, false] {
             let integers = entry_from(order, key, "integer:", "y/w")?;
             let texts = entry_from(order, key, "text:", "x/s")?;
@@ -786,7 +796,7 @@ async fn keyed_scenario<S: PeerSpace>(
                             Err(CommitError::InvalidRule {
                                 rule,
                                 reason: RuleError::TypedRecursion { relation, .. },
-                            }) if *rule == rules[*last].this() && *relation == collection
+                            }) if *rule == rules[*last].this() && relation == typed
                         ),
                         "{name}-{spelled}: {committed:?}"
                     );

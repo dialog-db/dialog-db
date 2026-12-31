@@ -23,11 +23,10 @@
 //! all it concludes and reads, as every commit writes them: where a cycle
 //! of rules types a relation twice and runs through what a written rule
 //! concludes, or through what a rule that waited for a relation a written
-//! rule derives concludes, [`may_be_refused`] says so. So it does of a
-//! cycle that makes a value deeper each time round
-//! ([`ProgramAnalysis::deepening`]), as one of its rules builds a map or a
-//! list, and of one a rule of which asks of it what its rows do not keep
-//! ([`RuleNames::asks`]). It draws every read
+//! rule derives concludes, [`may_be_refused`] says so. So it does of such a
+//! cycle through an absence test, by how each of its rules reads
+//! ([`RuleNames::test_absence`]), and of one a rule of which asks of it what
+//! its rows do not keep ([`RuleNames::asks`]). It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
@@ -727,15 +726,22 @@ impl<'g> Program<'g> {
         })
     }
 
+    /// Whether the rules concluding one of `names`, which hold every rule of
+    /// a cycle through them alone, may make one through an absence test.
+    fn unsettled(&self, names: &HashSet<&'g str>) -> bool {
+        let rules = names
+            .iter()
+            .flat_map(|name| self.listed(|held| held.from.get(*name)));
+        RuleNames::test_absence(rules, names.iter().copied(), |name| names.contains(name))
+    }
+
     /// Whether a rule concluding one of `names`, which hold every rule of a
-    /// cycle through them alone, puts a value in a map or a list, as one rule
-    /// of a cycle that makes one deeper does, or asks what the rows of a cycle
-    /// do not keep.
-    fn builds_or_asks(&self, names: &HashSet<&'g str>) -> bool {
+    /// cycle through them alone, asks what the rows of a cycle do not keep.
+    fn asks(&self, names: &HashSet<&'g str>) -> bool {
         let mut names = names.iter();
         names.any(|name| {
             self.listed(|held| held.from.get(*name))
-                .any(|rule| rule.builds() || rule.asks())
+                .any(RuleNames::asks)
         })
     }
 
@@ -787,15 +793,15 @@ impl<'g> Program<'g> {
 }
 
 /// Whether a commit writing the rules `own` holds beside those `held` may
-/// make a cycle of rules that types a relation twice or makes a value
-/// deeper each time round, or write a rule into one: see the module. `true`
+/// make a cycle of rules that types a relation twice or goes through an
+/// absence test, or write a rule into one: see the module. `true`
 /// too where a body held does not read as a rule here, whose names are not
 /// known.
 pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     match recurring(held, own) {
         Recurring::Unknown => true,
         Recurring::On(program, names) => {
-            program.types_twice(&names) || program.builds_or_asks(&names)
+            program.types_twice(&names) || program.unsettled(&names) || program.asks(&names)
         }
     }
 }

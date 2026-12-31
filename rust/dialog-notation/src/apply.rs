@@ -66,7 +66,7 @@ use futures_util::future::try_join;
 use crate::store::{LeftOut, Read, Rows};
 use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
 use crate::view::shape::Subscription;
-use crate::written::Segment;
+use crate::written::{Segment, Span};
 use crate::{Analyzer, Checked, Declaration, Diagnostic, Error, Step, StoredClaim, Syntax};
 
 /// What a document is applied through: what a [`Reader`] reads through,
@@ -188,6 +188,29 @@ fn unwritable(reason: &CommitError) -> String {
             attribute, value, ..
         } => format!("{attribute} goes into the layer {value}, which is no entity"),
         reason => reason.to_string(),
+    }
+}
+
+impl ApplyError {
+    /// Where in the text of `checked`, the document that was applied, what
+    /// failed is: the form refused, or the one that wrote the rule the
+    /// commit refuses ([`CommitError::InvalidRule`]), as it does one that
+    /// closes a cycle with the rules the branch holds. `None` where no one
+    /// form of it is at fault.
+    pub fn place(&self, checked: &Checked) -> Option<Span> {
+        let refused = match self {
+            ApplyError::Refused(diagnostic) => return diagnostic.place(&checked.written),
+            ApplyError::Commit(CommitError::InvalidRule { rule, .. }) => rule,
+            _ => return None,
+        };
+        let wrote = |step: &Step| match step {
+            Step::Deduce(rule) => rule.this() == *refused,
+            Step::Induce(rule) => rule.this() == *refused,
+            _ => false,
+        };
+        let at = checked.steps.iter().position(wrote)?;
+        let form = Segment::Item(*checked.step_forms.get(at)?);
+        checked.written.span(&[form])
     }
 }
 

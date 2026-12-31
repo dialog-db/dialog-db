@@ -61,6 +61,8 @@
 //! | `text/length` | `is` | nothing: a number of a text |
 //! | `text/upper-case`, `text/lower-case` | `is` | `of` (already in that case) |
 //! | `text/like` | `is` | `text` (every row), `pattern` (one without wildcards) |
+//! | `text/suffix` | `is` | `of` (no longer than `length`) |
+//! | `text/common-suffix-length` | `is` | nothing: a number of two texts |
 //! | `text/from` | `is` | `value` (a text) |
 //! | `boolean/and`, `boolean/or` | `is` | `left`, `right` |
 //! | `boolean/not` | `is` | nothing |
@@ -1659,6 +1661,8 @@ mod tests {
         ("text/upper-case", &[("is", &["of"])]),
         ("text/lower-case", &[("is", &["of"])]),
         ("text/like", &[("is", &["text", "pattern"])]),
+        ("text/suffix", &[("is", &["of"])]),
+        ("text/common-suffix-length", &[("is", &[])]),
         ("boolean/and", &[("is", &["left", "right"])]),
         ("boolean/or", &[("is", &["left", "right"])]),
         ("boolean/not", &[("is", &[])]),

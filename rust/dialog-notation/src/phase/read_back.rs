@@ -12,7 +12,7 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::compile::{PARTITION, PARTITION_LABEL, cells};
-use crate::primitive::{CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
+use crate::primitive::{AGAIN, CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
 use super::primitive::{Fact, Premise, Selector, The};
@@ -199,17 +199,42 @@ fn listed(cases: Syntax, of: Syntax) -> Syntax {
     )
 }
 
-/// The premises of `trees`: those that must hold, and those that must not.
-pub(crate) fn premises(trees: &[Syntax]) -> Result<(Vec<Premise>, Vec<Premise>), Error> {
+/// The premises of `trees`: those that must hold, and those that must not, each
+/// the ones that do not hold together.
+pub(crate) fn premises(trees: &[Syntax]) -> Result<(Vec<Premise>, Vec<Vec<Premise>>), Error> {
     let mut when = Vec::new();
     let mut unless = Vec::new();
     for tree in trees {
         match wrapped(tree, "unless") {
-            Some(absent) => unless.push(premise(absent)?),
+            Some(absent) => unless.push(together(absent)?),
             None => when.push(premise(tree)?),
         }
     }
     Ok((when, unless))
+}
+
+/// The premises that `tree`, what must not hold, was made of: one, or the facts
+/// of one entity that [`one_read`](compile::one_read) put in one read, each
+/// under its attribute in full.
+fn together(tree: &Syntax) -> Result<Vec<Premise>, Error> {
+    let Syntax::Application(_, operand) = tree else {
+        return Err(unread(tree));
+    };
+    if !tree.is_read() || !operand.terms.keys().any(|label| label.contains('/')) {
+        return Ok(vec![premise(tree)?]);
+    }
+    let one = |(label, held): (&String, &Syntax)| {
+        let label = label.split_once(AGAIN).map_or(&**label, |(label, _)| label);
+        let (domain, name) = label.rsplit_once('/').ok_or_else(|| unread(tree))?;
+        premise(&Syntax::Application(
+            Box::new(Syntax::Reference(domain.to_string())),
+            Parameters {
+                items: operand.items.clone(),
+                terms: [(name.to_string(), held.clone())].into(),
+            },
+        ))
+    };
+    operand.terms.iter().map(one).collect()
 }
 
 fn unread(tree: &Syntax) -> Error {
