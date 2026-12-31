@@ -324,7 +324,7 @@ const REPLACES: [(&[&str], [(usize, usize); 2]); 2] = [
         ],
         [(80, 2), (100, 4)],
     ),
-    (&["more"], [(0, 0); 2]),
+    (&["more"], [(20, 5), (40, 10)]),
 ];
 
 /// A device whose application replaced its whole library on another one waits
