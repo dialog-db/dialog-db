@@ -2386,6 +2386,9 @@ impl Shaped {
         let Syntax::Map(entries) = &self.value else {
             return Ok(());
         };
+        if policies.takes_any() {
+            return Ok(());
+        }
         let mut html = false;
         for (key, markup) in entries {
             if matches!(key, Syntax::Reference(name) if name == "html") {

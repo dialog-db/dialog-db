@@ -307,3 +307,26 @@ fn it_refuses_a_gather_in_an_unless() {
         "{refused:?}"
     );
 }
+
+/// A way of gathering this release does not know, and a part of one, are
+/// refused by name: a rule a later release stores is set aside, never answered
+/// as if the part were not there.
+#[dialog_common::test]
+fn it_refuses_a_gather_it_does_not_know() {
+    let gather = |word: &str, more: &str| {
+        let item = read("item", "?0", "?1");
+        let gather = format!("({{:of ?1 :per [?0] :when #{{{item}}} {more}}} dialog/{word} ?3)");
+        Definition::read(&value(&over(&gather, "{:n ?3}")))
+    };
+    assert!(gather("count", "").is_ok());
+    let refused = gather("count", ":within 5");
+    assert!(
+        matches!(&refused, Err(crate::definition::ReadError::UnknownKey { key, .. }) if key.contains("within")),
+        "{refused:?}"
+    );
+    let refused = gather("median", "").map(|read| read.lower());
+    assert!(
+        matches!(&refused, Ok(Err(LowerError::UnknownFormula(word))) if word.contains("median")),
+        "{refused:?}"
+    );
+}

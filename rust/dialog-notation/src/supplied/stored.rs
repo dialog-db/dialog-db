@@ -81,8 +81,7 @@ use crate::supplied::ungathered::ungathered;
 use crate::supplied::{asked, html, parts};
 use crate::syntax::{Parameters, Syntax};
 use crate::syntax_rules;
-use crate::view::policy::{Policies, Policy, UI};
-use crate::view::{Attribute, Namespace};
+use crate::view::policy::Policies;
 use crate::{Error, data, primitive};
 
 mod fit;
@@ -263,25 +262,6 @@ fn unsaved(stored: Option<Syntax>) -> Syntax {
     refusal(why.into(), stored)
 }
 
-/// Takes any markup: a search says what is stored, and a page judges the markup
-/// where it draws it or a document writes it.
-#[derive(Clone, Copy, Debug)]
-struct Unjudged;
-
-impl Policy for Unjudged {
-    fn element(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn attribute(&self, _: &str, _: Namespace, _: &str, _: &Attribute) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn namespace(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
 /// The claims a branch stores.
 struct Claims {
     /// What each name means by them.
@@ -324,8 +304,7 @@ impl Claims {
         }
         others.retain(|this, _| !stored.keys().any(|(_, read)| read == this));
         // What is stored was judged where it was written.
-        let policies = Policies::new().with(UI, Unjudged);
-        let mut analyzer = Analyzer::new()?.with_policies(policies);
+        let mut analyzer = Analyzer::new()?.with_policies(Policies::unjudged());
         let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_name: BTreeMap<&str, Vec<Claim>> = BTreeMap::new();
         for ((name, _), claim) in &stored {

@@ -167,8 +167,10 @@ fn gather(
             _ => None,
         };
         if let Some(gives) = gives
-            && let Some(at) = when.iter().position(|member| reads(member, &fact))
+            && let Some(place) = when.iter().position(|member| reads(member, &fact))
         {
+            // What says the value of a group of none is gone from before it.
+            at = place;
             // What it gives has no type in the gather. A count is a natural
             // number, and any other type said of it is a condition.
             let kind = match &gives {
@@ -188,7 +190,7 @@ fn gather(
                 when.push(Member::Holds(Premise::Typed(typed)));
             }
             let held = folded.of(&fact.of, gives, taken);
-            when[at] = Member::Holds(Premise::Collected(Box::new(held)));
+            when[place] = Member::Holds(Premise::Collected(Box::new(held)));
         }
         at += 1;
     }

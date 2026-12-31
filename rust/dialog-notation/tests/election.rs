@@ -3184,17 +3184,25 @@ async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narro
 }
 
 /// A fold no field takes, `(sum ?x)`, `(avg ?x)`, `(count-distinct
-/// ?x)`, `(list ?x)` or `(collect ?x)`, in a concept's field is refused
-/// at the check as `Error::Unfolded`, naming what a field takes: the set
-/// or the count of the values, or one elected. Nothing is kept of it.
+/// ?x)` or `(collect ?x)`, in a concept's field is refused at the check as
+/// `Error::Unfolded`, naming what a field takes: the set or the count of the
+/// values, or one elected. Nothing is kept of it. A `(list ?x)` says no order,
+/// and is refused with how a list is written.
 #[dialog_common::test]
 fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
-    for word in ["sum", "avg", "count-distinct", "list", "collect"] {
-        let text = format!(
+    let folded = |word: &str| {
+        refusal(&format!(
             "{SCORES}\n(concept :board/folded :the app.board/folded :as {{:n any}})
                        (rule (deduce (?b :board/folded {{:n ({word} ?x)}})) (?b :board/name _) (?b :board/score* ?x))"
-        );
-        let refused = refusal(&text)?;
+        ))
+    };
+    let list = folded("list")?;
+    assert!(
+        matches!(&list, Some(Error::Refused(why)) if why.contains("(?xs = (list {:of ?x :order ?at}))")),
+        "{list:?}"
+    );
+    for word in ["sum", "avg", "count-distinct", "collect"] {
+        let refused = folded(word)?;
         assert!(
             matches!(&refused, Some(Error::Unfolded(fold)) if *fold == format!("({word} ?x)")),
             "{word}: {refused:?}"

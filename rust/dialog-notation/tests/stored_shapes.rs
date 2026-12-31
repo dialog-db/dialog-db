@@ -136,6 +136,14 @@ fn shapes() -> Vec<String> {
         of("{:name ?n :items [... (distinct [?n ?t])]}", ITEMS),
         // A count beside rows that show the item it reads the titles of.
         of("{:many (count ?t) :items [... (distinct [?t ?i])]}", ITEMS),
+        // A list a premise names, each pair in it once however many tags it is
+        // found by.
+        of(
+            "{:titles ?x}",
+            &format!(
+                "{ITEMS} (?i :item/tag* _) (?i :item/price ?p) (?x = (list {{:of ?t :order ?p}}))"
+            ),
+        ),
     ]
 }
 
@@ -159,7 +167,7 @@ fn renamed(text: &str, name: impl Fn(char) -> String) -> String {
     renamed
 }
 
-/// What each of [`shapes`] is stored as, the author's rule last. A form
+/// What each of [`shapes`] is stored as, one rule. A form
 /// another program stored is drawn only where it still compiles to the very
 /// rule it stands beside, so a change here leaves what every branch holds
 /// undrawn, and is one to what a replica stores.

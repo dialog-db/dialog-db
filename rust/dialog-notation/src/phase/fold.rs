@@ -3,10 +3,9 @@
 //! (distinct ?s))` binds `?s` to the set of their distinct values
 //! (`design/notation-integration.md`, "Electors and aggregators").
 //!
-//! The fold is a stored rule, so a premise reads it as it reads any
-//! derived value, in a select, a concept, a `deduce` or a view, and a
-//! subscription keeps it current as it keeps any derived relation. A
-//! read folding `(?s REL VALUE)` derives a relation of the notation's
+//! While a document is compiled the fold is a rule, so a premise reads it as
+//! it reads any derived value, in a select, a concept, a `deduce` or a view.
+//! A read folding `(?s REL VALUE)` derives a relation of the notation's
 //! own, named by a hash of what the read reads as resolved (the
 //! attribute its claim keeps it under, the star, the key and the layer),
 //! so every premise folding one read alike reads one rule, and a fold
@@ -22,7 +21,8 @@
 //! premise binds the subject, the subject is a group though it has no
 //! value: the read is optional and an empty group gives the fold's
 //! identity, `0` for `count` and `#{}` for `distinct`. A select lays the
-//! rule over its read alone; a definition stores it beside its own.
+//! rule over its read alone. A definition is stored as one rule, in which the
+//! fold is a condition that gathers.
 
 use std::collections::{BTreeMap, BTreeSet};
 

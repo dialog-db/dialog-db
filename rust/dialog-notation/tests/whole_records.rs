@@ -134,6 +134,20 @@ fn cases() -> Vec<(String, &'static str)> {
             "3",
         ),
         (
+            format!(
+                "(rule (deduce (?l :out/two {{:n ?n :m ?s}})) {NAME}
+                 (?l :list/item* (count ?n)) (?l :list/item* (distinct ?s)))"
+            ),
+            "{:m #{i:1 i:2 i:3} :n 3}",
+        ),
+        (
+            page(
+                "[:div [:button {:onclick (:item/check! {:item ?l})} \"All\"]]",
+                "",
+            ),
+            r#"{:html [:div [:button {:onclick (:item/check! {:item l:1})} "All"]]}"#,
+        ),
+        (
             format!("(rule (deduce (?l :out/any ?s)) {NAME} (?l :list/item* (distinct ?s)))"),
             "#{i:1 i:2 i:3}",
         ),
@@ -168,7 +182,7 @@ fn cases() -> Vec<(String, &'static str)> {
                 "[:ul ... {?at [:li ?t (option [:em ?note]) [:button {:onclick (:item/check! {:item ?i})} (count ?g)]]}]",
                 "(?i :item/note (option ?note)) (?i :item/tag* ?g)",
             ),
-            r#"{:html [:ul [:li "a" [:button {:onclick '(:item/check! {:item i:2})} 0]] [:li "b" [:em "n"] [:button {:onclick '(:item/check! {:item i:1})} 2]] [:li "b" [:button {:onclick '(:item/check! {:item i:3})} 1]]]}"#,
+            r#"{:html [:ul [:li "a" [:button {:onclick (:item/check! {:item i:2})} 0]] [:li "b" [:em "n"] [:button {:onclick (:item/check! {:item i:1})} 2]] [:li "b" [:button {:onclick (:item/check! {:item i:3})} 1]]]}"#,
         ),
     ]
 }
