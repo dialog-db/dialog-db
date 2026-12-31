@@ -721,11 +721,14 @@ What this changes for you:
   `const VAULT: Context = Context::new("…")`; elsewhere write `Context<'_>`
   or `Context<'static>`.
 - `Context::as_str` is `Context::as_bytes`, since a label need not be text.
+- A label that spells one of dialog's own is not refused, and reaches the keys
+  dialog uses for that identity. A host that does not want the code it runs to
+  do that keeps such labels apart, by a prefix of its own on every label it is
+  given, say, or uses an identity dialog does not.
 
 Why: Sapling conceals and derives under labels its guests hand it. A seal
 ends its label with `0x00` and a derivation with `0x01`, so a label that
-holds either could stand for another context; it is refused where it is made,
-and not left for each host to check.
+holds either could stand for another context; it is refused where it is made.
 
 #### Compatibility and migration
 
