@@ -907,7 +907,7 @@ into its place. A row was lost and nothing said so.
 
 ### Breaking: a `deduce` concludes a relation a concept declares, never an attribute's name in full
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#2762](https://github.com/dialog-db/dialog-db/pull/2762).
 
 `(rule (deduce (?p :app.shop/total ?n)) …)`, with the attribute's name in full
 and no concept for it, was taken. A session that had not read that rule could
