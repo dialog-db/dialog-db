@@ -1017,16 +1017,16 @@ where
                 // insert can sort past every existing key, and a flush
                 // routes such an op to the last child. Without those two
                 // open ends the op would match no child and be dropped.
-                let mut inherited: Vec<(usize, NoveltyEntry<Value>)> = inherited
-                    .into_iter()
-                    .map(|entry| Ok((index.route(&entry.key)?, entry)))
-                    .collect::<Result<_, DialogSearchTreeError>>()?;
+                let mut routes = Vec::with_capacity(inherited.len());
+                for entry in inherited {
+                    routes.push((index.route(&entry.key)?, entry));
+                }
                 // Stable, so each child's ops stay oldest first.
-                inherited.sort_by_key(|(at, _)| *at);
-                let mut inherited = inherited.into_iter().peekable();
+                routes.sort_by_key(|(at, _)| *at);
+                let mut inherited = routes.into_iter().peekable();
 
                 let count = index.len();
-                let mut children = Vec::new();
+                let mut children = Vec::with_capacity(count);
                 let mut lower = match index.is_empty() {
                     true => Vec::new(),
                     false => index.separator(0)?,
@@ -1039,14 +1039,11 @@ where
                     };
                     let met = scope.is_none_or(|scope| scope.intersects(&lower, upper.as_deref()));
                     lower = upper.unwrap_or_default();
-                    let mut own = Vec::new();
-                    while let Some((_, entry)) = inherited.next_if(|(to, _)| *to == at) {
-                        own.push(entry);
-                    }
                     // Every op of a child between the outer two lies in its
                     // span, so where the span is out of scope they are too.
                     // The outer two take ops from beyond theirs.
                     if !met && at > 0 && !last {
+                        while inherited.next_if(|(to, _)| *to == at).is_some() {}
                         continue;
                     }
                     // Oldest first: the link's own buffer sits one level
@@ -1055,7 +1052,9 @@ where
                     // ops precede the inherited ones and last-wins resolution
                     // picks the shallowest, newest op.
                     let mut routed = index.link_novelty::<Key>(at)?;
-                    routed.append(&mut own);
+                    while let Some((_, entry)) = inherited.next_if(|(to, _)| *to == at) {
+                        routed.push(entry);
+                    }
                     if !met
                         && let Some(scope) = scope
                         && !routed.iter().any(|entry| scope.contains(&entry.key))
