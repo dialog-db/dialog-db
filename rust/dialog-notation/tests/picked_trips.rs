@@ -46,6 +46,11 @@ const CLAIMS: &str = "
 (concept :p/next :the app.p/next :as entity)
 (concept :p/over :the app.p/over :as natural)
 (rule (deduce (?c :p/over* ?x)) (?c :p/next ?d) (?d :p/n ?x))
+(concept :p/some :the app.p/some :as natural)
+(concept :p/beyond :the app.p/beyond :as natural)
+(rule (deduce (?c :p/beyond* ?x)) (?c :p/next ?d) (?d :p/some ?x))
+(concept :p/rest :the app.p/rest :as natural)
+(rule (deduce (?c :p/rest* ?x)) (?c :p/sum ?x) (unless (?c :p/few _)))
 (rule (deduce (?c :p/sum* ?z)) (?c :p/n ?x) (?c :p/m ?y) ({:of ?x :with ?y} math-sum ?z))
 (rule (deduce (?c :p/both* ?x)) (?c :p/n ?x) (?c :p/m ?y))
 (rule (deduce (?c :p/filled* ?z)) (?c :p/sum* ?x) (?c :p/n (option ?y)) ({:source ?y :fallback 0} coalesce ?z))
@@ -110,6 +115,9 @@ async fn costs(selects: &[&str], ahead: bool) -> Result<Vec<(u64, usize)>> {
             Ok(())
         };
         hold("app.p/n", at as u128)?;
+        if at % 7 == 0 {
+            hold("app.p/some", at as u128)?;
+        }
         if at % (ENTITIES / FEW) == 0 {
             hold("app.p/few", ENTITIES as u128)?;
         }
@@ -296,10 +304,32 @@ async fn it_looks_up_what_a_rule_derives_for_many_entities_at_once() -> Result<(
             ahead,
         )
         .await?;
-        println!("ahead {ahead}: {costs:?}");
         for (trips, rows) in &costs {
             assert!(*rows >= ENTITIES - FEW, "ahead {ahead}: {costs:?}");
             assert!(*trips <= 12, "ahead {ahead}: {costs:?}");
+        }
+    }
+    Ok(())
+}
+
+/// NOT CURED, and held here so that it gets no worse: what a rule derives
+/// through another thing, read as a field that must be there, is looked up one
+/// entity after another where the plan loops over it (#2773).
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_than_it_did_for_a_required_field_of_another_entity() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for (ahead, most) in [(false, 26), (true, 19)] {
+        let costs = costs(
+            &[
+                "(select (?c :p/beyond* ?x) (?c :p/sum* ?y) (?c :p/rest (option ?o)))",
+                "(select (?c :p/beyond* ?x) (?c :p/n ?y) (?c :p/rest (option ?o)))",
+            ],
+            ahead,
+        )
+        .await?;
+        for (trips, rows) in &costs {
+            assert!(*rows > ENTITIES / 8, "ahead {ahead}: {costs:?}");
+            assert!(*trips <= most, "ahead {ahead}: {costs:?}");
         }
     }
     Ok(())
