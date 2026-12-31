@@ -946,6 +946,9 @@ maintainer, 2026-12-31).
   concludes a relation no concept declares is held and answers as before. It
   prints as `(deduce {:when … :assert #{(_ claim-one {:the :app.shop/total …})}})`,
   which is taken as the same rule, and by the concept's name once you declare one.
+- A stored macro whose template writes a name in full in the head of a `deduce` is
+  still held, and each use of it is refused. Declare the concept and write the macro
+  again with the name it gives.
 - The same rule submitted again through a concept can be another stored rule,
   since the type the concept gives a member the rule picks with `max` or `min` is
   part of it. Both conclude the same facts. Uninstall the old one to keep one.
@@ -976,7 +979,9 @@ What this changes for you:
 - A name stays bare where it refers, after `:the`, as a type, as a formula or
   as a macro, and inside a form after a quote or a backtick.
 - A macro whose template writes a bare name as a value is still stored and
-  read, and its use is refused with that name.
+  read, and its use is refused with that name. Where a template hands on a name
+  it is given, write `'?y` in the template; a quote at the use as well makes a
+  quote inside a quote.
 
 Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
 2026-12-31).
@@ -984,7 +989,10 @@ Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
 #### Compatibility and migration
 
 - Nothing stored changes, and there is nothing to run. A symbol is the same
-  value, and a stored rule that holds one runs as it did.
+  value, and a stored rule that holds one runs as it did. A rule is the same rule
+  written with the quote, but for a bare name as the `:fallback` of a `coalesce`:
+  with the quote that is a second stored rule, which answers alike. Uninstall the
+  first to keep one.
 - A symbol stored under a relation of entities by a forgotten colon is still
   there, and still no read of an entity finds it. `(retract (list:1
   :shop/store 'shop/corner))` takes it back.

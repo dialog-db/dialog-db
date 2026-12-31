@@ -8,7 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error};
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -186,5 +186,66 @@ async fn it_refuses_the_name_in_full_a_rule_about_syntax_writes() -> Result<()> 
         "(rule (deduce (?p :t.zork/zork ?n)) (?p :t.zork/other ?n))",
     );
     assert!(checked.steps().is_empty(), "{checked:?}");
+    Ok(())
+}
+
+/// A view written under a name in full is stored as it was while a rule
+/// could be: under that attribute, as the same rule.
+#[dialog_common::test]
+fn it_stores_a_view_named_in_full_as_it_did() -> Result<()> {
+    let text = format!("{CLAIMS} (view/html (?p :t.zork/page [:h1 ?n]) (?p :t/name ?n))");
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &text);
+    let stored: Vec<_> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(view) => Some(&view.stored),
+            _ => None,
+        })
+        .flatten()
+        .map(|rule| {
+            let of = rule
+                .conclusion()
+                .with()
+                .iter()
+                .next()
+                .map(|(_, field)| field.the().to_string());
+            (rule.this().to_string(), of.unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(
+        stored,
+        [(
+            "rule:HDA9CqCeiWDxMNuZBTvaXdnbzkUJRHYJ48ueZJrMqJ6b".to_string(),
+            "t.zork/page".to_string()
+        )]
+    );
+    Ok(())
+}
+
+/// Such a view is drawn through a concept of its attribute by a session that
+/// opens later, prints as the view it is, and leaves no claim beside it.
+#[dialog_common::test]
+async fn it_draws_a_view_named_in_full_through_a_concept() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let stored = "(select (?r :syntax ?form))";
+    let before = notebook.submit(stored).await?.0;
+    notebook
+        .submit("(view/html (?p :t.zork/page [:h1 ?n]) (?p :t/name ?n))")
+        .await?;
+    notebook.reopen(&[CLAIMS])?;
+    let after = notebook.submit(stored).await?.0;
+    let new: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
+    assert!(
+        matches!(new.as_slice(), [view] if view.contains("(view/html (?p :t.zork/page")),
+        "{new:?}"
+    );
+    let drawn = notebook
+        .submit("(concept :zork/page :the t.zork/page :as {:html any}) (select (?p :zork/page ?h))")
+        .await?
+        .0;
+    assert_eq!(drawn, [r#"(t:a :zork/page {:html [:h1 "A"]})"#]);
     Ok(())
 }

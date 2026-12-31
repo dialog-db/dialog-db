@@ -1486,12 +1486,13 @@ impl Claim {
         self.layer.as_deref() == Some(crate::primitive::CHANNEL)
     }
 
-    /// The claim a view of a short name infers for itself where no
+    /// The claim a view infers for itself where no
     /// claim declares its name: of `value`, in no layer, as `cardinality`
     /// says, kept under its short name without the star in the domain
     /// [`INFERRED`]: `concept.todo/model` for `:todo/model`,
     /// `concept.todo/tag` for `:todo/tag*`. A concept of premises is
-    /// many, each match a fact.
+    /// many, each match a fact. One written in full, `:demo.todo/page`, is
+    /// kept under that name.
     ///
     /// The domain is a stand-in, flagged for the maintainer: Dialog-DB
     /// keeps the short name itself, `todo/model`, but the notation reads
@@ -1499,7 +1500,10 @@ impl Claim {
     /// spelling (`syntax::named`, `Named::Declarable`), and refuses a
     /// read of it where none is declared (`primitive::read`).
     pub fn inferred(name: &str, value: Type, cardinality: Cardinality) -> Claim {
-        let the = format!("{INFERRED}.{}", name.trim_end_matches(['*', '!']));
+        let the = match attribute_shape(name) {
+            true => name.to_string(),
+            false => format!("{INFERRED}.{}", name.trim_end_matches(['*', '!'])),
+        };
         let said = match cardinality {
             Cardinality::One => "one",
             Cardinality::Many => "many",
