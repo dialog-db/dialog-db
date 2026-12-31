@@ -407,6 +407,8 @@ mod one_name;
 mod one_rule;
 #[path = "one_text.rs"]
 mod one_text;
+#[path = "one_written_one_stored.rs"]
+mod one_written_one_stored;
 #[path = "opened_again.rs"]
 mod opened_again;
 #[path = "option_select.rs"]

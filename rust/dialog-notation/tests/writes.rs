@@ -444,11 +444,11 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
     let write = "(rule (deduce (?t :out/integer* ?v)) (?t :app-k/w ?v))";
     for (concepts, expected) in [
         (
-            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/v* (max ?v)))",
+            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/v* ?v-each) (?v = (max ?v-each)))",
             5,
         ),
         (
-            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/v* (count ?v)))",
+            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/v* ?v-each) (?v = (count ?v-each)))",
             2,
         ),
         (
@@ -460,7 +460,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
             5,
         ),
         (
-            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :k/first ?v)) (concept :k/first :the app.k/first :as any) (rule (deduce (?x :k/first ?v)) (?x :c/v* (min ?v)))",
+            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :k/first ?v)) (concept :k/first :the app.k/first :as any) (rule (deduce (?x :k/first ?v)) (?x :c/v* ?v-each) (?v = (min ?v-each)))",
             3,
         ),
     ] {
@@ -485,7 +485,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         .submit(
             "(concept :c/at :the xyz.c/at :as entity)
              (concept :app-k/w :the app.k/w :as any)
-             (rule (deduce (?x :app-k/w ?v)) (?x :c/v* (max ?v)))
+             (rule (deduce (?x :app-k/w ?v)) (?x :c/v* ?v-each) (?v = (max ?v-each)))
              (rule (?x :c/at! ?y) @name :app.c/copy
                (?y :app-k/w ?v)
                (assert (?x :out/integer* ?v)))",
@@ -552,7 +552,7 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
         rules(
-            "(concept :concept-k/w :the concept.k/w :as any) (rule (deduce (?x :concept-k/w ?v)) (?x :c/v* (max ?v) :in _))
+            "(concept :concept-k/w :the concept.k/w :as any) (rule (deduce (?x :concept-k/w ?v)) (?x :c/v* ?v-each :in _) (?v = (max ?v-each)))
              (rule (deduce (?t :out/yes true)) (?t :concept-k/w ?v :in _) (?v > 1))
              (concept :k/f :the concept.k/f :as any)
              (rule (deduce (?x :k/f ?v)) (?x :c/f ?v :in _))

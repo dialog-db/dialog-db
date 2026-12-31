@@ -12,7 +12,7 @@ use std::task::Poll;
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Relation, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;

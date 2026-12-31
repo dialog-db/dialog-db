@@ -1497,8 +1497,8 @@ pub enum Error {
     #[error(
         "?{1} can take several values each time this rule runs, and {0} is written as one: write \
          {star} to keep each of them, or read the one ?{1} that is meant, by a name with no `*` \
-         for its last value, or, where ?{1} is the value a condition reads, by `(max ?{1})` or \
-         `(min ?{1})`",
+         for its last value, or, where ?{1} is a value that has an order, by \
+         `(?one = (max ?{1}))` or `(?one = (min ?{1}))`, and write `?one`",
         star = with_star(.0)
     )]
     SeveralWritten(String, String),

@@ -1085,7 +1085,7 @@ What this changes for you:
   write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
   condition gives it, directly, by a formula or by what it finds, and where the
   command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
-  or a pick, `(?p :p/tag* (max ?t))`, is one.
+  or a pick, `(?one = (max ?t))`, is one.
 - Two constants of one entity under a plain name are refused with
   `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
   or in one. They were refused by the engine, in its own terms.

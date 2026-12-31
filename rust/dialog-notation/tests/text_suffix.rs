@@ -27,7 +27,7 @@ const PEOPLE: &str = r#"
   (unless (?mine = ?theirs))
   ({:of ?mine :with ?theirs} text-common-suffix-length ?n))
 (rule (deduce (?p :person/end ?end))
-  (?p :person/key ?key) (?p :person/shared* (max ?n))
+  (?p :person/key ?key) (?p :person/shared* ?n-each) (?n = (max ?n-each))
   ({:of ?n :with 1} math-sum ?length)
   ({:of ?key :length ?length} text-suffix ?end))"#;
 
