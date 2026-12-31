@@ -53,7 +53,7 @@
 use super::affected::{MovedRead, moved_reads, relations_read};
 use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
-    opened, outgrown,
+    most_at_one_place, opened, outgrown,
 };
 use super::lookup::Lookup;
 use super::nesting::Descent;
@@ -101,6 +101,8 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 mod carried;
 use carried::Carried;
+mod laps;
+use laps::{Lap, Laps};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -3081,9 +3083,15 @@ where
     let mut rounds = 0;
     let mut turn = Turn::default();
     let mut stages: HashMap<(Entity, usize, usize), Stages> = HashMap::new();
+    let mut laps = match making.is_empty() {
+        true => None,
+        false => Laps::of(members),
+    };
     loop {
         let more = table.advance();
         rounds += 1;
+        #[cfg(test)]
+        evaluations::note_round();
         table.count(members, from);
         if table
             .made
@@ -3127,6 +3135,16 @@ where
         if !more {
             break;
         }
+        if let Some(laps) = &mut laps {
+            for lap in laps.round(table) {
+                let goes_on = goes_on(&lap, laps, members, table, &mut turn, env, descent)
+                    .await
+                    .map_err(|error| named(error, root, rounds))?;
+                if goes_on {
+                    return Err(endless());
+                }
+            }
+        }
 
         for member in members.values() {
             let node = ProgramAnalysis::node(&member.descriptor);
@@ -3157,6 +3175,9 @@ where
                     if delta.is_empty() {
                         continue;
                     }
+                    let reading = (node.clone(), at, delta_index);
+                    let noted = laps.as_mut().filter(|laps| laps.notes(&reading));
+                    let noted = noted.map(|laps| (laps, &reading));
                     derived.push(
                         fire_occurrence(
                             member,
@@ -3165,6 +3186,7 @@ where
                             &delta,
                             &totals,
                             linked,
+                            noted,
                             (table, limit),
                             &mut steps,
                             stages
@@ -3196,6 +3218,56 @@ where
         }
     }
     Ok(())
+}
+
+/// Whether the rules of `members` take the numbers of `lap` far on as they
+/// took those it was seen with, so that it has no end.
+async fn goes_on<'a, Env>(
+    lap: &Lap,
+    laps: &Laps,
+    members: &HashMap<Entity, Member>,
+    table: &InMemoryAnswerTable,
+    turn: &mut Turn,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    for trial in lap.trials() {
+        let (node, rule, index) = &trial.reading;
+        let member = &members[node];
+        let split = &member.rules[*rule];
+        let from = laps.asks(&split.reads[*index], trial);
+        let found = fire_occurrence(
+            member,
+            split,
+            *index,
+            &[&from],
+            &Total::each(split, table),
+            None,
+            None,
+            (table, Limit::large()),
+            &mut HashSet::new(),
+            &mut Stages {
+                settled: Vec::new(),
+                keeping: true,
+                makes: true,
+            },
+            turn,
+            env,
+            descent,
+        )
+        .await;
+        match found {
+            Ok(found) if trial.holds(laps, &found) => {}
+            // What the numbers far on are too much for is for the limits.
+            Ok(_) => return Ok(false),
+            Err(error) if is_outgrown(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
 }
 
 /// `error`, with what [`outgrown`] leaves for the recursion to say.
@@ -3260,6 +3332,7 @@ where
                 totals[0].rows(),
                 &totals,
                 linked,
+                None,
                 (table, Limit::large()),
                 &mut steps,
                 &mut Stages {
@@ -3288,6 +3361,7 @@ async fn fire_occurrence<'a, Env>(
     delta: &[&Answer],
     totals: &[Total<'_>],
     linked: Option<(&Made, bool)>,
+    mut noted: Option<(&mut Laps, &(Entity, usize, usize))>,
     (table, limit): (&InMemoryAnswerTable, Limit),
     steps: &mut HashSet<Step>,
     stages: &mut Stages,
@@ -3348,6 +3422,9 @@ where
                 let reads = reads.map(|read| read_at(read, complete, made)).collect();
                 let place = made.place(&node, &answer.row);
                 steps.insert((reads, (node.clone(), place), makes));
+            }
+            if let Some((laps, reading)) = &mut noted {
+                laps.note(&split.reads[delta_index], reading, row, &answer.row);
             }
             derived.push(answer);
         }
@@ -3666,6 +3743,7 @@ where
             0,
             totals[0].rows(),
             &totals,
+            None,
             None,
             (&with, limit),
             none,
@@ -4607,6 +4685,7 @@ where
                         delta_index,
                         &rows,
                         &Total::each(split, table),
+                        None,
                         None,
                         (table, Limit::large()),
                         &mut HashSet::new(),
