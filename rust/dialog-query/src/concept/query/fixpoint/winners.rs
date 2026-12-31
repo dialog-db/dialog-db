@@ -53,6 +53,19 @@ fn cell_of(descriptor: &ConceptDescriptor, row: &Row) -> Vec<u8> {
     }
 }
 
+/// Drops the candidates among `rows`, whose value is the operand `value`, that
+/// a ring of cells passed over, of each cell that has another. One that has
+/// none is read through a type that the values the ring handed on are not of.
+pub(crate) fn keep_handed_on(rows: &mut Vec<Answer>, value: &str) {
+    if !rows.iter().any(|answer| answer.passed_over) {
+        return;
+    }
+    let cell = |row: &Row| key_of(row.iter().filter(|(operand, _)| *operand != value));
+    let handed_on = rows.iter().filter(|answer| !answer.passed_over);
+    let handed_on: HashSet<Vec<u8>> = handed_on.map(|answer| cell(&answer.row)).collect();
+    rows.retain(|answer| !answer.passed_over || !handed_on.contains(&cell(&answer.row)));
+}
+
 /// The rows of each relation a value of which a recursion elects, by their
 /// cell.
 #[derive(Clone, Debug, Default)]

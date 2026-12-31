@@ -108,7 +108,6 @@ impl Exiting {
                 if let Some((name, field)) = concept.attribute_field() {
                     let election = Election::of(field);
                     if election.elects() {
-                        rows.retain(|answer| !answer.passed_over);
                         // What the type does not read is a value of another
                         // attribute, and is no candidate.
                         if let Some(lens) = lens {
@@ -117,6 +116,7 @@ impl Exiting {
                                 value.is_some_and(|value| lens.reads(value))
                             });
                         }
+                        fixpoint::keep_handed_on(&mut rows, name);
                         rows = election.elect_component(rows, name)?;
                     }
                 }

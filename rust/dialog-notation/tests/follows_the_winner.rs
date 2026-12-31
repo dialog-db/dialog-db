@@ -296,3 +296,32 @@ async fn it_leaves_a_value_of_another_type_to_its_own_read() -> Result<()> {
     assert_eq!(said, ["(t:a :t/said \"deep\")"]);
     Ok(())
 }
+
+/// Nor does the relation that was given a value lose it to a read through its
+/// type, where the ring reads another. What only copies it holds what it is
+/// read to be, as it does off a ring.
+#[dialog_common::test]
+async fn it_finds_the_value_a_relation_was_given_through_its_type() -> Result<()> {
+    let copies =
+        "(rule (deduce (?t :k/x ?v)) (?t :k/a ?v)) (rule (deduce (?t :k/x ?v)) (?t :k/b ?v))
+        (rule (deduce (?t :k/e ?v)) (?t :k/x ?v))";
+    let back = "(rule (deduce (?t :k/x ?v)) (?t :k/e ?v))";
+    for rules in [copies.to_string(), format!("{copies} {back}")] {
+        let mut notebook = Notebook::open().await?;
+        let claims = ["a", "b", "x", "e"]
+            .map(|name| format!("(concept :k/{name} :the app.k/{name} :as any)"));
+        write(&mut notebook, &[&claims.join(" "), &rules]).await?;
+        let facts = ["(assert (t:1 :k/a \"old\"))", "(assert (t:1 :k/b 4))"];
+        write(&mut notebook, &facts).await?;
+        for (read, rows) in [
+            ("(?t :k/x ?v)", vec!["(t:1 :k/x 4)"]),
+            ("(?t :k/e ?v)", vec!["(t:1 :k/e 4)"]),
+            ("(?t :k/x (text ?v))", vec!["(t:1 :k/x \"old\")"]),
+            ("(?t :k/e (text ?v))", vec![]),
+        ] {
+            let found = notebook.submit(&format!("(select {read})")).await?.0;
+            assert_eq!(found, rows, "{read} by {rules}");
+        }
+    }
+    Ok(())
+}

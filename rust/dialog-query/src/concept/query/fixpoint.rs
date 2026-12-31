@@ -103,6 +103,7 @@ mod carried;
 use carried::Carried;
 mod winners;
 use winners::Cells;
+pub(crate) use winners::keep_handed_on;
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -265,9 +266,9 @@ pub struct Answer {
     /// Whether the row reads as one before it in what a read answers
     /// (`mark_repeats`).
     pub repeats: bool,
-    /// Whether a read of one value of its cell never elects the row: it came
-    /// of a value that was elected before it, in a ring of cells that read
-    /// each other ([`winners`]).
+    /// Whether the row lost to one that was elected before it, in a ring of
+    /// cells that read each other ([`winners`]): a read of one value elects it
+    /// only where it finds none that did not ([`keep_handed_on`]).
     pub passed_over: bool,
 }
 
@@ -3975,7 +3976,7 @@ fn elect_fields(
             .iter()
             .map(|answer| entry(&answer.row, &VALUE_KEY))
             .collect();
-        candidates.retain(|answer| !answer.passed_over);
+        keep_handed_on(&mut candidates, ConceptDescriptor::VALUE);
         let mut elected = election.elect_component(candidates, ConceptDescriptor::VALUE)?;
         hold(&mut elected);
         let elected: HashSet<_> = elected
