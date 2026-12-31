@@ -8299,6 +8299,10 @@ What this changes for you:
   is migrated. Hold what a person writes meanwhile, and make it again after.
 - Stopped at any point, the call can be made again. The branch is as it was, or
   migrated and pushed.
+- One who may only read cannot migrate a space. Their branch stays in the earlier
+  form, which reads, until somebody who may write has migrated it.
+- A device that pulls a migrated head and has nothing of its own to migrate no
+  longer writes an empty commit.
 
 Why: a migration writes each fact that names a rule or a concept anew. Two
 devices that each did that held two copies, and an edit made to one was undone

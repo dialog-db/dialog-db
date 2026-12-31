@@ -243,6 +243,9 @@ pub struct TransactionBatch {
 pub(crate) struct Migrating {
     /// Whether this replica's rules last ran on the release before this one.
     pub(crate) needed: bool,
+    /// Whether the head it goes on from asks for a migration by itself, and not
+    /// only the mark of where this replica's rules last ran.
+    pub(crate) behind: bool,
     /// Whether its links are minted on a line used once, so that they can be
     /// pushed before the branch has them.
     pub(crate) ahead: bool,
@@ -300,6 +303,7 @@ impl TransactionBatch {
             .beside(branch.induction_cell(), Some(&tip), env);
         let mark = mark.await?.map(|(mark, _)| mark);
         let needed = awaits_migration(branch, mark.as_ref(), &tip);
+        let behind = awaits_migration(branch, Some(&tip), &tip);
         let ahead = line.is_some();
         let line = match line {
             Some(line) => line,
@@ -355,6 +359,7 @@ impl TransactionBatch {
             declared: Vec::new(),
             migrating: Some(Box::new(Migrating {
                 needed,
+                behind,
                 ahead,
                 arrived: arrived
                     .rows

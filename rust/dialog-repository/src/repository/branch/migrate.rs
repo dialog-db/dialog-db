@@ -422,6 +422,11 @@ impl Branch {
     /// reads and writes, in one publish: a migration to which the application
     /// adds nothing. See the [module documentation](self).
     ///
+    /// This is for a branch that no other device shares. Where one does, use
+    /// [`Migrate::sync`]: of two devices that each migrated alone, the one that
+    /// syncs later can undo what a person changed on the other since, or changed
+    /// before and had not pushed.
+    ///
     /// Where another process (a second tab) moves the branch meanwhile, this
     /// goes on from the head that one left, and writes nothing if that one has
     /// migrated it. It gives up after eight heads, with
@@ -629,6 +634,10 @@ impl SyncMigration<'_> {
     ///   with [`PushError::NonFastForward`] under [`SyncError::Push`].
     /// - The remote does not answer: the pull or the push fails, and the branch
     ///   stays in the earlier form until a call that reaches it.
+    /// - This device may read the remote and not write to it: the push is
+    ///   refused as [unauthorized](crate::UploadError), and nothing is written
+    ///   there. Once a device that may write has migrated the branch, this call
+    ///   takes that and has nothing to push.
     /// - The remote took the migration and its answer was lost, or the process
     ///   ended before the branch went forward: the pull of the next call brings
     ///   it.
@@ -1072,8 +1081,11 @@ impl Ended {
             migrating.runs = Some((rows, replaced));
         }
         // A migration of a store that held nothing to convert still leaves a
-        // head of this release for the mark to stand at.
-        let empty = needed && batch.is_unchanged();
+        // head of this release for the mark to stand at. Where another device
+        // left one already, the mark goes there: one that may only read could
+        // not push another.
+        let behind = batch.migrating.as_ref().is_some_and(|held| held.behind);
+        let empty = needed && behind && batch.is_unchanged();
         let report = Report::default();
         let mut last = batch.transaction().restating().reporting(&report).commit();
         if empty {
