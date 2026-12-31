@@ -2053,9 +2053,9 @@ mod tests {
                 .try_vec()
         };
         let (mut found, mut lost) = (0, 0);
-        for at in 0..sizes.len() {
+        for (at, size) in sizes.into_iter().enumerate() {
             let every = read(holder(at)?, Term::var("is")).await?;
-            assert_eq!(every.len(), sizes[at] as usize);
+            assert_eq!(every.len(), size as usize);
             for item in (0..12).chain([4 + below(400), 4 + below(400), 999]) {
                 let item = Value::Entity(member(item)?);
                 let expected: Vec<_> = every
