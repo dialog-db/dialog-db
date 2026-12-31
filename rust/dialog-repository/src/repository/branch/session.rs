@@ -1149,6 +1149,9 @@ pub(crate) struct Ahead {
     ambient: OnceLock<Arc<PreloadQueue>>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
+    /// The env's own queue, and how many blocks it had fetched when the poll
+    /// the query is a part of began.
+    poll: OnceLock<(Arc<PreloadQueue>, u64)>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
@@ -1461,6 +1464,13 @@ impl<'a> QueryEnv<'a> {
     /// `ambient`, the env's own queue: see [`collect`](Self::collect).
     pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
         self.ahead.drive(ambient);
+        self
+    }
+
+    /// This environment, for a part of a poll that began when `ambient`, the
+    /// env's own queue, had fetched `began` blocks.
+    pub(crate) fn within_poll(self, ambient: Arc<PreloadQueue>, began: u64) -> Self {
+        let _ = self.ahead.poll.set((ambient, began));
         self
     }
 
@@ -2356,14 +2366,10 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
-        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            let count = Arc::clone(count);
+        if let Some(meter) = self.demand.as_ref().and_then(crate::Demand::meter) {
+            let meter = Arc::clone(meter);
             return Resume::later(self.select::<Bare>(input).map(move |rows| {
-                rows.map(|rows| -> FactStream<'a> {
-                    Box::pin(rows.inspect(move |_| {
-                        count.fetch_add(1, AtomicOrdering::Relaxed);
-                    }))
-                })
+                rows.map(|rows| -> FactStream<'a> { Box::pin(meter.over(rows)) })
             }));
         }
         Resume::later(self.select::<Bare>(input))
@@ -2377,14 +2383,12 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
-        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            let count = Arc::clone(count);
+        if let Some(meter) = self.demand.as_ref().and_then(crate::Demand::meter) {
+            let meter = Arc::clone(meter);
             return Resume::later(self.select::<Named>(input).map(move |read| {
                 read.map(|read| Layered {
                     layers: read.layers,
-                    rows: Box::pin(read.rows.inspect(move |_| {
-                        count.fetch_add(1, AtomicOrdering::Relaxed);
-                    })),
+                    rows: Box::pin(meter.over(read.rows)),
                 })
             }));
         }
@@ -3089,6 +3093,7 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         let mut outlook = Outlook {
             place,
             held: after,
+            waited: (ahead.poll.get()).is_some_and(|(ambient, began)| ambient.fetched() > *began),
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {
@@ -3100,7 +3105,9 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         // hint, and asking the routes costs more than the rest of this.
         outlook.likelihood = match ambient.listening() {
             true => Some(Likelihood::Likely),
-            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+            // The poll of a live query evaluates more than once. What one
+            // of them waited for says as much of the next.
+            false => (outlook.waited || ambient.fetched() > began).then_some(Likelihood::Needed),
         };
         outlook
     }
