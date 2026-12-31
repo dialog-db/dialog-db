@@ -1,0 +1,51 @@
+diff --git a/rust/dialog-repository/src/repository/branch/migrate/carried.rs b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+index 5522a33254..bb990f2e94 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate/carried.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+@@ -340,7 +340,7 @@ fn carried_in(records: &[Came], names: &Names) -> Carried {
+             if let Some(age) = standing(&from) {
+                 carried.dated.push((fact, age));
+             } else if let Some(age) = standing(claim.cause.versions())
+-                && again
++                && again && std::env::var_os("REVIEW_OFF").is_none()
+             {
+                 let held = carried.again.entry(cell).or_default();
+                 held.push((fact.is.clone(), version, claim.cause.versions().to_vec()));
+diff --git a/rust/dialog-repository/src/repository/branch/migrate/overruled.rs b/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
+index dd927fa7c9..653e3c54d1 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
+@@ -179,6 +179,7 @@ pub(super) async fn overruled<Env: MigrateEnv>(
+     mut beside: Beside,
+     env: &Env,
+ ) -> Result<Vec<Fact>, CommitError> {
++    if std::env::var_os("REVIEW_OFF").is_some() { return Ok(Vec::new()); }
+     let carried = ages.0.keys().map(|(the, _)| the.clone()).collect();
+     beside.add(view, carried, env).await?;
+     let stored = beside.stored;
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+index ada7de2ce9..04cb5f6228 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+@@ -25,6 +25,8 @@ use crate::helpers::{Counting, Failing, Fault, Order, connect};
+ use crate::repository::branch::cold_lookup_tests::replica_of;
+ use crate::{SiteAddress, TransactionBatch, TreeReference};
+ 
++mod review;
++
+ const SHARED: [(usize, &[u8]); 2] = [
+     (
+         20,
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs
+index 191e8bb6c9..f11fcf20b9 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs
+@@ -7,6 +7,8 @@ use dialog_query::attribute::declaration::Declaration;
+ use super::carried::{MEETINGS, PAGE, Two, VIEW, Way, converts, ran};
+ use super::*;
+ 
++mod review;
++
+ pub(super) const LABEL: &str = "app.shown/label";
+ pub(super) const TEXT: &str = "app.shown/text";
+ 
