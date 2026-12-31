@@ -1,7 +1,7 @@
 From e326d51a26f153c56a984793f8bae3c2dc7349fb Mon Sep 17 00:00:00 2001
 From: "R. Daneel Olivaw" <rdaneel@gozala.io>
 Date: Thu, 31 Dec 2026 09:50:57 +0000
-Subject: [PATCH 1/2] feat: who removes a waiting space is told what is kept,
+Subject: [PATCH 1/4] feat: who removes a waiting space is told what is kept,
  and an unconfirmed account moves alone
 
 "Remove space" keeps the storage of a space that has a server and still waits.
@@ -471,7 +471,7 @@ index 53060e45c..67d49cb0d 100644
 From 077991c125822927a0b481879ff7ae3ee8e9f063 Mon Sep 17 00:00:00 2001
 From: "R. Daneel Olivaw" <rdaneel@gozala.io>
 Date: Thu, 31 Dec 2026 00:57:22 +0000
-Subject: [PATCH 2/2] fix(tonk-migration): keep an unsent change of what names
+Subject: [PATCH 2/4] fix(tonk-migration): keep an unsent change of what names
  a definition
 
 The converter tells Dialog each name it writes anew, so that an edit another
@@ -2687,6 +2687,109 @@ index 1e3a7709b..d1a915c66 100644
  /// The page that a person has the space open on stands, where another device
  /// moved the space meanwhile: whichever moves and syncs first, and where the
  /// store would read what the other one's move wrote.
+-- 
+2.43.0
+
+
+From f839d69f463189ea22aaddc17d8a210611102391 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 10:18:12 +0000
+Subject: [PATCH 3/4] fix(tonk-worker): what only the browser calls is built
+ for the browser alone
+
+erase_space is called from purge_inner, which is gated the same way; native
+clippy stopped on it as dead code.
+---
+ rust/tonk-worker/src/router/repository.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 67d49cb0d..2448d5284 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -3005,6 +3005,7 @@ pub(crate) async fn remove_space_inner(
+ }
+ 
+ /// Remove a space as [`remove_space_inner`] does, with whatever is in it.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ pub(crate) async fn erase_space(state: &AppState, subject: &Did) -> Result<(), RepositoryError> {
+     remove(state, subject, false).await.map(drop)
+ }
+-- 
+2.43.0
+
+
+From fd82e21632837e95df5e7f7dcf6c1aa7e2d6e0de Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 11:41:10 +0000
+Subject: [PATCH 4/4] test: a space that waits is read by what the question
+ declares, and a drain is asked for longer
+
+The CLI's test takes the declaration out of its space with the rest that says
+which release wrote it. The worker's gave up after five drains that another
+test's kept from running.
+---
+ rust/tonk-cli/tests/cli/site.rs           | 23 ++++++++++++++++-------
+ rust/tonk-worker/src/router/still_sent.rs |  3 ++-
+ 2 files changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/rust/tonk-cli/tests/cli/site.rs b/rust/tonk-cli/tests/cli/site.rs
+index 3636c3d0d..97e2f307e 100644
+--- a/rust/tonk-cli/tests/cli/site.rs
++++ b/rust/tonk-cli/tests/cli/site.rs
+@@ -1674,8 +1674,11 @@ async fn it_moves_a_space_of_an_earlier_release_when_it_is_opened() -> anyhow::R
+ #[dialog_common::test]
+ async fn it_reads_a_space_that_waits_for_its_server() -> anyhow::Result<()> {
+     let test = crate::common::TestSite::new().await?;
+-    test.eval_inline("(assert (id:x :repo/name \"Kept\"))")
+-        .await?;
++    let declared = "(concept :garden/title :the com.example.garden/title :as text)";
++    test.eval_inline(&format!(
++        "{declared}\n(assert (id:x :garden/title \"Kept\"))"
++    ))
++    .await?;
+     tonk_cli::remote::add(&test.site, "offline", "http://127.0.0.1:9/ucan/", None).await?;
+     tonk_cli::remote::set_upstream(&test.site, "offline").await?;
+     let session = test.site.branch().await?;
+@@ -1685,13 +1688,19 @@ async fn it_reads_a_space_that_waits_for_its_server() -> anyhow::Result<()> {
+     let head = session.handle().revision();
+ 
+     tonk_cli::trial::converting(async {
+-        let asked = "(select (?space :repo/name ?name))";
+-        let rows = test.eval_inline(asked).await?;
++        // `disown` took the declaration with what this release says of itself.
++        let asked = format!("{declared}\n(select (?space :garden/title ?name))");
++        let as_is = tonk_cli::eval::Options {
++            dry_run: true,
++            ..Default::default()
++        };
++        let rows = test.eval_inline_with(&asked, as_is).await?;
+         assert!(rows.stdout.contains("Kept"), "{}", rows.stdout);
+-        let schema = tonk_cli::schema::Schema::read(&test.site).await?;
+-        assert!(!schema.list().is_empty());
++        // It is read there too, and holds none then.
++        tonk_cli::schema::Schema::read(&test.site).await?;
+ 
+-        let written = test.eval_inline("(assert (id:x :repo/name \"Lost\"))");
++        let written = format!("{declared}\n(assert (id:x :garden/title \"Lost\"))");
++        let written = test.eval_inline(&written);
+         let written = written.await.map(drop);
+         let written = written.expect_err("it can't be written");
+         assert!(
+diff --git a/rust/tonk-worker/src/router/still_sent.rs b/rust/tonk-worker/src/router/still_sent.rs
+index 5999923f8..359f5dced 100644
+--- a/rust/tonk-worker/src/router/still_sent.rs
++++ b/rust/tonk-worker/src/router/still_sent.rs
+@@ -42,7 +42,8 @@ async fn drains_beyond(
+     key: &str,
+     before: &[(String, String)],
+ ) -> bool {
+-    for _ in 0..5 {
++    // As long as those of the whole suite can keep it, on a busy machine.
++    for _ in 0..600 {
+         drain_sync(state).await;
+         if stored_of(service, key).await != before {
+             return true;
 -- 
 2.43.0
 
