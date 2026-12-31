@@ -24,7 +24,7 @@ use crate::pattern::{bounded, replaced};
 use crate::phase::claim::is_open;
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::Definition;
-use crate::phase::{apply, wrapped, written_type};
+use crate::phase::{apply, written_type};
 use crate::primitive::TYPES;
 use crate::rule::Taken;
 use crate::supplied::ungathered::ungathered;
