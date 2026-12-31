@@ -14,11 +14,12 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result, bail};
+use dialog_corpus::Changes;
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Query, Step, stage};
+use dialog_notation::{Analyzer, Checked, Query, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
-use dialog_query::ConceptConclusion;
+use dialog_query::{ConceptConclusion, Statement as _};
 use dialog_repository::{Branch, Stack};
 
 const CLAIMS: &str = r#"
@@ -152,9 +153,28 @@ impl<E: Writer> Space<E> {
         }
         let transaction = self.stack.transaction();
         let (staged, _) = stage(transaction, &self.analyzer, &checked, &self.env).await?;
-        staged.commit().publish().perform(&self.env).await?;
+        if let Err(refused) = staged.commit().publish().perform(&self.env).await {
+            self.arrives(&checked, refused.into()).await?;
+        }
         self.analyzer.applied(&checked);
         self.branch.refresh(&self.env).await?;
+        Ok(())
+    }
+
+    /// The rules of `checked`, which a commit `refused`, as they arrive from a
+    /// peer, where that is for a loop they close through an absence test.
+    async fn arrives(&self, checked: &Checked, refused: anyhow::Error) -> Result<()> {
+        if !format!("{refused:#}").contains("closes-cycle: ") {
+            return Err(refused);
+        }
+        let mut arriving = Changes::new();
+        for step in checked.steps() {
+            match step {
+                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                _ => return Err(refused),
+            }
+        }
+        dialog_repository::arrive(&self.branch, &self.env, arriving).await?;
         Ok(())
     }
 
@@ -349,7 +369,8 @@ async fn it_follows_a_collection_taken_apart_and_made_whole_again() -> Result<()
 /// Programs of two to four rules among the entries, some with several loops,
 /// some with entries on none, some with rules for every key. Half of them hold
 /// the pair that has the collection taken apart, one of it withdrawn on the way
-/// in half of those, and others are given it on the way.
+/// in half of those, and others are given it on the way. A rule that closes a loop
+/// through the test of the pair is a peer's.
 #[dialog_common::test]
 async fn it_carries_the_loops_of_a_collection_as_a_query_asked_anew() -> Result<()> {
     let mut moved = 0;

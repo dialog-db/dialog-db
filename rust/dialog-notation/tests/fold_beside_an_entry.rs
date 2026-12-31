@@ -58,7 +58,8 @@ async fn pull(into: &Notebook, from: &Branch) -> Result<()> {
     Ok(())
 }
 
-/// A replica holding the facts and `rules`.
+/// A replica holding the facts and `rules`, of which one that closes a loop is
+/// refused here and lands as a peer's does.
 async fn holding(rules: &[&str], arrival: Arrival) -> Result<Notebook> {
     let (mut here, mut there) = Notebook::open_two().await?;
     here.submit(CLAIMS).await?;
@@ -68,18 +69,18 @@ async fn holding(rules: &[&str], arrival: Arrival) -> Result<Notebook> {
     match arrival {
         Arrival::Each => {
             for rule in rules {
-                here.submit(rule).await?;
+                here.lands(rule).await?;
             }
         }
         Arrival::Together => {
-            here.submit(&rules.join("\n")).await?;
+            here.lands(&rules.join("\n")).await?;
         }
         Arrival::Pulled => {
             pull(&there, &here.branch).await?;
             there.reopen(&[CLAIMS])?;
             for (at, rule) in rules.iter().enumerate() {
                 let on = if at % 2 == 0 { &mut there } else { &mut here };
-                on.submit(rule).await?;
+                on.lands(rule).await?;
             }
             pull(&here, &there.branch).await?;
         }
