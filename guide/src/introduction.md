@@ -1,5 +1,7 @@
 # How Dialog Works
 
+> This guide describes Dialog 0.6, which is out as a release candidate to try. If you use 0.5, read [the guide as it was for 0.5.1](https://github.com/dialog-db/dialog-db/blob/v0.5.1/guide/src/SUMMARY.md) instead: the notation and several chapters differ.
+
 Dialog is an embeddable database for local-first software. Every peer, such as a laptop or a phone, keeps its own working copy of each repository it uses, called a replica. An app reads and writes its replica directly, with no server in the way. When two replicas can both reach a storage service they share, they exchange what changed through it and end up agreeing.
 
 This guide follows one piece of data through the whole system. It starts when an app writes a fact, follows that fact into a sorted tree of keys and down to the bytes on disk, and then carries it to another device, where it is merged and queried. Each chapter picks up where the previous one left off.
