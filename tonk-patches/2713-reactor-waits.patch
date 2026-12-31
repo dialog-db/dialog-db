@@ -1,0 +1,1017 @@
+From a69208628eb254f849344c39bda5dd4c1c206acc Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 04:43:04 +0000
+Subject: [PATCH] fix(reactor): a save and an opening wait for no look at late
+ 0.5 rows
+
+They wait only where the branch has still to be moved, which the device's own
+records and the head's root say. What an earlier release wrote and something
+brought late is converted by the background sync, after an import and before a
+library is put in again.
+
+Refs dialog-db/dialog-db#2713
+---
+ rust/dialog-reactor/src/branch/reference.rs |  92 +++++----
+ rust/dialog-reactor/src/branch/state.rs     |  63 ++++--
+ rust/dialog-reactor/src/lib.rs              |  15 ++
+ rust/dialog-reactor/src/moving.rs           |  33 +++-
+ rust/dialog-reactor/src/pull.rs             |   1 +
+ rust/dialog-reactor/tests/moves.rs          | 207 +++++++++++++++++---
+ rust/tonk-cli/src/site.rs                   |   2 +
+ rust/tonk-worker/src/router/query.rs        | 181 +++++++++++++----
+ rust/tonk-worker/src/router/repository.rs   |   6 +
+ rust/tonk-worker/src/router/sync.rs         |   9 +
+ rust/tonk-worker/src/router/transfer.rs     |  25 +++
+ 11 files changed, 510 insertions(+), 124 deletions(-)
+
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index 11019469..c5a9bb8e 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -57,10 +57,8 @@ pub async fn migrate<Env>(
+ where
+     Env: MoveProvider,
+ {
+-    if !moving::is_due(branch, env).await? {
+-        return Ok(None);
+-    }
+-    if moving::is_late(branch, env).await? {
++    if !moving::is_shut(branch, env).await? {
++        // It works without what came late, so nothing of that keeps it shut.
+         let moved = moving::relocate(branch, libraries, env).await;
+         return Ok(moving::late(branch, moved));
+     }
+@@ -177,8 +175,11 @@ impl<'a> BranchReference<'a> {
+     /// reached, nothing is written and [`ReactorError::Waits`] says so: what
+     /// is there can be read, and a commit is refused with the same.
+     ///
+-    /// Every call asks whether there is anything to move, since a pull can
+-    /// bring such a head later. A second caller during a move waits for it and
++    /// Every call asks whether the branch is laid out as an earlier release
++    /// did, since a pull can bring such a head later: that is read from the
++    /// device's own records and the head's root. What came late to a branch of
++    /// this release is not asked for, and nobody waits for it: that is
++    /// [`convert_late`](Self::convert_late)'s. A second caller during a move waits for it and
+     /// then returns `None`, or the same refusal where the move waits for its
+     /// server or its person. One that failed runs again at the next commit and
+     /// after the next pull that succeeds, and not on a read, which would
+@@ -201,7 +202,7 @@ impl<'a> BranchReference<'a> {
+         }
+         // Without the lock first: a branch with nothing to move is the common
+         // case, and a read that only asks must not wait for a writer.
+-        if state.migration_claimed() || !self.is_due(state, env).await? {
++        if state.migration_claimed() || !moving::is_shut(&state.branch, env).await? {
+             return Ok(None);
+         }
+         let _moving = state.moving().lock().await;
+@@ -210,20 +211,11 @@ impl<'a> BranchReference<'a> {
+             let waits = state.waiting().map(|waits| waits.error(&state.branch));
+             return waits.map_or(Ok(None), Err);
+         }
+-        if !self.is_due(state, env).await? {
++        if !moving::is_shut(&state.branch, env).await? {
+             return Ok(None);
+         }
+-        // A space of this release is open while what came to it late waits:
+-        // neither a server out of reach nor a failure keeps a write from it.
+-        let late = moving::is_late(&state.branch, env).await?;
+         state.set_migrating(true);
+-        let outcome = match late {
+-            true => {
+-                let _transacting = state.transactor().lock().await;
+-                moving::relocate(&state.branch, self.reactor().libraries(), env).await
+-            }
+-            false => self.catch_up_and_move(state, env).await,
+-        };
++        let outcome = self.catch_up_and_move(state, env).await;
+         state.set_migrating(false);
+         match outcome {
+             Ok(report) => {
+@@ -234,11 +226,7 @@ impl<'a> BranchReference<'a> {
+             Err(error) => {
+                 // Claimed, so that no read tries it again by itself.
+                 state.claim_migration();
+-                // A space that is open meanwhile waits for nothing.
+-                state.fail_migration(Waiting::of(&error).filter(|_| !late));
+-                if late {
+-                    return Ok(moving::late(&state.branch, Err(error)));
+-                }
++                state.fail_migration(Waiting::of(&error));
+                 // Who subscribed before the head of an earlier release came,
+                 // as a page does while its space is joined, reads what this
+                 // one can't. The stream ends, and the page that opens it
+@@ -251,22 +239,49 @@ impl<'a> BranchReference<'a> {
+         }
+     }
+ 
+-    /// Whether the branch has anything to move. That there is nothing is kept
+-    /// until a pull brings something, for asking reads the definitions; what
+-    /// Dialog itself has to move it is asked every time, as it answers from
+-    /// local records and a head can come beside the reactor.
+-    async fn is_due<Env>(&self, state: &BranchState, env: &Env) -> Result<bool, ReactorError>
++    /// Convert what an earlier release wrote and an import or another device
++    /// brought to this branch of this release late, or set it aside with why.
++    ///
++    /// Asking reads the definitions the branch holds, from its server where
++    /// they are not on the device. The branch reads and saves without the
++    /// answer, so run this beside what a person waits for, after the branch is
++    /// opened and after a pull. It is asked once for each time something came,
++    /// and a failure is only logged: it is tried again after the next pull,
++    /// and when the branch is opened next. `None` when there is nothing to
++    /// convert, and for a branch that has still to be moved itself
++    /// ([`migrate_once`](Self::migrate_once)).
++    pub async fn convert_late<Env>(&self, env: &Env) -> Result<Option<Report>, ReactorError>
+     where
+-        Env: MoveProvider,
++        Env: LoadProvider + BranchOpenProvider + MoveProvider,
+     {
+-        if state.is_current() {
+-            return Ok(state.branch.needs_migration(env).await?);
++        let session = self.acquire(env).await?;
++        let state = &session.state;
++        if !state.is_unlooked() {
++            return Ok(None);
++        }
++        let _moving = state.moving().lock().await;
++        let arrivals = state.arrivals();
++        if !state.is_unlooked() || moving::is_shut(&state.branch, env).await? {
++            return Ok(None);
+         }
+-        let due = moving::is_due(&state.branch, env).await?;
+-        if !due {
+-            state.mark_current();
++        let found = async {
++            // Without the transactor's lock, so that no save waits for it.
++            if !moving::is_due(&state.branch, env).await? {
++                return Ok(None);
++            }
++            let _transacting = state.transactor().lock().await;
++            moving::relocate(&state.branch, self.reactor().libraries(), env).await
++        };
++        let found = found.await;
++        if found.is_err() {
++            state.fail_look();
+         }
+-        Ok(due)
++        let found = moving::late(&state.branch, found);
++        state.mark_looked(arrivals);
++        if found.is_some() {
++            self.reactor().schedule_poll(Arc::clone(state));
++        }
++        Ok(found)
+     }
+ 
+     /// Refuse to sync the branch while it waits for its person: it was not
+@@ -288,10 +303,7 @@ impl<'a> BranchReference<'a> {
+         let session = self.acquire(env).await?;
+         let branch = &session.state.branch;
+         let refused = trial::admitted(self.reactor().libraries(), branch.of());
+-        if refused.is_err()
+-            && self.is_due(&session.state, env).await?
+-            && !moving::is_late(branch, env).await?
+-        {
++        if refused.is_err() && moving::is_shut(branch, env).await? {
+             return refused;
+         }
+         Ok(())
+@@ -334,7 +346,7 @@ impl<'a> BranchReference<'a> {
+         if session.state.migration_claimed() {
+             return Ok(session.state.waiting().is_some());
+         }
+-        self.is_due(&session.state, env).await
++        moving::is_shut(&session.state.branch, env).await
+     }
+ 
+     /// The reactor that owns this branch's cache — so leaf effects can
+diff --git a/rust/dialog-reactor/src/branch/state.rs b/rust/dialog-reactor/src/branch/state.rs
+index 803142e3..6a578c84 100644
+--- a/rust/dialog-reactor/src/branch/state.rs
++++ b/rust/dialog-reactor/src/branch/state.rs
+@@ -130,10 +130,16 @@ pub struct BranchState {
+     waiting: Mutex<Option<Waiting>>,
+     /// Whether a person chose to have it moved without its server.
+     alone: std::sync::atomic::AtomicBool,
+-    /// Whether this branch was found to hold nothing of an earlier release
+-    /// beside its layout: asking reads every rule and definition, so the
+-    /// answer is kept until a pull brings something else.
+-    current: std::sync::atomic::AtomicBool,
++    /// How often something was brought to this branch, by which what an
++    /// earlier release wrote can have come late.
++    arrivals: std::sync::atomic::AtomicU64,
++    /// At which of those [`BranchReference::convert_late`] has looked: asking
++    /// reads every rule and definition, so it is asked once for each.
++    ///
++    /// [`BranchReference::convert_late`]: crate::BranchReference::convert_late
++    looked: std::sync::atomic::AtomicU64,
++    /// Whether the last look failed.
++    look_failed: std::sync::atomic::AtomicBool,
+     /// Whether that migration is running now: claimed, found needed, and
+     /// not yet finished. A page asking whether to show an upgrade notice
+     /// reads it.
+@@ -179,7 +185,9 @@ impl BranchState {
+             migration_failed: std::sync::atomic::AtomicBool::new(false),
+             waiting: Mutex::new(None),
+             alone: std::sync::atomic::AtomicBool::new(false),
+-            current: std::sync::atomic::AtomicBool::new(false),
++            arrivals: std::sync::atomic::AtomicU64::new(1),
++            looked: std::sync::atomic::AtomicU64::new(0),
++            look_failed: std::sync::atomic::AtomicBool::new(false),
+             migrating: std::sync::atomic::AtomicBool::new(false),
+             holds: std::sync::atomic::AtomicUsize::new(0),
+         }
+@@ -260,22 +268,51 @@ impl BranchState {
+         self.hurry.notified().await;
+     }
+ 
+-    /// Keep the answer that the branch holds nothing of an earlier release.
+-    pub(crate) fn mark_current(&self) {
+-        self.current
++    /// How often something was brought to the branch.
++    pub(crate) fn arrivals(&self) -> u64 {
++        self.arrivals.load(std::sync::atomic::Ordering::Acquire)
++    }
++
++    /// Keep that everything up to `arrivals` was looked at for what came late
++    /// from an earlier release. What was brought meanwhile was not.
++    pub(crate) fn mark_looked(&self, arrivals: u64) {
++        self.looked
++            .fetch_max(arrivals, std::sync::atomic::Ordering::AcqRel);
++    }
++
++    /// Whether anything was brought to the branch that nobody has looked at
++    /// for what came late from an earlier release.
++    pub(crate) fn is_unlooked(&self) -> bool {
++        self.looked.load(std::sync::atomic::Ordering::Acquire) < self.arrivals()
++    }
++
++    /// Look again for what came late.
++    pub(crate) fn look_again(&self) {
++        self.arrivals
++            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
++    }
++
++    /// Mark the last look as failed.
++    pub(crate) fn fail_look(&self) {
++        self.look_failed
+             .store(true, std::sync::atomic::Ordering::Release);
+     }
+ 
+-    /// Whether that answer is kept.
+-    pub(crate) fn is_current(&self) -> bool {
+-        self.current.load(std::sync::atomic::Ordering::Acquire)
++    /// Look again where the last look failed: a pull succeeded, so a server
++    /// that was out of reach may be there now.
++    pub(crate) fn retry_look(&self) {
++        if self
++            .look_failed
++            .swap(false, std::sync::atomic::Ordering::AcqRel)
++        {
++            self.look_again();
++        }
+     }
+ 
+     /// Ask again: a pull or an import may have brought what an earlier release wrote.
+     pub(crate) fn reopen_migration(&self) {
+         *self.waiting.lock() = None;
+-        self.current
+-            .store(false, std::sync::atomic::Ordering::Release);
++        self.look_again();
+         self.migration_claimed
+             .store(false, std::sync::atomic::Ordering::Release);
+     }
+diff --git a/rust/dialog-reactor/src/lib.rs b/rust/dialog-reactor/src/lib.rs
+index a0e2deba..76cbe4f8 100644
+--- a/rust/dialog-reactor/src/lib.rs
++++ b/rust/dialog-reactor/src/lib.rs
+@@ -465,6 +465,21 @@ impl Reactor {
+             .collect()
+     }
+ 
++    /// The cached branches, each as the key of its repository and its name, to
++    /// which something was brought that nobody has looked through for what an
++    /// earlier release wrote ([`BranchReference::convert_late`]).
++    pub fn unlooked(&self) -> Vec<(String, String)> {
++        let mut unlooked = Vec::new();
++        for (repo, state) in self.repos.read().iter() {
++            for (branch, state) in state.branches().read().iter() {
++                if state.is_unlooked() {
++                    unlooked.push((repo.clone(), branch.clone()));
++                }
++            }
++        }
++        unlooked
++    }
++
+     /// Borrow the cache map. Public so the chain handles
+     /// (`RepositoryReference::acquire`, `BranchReference::acquire`)
+     /// can run their lookup-and-open logic directly without
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index 9ef456be..6f1b856d 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -13,9 +13,9 @@ use std::pin::Pin;
+ use async_trait::async_trait;
+ use dialog_capability::access::AuthorizeError;
+ use dialog_common::{ConditionalSend, ConditionalSync};
+-use dialog_corpus::{Entity, Fact, Instruction, Relation, Selector, Value};
++use dialog_corpus::{DialogCorpusError, Entity, Fact, Instruction, Relation, Selector, Value};
+ use dialog_notation::Analyzer;
+-use dialog_repository::{Branch, Download};
++use dialog_repository::{Branch, CommitError, Download};
+ use futures_util::StreamExt as _;
+ use tonk_migration::{
+     Install, Library, MigrationError, Report, Standing, migrate, needed, standing,
+@@ -88,13 +88,23 @@ impl Libraries for NoLibraries {
+ pub trait MoveProvider: SelectProvider + CommitProvider + PullProvider {}
+ impl<T: SelectProvider + CommitProvider + PullProvider> MoveProvider for T {}
+ 
++/// Whether `branch` can neither be read nor written by this release before it
++/// is moved. The device's own records and the head's root say it.
++pub(crate) async fn is_shut<Env: MoveProvider>(
++    branch: &Branch,
++    env: &Env,
++) -> Result<bool, ReactorError> {
++    Ok(branch.needs_migration(env).await?)
++}
++
+ /// Whether `branch` holds anything an earlier release wrote that this one
+-/// reads otherwise.
++/// reads otherwise. This reads the definitions it holds, and fails where they
++/// can't be read, so it is not to be waited for where [`is_shut`] is enough.
+ pub(crate) async fn is_due<Env: MoveProvider>(
+     branch: &Branch,
+     env: &Env,
+ ) -> Result<bool, ReactorError> {
+-    needed(branch, env).await.map_err(failed)
++    needed(branch, env).await.map_err(unasked)
+ }
+ 
+ /// Whether `branch` is one of this release that something of an earlier one
+@@ -104,7 +114,7 @@ pub(crate) async fn is_late<Env: MoveProvider>(
+     branch: &Branch,
+     env: &Env,
+ ) -> Result<bool, ReactorError> {
+-    let standing = standing(branch, env).await.map_err(failed)?;
++    let standing = standing(branch, env).await.map_err(unasked)?;
+     Ok(standing == Standing::Late && !branch.needs_migration(env).await?)
+ }
+ 
+@@ -120,6 +130,19 @@ pub(crate) fn late(branch: &Branch, moved: Result<Option<Report>, ReactorError>)
+     })
+ }
+ 
++/// Why it is not known what a branch holds. What was read from its store keeps
++/// its type: a block that is missing is no fault of the move's.
++fn unasked(error: MigrationError) -> ReactorError {
++    match error {
++        MigrationError::Commit(error) => error.into(),
++        MigrationError::Read(error) => match error.downcast::<DialogCorpusError>() {
++            Ok(error) => CommitError::Fact(*error).into(),
++            Err(error) => failed(error),
++        },
++        error => failed(error),
++    }
++}
++
+ fn failed(error: impl std::fmt::Display) -> ReactorError {
+     ReactorError::Upgrade {
+         reason: error.to_string(),
+diff --git a/rust/dialog-reactor/src/pull.rs b/rust/dialog-reactor/src/pull.rs
+index 7873b505..dee96d83 100644
+--- a/rust/dialog-reactor/src/pull.rs
++++ b/rust/dialog-reactor/src/pull.rs
+@@ -143,6 +143,7 @@ impl<'a> Pull<'a> {
+         // The upstream answered, so a migration that could not reach it
+         // may finish now.
+         cached.state.retry_migration();
++        cached.state.retry_look();
+ 
+         // Re-poll subscriptions only if the tree moved. A `None` revision (a
+         // no-op pull) or a merge that netted the same tree changes no query
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 26b0bd7c..d54df456 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -11,6 +11,7 @@ use std::sync::Arc;
+ use std::{fs, io};
+ 
+ use anyhow::{Context as _, Result};
++use base58::ToBase58 as _;
+ use dialog_capability::Subject;
+ use dialog_capability::access::AuthorizeError;
+ use dialog_capability::identity::{Fields, READS_UP_TO};
+@@ -20,9 +21,13 @@ use dialog_effects::storage::{Directory, Location};
+ use dialog_peer::helpers::{test_grant, test_state, test_system};
+ use dialog_peer::{OpenCredential, Peer, Session};
+ use dialog_reactor::trial::Converting;
+-use dialog_reactor::{Reactor, ReactorError, RepositoryState, Waiting, installs};
++use dialog_reactor::{
++    BranchOpenProvider, LoadProvider, MoveProvider, Reactor, ReactorError, RepositoryState,
++    SettleProvider, Waiting, installs,
++};
+ use dialog_remote_ucan::UcanAddress;
+ use dialog_remote_ucan::helpers::UcanServer;
++use dialog_repository::helpers::{Counting, Failing, Order};
+ use dialog_repository::{Branch, Download, Repository, RepositoryExt as _, SiteAddress};
+ use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+ use dialog_varsig::Principal as _;
+@@ -31,7 +36,7 @@ use tempfile::TempDir;
+ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+ use tonk_document::Stored;
+ use tonk_library::Bundled;
+-use tonk_migration::Kept;
++use tonk_migration::{Kept, MigrationError, needed};
+ 
+ const GARDEN: &[u8] = include_bytes!("../../tonk-migration/tests/stores/garden.json.zst");
+ 
+@@ -70,7 +75,7 @@ fn text(the: &str, of: &str, is: &str) -> Result<Raw> {
+ struct Garden {
+     peer: Peer<NativeSpace>,
+     session: Peer<NativeSpace, Session>,
+-    root: TempDir,
++    root: Arc<TempDir>,
+ }
+ 
+ impl Garden {
+@@ -93,6 +98,12 @@ impl Garden {
+             fs::create_dir_all(path.parent().context("a file is in a directory")?)?;
+             fs::write(path, bytes)?;
+         }
++        Self::opened(Arc::new(root)).await
++    }
++
++    /// The space at `root` as a process that starts opens it: nothing is held
++    /// in memory yet.
++    async fn opened(root: Arc<TempDir>) -> Result<Self> {
+         let base = Directory::At(root.path().to_string_lossy().into_owned());
+         let credential = OpenCredential::open("peer")
+             .at(base.clone())
+@@ -114,6 +125,18 @@ impl Garden {
+         })
+     }
+ 
++    /// The same space on another device, byte for byte.
++    async fn copy(&self) -> Result<Self> {
++        let root = tempfile::tempdir()?;
++        for (path, held) in self.stored()? {
++            let path = Path::new(&path).strip_prefix(self.root.path())?;
++            let path = root.path().join(path);
++            fs::create_dir_all(path.parent().context("a file is in a directory")?)?;
++            fs::write(path, held)?;
++        }
++        Self::opened(Arc::new(root)).await
++    }
++
+     async fn space(&self) -> Result<Repository> {
+         Ok(self
+             .peer
+@@ -687,31 +710,39 @@ async fn it_syncs_nothing_that_waits_for_its_person() -> Result<()> {
+     Ok(())
+ }
+ 
+-/// A field as 0.5 stored it.
++/// The fields `names` as 0.5 stored them.
++fn fields(names: &[String]) -> Result<Vec<Fact>> {
++    let mut said = Vec::new();
++    for name in names {
++        let of = blake3::hash(name.as_bytes()).as_bytes().to_base58();
++        let id = Value::String(format!("xyz.late.plant/{name}"));
++        for (the, is) in [
++            ("db.attribute/id", id),
++            ("db.attribute/as", Value::Entity("text:".parse()?)),
++            ("db.attribute/pick", Value::Entity("last:".parse()?)),
++        ] {
++            said.push(Fact {
++                the: the.parse()?,
++                of: format!("the:{of}").parse()?,
++                is,
++            });
++        }
++    }
++    Ok(said)
++}
++
+ fn a_field() -> Result<Vec<Fact>> {
+-    let of = "the:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy";
+-    let said = [
+-        (
+-            "db.attribute/id",
+-            Value::String("xyz.late.plant/name".into()),
+-        ),
+-        ("db.attribute/as", Value::Entity("text:".parse()?)),
+-        ("db.attribute/pick", Value::Entity("last:".parse()?)),
+-    ];
+-    let said = said.into_iter().map(|(the, is)| {
+-        Ok(Fact {
+-            the: the.parse()?,
+-            of: of.parse()?,
+-            is,
+-        })
+-    });
+-    said.collect()
++    fields(&["name".to_owned()])
+ }
+ 
+ /// [`a_field`], as a device writes it: past what checks a document.
+ async fn bring_a_field(garden: &Garden, branch: &Branch) -> Result<()> {
++    bring(garden, branch, a_field()?).await
++}
++
++async fn bring(garden: &Garden, branch: &Branch, facts: Vec<Fact>) -> Result<()> {
+     let mut brought = branch.transaction();
+-    for fact in a_field()? {
++    for fact in facts {
+         brought = brought.assert(Raw(fact));
+     }
+     let brought = brought.commit().perform(&garden.session).await?;
+@@ -743,11 +774,14 @@ async fn it_stays_open_with_what_a_peer_brings_late() -> Result<()> {
+     let pulled = main().pull(Download::MinimalRanges).perform(env).await?;
+     assert!(pulled.is_some());
+ 
+-    let report = main().migrate_once(env).await?.context("a report")?;
++    // Neither a save nor an opening looks for it.
++    assert!(!main().migration_pending(env).await?);
++    assert!(main().migrate_once(env).await?.is_none());
++    let report = main().convert_late(env).await?.context("a report")?;
+     let refused = report.entries.iter();
+     let refused = refused.filter(|entry| entry.became == Err(Kept::Unused));
+     assert_eq!(refused.count(), 1);
+-    assert!(!main().migration_pending(env).await?);
++    assert!(main().convert_late(env).await?.is_none());
+     let branch = garden.branch("main").await?;
+     let after = garden.facts(&branch, kept).await?;
+     assert_eq!(after.difference(&before).count(), 1, "{after:?}");
+@@ -770,14 +804,14 @@ async fn it_looks_again_after_an_import() -> Result<()> {
+     let reactor = garden.reactor().await?;
+     let main = || reactor.repository("garden").branch("main");
+     main().migrate_once(env).await?.context("a move")?;
+-    assert!(main().migrate_once(env).await?.is_none());
++    assert!(main().convert_late(env).await?.is_none());
+ 
+     let rows = futures_util::stream::iter(a_field()?.into_iter().map(Ok));
+     let imported = main().import(rows).perform(env).await;
+     let imported = imported.map_err(|error| anyhow::anyhow!("{error}"))?;
+     assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+ 
+-    let report = main().migrate_once(env).await?.context("a report")?;
++    let report = main().convert_late(env).await?.context("a report")?;
+     let refused = report.entries.iter();
+     let refused = refused.filter(|entry| entry.became == Err(Kept::Unused));
+     assert_eq!(refused.count(), 1);
+@@ -803,8 +837,8 @@ async fn it_saves_while_what_came_late_waits() -> Result<()> {
+         .write()
+         .insert("garden".to_owned(), Arc::new(state));
+     let main = || reactor.repository("garden").branch("main");
+-    assert!(main().migration_pending(env).await?);
+-    assert!(main().migrate_once(env).await?.is_none());
++    assert!(!main().migration_pending(env).await?);
++    assert!(main().convert_late(env).await?.is_none());
+     let save = main().transaction();
+     let save = save.assert(text("xyz.pets.pet/name", "pet:late", "Rex")?);
+     save.commit().perform(env).await?;
+@@ -814,6 +848,123 @@ async fn it_saves_while_what_came_late_waits() -> Result<()> {
+     Ok(())
+ }
+ 
++async fn save<Env>(reactor: &Reactor, name: &str, env: &Env) -> Result<()>
++where
++    Env: LoadProvider + BranchOpenProvider + SettleProvider + MoveProvider,
++{
++    let save = reactor.repository("garden").branch("main").transaction();
++    let save = save.assert(text("xyz.pets.pet/name", "pet:late", name)?);
++    save.commit().perform(env).await?;
++    Ok(())
++}
++
++/// A device that has not fetched the space's definitions saves without its
++/// server, also where a pull has just brought something. What came late is
++/// looked for once the server is there again, and set aside.
++#[tokio::test]
++async fn it_saves_offline_what_it_cannot_look_through() -> Result<()> {
++    let garden = Garden::open().await?;
++    let reactor = garden.reactor().await?;
++    let moving = reactor.repository("garden").branch("main");
++    let moved = moving.migrate_once(&garden.session).await?;
++    moved.context("a move")?;
++    // More definitions than a save reads.
++    let many: Vec<_> = (0..400).map(|at| format!("late-{at}")).collect();
++    bring(&garden, &garden.branch("main").await?, fields(&many)?).await?;
++    let garden = Garden::opened(garden.root).await?;
++    save(&garden.reactor().await?, "Max", &garden.session).await?;
++
++    let branch = garden.branch("main").await?;
++    let far = garden.branch("far").await?;
++    let head = branch.revision().context("a head")?;
++    far.reset(head).perform(&garden.session).await?;
++    bring_a_field(&garden, &far).await?;
++    let far = garden.branch("far").await?;
++    branch.set_upstream(&far).perform(&garden.session).await?;
++
++    let garden = Garden::opened(garden.root).await?;
++    let reactor = garden.reactor().await?;
++    let main = reactor.repository("garden").branch("main");
++    let pulled = main.pull(Download::MinimalRanges).perform(&garden.session);
++    pulled.await?.context("a head")?;
++
++    // Only what a save reads after that is on the device: a copy of it tells.
++    // It is read as from a remote, so that nothing is read ahead.
++    let copy = garden.copy().await?;
++    let env = Failing::cold(copy.session.clone());
++    env.slowly();
++    save(&copy.reactor().await?, "Rex", &env).await?;
++    let held = env.asked();
++    let copy = garden.copy().await?;
++    let env = Failing::cold(copy.session.clone());
++    env.slowly();
++    needed(&copy.branch("main").await?, &env).await?;
++    let asked = env.asked();
++    let missing: Vec<_> = asked.difference(&held).cloned().collect();
++    assert!(!missing.is_empty());
++
++    let garden = Garden::opened(garden.root).await?;
++    let env = Failing::cold(garden.session.clone());
++    env.slowly();
++    for node in missing {
++        env.fail(node);
++    }
++    let reactor = garden.reactor().await?;
++    let main = || reactor.repository("garden").branch("main");
++    // The row of a save's revision lies wherever its address falls, which may
++    // be in a block that is missing. The next save's falls elsewhere.
++    let mut landed = false;
++    for _ in 0..50 {
++        landed = landed || save(&reactor, "Rex", &env).await.is_ok();
++    }
++    assert!(landed);
++    assert!(!main().migration_pending(&env).await?);
++    let asked = needed(main().acquire(&env).await?.handle(), &env).await;
++    assert!(matches!(asked, Err(MigrationError::Read(_))), "{asked:?}");
++    assert!(main().convert_late(&env).await?.is_none());
++
++    env.heal();
++    // It is not asked again before a pull has reached the server.
++    assert!(main().convert_late(&env).await?.is_none());
++    main().pull(Download::MinimalRanges).perform(&env).await?;
++    let report = main().convert_late(&env).await?.context("a report")?;
++    let mut set_aside = report.entries.iter();
++    assert!(set_aside.any(|entry| entry.became == Err(Kept::Unused)));
++    let names = garden.branch("main").await?;
++    let names = garden.facts(&names, "xyz.pets.pet/name").await?;
++    assert!(names.contains(&("pet:late".to_owned(), "Rex".to_owned())));
++    Ok(())
++}
++
++/// What an opening and a save wait for before they read and write: no block of
++/// what the space defines, on a device that holds none, nor after a pull.
++#[tokio::test]
++async fn it_waits_for_no_definition() -> Result<()> {
++    let garden = Garden::open().await?;
++    let reactor = garden.reactor().await?;
++    let moving = reactor.repository("garden").branch("main");
++    let moved = moving.migrate_once(&garden.session).await?;
++    moved.context("a move")?;
++
++    let garden = Garden::opened(garden.root).await?;
++    let env = Counting::new(garden.session.clone());
++    let env = env.as_remote().on_demand().await;
++    let reactor = garden.reactor().await?;
++    let main = || reactor.repository("garden").branch("main");
++    main().acquire(&env).await?;
++    let waited = async {
++        assert!(!main().migration_pending(&env).await?);
++        main().migrate_once(&env).await
++    };
++    let (moved, waited) = env.rounds(Order::ALL[0], waited).await;
++    assert!(moved?.is_none());
++    let (found, beside) = env.rounds(Order::ALL[0], main().convert_late(&env)).await;
++    assert!(found?.is_none());
++    assert!(waited.is_empty(), "{waited:?}");
++    assert!(beside.len() > 1, "{beside:?}");
++    Ok(())
++}
++
+ /// A component a person put in by hand, which records no install, is there
+ /// after the move as this release ships it, and once.
+ #[tokio::test]
+diff --git a/rust/tonk-cli/src/site.rs b/rust/tonk-cli/src/site.rs
+index 739d2f09..146d3052 100644
+--- a/rust/tonk-cli/src/site.rs
++++ b/rust/tonk-cli/src/site.rs
+@@ -348,6 +348,8 @@ impl TonkSite {
+         // if it had been.
+         session.state.retry_migration();
+         branch.migrate_once(&self.operator).await?;
++        // Nothing runs beside a command, so it is asked here, once.
++        branch.convert_late(&self.operator).await?;
+         Ok(session)
+     }
+ 
+diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
+index a1a47b65..0ac8a030 100644
+--- a/rust/tonk-worker/src/router/query.rs
++++ b/rust/tonk-worker/src/router/query.rs
+@@ -121,27 +121,35 @@ fn request_client(request: &Request) -> Option<String> {
+ /// sync push it. A move is no commit of a route, which would say so, and a
+ /// space followed at its server is synced only when something says it changed:
+ /// it would stay as it was for everyone else until its next edit.
++///
++/// What came late to a branch of this release waits for the background sync
++/// ([`convert_late`]): nothing a person waits for waits for that.
+ pub(super) async fn move_once(
+     tonk: &crate::worker::TonkState,
+     branch: crate::reactor::BranchReference<'_>,
+ ) -> Result<Option<dialog_reactor::Report>, ReactorError> {
+     let moved = branch.migrate_once(&tonk.operator).await?;
+     if moved.is_some() {
+-        let repository = branch.repository;
+-        let key = match repository.is_profile() {
+-            false => Some(repository.name().to_owned()),
+-            true => super::account_state::require_ready_account_state(tonk)
+-                .await
+-                .ok()
+-                .map(|account| account.key),
+-        };
+-        if let Some(key) = key {
+-            tonk.sync_queue.mark_dirty(&key, super::sync::now_millis());
+-        }
++        send(tonk, branch).await;
+     }
+     Ok(moved)
+ }
+ 
++/// Have the background sync push what a move wrote on `branch`.
++async fn send(tonk: &crate::worker::TonkState, branch: crate::reactor::BranchReference<'_>) {
++    let repository = branch.repository;
++    let key = match repository.is_profile() {
++        false => Some(repository.name().to_owned()),
++        true => super::account_state::require_ready_account_state(tonk)
++            .await
++            .ok()
++            .map(|account| account.key),
++    };
++    if let Some(key) = key {
++        tonk.sync_queue.mark_dirty(&key, super::sync::now_millis());
++    }
++}
++
+ /// Move what an earlier release stored on `branch` to the shape this one
+ /// reads and writes, the first time this worker opens the branch (see
+ /// [`crate::reactor::BranchReference::migrate_once`]). What moved is logged;
+@@ -152,36 +160,12 @@ pub(super) async fn migrate_while_opening(
+     branch: crate::reactor::BranchReference<'_>,
+ ) -> Result<(), ReactorError> {
+     match move_once(tonk, branch).await {
+-        Ok(Some(upgraded)) => {
+-            let name = branch.repository.name();
+-            let rules = &upgraded.migrated.rules;
+-            tonk_common::log!(
+-                "moved '{name}' to this release: {} of its own definitions converted, \
+-                 {} rule(s) installed again",
+-                upgraded
+-                    .entries
+-                    .iter()
+-                    .filter(|entry| entry.became.is_ok())
+-                    .count(),
+-                rules.reinstalled.len()
+-            );
+-            for entry in &upgraded.entries {
+-                if let Err(kept) = &entry.became {
+-                    tonk_common::log!("{:?} on '{name}' is kept as it was: {kept:?}", entry.of);
+-                }
+-            }
+-            for (rule, reasons) in &rules.unmapped {
+-                tonk_common::log!(
+-                    "rule {rule} on '{name}' answers nothing until it is written again: \
+-                     {reasons:?}"
+-                );
+-            }
+-            for rule in &rules.undecodable {
+-                tonk_common::log!("rule {rule} on '{name}' does not read and answers nothing");
++        Ok(moved) => {
++            if let Some(moved) = moved {
++                log_moved(branch.repository.name(), &moved);
+             }
+             Ok(())
+         }
+-        Ok(None) => Ok(()),
+         Err(error) if is_absence(&error) => Ok(()),
+         Err(error) => {
+             tonk_common::log!("upgrade on '{}' failed: {error}", branch.repository.name());
+@@ -190,6 +174,57 @@ pub(super) async fn migrate_while_opening(
+     }
+ }
+ 
++/// Say what became of what an earlier release wrote in the space `name`.
++fn log_moved(name: &str, moved: &dialog_reactor::Report) {
++    let rules = &moved.migrated.rules;
++    let converted = moved.entries.iter().filter(|entry| entry.became.is_ok());
++    tonk_common::log!(
++        "moved '{name}' to this release: {} of its own definitions converted, \
++         {} rule(s) installed again",
++        converted.count(),
++        rules.reinstalled.len()
++    );
++    for entry in &moved.entries {
++        if let Err(kept) = &entry.became {
++            tonk_common::log!("{:?} on '{name}' is kept as it was: {kept:?}", entry.of);
++        }
++    }
++    for (rule, reasons) in &rules.unmapped {
++        tonk_common::log!(
++            "rule {rule} on '{name}' answers nothing until it is written again: \
++             {reasons:?}"
++        );
++    }
++    for rule in &rules.undecodable {
++        tonk_common::log!("rule {rule} on '{name}' does not read and answers nothing");
++    }
++}
++
++/// Convert what an earlier release wrote and something brought late to the
++/// branches that are open ([`crate::reactor::BranchReference::convert_late`]).
++/// The background sync runs it, so nothing a person waits for waits for it but
++/// an import, which can bring some itself.
++pub(super) async fn convert_late(tonk: &crate::worker::TonkState) {
++    let mut converted = false;
++    for (repo, name) in tonk.reactor.unlooked() {
++        let branch = tonk.reactor.repository(&repo).branch(&name);
++        match branch.convert_late(&tonk.operator).await {
++            Ok(Some(moved)) => {
++                log_moved(&repo, &moved);
++                send(tonk, branch).await;
++                converted = true;
++            }
++            Ok(None) => {}
++            Err(error) => {
++                tonk_common::log!("what came late to '{repo}' was not looked at: {error}");
++            }
++        }
++    }
++    if converted {
++        tonk.reactor.run_scheduled_polls(&tonk.operator).await;
++    }
++}
++
+ /// The control frame a stream opens with while its branch is being moved
+ /// to this release's storage format. The host hands it to the page as a
+ /// notice; the rows follow when the move is done.
+@@ -888,6 +923,76 @@ mod tests {
+         );
+     }
+ 
++    /// A definition of an earlier release that lies in a branch of this one
++    /// keeps nobody waiting: the branch opens at once, and what became of the
++    /// definition is recorded by the next background sync.
++    ///
++    /// Native only, as its fixture is. The worker in a browser runs the same
++    /// code.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    #[dialog_common::test]
++    async fn an_opening_leaves_what_came_late_to_the_next_sync() {
++        use dialog_corpus::{Cardinality, Fact, Relation, Selector, Statement, Update, Value};
++        use futures_util::TryStreamExt as _;
++
++        struct Raw(Fact);
++        impl Statement for Raw {
++            fn assert(self, update: &mut impl Update) {
++                update.associate(self.0.the, self.0.of, self.0.is, Cardinality::One);
++            }
++            fn retract(self, update: &mut impl Update) {
++                update.dissociate(self.0.the, self.0.of, self.0.is);
++            }
++        }
++
++        let state = crate::router::command::tests::native::test_state().await;
++        let tonk = state.read().await;
++        let branch = tonk.reactor.profile_repository().branch("late");
++        let session = branch.acquire(&tonk.operator).await.expect("it opens");
++        let handle = session.handle().clone();
++        let mut brought = handle.transaction();
++        for (the, is) in [
++            (
++                "db.attribute/id",
++                Value::String("xyz.late.plant/name".into()),
++            ),
++            (
++                "db.attribute/as",
++                Value::Entity("text:".parse().expect("an address")),
++            ),
++            (
++                "db.attribute/pick",
++                Value::Entity("last:".parse().expect("an address")),
++            ),
++        ] {
++            brought = brought.assert(Raw(Fact {
++                the: the.parse().expect("a relation"),
++                of: "the:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy"
++                    .parse()
++                    .expect("an address"),
++                is,
++            }));
++        }
++        let brought = brought.commit().perform(&tonk.operator).await;
++        let published = brought.expect("it commits").publish();
++        published.perform(&tonk.operator).await.expect("it lands");
++
++        let kept = async || {
++            handle.refresh(&tonk.operator).await.expect("it refreshes");
++            let kept: Relation = "xyz.tonk.migration/kept".parse().expect("a relation");
++            let kept = handle.claims().select(Selector::new().the(kept)).to_owned();
++            let kept = kept.perform(&tonk.operator).await.expect("it reads");
++            let kept: Vec<Fact> = kept.try_collect().await.expect("it reads");
++            kept.len()
++        };
++        migrate_while_opening(&tonk, branch)
++            .await
++            .expect("the branch opens");
++        assert_eq!(kept().await, 0, "the opening waited for what came late");
++        crate::router::drain_sync(&state).await;
++        assert_eq!(kept().await, 1);
++    }
++
+     /// The first read of a branch laid out the way an earlier dialog release
+     /// wrote moves its storage; a second read finds it moved and moves
+     /// nothing. What such a release stored that dialog no longer commits,
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 8cc408bb..cdc9144c 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -4802,6 +4802,12 @@ pub(super) async fn install_seed(
+     if behind().await?.is_none() {
+         return Ok(false);
+     }
++    // A library of an earlier release that came late is among what is behind.
++    // The move takes it back, so it goes first.
++    let content = tonk.reactor.repository(key).branch(CONTENT_BRANCH);
++    if let Err(error) = content.convert_late(&tonk.operator).await {
++        log!("seed upgrade: what came late to '{key}' was not looked at: {error}");
++    }
+     let install = install_claims_for(tonk, &source, &library).await?;
+     let subject = space_entity(key)?;
+ 
+diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
+index 0f9c3b00..de05966e 100644
+--- a/rust/tonk-worker/src/router/sync.rs
++++ b/rust/tonk-worker/src/router/sync.rs
+@@ -2165,6 +2165,15 @@ pub async fn drain_sync(state: &AppState) {
+     if swaps.begun() != began {
+         return;
+     }
++    let late = async {
++        // A clone, not a guard: the definitions can come over the network.
++        let tonk = state.read().await.clone();
++        super::query::convert_late(&tonk).await;
++    };
++    if unless_swapped(state, late).await.is_none() {
++        log!("drain_sync: what came late gave way to a profile switch");
++        return;
++    }
+ 
+     // The account rides profile main, which no repository — and so no
+     // reactor entry — represents in the pull population above. Sweep it
+diff --git a/rust/tonk-worker/src/router/transfer.rs b/rust/tonk-worker/src/router/transfer.rs
+index a8425649..fb63c7ee 100644
+--- a/rust/tonk-worker/src/router/transfer.rs
++++ b/rust/tonk-worker/src/router/transfer.rs
+@@ -330,6 +330,11 @@ pub async fn import(
+         )));
+     }
+ 
++    // What an earlier release wrote among it is converted here, before a sync
++    // sends it: a device that got it as it was would convert it as well, and
++    // bring back what a person takes away here meanwhile.
++    super::query::convert_late(&tonk_state).await;
++
+     // Announce the moved head on the branch channel so subscribed
+     // UIs refresh their revision/sync badges, the same as
+     // `evaluate`. The reactor already re-polled SSE subscriptions.
+@@ -398,6 +403,26 @@ mod earlier_export_tests {
+         let taken = import(State(state.clone()), Path(path()), converted.into()).await;
+         assert!(taken.expect("it is taken").0.revision.is_some());
+         assert!(rows(&state, &path()).await > before);
++
++        // What a person's own definition of 0.5 became is recorded by the time
++        // the import answers, before a sync can send the rows as they came.
++        let own = "the:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy";
++        let csv = format!(
++            "the,of,as,is,cause\n\
++             db.attribute/id,{own},text,xyz.late.plant/name,\n\
++             db.attribute/as,{own},entity,text:,\n\
++             db.attribute/pick,{own},entity,last:,\n\
++             xyz.tonk.migration/ran,tonk:migration,text,0.6,\n"
++        );
++        let taken = import(State(state.clone()), Path(path()), csv.into()).await;
++        assert!(taken.expect("it is taken").0.revision.is_some());
++        let state = state.read().await;
++        let at = path();
++        let branch = state.reactor.repository(&at.repo).branch(&at.branch);
++        let csv = export_branch_csv(&state, branch).await;
++        let csv = csv.expect("the branch exports");
++        let kept = |line: &&str| line.starts_with("xyz.tonk.migration/kept") && line.contains(own);
++        assert_eq!(csv.lines().filter(kept).count(), 1, "{csv}");
+     }
+ }
+ 
+-- 
+2.43.0
+
