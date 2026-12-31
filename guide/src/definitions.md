@@ -54,6 +54,18 @@ The third concept is of a **command**, which nothing in the concept shows. A com
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
+A rule may deduce several facts. Each has a `deduce` of its own, or one `deduce` names several relations of an entity, as any fact may. These two are the same:
+
+```clojure
+(rule (deduce (?item :grocery/urgent true)) (deduce (?item :grocery/label "party"))
+  (?item :grocery/tag* "party"))
+
+(rule (deduce (?item :grocery/urgent true :grocery/label "party"))
+  (?item :grocery/tag* "party"))
+```
+
+Dialog stores either as two rules, one for each fact.
+
 The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.

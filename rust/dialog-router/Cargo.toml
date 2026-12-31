@@ -26,6 +26,15 @@ dialog-repository = { workspace = true, features = ["helpers"] }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 wasm-bindgen-test = { workspace = true }
 
+# The replica whose round trips are counted, natively only: its remote is a
+# folder.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+dialog-credentials = { workspace = true }
+dialog-effects = { workspace = true }
+dialog-remote-fs = { workspace = true, features = ["helpers"] }
+dialog-varsig = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "test-util"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
