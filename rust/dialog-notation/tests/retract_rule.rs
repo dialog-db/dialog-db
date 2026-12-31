@@ -860,56 +860,6 @@ async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
     Ok(())
 }
 
-/// The name of a concept written in full is no relation once its last rule is retracted, as to a
-/// session that never read it: a write through it is refused, `Undeclared`,
-/// so a claim of its attribute is taken (#1180, #1355).
-#[dialog_common::test]
-async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
-    let (operator, peer) = test_session_with_peer().await;
-    let repo = test_repo(&operator, &peer).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    let mut analyzer = Analyzer::new()?;
-    submit(
-        &mut analyzer,
-        &branch,
-        &operator,
-        "(concept :c/k :the xyz.c/k :as natural)
-         (assert (c:1 :c/k 1))
-         (rule (deduce (?t :demo.k/a {:x ?x})) (?t :c/k ?x))",
-    )
-    .await?;
-    let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
-    submit(
-        &mut analyzer,
-        &branch,
-        &operator,
-        &format!("(uninstall {rule})"),
-    )
-    .await?;
-    let before = branch.revision();
-    let refused = submit(
-        &mut analyzer,
-        &branch,
-        &operator,
-        "(assert (c:2 :demo.k/a {:x 2}))",
-    )
-    .await;
-    assert!(
-        matches!(&refused, Err(ApplyError::Refused(found))
-            if matches!(found.refusal, Some(dialog_notation::Error::Undeclared(..)))),
-        "{refused:?}"
-    );
-    assert_eq!(branch.revision(), before);
-    submit(
-        &mut analyzer,
-        &branch,
-        &operator,
-        "(concept :k/a :the demo.k/a :as {:x natural}) (assert (c:2 :k/a {:x 2}))",
-    )
-    .await?;
-    Ok(())
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
@@ -925,15 +875,12 @@ const KEPT: &str = r#"
     (concept :o/v :the xyz.o/v :as any)
     (assert (x:1 :c/k "a")) (assert (x:1 :c/n 3)) (assert (x:1 :c/any "z"))
     (assert (x:2 :c/k "b"))"#;
-/// A concept written in full, which no claim is written for.
-const W: &str = "(rule (deduce (?x :demo.k/w {:m ?v})) (?x :c/k ?v))";
-
 /// A view, whose claim is always its own.
 const VIEW: &str = "(view/html (?x :k/w [:p ?v]) (?x :c/k ?v))";
 
 /// An analyzer that read `texts`, each taken with no warning.
 fn having(texts: &[&str]) -> Result<Analyzer> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     for text in texts {
         let checked = landed(&mut analyzer, text);
         assert!(checked.diagnostics().is_empty(), "{text}: {checked:?}");
@@ -949,54 +896,11 @@ fn retraction(definition: &str) -> Result<String> {
         .iter()
         .find_map(|step| match step {
             Step::Deduce(rule) => Some(rule.this()),
+            Step::Shaped(view) => view.stored.last().map(|rule| rule.this()),
             _ => None,
         })
         .expect("a rule");
     Ok(format!("(uninstall {rule})"))
-}
-
-/// A text that retracts a concept's last definition and uses the concept is
-/// refused as the two are in two texts, `Undeclared`, in either order, by
-/// `check` and `check_forms`, unless it defines or claims the name anew.
-#[dialog_common::test]
-fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
-    let retract = retraction(W)?;
-    for used in [
-        "(rule (deduce (?x :o/v* true)) (?x :c/n _) (unless (?x :demo.k/w _)))",
-        "(rule (deduce (?x :o/v* ?v)) (?x :demo.k/w {:m ?v}))",
-        "(rule (deduce (?x :demo.k/b {:m ?v})) (?x :demo.k/w {:m ?v}))",
-        "(select (?x :demo.k/w ?v))",
-        r#"(assert (x:9 :demo.k/w {:m "c"}))"#,
-    ] {
-        for text in [format!("{retract} {used}"), format!("{used} {retract}")] {
-            let mut analyzer = having(&[KEPT, W])?;
-            let forms = check_forms(&analyzer, &text);
-            for checked in [landed(&mut analyzer, &text), forms] {
-                let refusals: Vec<_> = checked.refusals().collect();
-                assert!(
-                    matches!(&refusals[..], [one] if matches!(one.refusal, Some(Error::Undeclared(..)))),
-                    "{text}: {refusals:?}"
-                );
-            }
-            // Refused whole, it retracted nothing.
-            let read = landed(&mut analyzer, "(select (?x :demo.k/w {:m ?v}))");
-            assert!(read.refusals().next().is_none(), "{text}: {read:?}");
-        }
-    }
-    for anew in [
-        W.to_string(),
-        format!("(concept :k/w :the demo.k/w :as {{:m text}}) {W}"),
-    ] {
-        for text in [
-            format!("{retract} {anew} (select (?x :demo.k/w {{:m ?v}}))"),
-            format!("{retract} (select (?x :demo.k/w {{:m ?v}})) {anew}"),
-        ] {
-            let mut analyzer = having(&[KEPT, W])?;
-            let checked = landed(&mut analyzer, &text);
-            assert!(checked.refusals().next().is_none(), "{text}: {checked:?}");
-        }
-    }
-    Ok(())
 }
 
 /// A claim that a read of a view fits too is refused: one that shares its
@@ -1065,95 +969,37 @@ async fn it_refuses_a_view_and_a_claim_that_share_a_member_in_either_order() -> 
     Ok(())
 }
 
-/// A retraction that leaves a rule kept before reading nothing says so, at
-/// the retraction: no definition of the concept is left, or none left has
-/// the member the rule reads.
-/// It says nothing where the rule reads on.
+/// A rule defined and retracted in one text stands, as a fact does, in
+/// whatever order, whether the branch held it before, and the text is told so.
+/// What uses it is taken wherever it is written.
 #[dialog_common::test]
-fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
-    const BOTH: &str = "(rule (deduce (?x :demo.k/w {:m ?v :n ?v})) (?x :c/any ?v))";
-    const READS_M: &str = "(rule (deduce (?x :o/v* ?v)) (?x :demo.k/w {:m ?v}))";
-    const READS_N: &str = "(rule (deduce (?x :o/v* ?v)) (?x :demo.k/w {:n ?v}))";
-    const MAY_N: &str = "(rule (deduce (?x :o/v* ?v)) (?x :demo.k/w {:m ?v :n (option ?n)}))";
-    for (definition, reader, anew, warned) in [
-        (W, READS_M, "", true),
-        (W, READS_M, W, false),
-        (BOTH, READS_N, W, true),
-        (BOTH, READS_M, W, false),
-        (BOTH, MAY_N, W, false),
-        (W, READS_M, BOTH, false),
-    ] {
-        let retract = retraction(definition)?;
-        let mut texts = vec![format!("{retract} {anew}"), format!("{anew} {retract}")];
-        if anew == definition {
-            // Written last, the retraction takes it away.
-            texts.pop();
-        }
-        for text in texts {
-            let mut analyzer = having(&[KEPT, definition])?;
-            assert!(landed(&mut analyzer, reader).refusals().next().is_none());
-            let forms = check_forms(&analyzer, &text);
-            for checked in [landed(&mut analyzer, &text), forms] {
-                assert!(checked.refusals().next().is_none(), "{text}: {checked:?}");
-                let said: Vec<String> = checked
-                    .diagnostics()
-                    .iter()
-                    .map(|diagnostic| diagnostic.message.clone())
-                    .filter(|message| message.contains("a rule of :o/v reads of :demo.k/w"))
-                    .collect();
-                assert_eq!(
-                    said.len(),
-                    usize::from(warned),
-                    "{reader} {text}: {checked:?}"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Of a rule defined and retracted in one text the later stands, as of a
-/// fact, whether the branch held it before. What uses it is held to that
-/// wherever it is written: taken where the definition is the later, and
-/// refused, `Undeclared`, where the retraction is, with nothing written.
-#[dialog_common::test]
-async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
-    const READER: &str = "(rule (deduce (?x :o/v* ?v)) (?x :demo.k/w {:m ?v}))";
-    const ROWS: [&str; 2] = ["(x:1 :o/v* \"a\")", "(x:2 :o/v* \"b\")"];
-    const READ: &str = "(select (?x :demo.k/w {:m ?v}))";
-    let retract = retraction(W)?;
+async fn it_keeps_a_rule_its_text_defines_and_retracts() -> Result<()> {
+    const READER: &str = "(rule (deduce (?x :o/v* ?v)) (?x :k/w {:html ?v}))";
+    const ROWS: [&str; 2] = ["(x:1 :o/v* [:p \"a\"])", "(x:2 :o/v* [:p \"b\"])"];
+    const READ: &str = "(select (?x :k/w {:html ?v}))";
+    let retract = retraction(VIEW)?;
     let r = retract.as_str();
     for held in [false, true] {
         let open = async || -> Result<session::Notebook> {
             let mut notebook = session::Notebook::open().await?;
             notebook.submit(KEPT).await?;
             if held {
-                notebook.submit(W).await?;
+                notebook.submit(VIEW).await?;
             }
             Ok(notebook)
         };
-        for (forms, stands) in [
-            (&[r, W][..], true),
-            (&[W, r, W], true),
-            (&[W, r], false),
-            (&[r, W, r], false),
-        ] {
+        for forms in [&[r, VIEW][..], &[VIEW, r, VIEW], &[VIEW, r], &[r, VIEW, r]] {
             let text = forms.join(" ");
             let mut notebook = open().await?;
-            let before = notebook.branch.revision();
-            // The first `uninstall` finds what was in force before, or what a
-            // form before it writes.
-            let applies = held || forms[0] == W;
-            let submitted = notebook.submit(&text).await;
-            assert_eq!(submitted.is_ok(), applies, "{text}, held before: {held}");
-            if !applies {
-                let refused = format!("{:?}", submitted.expect_err("refused"));
-                assert!(refused.contains("no definition in force"), "{refused}");
-                assert_eq!(notebook.branch.revision(), before, "{text}");
-            }
+            let (_, said) = notebook.submit(&text).await?;
+            assert!(
+                said.iter()
+                    .any(|said| said.message.contains("the same text defines it")),
+                "{text}, held before: {held}: {said:?}"
+            );
             // The branch holds the rule or not, whatever the analyzer says.
             let rule = r.trim_start_matches("(uninstall ").trim_end_matches(')');
-            let mut asking = Analyzer::new()?;
+            let mut asking = Analyzer::new()?.with_policies(dialog_html::policies());
             let checked = check(
                 &asking,
                 &format!(
@@ -1167,13 +1013,8 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
             for form in applied.answers.forms {
                 rows += form.answered?.len();
             }
-            let there = match applies {
-                true => stands,
-                false => held,
-            };
-            assert_eq!(rows, usize::from(there), "{text}, held before: {held}");
-            assert_eq!(notebook.submit(READ).await.is_ok(), there, "{text}");
-            let stands_after = applies && stands;
+            assert_eq!(rows, 1, "{text}, held before: {held}");
+            notebook.submit(READ).await?;
             // A use of it, in every place.
             for at in 0..=forms.len() {
                 let mut with = forms.to_vec();
@@ -1181,35 +1022,18 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
                 let text = with.join(" ");
                 let mut analyzer = having(&[KEPT])?;
                 if held {
-                    landed(&mut analyzer, W);
+                    landed(&mut analyzer, VIEW);
                 }
                 let apart = check_forms(&analyzer, &text);
                 for checked in [landed(&mut analyzer, &text), apart] {
-                    let refusals: Vec<_> =
-                        checked.refusals().map(|refusal| &refusal.refusal).collect();
-                    match stands {
-                        true => assert!(refusals.is_empty(), "{text}: {refusals:?}"),
-                        false => assert!(
-                            matches!(&refusals[..], [Some(Error::Undeclared(..))]),
-                            "{text}: {refusals:?}"
-                        ),
-                    }
+                    let refusals: Vec<_> = checked.refusals().collect();
+                    assert!(refusals.is_empty(), "{text}: {refusals:?}");
                 }
                 let mut notebook = open().await?;
-                let before = notebook.branch.revision();
-                let submitted = notebook.submit(&text).await;
-                assert_eq!(
-                    submitted.is_ok(),
-                    stands_after,
-                    "{text}, held before: {held}"
-                );
-                if stands_after {
-                    let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
-                    rows.sort();
-                    assert_eq!(rows, ROWS, "{text}, held before: {held}");
-                } else {
-                    assert_eq!(notebook.branch.revision(), before, "{text}");
-                }
+                notebook.submit(&text).await?;
+                let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+                rows.sort();
+                assert_eq!(rows, ROWS, "{text}, held before: {held}");
             }
         }
     }
@@ -1217,21 +1041,18 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
 }
 
 /// A form may stand for several rules: a text that writes one and retracts
-/// one of its rules alone is refused, `RetractedPart`, naming the rule and
-/// what it derives, and nothing of it is written; form by form the
-/// retraction alone is. Retracted in a text after it, that rule goes and
-/// the other stays, and one text may retract them all.
+/// one of its rules, or each of them, keeps them all. Retracted in a text
+/// after it, one goes and the other stays.
 #[dialog_common::test]
-async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Result<()> {
+async fn it_keeps_every_rule_of_a_form_its_text_writes() -> Result<()> {
     const BOTH: &str = "(deduce {:when #{(?form :syntax-form `(app/both ?a ?b))}
                                  :assert #{(?form :syntax-expansion* `(rule (deduce (?t ?a {:m ?y})) (?t :c/k ?y)))
                                            (?form :syntax-expansion* `(rule (deduce (?t ?b {:m ?y})) (?t :c/k ?y)))}})";
-    const FORM: &str = "(app/both :demo.k/w :demo.k/z)";
-    const READS: [&str; 2] = [
-        "(select (?x :demo.k/w {:m ?v}))",
-        "(select (?x :demo.k/z {:m ?v}))",
-    ];
-    let analyzer = having(&[KEPT])?;
+    const FORM: &str = "(app/both :k/w :k/z)";
+    const READS: [&str; 2] = ["(select (?x :k/w {:m ?v}))", "(select (?x :k/z {:m ?v}))"];
+    const DECLARED: &str =
+        "(concept :k/w :the demo.k/w :as {:m any}) (concept :k/z :the demo.k/z :as {:m any})";
+    let analyzer = having(&[KEPT, DECLARED])?;
     let rules: Vec<_> = driven::check(&analyzer, &format!("{BOTH} {FORM}"))
         .await?
         .steps()
@@ -1246,73 +1067,59 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
         .collect();
     assert_eq!(rules.len(), 2);
     let w = rules.iter().find(|(_, of)| of.ends_with("k/w"));
-    let (rule, relation) = w.expect("the rule of :k/w");
+    let (rule, _) = w.expect("the rule of :k/w");
     let retract = format!("(uninstall {rule})");
     let open = async || -> Result<session::Notebook> {
         let mut notebook = session::Notebook::open().await?;
         notebook.submit(KEPT).await?;
+        notebook.submit(DECLARED).await?;
         notebook.submit(BOTH).await?;
         Ok(notebook)
     };
-    for uses in ["", READS[0], READS[1]] {
-        let text = format!("{FORM} {uses} {retract}");
-        let whole = driven::check(&analyzer, &format!("{BOTH} {text}")).await?;
-        let apart = driven::check_forms(&analyzer, &format!("{BOTH} {text}")).await?;
-        for checked in [&whole, &apart] {
-            let refusals: Vec<_> = checked.refusals().map(|refusal| &refusal.refusal).collect();
-            assert!(
-                matches!(&refusals[..], [Some(Error::RetractedPart(named, of))]
-                    if named == rule && of == relation),
-                "{text}: {refusals:?}"
-            );
-        }
-        assert!(whole.steps().is_empty());
-        assert!(
-            !apart
-                .steps()
-                .iter()
-                .any(|step| matches!(step, Step::Unrule(_)))
-        );
-        let mut notebook = open().await?;
-        let before = notebook.branch.revision();
-        assert!(notebook.submit(&text).await.is_err());
-        assert_eq!(notebook.branch.revision(), before, "{text}");
-    }
-    let mut notebook = open().await?;
-    notebook.submit(FORM).await?;
-    notebook.submit(&retract).await?;
-    assert!(notebook.submit(READS[0]).await.is_err());
-    assert_eq!(notebook.submit(READS[1]).await?.0.len(), 2);
     let every: String = rules
         .iter()
         .map(|(rule, _)| format!(" (uninstall {rule})"))
         .collect();
-    let mut notebook = open().await?;
-    notebook.submit(&format!("{FORM}{every}")).await?;
-    for read in READS {
-        assert!(notebook.submit(read).await.is_err());
+    for gone in [&retract, &every] {
+        for text in [format!("{FORM} {gone}"), format!("{gone} {FORM}")] {
+            let apart = driven::check_forms(&analyzer, &format!("{BOTH} {text}")).await?;
+            assert_eq!(apart.refusals().count(), 0, "{text}");
+            let mut notebook = open().await?;
+            notebook.submit(&text).await?;
+            for read in READS {
+                assert_eq!(notebook.submit(read).await?.0.len(), 2, "{text}");
+            }
+        }
     }
+    let mut notebook = open().await?;
+    notebook.submit(FORM).await?;
+    notebook.submit(&retract).await?;
+    assert!(notebook.submit(READS[0]).await?.0.is_empty());
+    assert_eq!(notebook.submit(READS[1]).await?.0.len(), 2);
     Ok(())
 }
 
-/// Of a fact asserted and retracted in one text the later stands.
+/// A fact asserted and retracted in one text stands, in either order, and the
+/// text is told so.
 #[dialog_common::test]
-async fn it_leaves_the_later_of_a_fact_asserted_and_retracted() -> Result<()> {
+async fn it_keeps_a_fact_its_text_asserts_and_retracts() -> Result<()> {
     const ASSERT: &str = r#"(assert (x:9 :c/k "f"))"#;
     const RETRACT: &str = r#"(retract (x:9 :c/k "f"))"#;
     for held in [false, true] {
-        for (text, rows) in [
-            (format!("{ASSERT} {RETRACT}"), 0),
-            (format!("{RETRACT} {ASSERT}"), 1),
-        ] {
+        for text in [format!("{ASSERT} {RETRACT}"), format!("{RETRACT} {ASSERT}")] {
             let mut notebook = session::Notebook::open().await?;
             notebook.submit(KEPT).await?;
             if held {
                 notebook.submit(ASSERT).await?;
             }
-            notebook.submit(&text).await?;
+            let (_, said) = notebook.submit(&text).await?;
+            assert!(
+                said.iter()
+                    .any(|said| said.message.contains("the same text asserts it")),
+                "{text}: {said:?}"
+            );
             let found = notebook.submit("(select (x:9 :c/k ?v))").await?.0;
-            assert_eq!(found.len(), rows, "{text}, held before: {held}");
+            assert_eq!(found.len(), 1, "{text}, held before: {held}");
         }
     }
     Ok(())
@@ -1351,7 +1158,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         submit(&mut analyzer, &branch, &operator, CONCEPTS).await?;
         for name in [":k/w*", ":k/w", ":todo/title", ":k/none"] {
             let checked = check(&analyzer, &format!("(uninstall {name})"));
@@ -1400,5 +1207,134 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         }
     }
     assert_eq!(told[0], told[1], "one order, however the definitions came");
+    Ok(())
+}
+
+/// A text that retracts a view's last definition and uses the view is
+/// refused as the two are in two texts, `Undeclared`, in either order, by
+/// `check` and `check_forms`, unless it defines or claims the name anew.
+#[dialog_common::test]
+fn it_refuses_a_use_of_a_view_its_own_text_retracts() -> Result<()> {
+    let retract = retraction(VIEW)?;
+    for used in [
+        "(rule (deduce (?x :o/v* true)) (?x :c/n _) (unless (?x :k/w _)))",
+        "(rule (deduce (?x :o/v* ?v)) (?x :k/w {:html ?v}))",
+        "(view/html (?x :k/b [:p ?v]) (?x :k/w {:html ?v}))",
+        "(select (?x :k/w ?v))",
+        r#"(assert (x:9 :k/w {:html "c"}))"#,
+    ] {
+        for text in [format!("{retract} {used}"), format!("{used} {retract}")] {
+            let mut analyzer = having(&[KEPT, VIEW])?;
+            let forms = check_forms(&analyzer, &text);
+            for checked in [landed(&mut analyzer, &text), forms] {
+                let refusals: Vec<_> = checked.refusals().collect();
+                assert!(
+                    matches!(&refusals[..], [one] if matches!(one.refusal, Some(Error::Undeclared(..)))),
+                    "{text}: {refusals:?}"
+                );
+            }
+            // Refused whole, it retracted nothing.
+            let read = landed(&mut analyzer, "(select (?x :k/w {:html ?v}))");
+            assert!(read.refusals().next().is_none(), "{text}: {read:?}");
+        }
+    }
+    for anew in [VIEW.to_string()] {
+        for text in [
+            format!("{retract} {anew} (select (?x :k/w {{:html ?v}}))"),
+            format!("{retract} (select (?x :k/w {{:html ?v}})) {anew}"),
+        ] {
+            let mut analyzer = having(&[KEPT, VIEW])?;
+            let checked = landed(&mut analyzer, &text);
+            assert!(checked.refusals().next().is_none(), "{text}: {checked:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A retraction that leaves a rule kept before reading nothing says so, at
+/// the retraction: no definition of the view is left. It says nothing
+/// where the rule reads on.
+#[dialog_common::test]
+fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
+    const READS_M: &str = "(rule (deduce (?x :o/v* ?v)) (?x :k/w {:html ?v}))";
+    for (definition, reader, anew, warned) in
+        [(VIEW, READS_M, "", true), (VIEW, READS_M, VIEW, false)]
+    {
+        let retract = retraction(definition)?;
+        let mut texts = vec![format!("{retract} {anew}"), format!("{anew} {retract}")];
+        if anew == definition {
+            // Written last, the retraction takes it away.
+            texts.pop();
+        }
+        for text in texts {
+            let mut analyzer = having(&[KEPT, definition])?;
+            assert!(landed(&mut analyzer, reader).refusals().next().is_none());
+            let forms = check_forms(&analyzer, &text);
+            for checked in [landed(&mut analyzer, &text), forms] {
+                assert!(checked.refusals().next().is_none(), "{text}: {checked:?}");
+                let said: Vec<String> = checked
+                    .diagnostics()
+                    .iter()
+                    .map(|diagnostic| diagnostic.message.clone())
+                    .filter(|message| message.contains("a rule of :o/v reads of :k/w"))
+                    .collect();
+                assert_eq!(
+                    said.len(),
+                    usize::from(warned),
+                    "{reader} {text}: {checked:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The name of a view is no relation once its last rule is retracted, as to a
+/// session that never read it: a write through it is refused, `Undeclared`,
+/// so a claim of its attribute is taken (#1180, #1355).
+#[dialog_common::test]
+async fn it_takes_a_claim_of_a_retracted_views_name() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(concept :c/k :the xyz.c/k :as natural)
+         (assert (c:1 :c/k 1))
+         (view/html (?t :k/a [:p ?x]) (?t :c/k ?x))",
+    )
+    .await?;
+    let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("(uninstall {rule})"),
+    )
+    .await?;
+    let before = branch.revision();
+    let refused = submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(assert (c:2 :k/a {:html 2}))",
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(ApplyError::Refused(found))
+            if matches!(found.refusal, Some(dialog_notation::Error::Undeclared(..)))),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), before);
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(concept :k/a :the demo.k/a :as {:x natural}) (assert (c:2 :k/a {:x 2}))",
+    )
+    .await?;
     Ok(())
 }

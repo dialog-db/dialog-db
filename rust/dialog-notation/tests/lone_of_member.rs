@@ -42,7 +42,9 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Result<Error> {
 #[dialog_common::test]
 async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
     let mut notebook = declared("(concept :app/sum :the demo.app/sum :as {:of integer})").await?;
-    notebook.submit("(assert (:app/sum {:of 3}))").await?;
+    notebook
+        .submit("(assert (:app/sum {:of 3} :in :memory))")
+        .await?;
     notebook.submit("(assert (t:1 :app/sum {:of 4}))").await?;
     assert_eq!(
         values(&mut notebook, ":app/sum").await?,
@@ -50,7 +52,10 @@ async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
     );
     let (rows, _) = notebook.submit("(select (?e :app/sum {:of ?v}))").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
-    for bare in ["(assert (:app/sum 3))", "(assert (t:1 :app/sum 3))"] {
+    for bare in [
+        "(assert (:app/sum 3 :in :memory))",
+        "(assert (t:1 :app/sum 3))",
+    ] {
         let error = refused(&mut notebook, bare).await?;
         assert!(
             matches!(&error, Error::Refused(said) if said.contains("3 where a record, ")),
@@ -64,7 +69,7 @@ async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_record_where_its_member_would_stand() -> Result<()> {
     let mut notebook = declared("(concept :app/sum :the demo.app/sum :as integer)").await?;
-    let error = refused(&mut notebook, "(assert (:app/sum {:of 3}))").await?;
+    let error = refused(&mut notebook, "(assert (:app/sum {:of 3} :in :memory))").await?;
     assert!(
         matches!(&error, Error::Refused(said) if said.contains("{:of 3} where integer stands")),
         "{error:?}"
@@ -79,7 +84,7 @@ async fn it_tells_the_record_from_its_member() -> Result<()> {
     let mut notebook = declared("(concept :app/sum :the demo.app/sum :as any)").await?;
     for value in ["{:of 4}", "4", "{:of {:of 1}}", "{:of 1}", "{:by 2 :of 4}"] {
         notebook
-            .submit(&format!("(assert (:app/sum {value}))"))
+            .submit(&format!("(assert (:app/sum {value} :in :memory))"))
             .await?;
     }
     assert_eq!(
@@ -111,7 +116,7 @@ async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
          (concept :app/two :the demo.app/two :as {:of integer})
          (concept :app/sum :the demo.app/sum :as {:of integer})
          (rule (deduce (?t :app/two {:of ?n})) (?t :app/n ?n))
-         (induce {:when #{(?t :app/n ?n)} :assert #{(:app/sum {:of ?n})}})",
+         (induce {:when #{(?t :app/n ?n)} :assert #{(:app/sum {:of ?n} :in :memory)}})",
     )
     .await?;
     notebook.submit("(assert (t:1 :app/n 7))").await?;
@@ -128,32 +133,32 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
     for (pattern, template, call, stored) in [
         (
             "(app/keep ?v)",
-            "(assert (:app/sum {:of ?v}))",
+            "(assert (:app/sum {:of ?v} :in :memory))",
             "(app/keep 3)",
             "{:of 3}",
         ),
         (
             "(app/keep ?r ?v)",
-            "(assert (?r {:of ?v}))",
+            "(assert (?r {:of ?v} :in :memory))",
             "(app/keep :app/sum 3)",
             "{:of 3}",
         ),
         (
             "(app/keep (:app/sum {:of ?v}))",
-            "(assert (:app/sum {:by ?v}))",
+            "(assert (:app/sum {:by ?v} :in :memory))",
             "(app/keep (:app/sum {:of 3}))",
             "{:by 3}",
         ),
         (
             "(app/keep (?r {:of ?v}))",
-            "(assert (?r {:by ?v}))",
+            "(assert (?r {:by ?v} :in :memory))",
             "(app/keep (:app/sum {:of 3}))",
             "{:by 3}",
         ),
         // Of a word it is the struct too, as written.
         (
             "(app/keep (?w {:of ?v}))",
-            "(assert (:app/sum {:by ?v}))",
+            "(assert (:app/sum {:by ?v} :in :memory))",
             "(app/keep (todo {:of 3}))",
             "{:by 3}",
         ),
@@ -177,10 +182,10 @@ async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<St
     let mut notebook = declared("(concept :app/sum :the demo.app/sum :as any)").await?;
     for rule in [
         format!("(rule (deduce (?f :syntax-expansion* `{template})) (?f :syntax-form `{pattern}))"),
-        "(rule (deduce (?f :syntax-expansion* `(assert (:app/sum {:by ?v}))))
+        "(rule (deduce (?f :syntax-expansion* `(assert (:app/sum {:by ?v} :in :memory))))
                  (?f :syntax-form `(app/put ?v)))"
             .to_string(),
-        "(rule (deduce (?f :syntax-expansion* `(assert (:app/sum {:in ?v}))))
+        "(rule (deduce (?f :syntax-expansion* `(assert (:app/sum {:in ?v} :in :memory))))
                  (?f :syntax-form `(app/take (:app/sum {:of ?v}))))"
             .to_string(),
     ] {
@@ -200,9 +205,9 @@ async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<St
 /// applied to, and not the bare part of either.
 #[dialog_common::test]
 async fn it_takes_the_record_whatever_the_head_is_called() -> Result<()> {
-    let stores = "(assert (:app/sum {:by ?v}))";
+    let stores = "(assert (:app/sum {:by ?v} :in :memory))";
     // The head named again: of a relation, and of a word.
-    let of_relation = "(assert (?w {:by ?v}))";
+    let of_relation = "(assert (?w {:by ?v} :in :memory))";
     let of_word = "(?w ?v)";
     for (pattern, template) in [
         ("(app/keep (_ {:of ?v}))", stores),
@@ -238,7 +243,7 @@ async fn it_takes_the_record_whatever_the_head_is_called() -> Result<()> {
 /// pattern says what it says elsewhere.
 #[dialog_common::test]
 async fn it_tells_each_part_by_a_call_of_one_of_part() -> Result<()> {
-    let stores = "(assert (:app/sum {:by ?v}))";
+    let stores = "(assert (:app/sum {:by ?v} :in :memory))";
     for call in [
         "(app/keep (:app/sum {:of 3}) 4)",
         "(app/keep (todo {:of 3}) 4)",
@@ -246,7 +251,7 @@ async fn it_tells_each_part_by_a_call_of_one_of_part() -> Result<()> {
         let stored = made("(app/keep (?w {:of ?v}) ... ?rest)", stores, call).await?;
         assert_eq!(stored, Some(vec!["{:by 3}".to_string()]), "{call}");
     }
-    let one = "(assert (:app/sum {:by 1}))";
+    let one = "(assert (:app/sum {:by 1} :in :memory))";
     for (pattern, call, taken) in [
         (
             "(app/keep ... (?w {:of ?v}))",
@@ -292,7 +297,11 @@ async fn it_fills_the_head_of_a_call_of_one_of_part() -> Result<()> {
             "(app/keep :app/sum 3)",
             "{:in 3}",
         ),
-        ("(assert (?w {:of ?v}))", "(app/keep :app/sum 3)", "{:of 3}"),
+        (
+            "(assert (?w {:of ?v} :in :memory))",
+            "(app/keep :app/sum 3)",
+            "{:of 3}",
+        ),
     ] {
         let made = made("(app/keep ?w ?v)", template, call).await?;
         assert_eq!(made, Some(vec![stored.to_string()]), "{template}");

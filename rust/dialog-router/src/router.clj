@@ -64,7 +64,7 @@
 (rule (deduce (?f :route/part* ?part))
   (?f :syntax-form `(route/find _ _ (_ :route/path [... ?parts]) ... _))
   (?parts collection-member ?last)
-  (?last = `(option ?part)))
+  (?last = `'(option ?part)))
 
 (rule (deduce (?f :syntax-error* {:at ?part :reason "a path takes a text or an entity, (text ?name) or (entity ?note)"}))
   (?f :route/part* ?part)

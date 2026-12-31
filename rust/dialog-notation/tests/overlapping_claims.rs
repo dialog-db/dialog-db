@@ -310,44 +310,35 @@ async fn a_claim_that_is_forgotten<E: Writer>(mut desk: Desk<'_, E>) -> Result<(
     Ok(())
 }
 
-/// A claim taken back and made again below it in one text stands, in the session
-/// that wrote it and in a later one, and one with the line below it does not.
+/// A claim taken back and made in one text stands, whichever comes first, in the
+/// session that wrote it and in a later one, and the text is told so.
 async fn a_claim_made_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     let back = taking_back(NATURAL)?;
     desk.quietly(NATURAL).await?;
-    let text = format!("{back} {NATURAL}");
-    desk.quietly(&text).await?;
-    for anew in [false, true] {
-        if anew {
-            desk.reopen()?;
-        }
-        desk.quietly("(assert (e:1 :k/a 1))").await?;
-        let refused = desk.submit(INTEGER).await?;
-        assert_eq!(refused.is_err(), !anew, "{text}, a new session: {anew}");
-    }
-    desk.quietly(&taking_back(INTEGER)?).await?;
-    // Below the claim the line takes it back, whichever session asks.
-    let text = format!("{NATURAL} {back}");
-    desk.reopen()?;
-    desk.quietly(&text).await?;
-    for anew in [false, true] {
-        if anew {
-            desk.reopen()?;
-        }
-        let refused = desk.submit("(assert (e:1 :k/a 1))").await?;
+    for text in [format!("{back} {NATURAL}"), format!("{NATURAL} {back}")] {
+        let said = desk.submit(&text).await?;
         assert!(
-            matches!(
-                refused.as_ref().map_err(Vec::as_slice),
-                Err([Error::Undeclared(_)])
-            ),
-            "{text}, a new session: {anew}: {refused:?}"
+            matches!(&said, Ok(said) if matches!(said.as_slice(),
+                [said] if said.contains("the same text defines it"))),
+            "{text}: {said:?}"
         );
+        for anew in [false, true] {
+            if anew {
+                desk.reopen()?;
+            }
+            desk.quietly("(assert (e:1 :k/a 1))").await?;
+            let refused = desk.submit(INTEGER).await?;
+            assert_eq!(refused.is_err(), !anew, "{text}, a new session: {anew}");
+        }
+        desk.quietly(&taking_back(INTEGER)?).await?;
+        desk.reopen()?;
+        desk.quietly(NATURAL).await?;
     }
     Ok(())
 }
 
 /// A document kept in a file is evaluated many times. One that keeps the first
-/// claim and has the line below it means the other claim each time, in the
+/// claim beside that line means the other claim each time, in the
 /// session that evaluated it as in a later one. One with the line alone is
 /// refused where that claim is out already, writes nothing, and is taken once
 /// the line is left out.
@@ -357,6 +348,7 @@ async fn a_document_evaluated_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<
         for (nth, text) in [
             format!("{NATURAL} {back} {later}"),
             format!("{NATURAL} {later} {back}"),
+            format!("{back} {NATURAL} {later}"),
         ]
         .into_iter()
         .enumerate()
@@ -397,10 +389,10 @@ async fn a_document_evaluated_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<
     Ok(())
 }
 
-/// A text that makes the first claim itself makes it again after a line that
-/// takes it back above it, or in an earlier text, so there the refusal says to
-/// write the line below, in the same words at each claim, and that is taken.
-/// Where no line would help it offers none.
+/// A text that makes the first claim itself makes it again after a line in an
+/// earlier text, so there the refusal says to write the line in this one, in the
+/// same words at each claim, and that is taken wherever it stands. Where no line
+/// would help it offers none.
 async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     let back = taking_back(NATURAL)?;
     for later in [INTEGER, WIDER] {
@@ -415,16 +407,12 @@ async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Re
         };
         desk.reopen()?;
         desk.quietly(NATURAL).await?;
-        for text in [
-            format!("{NATURAL} {later}"),
-            format!("{later} {NATURAL}"),
-            format!("{back} {NATURAL} {later}"),
-        ] {
+        for text in [format!("{NATURAL} {later}"), format!("{later} {NATURAL}")] {
             let (before, again, words) = said(desk.submit(&text).await?.expect_err(&text))?;
             assert!(before.is_empty(), "{text}: {before:?}");
             assert_eq!(again, std::slice::from_ref(&back), "{text}");
             assert!(
-                words.contains(&format!("below it, `{back}`, in this text")),
+                words.contains(&format!("take it back, `{back}`, in this text")),
                 "{words}"
             );
         }
@@ -432,6 +420,7 @@ async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Re
             format!("{NATURAL} {back} {later}"),
             format!("{NATURAL} {later} {back}"),
             format!("{later} {NATURAL} {back}"),
+            format!("{back} {NATURAL} {later}"),
         ] {
             desk.quietly(&text).await?;
             desk.quietly("(assert (e:1 :k/a -1))").await?;

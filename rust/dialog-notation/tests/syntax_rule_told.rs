@@ -628,7 +628,8 @@ async fn a_rule_about_syntax_may_be_written_with_deduce() -> Result<()> {
     let text = format!(
         "(concept :todo/overdue :the demo.todo/overdue :as boolean)
 {concept}
-(rule (deduce (?t :demo.todo/late {{:overdue ?o}})) (?t :todo/overdue ?o))
+(concept :demo-todo/late :the demo.todo/late :as {{:overdue any}})
+(rule (deduce (?t :demo-todo/late {{:overdue ?o}})) (?t :todo/overdue ?o))
 (app/overdue todo:1)"
     );
     let checked =

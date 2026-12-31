@@ -273,7 +273,7 @@ async fn it_holds_the_paths_as_facts() -> Result<()> {
     assert_eq!(
         rows,
         [
-            "(:grocery/called :page/path [:called /?name])",
+            "(:grocery/called :page/path [:called '?name])",
             "(:grocery/home :page/path [])",
             "(:shop/page :page/path [:shop '(entity ?shop)])",
         ]

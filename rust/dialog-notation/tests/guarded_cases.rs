@@ -30,8 +30,8 @@ const PROGRAMS: [(&str, &str); 2] = [
         "(rule (deduce (?t :out/s* ?v)) (?t :c/s ?v))",
     ),
     (
-        "(rule (deduce (?x :app.k/w ?v)) (?x :c/wide ?v))",
-        "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v)) (rule (deduce (?t :out/s* ?v)) (?t :app.k/w ?v))",
+        "(concept :k/w :the app.k/w :as any) (rule (deduce (?x :k/w ?v)) (?x :c/wide ?v))",
+        "(concept :k/w :the app.k/w :as any) (rule (deduce (?x :k/w ?v)) (?x :c/s ?v)) (rule (deduce (?t :out/s* ?v)) (?t :k/w ?v))",
     ),
 ];
 

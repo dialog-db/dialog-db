@@ -202,7 +202,8 @@ pub(crate) fn within(tree: &Syntax, each: &dyn Fn(&Syntax) -> Syntax) -> Syntax 
 }
 
 /// `tree`, a structured one, as it is matched: a key that is text is the name it
-/// is, and an `(option x)` under a key is what it is. So is a
+/// is, and an `(option x)` is what it is, under a key and as a part, where a
+/// pattern of a form says that the part may be missing. So is a
 /// `... x` of a definition `given`; a pattern says that one as `'... x`.
 /// `stored::kept::said` takes it back.
 pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
@@ -213,6 +214,9 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
     };
     if let Some(held) = dots.filter(|held| **held != Syntax::Blank) {
         return apply(KEPT_REST, vec![each(held)]);
+    }
+    if let Some(held) = option(tree) {
+        return apply(KEPT_OPTION, vec![each(held)]);
     }
     match tree {
         Syntax::Map(entries) if !is_set(tree) => Syntax::Map(
@@ -231,8 +235,7 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
                         // `(option _)` of a pattern is of a key that a form may
                         // lack.
                         Some(Syntax::Blank) if !given => value.clone(),
-                        Some(held) => apply(KEPT_OPTION, vec![each(held)]),
-                        None => each(value),
+                        _ => each(value),
                     };
                     (key, value)
                 })
@@ -343,13 +346,6 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         Syntax::Blank | Syntax::Variable(_) => of_parts(),
         Syntax::Reference(name) => match name.as_str() {
             "rule" => {
-                if items.iter().map(conclusions).sum::<usize>() > 1 {
-                    return Err(Error::Unsupported(format!(
-                        "{pattern}: a rule that deduces several facts, in a `(deduce …)` each or \
-                         several relations in one, is stored as one rule for each; ask for one of \
-                         them at a time"
-                    )));
-                }
                 let parts = of_parts()?;
                 concludes(pattern, &parts)?;
                 Ok(parts)
@@ -364,22 +360,6 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         },
         _ => Err(no_form(pattern)),
     }
-}
-
-/// How many facts `part` of a rule concludes: one a relation of a `(deduce
-/// FACT)`, and none for any other part.
-fn conclusions(part: &Syntax) -> usize {
-    if part.applies() != Some("deduce") {
-        return 0;
-    }
-    let fact = part.operand().and_then(|operand| operand.items.first());
-    let several = fact.and_then(crate::phase::read::several);
-    // `(?t :todo/tag ?tag ... _)` names one relation.
-    let named = |fact: &Syntax| {
-        let relation = fact.operand().and_then(|operand| operand.items.first());
-        relation.is_some_and(|relation| relation.as_label().is_some())
-    };
-    several.map_or(1, |facts| facts.into_iter().filter(named).count().max(1))
 }
 
 fn no_form(pattern: &Syntax) -> Error {

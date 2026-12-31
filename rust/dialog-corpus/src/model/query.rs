@@ -185,8 +185,9 @@ pub struct Outlook {
     /// What a hint of a lookup is taken as: [`Likelihood::Likely`] where
     /// ranges are fetched on a guess, [`Likelihood::Needed`] where only
     /// lookups of rows in hand are. `None` where hints are refused, or are
-    /// not worth making yet, as nothing the evaluation read had to be fetched
-    /// from a remote so far: an evaluator may ask again.
+    /// not worth making yet, as nothing that the evaluation, or the poll it
+    /// is a part of, read had to be fetched from a remote so far: an
+    /// evaluator may ask again.
     pub likelihood: Option<Likelihood>,
     /// The asking premise's place among those of the evaluation, in the order
     /// they first asked. A premise asks once it has a row in hand, so one that
@@ -195,6 +196,10 @@ pub struct Outlook {
     /// How many rows the premises placed after the asking one hold ahead
     /// between them. They may have taken as many from it.
     pub held: usize,
+    /// Whether what the evaluation is a part of, the poll of a live query,
+    /// has asked a remote for something so far. `false` where the env was not
+    /// told when that began.
+    pub waited: bool,
 }
 
 /// Command acquiring the env's ambient speculative-fetch state: the

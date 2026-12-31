@@ -316,19 +316,20 @@ fn fact_concept(
     }))
 }
 
-/// The concept a `(rule (deduce head) line…)` tree at `at` declares, with the
-/// descriptors a read of it compiles to through `analyzer`.
-pub(crate) fn concept(
+/// The concepts a `(rule (deduce head)… line…)` tree at `at` declares, one a
+/// fact it concludes, with the descriptors a read of each compiles to through
+/// `analyzer`.
+pub(crate) fn concepts(
     tree: &Syntax,
     at: usize,
     written: &Written,
     analyzer: &Analyzer,
-) -> Result<Option<Concept>, Error> {
+) -> Result<Vec<Concept>, Error> {
     let Some([head, body @ ..]) = tree.operand().map(|operand| operand.items.as_slice()) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    if crate::phase::is_fact(head) {
-        return fact_concept(head, body, at, written, analyzer);
-    }
-    Ok(None)
+    (crate::rule::conclusions(head).into_iter())
+        .filter(|head| crate::phase::is_fact(head))
+        .filter_map(|head| fact_concept(head, body, at, written, analyzer).transpose())
+        .collect()
 }
