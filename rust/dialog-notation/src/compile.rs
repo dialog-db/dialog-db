@@ -2791,6 +2791,12 @@ fn shape_as(
             // the claim of the record gives.
             Syntax::Application(..) if crate::phase::option(node).is_some() => {
                 let inner = crate::phase::option(node).unwrap_or(node);
+                // A constant a rule about syntax put in for a variable is
+                // there. An author's own is refused before
+                // ([`crate::phase::marked`]).
+                if crate::phase::marked::is_constant(inner) {
+                    return walk(inner, name, open);
+                }
                 // A record a query reports its row as holds a column only
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of

@@ -390,6 +390,8 @@ impl Error {
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            // Both are shown as written.
+            Error::MarksConstant(a, b) => Error::MarksConstant(a, b),
             Error::PartMissing(a, b, record) => {
                 Error::PartMissing(say(&a), b, record.map(|record| say(&record)))
             }
@@ -1151,6 +1153,13 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A text marks a constant as one that may be missing, the first, `(option
+    /// "ad")`. The second is the constant.
+    #[error(
+        "`{0}`: `option` marks a variable that may be missing, and a constant can't be: write \
+         `{1}`"
+    )]
+    MarksConstant(String, String),
     /// A list a rule writes, the first, has a part, the second, that may be
     /// missing and isn't its last. What stands behind it would stand in its
     /// place where it is missing. The third is the record to write instead,

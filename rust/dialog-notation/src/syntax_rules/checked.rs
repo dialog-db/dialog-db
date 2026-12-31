@@ -80,6 +80,10 @@ pub async fn check_written<E: Reader>(
     env: &E,
 ) -> Result<Checked, Error> {
     let mut parsed = parse_document(text);
+    let marked = compiler::marked(&parsed);
+    if !marked.is_empty() {
+        return Ok(compiler::refused_marks(analyzer, parsed, marked));
+    }
     let taken = crate::rule::take(&mut parsed);
     let Some(mut checked) = check_beside(analyzer, parsed, env).await? else {
         return Ok(compiler::check(analyzer, text));
@@ -270,6 +274,10 @@ pub async fn check<'a, E: Reader>(
     env: &E,
 ) -> Result<Checked, Error> {
     let (stored, parsed) = (stored.into(), parse_document(text));
+    let marked = compiler::marked(&parsed);
+    if !marked.is_empty() {
+        return Ok(compiler::refused_marks(analyzer, parsed, marked));
+    }
     check_drawn(analyzer, stored, parsed, env, By::Whole).await
 }
 
@@ -502,8 +510,19 @@ pub async fn check_forms<'a, E: Reader>(
     text: &str,
     env: &E,
 ) -> Result<Checked, Error> {
-    let (stored, parsed) = (stored.into(), parse_document(text));
-    check_drawn(analyzer, stored, parsed, env, By::Form).await
+    let (stored, mut parsed) = (stored.into(), parse_document(text));
+    let marked = compiler::marked(&parsed);
+    let gone: BTreeSet<usize> = marked.iter().map(|(at, _)| *at).collect();
+    // The others are read as if these were not written.
+    for at in &gone {
+        parsed.trees[*at] = Syntax::Blank;
+    }
+    let mut checked = check_drawn(analyzer, stored, parsed, env, By::Form).await?;
+    checked.leave_out(&gone);
+    for (at, said) in marked {
+        checked.say(said, at);
+    }
+    Ok(checked)
 }
 
 async fn check_by_form<E: Reader>(
