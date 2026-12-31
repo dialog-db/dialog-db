@@ -22,9 +22,10 @@ use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
+use crate::phase::primitive::Definition;
 use crate::syntax::{Said, WHILE};
 use crate::view::policy::UI;
-use crate::view::shape::ShapeError;
+use crate::view::shape::{ShapeError, is_passed};
 use crate::view::synced;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
@@ -371,8 +372,20 @@ async fn check_taken<E: Reader>(
     let mut by = analyzer;
     if let Some(with) = &known.analyzer {
         let by_view = check_as(with, from_branch, parsed, env, how).await?;
-        // A view of a peer's refuses nothing the document said without it.
-        if by_view.refusals().count() <= checked.refusals().count() {
+        // A view of a peer's refuses nothing the document said without it, but
+        // a new one that would come to pass itself on: its author can act on
+        // that. One the branch holds already is the peer's circle, not theirs.
+        let circles = by_view.refusals().any(|refused| {
+            let recursive = matches!(
+                refused.refusal,
+                Some(Error::Shape(ShapeError::Recursive { .. }))
+            );
+            match refused.path.first() {
+                Some(Segment::Item(at)) if recursive => passes_on_anew(&checked, *at, &known.held),
+                _ => false,
+            }
+        });
+        if circles || by_view.refusals().count() <= checked.refusals().count() {
             checked = by_view;
             by = with;
         }
@@ -383,6 +396,23 @@ async fn check_taken<E: Reader>(
         checked.diagnostics.push(said);
     }
     Ok(checked)
+}
+
+/// Whether the form `at` of `checked` is a view that passes another on and is
+/// none of the rules `held`.
+fn passes_on_anew(checked: &Checked, at: usize, held: &BTreeSet<Entity>) -> bool {
+    let mut trees = checked.analyzed.iter().zip(&checked.analyzed_forms);
+    let passes = trees.any(|(tree, form)| {
+        let definition = (*form == at).then(|| Definition::read(tree).ok()).flatten();
+        definition.is_some_and(|definition| {
+            let mut facts = definition.assert.iter();
+            facts.any(|fact| is_passed(&fact.is))
+        })
+    });
+    let steps = checked.steps.iter().zip(&checked.step_forms);
+    let of_form = steps.filter(|(_, form)| **form == at);
+    let steps: Vec<Step> = of_form.map(|(step, _)| step.clone()).collect();
+    passes && crate::relate::rules(&steps).any(|rule| !held.contains(&rule))
 }
 
 /// A tag is a call, but where no rule knows it the author needs the

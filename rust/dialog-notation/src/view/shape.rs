@@ -668,6 +668,18 @@ pub fn is_view(tree: &Syntax) -> bool {
     })
 }
 
+/// Whether `tree` is the value of a view that passes another's markup on,
+/// `{:html ?view}`.
+pub(crate) fn is_passed(tree: &Syntax) -> bool {
+    let Syntax::Map(entries) = tree else {
+        return false;
+    };
+    entries.iter().any(|(key, value)| {
+        matches!(key, Syntax::Reference(name) if name == "html")
+            && matches!(value, Syntax::Variable(_))
+    })
+}
+
 /// Whether `tree` holds a repeat anywhere.
 pub fn repeats(tree: &Syntax) -> bool {
     match tree {
