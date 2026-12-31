@@ -678,19 +678,13 @@ pub(super) fn ways(
     Ok(all.ways)
 }
 
-/// The place of a part that no other says as it was written.
-pub(super) const NOWHERE: usize = usize::MAX;
-
 /// Where each of `parts`, a rule as it was written, stands among the
 /// [`parts`](Rule::parts) of `rule`, and what each variable shown there is
-/// called in `parts`. [`NOWHERE`] for a part that is stored as another than it
-/// says, so that none is like it; `None` where the others are not each one,
-/// or where there is such a part and none is let be, as `skips` says.
+/// called in `parts`. `None` where one of them stands nowhere.
 pub(super) fn aligned(
     rule: &Rule,
     parts: &[Syntax],
     claims: &Claims,
-    skips: bool,
 ) -> Option<(Vec<usize>, BTreeMap<String, String>)> {
     let members = rule.parts();
     let may = |part: &Syntax| {
@@ -708,16 +702,11 @@ pub(super) fn aligned(
         may
     };
     let may: Vec<Vec<(usize, Syntax)>> = parts.iter().map(may).collect();
-    if !skips && may.iter().any(Vec::is_empty) {
+    if may.iter().any(Vec::is_empty) {
         return None;
     }
-    // Every part that may stand somewhere does, or else as many as come to.
-    let all = |skips| {
-        let mut places = Vec::new();
-        let held = placed(parts, &may, &mut places, Bindings::new(), skips)?;
-        Some((places, held))
-    };
-    let (places, held) = all(false).or_else(|| skips.then(|| all(true))?)?;
+    let mut places = Vec::new();
+    let held = placed(parts, &may, &mut places, Bindings::new())?;
     let mut names = BTreeMap::new();
     for (written, binding) in held {
         if let Binding::One(tree) = binding
@@ -731,14 +720,12 @@ pub(super) fn aligned(
 }
 
 /// Gives each of `parts` one of the places it `may` have, none twice, after
-/// those in `places`; what the variables take then. One that fits in none is
-/// [`NOWHERE`] where it `skips`, or where it may have none.
+/// those in `places`; what the variables take then.
 fn placed(
     parts: &[Syntax],
     may: &[Vec<(usize, Syntax)>],
     places: &mut Vec<usize>,
     held: Bindings<'static>,
-    skips: bool,
 ) -> Option<Bindings<'static>> {
     let Some(part) = parts.get(places.len()) else {
         return Some(held);
@@ -762,14 +749,7 @@ fn placed(
             continue;
         }
         places.push(*at);
-        if let Some(held) = placed(parts, may, places, owned(more), skips) {
-            return Some(held);
-        }
-        places.pop();
-    }
-    if skips || may[places.len()].is_empty() {
-        places.push(NOWHERE);
-        if let Some(held) = placed(parts, may, places, held, skips) {
+        if let Some(held) = placed(parts, may, places, owned(more)) {
             return Some(held);
         }
         places.pop();

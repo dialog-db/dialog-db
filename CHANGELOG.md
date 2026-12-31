@@ -541,7 +541,9 @@ What this changes for you:
 - A map is read only where a rule is shown, never to run a rule or to save. Where
   it cannot be fetched, the rule is shown as before.
 - Rules stored before, rules built in Rust, and what a rule about syntax expands to
-  have no map and are shown as before.
+  have no map and are shown as before. Nor has a rule that says something the
+  stored one does not hold, such as one condition twice or a count that nothing
+  uses, or that names two gathers of the same conditions.
 - A map is kept on an entity of its own, `source:` and the rule's entity,
   `source:rule:…`.
 - A commit takes a map that it writes with the rule it describes. Any other is

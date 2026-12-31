@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use dialog_corpus::{Entity, Value};
 use dialog_query::rule::source::{Name, SourceMap, Tie};
 
-use super::fit::{NOWHERE, Rule, aligned};
+use super::fit::{Rule, aligned};
 use super::{Claims, Types, spellings, stored_form, tidy};
 use crate::analyze::Analyzer;
 use crate::pattern::{bounded, replaced};
@@ -25,6 +25,7 @@ use crate::phase::claim::is_open;
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::Definition;
 use crate::phase::{apply, wrapped, written_type};
+use crate::primitive::TYPES;
 use crate::rule::Taken;
 use crate::supplied::ungathered::ungathered;
 use crate::supplied::{asked, html, parts};
@@ -113,14 +114,11 @@ impl Claims {
                     vec![(kept.collect(), Vec::new())]
                 }
             };
-            let ways =
-                || (readings.iter()).flat_map(|read| spelled.iter().map(move |to| (read, to)));
-            // One in which each part is found, before any that leaves one out.
-            let ways = [false, true]
-                .into_iter()
-                .flat_map(|skips| ways().map(move |way| (skips, way)));
-            for (skips, ((parts, tied), to)) in ways {
-                let Some((places, names)) = aligned(to, parts, self, skips) else {
+            let ways = (readings.iter()).flat_map(|read| spelled.iter().map(move |to| (read, to)));
+            for ((parts, tied), to) in ways {
+                // A part left out would let the others stand where it does, and
+                // give their names to the wrong variables.
+                let Some((places, names)) = aligned(to, parts, self) else {
                     continue;
                 };
                 let names = names.into_iter().map(|(shown, written)| Name {
@@ -235,8 +233,7 @@ fn grouped(written: &Syntax, tied: &[String], places: Vec<usize>) -> Option<Vec<
         if closed.iter().any(|(_, closed, _)| *closed == at) {
             continue;
         }
-        let held = places.by_ref().take(facts.len());
-        order.push(held.filter(|place| *place != NOWHERE).collect());
+        order.push(places.by_ref().take(facts.len()).collect());
     }
     places.next().is_none().then_some(order)
 }
@@ -315,7 +312,8 @@ fn subtrees(form: &Syntax) -> Vec<&Syntax> {
     let mut all = Vec::new();
     let mut left = vec![form];
     while let Some(tree) = left.pop() {
-        if let Some((_, inner)) = written_type(tree) {
+        let inner = written_type(tree).map(|(_, inner)| inner);
+        if let Some(inner) = inner.or_else(|| typed_constant(tree)) {
             left.push(inner);
             continue;
         }
@@ -325,6 +323,21 @@ fn subtrees(form: &Syntax) -> Vec<&Syntax> {
         left.extend(inner.into_iter().rev());
     }
     all
+}
+
+/// `1.5` of `(float 1.5)`.
+fn typed_constant(tree: &Syntax) -> Option<&Syntax> {
+    let Syntax::Application(operator, operand) = tree else {
+        return None;
+    };
+    match (&**operator, operand.items.as_slice()) {
+        (Syntax::Reference(word), [inner @ Syntax::Constant(_)])
+            if operand.terms.is_empty() && TYPES.contains(&word.as_str()) =>
+        {
+            Some(inner)
+        }
+        _ => None,
+    }
 }
 
 /// How many `=` a map may bring back: a pattern holds no more either.

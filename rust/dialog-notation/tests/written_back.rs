@@ -27,6 +27,7 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/note :the app.task/note :as text)
     (concept :task/title :the app.task/title :as text)
     (concept :task/points :the app.task/points :as natural)
+    (concept :task/half :the app.task/half :as float)
     (concept :task/done :the app.task/done :as boolean)
     (concept :task/blocks :the app.task/blocks :as entity)
     (concept :task/tag :the app.task/tag :as text)
@@ -35,7 +36,8 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/page :the app.task/page :as {:html any})";
 
 /// Forms that come back as they are, part for part and name for name.
-const WRITTEN: [&str; 22] = [
+const WRITTEN: [&str; 23] = [
+    "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
     "(rule (?a :task/end {:item ?b}) (?key = [?b ?a]) (deduce (?a :task/slot {:one ?key})))",
     "(rule (?a :task/tag* ?tag) (?n = (count ?tag)) (?a :task/name _) (unless (?a :task/done true)) (deduce (?a :task/points ?n)))",
     "(rule (deduce (?a :task/page {:html ?all})) (?a :task/name _) (?a :task/tag* ?tag) (?n = (count ?tag)) (?all = [:p ?n \" of \" ?n]))",
@@ -246,6 +248,96 @@ on_both!(
     finds_as_written,
     it_finds_a_rule_as_it_was_written,
     it_finds_a_rule_as_it_was_written_on_a_filesystem_branch
+);
+
+/// A condition said twice is stored once, and a count that nothing uses not at
+/// all. Such a rule has no map: the parts left would stand where others did, and
+/// say `?reviewer` of an author.
+async fn names_none_wrongly<E: Writer>(space: Space<'_, E>) -> Result<()> {
+    space.submit(NAMES).await?;
+    for written in [
+        "(rule (?author :task/name _ :task/blocks ?task) (?reviewer :task/name ?who) (?author :task/name _) (deduce (?author :task/title \"has work\")))",
+        "(rule (?item :task/name _) (?total = (count ?item)) (?owner :task/points ?points) (deduce (?owner :task/title \"has points\")))",
+    ] {
+        let rule = space.store(written).await?;
+        assert_eq!(space.maps(&rule).await?, [], "{written}");
+        let shown = space.shown(&rule).await?;
+        for name in [
+            "author", "task", "reviewer", "who", "item", "total", "owner", "points",
+        ] {
+            assert!(!shown.contains(&format!("?{name}")), "{written}\n  {shown}");
+        }
+    }
+    Ok(())
+}
+
+on_both!(
+    names_none_wrongly,
+    it_gives_no_name_to_another_variable,
+    it_gives_no_name_to_another_variable_on_a_filesystem_branch
+);
+
+/// Each of two rules written as one is shown with its author's names.
+async fn names_each_of_two<E: Writer>(space: Space<'_, E>) -> Result<()> {
+    space.submit(NAMES).await?;
+    space
+        .submit(
+            "(rule (deduce (?task :task/title ?name)) (deduce (?task :task/tag* ?words))
+                (?task :task/name ?name) (?task :task/note ?words))",
+        )
+        .await?;
+    let (_, rows) = space
+        .submit("(select (?def :syntax `(rule (deduce _) ... _)))")
+        .await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for head in [
+        "(rule (deduce (?task :task/title ?name)) ",
+        "(rule (deduce (?task :task/tag* ?words)) ",
+    ] {
+        assert!(rows.iter().any(|row| row.contains(head)), "{rows:?}");
+    }
+    Ok(())
+}
+
+on_both!(
+    names_each_of_two,
+    it_names_each_of_two_rules_written_as_one,
+    it_names_each_of_two_rules_written_as_one_on_a_filesystem_branch
+);
+
+/// What a map holds is stored for good, and its `order`, `blanks` and `ties`
+/// count in the order this release shows the parts of a rule in. Where this
+/// fails, the maps stored already say another thing than they did: a release
+/// that shows a rule in another order must say so in a key of its own, and read
+/// a map without that key as it is read here. These bytes are not to be renewed.
+const PINNED: (&str, &str) = (
+    "(rule (?task :task/half ?half) (?half = 1.5) (assert (?task :task/done true)) (?other :task/blocks ?task) (?other :task/name ?unread))",
+    "a4647469657381836468616c660501656e616d6573a26130656f746865726131647461736b656f72646572840103020066626c616e6b738166756e72656164",
+);
+
+async fn keeps_the_form_of_a_map<E: Writer>(space: Space<'_, E>) -> Result<()> {
+    space.submit(NAMES).await?;
+    let (written, bytes) = PINNED;
+    let rule = space.store(written).await?;
+    let hex = |map: &Value| match map {
+        Value::Bytes(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        other => format!("{other:?}"),
+    };
+    let maps = space.maps(&rule).await?;
+    assert_eq!(maps.iter().map(hex).collect::<Vec<String>>(), [bytes]);
+    space.unmap(&rule).await?;
+    assert_ne!(space.shown(&rule).await?, written);
+    let map = (0..bytes.len() / 2).map(|at| u8::from_str_radix(&bytes[2 * at..][..2], 16));
+    let map = Value::Bytes(map.collect::<Result<_, _>>()?);
+    space.receive(&rule, map).await?;
+    assert_eq!(space.shown(&rule).await?, written);
+    Ok(())
+}
+
+on_both!(
+    keeps_the_form_of_a_map,
+    it_reads_the_maps_this_release_stores,
+    it_reads_the_maps_this_release_stores_on_a_filesystem_branch
 );
 
 /// A map says how to show a rule and never what the rule is. One a peer wrote
