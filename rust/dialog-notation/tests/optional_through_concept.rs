@@ -66,6 +66,8 @@ const DIRECT: &str = "(concept :c/read :the concept.c/read :as {:x any :y (optio
     (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
 const WITH: &str = r#"(t:1 :c/read {:x "with" :y "f"})"#;
+/// The row of the todo with a flag, as the last of [`SELECTS`] says it.
+const FLAGGED: &str = r#"{:t t:1 :y "f"}"#;
 const WITHOUT: &str = r#"(t:2 :c/read {:x "without"})"#;
 
 /// Every spelling of the read answers what the direct one does: the variables
@@ -80,7 +82,7 @@ async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<(
             vec![WITH, WITHOUT],
             vec![WITH, WITHOUT],
             vec![WITH, WITHOUT],
-            vec![WITH],
+            vec![FLAGGED],
         ]
     );
     for through in [
@@ -108,7 +110,11 @@ async fn it_leaves_out_a_row_missing_a_field_the_body_requires() -> Result<()> {
         "(concept :c/read :the concept.c/read :as {:x any :y any}) (rule (deduce (?t :c/read {:x ?x :y ?y}))
            (?t :todo/flag ?y) (?t :c/opt {:x ?x :y (option ?y)}))",
     ] {
-        assert_eq!(answers(requires).await?, vec![vec![WITH]; 4], "{requires}");
+        assert_eq!(
+            answers(requires).await?,
+            [[WITH], [WITH], [WITH], [FLAGGED]],
+            "{requires}"
+        );
     }
     Ok(())
 }
