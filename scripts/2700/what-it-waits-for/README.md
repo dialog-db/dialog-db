@@ -7,3 +7,5 @@ The probes behind the comments of 31 December on #2700 and #2701. They run besid
 - `flag.mjs <version> <port> <runs>`: Chromium compiles the worker's code beforehand, against at each function's first call.
 - `replay.py` and `rep.mjs`: the reads of the opening before are answered once before the page is let in. `repsum.py` sums up.
 - `trial-dialog.patch` (on dialog d22581fe5) and `trial-tonk.patch` (on tonk 75d4ff2df), `trial.py` and `trial.mjs`: a second start in the same process that takes over compiled rules, plans or views. `trialsum.py` sums up. For the trial only: never to be merged.
+- `covdist.sh <build> <tonk checkout> <out>` makes a copy of a build whose worker marks each function that is called (`cov.py`). `covrun.mjs <version> <port>` opens the page and writes `cov-*.json`; `covsum.py` and `covgrp.py` say how much code that is and whose, given the same build with names (`data-keep-debug data-wasm-opt-params="-g"` on the worker's link).
+- `stack5.sh` and `front.mjs`: the server with the files packed and with the headers they ship with (round C).
