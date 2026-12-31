@@ -152,7 +152,7 @@ pub(super) use carried::{Came, Strays, came_since, has_moved, strays};
 use carried::{Held, Names, carried_from, held, settle, wrote_before};
 mod overruled;
 pub(super) use overruled::Ages;
-use overruled::{Age, Beside, Reads, overruled};
+use overruled::{Age, Beside, overruled};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -1312,11 +1312,9 @@ async fn carry_names<Env: MigrateEnv>(
     let touches = batch.migrating.iter().flat_map(|held| held.touched.iter());
     let touches: BTreeSet<Relation> = touches.map(|(the, _)| the.clone()).collect();
     let beside = async {
-        let reads = Reads::of(&view, env).await?;
         // The other side fails where nothing is told.
         let named = told.await.unwrap_or_default();
-        let beside = Beside::ahead(&view, &reads, named, env).await?;
-        Ok::<_, CommitError>((reads, beside))
+        Beside::ahead(&view, named, env).await
     };
     let cells = async {
         let named: Vec<_> = try_join_all(named).await?.into_iter().flatten().collect();
@@ -1332,7 +1330,7 @@ async fn carry_names<Env: MigrateEnv>(
         });
         try_join_all(cells).await
     };
-    let (cells, settled, (reads, beside)) = try_join3(cells, settled, Box::pin(beside)).await?;
+    let (cells, settled, beside) = try_join3(cells, settled, Box::pin(beside)).await?;
     let standing = cells.into_iter().map(async |(fact, to, held)| {
         // What goes stands over nothing.
         let goes = |is: &Value| {
@@ -1382,7 +1380,7 @@ async fn carry_names<Env: MigrateEnv>(
         Said(fact).retract(&mut writes);
         Said(named).assert(&mut writes);
     }
-    let again = overruled(&view, &writes, ages, (&reads, beside), env);
+    let again = overruled(&view, &writes, ages, beside, env);
     for fact in Box::pin(again).await? {
         write_again(fact, &mut writes);
     }

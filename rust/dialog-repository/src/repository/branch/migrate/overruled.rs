@@ -77,14 +77,11 @@ impl Ages {
 
 /// What rules read and conclude, by the names the rule index has for it: of
 /// each rule the first, and the second.
-pub(super) struct Reads(BTreeMap<Entity, Vec<Entity>>, BTreeMap<Entity, Vec<Entity>>);
+struct Reads(BTreeMap<Entity, Vec<Entity>>, BTreeMap<Entity, Vec<Entity>>);
 
 impl Reads {
     /// Read that of the rules of `view`.
-    pub(super) async fn of<Env: MigrateEnv>(
-        view: &Snapshot,
-        env: &Env,
-    ) -> Result<Self, CommitError> {
+    async fn of<Env: MigrateEnv>(view: &Snapshot, env: &Env) -> Result<Self, CommitError> {
         let index = async |the: Relation| {
             let rows = view.claims().select(Selector::new().the(the)).to_owned();
             let rows: Vec<Fact> = rows.perform(env).await?.try_collect().await?;
@@ -106,6 +103,9 @@ impl Reads {
 pub(super) struct Beside {
     /// The relations that were asked for, by the rule index's names.
     concluded: BTreeSet<Entity>,
+    /// Read once something was carried: a device that opens a space where
+    /// nothing is left to carry does not wait for it.
+    reads: Option<Reads>,
     stored: BTreeMap<Relation, Vec<Fact>>,
 }
 
@@ -115,11 +115,18 @@ impl Beside {
     async fn add<Env: MigrateEnv>(
         &mut self,
         view: &Snapshot,
-        reads: &Reads,
         carried: BTreeSet<Relation>,
         env: &Env,
     ) -> Result<(), CommitError> {
-        let mut concluded = concluded_from(reads, carried);
+        if carried.is_empty() {
+            return Ok(());
+        }
+        let reads = match self.reads.take() {
+            Some(reads) => reads,
+            None => Reads::of(view, env).await?,
+        };
+        let mut concluded = concluded_from(&reads, carried);
+        self.reads = Some(reads);
         concluded.retain(|on| !self.concluded.contains(on));
         let stored = concluded.iter().map(async |concluded| {
             let stored = stored(view, concluded, env).await?;
@@ -141,7 +148,6 @@ impl Beside {
     /// waited for beside the rest.
     pub(super) async fn ahead<Env: MigrateEnv>(
         view: &Snapshot,
-        reads: &Reads,
         named: BTreeSet<Relation>,
         env: &Env,
     ) -> Result<Self, CommitError> {
@@ -153,7 +159,7 @@ impl Beside {
         let source = Source::from(view.clone());
         let metadata = shared_metadata(from_ref(&source.as_view()), &operator);
         let read = QueryEnv::over(Composite::of(source), metadata, env).keeping_judged();
-        beside.add(view, reads, named, env).await?;
+        beside.add(view, named, env).await?;
         let each = beside.stored.iter().map(async |(the, facts)| {
             let of = facts.iter().map(|fact| fact.of.clone()).collect();
             shown(&read, the, &of).await
@@ -170,11 +176,11 @@ pub(super) async fn overruled<Env: MigrateEnv>(
     view: &Snapshot,
     writes: &Changes,
     ages: Ages,
-    (reads, mut beside): (&Reads, Beside),
+    mut beside: Beside,
     env: &Env,
 ) -> Result<Vec<Fact>, CommitError> {
     let carried = ages.0.keys().map(|(the, _)| the.clone()).collect();
-    beside.add(view, reads, carried, env).await?;
+    beside.add(view, carried, env).await?;
     let stored = beside.stored;
     if ages.is_empty() || stored.is_empty() {
         return Ok(Vec::new());
