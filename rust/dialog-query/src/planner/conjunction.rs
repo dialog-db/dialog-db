@@ -1354,7 +1354,7 @@ impl Conjunction {
                         (Some((at, _)), None) if at < scans.len() && !repeats => Some(at),
                         (None, _) => None,
                         _ => {
-                            inputs = sorted_on(inputs, &unsorted, &variable).await?;
+                            inputs = sorted_on(inputs, &unsorted, &variable, &descent).await?;
                             None
                         }
                     };
@@ -1463,6 +1463,7 @@ async fn sorted_on<'a>(
     inputs: Vec<Pin<Box<dyn Selection + 'a>>>,
     unsorted: &[bool],
     variable: &str,
+    descent: &Descent<'a>,
 ) -> Result<Vec<Pin<Box<dyn Selection + 'a>>>, EvaluationError> {
     let mut held: Vec<_> = inputs
         .into_iter()
@@ -1475,6 +1476,9 @@ async fn sorted_on<'a>(
         let read = async move {
             while let Some(row) = input.next().await {
                 let failed = row.is_err();
+                if let Ok(row) = &row {
+                    descent.hold(row).await;
+                }
                 rows.push(row);
                 if failed {
                     break;

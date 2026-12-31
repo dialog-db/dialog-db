@@ -118,11 +118,11 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
 /// The env is asked with a row in hand what it takes a probe as
 /// ([`Lookahead`]), until it says. Where ranges are fetched on a guess, up to
 /// [`PROBE_LOOKAHEAD`] rows are held. Where nothing is, the probes are
-/// [`Likelihood::Needed`], taken once anything the evaluation read had to be
-/// fetched: each is made once the reader asks for its row, so they need not
-/// wait for one another, and fewer rows are held ([`held_ahead`]). Until the
-/// env takes them, and where it refuses one, the rows are passed on one by
-/// one and nothing is composed.
+/// [`Likelihood::Needed`], taken once anything had to be fetched that the
+/// evaluation, or the poll it is a part of, read: each is made once the
+/// reader asks for its row, so they need not wait for one another, and fewer
+/// rows are held ([`held_ahead`]). Until the env takes them, and where it
+/// refuses one, the rows are passed on one by one and nothing is composed.
 ///
 /// The rows at hand are buffered when a row is taken ([`next`](Self::next)),
 /// and those that arrive later while its probe is awaited
@@ -354,6 +354,7 @@ mod tests {
                 likelihood: self.takes.or(later),
                 place,
                 held: held[place + 1..].iter().sum(),
+                waited: false,
             }
         }
     }

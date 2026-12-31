@@ -398,20 +398,21 @@ async fn trips(from: bool, few: usize, begun: usize) -> Result<(usize, usize)> {
 /// plan does not read for any: all that lead to a thing, where a row asks for
 /// one. It is read only where the replica holds it, so a cold read waits for no
 /// more round trips, and brings no more blocks, than when each row is read by
-/// itself, which is what is counted here.
+/// itself, which is what is counted here. Nor does it bring fewer: a block that
+/// came beside another for one row, and is left out, is one that a later row
+/// waits for alone.
 #[dialog_common::test]
-async fn it_waits_for_no_block_that_the_rows_do_not_ask_for() -> Result<()> {
-    for (from, few, begun, most) in [
+async fn it_waits_for_the_blocks_that_the_rows_ask_for_and_no_other() -> Result<()> {
+    for (from, few, begun, planned) in [
         (true, 60, 300, (26, 26)),
         (true, 1_000, 2, (10, 12)),
         (false, 60, 300, (37, 79)),
+        // Enough rows to keep all that the things of the kind link to.
+        (false, 5_000, 100, (37, 98)),
         (false, 1_000, 2, (13, 75)),
     ] {
-        let (trips, blocks) = trips(from, few, begun).await?;
-        assert!(
-            trips <= most.0 && blocks <= most.1,
-            "{trips} trips and {blocks} blocks for {begun} to {few}, from them: {from}"
-        );
+        let read = trips(from, few, begun).await?;
+        assert_eq!(read, planned, "{begun} to {few}, from them: {from}");
     }
     Ok(())
 }

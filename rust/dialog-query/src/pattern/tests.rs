@@ -3269,6 +3269,41 @@ fn it_says_how_deep_each_variable_of_a_pattern_stands() {
     );
 }
 
+/// What a nested composite weighs is asked only where the buffer it is in is
+/// too large, and the answer is the one it gives where it is always asked.
+#[dialog_common::test]
+fn it_weighs_a_part_only_where_its_buffer_is_too_large() {
+    let text = |text: &str| Value::String(text.into());
+    let shared = "a text that both parts hold";
+    let part = |own: &str| Composite::tuple([text(own), text(shared)]).expect("a list");
+    let whole = Composite::tuple([
+        Value::Composite(part("one")),
+        Value::Composite(part("other")),
+        text("a text of neither part"),
+    ]);
+    let whole = whole.expect("a list");
+    let mut parts = whole.items();
+    let (one, other) = (parts.next().expect("a part"), parts.next().expect("a part"));
+
+    let mut row = Match::new();
+    for (name, part) in [("one", &one), ("other", &other)] {
+        assert!(weight(part) <= whole.buffer().0.len());
+        row.bind(&Term::var(name), part.clone()).expect("binds");
+    }
+    let pattern = Pattern::List(ListPattern::new(vec![
+        Pattern::Term(Term::var("one")),
+        Pattern::Term(Term::var("other")),
+    ]));
+
+    let fits = weight(&one) + weight(&other);
+    for limit in 0..=2 * whole.buffer().0.len() {
+        let built = pattern.build_to(&row, limit);
+        assert_eq!(built.is_ok(), limit >= fits, "{limit}");
+        let exact = pattern.build_within(&row, &mut Room::exactly(limit));
+        assert_eq!(built.ok(), exact.ok(), "{limit}");
+    }
+}
+
 /// A pattern shares what it holds with its clones, the variable standing for
 /// its whole among it once that is asked for. One made from it by any of the
 /// ways there are is another pattern with a whole of its own, and leaves it as

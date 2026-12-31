@@ -54,6 +54,7 @@ use dialog_corpus::EachAtHand;
 use futures_util::TryStreamExt;
 use std::collections::HashMap;
 use std::iter;
+use std::mem;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
@@ -90,6 +91,10 @@ pub(super) struct Room(Arc<Mutex<Left>>);
 struct Left {
     rows: usize,
     weight: usize,
+    /// Whether a stage reads what it may keep. Of the rules of a round that are
+    /// read side by side one does at a time, so that no more is held of it than
+    /// where one is read after another.
+    choosing: bool,
 }
 
 impl Default for Room {
@@ -98,6 +103,10 @@ impl Default for Room {
         Room(Arc::new(Mutex::new(Left {
             rows: joined,
             weight,
+            #[cfg(not(test))]
+            choosing: false,
+            #[cfg(test)]
+            choosing: kept::others(),
         })))
     }
 }
@@ -108,9 +117,31 @@ impl Room {
     }
 
     fn take(&self, rows: usize, weight: usize) {
+        #[cfg(test)]
+        kept::note(rows);
         let mut left = self.0.lock().expect("the room of an evaluation");
         left.rows = left.rows.saturating_sub(rows);
         left.weight = left.weight.saturating_sub(weight);
+    }
+
+    /// The leave to read what may be kept, until it is dropped. `None` while
+    /// another stage has it.
+    fn choosing(&self) -> Option<Choosing> {
+        let mut left = self.0.lock().expect("the room of an evaluation");
+        let free = !mem::replace(&mut left.choosing, true);
+        free.then(|| Choosing(self.clone()))
+    }
+}
+
+/// The leave of one stage to read what it may keep.
+struct Choosing(Room);
+
+impl Drop for Choosing {
+    fn drop(&mut self) {
+        // A poisoned lock is reported where the room is asked for.
+        if let Ok(mut left) = self.0.0.lock() {
+            left.choosing = false;
+        }
     }
 }
 
@@ -162,11 +193,22 @@ enum Way {
     /// from the row, or it is of things that are no entities, or there is no
     /// room for it.
     AsPlanned,
-    /// Out of the kept rows of the entity the row holds, and through the plan
-    /// of the premises that are left, if any are.
-    Tied(Rows, Option<Conjunction>),
+    /// Out of the kept rows of the entity the row holds, where what the plan
+    /// reads for it is at hand.
+    Tied(Box<Tied>),
     /// By the premise that ties the row, where what it reads is at hand.
     Among(Box<Among>),
+}
+
+/// How a row is joined that holds what the subject of the premise that ties it
+/// leads to.
+struct Tied {
+    /// The plan of that premise.
+    tie: Conjunction,
+    /// What is kept, by the entity the row holds.
+    kept: Rows,
+    /// The plan of the premises that are left, if any are.
+    rest: Option<Conjunction>,
 }
 
 /// How a row is joined that holds the subject of the premise that ties it.
@@ -400,11 +442,19 @@ impl Reused {
     {
         let rest = match &self.way {
             Way::Planned | Way::AsPlanned => return Ok(None),
-            Way::Tied(_, rest) => rest,
+            Way::Tied(tied) => &tied.rest,
             Way::Among(among) => &among.rest,
         };
         let joined = match &self.way {
-            Way::Tied(kept, _) => combined(partial, &self.by, kept),
+            // What is kept was at hand when it was read. What the tie reads for
+            // the row may not be: it is read as planned then, beside what the
+            // plan reads with it, or a later row waits for it alone.
+            Way::Tied(tied) => {
+                if at_hand(&tied.tie, iter::once(partial), env).await != Some(true) {
+                    return Ok(None);
+                }
+                combined(partial, &self.by, &tied.kept)
+            }
             Way::Among(among) => {
                 if at_hand(&among.tie, iter::once(partial), env).await != Some(true) {
                     return Ok(None);
@@ -423,6 +473,11 @@ impl Reused {
         let Some(joined) = joined else {
             return Ok(None);
         };
+        // What is kept is bounded by its room, and what is joined with it is
+        // counted as what a plan joins.
+        for row in &joined {
+            descent.hold(row).await;
+        }
         // What is left is read under what the row found, which a merge does not
         // look at. A row that found nothing has nothing left to read, and is not
         // asked about: to tell whether its reads merge takes reads of its own.
@@ -450,6 +505,9 @@ impl Reused {
         if self.asked < self.ask || (self.tied && (self.asked < TELLING || many < self.many)) {
             return Ok(None);
         }
+        let Some(_choosing) = room.choosing() else {
+            return Ok(None);
+        };
         // Tried again once there are twice the rows.
         self.ask = self.asked.saturating_mul(2);
         let nothing = Environment::new();
@@ -513,8 +571,11 @@ impl Reused {
             if rest.as_ref().is_some_and(Conjunction::may_merge) {
                 return Ok(Some(Way::AsPlanned));
             }
-            let kept = keep(rows, &self.by, room);
-            let way = kept.map_or(Way::AsPlanned, |kept| Way::Tied(kept, rest));
+            let tie = one(self.tie, &self.scope)?;
+            let way = match keep(rows, &self.by, room) {
+                Some(kept) => Way::Tied(Box::new(Tied { tie, kept, rest })),
+                None => Way::AsPlanned,
+            };
             return Ok(Some(way));
         }
         // Rows are paired by what they hold, and a read goes by what a value
@@ -563,5 +624,36 @@ impl Reused {
         let mut scope = self.scope.clone();
         scope.absorb(binds);
         Ok(Some(plan_stage(split, rest, &scope)?))
+    }
+}
+
+/// What stages kept, for tests.
+#[cfg(test)]
+pub(super) mod kept {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static NOTED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        static OTHERS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Notes that a stage keeps `rows`.
+    pub(super) fn note(rows: usize) {
+        NOTED.with(|noted| noted.borrow_mut().push(rows));
+    }
+
+    /// How many rows each stage kept that kept any, since the last take.
+    pub(in crate::concept::query::fixpoint) fn take() -> Vec<usize> {
+        NOTED.with(|noted| noted.take())
+    }
+
+    /// Whether another stage reads what it may keep for as long as a read lasts.
+    pub(super) fn others() -> bool {
+        OTHERS.get()
+    }
+
+    /// Has another stage do so in each read on this thread from here on, or none.
+    pub(in crate::concept::query::fixpoint) fn set_others(reads: bool) {
+        OTHERS.set(reads);
     }
 }
