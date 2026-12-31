@@ -1,6 +1,6 @@
-From c0c1aa59cf159c278344d09388a3d194ffc28eb3 Mon Sep 17 00:00:00 2001
+From fbd816557aa89d43726428601690db4b56361978 Mon Sep 17 00:00:00 2001
 From: "R. Daneel Olivaw" <rdaneel@gozala.io>
-Date: Thu, 31 Dec 2026 09:50:33 +0000
+Date: Thu, 31 Dec 2026 09:50:57 +0000
 Subject: [PATCH] feat: who removes a waiting space is told what is kept, and
  an unconfirmed account moves alone
 
@@ -16,12 +16,211 @@ is what a space waits for.
 
 Refs dialog-db/dialog-db#2676, dialog-db/dialog-db#2657
 ---
- .../library/profile/hub-discover/follow.js    |  8 ++--
+ rust/dialog-reactor/src/branch/reference.rs   | 11 ++--
+ rust/dialog-reactor/src/moving.rs             | 18 ++++++-
+ rust/dialog-reactor/tests/moves.rs            | 51 +++++++++++++++++--
+ rust/tonk-account/src/customer.rs             | 15 ++++++
+ .../library/profile/hub-discover/follow.js    |  8 +--
  rust/tonk-library/tests/standard_library.rs   |  1 +
+ rust/tonk-worker/src/router.rs                |  4 +-
  rust/tonk-worker/src/router/query.rs          | 15 ++++--
- rust/tonk-worker/src/router/repository.rs     | 46 +++++++++++--------
- 4 files changed, 44 insertions(+), 26 deletions(-)
+ rust/tonk-worker/src/router/repository.rs     | 46 ++++++++++-------
+ 9 files changed, 131 insertions(+), 38 deletions(-)
 
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index e3876312..b3cf8b44 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -364,13 +364,16 @@ impl<'a> BranchReference<'a> {
+             return Err(ReactorError::Paused);
+         }
+         for round in 1.. {
++            let mut served = shared;
+             if shared {
+-                let pulled = self.pull(Download::QueriedRanges).perform(env).await;
+-                pulled.map_err(|error| moving::waits(branch, error))?;
+-                state.miss_aside(None);
++                match self.pull(Download::QueriedRanges).perform(env).await {
++                    Ok(_) => state.miss_aside(None),
++                    Err(error) if moving::serves_nothing_yet(&error) => served = false,
++                    Err(error) => return Err(moving::waits(branch, error)),
++                }
+             }
+             let _transacting = state.transactor().lock().await;
+-            if !shared {
++            if !served {
+                 return moving::relocate(branch, libraries, env).await;
+             }
+             match moving::relocate_and_send(branch, libraries, env).await {
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index f8529ac5..37b15016 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -16,6 +16,7 @@ use dialog_corpus::{DialogCorpusError, Entity, Fact, Instruction, Relation, Sele
+ use dialog_notation::Analyzer;
+ use dialog_repository::{Branch, CommitError, Download, PushError, Revision, SyncError};
+ use futures_util::StreamExt as _;
++use tonk_account::customer::awaits_activation;
+ use tonk_migration::{
+     Install, Library, MigrationError, Report, is_unconverted, migrate, migrate_and_push, needed,
+ };
+@@ -531,14 +532,29 @@ pub(crate) async fn catch_up<Env: MoveProvider>(
+     };
+     match pulled.await {
+         Ok(_) => Ok(true),
+-        Err(error) => Err(waits(branch, error.into())),
++        Err(error) => {
++            let error = error.into();
++            match serves_nothing_yet(&error) {
++                true => Ok(false),
++                false => Err(waits(branch, error)),
++            }
++        }
+     }
+ }
+ 
++/// Whether a pull failed with `error` as its account was never confirmed. The
++/// server then has served nobody, so there is no other device's move to miss,
++/// and the branch moves by itself: the account has to open to be confirmed.
++pub(crate) fn serves_nothing_yet(error: &ReactorError) -> bool {
++    crate::refusal::authorization_reason(error).is_some_and(awaits_activation)
++}
++
+ /// What a move means for `branch` whose pull or push failed with `error`: it
+ /// waits, also where this device's access was revoked. Moved alone it could
+ /// not be joined with what the others moved once there is access again. What
+ /// is there is read from a line of its own meanwhile.
++///
++/// One failure is none to wait for: see [`serves_nothing_yet`].
+ pub(crate) fn waits(branch: &Branch, error: ReactorError) -> ReactorError {
+     if let Some(newer) = Newer::of(&error) {
+         return newer.error(branch);
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 448ca795..0c5aef9a 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -13,7 +13,7 @@ use std::{fs, io};
+ 
+ use anyhow::{Context as _, Result};
+ use base58::ToBase58 as _;
+-use dialog_capability::access::AuthorizeError;
++use dialog_capability::access::{AuthorizeError, Recourse};
+ use dialog_capability::identity::{Fields, READS_UP_TO};
+ use dialog_capability::{Did, Subject};
+ use dialog_corpus::{Cardinality, Changes, Fact, Relation, Selector, Statement, Update, Value};
+@@ -486,7 +486,8 @@ async fn it_takes_the_move_of_a_device_that_was_first() -> Result<()> {
+ }
+ 
+ /// What stands before a server and lets nobody through while it is closed, or
+-/// answers that the device's access was revoked.
++/// answers that the device's access was revoked, or that the account behind
++/// the space was never confirmed.
+ #[derive(Clone)]
+ struct Gate {
+     endpoint: String,
+@@ -497,6 +498,7 @@ impl Gate {
+     const OPEN: u8 = 0;
+     const CLOSED: u8 = 1;
+     const REVOKED: u8 = 2;
++    const UNCONFIRMED: u8 = 3;
+ 
+     fn is(&self, state: u8) {
+         self.state.store(state, Ordering::SeqCst);
+@@ -521,12 +523,19 @@ impl Gate {
+     }
+ 
+     async fn pass(mut asked: tokio::net::TcpStream, behind: String, state: Arc<AtomicU8>) {
+-        if state.load(Ordering::SeqCst) == Self::REVOKED {
+-            let reason = AuthorizeError::Revoked {
++        let answers = match state.load(Ordering::SeqCst) {
++            Self::REVOKED => Some(AuthorizeError::Revoked {
+                 subject: test_system().await.did(),
+                 certificate: None,
+                 revocation: None,
+-            };
++            }),
++            Self::UNCONFIRMED => Some(AuthorizeError::Declined {
++                recourse: Recourse::Retry,
++                reason: "the subject's own registration awaits email activation".into(),
++            }),
++            _ => None,
++        };
++        if let Some(reason) = answers {
+             let body = serde_json::to_string(&reason).expect("a reason is written");
+             let mut request = vec![0; 1 << 16];
+             let _ = asked.read(&mut request).await;
+@@ -588,6 +597,38 @@ async fn it_waits_where_its_server_is_lost_before_it_took_the_move() -> Result<(
+     Ok(())
+ }
+ 
++/// An account that was never confirmed is served nothing, and no other device
++/// of it was: what it holds moves without its server, for it has to open to be
++/// confirmed. What is there is sent once it is.
++#[tokio::test]
++async fn it_moves_alone_while_its_account_was_never_confirmed() -> Result<()> {
++    let garden = Garden::open().await?;
++    let service = UcanServer::start(1 << 24).await?;
++    let gate = Gate::before(&service).await?;
++    garden.serve("main", &gate.endpoint).await?;
++    gate.is(Gate::UNCONFIRMED);
++
++    let reactor = garden.reactor().await?;
++    let opened = || reactor.repository("garden").branch("main");
++    assert!(opened().migrate_once(&garden.session).await?.is_some());
++    let branch = garden.branch("main").await?;
++    assert!(!branch.needs_migration(&garden.session).await?);
++
++    gate.is(Gate::OPEN);
++    let branch = garden.branch("main").await?;
++    branch.push().perform(&garden.session).await?;
++    let names = "xyz.pets.pet/name";
++    let held = garden.facts(&branch, names).await?;
++    let device = garden.serve("device", &gate.endpoint).await?;
++    device
++        .pull(Download::MinimalRanges)
++        .perform(&garden.session)
++        .await?;
++    let device = garden.branch("device").await?;
++    assert_eq!(garden.facts(&device, names).await?, held);
++    Ok(())
++}
++
+ /// With its server out of reach a space is not moved: it says so, to who
+ /// opens it and to who saves, and it stays byte for byte what 0.5 stored, a
+ /// change not sent yet among it. It reads all the while.
+diff --git a/rust/tonk-account/src/customer.rs b/rust/tonk-account/src/customer.rs
+index 8d2d19fb..534d2f88 100644
+--- a/rust/tonk-account/src/customer.rs
++++ b/rust/tonk-account/src/customer.rs
+@@ -8,6 +8,7 @@
+ //! and the argument shape from the same types, so the wire format has one
+ //! definition.
+ 
++use dialog_capability::access::{AuthorizeError, Recourse};
+ use dialog_capability::{Attenuate, Attenuation, Effect, Subject};
+ use dialog_varsig::Did;
+ use ipld_core::cid::Cid;
+@@ -359,6 +360,20 @@ impl CustomerStatus {
+     }
+ }
+ 
++/// Whether the service refused as whoever provides for the subject never
++/// confirmed their address. Nothing was ever served of the subject then: an
++/// account that was active doesn't become [`CustomerStatus::Registered`]
++/// again.
++pub fn awaits_activation(refused: &AuthorizeError) -> bool {
++    matches!(
++        refused,
++        AuthorizeError::Declined {
++            recourse: Recourse::Retry,
++            reason,
++        } if reason.contains("awaits email activation")
++    )
++}
++
+ /// The successful answer to a registration invocation.
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct Receipt {
 diff --git a/rust/tonk-core/assets/library/profile/hub-discover/follow.js b/rust/tonk-core/assets/library/profile/hub-discover/follow.js
 index 5f22adf0..a60bfbb0 100644
 --- a/rust/tonk-core/assets/library/profile/hub-discover/follow.js
@@ -62,6 +261,28 @@ index 6fbe268a..a54a9ad8 100644
      ] {
          assert!(
              PROFILE.contains(contract),
+diff --git a/rust/tonk-worker/src/router.rs b/rust/tonk-worker/src/router.rs
+index f03e013d..717e3052 100644
+--- a/rust/tonk-worker/src/router.rs
++++ b/rust/tonk-worker/src/router.rs
+@@ -4809,7 +4809,7 @@ mod approval_stall_diagnosis {
+         )
+         .await;
+         assert!(
+-            matches!(removed, Ok(Ok(()))),
++            matches!(removed, Ok(Ok(false))),
+             "removing another space waited on this one's sync: {removed:?}"
+         );
+ 
+@@ -4835,7 +4835,7 @@ mod approval_stall_diagnosis {
+         drop(sockets);
+         let removed = tokio::time::timeout(Duration::from_secs(10), &mut removing).await;
+         assert!(
+-            matches!(removed, Ok(Ok(()))),
++            matches!(removed, Ok(Ok(false))),
+             "the removal did not finish once the sync was gone: {removed:?}"
+         );
+     }
 diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
 index 04b6721c..3a7e6009 100644
 --- a/rust/tonk-worker/src/router/query.rs
