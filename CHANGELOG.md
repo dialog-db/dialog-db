@@ -699,7 +699,7 @@ into its place. A row was lost and nothing said so.
 
 ### Breaking: a rule writes a name with no star with one value
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
 
 A name with no star says one value and a name with one says every value. A
 `deduce` was held to that and a rule that writes was not:
@@ -738,7 +738,7 @@ Why: the values beyond the last were left in people's data, and nothing said so.
 
 ### A retraction of a part of a record says which record is there
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
 
 A read of a record is open, `{:a "x"}` finds `{:a "x" :n 1}`, and a retraction is
 of the whole record. So `(retract (p:1 :p/any {:a "x"}))` took nothing, and the
