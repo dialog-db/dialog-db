@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### What `max` and `min` pick is read together with the reads beside it
+
+[#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
+
+A read of the greatest or least value of each entity was looked up beside the
+other reads of a query, a group of entities at a time. The planner now merges
+it with them, as it does a read of every value, once there are more than 256
+entities to pick for.
+
+What this changes for you:
+
+- A cold read of many entities waits for fewer round trips and fetches fewer
+  blocks: `(select (?c :c/n ?k) (?c :c/m* (max ?v)))` over 1,500 entities took
+  9 and 50, and takes 4 and 19.
+- A select that folds its own rows, `(select (?c :c/m* (max ?v)) (?c :c/n ?v))`,
+  took 47 and takes 3.
+- What is answered is as before.
+
+Why: which value of an entity is picked is decided by the entity's own claims,
+which a merge has beside each other too.
 ### An optimized build of the notation opens no file
 
 [#2677](https://github.com/dialog-db/dialog-db/pull/2677).

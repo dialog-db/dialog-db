@@ -3,20 +3,24 @@ use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
-use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
+use crate::attribute::query::{DynamicAttributeQuery, PROBE_LOOKAHEAD};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::affected::reads_of_premise;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
+use crate::rule::statement::Reach;
 use crate::selection::{Match, Run, Selection};
+use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, Parameters, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
+use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, AtMost, Estimate, Likelihood, Narrowest, Preload, PreloadRequest, Select, Selector,
@@ -118,6 +122,17 @@ pub(crate) const LOOKED_UP: usize = 1024;
 /// A range is kept, and the plan without it not taken. See
 /// [`Conjunction::ranges_widely`].
 struct Kept;
+
+/// Up to how many entities the loop drives from beside a read that picks a
+/// claim of each: it looks these up in a group or two, in no more round trips
+/// than a merge takes ([`PROBE_LOOKAHEAD`]).
+const PICKED_FOR: usize = PROBE_LOOKAHEAD;
+
+/// The ratio of the claims to pick from to the entities up to which the two
+/// are merged where the tree is at hand. Above it the loop is the faster
+/// there, and a merge is taken only where the tree is waited for, up to
+/// [`MERGE_FETCHING_BALANCE`].
+const PICKED_BALANCE: usize = 8;
 
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
@@ -913,7 +928,7 @@ impl Conjunction {
             Plan::Concept(_, query) => MergeInput::relation_pinned(query, base),
             _ => false,
         });
-        if relation_pinned {
+        if relation_pinned || self.picks_for_few(base, env).await {
             return Ok(false);
         }
 
@@ -1056,6 +1071,9 @@ impl Conjunction {
     /// fetched. So it is where an optional field stands beside several scans
     /// ([`widens_several`](Self::widens_several)): the loop looks up for the
     /// first row that comes, which a read of the first scan alone does not.
+    /// So it is beside a read that picks a claim of each entity
+    /// ([`picks`](Self::picks)): the choice waits for how many entities there
+    /// are, and where they are few the lookups are the better plan.
     /// Neither is done where it is of one number and more than
     /// [`LOOKED_AT`] rows hold it: such a plan is merged unless the leaves of
     /// those rows are at hand, and a loop begun and dropped leaves them held,
@@ -1096,7 +1114,8 @@ impl Conjunction {
         }
         let reads_beside =
             |step: &Plan| is_computed(step) || matches!(step, Plan::OptionalScan(..));
-        if !self.steps.iter().any(reads_beside) {
+        let picks = self.picks();
+        if !picks && !self.steps.iter().any(reads_beside) {
             return Ok(chosen(estimates.await?));
         }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
@@ -1104,11 +1123,11 @@ impl Conjunction {
         let balanced = {
             let fetching = async {
                 if let Some(first) = self.steps.iter().find(|step| !is_computed(step))
-                    && !self.edges_at_hand(row, env).await
+                    && (picks || !self.edges_at_hand(row, env).await)
                 {
                     let number = self.asks_a_number(row);
-                    let mut narrow =
-                        !number && (self.widens_several() || self.is_narrow(row, env).await);
+                    let mut narrow = picks
+                        || !number && (self.widens_several() || self.is_narrow(row, env).await);
                     if !narrow {
                         let begun = first.clone().evaluate_boxed_within(
                             row.clone().seed(),
@@ -1129,7 +1148,7 @@ impl Conjunction {
                         });
                         begun.read_on().await;
                         if begun.ended && whole {
-                            return Ok(());
+                            return Ok::<(), EvaluationError>(());
                         }
                     }
                 }
@@ -1343,6 +1362,105 @@ impl Conjunction {
             (found > LOOKED_UP).then_some(()).ok_or(Kept)
         }));
         many.await.is_ok()
+    }
+
+    /// Whether a step picks a claim of each entity (`max`).
+    fn picks(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(step, Plan::Concept(_, query) if query.predicate.picked_relation().is_some())
+        })
+    }
+
+    /// Whether a step picks a claim of each entity (`max`), and the loop
+    /// drives from so few of them that it is the better plan: a merge reads
+    /// every claim there is to pick from.
+    ///
+    /// Asked are the sizes of what the steps read, and beside them the first
+    /// rows the loop drives from, which either plan reads. Where either says
+    /// that there are no more than [`PICKED_FOR`], nothing else is waited for.
+    /// The sizes count the stored claims: of a relation that rules derive the
+    /// size is unknown, and the loop is kept where that is the one it drives
+    /// from.
+    async fn picks_for_few<'a, Env>(&self, base: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        if !self.picks() {
+            return false;
+        }
+        // What each step reads, and the relation a rule may derive.
+        let reads: Option<Vec<_>> = self
+            .steps
+            .iter()
+            .filter(|step| !matches!(step, Plan::OptionalScan(..)))
+            .map(|step| match step {
+                Plan::Scan(_, query) => Some((query.resolved_selector(base).ok()?, None)),
+                Plan::Concept(_, query) => {
+                    let (_, field) = MergeInput::relation_field(query)?;
+                    let The::Relation(the) = field.the() else {
+                        return None;
+                    };
+                    let selector = Selector::new().the(the.into());
+                    Some((selector, Some(Reach::of(field.the()))))
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(reads) = reads else {
+            return true;
+        };
+        let Some((driven, _)) = reads.first().cloned() else {
+            return true;
+        };
+        let size = async |(selector, derived)| {
+            let derived = async {
+                match derived {
+                    Some(reach) => Provider::<DerivesRelation>::execute(env, reach).await,
+                    None => Ok(false),
+                }
+            };
+            let stored = Provider::<Estimate>::execute(env, selector);
+            match future::join(derived, stored).await {
+                (Ok(false), Ok(size)) => size,
+                _ => None,
+            }
+        };
+        let mut reads = reads.into_iter().map(size);
+        let Some(driving) = reads.next() else {
+            return true;
+        };
+        let rows = async {
+            match Provider::<Select>::execute(env, driven).await {
+                Ok(rows) => rows.take(PICKED_FOR + 1).count().await,
+                // The plan that is chosen meets the error again.
+                Err(_) => 0,
+            }
+        };
+        // Whichever says first that there are few.
+        let driving = async {
+            match future::select(pin!(driving), pin!(rows)).await {
+                future::Either::Left((driving, _)) => driving,
+                future::Either::Right((rows, _)) if rows <= PICKED_FOR => None,
+                future::Either::Right((_, driving)) => driving.await,
+            }
+            .filter(|driving| *driving > PICKED_FOR as u64)
+        };
+        let mut sizes = pin!(async {
+            match future::select(pin!(driving), pin!(join_all(reads))).await {
+                future::Either::Left((driving, others)) => Some((driving?, others.await)),
+                future::Either::Right((others, driving)) => Some((driving.await?, others)),
+            }
+        });
+        // Sizes that are waited for are of a tree that is not at hand.
+        let (sizes, balance) = match sizes.as_mut().now_or_never() {
+            Some(sizes) => (sizes, PICKED_BALANCE),
+            None => (sizes.await, MERGE_FETCHING_BALANCE),
+        };
+        let Some((driving, others)) = sizes else {
+            return true;
+        };
+        let widest = others.into_iter().flatten().max().unwrap_or(driving);
+        widest > driving.saturating_mul(balance as u64)
     }
 
     /// Whether what the loop would look up for the first rows of `narrow`,
@@ -1703,7 +1821,8 @@ impl Conjunction {
                                         scan.answers_unsorted(env, &variable, &base).await
                                     }
                                     MergeInput::Relation(query, narrowing) => {
-                                        Ok(MergeInput::relation_unsorted(query, narrowing.as_deref()))
+                                        Ok(MergeInput::relation_unsorted(query, narrowing.as_deref())
+                                            || MergeInput::picks_derived(query, env).await?)
                                     }
                                 });
                                 let optional = optional.iter().map(async |optional| {
@@ -2013,13 +2132,36 @@ enum MergeInput {
 }
 
 impl MergeInput {
+    /// The field of the one attribute that `query` reads, one that picks a
+    /// claim of each entity among them.
+    fn relation_field(query: &ConceptQuery) -> Option<(&str, &ConceptFieldDescriptor)> {
+        let concept = &query.predicate;
+        let mut fields = concept.with().iter();
+        concept
+            .attribute_field()
+            .or_else(|| concept.picked_relation().and_then(|_| fields.next()))
+    }
+
+    /// Whether a rule derives the relation that `query` picks claims of. Such
+    /// a read answers in the order the relation's candidates are gathered in.
+    async fn picks_derived<Env>(query: &ConceptQuery, env: &Env) -> Result<bool, EvaluationError>
+    where
+        Env: Provider<DerivesRelation> + ConditionalSync,
+    {
+        let picked = query.predicate.picked_relation();
+        let Some((_, field)) = picked.and_then(ConceptDescriptor::attribute_field) else {
+            return Ok(false);
+        };
+        Provider::<DerivesRelation>::execute(env, Reach::of(field.the())).await
+    }
+
     /// The variable an attribute concept read is sorted on: its entity
     /// term's name, when the read is over an attribute concept with a
     /// named entity variable. A set-widened read is not an input: it
     /// yields a row for an entity nothing matched, so it extends the
     /// other inputs' rows rather than intersecting with them.
     fn relation_variable(query: &ConceptQuery) -> Option<String> {
-        query.predicate.attribute_field()?;
+        Self::relation_field(query)?;
         if query.widens() {
             return None;
         }
@@ -2036,7 +2178,7 @@ impl MergeInput {
     /// leads its index: the entry, for a read of a keyed collection at more
     /// than one key, or the value, where a kind bounds it.
     fn relation_unsorted(query: &ConceptQuery, narrowing: Option<&ConceptNarrowing>) -> bool {
-        let Some((name, field)) = query.predicate.attribute_field() else {
+        let Some((name, field)) = Self::relation_field(query) else {
             return true;
         };
         let bounds = |kind: Option<&Kind>| kind.is_some_and(|kind| kind.refinement().is_some());
@@ -2060,7 +2202,7 @@ impl MergeInput {
     /// ([`ConceptQuery::reads_one_entry`]): it reads what a read of the
     /// relation of that entry's name does, and merges as that one does.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
-        let Some((name, _)) = query.predicate.attribute_field() else {
+        let Some((name, _)) = Self::relation_field(query) else {
             return false;
         };
         let pins = |operand: &str| {
