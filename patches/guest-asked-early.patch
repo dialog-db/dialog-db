@@ -1,0 +1,350 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 952c83a4..ec7c745c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5559,6 +5559,7 @@ dependencies = [
+  "dialog-credentials",
+  "dialog-ucan-core",
+  "dialog-varsig",
++ "futures-util",
+  "indexmap",
+  "ipld-core",
+  "js-sys",
+diff --git a/rust/tonk-portal/Cargo.toml b/rust/tonk-portal/Cargo.toml
+index a9925980..7d75ddb4 100644
+--- a/rust/tonk-portal/Cargo.toml
++++ b/rust/tonk-portal/Cargo.toml
+@@ -24,6 +24,7 @@ dialog-ucan-core = { workspace = true }
+ dialog-varsig = { workspace = true }
+ tonk-common = { workspace = true }
+ tonk-identity = { workspace = true }
++futures-util = { workspace = true }
+ tonk-host = { workspace = true }
+ tonk-worker-api = { workspace = true }
+ wasm-bindgen = { workspace = true }
+diff --git a/rust/tonk-portal/src/bridge.rs b/rust/tonk-portal/src/bridge.rs
+index 8ca0b22e..22de0574 100644
+--- a/rust/tonk-portal/src/bridge.rs
++++ b/rust/tonk-portal/src/bridge.rs
+@@ -314,6 +314,36 @@ pub(crate) fn bootstrap_srcdoc_with_runtime(content: &str, base: &str, head: &st
+     )
+ }
+ 
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++thread_local! {
++    /// The runtime [`prepare_runtime`] asked for, until the first guest
++    /// takes it.
++    static PREPARED: std::cell::RefCell<Option<js_sys::Promise>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// Ask for the element runtime before there is a guest to give it to.
++///
++/// A new person's first page waits while the worker installs the library, and
++/// the guest that draws it asks for its runtime only after. The two do not
++/// need each other, so the page asks for it at the start of that wait. Call it
++/// once the service worker is in control: it is what keeps the files for a
++/// visit without a network. The first guest takes what comes, and builds its
++/// own where nothing did.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++pub fn prepare_runtime() {
++    let prepared = wasm_bindgen_futures::future_to_promise(async {
++        Ok(match build_inject_payload().await {
++            Ok(runtime) => runtime.into(),
++            Err(e) => {
++                tonk_common::log!("portal runtime: nothing prepared: {e}");
++                JsValue::UNDEFINED
++            }
++        })
++    });
++    PREPARED.with(|slot| *slot.borrow_mut() = Some(prepared));
++}
++
+ /// Fetch the element runtime + app CSS (the parent is trusted + networked)
+ /// and post an `inject` envelope to the sealed `iframe`'s window. Called
+ /// when the guest signals `runtime-ready`. The guest fetches nothing; every
+@@ -323,14 +353,37 @@ pub(crate) fn inject_runtime(iframe: &HtmlIFrameElement) {
+     let Some(content_window) = iframe.content_window() else {
+         return;
+     };
++    let early = PREPARED.with(|prepared| prepared.borrow_mut().take());
+     spawn_local(async move {
+-        let (payload, transfer) = match build_inject_payload().await {
+-            Ok(p) => p,
++        let early = match early {
++            Some(early) => wasm_bindgen_futures::JsFuture::from(early).await.ok(),
++            None => None,
++        };
++        let runtime = match early.filter(|early| !early.is_undefined()) {
++            Some(early) => Ok(early.unchecked_into::<js_sys::Array>()),
++            None => build_inject_payload().await,
++        };
++        let runtime = match runtime {
++            Ok(runtime) => runtime,
+             Err(e) => {
+                 tonk_common::log!("portal runtime: failed to assemble payload: {e}");
+                 return;
+             }
+         };
++        let (payload, transfer) = (runtime.get(0), runtime.get(1));
++        // Mirror the outer document's root classes (the WA theme/palette/dark
++        // classes) so the guest themes identically — recomputing from
++        // matchMedia inside the guest can disagree with the parent.
++        let root_class = window()
++            .and_then(|w| w.document())
++            .and_then(|d| d.document_element())
++            .map(|e| e.class_name())
++            .unwrap_or_default();
++        let _ = Reflect::set(
++            &payload,
++            &"rootClass".into(),
++            &JsValue::from_str(&root_class),
++        );
+         // Post to the iframe window (not the data port): runtime setup is a
+         // one-time window-channel handoff, distinct from the tonk data port.
+         // The large binary payloads (wasm + WA bundle) are TRANSFERRED by
+@@ -355,13 +408,16 @@ struct GuestManifest {
+ }
+ 
+ /// Build the runtime-inject envelope by fetching the served guest bundle +
+-/// app stylesheet. Returns `(payload, transfer)` for
++/// app stylesheet. Returns `[payload, transfer]` for
+ /// `post_message_with_transfer`: the payload carries the glue/css/snippets as
+ /// strings plus the wasm + WA bundle as ArrayBuffers, and `transfer` lists
+ /// those buffers so they hand off by ownership instead of being copied.
++///
++/// The manifest and the glue name some of the rest. Everything else is asked
++/// for at once: it is some thirty files, each a round trip.
+ #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+-async fn build_inject_payload() -> Result<(JsValue, JsValue), String> {
+-    use wasm_bindgen::JsValue;
++async fn build_inject_payload() -> Result<js_sys::Array, String> {
++    use futures_util::future::{join, join_all, join5, try_join};
+ 
+     // The manifest names the current build's hashed assets. It rides the
+     // SW's stale-while-revalidate cache like everything else, so a sealed
+@@ -376,52 +432,62 @@ async fn build_inject_payload() -> Result<(JsValue, JsValue), String> {
+         serde_json::from_str(&text).map_err(|e| format!("guest manifest: {e}"))?
+     };
+ 
+-    let glue = fetch_text(&format!("/guest/{}", manifest.js)).await?;
+-    let wasm = fetch_array_buffer(&format!("/guest/{}", manifest.wasm)).await?;
++    // The glue, and each snippet file it imports, found in every
++    // `import … from '…/snippets/…'` statement, so the guest can rewrite
++    // them to blob URLs.
++    let glue = async {
++        let glue = fetch_text(&format!("/guest/{}", manifest.js)).await?;
++        let imports = find_snippet_imports(&glue);
++        let sources = join_all(imports.into_iter().map(|(stmt, spec)| async move {
++            let path = format!("/guest/{}", spec.trim_start_matches("./"));
++            let src = fetch_text(&path).await?;
++            let entry = Object::new();
++            let _ = Reflect::set(&entry, &"stmt".into(), &JsValue::from_str(&stmt));
++            let _ = Reflect::set(&entry, &"src".into(), &JsValue::from_str(&src));
++            Ok::<_, String>(entry)
++        }));
++        let snippets = js_sys::Array::new();
++        for entry in sources.await {
++            snippets.push(&entry?.into());
++        }
++        Ok::<_, String>((glue, snippets))
++    };
++    let wasm = format!("/guest/{}", manifest.wasm);
++    let program = try_join(glue, fetch_array_buffer(&wasm));
++
+     // App stylesheet — its hashed filename is discovered from the parent
+     // document's own `<link rel=stylesheet href=/styles-*.css>`. The Web
+     // Awesome CSS + the self-contained WA component bundle ride along so
+     // `<wa-*>` elements style + upgrade inside the sealed guest with no
+     // network of its own.
+-    let mut css = fetch_text(&format!("/guest/{}", manifest.wa_css))
+-        .await
+-        .unwrap_or_default();
+-    if let Some(app_css) = app_stylesheet_css().await {
+-        css.push('\n');
+-        css.push_str(&app_css);
+-    }
+-    // Inline `@font-face url("/fonts/*")` as `data:` URLs: a null-origin guest
+-    // can't fetch the fonts (CORS-blocked), so the host (same-origin) fetches
+-    // each face and base64-embeds it. Handles woff2/woff/otf/ttf — the launcher
+-    // ships Gestalte as `.otf`, so limiting this to woff2 left it unstyled.
+-    css = inline_fonts(&css).await;
++    let css = async {
++        let wa_css = format!("/guest/{}", manifest.wa_css);
++        let (css, app_css) = join(fetch_text(&wa_css), app_stylesheet_css()).await;
++        let mut css = css.unwrap_or_default();
++        if let Some(app_css) = app_css {
++            css.push('\n');
++            css.push_str(&app_css);
++        }
++        // Inline `@font-face url("/fonts/*")` as `data:` URLs: a null-origin
++        // guest can't fetch the fonts (CORS-blocked), so the host
++        // (same-origin) fetches each face and base64-embeds it. Handles
++        // woff2/woff/otf/ttf — the launcher ships Gestalte as `.otf`, so
++        // limiting this to woff2 left it unstyled.
++        inline_fonts(&css).await
++    };
++
+     // The bundled Web Awesome components (esbuild, no dynamic/relative
+     // imports), imported by the guest before its content upgrades. Fetched as
+     // an ArrayBuffer (not text): the guest never manipulates it as a string,
+     // it just blobs + imports it, so we transfer the bytes (ownership moved,
+     // no structured-clone copy) and the guest wraps them in a Blob zero-copy.
+-    let wa = fetch_array_buffer(&format!("/guest/{}", manifest.wa_js))
+-        .await
+-        .unwrap_or(JsValue::UNDEFINED);
++    let wa = format!("/guest/{}", manifest.wa_js);
+     // `<tonk-message>` (gooey's fabb.js), which Tonk's own pages in a
+     // browser draw their errors, statuses and successes with. A classic
+     // script with no imports; a guest without it still renders, its
+     // messages as plain text.
+-    let fabb = fetch_text("/library/gooey/in-browser/fabb.js")
+-        .await
+-        .unwrap_or_default();
+-
+-    // Find every `import … from '…/snippets/…'` statement in the glue and
+-    // fetch each snippet file, so the guest can rewrite them to blob URLs.
+-    let snippets = js_sys::Array::new();
+-    for (stmt, spec) in find_snippet_imports(&glue) {
+-        let path = format!("/guest/{}", spec.trim_start_matches("./"));
+-        let src = fetch_text(&path).await?;
+-        let entry = Object::new();
+-        let _ = Reflect::set(&entry, &"stmt".into(), &JsValue::from_str(&stmt));
+-        let _ = Reflect::set(&entry, &"src".into(), &JsValue::from_str(&src));
+-        snippets.push(&entry);
+-    }
++    let fabb = "/library/gooey/in-browser/fabb.js";
++    let scripts = join(fetch_array_buffer(&wa), fetch_text(fabb));
+ 
+     // The `<tonk-code>` editor bundle is NOT in the boot payload — not even a
+     // shell, because `tonk-code.js` is itself the element definition and there
+@@ -439,13 +505,20 @@ async fn build_inject_payload() -> Result<(JsValue, JsValue), String> {
+     // `install_message_listener`), so guests that never render an editor
+     // never pay for one. Its code blocks embed the `<tonk-code>` element
+     // injected above.
+-    let prose = bundle_graph_entries(fetch_tonk_prose_shell().await);
++    let prose = fetch_tonk_prose_shell();
+ 
+     // The `<tonk-table>` spreadsheet SHELL only: same lazy contract as
+     // tonk-prose above — the grid core and the multi-megabyte IronCalc
+     // engine bytes stay out of the boot payload; the guest requests them
+     // over `need-table` the first time an element actually connects.
+-    let table = bundle_graph_entries(fetch_tonk_table_shell().await);
++    let table = fetch_tonk_table_shell();
++
++    let (program, css, (wa, fabb), prose, table) = join5(program, css, scripts, prose, table).await;
++    let ((glue, snippets), wasm) = program?;
++    let wa = wa.unwrap_or(JsValue::UNDEFINED);
++    let fabb = fabb.unwrap_or_default();
++    let prose = bundle_graph_entries(prose);
++    let table = bundle_graph_entries(table);
+ 
+     let payload = Object::new();
+     let _ = Reflect::set(&payload, &"__tonkRuntime".into(), &"inject".into());
+@@ -466,20 +539,6 @@ async fn build_inject_payload() -> Result<(JsValue, JsValue), String> {
+     );
+     let _ = Reflect::set(&payload, &"wa".into(), &wa);
+     let _ = Reflect::set(&payload, &"fabb".into(), &JsValue::from_str(&fabb));
+-    // Mirror the outer document's root classes (the WA theme/palette/dark
+-    // classes) so the guest themes identically — recomputing from
+-    // matchMedia inside the guest can disagree with the parent.
+-    let root_class = window()
+-        .and_then(|w| w.document())
+-        .and_then(|d| d.document_element())
+-        .map(|e| e.class_name())
+-        .unwrap_or_default();
+-    let _ = Reflect::set(
+-        &payload,
+-        &"rootClass".into(),
+-        &JsValue::from_str(&root_class),
+-    );
+-
+     // Transfer the two large binary payloads (the guest wasm + the WA bundle)
+     // by OWNERSHIP rather than letting `postMessage` structured-clone-copy
+     // them across the window boundary. `glue`/`css`/snippets stay as strings:
+@@ -491,7 +550,7 @@ async fn build_inject_payload() -> Result<(JsValue, JsValue), String> {
+     if !wa.is_undefined() {
+         transfer.push(&wa);
+     }
+-    Ok((payload.into(), transfer.into()))
++    Ok(js_sys::Array::of2(&payload, &transfer))
+ }
+ 
+ /// Map a `/fonts/*` file extension to its `data:` MIME type. Any file under
+@@ -553,14 +612,16 @@ async fn inline_fonts(css: &str) -> String {
+     // replacement landing inside it.
+     paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+ 
++    let faces = futures_util::future::join_all(paths.iter().map(|path| fetch_array_buffer(path)));
++    let faces = faces.await;
+     let mut out = css.to_owned();
+-    for path in paths {
+-        if let Ok(buffer) = fetch_array_buffer(&path).await
++    for (path, face) in paths.iter().zip(faces) {
++        if let Ok(buffer) = face
+             && let Some(b64) = array_buffer_to_base64(&buffer)
+         {
+-            let data_url = format!("data:{};base64,{b64}", font_mime(&path));
++            let data_url = format!("data:{};base64,{b64}", font_mime(path));
+             // Replace the path wherever it appears as a url argument.
+-            out = out.replace(&path, &data_url);
++            out = out.replace(path.as_str(), &data_url);
+         }
+     }
+     out
+@@ -892,7 +953,7 @@ async fn app_stylesheet_css() -> Option<String> {
+         "link[rel=stylesheet][href*='/styles-'], link[rel=stylesheet][href$='styles.css']",
+         "link[rel=stylesheet][data-tonk-view-css]",
+     ];
+-    let mut css = String::new();
++    let mut hrefs = Vec::new();
+     for kind in kinds {
+         let Ok(links) = document.query_selector_all(kind) else {
+             continue;
+@@ -905,12 +966,15 @@ async fn app_stylesheet_css() -> Option<String> {
+             else {
+                 continue;
+             };
+-            if let Ok(text) = fetch_text(&href).await {
+-                css.push_str(&text);
+-                css.push('\n');
+-            }
++            hrefs.push(href);
+         }
+     }
++    let sheets = futures_util::future::join_all(hrefs.iter().map(|href| fetch_text(href)));
++    let mut css = String::new();
++    for text in sheets.await.into_iter().flatten() {
++        css.push_str(&text);
++        css.push('\n');
++    }
+     if !css.is_empty() {
+         return Some(css);
+     }
+diff --git a/rust/tonk-portal/src/lib.rs b/rust/tonk-portal/src/lib.rs
+index 27ef765e..669923c0 100644
+--- a/rust/tonk-portal/src/lib.rs
++++ b/rust/tonk-portal/src/lib.rs
+@@ -31,6 +31,8 @@
+ 
+ #[cfg(target_arch = "wasm32")]
+ mod bridge;
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++pub use bridge::prepare_runtime;
+ /// Install what runs when a guest asks the host to register an account.
+ /// The dialog lives in the shell, which depends on this crate, so the
+ /// behaviour is supplied rather than named here.
+diff --git a/rust/tonk-ui/src/bin/ui.rs b/rust/tonk-ui/src/bin/ui.rs
+index de39bbda..fadb0e4a 100644
+--- a/rust/tonk-ui/src/bin/ui.rs
++++ b/rust/tonk-ui/src/bin/ui.rs
+@@ -268,6 +268,9 @@ fn render_root(shell: &web_sys::Element) {
+     }
+     let _ = shell.set_attribute("data-mounting", "");
+     let shell = shell.clone();
++    // On a first visit that read waits for the worker to install the
++    // profile's library. The site's guest is asked for meanwhile.
++    tonk_portal::prepare_runtime();
+     wasm_bindgen_futures::spawn_local(async move {
+         let with = tonk_host::bridge::resolve_profile_with().await;
+         let _ = shell.remove_attribute("data-mounting");

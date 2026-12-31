@@ -1,0 +1,770 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index c02b34bc..952c83a4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5474,6 +5474,26 @@ dependencies = [
+  "web-time",
+ ]
+ 
++[[package]]
++name = "tonk-library-facts"
++version = "0.6.16-rc.1"
++dependencies = [
++ "blake3",
++ "dialog-common",
++ "dialog-corpus",
++ "dialog-peer",
++ "dialog-query",
++ "dialog-repository",
++ "futures-util",
++ "serde",
++ "serde_bytes",
++ "serde_ipld_dagcbor",
++ "tokio",
++ "tonk-document",
++ "tonk-library",
++ "wasm-bindgen-test",
++]
++
+ [[package]]
+ name = "tonk-lingo"
+ version = "0.6.16-rc.1"
+@@ -5762,6 +5782,7 @@ dependencies = [
+  "tonk-invite",
+  "tonk-language-server",
+  "tonk-library",
++ "tonk-library-facts",
+  "tonk-render",
+  "tonk-schema",
+  "tonk-worker-api",
+diff --git a/Cargo.toml b/Cargo.toml
+index b753a861..ea05a010 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -23,6 +23,7 @@ members = [
+   "rust/tonk-invite",
+   "rust/tonk-language-server",
+   "rust/tonk-library",
++  "rust/tonk-library-facts",
+   "rust/tonk-lingo",
+   "rust/tonk-migration",
+   "rust/tonk-perf",
+@@ -63,6 +64,7 @@ tonk-inspector = { path = "./rust/tonk-inspector" }
+ tonk-invite = { path = "./rust/tonk-invite" }
+ tonk-language-server = { path = "./rust/tonk-language-server" }
+ tonk-library = { path = "./rust/tonk-library" }
++tonk-library-facts = { path = "./rust/tonk-library-facts" }
+ tonk-migration = { path = "./rust/tonk-migration" }
+ tonk-handler-macros = { path = "./rust/tonk-handler-macros" }
+ tonk-intent = { path = "./rust/tonk-intent" }
+diff --git a/rust/tonk-library-facts/Cargo.toml b/rust/tonk-library-facts/Cargo.toml
+new file mode 100644
+index 00000000..ce67205c
+--- /dev/null
++++ b/rust/tonk-library-facts/Cargo.toml
+@@ -0,0 +1,46 @@
++[package]
++name = "tonk-library-facts"
++description = "What the standard library says, read when the app is built"
++version.workspace = true
++authors.workspace = true
++license.workspace = true
++edition.workspace = true
++
++[dependencies]
++dialog-corpus = { workspace = true }
++dialog-query = { workspace = true }
++serde = { workspace = true }
++serde_bytes = { workspace = true }
++serde_ipld_dagcbor = { workspace = true }
++tonk-document = { workspace = true }
++
++[build-dependencies]
++blake3 = { workspace = true }
++dialog-corpus = { workspace = true }
++dialog-peer = { workspace = true, features = ["helpers"] }
++dialog-query = { workspace = true }
++dialog-repository = { workspace = true }
++futures-util = { workspace = true }
++serde = { workspace = true }
++serde_bytes = { workspace = true }
++serde_ipld_dagcbor = { workspace = true }
++tokio = { workspace = true, features = ["rt"] }
++tonk-document = { workspace = true }
++tonk-library = { workspace = true }
++
++[dev-dependencies]
++blake3 = { workspace = true }
++dialog-common = { workspace = true, features = ["helpers"] }
++dialog-peer = { workspace = true, features = ["helpers"] }
++dialog-repository = { workspace = true }
++tokio = { workspace = true, features = ["macros", "rt"] }
++tonk-library = { workspace = true }
++wasm-bindgen-test = { workspace = true }
++
++[lints.rust]
++unsafe_code = "forbid"
++unexpected_cfgs = { level = "warn", check-cfg = [
++    'cfg(dialog_test_native_integration)',
++    'cfg(dialog_test_wasm_integration)',
++    'cfg(feature, values("web-integration-tests"))',
++] }
+diff --git a/rust/tonk-library-facts/build.rs b/rust/tonk-library-facts/build.rs
+new file mode 100644
+index 00000000..938db3c3
+--- /dev/null
++++ b/rust/tonk-library-facts/build.rs
+@@ -0,0 +1,39 @@
++//! Read the library's documents once, for every device that installs them.
++//!
++//! What a document says depends on its text and on the Dialog that reads it,
++//! and both are fixed when the app is built: the Dialog compiled here is the
++//! one the app is built with. The output is `made.rs`, a list of
++//! `(source, version, facts)`, and one file of facts for each document.
++
++#[path = "src/make.rs"]
++mod make;
++#[path = "src/rows.rs"]
++mod rows;
++
++use std::path::PathBuf;
++
++fn main() {
++    println!("cargo:rerun-if-changed=build.rs");
++    println!("cargo:rerun-if-changed=src/make.rs");
++    println!("cargo:rerun-if-changed=src/rows.rs");
++    let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
++    // A check of a large document goes deep, and deeper where the build
++    // script is not optimized.
++    let reads = std::thread::Builder::new().stack_size(64 * 1024 * 1024);
++    let reads = reads.spawn(|| {
++        let runtime = tokio::runtime::Builder::new_current_thread().build();
++        runtime.expect("a runtime").block_on(make::make())
++    });
++    let made = reads.expect("a thread").join().expect("the library reads");
++
++    let mut list = String::new();
++    for (at, (source, version, says)) in made.iter().enumerate() {
++        let file = out.join(format!("{at}.facts"));
++        std::fs::write(&file, rows::write(says)).expect("OUT_DIR is writable");
++        let file = file.display().to_string();
++        list.push_str(&format!(
++            "    Made {{ source: {source:?}, version: {version:?}, facts: include_bytes!({file:?}) }},\n"
++        ));
++    }
++    std::fs::write(out.join("made.rs"), format!("&[\n{list}]\n")).expect("OUT_DIR is writable");
++}
+diff --git a/rust/tonk-library-facts/src/lib.rs b/rust/tonk-library-facts/src/lib.rs
+new file mode 100644
+index 00000000..8a7ab06d
+--- /dev/null
++++ b/rust/tonk-library-facts/src/lib.rs
+@@ -0,0 +1,92 @@
++//! What the documents of the standard library say, read when the app is built.
++//!
++//! Reading the profile's library takes a browser over two seconds, and a new
++//! person waits for it before their first page. It says the same on every
++//! device, so the build reads it, with the Dialog the app is built with, and
++//! the app writes what was read.
++//!
++//! Which documents are made is in `src/make.rs`: what a profile and a space
++//! start from, and the components that take longest to read.
++//!
++//! What is made is known by the version of the text it was read from. A text
++//! that is any other, of an earlier release or edited while the app runs, has
++//! none here and is read as it always was.
++
++mod rows;
++
++use tonk_document::Says;
++
++/// What a document of the library says.
++pub struct Made {
++    /// The name its install is recorded under, `/library/core.clj`.
++    pub source: &'static str,
++    /// The version of its text.
++    pub version: &'static str,
++    facts: &'static [u8],
++}
++
++const MADE: &[Made] = include!(concat!(env!("OUT_DIR"), "/made.rs"));
++
++/// Every document that is made, with its facts.
++pub fn made() -> impl Iterator<Item = &'static Made> {
++    MADE.iter()
++}
++
++/// What was made of `source`.
++pub fn of(source: &str) -> Option<&'static Made> {
++    made().find(|made| made.source == source)
++}
++
++/// What the text of `version` says, where it is one the app ships.
++pub fn says(version: &str) -> Option<Says> {
++    made().find(|made| made.version == version)?.says()
++}
++
++impl Made {
++    /// What it says. It is the build's own, so it always reads; if it did
++    /// not, the text would be read in its place.
++    pub fn says(&self) -> Option<Says> {
++        rows::read(self.facts).ok()
++    }
++}
++
++#[cfg(test)]
++mod make;
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[cfg(target_arch = "wasm32")]
++    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
++
++    /// Each document says here, natively and in a browser, what the build
++    /// read off it, fact by fact and in the same order.
++    #[dialog_common::test]
++    async fn what_is_made_is_what_the_text_says() {
++        let read = make::make().await;
++        assert_eq!(read.len(), MADE.len());
++        for ((source, version, says), made) in read.iter().zip(MADE) {
++            assert_eq!((&**source, &**version), (made.source, made.version));
++            let stored = made.says().unwrap();
++            assert!(!stored.facts.is_empty(), "{source}");
++            assert_eq!(stored.facts.len(), says.facts.len(), "{source}");
++            for (stored, said) in stored.facts.iter().zip(&says.facts) {
++                assert_eq!(stored, said, "{source}");
++                assert_eq!(stored.is.data_type(), said.is.data_type(), "{source}");
++                assert_eq!(stored.is.to_bytes(), said.is.to_bytes(), "{source}");
++            }
++            assert_eq!(stored.commands, says.commands, "{source}");
++            assert!(rows::write(says) == made.facts, "{source}");
++        }
++        assert!(
++            !of("/library/core.clj")
++                .unwrap()
++                .says()
++                .unwrap()
++                .commands
++                .is_empty()
++        );
++        assert!(says("seed:of another text").is_none());
++    }
++}
+diff --git a/rust/tonk-library-facts/src/make.rs b/rust/tonk-library-facts/src/make.rs
+new file mode 100644
+index 00000000..69979704
+--- /dev/null
++++ b/rust/tonk-library-facts/src/make.rs
+@@ -0,0 +1,69 @@
++//! Reading the library, as the app does where it has nothing made: a source
++//! on its own, and a component after the space's library.
++
++use dialog_peer::helpers::{test_repo, test_session_with_peer};
++use tonk_document::{Document, Says, Stored};
++use tonk_library::{Bundled, PROFILE, SPACE, document, include, root};
++
++/// The components a space can install, by their files, where reading them takes
++/// longest. The two editors and the languages are not among them: they are
++/// mostly scripts, quick to read and large, and what is made is part of the
++/// worker, which every new person downloads.
++const COMPONENTS: [&str; 5] = [
++    "meta.clj",
++    "notebook.clj",
++    "table.clj",
++    "tree-inspector.clj",
++    "version-control.clj",
++];
++
++/// Each source of the library by the name its install is recorded under, with
++/// the version of its text and what that says.
++pub async fn make() -> Vec<(String, String, Says)> {
++    let (env, peer) = test_session_with_peer().await;
++    let repo = test_repo(&env, &peer).await;
++    let empty = repo.branch("empty").open().perform(&env).await;
++    let empty = empty.expect("a branch opens");
++    let after = repo.branch("space").open().perform(&env).await;
++    let after = after.expect("a branch opens");
++
++    let mut made = Vec::new();
++    for (name, files) in [("core.clj", SPACE), ("profile.clj", PROFILE)] {
++        let text = whole(files).await;
++        let says = Document::read(&empty, &text, &env).await;
++        let says = says.unwrap_or_else(|error| panic!("{name}: {error}"));
++        if files == SPACE {
++            let facts = Stored(says.facts.clone());
++            let batch = after.transaction().assert(facts).commit().perform(&env);
++            let batch = batch.await.expect("the library is written");
++            let landed = batch.publish().perform(&env).await;
++            landed.expect("the library is written");
++        }
++        made.push((source(name), version(&text), says));
++    }
++    for name in COMPONENTS {
++        let text = whole(&[name]).await;
++        let says = Document::read(&after, &text, &env).await;
++        let says = says.unwrap_or_else(|error| panic!("{name}: {error}"));
++        made.push((source(name), version(&text), says));
++    }
++    made
++}
++
++/// `files` as the app is served them: one text, what they include put in.
++async fn whole(files: &[&str]) -> String {
++    let texts = files.iter().map(|file| document(file).expect(file));
++    let text = texts.collect::<Vec<_>>().join("\n");
++    let whole = include(&text, &root(), &Bundled).await;
++    whole.expect("the library has what it includes").text
++}
++
++fn source(name: &str) -> String {
++    format!("/library/{name}")
++}
++
++/// The version an install of `text` is recorded under. The worker finds what
++/// is made by it, so a test there says that it is the worker's own.
++fn version(text: &str) -> String {
++    format!("seed:{}", blake3::hash(text.as_bytes()).to_hex())
++}
+diff --git a/rust/tonk-library-facts/src/rows.rs b/rust/tonk-library-facts/src/rows.rs
+new file mode 100644
+index 00000000..c84bc9e9
+--- /dev/null
++++ b/rust/tonk-library-facts/src/rows.rs
+@@ -0,0 +1,44 @@
++//! What a document says, as bytes: each fact with its value as a branch
++//! stores it.
++
++use dialog_corpus::{Entity, Fact, Relation, Value, ValueDataType};
++use dialog_query::concept::descriptor::ConceptStatement;
++use serde::{Deserialize, Serialize};
++use tonk_document::Says;
++
++#[derive(Serialize, Deserialize)]
++struct Rows {
++    facts: Vec<Row>,
++    commands: Vec<ConceptStatement>,
++}
++
++#[derive(Serialize, Deserialize)]
++struct Row(Relation, Entity, u8, #[serde(with = "serde_bytes")] Vec<u8>);
++
++#[allow(dead_code)]
++pub fn write(says: &Says) -> Vec<u8> {
++    let facts = says.facts.iter().map(|fact| {
++        let kind = fact.is.data_type().into();
++        let value = fact.is.to_bytes();
++        Row(fact.the.clone(), fact.of.clone(), kind, value.to_vec())
++    });
++    let rows = Rows {
++        facts: facts.collect(),
++        commands: says.commands.clone(),
++    };
++    serde_ipld_dagcbor::to_vec(&rows).expect("facts are written")
++}
++
++#[allow(dead_code)]
++pub fn read(bytes: &[u8]) -> Result<Says, String> {
++    let rows: Rows = serde_ipld_dagcbor::from_slice(bytes).map_err(|error| error.to_string())?;
++    let facts = rows.facts.into_iter().map(|Row(the, of, kind, value)| {
++        let is = Value::try_from((ValueDataType::from(kind), value));
++        let is = is.map_err(|error| error.to_string())?;
++        Ok(Fact { the, of, is })
++    });
++    Ok(Says {
++        facts: facts.collect::<Result<_, String>>()?,
++        commands: rows.commands,
++    })
++}
+diff --git a/rust/tonk-worker/Cargo.toml b/rust/tonk-worker/Cargo.toml
+index c5a8ca97..edda81bb 100644
+--- a/rust/tonk-worker/Cargo.toml
++++ b/rust/tonk-worker/Cargo.toml
+@@ -95,6 +95,7 @@ tonk-render = { workspace = true, optional = true }
+ tonk-schema = { workspace = true }
+ tonk-document = { workspace = true }
+ tonk-library = { workspace = true }
++tonk-library-facts = { workspace = true }
+ tonk-worker-api = { workspace = true }
+ tower-service = { workspace = true }
+ tower = { workspace = true, optional = true }
+diff --git a/rust/tonk-worker/src/router/hosted/writer.rs b/rust/tonk-worker/src/router/hosted/writer.rs
+index a41e801c..d9c472ba 100644
+--- a/rust/tonk-worker/src/router/hosted/writer.rs
++++ b/rust/tonk-worker/src/router/hosted/writer.rs
+@@ -1359,8 +1359,7 @@ impl SpaceWriter {
+             let state = peer.state.read().await;
+             let own = repository::repository_name_claims(space, name, None)?;
+             let library = super::super::library::document(super::super::library::SPACE).await?;
+-            repository::install_fresh_seed(&state, space.repo_key(), BRANCH, &library, &own)
+-                .await?;
++            repository::install_fresh_seed(&state, space.repo_key(), BRANCH, library, &own).await?;
+             drop(state);
+             let request = Request::builder()
+                 .method(Method::POST)
+diff --git a/rust/tonk-worker/src/router/library.rs b/rust/tonk-worker/src/router/library.rs
+index 362eb672..b84ee334 100644
+--- a/rust/tonk-worker/src/router/library.rs
++++ b/rust/tonk-worker/src/router/library.rs
+@@ -14,9 +14,11 @@
+ //! document cannot reach the data plane (`/api/...`) or another origin.
+ 
+ use std::collections::BTreeSet;
++use std::sync::Arc;
+ 
+ use dialog_capability::Did;
+ use dialog_reactor::installs::COMPONENTS;
++use tonk_document::Says;
+ use tonk_library::{Load, include};
+ use url::Url;
+ 
+@@ -57,6 +59,71 @@ pub(super) async fn document(source: &str) -> Result<String, TonkWorkerError> {
+     text(&texts.join("\n")).await
+ }
+ 
++/// The library at `source` as this worker ships it. Where the build read it,
++/// nothing is fetched: a new person would wait for the text, and an install
++/// needs what it says and the version of it alone.
++pub(super) async fn edition(source: &str) -> Result<Edition, TonkWorkerError> {
++    match MADE.then(|| tonk_library_facts::of(source)).flatten() {
++        Some(made) => Ok(Edition {
++            version: made.version.to_owned(),
++            text: None,
++        }),
++        None => Ok(document(source).await?.into()),
++    }
++}
++
++/// A library as it is installed.
++#[derive(Clone)]
++pub(super) struct Edition {
++    /// The [`version`] of its text.
++    pub(super) version: String,
++    /// Its text, unless the build read it.
++    text: Option<Arc<str>>,
++}
++
++impl Edition {
++    /// What it says, where the build read it.
++    pub(super) fn made(&self) -> Option<Says> {
++        MADE.then(|| tonk_library_facts::says(&self.version))?
++    }
++
++    /// Its text. One the build read is fetched from `source` for it.
++    pub(super) async fn text(&self, source: &str) -> Result<Arc<str>, TonkWorkerError> {
++        match &self.text {
++            Some(text) => Ok(text.clone()),
++            None => Ok(document(source).await?.into()),
++        }
++    }
++}
++
++impl From<&str> for Edition {
++    fn from(text: &str) -> Self {
++        Self {
++            version: version(text),
++            text: Some(text.into()),
++        }
++    }
++}
++
++impl From<&String> for Edition {
++    fn from(text: &String) -> Self {
++        text.as_str().into()
++    }
++}
++
++impl From<String> for Edition {
++    fn from(text: String) -> Self {
++        text.as_str().into()
++    }
++}
++
++/// Whether what the build read off the library is used. Not where `trunk
++/// serve` puts an edited library in while the app runs: the worker would be
++/// another with each edit, and the page start anew. Nor in the hosted writer,
++/// whose size is limited: with neither, the build's facts are left out of the
++/// binary.
++const MADE: bool = !cfg!(feature = "hosted-writer") && !(SERVED && cfg!(debug_assertions));
++
+ /// `text`, which stands in the library's directory, with what it includes
+ /// put in.
+ pub(super) async fn text(text: &str) -> Result<String, TonkWorkerError> {
+@@ -300,6 +367,26 @@ mod tests {
+         );
+     }
+ 
++    /// What the build read is of the very text an install would be read from
++    /// otherwise, under the version it would be recorded at. A text that is
++    /// any other is read.
++    #[dialog_common::test]
++    async fn it_installs_what_the_build_read_of_the_same_text() {
++        let mut sources = Vec::new();
++        for made in tonk_library_facts::made() {
++            let shipped = edition(made.source).await.unwrap();
++            let text = document(made.source).await.unwrap();
++            assert_eq!(shipped.version, version(&text), "{}", made.source);
++            assert!(shipped.text.is_none() && shipped.made().is_some());
++            assert_eq!(*shipped.text(made.source).await.unwrap(), *text);
++            assert!(Edition::from(text + "\n").made().is_none());
++            sources.push(made.source);
++        }
++        assert!(sources.contains(&SPACE) && sources.contains(&PROFILE));
++        let editor = edition("/library/code-editor.clj").await.unwrap();
++        assert!(editor.text.is_some() && editor.made().is_none());
++    }
++
+     /// A file the deployment does not have comes as the app's page.
+     #[dialog_common::test]
+     fn it_takes_no_page_for_a_library_file() {
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 44f66db5..acda50b8 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -3938,7 +3938,7 @@ async fn seed_and_initialize(
+         let name = repository_name_claims(subject, display_name, description)?;
+         let tonk = state.read().await;
+         for branch_name in branches {
+-            install_fresh_seed(&tonk, key, branch_name, &scaffold, &name)
++            install_fresh_seed(&tonk, key, branch_name, scaffold.clone(), &name)
+                 .await
+                 .map_err(|e| RepositoryError::Internal(format!("seed '{branch_name}': {e}")))?;
+             log!(
+@@ -3965,8 +3965,8 @@ async fn seed_and_initialize(
+ }
+ 
+ /// The library at `source`, as this worker ships it.
+-async fn shipped(source: &str) -> Result<String, RepositoryError> {
+-    library::document(source)
++async fn shipped(source: &str) -> Result<library::Edition, RepositoryError> {
++    library::edition(source)
+         .await
+         .map_err(|error| RepositoryError::Internal(error.to_string()))
+ }
+@@ -3990,21 +3990,21 @@ pub(crate) enum ProfileLibraryOutcome {
+ #[derive(Clone)]
+ struct PreparedProfileLibrary {
+     target: String,
+-    library: std::sync::Arc<str>,
++    library: library::Edition,
+     says: std::sync::Arc<tokio::sync::OnceCell<Says>>,
+ }
+ 
+ impl PreparedProfileLibrary {
+-    fn new(library: &str) -> Self {
++    fn new(library: library::Edition) -> Self {
+         Self {
+-            target: library::version(library),
+-            library: library.into(),
++            target: library.version.clone(),
++            library,
+             says: Default::default(),
+         }
+     }
+ 
+     async fn says(&self, tonk: &TonkState) -> Result<&Says, RepositoryError> {
+-        let read = || says(tonk, &self.library);
++        let read = || edition_says(tonk, library::PROFILE, &self.library);
+         self.says.get_or_try_init(read).await
+     }
+ }
+@@ -4075,7 +4075,7 @@ impl ProfileLibraryCache {
+             ));
+         }
+         let library = shipped(library::PROFILE).await?;
+-        let prepared = PreparedProfileLibrary::new(&library);
++        let prepared = PreparedProfileLibrary::new(library);
+         *cached = Some(prepared.clone());
+         Ok(prepared)
+     }
+@@ -4085,7 +4085,7 @@ impl ProfileLibraryCache {
+         tonk: &TonkState,
+         library: &str,
+     ) -> Result<PreparedProfileLibrary, RepositoryError> {
+-        let prepared = PreparedProfileLibrary::new(library);
++        let prepared = PreparedProfileLibrary::new(library.into());
+         // One that says nothing readable is refused here, not kept.
+         prepared.says(tonk).await?;
+         let mut cached = self.input.lock().await;
+@@ -4420,11 +4420,11 @@ async fn run_seed_check(tonk: &TonkState, subject: &Did) -> Result<Option<FoundS
+         return Ok(None);
+     };
+ 
+-    let library = library::document(&current.source)
++    let library = library::edition(&current.source)
+         .await
+         .map_err(|e| format!("could not fetch {}: {e}", current.source))?;
+ 
+-    let seed = library::version(&library);
++    let seed = library.version;
+     if seed == current.seed.to_string() {
+         return Ok(None);
+     }
+@@ -4687,7 +4687,7 @@ pub(super) async fn install_component(
+     match current {
+         Some(current) => install_seed(tonk, key, &session, current, library).await,
+         None => {
+-            install_fresh_from(tonk, key, branch, source, &library, &[]).await?;
++            install_fresh_from(tonk, key, branch, source, library, &[]).await?;
+             Ok(true)
+         }
+     }
+@@ -4788,9 +4788,10 @@ pub(super) async fn install_seed(
+     key: &str,
+     session: &crate::reactor::BranchSession,
+     current: InstalledSeed,
+-    library: String,
++    library: impl Into<library::Edition>,
+ ) -> Result<bool, RepositoryError> {
+-    let shipped = library::version(&library);
++    let library = library.into();
++    let shipped = library.version.clone();
+     let in_lineage = lineage(&current.source).to_owned();
+     let source = current.source;
+     // Every install the space runs, unless the shipped one is all there is.
+@@ -4861,7 +4862,7 @@ pub(super) async fn install_fresh_seed(
+     tonk: &TonkState,
+     key: &str,
+     branch: &str,
+-    library: &str,
++    library: impl Into<library::Edition>,
+     own: &[super::claim::RawClaim],
+ ) -> Result<(), RepositoryError> {
+     install_fresh_from(tonk, key, branch, library::SPACE, library, own).await
+@@ -4877,7 +4878,7 @@ pub(super) async fn seed_empty_branch(
+     branch: &str,
+ ) -> Result<(), RepositoryError> {
+     let library = shipped(library::SPACE).await?;
+-    install_fresh_seed(tonk, key, branch, &library, &[]).await
++    install_fresh_seed(tonk, key, branch, library, &[]).await
+ }
+ 
+ /// [`install_fresh_seed`] for a library fetched from `source`, recorded as
+@@ -4888,11 +4889,12 @@ pub(super) async fn install_fresh_from(
+     key: &str,
+     branch: &str,
+     source: &str,
+-    library: &str,
++    library: impl Into<library::Edition>,
+     own: &[super::claim::RawClaim],
+ ) -> Result<(), RepositoryError> {
+-    let install = install_claims_for(tonk, source, library).await?;
+-    let seed = library::version(library);
++    let library = library.into();
++    let install = install_claims_for(tonk, source, &library).await?;
++    let seed = library.version;
+     let reference = tonk.reactor.repository(key).branch(branch);
+     // The install commits through the session's handle, not the reactor's
+     // commit, so the once-per-process move of a branch an earlier release
+@@ -6598,7 +6600,7 @@ async fn space_library(tonk: &TonkState) -> Result<dialog_repository::Branch, Re
+     let library = shipped(library::SPACE).await?;
+     let name = format!(
+         "tonk-library-{}",
+-        library::version(&library).trim_start_matches("seed:")
++        library.version.trim_start_matches("seed:")
+     );
+     let branch = scratch(tonk, &name).await?;
+     if branch.revision().is_some() {
+@@ -6622,17 +6624,17 @@ async fn space_library(tonk: &TonkState) -> Result<dialog_repository::Branch, Re
+ /// runs: it is the same for every space, and reading it is most of the time it
+ /// takes to make one. Whoever asks while it is being read waits for that
+ /// reading.
+-async fn space_says(tonk: &TonkState, library: &str) -> Result<Says, RepositoryError> {
++async fn space_says(tonk: &TonkState, library: &library::Edition) -> Result<Says, RepositoryError> {
+     static READ: tokio::sync::Mutex<Option<(String, Says)>> = tokio::sync::Mutex::const_new(None);
+-    let version = library::version(library);
++    let version = &library.version;
+     let mut kept = READ.lock().await;
+     if let Some((of, says)) = &*kept
+-        && *of == version
++        && of == version
+     {
+         return Ok(says.clone());
+     }
+-    let says = says(tonk, library).await?;
+-    *kept = Some((version, says.clone()));
++    let says = edition_says(tonk, library::SPACE, library).await?;
++    *kept = Some((version.clone(), says.clone()));
+     Ok(says)
+ }
+ 
+@@ -6655,15 +6657,40 @@ impl dialog_capability::Provider<tonk_schema::command::PrepareSpace> for crate::
+ async fn install_claims_for(
+     tonk: &TonkState,
+     source: &str,
+-    library: &str,
++    library: &library::Edition,
+ ) -> Result<Says, RepositoryError> {
+     if source == library::SPACE {
+         return space_says(tonk, library).await;
+     }
+     if !library::is_component_url(source) {
+-        return says(tonk, library).await;
++        return edition_says(tonk, source, library).await;
++    }
++    if let Some(made) = library.made() {
++        return Ok(made);
+     }
+-    says_over(tonk, &space_library(tonk).await?, library).await
++    let text = library_text(source, library).await?;
++    says_over(tonk, &space_library(tonk).await?, &text).await
++}
++
++/// What `library`, from `source`, says on its own: what the build read off
++/// it, or, where that is another text than this one, what is read off it now.
++async fn edition_says(
++    tonk: &TonkState,
++    source: &str,
++    library: &library::Edition,
++) -> Result<Says, RepositoryError> {
++    match library.made() {
++        Some(made) => Ok(made),
++        None => says(tonk, &library_text(source, library).await?).await,
++    }
++}
++
++async fn library_text(
++    source: &str,
++    library: &library::Edition,
++) -> Result<std::sync::Arc<str>, RepositoryError> {
++    let text = library.text(source).await;
++    text.map_err(|error| RepositoryError::Internal(error.to_string()))
+ }
+ 
+ /// Read every complete installation whose provenance is the exact shipped
+@@ -6874,7 +6901,7 @@ pub(crate) async fn reconcile_profile_library_from(
+     tonk: &TonkState,
+     library: String,
+ ) -> Result<ProfileLibraryOutcome, RepositoryError> {
+-    let prepared = PreparedProfileLibrary::new(&library);
++    let prepared = PreparedProfileLibrary::new(library.into());
+     reconcile_prepared_profile_library(tonk, prepared).await
+ }
+ 
+diff --git a/rust/tonk-worker/src/router/repository/library_tests.rs b/rust/tonk-worker/src/router/repository/library_tests.rs
+index eeb4492c..3d6e464f 100644
+--- a/rust/tonk-worker/src/router/repository/library_tests.rs
++++ b/rust/tonk-worker/src/router/repository/library_tests.rs
+@@ -364,7 +364,7 @@ async fn a_component_and_a_library_are_replaced_each_on_its_own() {
+     let notebook = read_installed_seed_in(&tonk, &session, NOTEBOOK).await;
+     let notebook = notebook.unwrap().unwrap();
+     let next = "(concept :page/path :the router.dialog/path :as any)";
+-    let updated = install_seed(&tonk, space.key(), &session, notebook, next.into()).await;
++    let updated = install_seed(&tonk, space.key(), &session, notebook, next).await;
+     assert!(updated.unwrap());
+     assert_eq!(space.read(titles).await, None);
+     let shell = "(select (?page :page/path* '[]))";
+diff --git a/rust/tonk-worker/src/router/session.rs b/rust/tonk-worker/src/router/session.rs
+index d0ea2c46..d60f8bca 100644
+--- a/rust/tonk-worker/src/router/session.rs
++++ b/rust/tonk-worker/src/router/session.rs
+@@ -942,7 +942,7 @@ mod match_route_tests {
+             &tonk,
+             &key,
+             "main",
+-            &format!("{space}\n{library}"),
++            format!("{space}\n{library}"),
+             &[],
+         )
+         .await
