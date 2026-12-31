@@ -581,3 +581,53 @@ async fn zz_part() -> Result<()> {
     }
     Ok(())
 }
+
+/// Random programs with many rows to start from, cold: the first answer whole, and a live query's first and next. The rows start from what is stored for `d/p`.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_starts() -> Result<()> {
+    for seed in at("ZFROM", 0)..at("ZTO", 20) { for starts in [100usize, 300] {
+        let mut rng = Rng(seed.wrapping_mul(7919) + 5);
+        let things = rng.pick(&[600, 2000, 6000]);
+        let mut rules = program(&mut rng);
+        // Every second program: through a kind, with a premise between it and the tie or none.
+        if rng.one_in(2) {
+            let concept = false; let c = |the, of, is| Cond { the, of, is, concept }; let v = Is::Var;
+            let mut when = vec![c("d/p", "a", v("y")), c("g/kind", "z", Is::Text(1))];
+            match rng.below(4) {
+                0 => when.push(c("g/link0", "z", v("y"))),
+                1 => when.push(c("g/link0", "y", v("z"))),
+                2 => { when.push(c("g/link1", "w", v("z"))); when.push(c("g/link0", "w", v("y"))); }
+                _ => { when.push(c("g/link1", "z", v("w"))); when.push(c("g/link0", "w", v("y"))); }
+            }
+            rules.push(Rule { head: "d/p", when, unless: vec![] });
+        }
+        if std::env::var("ZRULES").is_ok() { println!("ZR-THINGS {seed} {things}"); for rule in &rules { println!("ZR-RULE {seed} {} :- {}{}", rule.head, rule.when.iter().map(|it| format!("{}({}, {:?}){}", it.the, it.of, it.is, if it.concept { "c" } else { "" })).collect::<Vec<_>>().join(", "), if rule.unless.is_empty() { String::new() } else { format!(" unless {:?}", rule.unless) }); } if at("ZRULES", 1) == 2 { break } }
+        let mut changes = Changes::new();
+        for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
+        for _ in 0..things * rng.pick(&[1, 2]) { let (the, pair) = draw(&mut rng, things); if the != "d/p" && (the != "g/kind" || rng.one_in(3)) { change(&mut changes, the, &pair, true)?; } }
+        for _ in 0..starts { change(&mut changes, "d/p", &(thing(rng.below(things)), thing(rng.below(things))), true)?; }
+        let (one, two) = ((thing(rng.below(things)), thing(rng.below(things))), (thing(rng.below(things)), thing(rng.below(things))));
+        let up = Upstream::of(changes).await?;
+        for part in [0u64, 12] { for ahead in [true, false] {
+            let (mut first, mut live, mut later) = (Vec::new(), Vec::new(), Vec::new());
+            for how in ["off", "rounds", "on", "keeps"] {
+                let set = || { ZB_FAR.store(how == "off" || how == "keeps", Ordering::SeqCst); ZB_OFF.store(how == "off" || how == "rounds", Ordering::SeqCst); };
+                let shown = |rows: usize, near: usize, trips: &[usize]| format!("{how} rows={rows} near={near} trips={} blocks={}", trips.len(), trips.iter().sum::<usize>());
+                let (env, branch) = up.cold(ahead).await?; set();
+                hold(&env, &branch, seed + part, part as usize, things, 40).await?; env.reset(); let nears = ZB_NEARS.load(Ordering::SeqCst);
+                let source = branch.query(); let (done, trips) = env.rounds(Order::Together, source.select(every("d/p", None, None)?).perform(&env).try_vec()).await;
+                first.push(shown(done?.len(), ZB_NEARS.load(Ordering::SeqCst) - nears, &trips));
+                let (env, branch) = up.cold(ahead).await?; hold(&env, &branch, seed + part, part as usize, things, 40).await?; env.reset();
+                let mut query = branch.subscribe(every("d/p", None, None)?); let (done, trips) = env.rounds(Order::Together, query.poll(&env)).await;
+                live.push(shown(done?.map_or(0, |it| it.asserted.len()), 0, &trips));
+                let mut more = Changes::new(); change(&mut more, "d/p", &one, true)?; change(&mut more, "g/link0", &two, true)?;
+                branch.transaction().integrate(more).commit().publish().perform(&env).await?; env.reset();
+                let (done, trips) = env.rounds(Order::Together, query.poll(&env)).await;
+                later.push(shown(done?.map_or(0, |it| it.asserted.len()), 0, &trips));
+            }
+            ZB_FAR.store(false, Ordering::SeqCst); ZB_OFF.store(false, Ordering::SeqCst);
+            for (op, line) in [("first", first), ("live", live), ("later", later)] { println!("ZC {seed} starts={starts} part={part} {} {op} | {}", if ahead { "ahead" } else { "demand" }, line.join(" | ")); }
+        } }
+    } }
+    Ok(())
+}
