@@ -12,7 +12,7 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::compile::{PARTITION, PARTITION_LABEL, cells};
-use crate::primitive::{CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
+use crate::primitive::{AGAIN, CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
 use super::primitive::{Fact, Premise, Selector, The};
@@ -37,7 +37,10 @@ pub(crate) fn premise(tree: &Syntax) -> Result<Premise, Error> {
                 right: cell("").ok_or_else(|| unread(tree))?,
             })
         }
-        (Syntax::Reference(domain), [of]) => fact(tree, domain, of, operand),
+        (Syntax::Reference(_), [_]) => match facts(tree)?.as_mut_slice() {
+            [one] => Ok(one.clone()),
+            _ => Err(unread(tree)),
+        },
         (Syntax::Constant(_), items) => {
             let word = operator.as_label().ok_or_else(|| unread(tree))?;
             applied(tree, word, items, operand)
@@ -105,13 +108,31 @@ fn applied(
     }
 }
 
-/// A read of a fact, `(domain {:of of :name held})`, what it asks of the value
-/// around the value.
-fn fact(tree: &Syntax, domain: &str, of: &Syntax, operand: &Parameters) -> Result<Premise, Error> {
-    let mut terms = operand.terms.iter();
-    let (Some((name, held)), None) = (terms.next(), terms.next()) else {
+/// The facts a read of one entity asks for, `(domain {:of of :name held})`:
+/// one, or several that must not hold together, each named in full
+/// ([`compile::one_read`]).
+fn facts(tree: &Syntax) -> Result<Vec<Premise>, Error> {
+    let (Some(domain), Some(operand)) = (tree.applies(), tree.operand()) else {
         return Err(unread(tree));
     };
+    let [of] = operand.items.as_slice() else {
+        return Err(unread(tree));
+    };
+    let facts = operand.terms.iter().map(|(label, held)| {
+        let label = label.split_once(AGAIN).map_or(&**label, |(label, _)| label);
+        let (domain, name) = label.rsplit_once('/').unwrap_or((domain, label));
+        fact(tree, (domain, name), of, held)
+    });
+    facts.collect()
+}
+
+/// A read of one fact, what it asks of the value around the value.
+fn fact(
+    tree: &Syntax,
+    (domain, name): (&str, &str),
+    of: &Syntax,
+    held: &Syntax,
+) -> Result<Premise, Error> {
     let mut read = Fact {
         layer: Syntax::Blank,
         // What is gathered is every claim of the relation, and says no pick.
@@ -199,13 +220,18 @@ fn listed(cases: Syntax, of: Syntax) -> Syntax {
     )
 }
 
-/// The premises of `trees`: those that must hold, and those that must not.
-pub(crate) fn premises(trees: &[Syntax]) -> Result<(Vec<Premise>, Vec<Premise>), Error> {
+/// The premises that must hold, and those that must not, each of several facts
+/// where it is of facts that must not hold together.
+type Premises = (Vec<Premise>, Vec<Vec<Premise>>);
+
+/// The premises of `trees`.
+pub(crate) fn premises(trees: &[Syntax]) -> Result<Premises, Error> {
     let mut when = Vec::new();
     let mut unless = Vec::new();
     for tree in trees {
         match wrapped(tree, "unless") {
-            Some(absent) => unless.push(premise(absent)?),
+            Some(absent) if absent.is_read() => unless.push(facts(absent)?),
+            Some(absent) => unless.push(vec![premise(absent)?]),
             None => when.push(premise(tree)?),
         }
     }

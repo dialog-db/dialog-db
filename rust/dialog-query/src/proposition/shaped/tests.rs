@@ -495,6 +495,70 @@ fn it_refuses_a_shaped_read_no_premise_can_make() {
     }
 }
 
+/// A key that says it is of a type holding no text is refused where the read
+/// is made, naming the key and the collection, in a rule and in an effect
+/// (#2712). One that says it is a text, or one of several types with text
+/// among them, compiles.
+#[dialog_common::test]
+fn it_refuses_a_named_key_that_is_no_text() {
+    let key = |types: Json| json!({ "?": { "name": "k", "type": { "type": types } } });
+    let rules = |key: &Json| {
+        let entry = keyed("app.list", var("list"), key.clone(), var("item"));
+        [
+            deduce(
+                vec![entry.clone()],
+                vec![write("app/first", var("list"), var("k"))],
+            ),
+            induce(
+                vec![entry],
+                vec![write("app/first", var("list"), var("k"))],
+                vec![],
+            ),
+        ]
+    };
+    for types in [json!({ "entity": {} }), json!({ "bytes": {} })] {
+        let key = key(types);
+        let refused = serde_json::from_value::<Proposition>(keyed(
+            "app.list",
+            var("list"),
+            key.clone(),
+            var("item"),
+        ));
+        let said = refused.expect_err("refused").to_string();
+        assert!(
+            said.contains("the key of an entry of") && said.contains("app.list"),
+            "{said}"
+        );
+        let [deduced, induced] = rules(&key);
+        let deduced = serde_json::from_value::<DeduceDescriptor>(deduced);
+        assert!(deduced.is_err(), "{key}: {deduced:?}");
+        let induced = serde_json::from_value::<InduceDescriptor>(induced);
+        assert!(induced.is_err(), "{key}: {induced:?}");
+    }
+    for rule in rules(&key(json!({ "text": {} }))) {
+        stored(&rule);
+    }
+}
+
+/// A key a read leaves untyped, and another premise of the rule types as an
+/// entity, is refused as the rule compiles.
+#[dialog_common::test]
+fn it_refuses_a_key_another_premise_types_as_an_entity() {
+    let rule = deduce(
+        vec![
+            keyed("app.list", var("list"), var("k"), var("item")),
+            read("app/name", var("k"), var("n")),
+        ],
+        vec![write("app/first", var("list"), var("n"))],
+    );
+    let descriptor: DeduceDescriptor = serde_json::from_value(rule).expect("reads");
+    let made = descriptor.compile();
+    assert!(
+        matches!(&made, Err(TypeError::TypeInference { .. })),
+        "{made:?}"
+    );
+}
+
 /// A rule concluding `app/seen` of what `app/name` names, unless `absent`.
 fn denying(absent: Json) -> Json {
     let mut rule = deduce(

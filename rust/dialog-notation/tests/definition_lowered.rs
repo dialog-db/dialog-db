@@ -225,7 +225,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/out (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (min ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/t ?t))",
-        "(rule (deduce (?p :c/out8 (max ?n))) (?p :c/many* ?n))",
+        "(rule (deduce (?p :c/out8 (max ?n))) (?p :c/i8 ?n))",
         "(rule (deduce (?p :c/outn (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/case (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/out ?t))",
         "(rule (deduce (?p :c/outr (max ?r))) (?p :c/outs* ?r))",

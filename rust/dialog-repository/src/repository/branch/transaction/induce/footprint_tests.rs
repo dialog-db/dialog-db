@@ -9,10 +9,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::repository::branch::transaction::quarantine::quarantined;
 use crate::rules::{TriggerFootprint, on_attr, reads_attr};
-use crate::{Branch, CommitError, Download, PublishError};
+use crate::{Branch, CommitError, Download, PublishError, RuleError};
 use anyhow::{Context as _, Result};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -74,7 +74,8 @@ fn read(the: &str) -> Json {
 
 /// One of the rules a program installs and withdraws. Several are filed under
 /// one key, and the last two go round a cycle, one of them by denying what the
-/// other concludes, so a rule is set aside where both are.
+/// other concludes. A commit that brings the second of them is refused, so it
+/// arrives as a peer's ([`lands`]), and a rule is set aside where both are.
 #[allow(clippy::large_enum_variant)]
 enum Rule {
     Deduces(DeductiveRule),
@@ -125,6 +126,32 @@ fn step(random: &mut Random) -> Result<Changes> {
         }
     }
     Ok(changes)
+}
+
+/// Whether a commit was `refused` for a cycle its rules close.
+fn closes(refused: &CommitError) -> bool {
+    matches!(
+        refused,
+        CommitError::InvalidRule {
+            reason: RuleError::Closes { .. },
+            ..
+        }
+    )
+}
+
+/// Commits `write` on `branch`. One refused for the cycle it closes arrives
+/// there as a peer's.
+async fn lands(write: Changes, branch: &Branch, operator: &Operator) -> Result<()> {
+    let commit = branch.transaction().assert(write.clone()).commit();
+    match commit.publish().perform(operator).await {
+        Err(refused) if closes(&refused) => {
+            arrive(branch, operator, write).await?;
+        }
+        landed => {
+            landed?;
+        }
+    }
+    Ok(())
 }
 
 /// What the programs came across, so that none passes for want of it.
@@ -183,23 +210,27 @@ async fn program(seed: u64, counts: &mut Counts) -> Result<()> {
                 // Staged on the head another commit then moves.
                 let write = step(&mut random)?;
                 let staged = branch.transaction().assert(write.clone());
-                let staged = staged.commit().perform(&operator).await?;
-                let first = branch.transaction().assert(step(&mut random)?);
-                first.commit().publish().perform(&operator).await?;
+                let staged = match staged.commit().perform(&operator).await {
+                    Err(refused) if closes(&refused) => {
+                        arrive(branch, &operator, write).await?;
+                        branch.refresh(&operator).await?;
+                        continue;
+                    }
+                    staged => staged?,
+                };
+                lands(step(&mut random)?, branch, &operator).await?;
                 match staged.publish().perform(&operator).await {
                     Ok(_) => {}
                     Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => {
                         counts.lost += 1;
                         branch.refresh(&operator).await?;
-                        let again = branch.transaction().assert(write);
-                        again.commit().publish().perform(&operator).await?;
+                        lands(write, branch, &operator).await?;
                     }
                     Err(error) => return Err(error.into()),
                 }
             }
             _ => {
-                let write = branch.transaction().assert(step(&mut random)?);
-                write.commit().publish().perform(&operator).await?;
+                lands(step(&mut random)?, branch, &operator).await?;
             }
         }
         branch.refresh(&operator).await?;

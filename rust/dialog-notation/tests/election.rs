@@ -12,6 +12,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_corpus::Changes;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
@@ -21,7 +22,7 @@ use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::definition::{Definition, Lowered, Pick};
-use dialog_query::{ConceptConclusion, ConceptQuery};
+use dialog_query::{ConceptConclusion, ConceptQuery, Statement};
 use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -100,6 +101,27 @@ impl Replica {
             .perform(&self.operator)
             .await?;
         self.branch.refresh(&self.operator).await?;
+        Ok(())
+    }
+
+    /// The rule `text`, which a commit here refuses, as it arrives from a peer.
+    async fn receive(&mut self, text: &str) -> Result<()> {
+        let refused = self.write(text).await.expect_err("a commit refuses it");
+        assert!(
+            format!("{refused:#}").contains("closes-cycle: "),
+            "{refused:#}"
+        );
+        let checked = check(&self.analyzer, text);
+        let mut arriving = Changes::new();
+        for step in checked.steps() {
+            match step {
+                Step::Deduce(rule) => rule.rule.clone().assert(&mut arriving),
+                _ => bail!("{text}: only a rule arrives here"),
+            }
+        }
+        dialog_repository::arrive(&self.branch, &self.operator, arriving).await?;
+        self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
         Ok(())
     }
 
@@ -1371,28 +1393,25 @@ async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() ->
     Ok(())
 }
 
-/// No implicit winner applies to a deduction's head, which is read; an
-/// `induce`'s head writes, once a match, and is not refused for a value
-/// its body leaves several of: two matches writing one unstarred cell in
-/// one commit are settled by that commit's election, so the cell holds
-/// one value, the same on every replica that holds the commit.
+/// A rule writes several values of one subject under a starred name. A read of
+/// the name with no star takes one of them, the same on every replica that
+/// holds the commit.
 #[dialog_common::test]
-async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result<()> {
+async fn several_values_a_rule_writes_are_read_as_one_on_every_replica() -> Result<()> {
     let text = r#"
 (concept :board/score :the app.board/score :as integer)
 (concept :board/best :the app.board/best :as integer)
 (concept :board/pick :the app.board/pick :as {:board entity})
 (induce {:when   #{(_ :board/pick! {:board ?b}) (?b :board/score* ?x)}
-         :assert #{(?b :board/best ?x)}})
+         :assert #{(?b :board/best* ?x)}})
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))"#;
     let mut replicas = Replica::open_many(&["here", "there"], text).await?;
     let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
         bail!("two replicas");
     };
-    // Each replica picks on its own, unsynced: the commit's election of
-    // the two writes, the greater value hash at one version, is the same
-    // on both, and lands 3.
+    // Each replica picks on its own, unsynced: of the two values, written at
+    // one version, the greater value hash is the same on both.
     here.write("(:board/pick! {:board b:1})").await?;
     there.write("(:board/pick! {:board b:1})").await?;
     let landed = ["(b:1 :board/best 3)"];
@@ -1476,7 +1495,9 @@ async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Res
         .write("(rule (deduce (?x :app/top {:mark ?m :best (max ?v)})) (?x :c/mark ?m) (?x :c/many* ?v))")
         .await?;
     replica
-        .write("(rule (deduce (?x :c/mark ?m)) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))")
+        .receive(
+            "(rule (deduce (?x :c/mark ?m)) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))",
+        )
         .await?;
     let mut kept = Kept::open(&replica, "(select (?x :c/mark ?m))").await?;
     let (rows, warned) = replica.warned(&kept.select).await?;
@@ -1975,7 +1996,9 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
 /// value a subject in every read, where every premise reads every layer.
 /// One commit writes both values, so they stand level, and one rule cites
 /// a second fact of that commit, in this layer or another durable one: the
-/// tie is broken by the value alone, and not by which came first. A fact of
+/// tie is broken by the rules, and not by the values: the two are stored
+/// in one commit, so the one whose entity sorts later gives every subject
+/// its value (#2149). A fact of
 /// the session stands newer than any commit, so the rule that cites one
 /// there is the newer and wins. The order of the rules and the names of
 /// their variables change nothing, asked once and kept current.
@@ -2033,7 +2056,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
     answers.dedup();
     assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
     let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
-    assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    assert!(
+        (of('N'), of('A')) == (8, 0) || (of('N'), of('A')) == (0, 8),
+        "one rule wins every tie: {answers:?}"
+    );
     beside_session.dedup();
     assert_eq!(beside_session.len(), 1, "{beside_session:?}");
     let newer = |row: &String| row.contains('N');
@@ -3490,8 +3516,8 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
     Ok(())
 }
 
-/// A rule that closes a cycle is set aside, and a live query says so at the
-/// poll after the commit, as a query asked anew does (#2119): also where no
+/// A peer's rule that closes a cycle is set aside, and a live query says so at
+/// the poll after it arrived, as a query asked anew does (#2119): also where no
 /// fact matches, so that it never read the relation the rule concludes. The
 /// rows are the same and are not told again. Taken back, the rule is no longer
 /// named.
@@ -3520,7 +3546,7 @@ async fn a_live_query_names_a_rule_set_aside_before_any_fact_matches() -> Result
         assert_eq!(kept.standing.left_out().len(), 0, "{select}");
 
         replica
-            .write("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
+            .receive("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
             .await?;
         let told = kept.standing.poll(&replica.operator).await?;
         assert!(told.is_none(), "{select}: no row moved: {told:?}");

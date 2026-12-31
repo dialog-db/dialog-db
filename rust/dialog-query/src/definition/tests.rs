@@ -1255,7 +1255,6 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         ),
         // Layers of a checked target: one, two, and which reads share them.
         (on(&["{2}", "{2}"]), 3),
-        (on(&["{2}", "{3}"]), 4),
         (on(&["{2}", "{3}", "{2}", "{2}"]), 4),
         (on(&["{2}", "{3}", "{2}", "{3}"]), 4),
         (on(&["session:one", "session:two", "{2}"]), 3),
@@ -1292,6 +1291,12 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         assert!(!seen.contains(&canonical), "{premises}");
         seen.push(canonical);
     }
+    // One read twice, each in a layer nothing else names, is that read.
+    let [once, twice] = [&["{2}"][..], &["{2}", "{3}"]].map(on);
+    assert_eq!(
+        canonical_of(&once, &names(3, 0)),
+        canonical_of(&twice, &names(4, 0))
+    );
 }
 
 /// A composite with no variable in it is one constant however it is written.
@@ -2176,6 +2181,60 @@ fn it_takes_a_write_given_twice_for_one() {
         rule.when.push(rule.when[0].clone());
     }
     assert_eq!(definition.canonical(), Ok(once));
+}
+
+/// A layer in which is read only what is read in another as well says nothing
+/// more: a rule with both is the rule with one, however many facts are read in
+/// each.
+#[dialog_common::test]
+fn it_says_once_what_it_reads_in_two_layers() {
+    let read = |layer: &str, the: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of ?0 :is {is}}}) ")
+    };
+    let two = |layer: &str| read(layer, ":a/b", "7") + &read(layer, ":a/c", "?1");
+    for (one, both) in [
+        (
+            read("?2", ":a/b", "7"),
+            read("?2", ":a/b", "7") + &read("?3", ":a/b", "7"),
+        ),
+        (two("?2"), two("?2") + &two("?3") + &two("?4")),
+    ] {
+        let [one, both] = [one, both].map(|said| {
+            let said = said + "(_ dialog/claim-one {:the :a/d :of ?1 :is 8}) ";
+            let read = Definition::read(&holding(&said)).expect("a definition");
+            read.canonical().expect("a canonical value")
+        });
+        assert_eq!(one, both);
+        Definition::read_canonical(&one).expect("its own canonical value");
+    }
+}
+
+/// Two layers stay two where more is read in one, where one is named beside the
+/// facts, and where a write names one of them. So do two variables that name
+/// something else, whatever is said of them.
+#[dialog_common::test]
+fn it_keeps_two_variables_that_say_more() {
+    let read = |layer: &str, the: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of ?0 :is {is}}}) ")
+    };
+    let two = |layer: &str| read(layer, ":a/b", "7") + &read(layer, ":a/c", "8");
+    let named = |name: &str| {
+        read("_", ":a/b", name) + &format!("(_ dialog/claim-one {{:the :a/c :of {name} :is 7}}) ")
+    };
+    for said in [
+        two("?1") + &two("?2") + &read("?2", ":a/d", "9"),
+        two("?1") + &two("?2") + &read("_", ":a/d", "?2"),
+        two("?1") + &two("?0"),
+        named("?1") + &named("?2"),
+    ] {
+        let count = said.matches("dialog/claim-one").count();
+        let read = Definition::read(&holding(&said)).expect("a definition");
+        let settled = super::settle::settled(&read).expect("a definition");
+        let Definition::Deduce(rule) = settled else {
+            panic!("a deduction")
+        };
+        assert_eq!(rule.when.len(), count, "{said}");
+    }
 }
 
 /// A definition made in memory may hold a member of a set twice, or say a part

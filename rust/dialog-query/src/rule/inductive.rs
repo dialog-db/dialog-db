@@ -28,7 +28,7 @@ use crate::premise::Premise;
 use crate::rule::DeductiveRule;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, Label, Trigger};
+use crate::rule::canonical::{CanonicalSpelling, Identity, Label, Trigger};
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
@@ -274,7 +274,7 @@ impl InductiveRule {
 
     /// What this rule fires on, where it is written with a trigger.
     pub fn label(&self) -> &Label {
-        &self.spelling().label
+        self.canonical().label()
     }
 
     /// The attributes this rule is listed by: each it fires on, and,
@@ -384,13 +384,15 @@ impl InductiveRule {
             })
     }
 
-    /// The rule's canonical spelling, taken as it compiled: an inductive
-    /// rule is always one its writer compiles.
-    fn spelling(&self) -> &Arc<Identity> {
-        self.analysis
-            .canonical
-            .as_ref()
-            .expect("an inductive rule takes its spelling as it compiles")
+    /// The rule's canonical spelling, and what it holds beside it: an
+    /// inductive rule is always one its writer compiles.
+    fn canonical(&self) -> &CanonicalSpelling {
+        (self.analysis.canonical.as_ref()).expect("an inductive rule is one its writer compiles")
+    }
+
+    /// The rule's canonical spelling.
+    fn spelling(&self) -> &Identity {
+        self.canonical().identity()
     }
 
     /// The canonical writes: every inductive rule has them.

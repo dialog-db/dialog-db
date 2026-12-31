@@ -44,7 +44,7 @@ const MARK: &str = "(rule (deduce (?f :syntax-expansion* `(assert (?who :item/bo
      (?f :syntax-form `(item/mark ?who)))";
 
 /// Definitions of each kind, and of each part a premise may have.
-const DEFINITIONS: [&str; 9] = [
+const DEFINITIONS: [&str; 10] = [
     TOGGLE,
     RENAME,
     LABEL,
@@ -58,6 +58,8 @@ const DEFINITIONS: [&str; 9] = [
      (assert (?i :item/price ?b)))",
     "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \
      :assert #{(?i :item/label ?n)}})",
+    "(rule (deduce (?i :item/bought false)) (?i :item/name _) \
+     (unless (?i :item/price _ :item/tag* :small)))",
 ];
 
 struct Desk<'a, E> {
@@ -210,8 +212,8 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let toggle = desk.entity(TOGGLE).await?.to_string();
     let rename = desk.entity(RENAME).await?.to_string();
     let label = desk.entity(LABEL).await?.to_string();
-    // One that concludes two relations is given in its primitive form, which
-    // names each in full.
+    // One that concludes two relations is found by the primitive form too,
+    // which names each in full.
     let two = "(deduce {:when #{(?i :item/name ?n)} \
          :assert #{(?i :item/label ?n) (?i :item/tag* :named)}})";
     desk.submit(two).await?;
@@ -253,6 +255,22 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         (
             "`(deduce {:when _ :assert #{(_ claim-many {:the :grocery.item/tag ... _}) ... _}})",
             vec![primitive.clone()],
+        ),
+        (
+            "`(rule (deduce (_ :item/tag* _)) ... _)",
+            vec![primitive.clone()],
+        ),
+        (
+            "`(rule (deduce (_ :item/tag* _ :item/label _)) ... _)",
+            vec![primitive.clone()],
+        ),
+        (
+            "`(rule (deduce (_ :item/label _)) (deduce (_ :item/tag* _)) ... _)",
+            vec![primitive.clone()],
+        ),
+        (
+            "`(rule (deduce (_ :item/label _)) (deduce (_ :item/bought _)) ... _)",
+            vec![],
         ),
         // Without the dots every premise is said.
         (
@@ -322,6 +340,80 @@ on_both!(
     finds_by_pattern,
     it_finds_the_definitions_a_pattern_fits_on_a_volatile_branch,
     it_finds_the_definitions_a_pattern_fits_on_a_filesystem_branch
+);
+
+/// The relations of one fact under `unless` do not hold together, which is
+/// another rule than an `unless` of each. Each is given as what it is, and is
+/// found by it alone, its relations in any order.
+async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    let head = "(rule (deduce (?i :item/label ?n)) (?i :item/name ?n)";
+    let one = format!("{head} (unless (?i :item/price 4 :item/bought true)))");
+    let two = format!("{head} (unless (?i :item/price 4)) (unless (?i :item/bought true)))");
+    desk.submit(&format!("{one} {two}")).await?;
+    let (first, second) = (desk.entity(&one).await?, desk.entity(&two).await?);
+    let (first, second) = (first.to_string(), second.to_string());
+    assert_ne!(first, second);
+    for (pattern, expected) in [
+        ("(unless (_ :item/price 4 :item/bought true))", &first),
+        ("(unless (_ :item/bought true :item/price 4))", &first),
+        (
+            "(unless (?i :item/bought _ :grocery.item/price ?p))",
+            &first,
+        ),
+        (
+            "(unless #{(_ claim-one {:the :item/bought ... _}) (?i :item/price _)})",
+            &first,
+        ),
+        ("(unless (_ :item/price 4))", &second),
+        (
+            "(unless (_ :item/bought true)) (unless (_ :item/price 4))",
+            &second,
+        ),
+        ("(unless (_ :item/price 4) (_ :item/bought true))", &second),
+    ] {
+        let found = desk
+            .entities(&format!("`(rule (deduce _) {pattern} ... _)"))
+            .await?;
+        assert_eq!(found, std::slice::from_ref(expected), "{pattern}");
+    }
+    for pattern in [
+        "(unless (_ :item/price 5 :item/bought true))",
+        "(unless (_ :item/price 4 :item/bought true :item/name _))",
+        "(unless (_ :item/price 4 :item/price 4))",
+    ] {
+        let found = desk
+            .entities(&format!("`(rule (deduce _) {pattern} ... _)"))
+            .await?;
+        assert!(found.is_empty(), "{pattern}: {found:?}");
+    }
+    // What is given says the same rule, and is written as an author writes it.
+    let all = desk.found("`(rule (deduce _) ... _)").await?;
+    assert_eq!(all.len(), 2, "{all:?}");
+    for (def, form) in &all {
+        assert!(form.starts_with("(rule (deduce "), "{form}");
+        assert_eq!(desk.entity(form).await?.to_string(), *def, "{form}");
+        assert_eq!(
+            form.matches("unless").count(),
+            if *def == first { 1 } else { 2 }
+        );
+    }
+    let absent = desk
+        .submit("(select (?def :found/absent ?fact) (?def :syntax `(rule (unless ?fact) ... _)))")
+        .await?;
+    assert_eq!(absent.len(), 3, "{absent:?}");
+    assert!(
+        (absent.iter())
+            .any(|row| row.contains(":item/price 4") && row.contains(":item/bought true")),
+        "{absent:?}"
+    );
+    Ok(())
+}
+
+on_both!(
+    tells_one_absent_fact_from_two,
+    it_tells_one_absent_fact_from_two_on_a_volatile_branch,
+    it_tells_one_absent_fact_from_two_on_a_filesystem_branch
 );
 
 /// `'_` and `'...` in a pattern are a `_` and a `...` of the form, where `_`
@@ -399,6 +491,79 @@ on_both!(
     replaces_one_found,
     it_finds_a_definition_to_replace_on_a_volatile_branch,
     it_finds_a_definition_to_replace_on_a_filesystem_branch
+);
+
+/// A rule of several facts is edited as any rule is: found by one of them,
+/// uninstalled by its one entity and written anew. What it no longer says is
+/// deduced, or written, no more. Uninstalled, it takes all of them along.
+async fn edits_a_rule_of_several_facts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const READS: &str = "(select (?i :item/label ?l)) (select (?i :item/tag* ?t))";
+    desk.submit(&format!("{CLAIMS} (assert (item:1 :item/name \"milk\"))"))
+        .await?;
+    let deduced = "(rule (deduce (?i :item/label ?n)) (deduce (?i :item/tag* :named)) \
+         (?i :item/name ?n))";
+    let row = "(rule (deduce (?i :item/tag* :named :item/label ?n)) (?i :item/name ?n))";
+    let fewer = "(rule (deduce (?i :item/label ?n)) (?i :item/name ?n))";
+    let old = desk.entity(deduced).await?.to_string();
+    assert_eq!(desk.entity(row).await?.to_string(), old);
+    desk.submit(deduced).await?;
+    let label = r#"(item:1 :item/label "milk")"#;
+    let tag = "(item:1 :item/tag* :named)";
+    assert_eq!(desk.submit(READS).await?, [label, tag]);
+    let pattern = "`(rule (deduce (_ :item/label _)) ... _)";
+    let [(this, form)] = &desk.found(pattern).await?[..] else {
+        panic!("one rule");
+    };
+    assert_eq!(*this, old);
+    assert!(form.contains("(deduce (?0 :item/label"), "{form}");
+    assert!(form.contains("(deduce (?0 :item/tag* :named))"), "{form}");
+    // Saved again in either spelling it is nothing new.
+    desk.submit(row).await?;
+    desk.submit(form).await?;
+    assert_eq!(desk.entities(pattern).await?, [old.as_str()]);
+
+    desk.submit(&format!("(uninstall {old}) {fewer}")).await?;
+    let fewer = desk.entity(fewer).await?.to_string();
+    assert_eq!(desk.entities(pattern).await?, [fewer.as_str()]);
+    assert_eq!(desk.submit(READS).await?, [label]);
+    desk.submit(&format!("(uninstall {fewer}) {deduced}"))
+        .await?;
+    assert_eq!(desk.submit(READS).await?, [label, tag]);
+    desk.submit(&format!("(uninstall {old})")).await?;
+    assert_eq!(desk.submit(READS).await?, [""; 0]);
+
+    let written = "(rule (_ :grocery/share! {:item ?i}) (assert (?i :item/label \"shared\")) \
+         (assert (?i :item/tag* :shared)))";
+    let fewer = "(rule (_ :grocery/share! {:item ?i}) (assert (?i :item/label \"shared\")))";
+    let old = desk.entity(written).await?;
+    let new = desk.entity(fewer).await?;
+    let shared = |item: &str| {
+        [
+            format!("({item} :item/label \"shared\")"),
+            format!("({item} :item/tag* :shared)"),
+        ]
+    };
+    desk.submit(written).await?;
+    desk.submit("(assert (:grocery/share! {:item item:2}))")
+        .await?;
+    let mut expected = shared("item:2").to_vec();
+    assert_eq!(desk.submit(READS).await?, expected);
+    desk.submit(&format!("(uninstall {old}) {fewer}")).await?;
+    desk.submit("(assert (:grocery/share! {:item item:3}))")
+        .await?;
+    expected.push(shared("item:3")[0].clone());
+    assert_eq!(desk.submit(READS).await?, expected);
+    desk.submit(&format!("(uninstall {new})")).await?;
+    desk.submit("(assert (:grocery/share! {:item item:4}))")
+        .await?;
+    assert_eq!(desk.submit(READS).await?, expected);
+    Ok(())
+}
+
+on_both!(
+    edits_a_rule_of_several_facts,
+    it_edits_a_rule_of_several_facts_on_a_volatile_branch,
+    it_edits_a_rule_of_several_facts_on_a_filesystem_branch
 );
 
 /// A definition that is uninstalled is not found, by a pattern or by its entity,
@@ -671,7 +836,6 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?def :syntax `(rule (_ :grocery/toggle! {?key _ ... _}) ... _)))",
         "(select (?def :syntax `(rule (deduce _) (retract _) ... _)))",
         "(select (?def :syntax `(view/html ?head ... _)))",
-        "(select (?def :syntax `(rule (deduce (_ :item/label _)) (deduce (_ :item/name _)) ... _)))",
         "(select (?def :syntax `(deduce {:names _ ... _})))",
         "(select (?def :syntax `(rule (deduce _) (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
     ] {

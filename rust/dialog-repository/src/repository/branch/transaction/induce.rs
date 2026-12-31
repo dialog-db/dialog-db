@@ -128,14 +128,16 @@ use crate::placement::{
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Lack, Missed, Missing, Outstanding, Stand};
+use crate::repository::branch::induction::{
+    Asleep, Lack, Missed, Missing, Outstanding, Stand, Withdrew,
+};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, is_body, on_attr, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    source_selector, sources_of, stored_source_selector, transient_attr,
 };
 use crate::stack::durable::{
     Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
@@ -146,8 +148,9 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use commanded::Commanded;
 use dormancy::{Dormancy, revocations};
 use held::HeldClaims;
+pub(super) use lag::withdrew;
 use lag::{Arrivals, Install, Turn};
-pub(crate) use lag::{arrivals, awaits_migration, unmigrated};
+pub(crate) use lag::{arrivals, awaits_migration, stored_before, unmigrated};
 pub(crate) use ring::Withdrawn;
 use ring::{Broken, Does, Firing as Turned, Firings, Link, Moved, Moves, Rests};
 use std::fmt::Display;
@@ -215,6 +218,8 @@ pub(crate) struct Reads<'a> {
     pub(crate) state: Option<&'a Durables>,
     /// The layers whose rules an earlier link of the chain left behind.
     pub(crate) asleep: &'a [Asleep],
+    /// The rules this replica took back while others waited.
+    pub(crate) withdrew: &'a [Withdrew],
     /// What the commit declares, withdraws and revokes.
     pub(crate) declarations: &'a Declarations,
     /// The commands the commit's author sends, and what they write into other
@@ -558,9 +563,16 @@ where
             own,
             stand,
             rows,
+            own_rows,
             dated,
         } = turn;
         let mut stimulus = stimulus.clone();
+        // Before what arrived, as this commit's own writes are: a rule that
+        // left here changes what derives for none.
+        for (layer, rows) in own_rows {
+            stimulus.land_in(layer, rows);
+        }
+        let arrived = stimulus.rows.len();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
         }
@@ -2936,7 +2948,9 @@ impl<'a> Dispatch<'a> {
                 let key = Value::Entity(key.clone());
                 Ok(rows.iter().any(|row| row.is == key))
             };
-            let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
+            let bodies = committed(&line.view, source_selector(rule), env);
+            let (filed, bodies) = try_join(files, bodies).await?;
+            let bodies = source_bodies(bodies);
             let own = filed
                 && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
@@ -3200,7 +3214,7 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(None);
         }
-        let bodies = self.view.rule_cache().bodies_of(rule);
+        let bodies = stored_source_selector(rule);
         let rows = crate::Select::from_view(self.view.clone(), bodies)
             .perform(env)
             .await
@@ -3503,7 +3517,7 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let bodies = self.view.rule_cache().bodies_of(entity);
+        let bodies = stored_source_selector(entity);
         let claims = committed(&self.view, bodies, env).await?;
         Ok(source_bodies(sources_of(entity, claims)))
     }
@@ -8528,6 +8542,7 @@ mod tests {
                 state: None,
                 asleep: &[],
                 sent: &Changes::new(),
+                withdrew: &[],
                 restates: false,
                 report: None,
                 firing: super::Firing::Lag,
@@ -8851,13 +8866,13 @@ mod tests {
         Ok(())
     }
 
-    /// A deductive rule derives `who` from `alias`; its candidate stands
-    /// past the commit's own `who` claim, so `last` elects the derived
-    /// value. The commit writes `who` itself, so the rule is seeded, not
-    /// fully evaluated, and the group binding the commit's `who` finds
-    /// nothing. The firing falls back to the rows one by one.
+    /// A deductive rule derives `who` from `alias`. The commit writes
+    /// both, so the derived candidate only ties with the commit's own
+    /// `who` claim, and what is stored stands over what a rule concludes
+    /// there (#2149): the read returns the commit's `who`, and that is
+    /// what the firing writes.
     #[dialog_common::test]
-    async fn it_falls_back_when_a_derived_candidate_displaces_a_grouped_field() -> Result<()> {
+    async fn it_reads_a_grouped_field_over_a_derived_candidate_that_ties_with_it() -> Result<()> {
         use dialog_query::DeductiveRule;
 
         let (operator, profile) = test_session_with_peer().await;
@@ -8917,9 +8932,10 @@ mod tests {
             .await?;
         branch.refresh(&operator).await?;
         let assignees = values(&branch, &operator, "issue/assignee", &issue).await?;
-        assert!(
-            assignees.contains(&Value::String("alias-0".to_string())),
-            "the rows left free read the derived `who`, as seeding them alone does: {assignees:?}"
+        assert_eq!(
+            assignees,
+            vec![Value::String("member-0".to_string())],
+            "the commit's own `who` stands over the derived one"
         );
         Ok(())
     }

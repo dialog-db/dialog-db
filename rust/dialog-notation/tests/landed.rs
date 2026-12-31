@@ -33,8 +33,7 @@ const CLAIMS: &str = "(concept :task/name :the app.task/name :as text)
 const TASK: &str = r#"(assert (t:1 :task/name "a" :task/done false))"#;
 
 /// A concept of the tasks not done.
-const OPEN: &str =
-    "(rule (deduce (?t :app.task/open ?n)) (?t :task/name ?n) (?t :task/done false))";
+const OPEN: &str = "(concept :task/open :the app.task/open :as any) (rule (deduce (?t :task/open ?n)) (?t :task/name ?n) (?t :task/done false))";
 
 /// Writes into a layer the branch does not have: the check takes it, the
 /// commit is refused, and nothing of its document lands.
@@ -48,25 +47,25 @@ const UNBOUND: &str = r#"(assert (t:9 :task/name "z" :in memory:nowhere))"#;
 /// is on the branch.
 const USES: [(&str, &str, &str, &[&str]); 4] = [
     (
-        "(select (?t :app.task/open ?n))",
+        "(select (?t :task/open ?n))",
         "",
-        "(select (?t :app.task/open ?n))",
-        &[r#"(t:1 :app.task/open "a")"#],
+        "(select (?t :task/open ?n))",
+        &[r#"(t:1 :task/open "a")"#],
     ),
     (
-        "(rule (deduce (?t :task/flag true)) (?t :app.task/open _))",
+        "(rule (deduce (?t :task/flag true)) (?t :task/open _))",
         "",
         "(select (?t :task/flag ?n))",
         &["(t:1 :task/flag true)"],
     ),
     (
-        "(rule (deduce (?t :task/flag true)) (?t :task/name _) (unless (?t :app.task/open _)))",
+        "(rule (deduce (?t :task/flag true)) (?t :task/name _) (unless (?t :task/open _)))",
         "",
         "(select (?t :task/flag ?n))",
         &[],
     ),
     (
-        "(rule (?t :app.task/open _) @name :app.task/mark (unless (?t :task/flag true)) (assert (?t :task/flag true)))",
+        "(rule (?t :task/open _) @name :app.task/mark (unless (?t :task/flag true)) (assert (?t :task/flag true)))",
         r#"(assert (t:2 :task/name "b" :task/done false))"#,
         "(select (?t :task/flag ?n))",
         &["(t:1 :task/flag true)", "(t:2 :task/flag true)"],
@@ -140,7 +139,7 @@ impl<'a, E: Writer> Kept<'a, E> {
 
 /// Whether `errors` are the one refusal of a relation nothing declares.
 fn undeclared(errors: &[Error]) -> bool {
-    matches!(errors, [Error::Undeclared(name)] if name == ":app.task/open")
+    matches!(errors, [Error::Undeclared(name)] if name == ":task/open")
 }
 
 /// A way to check a document.
@@ -260,13 +259,15 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
         "{OPEN}
 (concept :task/own :the app.first/own :as text)
 (concept :task/both :the app.first/both :as text)
-(rule (deduce (?t :app.task/pair ?n)) (?t :task/name ?n))"
+(concept :task/pair :the app.task/pair :as any)
+(rule (deduce (?t :task/pair ?n)) (?t :task/name ?n))"
     );
-    let second = "(rule (deduce (?t :app.task/closed ?n)) (?t :task/name ?n) (?t :task/done true))
-(rule (deduce (?t :app.task/open ?n)) (?t :task/name ?n) (?t :task/done true))
+    let second = "(concept :task/closed :the app.task/closed :as any) (rule (deduce (?t :task/closed ?n)) (?t :task/name ?n) (?t :task/done true))
+(concept :task/open :the app.task/open :as any)
+(rule (deduce (?t :task/open ?n)) (?t :task/name ?n) (?t :task/done true))
 (concept :task/other :the app.second/other :as text)
 (concept :task/both :the app.second/both :as text)
-(rule (deduce (?t :task/flag true)) (?t :app.task/closed _))";
+(rule (deduce (?t :task/flag true)) (?t :task/closed _))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let mut told = Vec::new();
@@ -294,16 +295,16 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
             kept.analyzer.applied(&apart[at]);
         }
         assert_eq!(
-            kept.rows("(select (?t :app.task/open ?n))").await?,
-            [r#"(t:1 :app.task/open "a")"#, r#"(t:2 :app.task/open "b")"#],
+            kept.rows("(select (?t :task/open ?n))").await?,
+            [r#"(t:1 :task/open "a")"#, r#"(t:2 :task/open "b")"#],
             "{order:?}: both definitions stand"
         );
         assert_eq!(
-            kept.rows("(select (?t :app.task/closed ?n))").await?,
-            [r#"(t:2 :app.task/closed "b")"#],
+            kept.rows("(select (?t :task/closed ?n))").await?,
+            [r#"(t:2 :task/closed "b")"#],
             "{order:?}"
         );
-        assert_eq!(kept.rows("(select (?t :app.task/pair ?n))").await?.len(), 2);
+        assert_eq!(kept.rows("(select (?t :task/pair ?n))").await?.len(), 2);
         let both = refusals(&check(&kept.analyzer, "(select (?t :task/both ?n))"));
         assert!(
             matches!(both.as_slice(), [Error::Several(_, claims, _)]
@@ -315,9 +316,9 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
         for document in [
             "(select (?t :task/own ?n))",
             "(select (?t :task/other ?n))",
-            "(rule (deduce (?t :task/busy true)) (?t :app.task/open _) (?t :app.task/closed _))",
-            r#"(assert (t:1 :app.task/open "x"))"#,
-            r#"(assert (t:1 :app.task/pair "x"))"#,
+            "(rule (deduce (?t :task/busy true)) (?t :task/open _) (?t :task/closed _))",
+            r#"(assert (t:1 :task/open "x"))"#,
+            r#"(assert (t:1 :task/pair "x"))"#,
         ] {
             let checked = check(&kept.analyzer, document);
             said.push((
@@ -359,187 +360,6 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
     Ok(())
 }
 
-/// Documents checked apart that give one concept other members, or retract
-/// what gave it some, leave in force what the definitions left would alone,
-/// in whichever order they land: a retraction takes its members with it,
-/// though another document was checked while they were there, and one that
-/// writes the definition again after retracting it keeps it.
-#[dialog_common::test]
-async fn it_reads_a_concept_by_the_definitions_left_in_whatever_order_they_land() -> Result<()> {
-    let wide = "(rule (deduce (?t :app.task/part {:name ?n :also ?n})) (?t :task/name ?n))";
-    let one =
-        "(rule (deduce (?t :app.task/part {:name ?n})) (?t :task/name ?n) (?t :task/done true))";
-    let other = "(rule (deduce (?t :app.task/part {:name ?n :done ?d})) (?t :task/name ?n) (?t :task/done ?d))";
-    let mut base = analyzer()?;
-    base.applied(&taken(check(&base, CLAIMS))?);
-    let mut held = base.clone();
-    let checked = taken(check(&held, wide))?;
-    held.applied(&checked);
-    let rule = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
-            _ => None,
-        })
-        .context("the rule")?;
-    let retract = format!("(uninstall {rule})");
-    let says = |analyzer: &Analyzer| -> Vec<String> {
-        [
-            "(select (?t :app.task/part {:name ?n}))",
-            "(select (?t :app.task/part {:name ?n :also ?a}))",
-            "(select (?t :app.task/part {:name ?n :done ?d}))",
-            "(select (?t :app.task/part ?p))",
-            "(rule (deduce (?t :app.task/whole {:all ?p})) (?t :app.task/part ?p))",
-            r#"(assert (t:1 :app.task/part {:name "x"}))"#,
-        ]
-        .into_iter()
-        .map(|text| {
-            let checked = check(analyzer, text);
-            let said: Vec<_> = checked
-                .diagnostics()
-                .iter()
-                .map(|said| &said.message)
-                .collect();
-            format!("{text}: {said:?} {:?}", checked.analyzed())
-        })
-        .collect()
-    };
-    let again = format!("{retract} {wide}");
-    let anew = format!("{retract} {one}");
-    for (from, documents, left) in [
-        (&base, [wide, one], vec![wide, one]),
-        (&base, [one, other], vec![one, other]),
-        (&held, [retract.as_str(), one], vec![one]),
-        (&held, [retract.as_str(), other], vec![other]),
-        (&held, [anew.as_str(), other], vec![one, other]),
-        (&held, [again.as_str(), one], vec![wide, one]),
-    ] {
-        let mut expected = base.clone();
-        for document in &left {
-            let checked = taken(check(&expected, document))?;
-            expected.applied(&checked);
-        }
-        for by_form in [false, true] {
-            let read = |text: &str| match by_form {
-                true => taken(check_forms(from, text)),
-                false => taken(check(from, text)),
-            };
-            let apart = [read(documents[0])?, read(documents[1])?];
-            for order in [[0, 1], [1, 0]] {
-                let mut told = from.clone();
-                for at in order {
-                    told.applied(&apart[at]);
-                }
-                assert_eq!(says(&told), says(&expected), "{documents:?} {order:?}");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// A definition checked while another of the same shape stood is in force
-/// once its document lands, though a retraction checked apart from it took
-/// the other away before: in every order, one told twice, and beside a third
-/// document that says another thing of the name.
-#[dialog_common::test]
-async fn it_keeps_a_definition_checked_beside_one_retracted_since() -> Result<()> {
-    let mut base = analyzer()?;
-    base.applied(&taken(check(&base, CLAIMS))?);
-    let says = |analyzer: &Analyzer, name: &str, value: &str| -> Vec<String> {
-        [
-            format!("(select (?t :{name} {value}))"),
-            format!("(select (?t :{name} ?p))"),
-            format!("(select (?t :{name} {{:done ?d}}))"),
-            format!("(rule (deduce (?t :app.task/whole {{:all ?p}})) (?t :{name} ?p))"),
-            format!(r#"(assert (t:1 :{name} "x"))"#),
-        ]
-        .into_iter()
-        .map(|text| {
-            let checked = check(analyzer, &text);
-            let said = checked.diagnostics().iter();
-            let said: Vec<_> = said.map(|said| &said.message).collect();
-            format!("{text}: {said:?} {:?}", checked.analyzed())
-        })
-        .collect()
-    };
-    for (name, value) in [("demo.task/part", "{:name ?n}"), ("demo.task/part", "?n")] {
-        let stood = format!("(rule (deduce (?t :{name} {value})) (?t :task/name ?n))");
-        let anew =
-            format!("(rule (deduce (?t :{name} {value})) (?t :task/name ?n) (?t :task/done true))");
-        let mut held = base.clone();
-        let checked = taken(check(&held, &stood))?;
-        held.applied(&checked);
-        let rule = checked
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Deduce(rule) => Some(rule.this()),
-                _ => None,
-            })
-            .context("the rule")?;
-        let retract = format!("(uninstall {rule})");
-        let others = [
-            None,
-            Some(format!(
-                "(rule (deduce (?t :{name} {{:done ?d}})) (?t :task/done ?d))"
-            )),
-        ];
-        for other in &others {
-            let mut expected = base.clone();
-            for document in [Some(&anew), other.as_ref()].into_iter().flatten() {
-                let checked = taken(check(&expected, document))?;
-                expected.applied(&checked);
-            }
-            let expected = says(&expected, name, value);
-            assert!(
-                expected[0].contains(": [] "),
-                "read by the definition left: {}",
-                expected[0]
-            );
-            for by_form in [false, true] {
-                let read = |text: &str| match by_form {
-                    true => taken(check_forms(&held, text)),
-                    false => taken(check(&held, text)),
-                };
-                let retract = ("retract", read(&retract)?);
-                let anew = ("anew", read(&anew)?);
-                let other = other.as_deref().map(read).transpose()?;
-                let other = other.map(|checked| ("other", checked));
-                let mut orders = vec![
-                    vec![&retract, &anew],
-                    vec![&anew, &retract],
-                    vec![&retract, &anew, &retract],
-                    vec![&retract, &retract, &anew],
-                    vec![&retract, &anew, &anew],
-                    vec![&anew, &retract, &anew],
-                ];
-                if let Some(other) = &other {
-                    orders = orders
-                        .iter()
-                        .flat_map(|order| {
-                            (0..=order.len()).map(move |at| {
-                                let mut order = order.clone();
-                                order.insert(at, other);
-                                order
-                            })
-                        })
-                        .collect();
-                }
-                for order in orders {
-                    let mut told = held.clone();
-                    for (_, document) in &order {
-                        told.applied(document);
-                    }
-                    let order: Vec<_> = order.iter().map(|(which, _)| which).collect();
-                    assert_eq!(says(&told, name, value), expected, "{order:?}");
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// An analyzer opened over a branch that holds the documents already knows
 /// them once it is told so, as the one that applied them does, and a
 /// document said to have landed twice is in force once: its rule retracted
@@ -549,7 +369,8 @@ async fn it_knows_a_reopened_branch_once_told_what_it_holds() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
-    let documents = [CLAIMS, TASK, OPEN];
+    const PAGE: &str = "(view/html (?t :task/page [:p ?n]) (?t :task/name ?n))";
+    let documents = [CLAIMS, TASK, PAGE];
     drop(Kept::open(branch, &env, &documents).await?);
 
     let branch = repo.branch("main").open().perform(&env).await?;
@@ -560,22 +381,25 @@ async fn it_knows_a_reopened_branch_once_told_what_it_holds() -> Result<()> {
         kept.analyzer.applied(&held);
     }
     assert_eq!(
-        kept.rows("(select (?t :app.task/open ?n))").await?,
-        [r#"(t:1 :app.task/open "a")"#]
+        kept.rows("(select (?t :task/page {:html ?n}))").await?,
+        [r#"(t:1 :task/page {:html [:p "a"]})"#]
     );
-    let open = taken(check(&kept.analyzer, OPEN))?;
-    let rule = open
+    let page = taken(check(&kept.analyzer, PAGE))?;
+    let rule = page
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
+            Step::Shaped(view) => view.stored.last().map(|rule| rule.this()),
             _ => None,
         })
         .context("the rule")?;
     let retraction = taken(check(&kept.analyzer, &format!("(uninstall {rule})")))?;
     kept.land(&retraction).await?;
-    let read = check(&kept.analyzer, "(select (?t :app.task/open ?n))");
-    assert!(undeclared(&refusals(&read)), "forgotten once retracted");
+    let read = check(&kept.analyzer, "(select (?t :task/page {:html ?n}))");
+    assert!(
+        matches!(refusals(&read).as_slice(), [Error::Undeclared(name)] if name == ":task/page"),
+        "forgotten once retracted"
+    );
     Ok(())
 }
 
@@ -593,7 +417,7 @@ async fn it_defines_nothing_in_the_example_host_until_a_send_lands() -> Result<(
 (view/html (?t :task/page ?h) (?t :task/name ?n) (?h = [:p ?n]))
 (select (t:1 :task/page ?v))"
     );
-    let select = "(select (?t :app.task/open ?n))";
+    let select = "(select (?t :task/open ?n))";
     let mut host = Host::open(branch.clone(), &document, true, &env).await?;
     host.rows(OPEN, &env).await?;
     assert!(host.rows(select, &env).await.is_err(), "only read");
@@ -607,38 +431,14 @@ async fn it_defines_nothing_in_the_example_host_until_a_send_lands() -> Result<(
     );
     assert!(host.rows(select, &env).await.is_err(), "failed to land");
     host.send(OPEN, &env).await?;
-    assert_eq!(
-        host.rows(select, &env).await?,
-        [r#"(t:1 :app.task/open "a")"#]
-    );
+    assert_eq!(host.rows(select, &env).await?, [r#"(t:1 :task/open "a")"#]);
 
     let mut reopened = Host::open(branch, &format!("{document}\n{OPEN}"), false, &env).await?;
     assert_eq!(
         reopened.rows(select, &env).await?,
-        [r#"(t:1 :app.task/open "a")"#],
+        [r#"(t:1 :task/open "a")"#],
         "a branch that holds the document"
     );
-    Ok(())
-}
-
-/// A document taken with a warning lands as any other: what it defines is
-/// used by the documents after it.
-#[dialog_common::test]
-fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let claims = check(&analyzer, CLAIMS);
-    analyzer.applied(&claims);
-    let document = "(rule (deduce (?t :app.task/open ?n)) (?t :task/name ?n))
-        (rule (deduce (?t :task/flag ?n)) (?t :app.task/open ?n))";
-    let used = "(select (?t :app.task/open ?n))";
-    for checked in [check(&analyzer, document), check_forms(&analyzer, document)] {
-        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
-        assert_eq!(checked.diagnostics().len(), 1, "one warning");
-        assert!(undeclared(&refusals(&check(&analyzer, used))));
-        let mut landed = analyzer.clone();
-        landed.applied(&checked);
-        assert_eq!(check(&landed, used).refusals().count(), 0);
-    }
     Ok(())
 }
 
@@ -689,8 +489,8 @@ async fn refuses_what_was_checked_before_another_landed<E: Writer>(
     let current = taken(check(&kept.analyzer, OPEN))?;
     kept.land(&current).await?;
     assert_eq!(
-        kept.rows("(select (?t :app.task/open ?n))").await?,
-        [r#"(t:1 :app.task/open "a")"#]
+        kept.rows("(select (?t :task/open ?n))").await?,
+        [r#"(t:1 :task/open "a")"#]
     );
     Ok(())
 }

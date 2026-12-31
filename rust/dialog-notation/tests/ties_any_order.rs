@@ -762,7 +762,7 @@ fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
         "(?c :k/made {:v ?a}) (?a = 1)",
     ];
     for (claim, refused) in [
-        ("", false),
+        ("(concept :k/made :the xyz.k/made :as {:v any})", false),
         ("(concept :k/made :the xyz.k/made :as {:v text})", true),
         ("(concept :k/made :the xyz.k/made :as {:v natural})", false),
     ] {
@@ -774,11 +774,6 @@ fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
         };
         for premises in ties {
             let document = format!("{defined} (rule (deduce (?c :out/a ?a)) {premises})");
-            // Without a claim the concept is named in full.
-            let document = match claim.is_empty() {
-                true => document.replace(":k/made", ":app.k/made"),
-                false => document,
-            };
             let found = refusal(&analyzer()?, &document)?;
             assert!(
                 match &found {

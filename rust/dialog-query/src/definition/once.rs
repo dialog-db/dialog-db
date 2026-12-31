@@ -10,6 +10,15 @@
 //!
 //! A variable in a set keeps its name. Its member is told from the others by
 //! it: `#{?0 ?1}` is a set of two, and `#{_ _}` would be a set of one.
+//!
+//! The variable of a layer keeps its name too, since `_` there reads what rules
+//! conclude beside the facts. Where nothing else names it, it tells no premise
+//! from another: two that are alike but for such a layer are one.
+//!
+//! So it is with two variables that name layers alone. Where all that is read in
+//! the one is read in the other as well, what holds of the one holds with both
+//! for it, and the premises that name the other say nothing more. A fold goes
+//! over the variables its writes name, so it counts the same.
 
 use super::settle::{terms, terms_of};
 use super::write::{member, shape};
@@ -18,7 +27,7 @@ use super::{
     WriteError,
 };
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
 type Reference = [u8; 32];
@@ -32,6 +41,9 @@ pub(super) fn once(when: &mut Vec<Member>, written: &BTreeSet<String>) -> Result
         rule.add(at, held, written)?;
     }
     rule.settle();
+    while rule.leaves_out_twins() {
+        rule.settle();
+    }
     let mut at = 0;
     when.retain(|_| {
         at += 1;
@@ -88,6 +100,11 @@ struct Place {
     kind: Option<Reference>,
     /// Whether `_` can stand there.
     open: bool,
+    /// Whether it is the layer of a fact.
+    layer: bool,
+    /// Whether it is a layer that nothing else names, so that its name tells
+    /// the member from no other.
+    alone: bool,
     /// Whether it still names its variable.
     named: bool,
 }
@@ -107,6 +124,14 @@ struct Said {
     places: Vec<usize>,
     stands: bool,
 }
+
+/// A member as [`Rule::without`] gives it: whether it is absent, whether it is
+/// an `=`, and each side with the variables it names.
+type Without = (bool, bool, [(Reference, Vec<Named>); 2]);
+
+/// A place, the variable it names unless that is a layer alone, which is `None`
+/// where it is the one left out, and its type.
+type Named = (usize, Option<Option<usize>>, Option<Reference>);
 
 /// How often a variable is named.
 #[derive(Default)]
@@ -139,33 +164,40 @@ impl Rule {
         let holds = matches!(held, Member::Holds(_));
         let mut bare = held.clone();
         let mut places = Vec::new();
-        let place =
-            |rule: &mut Self, places: &mut Vec<usize>, name: &str, stands: usize, open: bool| {
-                let variable = match rule.names.get(name) {
-                    Some(variable) => *variable,
-                    None => {
-                        rule.names.insert(name.to_string(), rule.uses.len());
-                        rule.uses.push(Uses {
-                            written: written.contains(name),
-                            ..Uses::default()
-                        });
-                        rule.uses.len() - 1
-                    }
-                };
-                let index = rule.places.len();
-                rule.places.push(Place {
-                    member: at,
-                    at: stands,
-                    variable,
-                    second: false,
-                    kind: None,
-                    open,
-                    named: true,
-                });
-                rule.uses[variable].count += 1;
-                rule.uses[variable].places += index;
-                places.push(index);
+        let place = |rule: &mut Self,
+                     places: &mut Vec<usize>,
+                     name: &str,
+                     stands: usize,
+                     open: bool|
+         -> usize {
+            let variable = match rule.names.get(name) {
+                Some(variable) => *variable,
+                None => {
+                    rule.names.insert(name.to_string(), rule.uses.len());
+                    rule.uses.push(Uses {
+                        written: written.contains(name),
+                        ..Uses::default()
+                    });
+                    rule.uses.len() - 1
+                }
             };
+            let index = rule.places.len();
+            rule.places.push(Place {
+                member: at,
+                at: stands,
+                variable,
+                second: false,
+                kind: None,
+                open,
+                layer: false,
+                alone: false,
+                named: true,
+            });
+            rule.uses[variable].count += 1;
+            rule.uses[variable].places += index;
+            places.push(index);
+            index
+        };
         // Each premise has a place for its layer and one for each term. Those
         // of a set stand in one order ([`gathered`]), so the places are the
         // same however the set was written.
@@ -181,7 +213,8 @@ impl Rule {
             {
                 // This one reads the facts stored in each layer, and `_` what
                 // rules conclude beside them.
-                place(self, &mut places, name, stands, false);
+                let index = place(self, &mut places, name, stands, false);
+                self.places[index].layer = true;
                 *layer = Layer::Unsaid;
             }
             terms(premise, &mut |term, inside| {
@@ -272,24 +305,41 @@ impl Rule {
     /// Goes on until each member stands once and no variable is left to blank.
     fn settle(&mut self) {
         let mut left = Vec::new();
+        self.known.clear();
         for at in 0..self.members.len() {
-            self.place(at, &mut left);
+            if self.members[at].stands {
+                self.place(at, &mut left);
+            }
         }
         left.extend(0..self.uses.len());
         while let Some(variable) = left.pop() {
             let uses = &self.uses[variable];
-            if uses.count != 1 || uses.written || !self.places[uses.places].open {
+            if uses.count != 1 || uses.written {
                 continue;
             }
             let index = uses.places;
-            let at = self.places[index].member;
+            let Place {
+                member: at,
+                open,
+                layer,
+                alone,
+                ..
+            } = self.places[index];
+            if !open && (!layer || alone) {
+                continue;
+            }
             self.forget(at);
             let middle = self.members[at].middle;
             let place = &mut self.places[index];
-            place.named = false;
             let sum = &mut self.members[at].sums[usize::from(place.second)];
             *sum = sum.wrapping_sub(self.hashes.hash_one(key(place, middle)));
-            self.uses[variable].count = 0;
+            if layer {
+                place.alone = true;
+                *sum = sum.wrapping_add(self.hashes.hash_one(key(place, middle)));
+            } else {
+                place.named = false;
+                self.uses[variable].count = 0;
+            }
             self.place(at, &mut left);
         }
     }
@@ -319,6 +369,12 @@ impl Rule {
             self.known.entry(hash).or_default().push(at);
             return;
         }
+        self.leave_out(at, left);
+    }
+
+    /// Leaves the member out, and adds to `left` the variables that are then
+    /// named once.
+    fn leave_out(&mut self, at: usize, left: &mut Vec<usize>) {
         self.members[at].stands = false;
         for index in &self.members[at].places {
             let place = &self.places[*index];
@@ -331,6 +387,88 @@ impl Rule {
                 }
             }
         }
+    }
+
+    /// Leaves out the members that read in a layer only what is read in another
+    /// as well, where nothing but members of the rule names either, and gives
+    /// whether there were any. Which of the two is left makes no difference but
+    /// for its name.
+    fn leaves_out_twins(&mut self) -> bool {
+        let mut said: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        // Those that name something else than a layer.
+        let mut others = BTreeSet::new();
+        for (at, member) in self.members.iter().enumerate() {
+            let places = member.places.iter().map(|place| &self.places[*place]);
+            for place in places.filter(|place| member.stands && place.named && !place.alone) {
+                if !self.uses[place.variable].written {
+                    said.entry(place.variable).or_default().insert(at);
+                }
+                if !place.layer {
+                    others.insert(place.variable);
+                }
+            }
+        }
+        said.retain(|variable, _| !others.contains(variable));
+        let mut found: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (variable, members) in &said {
+            let sum = members.iter().fold(0u64, |sum, at| {
+                sum.wrapping_add(self.hashes.hash_one(self.without(*at, *variable)))
+            });
+            found.entry(sum).or_default().push(*variable);
+        }
+        let all_of = |rule: &Self, variable: usize| {
+            let members = said[&variable].iter();
+            let mut all: Vec<_> = members.map(|at| rule.without(*at, variable)).collect();
+            all.sort();
+            all
+        };
+        let mut out = BTreeSet::new();
+        for alike in found.into_values().filter(|alike| alike.len() > 1) {
+            let mut kept: Vec<(usize, Vec<Without>)> = Vec::new();
+            for variable in alike {
+                let all = all_of(self, variable);
+                match kept.iter().find(|(_, held)| *held == all) {
+                    // One that another left a premise of out is looked at again.
+                    Some((twin, _)) => {
+                        let members = said[&variable].iter().chain(&said[twin]);
+                        if members.clone().all(|at| !out.contains(at)) {
+                            out.extend(&said[&variable]);
+                        }
+                    }
+                    None => kept.push((variable, all)),
+                }
+            }
+        }
+        let mut left = Vec::new();
+        for at in &out {
+            self.leave_out(*at, &mut left);
+        }
+        !out.is_empty()
+    }
+
+    /// What the member says, with `variable` told from the others and not
+    /// named.
+    fn without(&self, at: usize, variable: usize) -> Without {
+        let said = &self.members[at];
+        let mut sides = [false, true].map(|second| {
+            let places = said.places.iter().map(|place| &self.places[*place]);
+            let named = places
+                .filter(|place| place.named && place.second == second)
+                .map(|place| {
+                    let (at, held, kind) = key(place, said.middle);
+                    (
+                        at,
+                        held.map(|held| (held != variable).then_some(held)),
+                        kind,
+                    )
+                })
+                .collect();
+            (said.sides[usize::from(second)], named)
+        });
+        if said.equal {
+            sides.sort();
+        }
+        (said.absent, said.equal, sides)
     }
 
     /// Whether two members say the same, not by their hashes.
@@ -387,12 +525,13 @@ fn named(held: &mut Collected) {
     }
 }
 
-/// A variable with its place in its side of the member, which has its second
-/// side after `middle`.
-fn key(place: &Place, middle: usize) -> (usize, usize, Option<Reference>) {
+/// A variable, unless it is a layer nothing else names, with its place in its
+/// side of the member, which has its second side after `middle`.
+fn key(place: &Place, middle: usize) -> (usize, Option<usize>, Option<Reference>) {
     let at = match place.second {
         true => place.at - middle,
         false => place.at,
     };
-    (at, place.variable, place.kind)
+    let variable = (!place.alone).then_some(place.variable);
+    (at, variable, place.kind)
 }

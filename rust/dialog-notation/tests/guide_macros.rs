@@ -134,6 +134,12 @@ const FLAG: &str = r#"
   (?form :syntax-form `(app/flag {:command ?command :flag ?flag})))
 "#;
 
+const NOTE: &str = r#"
+(rule (deduce (?form :syntax-expansion* `(assert (?item :grocery/name ?name :grocery/note (option ?note)))))
+  (?form :syntax-form `(app/item ?item ?name (option ?note)))
+  (text ?name))
+"#;
+
 /// What `form` comes to by the rules of `written`, as text.
 async fn made(written: &[&str], form: &str) -> Result<Vec<String>> {
     let expanded = driven::expanded(written, form).await??;
@@ -517,6 +523,24 @@ async fn it_reads_a_struct_by_its_keys() -> Result<()> {
         matches!(&refused, Err(Error::Lacking(_, key)) if key == "`:flag`"),
         "{refused:?}"
     );
+
+    // The last part may be left out, and what kind of value a part is a
+    // premise says.
+    let milk = "(item:milk :grocery/name \"Milk\")";
+    for (used, expected) in [
+        (
+            "(app/item item:milk \"Milk\" \"oat\")",
+            format!("(assert #{{{milk} (item:milk :grocery/note \"oat\")}})"),
+        ),
+        (
+            "(app/item item:milk \"Milk\")",
+            format!("(assert #{{{milk}}})"),
+        ),
+    ] {
+        assert_eq!(made(&[NOTE], used).await?, [expected], "{used}");
+    }
+    let refused = driven::expanded(&[NOTE], "(app/item item:milk 3)").await?;
+    assert!(matches!(&refused, Err(Error::Unknown(_))), "{refused:?}");
 
     let once = TOGGLE.replace(
         "(assert (?item ?flag ?flipped))",

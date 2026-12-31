@@ -89,33 +89,6 @@ async fn it_refuses_a_value_that_is_no_record() -> Result<()> {
         .await
 }
 
-/// A concept with no written claim says nothing of the record it gives, so
-/// the record is refused whole, and taken by its members.
-#[dialog_common::test]
-async fn it_refuses_a_whole_record_of_a_concept_with_no_written_claim() -> Result<()> {
-    for concept in [
-        "(rule (deduce (?x :app.k/w {:a ?v})) (?x :in/t ?v))",
-        "(rule (deduce (?x :app.k/w ?v)) (?x :in/t ?v))",
-    ] {
-        refused(&format!(
-            "{concept} (rule (deduce (?t :out/r* ?v)) (?t :app.k/w ?v))"
-        ))
-        .await?;
-    }
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    notebook
-        .submit(
-            "(rule (deduce (?x :app.k/w {:a ?v})) (?x :in/t ?v))
-             (rule (deduce (?t :out/r* {:a ?a})) (?t :app.k/w {:a ?a}))
-             (assert (c:1 :in/t \"t\"))",
-        )
-        .await?;
-    let (rows, _) = notebook.submit("(select (?t :out/r* {:a ?v}))").await?;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    Ok(())
-}
-
 /// The refusal of `program`, a record its claim does not take.
 async fn misfit(program: &str) -> Result<Box<Mistyped>> {
     let mut notebook = Notebook::open().await?;
@@ -168,112 +141,28 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
 }
 
 /// What a refusal says to write is taken, and concludes the records the
-/// claim describes: the members by name wherever it says so, the claim for
-/// the concept where it names one. A claim is named only where it is taken
-/// with the definitions and the rule after it.
+/// claim describes, the members by name.
 #[dialog_common::test]
 async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
-    let one = "(rule (deduce (?x :app.k/w {:a ?v})) (?x :in/t ?v))";
-    let two = "(rule (deduce (?x :app.k/w {:a ?v})) (?x :in/t ?v))
-               (rule (deduce (?x :app.k/w {:a ?v :b ?n})) (?x :in/t ?v) (?x :in/n ?n))";
-    let kinds = "(rule (deduce (?x :app.k/w {:a ?v})) (?x :in/t ?v))
-                 (rule (deduce (?x :app.k/w {:a :x})) (?x :in/n ?n))";
-    let nested = "(rule (deduce (?x :app.k/w {:r ?v})) (?x :in/one ?v))";
-    for (definitions, read, out, claimed, expected) in [
-        (
-            "",
-            "(?x :in/more* ?v)",
-            "out/r*",
-            false,
-            vec!["(c:1 :out/r* {:a \"m\"})"],
-        ),
-        (
-            "",
-            "(?x :in/may* ?v)",
-            "out/r*",
-            false,
-            vec!["(c:1 :out/r* {:a \"o\"})"],
-        ),
-        (
-            one,
-            "(?x :app.k/w ?v)",
-            "out/r*",
-            true,
-            vec!["(c:1 :out/r* {:a \"t\"})", "(c:2 :out/r* {:a \"u\"})"],
-        ),
-        (
-            two,
-            "(?x :app.k/w ?v)",
-            "out/both*",
-            false,
-            vec!["(c:1 :out/both* {:a \"t\" :b 1})"],
-        ),
-        (
-            two,
-            "(?x :app.k/w ?v)",
-            "out/may*",
-            false,
-            // One record a subject, elected among the definitions'.
-            vec![
-                "(c:1 :out/may* {:a \"t\" :b 1})",
-                "(c:2 :out/may* {:a \"u\"})",
-            ],
-        ),
-        (
-            kinds,
-            "(?x :app.k/w ?v)",
-            "out/l*",
-            false,
-            vec!["(c:1 :out/l* {:a :x})"],
-        ),
-        (
-            "(rule (deduce (?x :app.k/w ?r)) (?x :in/list ?r))",
-            "(?x :app.k/w ?v)",
-            "out/l*",
-            true,
-            vec!["(c:1 :out/l* {:a :y})"],
-        ),
-        (
-            nested,
-            "(?x :app.k/w {:r ?v})",
-            "out/r*",
-            false,
-            vec!["(c:1 :out/r* {:a \"m\"})"],
-        ),
+    for (read, expected) in [
+        ("(?x :in/more* ?v)", "(c:1 :out/r* {:a \"m\"})"),
+        ("(?x :in/may* ?v)", "(c:1 :out/r* {:a \"o\"})"),
     ] {
-        let program =
-            format!("{definitions} (deduce {{:when #{{{read}}} :assert #{{(?x :{out} ?v)}}}})");
+        let program = format!("(deduce {{:when #{{{read}}} :assert #{{(?x :out/r* ?v)}}}})");
         let said = misfit(&program).await?.whole.expect("a record is written");
         let ways: Vec<&str> = quoted(&said)
             .into_iter()
             .skip_while(|part| !part.starts_with('{'))
             .collect();
-        let [of, as_written, more @ ..] = ways.as_slice() else {
+        let [of, as_written, beside @ ..] = ways.as_slice() else {
             panic!("{program}: {said}");
         };
-        let (claim, beside): (Vec<&str>, Vec<&str>) =
-            more.iter().partition(|part| part.starts_with("(concept"));
-        let mut by_name = concluded(
-            &format!(
-                "{definitions} (rule (deduce (?x :{out} {as_written})) {} {})",
-                read.replace("?v", of),
-                beside.join(" ")
-            ),
-            out,
-        )
-        .await?;
-        let mut expected = expected;
-        by_name.sort();
-        expected.sort();
-        assert_eq!(by_name, expected, "{said}");
-        assert_eq!(!claim.is_empty(), claimed, "{said}");
-        for claim in claim {
-            // Read by the name the claim gives it.
-            let program = program.replace(":app.k/", ":k/");
-            let mut whole = concluded(&format!("{claim} {program}"), out).await?;
-            whole.sort();
-            assert_eq!(whole, expected, "{said}");
-        }
+        let by_name = format!(
+            "(rule (deduce (?x :out/r* {as_written})) {} {})",
+            read.replace("?v", of),
+            beside.join(" ")
+        );
+        assert_eq!(concluded(&by_name, "out/r*").await?, [expected], "{said}");
     }
     Ok(())
 }

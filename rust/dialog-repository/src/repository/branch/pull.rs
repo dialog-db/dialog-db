@@ -43,6 +43,7 @@ use super::held_nowhere::{Answers, Found, HeldNowhere};
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
+use super::transaction::stored_before;
 use super::twin::{self, Doubted, Doubts, Side, Twins, Verdict};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
@@ -238,6 +239,13 @@ impl Branch {
     /// But a spilled value or a blob that every remote was asked for and
     /// none holds fails nothing: it is set aside, and
     /// [`held_nowhere`](Self::held_nowhere) says of which facts.
+    ///
+    /// Over a branch 0.5 wrote, a pull leaves the branch readable by 0.5
+    /// where nothing is merged and the head it takes was written by 0.5 too.
+    /// It takes a head of this release as it is, and it merges in a head of
+    /// this release where the branch and the upstream each hold a commit the
+    /// other lacks, also when this device made none itself. 0.5 opens the
+    /// branch on this device no longer after either.
     ///
     /// A branch with durable layers syncs with [`Stack::sync`]: a pull merges
     /// no layer, so one that both sides moved is read on its newer side alone
@@ -3103,7 +3111,12 @@ where
     .await?;
     let moved = |landed: &mut dyn FnMut()| branch.shown().moved(revision, landed);
     head.publish_as(revision.clone(), env, moved).await?;
-    owed.pass(revision);
+    // A device that has yet to migrate can find its own migration here: one
+    // an upstream took, and this device stopped before it knew. What it noted
+    // for that head is found then (see `Ended::publish`).
+    if branch.induction_cell().read(stored_before) != Some(true) {
+        owed.pass(revision);
+    }
     // Remembered for this writer's commits: a fast-forward adopts a head
     // another writer issued, and a merging commit through another handle must
     // still know it moved by this writer's own doing (see `Commit::merge`).

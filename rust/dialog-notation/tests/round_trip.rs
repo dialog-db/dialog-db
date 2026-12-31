@@ -91,23 +91,23 @@ const KEYED: &str = "(concept :list/item :the app.list.item :as {text entity})
 /// blank.
 const RECORDS: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:title (text ?title) :done true}})}
-         :assert #{(:memory claim-one {:the :demo.grocery/title :of ?item :is ?title})}})
+         :assert #{(:memory claim-many {:the :demo.grocery/title :of ?item :is ?title})}})
 (induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:title (text ?title) :done (boolean _) ... _}})}
-         :assert #{(:memory claim-one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
+         :assert #{(:memory claim-many {:the :demo.grocery/name :of ?item :is ?title})}})"#;
 
 /// A sized number type wherever a premise says one: a member of a record,
 /// one that may be missing, and a type alone, which must hold or must not.
 const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:count (natural8 ?count)
                                               :rest (option (integer16 ?rest))}})}
-         :assert #{(:memory claim-one {:the :demo.grocery/pair :of ?item
+         :assert #{(:memory claim-many {:the :demo.grocery/pair :of ?item
                                        :is {:count ?count :rest (option ?rest)}})}})
 (induce {:when   #{(_ claim-many {:the :demo.grocery/count :of ?item :is ?count})
                    (_ claim-many {:the :demo.grocery/price :of ?item :is ?price})
                    (natural8 ?count)
                    (unless (integer8 ?price))}
-         :assert #{(:memory claim-one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
+         :assert #{(:memory claim-many {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
@@ -420,13 +420,13 @@ fn open_reads(definition: &Definition) -> Definition {
     };
     Definition {
         when: open(&definition.when),
-        unless: open(&definition.unless),
+        unless: definition.unless.iter().map(|fact| open(fact)).collect(),
         ..definition.clone()
     }
 }
 
 /// Every member of `definition`, as one set: its kind, each premise,
-/// each negated premise, each fact asserted and each retracted, under
+/// each premise of an `unless`, each fact asserted and each retracted, under
 /// the name of the part it stands in.
 fn members(definition: &Definition) -> Vec<Syntax> {
     let under =
@@ -441,12 +441,13 @@ fn members(definition: &Definition) -> Vec<Syntax> {
             .iter()
             .map(|premise| under("when", premise.form())),
     );
-    all.extend(
-        definition
-            .unless
-            .iter()
-            .map(|premise| under("unless", premise.form())),
-    );
+    all.extend(definition.unless.iter().map(|fact| {
+        // A fact of several relations is one premise, whatever order
+        // its relations stand in.
+        let mut forms: Vec<Syntax> = fact.iter().map(phase::Premise::form).collect();
+        forms.sort_by_cached_key(ToString::to_string);
+        under("unless", Syntax::Tuple(forms))
+    }));
     all.extend(
         definition
             .assert

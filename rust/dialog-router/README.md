@@ -85,4 +85,6 @@ async fn open<E: Reader + StackEnv>(
 The embedder applies `DOCUMENT` once, asks for the page when an address
 changes, writes `opened.at` on the tab in the session,
 `(assert (tab:1 :route/at '[:notes note:1] :in :session))`, and draws the page
-for that tab.
+for that tab. A page may be a plain concept with its view apart, which is the
+embedder's to find: `opened.page.view` is `false` for it, and it opens for as
+long as its concept is declared, whether or not there is a view.

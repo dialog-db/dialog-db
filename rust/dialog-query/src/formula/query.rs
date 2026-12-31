@@ -10,7 +10,9 @@ use crate::formula::conversions::{self, ParseFloat, ParseSignedInteger, ParseUns
 use crate::formula::logic::{And, Not, Or};
 use crate::formula::math::{Difference, Floor, Modulo, Product, Quotient, Round, Sum, Truncate};
 use crate::formula::number::Numeric;
-use crate::formula::string::{Concatenate, Length, Like, Lowercase, Uppercase};
+use crate::formula::string::{
+    CommonSuffixLength, Concatenate, Length, Like, Lowercase, Suffix, Uppercase,
+};
 use crate::selection::{Match, Selection};
 use crate::supplied::{
     self, EXPAND, EXPAND_CELLS, READ, READ_CELLS, SyntaxExpandQuery, SyntaxReadQuery,
@@ -183,6 +185,8 @@ define_formulas! {
     "text/upper-case"         => Uppercase(Uppercase, super::string::UppercaseQuery),
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
+    "text/suffix"             => Suffix(Suffix, super::string::SuffixQuery),
+    "text/common-suffix-length" => CommonSuffixLength(CommonSuffixLength, super::string::CommonSuffixLengthQuery),
 
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
     "collection/concatenate"  => CollectionConcatenate(super::collection::Concatenate, super::collection::ConcatenateQuery),

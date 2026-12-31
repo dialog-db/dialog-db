@@ -65,6 +65,9 @@ pub(super) struct Member {
     pub(super) written: Option<Written>,
     /// In its primitive spelling, where it has one.
     pub(super) primitive: Option<Syntax>,
+    /// The facts it is of, where it is a fact of several relations under
+    /// `unless`: they do not hold together. Empty of any other part.
+    pub(super) together: Vec<Member>,
 }
 
 /// A part as an author writes it.
@@ -167,6 +170,30 @@ impl Member {
             word: None,
             written: Some(Written::Other(tree)),
             primitive: None,
+            together: Vec::new(),
+        }
+    }
+
+    /// What must not hold: `facts`, together. An author writes several as
+    /// one fact, which says no layer.
+    pub(super) fn absent(mut facts: Vec<Member>) -> Member {
+        let word = Some("unless");
+        if facts.len() == 1 {
+            let fact = facts.remove(0);
+            return Member { word, ..fact };
+        }
+        let said = facts.iter().map(|fact| match &fact.written {
+            Some(Written::Fact(said)) if said.unsaid => Some(&**said),
+            _ => None,
+        });
+        let primitive = facts.iter().map(|fact| fact.primitive.clone());
+        Member {
+            word,
+            written: (said.collect::<Option<Vec<_>>>())
+                .and_then(|said| one_fact(&said))
+                .map(Written::Other),
+            primitive: (primitive.collect::<Option<Vec<_>>>()).map(crate::phase::set),
+            together: facts,
         }
     }
 
@@ -195,6 +222,19 @@ impl Member {
             None => pattern,
         };
         let trees = match (&self.written, &self.primitive) {
+            _ if !self.together.is_empty() => match held {
+                Syntax::Tuple(parts) => self.held_by(parts, claims),
+                // One relation is not what several say together.
+                Syntax::Application(_, operand)
+                    if operand
+                        .items
+                        .first()
+                        .is_none_or(|item| rest_of(item).is_none()) =>
+                {
+                    Vec::new()
+                }
+                _ => self.form_within().into_iter().collect(),
+            },
             (_, Some(primitive)) if is_primitive(held) => {
                 vec![in_full(primitive, held, claims)]
             }
@@ -210,6 +250,77 @@ impl Member {
         let arranged = trees.iter().flat_map(|tree| arrangements(tree, held));
         arranged.map(|tree| self.wrap(tree)).collect()
     }
+
+    /// The part as it is given, without its word.
+    fn form_within(&self) -> Option<Syntax> {
+        match &self.written {
+            Some(Written::Other(tree)) => Some(tree.clone()),
+            _ => self.primitive.clone(),
+        }
+    }
+
+    /// The facts of several relations, one for each of `parts` in their order
+    /// and as each spells it: every way that may be.
+    fn held_by(&self, parts: &[Syntax], claims: &Claims) -> Vec<Syntax> {
+        if parts.len() != self.together.len() {
+            return Vec::new();
+        }
+        let mut ways = vec![(Vec::new(), Vec::new())];
+        for part in parts {
+            let mut may = Vec::new();
+            for (at, fact) in self.together.iter().enumerate() {
+                let trees = fact.spelled(part, claims).into_iter();
+                may.extend(
+                    trees
+                        .map(|tree| (at, kept(&tree.structured(), true)))
+                        .filter(|(_, tree)| {
+                            matches_in(tree, part, Bindings::new(), Order::Written).is_some()
+                        }),
+                );
+            }
+            ways = (ways.iter())
+                .flat_map(|(taken, trees): &(Vec<usize>, Vec<Syntax>)| {
+                    let free = may.iter().filter(|(at, _)| !taken.contains(at));
+                    free.map(|(at, tree)| {
+                        let taken = taken.iter().copied().chain([*at]).collect();
+                        (taken, trees.iter().cloned().chain([tree.clone()]).collect())
+                    })
+                })
+                .take(ARRANGED + 1)
+                .collect();
+        }
+        if ways.len() > ARRANGED {
+            // More than a search goes through, which it says.
+            burn(usize::MAX);
+        }
+        ways.into_iter()
+            .map(|(_, trees)| Syntax::Tuple(trees))
+            .collect()
+    }
+}
+
+/// `facts` as the one fact of several relations they are,
+/// `(?item :todo/done true :todo/hidden true)`: `None` where they are not of
+/// one entity.
+fn one_fact(facts: &[&Said]) -> Option<Syntax> {
+    let of = &facts.first()?.of;
+    let mut items = Vec::new();
+    for said in facts {
+        if said.of != *of {
+            return None;
+        }
+        items.extend([
+            crate::phase::keyword(&format!("{}{}", said.name, said.marks)),
+            said.is.clone(),
+        ]);
+    }
+    Some(Syntax::Application(
+        Box::new(of.clone()),
+        Parameters {
+            items,
+            terms: BTreeMap::new(),
+        },
+    ))
 }
 
 /// Whether `pattern` is of a fact in its primitive spelling, `(_ claim-one
@@ -1025,13 +1136,9 @@ fn owned(held: Bindings) -> Bindings<'static> {
 
 impl Rule {
     /// Its form as an author writes it; `None` where a part of it has none, or
-    /// it concludes several relations, or nothing says what fires it.
+    /// nothing says what fires one that writes.
     pub(super) fn form(&self) -> Option<Syntax> {
-        let says = match self.writes {
-            true => !self.on.is_empty(),
-            false => self.assert.len() == 1,
-        };
-        if !says {
+        if self.writes && self.on.is_empty() {
             return None;
         }
         let written = |member: Member| member.written.is_some().then(|| member.form())?;

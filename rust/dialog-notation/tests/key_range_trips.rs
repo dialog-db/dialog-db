@@ -420,41 +420,36 @@ const WAYS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (
 /// split.
 const CONTENTS: [&str; 8] = ["0-", "1-", "2-", "3-", "4-", "5-", "6-", "7-"];
 
-/// The most round trips and requests that cold reads of the window `name`
-/// over `layers` layers take of all [`CONTENTS`] together.
+/// The most round trips that cold reads of the window `name` over `layers`
+/// layers take of all [`CONTENTS`] together, the most one of them takes, and
+/// the most requests they make together: for each of [`WAYS`].
 ///
 /// What a window takes depends on where the names put its entries among the
 /// nodes, and not on the height of the trees alone: `many-held` takes from
-/// 6 trips to 9 of trees of one height. A limit that holds for each content
-/// is far above what most take, so the sum is held instead.
+/// 6 trips to 9 of trees of one height. So the sum is held, and not each.
 ///
-/// Measured over 152 contents: 99 of 100 random choices of eight of them
-/// stay within every limit here, so eight other names are expected to pass.
-/// A limit is at most 26% above the average, and one trip more in every read
-/// goes over it. A replica that fetches ahead stays 8 trips or more below
-/// each, and the order the premises are written in changes no sum by more than
-/// one request.
-fn together(name: &str, layers: usize) -> (u64, u64) {
+/// Counted at 9b5ab8900, with no room on top.
+fn together(name: &str, layers: usize) -> [(u64, u64, u64); 4] {
     match (name, layers) {
-        ("named", 1) => (35, 37),
-        ("by-name", 1) => (54, 57),
-        ("by-page", 1) => (43, 45),
-        ("any-page", 1) => (49, 66),
-        ("any-log", 1) => (47, 71),
-        ("held", 1) => (62, 75),
-        ("computed", 1) => (67, 74),
-        ("many", 1) => (53, 242),
-        ("many-held", 1) => (66, 91),
-        ("named", _) => (34, 84),
-        ("by-name", _) => (53, 135),
-        ("by-page", _) => (42, 97),
-        ("any-page", _) => (57, 161),
-        ("any-log", _) => (53, 166),
-        ("held", _) => (62, 175),
-        ("computed", _) => (68, 174),
-        ("many", _) => (58, 355),
-        ("many-held", _) => (65, 205),
-        _ => (0, 0),
+        ("named", 1) => [(29, 5, 31), (25, 4, 42), (29, 5, 31), (25, 4, 42)],
+        ("by-name", 1) => [(46, 7, 47), (42, 6, 58), (46, 7, 47), (42, 6, 58)],
+        ("by-page", 1) => [(38, 6, 41), (34, 5, 52), (38, 6, 41), (34, 5, 52)],
+        ("any-page", 1) => [(45, 7, 59), (34, 5, 70), (45, 7, 59), (34, 5, 70)],
+        ("any-log", 1) => [(40, 7, 59), (35, 5, 70), (39, 7, 59), (34, 5, 70)],
+        ("held", 1) => [(55, 8, 62), (43, 6, 72), (54, 8, 61), (43, 6, 72)],
+        ("computed", 1) => [(61, 9, 68), (50, 7, 79), (61, 9, 68), (50, 7, 79)],
+        ("many", 1) => [(46, 7, 219), (40, 5, 231), (46, 7, 219), (40, 5, 230)],
+        ("many-held", 1) => [(57, 9, 81), (52, 7, 92), (57, 9, 81), (52, 7, 92)],
+        ("named", _) => [(29, 4, 79), (26, 4, 83), (29, 4, 79), (26, 4, 83)],
+        ("by-name", _) => [(46, 7, 129), (43, 7, 133), (46, 7, 129), (43, 7, 133)],
+        ("by-page", _) => [(38, 6, 95), (35, 6, 99), (38, 6, 95), (35, 6, 99)],
+        ("any-page", _) => [(53, 7, 155), (43, 7, 159), (53, 7, 155), (43, 7, 159)],
+        ("any-log", _) => [(47, 6, 156), (43, 6, 159), (45, 6, 155), (42, 6, 159)],
+        ("held", _) => [(55, 8, 157), (44, 7, 160), (54, 8, 156), (44, 7, 160)],
+        ("computed", _) => [(61, 8, 170), (51, 8, 174), (61, 8, 170), (51, 8, 174)],
+        ("many", _) => [(54, 8, 331), (46, 7, 335), (54, 8, 331), (46, 7, 335)],
+        ("many-held", _) => [(57, 8, 199), (52, 7, 203), (57, 8, 199), (52, 7, 203)],
+        _ => [(0, 0, 0); 4],
     }
 }
 
@@ -464,7 +459,7 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
 async fn reads_any_content(layers: usize) -> Result<()> {
     let _counted = simulation::counting().await;
     let mut over = Vec::new();
-    let mut sums = [[(0, 0); 4]; WINDOWS.len()];
+    let mut sums = [[(0, 0, 0); 4]; WINDOWS.len()];
     for content in CONTENTS {
         let site = site(layers, ENTRIES, content).await?;
         for (at, (name, _)) in WINDOWS.iter().enumerate() {
@@ -472,8 +467,10 @@ async fn reads_any_content(layers: usize) -> Result<()> {
                 let [cold, warm] = cost(&site, layers, at, reversed, ahead)
                     .await
                     .with_context(|| format!("{name} of {layers}, content {content}"))?;
-                sums[at][way].0 += cold.trips;
-                sums[at][way].1 += cold.requests;
+                let (trips, most, requests) = &mut sums[at][way];
+                *trips += cold.trips;
+                *most = cold.trips.max(*most);
+                *requests += cold.requests;
                 if warm.trips > 0 {
                     over.push(format!("{name}, content {content}: then {warm:?}"));
                 }
@@ -482,13 +479,12 @@ async fn reads_any_content(layers: usize) -> Result<()> {
     }
     for ((name, _), sums) in WINDOWS.iter().zip(sums) {
         // Seen with `--nocapture`.
-        println!("{layers} layers, {name}: {sums:?}");
-        let most = together(name, layers);
-        for ((reversed, ahead), (trips, requests)) in WAYS.into_iter().zip(sums) {
-            if trips > most.0 || requests > most.1 {
+        println!("({name:?}, {layers}) => {sums:?},");
+        for ((way, sum), most) in WAYS.into_iter().zip(sums).zip(together(name, layers)) {
+            if sum.0 > most.0 || sum.1 > most.1 || sum.2 > most.2 {
+                let (reversed, ahead) = way;
                 over.push(format!(
-                    "{name}, reversed {reversed}, ahead {ahead}: {trips} trips and {requests} \
-                     requests, at most {most:?}"
+                    "{name}, reversed {reversed}, ahead {ahead}: {sum:?}, at most {most:?}"
                 ));
             }
         }

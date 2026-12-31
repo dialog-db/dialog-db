@@ -17,6 +17,7 @@ use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::attribute::tests::every_read;
+use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body::{WRITES_FORMAT, format_of};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
@@ -198,7 +199,40 @@ fn assert_restored(name: &str, rule: &DeductiveRule) -> bool {
         .unwrap_or_else(|error| panic!("{name}: is restored: {error}"));
     assert_eq!(restored.this(), named.this(), "{name}: one name");
     assert_eq!(restored.stored(), named.stored(), "{name}: one value");
+    assert!(restored.plan_key().is_some(), "{name}: its plans are kept");
+    assert_spelled_late(name, restored.analysis());
+    let compiled = (restored.descriptor().compile())
+        .unwrap_or_else(|error| panic!("{name}: compiles as restored: {error}"));
+    assert!(
+        restored.earlier_identity() == compiled.earlier_identity()
+            && restored.encode() == compiled.encode(),
+        "{name}: spelled late as it is where it compiles"
+    );
     true
+}
+
+/// A rule read from its definition runs by the names that gives it, so nothing
+/// that reading or running it asks takes the spelling the release before this
+/// one named it by.
+fn assert_spelled_late(name: &str, analysis: &AnalyzedRule) {
+    let spelled = (analysis.canonical.as_ref()).unwrap_or_else(|| panic!("{name}: is spelled"));
+    assert!(!spelled.is_taken(), "{name}: spelled before it is asked");
+}
+
+/// [`assert_restored`], of a rule that writes.
+fn assert_restored_effect(name: &str, rule: &InductiveRule) {
+    let restored = InductiveRule::restore(&rule.stored())
+        .unwrap_or_else(|error| panic!("{name}: is restored: {error}"));
+    assert_eq!(restored.this(), rule.this(), "{name}: one name");
+    assert_eq!(restored.label(), rule.label(), "{name}: one trigger");
+    assert_spelled_late(name, restored.analysis());
+    let compiled = (restored.descriptor().compile())
+        .unwrap_or_else(|error| panic!("{name}: compiles as restored: {error}"));
+    assert!(
+        restored.earlier_identity() == compiled.earlier_identity()
+            && restored.encode() == compiled.encode(),
+        "{name}: spelled late as it is where it compiles"
+    );
 }
 
 /// The rule `compiled` is; `None` where no definition says it, so that no
@@ -206,7 +240,11 @@ fn assert_restored(name: &str, rule: &DeductiveRule) -> bool {
 fn effect(name: &str, compiled: Result<InductiveRule, TypeError>) -> Option<InductiveRule> {
     match compiled {
         Err(TypeError::NoDefinition { .. }) => None,
-        compiled => Some(compiled.unwrap_or_else(|error| panic!("{name}: compiles: {error}"))),
+        compiled => {
+            let rule = compiled.unwrap_or_else(|error| panic!("{name}: compiles: {error}"));
+            assert_restored_effect(name, &rule);
+            Some(rule)
+        }
     }
 }
 

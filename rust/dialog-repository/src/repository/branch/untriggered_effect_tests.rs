@@ -4,13 +4,15 @@
 //!
 //! The first commit after a pull is the exception: it learns what the
 //! branch's rules watch by a scan that grows with them (#1489), so what
-//! that commit costs is not asserted here.
+//! that commit costs is not asserted here. A pull or a sync after it brings
+//! an effect at a cost that doesn't grow with those held.
 
 use std::future::Future;
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Selector, Value};
+use dialog_credentials::SignerCredential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
@@ -19,6 +21,7 @@ use dialog_query::rule::canonical::Label;
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use futures_util::StreamExt as _;
 use serde_json::json;
@@ -26,7 +29,7 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Order, connect, test_repo};
-use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
+use crate::{Branch, Download, Repository, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -141,81 +144,122 @@ fn alias() -> Result<DeductiveRule> {
 /// pulled it, and the env the pull was counted in.
 async fn cold<S: PeerSpace>(
     holds: Holds,
-    (session, peer): (Peer<S, Session>, Peer<S>),
+    peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<(Branch, Counting<Peer<S, Session>>)> {
     let seed = Seed::new(1313);
     let _entropy: entropy::Seeded = seed.entropy();
-    let (operator, profile) = seed.session_with_peer().await;
-    let repository = profile
-        .space(seed.name("untriggered"))
-        .create()
-        .with_credential(seed.signer("space").await?)
-        .perform(&operator)
-        .await?;
-    let location = Location::new(Directory::Temp, unique_name("untriggered"));
-    let site = FileSystem::open(&location).await?;
-    repository
-        .did()
-        .credential()
-        .key("self")
-        .save(dialog_credentials::Credential::Signer(
-            repository.credential().clone(),
-        ))
-        .perform(&site)
-        .await?;
-    let address = SiteAddress::Fs(FsAddress::new(location));
-    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
-    let upstream = repository.branch("main").open().perform(&operator).await?;
-    let served = remote.branch("main").open().perform(&operator).await?;
-    upstream.set_upstream(served).perform(&operator).await?;
-    let facts = (0..500)
-        .map(|at| text("plain/name", &format!("id:{at}"), &format!("{at:0>400}")))
-        .collect::<Result<Changes>>()?;
-    let mut held = upstream.transaction().integrate(facts);
-    let (count, trigger): (usize, fn(usize) -> String) = match holds {
-        Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
-        Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
-        Holds::Reads(..) => (0, |_| String::new()),
-    };
-    for at in 0..count {
-        held = held.assert(effect(at, &trigger(at))?);
-    }
-    if let Holds::Reads(trigger, copied) = holds {
-        held = held.assert(copies(trigger, copied)?);
-        if copied == Copied::Deduced {
-            held = held.assert(alias()?);
-        }
-    }
-    held.commit().publish().perform(&operator).await?;
-    upstream.push().perform(&operator).await?.context("push")?;
-
-    peer.access()
-        .save(
-            repository
-                .access()
-                .claim(&repository)
-                .delegate(peer.did())
-                .perform(&operator)
-                .await?,
-        )
-        .perform(&session)
-        .await?;
-    let replica = peer
-        .space(unique_name("replica"))
-        .open()
-        .perform(&session)
-        .await?;
-    let origin = connect("origin", address, repository.did(), &session).await?;
-    let branch = replica.branch("main").open().perform(&session).await?;
-    let tracked = origin.branch("main").open().perform(&session).await?;
-    branch.set_upstream(tracked).perform(&session).await?;
+    let origin = Origin::of(holds, &seed).await?;
+    let (branch, session) = origin.replica(peers).await?;
     let env = Counting::new(session);
+    first_pull(&branch, &env).await?;
+    Ok((branch, env))
+}
+
+/// The pull that gives a replica its first head.
+async fn first_pull<S: PeerSpace>(branch: &Branch, env: &Counting<Peer<S, Session>>) -> Result<()> {
     branch
         .pull(Download::MinimalRanges)
-        .perform(&env)
+        .perform(env)
         .await?
         .context("the replica adopts the head")?;
-    Ok((branch, env))
+    Ok(())
+}
+
+/// A branch pushed to a remote, for replicas to pull.
+struct Origin {
+    branch: Branch,
+    repository: Repository<SignerCredential>,
+    operator: Peer<VolatileSpace, Session>,
+    address: SiteAddress,
+}
+
+impl Origin {
+    /// One whose branch holds what `holds` says.
+    async fn of(holds: Holds, seed: &Seed) -> Result<Self> {
+        let (operator, profile) = seed.session_with_peer().await;
+        let repository = profile
+            .space(seed.name("untriggered"))
+            .create()
+            .with_credential(seed.signer("space").await?)
+            .perform(&operator)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("untriggered"));
+        let site = FileSystem::open(&location).await?;
+        repository
+            .did()
+            .credential()
+            .key("self")
+            .save(dialog_credentials::Credential::Signer(
+                repository.credential().clone(),
+            ))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+        let upstream = repository.branch("main").open().perform(&operator).await?;
+        let served = remote.branch("main").open().perform(&operator).await?;
+        upstream.set_upstream(served).perform(&operator).await?;
+        let facts = (0..500)
+            .map(|at| text("plain/name", &format!("id:{at}"), &format!("{at:0>400}")))
+            .collect::<Result<Changes>>()?;
+        let mut held = upstream.transaction().integrate(facts);
+        let (count, trigger): (usize, fn(usize) -> String) = match holds {
+            Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
+            Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
+            Holds::Reads(..) => (0, |_| String::new()),
+        };
+        for at in 0..count {
+            held = held.assert(effect(at, &trigger(at))?);
+        }
+        if let Holds::Reads(trigger, copied) = holds {
+            held = held.assert(copies(trigger, copied)?);
+            if copied == Copied::Deduced {
+                held = held.assert(alias()?);
+            }
+        }
+        held.commit().publish().perform(&operator).await?;
+        upstream.push().perform(&operator).await?.context("push")?;
+        Ok(Self {
+            branch: upstream,
+            repository,
+            operator,
+            address,
+        })
+    }
+
+    /// The branch on a replica of `peer` that has pulled nothing yet.
+    async fn replica<S: PeerSpace>(
+        &self,
+        (session, peer): (Peer<S, Session>, Peer<S>),
+    ) -> Result<(Branch, Peer<S, Session>)> {
+        let Self {
+            repository,
+            operator,
+            address,
+            ..
+        } = self;
+        peer.access()
+            .save(
+                repository
+                    .access()
+                    .claim(repository)
+                    .delegate(peer.did())
+                    .perform(operator)
+                    .await?,
+            )
+            .perform(&session)
+            .await?;
+        let replica = peer
+            .space(unique_name("replica"))
+            .open()
+            .perform(&session)
+            .await?;
+        let origin = connect("origin", address.clone(), repository.did(), &session).await?;
+        let branch = replica.branch("main").open().perform(&session).await?;
+        let tracked = origin.branch("main").open().perform(&session).await?;
+        branch.set_upstream(tracked).perform(&session).await?;
+        Ok((branch, session))
+    }
 }
 
 /// What each of three commits of one plain fact read, as blocks read from
@@ -416,6 +460,115 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// An effect that arrives by a pull or a sync costs what it costs whatever
+/// the branch holds beside it: the pull and the commit after it wait for the
+/// same round trips with 3,000 effects held as with 1,000, four at most, and
+/// fetch no more than 16 blocks. Neither reads the effects held (#1904),
+/// which was a round trip of 23 blocks at 3,000.
+///
+/// The replica fetches nothing ahead, so each block it asks for is one it
+/// reads. How many those are goes by the shape of the tree and not by what is
+/// held: 7 to 14 over four seeds, from 1,000 effects to 9,000. A branch of 300
+/// is less deep, and can take a round trip fewer.
+#[dialog_common::test]
+async fn it_takes_in_an_effect_at_a_cost_that_does_not_grow_with_those_held() -> Result<()> {
+    let few = arrival(1_000).await?;
+    let many = arrival(3_000).await?;
+    for ((way, few), (_, many)) in few.iter().zip(&many) {
+        assert!(
+            many.len() == few.len() && many.len() <= 4,
+            "{way}: the blocks of each round trip, {many:?} at 3,000 effects and {few:?} at 1,000"
+        );
+        for (held, trips) in [(1_000, few), (3_000, many)] {
+            let blocks: usize = trips.iter().sum();
+            assert!(
+                blocks <= 16,
+                "{way}: {blocks} blocks at {held} effects, by round trip {trips:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The round trips, by the blocks of each, in which a cold replica takes in
+/// one effect over `held` others, each on a trigger of its own, and commits a
+/// fact: by a pull of the branch, and by a sync of its stack.
+async fn arrival(held: usize) -> Result<[(&'static str, Vec<usize>); 2]> {
+    const COMES: usize = 50_000;
+    let seed = Seed::new(1904);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let origin = Origin::of(Holds::OwnTriggers(held), &seed).await?;
+    let fact = |the: &str, of: &str| -> Result<Changes> {
+        Ok([text(the, of, "ours")?].into_iter().collect())
+    };
+
+    let mut replicas = Vec::new();
+    for peers in [1905, 1906] {
+        let peers = Seed::new(peers).session_with_peer().await;
+        let (branch, session) = origin.replica(peers).await?;
+        let env = Counting::new(session).on_demand().await;
+        first_pull(&branch, &env).await?;
+        branch
+            .transaction()
+            .integrate(fact("plain/name", "id:first")?)
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        replicas.push((branch, env));
+    }
+    let comes = origin.branch.transaction();
+    let comes = comes.assert(effect(COMES, "cmd.effect/n0")?);
+    comes.commit().publish().perform(&origin.operator).await?;
+    origin.branch.push().perform(&origin.operator).await?;
+
+    let [(pulls, pulling), (syncs, syncing)] = &replicas[..] else {
+        unreachable!("two replicas were made")
+    };
+    pulling.reset();
+    let pull = pulls.pull(Download::MinimalRanges).perform(pulling);
+    let (done, mut pulled) = pulling.rounds(Order::Together, pull).await;
+    done?;
+    let next = pulls
+        .transaction()
+        .integrate(fact("plain/name", "id:second")?)
+        .commit()
+        .publish()
+        .perform(pulling);
+    let (done, next) = pulling.rounds(Order::Together, next).await;
+    done?;
+    pulled.extend(next);
+
+    let stack = syncs.stack().perform(syncing).await?;
+    syncing.reset();
+    let sync = stack.sync(Download::MinimalRanges).perform(syncing);
+    let (done, mut synced) = syncing.rounds(Order::Together, sync).await;
+    done?;
+    let next = stack.transaction();
+    let next = next.integrate(fact("plain/name", "id:second")?);
+    let next = next.commit().publish().perform(syncing);
+    let (done, next) = syncing.rounds(Order::Together, next).await;
+    done?;
+    synced.extend(next);
+
+    // The effect came: its trigger fires it on both.
+    for (branch, env) in &replicas {
+        branch.refresh(env).await?;
+        branch
+            .transaction()
+            .integrate(fact("cmd.effect/n0", "id:fired")?)
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        let wrote = Selector::new().the(format!("log.effect/n{COMES}").parse()?);
+        let wrote = branch.claims().select(wrote).to_owned().perform(env);
+        let wrote = wrote.await?.collect::<Vec<_>>().await;
+        assert_eq!(wrote.len(), 1, "{held} held: the effect that came fires");
+    }
+    Ok([("a pull", pulled), ("a sync", synced)])
 }
 
 /// A rule with no trigger that reads two facts writes for the one that

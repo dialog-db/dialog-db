@@ -170,7 +170,11 @@ mod cold_retract_tests;
 #[cfg(test)]
 mod cold_scan_tests;
 #[cfg(test)]
+mod cold_unless_fact_tests;
+#[cfg(test)]
 mod cold_unless_tests;
+#[cfg(test)]
+mod cold_window_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
@@ -203,6 +207,8 @@ mod elected_number_tests;
 mod endless_rule_tests;
 #[cfg(test)]
 mod entity_column_tests;
+#[cfg(test)]
+mod entry_rewrite_tests;
 #[cfg(test)]
 mod equality_sides_tests;
 #[cfg(test)]
@@ -298,6 +304,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod recursion_round_tests;
 #[cfg(test)]
 mod registry_level_tests;
 #[cfg(test)]

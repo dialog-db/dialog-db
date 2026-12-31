@@ -472,6 +472,16 @@ matcher's, for the maintainer.
   Engine: it fits. Inverted: no rule takes it. Here the inversion differs
   from the meaning; see "for the maintainer".
 
+### 16. Two rules of one value stored together (1 entry)
+
+- Two rules that conclude `:t/kind "a"` and `:t/kind "b"` of the same form,
+  written in one document. Engine: of two rules that stand equal and were
+  stored in one commit, the one whose entity sorts later gives the value
+  (#2149). Inverted: each rule is lowered to another rule, of another
+  entity, so the other one may sort later. Two rules stored in different
+  commits agree both ways, since the later one wins. What it takes: the
+  lowered rule ranked by the entity of the rule it was lowered from.
+
 ### 12. Both refuse, in different words (8 entries)
 
 Seven rules that can take no form or fill no template are refused by the
@@ -2002,6 +2012,9 @@ lowered.
    holds that list under a key is matched by writing it quoted,
    `{:a '(option x)}` (`phase::under_key`). So a form that holds the quoted
    list itself, `'(option x)`, is not matched by writing it.
+   Since 2026-12-31 the same holds of the last part of a call and of a list
+   (`pattern::optional_last`), and a quoted `'(option x)` is that form wherever
+   it stands in a pattern. The mark on another part is refused (`NotLast`).
 9. Gone with the sized float types (#1731). Was: `(float32 0.1)` as a part
    without `...` is refused as `VariablePart`.
 10. F11 of the review: a rule's reference now includes `deduced` of a

@@ -368,7 +368,7 @@ where
             (select (?r :rule/dormant* ?t))";
         assert_eq!(
             desk.rows(dormant).await?,
-            [format!("({rule} :rule/dormant* {command})")],
+            [format!("({rule} :rule/dormant* '{command})")],
             "{command}"
         );
         desk.apply(&format!("{toggle} {}", rename("asleep")))

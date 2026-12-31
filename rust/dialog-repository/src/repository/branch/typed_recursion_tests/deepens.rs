@@ -45,16 +45,18 @@ fn moving(
 }
 
 /// Commit `rules` on `branch`, and expect the commit refused for `named`,
-/// closing a cycle through `cycle` that goes round through `relation`,
-/// nothing written and `x/v` answered as before.
+/// closing a cycle through `cycle` that goes round through `relation` and
+/// the rules `by` held here, nothing written and `x/v` answered as before.
 async fn refused<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     rules: &[&DeductiveRule],
     named: &DeductiveRule,
     (relation, cycle): (&str, &[&str]),
+    by: &[&DeductiveRule],
     name: &str,
 ) -> Result<()> {
+    let by: Vec<_> = by.iter().map(|rule| rule.this()).collect();
     let before = branch.revision();
     let answers = read(branch, operator, "x/v", None).await?;
     let aside = set_aside(branch, operator).await?;
@@ -68,8 +70,11 @@ async fn refused<S: PeerSpace>(
             &committed,
             Err(CommitError::InvalidRule {
                 rule,
-                reason: RuleError::Deepens { relation: round, cycle, .. },
-            }) if *rule == named.this() && *round == on(relation)? && *cycle == through
+                reason: RuleError::Deepens { relation: round, cycle, by: held, .. },
+            }) if *rule == named.this()
+                && *round == on(relation)?
+                && *cycle == through
+                && *held == by
         ),
         "{name}: {committed:?}"
     );
@@ -98,19 +103,19 @@ async fn closing_scenario<S: PeerSpace>(
     install(&branch, operator, &[&base]).await?;
     for rule in [&alone, &deeper] {
         let round = ("x/v", &["x/v"][..]);
-        refused(&branch, operator, &[rule], rule, round, "alone").await?;
+        refused(&branch, operator, &[rule], rule, round, &[], "alone").await?;
     }
 
     let round = ("x/v", &["x/v", "y/w"][..]);
     for (name, first, second) in [("copied", &copies, &puts), ("put", &puts, &copies)] {
         let branch = seeded(&repo, operator, name).await?;
         install(&branch, operator, &[&base, first]).await?;
-        refused(&branch, operator, &[second], second, round, name).await?;
+        refused(&branch, operator, &[second], second, round, &[first], name).await?;
         let last = [&puts, &copies].into_iter().max_by_key(|rule| rule.this());
         let last = last.expect("two rules");
         let branch = seeded(&repo, operator, &format!("both-{name}")).await?;
         install(&branch, operator, &[&base]).await?;
-        refused(&branch, operator, &[first, second], last, round, name).await?;
+        refused(&branch, operator, &[first, second], last, round, &[], name).await?;
     }
     Ok(())
 }
@@ -151,13 +156,25 @@ async fn waiting_scenario<S: PeerSpace>(
     .await?;
     install(&branch, operator, &[&puts]).await?;
     let round = ("x/v", &["x/v"][..]);
-    refused(&branch, operator, &[&derives], &derives, round, "waiting").await
+    refused(
+        &branch,
+        operator,
+        &[&derives],
+        &derives,
+        round,
+        &[&puts],
+        "waiting",
+    )
+    .await
 }
 
-/// What makes no value deeper all the way round is written: a value put in
-/// a map by one rule and taken out by another, one passed on in the map it
-/// came in, one that comes from another relation, and one that facts bound.
-async fn accepted_scenario<S: PeerSpace>(
+/// What makes no value deeper all the way round is not refused for that: a
+/// value put in a map by one rule and taken out by another, one passed on in
+/// the map it came in, one that comes from another relation, and one that
+/// facts bound. Each that makes another of the one value it reads round the
+/// cycle, or decides on it, is refused for its cycle; the others are written,
+/// none is set aside, and the relation answers.
+async fn level_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
     order: Order,
@@ -195,10 +212,34 @@ async fn accepted_scenario<S: PeerSpace>(
         vec![bounded],
     ];
     for (at, rules) in programs.iter().enumerate() {
-        let branch = seeded(&repo, operator, &format!("accepted-{at}")).await?;
+        let branch = seeded(&repo, operator, &format!("level-{at}")).await?;
         install(&branch, operator, &[&base]).await?;
-        for rule in rules {
+        let (last, before) = rules.split_last().expect("a rule");
+        for rule in before {
             install(&branch, operator, &[rule]).await?;
+        }
+        let committed = install(&branch, operator, &[last]).await;
+        match at {
+            1..=3 => {
+                committed?;
+                // A map for the rules that read one, two deep.
+                let nested = moving(order, ("x/v", 2), ("x/n", 0))?;
+                install(&branch, operator, &[&nested]).await?;
+                let (aside, errors) = set_aside(&branch, operator).await?;
+                assert!(aside.is_empty(), "{at}: {errors:?}");
+                let rows = read(&branch, operator, "x/v", None).await?;
+                // Every value concluded: the one of `x/n`, that one two deep,
+                // and what the rules make of them.
+                assert_eq!(rows.len(), [2, 3, 3][at - 1], "{at}: {rows:?}");
+            }
+            _ => assert!(
+                matches!(
+                    &committed,
+                    Err(CommitError::InvalidRule { rule, reason: RuleError::Closes { .. } })
+                        if *rule == last.this()
+                ),
+                "{at}: {committed:?}"
+            ),
         }
     }
     Ok(())
@@ -299,7 +340,7 @@ async fn arriving_scenario<S: PeerSpace>(
 
     let own = moving(order, ("y/w", 1), ("y/w", 0))?;
     let round = ("y/w", &["y/w"][..]);
-    refused(&branch, operator, &[&own], &own, round, "beside").await
+    refused(&branch, operator, &[&own], &own, round, &[], "beside").await
 }
 
 macro_rules! cases {
@@ -343,7 +384,7 @@ macro_rules! providers {
 providers!({
     it_refuses_a_rule_closing_a_cycle_that_deepens => closing_scenario,
     it_refuses_what_brings_a_waiting_rule_into_such_a_cycle => waiting_scenario,
-    it_accepts_a_cycle_that_makes_no_value_deeper => accepted_scenario,
+    it_refuses_no_cycle_as_deepening_that_makes_no_value_deeper => level_scenario,
     it_refuses_the_same_rules_in_every_order => orders_scenario,
     it_sets_a_peers_cycle_that_deepens_aside => arriving_scenario,
 });

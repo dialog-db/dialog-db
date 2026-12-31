@@ -24,8 +24,8 @@
 //!
 //! A claim names a short relation: one written in full, a dotted domain
 //! and a name, `(concept :demo.grocery/done …)`, is refused, since the
-//! attribute is what `:the` says. The claim an `assert` or a view written in
-//! full declares for itself is the one exception ([`Relations::concept`]).
+//! attribute is what `:the` says. No rule declares one either: what it
+//! concludes is a relation a claim is declared for.
 //!
 //! A command is a claim like any other, `(concept :todo/create :the
 //! app.todo/create :as {…})`, sent and read in the channel by its `!` name,
@@ -44,13 +44,11 @@
 //! A claim declared again with the same signature replaces the one
 //! before it.
 //!
-//! The claim a rule declares for what it concludes is the exception: it is
+//! The claim a view declares for what it concludes is the exception: it is
 //! identified by its name alone. Its members' types are inferred from
 //! what its rules read, and one conclusion read below another is typed
 //! only once the one below is, so a better-typed inference replaces the
 //! earlier one rather than standing beside it (`Relations::infer`).
-//!
-//! What a rule declares so is said in one place, [`Relations::concept`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -523,6 +521,9 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
+            (Type::Word(word), quoted) if super::is_symbol(quoted) => {
+                (word != "symbol").then(|| format!("{value} is a symbol, and no {}", self.form()))
+            }
             // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
             // where any value is.
             (_, quoted)
@@ -537,6 +538,36 @@ impl Type {
             // resolved or refused elsewhere.
             (_, Syntax::Application(..) | Syntax::Reference(_) | Syntax::Said(..)) => None,
         }
+    }
+}
+
+/// The refusal of a name in `value` that stands bare where a value does, and
+/// so is none: the first of them. `kind` is what the claim says the value is.
+pub(super) fn unquoted(kind: Option<&Type>, value: &Syntax) -> Option<Error> {
+    match value {
+        Syntax::Reference(name) if name != crate::pattern::REST => {
+            let entity = match kind {
+                Some(Type::Keyword | Type::Enum(_)) => true,
+                Some(Type::Word(word)) => word == "entity",
+                _ => false,
+            };
+            Some(match entity {
+                true => Error::Uncoloned(name.clone()),
+                false => Error::Unquoted(name.clone()),
+            })
+        }
+        Syntax::Tuple(items) => items.iter().find_map(|item| unquoted(None, item)),
+        Syntax::Map(entries) => entries.iter().find_map(|(key, value)| {
+            let kind = match kind {
+                Some(Type::Record(members)) => member(key)
+                    .and_then(|name| members.iter().find(|(known, _)| known == name))
+                    .map(|(_, field)| &field.kind),
+                Some(Type::Keyed { value, .. }) => Some(&**value),
+                _ => None,
+            };
+            unquoted(kind, value)
+        }),
+        _ => None,
     }
 }
 
@@ -1455,12 +1486,13 @@ impl Claim {
         self.layer.as_deref() == Some(crate::primitive::CHANNEL)
     }
 
-    /// The claim a view of a short name infers for itself where no
+    /// The claim a view infers for itself where no
     /// claim declares its name: of `value`, in no layer, as `cardinality`
     /// says, kept under its short name without the star in the domain
     /// [`INFERRED`]: `concept.todo/model` for `:todo/model`,
     /// `concept.todo/tag` for `:todo/tag*`. A concept of premises is
-    /// many, each match a fact.
+    /// many, each match a fact. One written in full, `:demo.todo/page`, is
+    /// kept under that name.
     ///
     /// The domain is a stand-in, flagged for the maintainer: Dialog-DB
     /// keeps the short name itself, `todo/model`, but the notation reads
@@ -1468,7 +1500,10 @@ impl Claim {
     /// spelling (`syntax::named`, `Named::Declarable`), and refuses a
     /// read of it where none is declared (`primitive::read`).
     pub fn inferred(name: &str, value: Type, cardinality: Cardinality) -> Claim {
-        let the = format!("{INFERRED}.{}", name.trim_end_matches(['*', '!']));
+        let the = match attribute_shape(name) {
+            true => name.to_string(),
+            false => format!("{INFERRED}.{}", name.trim_end_matches(['*', '!'])),
+        };
         let said = match cardinality {
             Cardinality::One => "one",
             Cardinality::Many => "many",
@@ -2201,6 +2236,9 @@ pub struct Relations {
     /// [`derived`](Self::derived), as
     /// [`fresh_definitions`](Self::fresh_definitions) is of the definitions.
     fresh_derived: Uncompared<Vec<(usize, Derivation)>>,
+    /// What each view known by what a branch holds reads
+    /// ([`draw`](Self::draw)): what one of a document may come to read by it.
+    drawn: Uncompared<BTreeMap<String, BTreeSet<String>>>,
     /// The claims of a select's head fold the document last read
     /// declared, by name, with the fold's domain they are answered by:
     /// forgotten when the next document begins, so a session declares
@@ -2411,11 +2449,10 @@ impl Relations {
     /// are named sorted, so the refusal is the same whichever of them came
     /// first.
     ///
-    /// Of those that stand, a claim made before the document is taken back by a
-    /// line anywhere in it. One the document makes again stands after such a line
-    /// unless the line is below it, which is said of it apart; so is a claim that
-    /// one of `retracted`, the entities the document retracts, takes back above
-    /// where it is made.
+    /// Of those that stand, one made before the document is taken back by a line
+    /// in it or before it. One the document makes again is by a line in it alone,
+    /// which is said of it apart; so is one that `retracted`, the entities the
+    /// document retracts, names.
     pub(crate) fn conflicting(
         &self,
         claim: &Claim,
@@ -2907,6 +2944,47 @@ impl Relations {
         derived.view.then(|| format!(":{}", derived.name))
     }
 
+    /// Whether what derives into `from` comes to read `to`, itself or through
+    /// what derives into the relations it reads, or `from` is `to`. A relation
+    /// is read as the document being read defines it, else as its view the
+    /// branch holds is, else as those before it do.
+    pub(crate) fn reads(&self, from: &str, to: &str) -> bool {
+        let named = |read: &String| {
+            let claims = self.claims(read.trim_start_matches(':'));
+            claims.iter().map(|claim| claim.the.clone())
+        };
+        let mut open = vec![from.to_string()];
+        let mut seen = BTreeSet::new();
+        while let Some(attribute) = open.pop() {
+            if attribute == to {
+                return true;
+            }
+            let mut fresh = (self.fresh_derived.iter())
+                .filter(|(_, derivation)| derivation.attribute == attribute)
+                .peekable();
+            if !seen.insert(attribute.clone()) {
+                continue;
+            }
+            if fresh.peek().is_some() {
+                open.extend(
+                    fresh.flat_map(|(_, derivation)| derivation.reads.iter().flat_map(named)),
+                );
+            } else if let Some(reads) = self.drawn.get(&attribute) {
+                open.extend(reads.iter().cloned());
+            } else if let Some(derived) = self.derived.get(&attribute) {
+                open.extend(derived.reads.iter().flat_map(named));
+            }
+        }
+        false
+    }
+
+    /// Know `drawn`, the views a branch holds and the relations each reads,
+    /// for the document being read.
+    #[cfg(feature = "repository")]
+    pub(crate) fn draw(&mut self, drawn: BTreeMap<String, BTreeSet<String>>) {
+        self.drawn.0 = drawn;
+    }
+
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
     /// write instead leaves out a relation that is itself derived.
@@ -3170,6 +3248,12 @@ impl Relations {
         of.iter().for_each(|claim| self.leave(claim));
     }
 
+    /// Whether `claim` is held, as it is or declared again.
+    pub(crate) fn holds(&self, claim: &Claim) -> bool {
+        let known = self.claims.get(&claim.name);
+        known.is_some_and(|known| known.iter().any(|known| known.is_again(claim)))
+    }
+
     fn leave(&mut self, supplied: &Claim) {
         if let Some(claims) = self.claims.get_mut(&supplied.name) {
             Arc::make_mut(claims).retain(|claim| claim != supplied);
@@ -3269,6 +3353,7 @@ impl Relations {
                 Error::UnstarredPosition(format!(":{name}"), format!(":{near}"))
             }
             Some(near) => Error::Misnamed(format!(":{name}"), format!(":{near}")),
+            None if matches!(name, "in" | "deduced") => Error::Modified(format!(":{name}")),
             None => Error::Undeclared(format!(":{name}")),
         }
     }
@@ -3336,7 +3421,15 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let several = self.claims(name).len() > 1;
+        let claims = self.claims(name);
+        let several = claims.len() > 1;
+        let kind = claims
+            .first()
+            .filter(|_| !several)
+            .map(|claim| &claim.value);
+        if let Some(error) = unquoted(kind, value) {
+            return Err((Some(2), error));
+        }
         // What is retracted is a written claim's before a view's, whichever holds
         // the value, which `fits` does not tell.
         if !(retracts && several)
@@ -3443,46 +3536,10 @@ impl Relations {
         }
     }
 
-    /// The claim a `concept` stands on, the one proposal of what a
-    /// concept declares (kept here, and nowhere else, so that it is one
-    /// place to change; the claim's form is what the concept expands to,
-    /// [`super::expand`]):
-    ///
-    /// - `:the` is the relation the head writes in full,
-    ///   `:demo.grocery/item`, held to what any claim's is. A head of a
-    ///   short name derives into the claim a document declares for it
-    ///   ([`Relations::has_concept`]).
-    /// - The value is `value`, the shape of the head: a record of its
-    ///   members, each optional where the head or the body reads it through
-    ///   `(option …)`, or any value. No member is typed, since another
-    ///   definition may give it another type.
-    /// - Cardinality from the name, as any claim's: an unstarred concept
-    ///   is one, and a read elects one whole record across its
-    ///   definitions (`design/notation-integration.md`, A1); a starred
-    ///   one is many, and two definitions add records whole.
-    /// - No layer: a deduction's layer is inferred from what it was
-    ///   deduced from.
-    ///
-    /// `claim` is the form the rule expanded to, `(concept :demo.grocery/item
-    /// {…}) {…})`, its members the variables of the head: it is declared
-    /// with `value` in their place. It names its relation in full, which a claim a
-    /// document declares may not ([`Claim::read`]): this one is the
-    /// concept's own, which the word of a concept or a view
-    /// written in full gives beside its `deduce`, never a form a document
-    /// writes, so it is read here and not refused.
-    pub fn concept(claim: &Syntax, value: Type) -> Result<Claim, Refusal> {
-        let mut typed = in_head(claim).into_owned();
-        value_mut(&mut typed, value.form());
-        let (mut claim, _) = Claim::declared(&typed)?;
-        claim.concept = true;
-        Ok(claim)
-    }
-
     /// A claim an expansion declares beside its rules for a relation of
-    /// its own, read as it is written. It names its relation in full, which a claim a document
-    /// declares may not ([`Claim::read`]); as the claim of a concept
-    /// written in full ([`Relations::concept`]), it is what a rule about
-    /// syntax gives, so it is read here and not refused.
+    /// its own, read as it is written. It names its relation in full, which a
+    /// claim a document declares may not ([`Claim::read`]): it is what a rule
+    /// about syntax gives, so it is read here and not refused.
     pub fn own(claim: &Syntax) -> Result<Claim, Refusal> {
         Claim::declared(claim).map(|(claim, _)| claim)
     }

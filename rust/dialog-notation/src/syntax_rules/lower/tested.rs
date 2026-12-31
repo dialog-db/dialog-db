@@ -474,7 +474,12 @@ pub(super) fn tested(
             || blank_test(&member.form).is_some()
             || phase::formula_parts(&member.form).is_some()
     };
-    if !rule.when.iter().chain(&rule.unless).any(asks) {
+    if !rule
+        .when
+        .iter()
+        .chain(rule.unless.iter().flatten())
+        .any(asks)
+    {
         return Ok((rule.clone(), tests));
     }
     let parts = Parts::of(rule, &|relation| survey.passes(relation));
@@ -540,7 +545,12 @@ pub(super) fn tested(
         read
     };
     let mut taken_names: Vec<String> = Vec::new();
-    for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
+    for member in rule
+        .when
+        .iter()
+        .chain(rule.unless.iter().flatten())
+        .chain(&rule.assert)
+    {
         member.form.mentioned(&mut taken_names);
     }
     // What `premise` is read as; `denied`, that it stands under `unless`.
@@ -730,6 +740,10 @@ pub(super) fn tested(
         Ok(made)
     };
     lowered.when = each(&rule.when, false)?;
-    lowered.unless = each(&rule.unless, true)?;
+    lowered.unless = rule
+        .unless
+        .iter()
+        .map(|fact| each(fact, true))
+        .collect::<Result<_, _>>()?;
     Ok((lowered, tests))
 }

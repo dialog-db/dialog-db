@@ -712,7 +712,8 @@ not form a union.
 cardinality one unless starred, so two definitions are two sources of
 one cardinality-one relation and a read elects one whole candidate by the
 engine's ordinary election: the newer wins whichever definition was
-installed first, and retracting it reveals the other
+installed first, of two that stand equal the definition installed later
+wins (§3.12), and retracting it reveals the other
 (`tests/determined.rs`). A2's ranked sentinel in a concept head is
 refused at check until it is built, and A3, `(max ?rank)`, is built in
 the prelude.
@@ -952,14 +953,47 @@ storing and syncing. That includes views" (#2041). Built
   replaced every other's would take a newer view back wherever an older copy
   of an app starts.
   This is short of §3.3 in one way. The engine elects a value for each
-  subject, the one whose newest fact is the latest, or by the hash of the
-  value where they stand equal, so a plain read may find
+  subject, the one whose newest fact is the latest. Where two stand equal,
+  as two views of the same facts always do, where they come from decides
+  before the hash of their values: what is stored over what a rule
+  concludes, then the rule installed later, then of two installed in one
+  commit the one whose entity sorts later, which is the order the page takes
+  its view by (`it_reads_the_later_of_two_views_of_the_same_facts` for the
+  install, `it_reads_one_of_two_rules_stored_together_for_every_subject` for
+  the entity). A page
+  and a read both date a rule by its first install, so a rule stored again
+  is no later for it and two devices that stored the views in other orders
+  agree once they hold the same facts. The order has to be total, or the
+  winner would hang on the order candidates are met in, which differs
+  between replicas. Take a stored value `S` and two rules, `r1` and the
+  later `r2`, all standing equal: were only two rules ranked by install
+  and every other pair by hash, the hash could put `r1` over `S` and `S`
+  over `r2` while the install puts `r2` over `r1`, and each of the three
+  would lose to another. So the source is asked first for every pair that
+  stands equal, also for two sources of one value, and the hash only between
+  candidates of one source (`it_elects_alike_in_every_order`). A candidate
+  carries its source as a rank among the sources of its relation's rules, a
+  number of two bytes that orders as the sources do, since a pointer in
+  each of the thousands a read gathers showed in the Perf gate
+  (`it_ranks_as_the_sources_order`). Past 65,535 rules of one relation the
+  earliest share the lowest rank, and two of those fall to the hash. A value
+  several derivations give counts as from the newest single one of them, and
+  of those that stand equal from the source that ranks first, off a cycle of
+  rules and on one (`it_joins_and_elects_alike_in_every_order`,
+  `it_counts_a_row_as_from_its_newest_derivation_in_every_order`). It stands
+  as they do together, which may be above each of them, as before. One
+  read is short of this: a concept of several fields on a cycle that reads
+  a field in several layers at once joins the layers' rows by what each
+  stands as together, so the source it keeps may differ from a read off the
+  cycle. It is the same on every replica. A pick
+  (`last`, `max`, `min`) asks no source and keeps the hash (#2426).
+  What is left is where the views read different facts: a plain read may find
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing
   as the engine does takes a subscription that keeps every candidate and
   replaces the subject's markup whole when the election turns. Until then
   the page's warning says that a read as data may answer another of the
-  rules for some subjects (#2149,
+  rules for some subjects, where they read different facts (#2149,
   `it_says_that_a_read_may_answer_another_view`).
 - **An open page follows its view** (#2148, `view/followed.rs`). The levels,
   the places and the mount of a view are fixed by its shape, so a page that is

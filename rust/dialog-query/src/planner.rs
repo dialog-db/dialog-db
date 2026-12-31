@@ -198,7 +198,8 @@ impl Planner {
 
     /// [`plan`](Self::plan) for the one row `seed`, which binds what `scope`
     /// tells. `None` where it holds a value that a premise reads by and
-    /// cannot take, so that it matches nothing.
+    /// cannot take, so that it matches nothing. It is the body of an effect that
+    /// a save fires, and begins [`as_planned`](Conjunction::as_planned).
     pub fn plan_seeded(
         self,
         scope: &Environment,
@@ -213,7 +214,8 @@ impl Planner {
             Some(_) => Given::Fitting,
             None => Given::Entities(&[]),
         };
-        self.plan_about(scope, given, false).map(Some)
+        let plan = self.plan_about(scope, given, false)?;
+        Ok(Some(plan.as_planned()))
     }
 
     /// [`plan`](Self::plan), where the scope binds its variables to values

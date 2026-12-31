@@ -519,6 +519,211 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
     .await
 }
 
+/// The last part of a call or of a list, written `(option …)`, may be left
+/// out as a key may, at any depth: a form ends before it, or gives it, and
+/// one part more fits no such pattern.
+#[dialog_common::test]
+async fn a_last_part_may_be_left_out() -> Result<()> {
+    let log = "(app/log ?a {:b (option ?b)})";
+    let (with, without) = (Some("(app/log 1 {:b 2})"), Some("(app/log 1 {})"));
+    for (pattern, two, one, three) in [
+        ("?a (option ?b)", "1 2", "1", "1 2 3"),
+        ("[?a (option ?b)]", "[1 2]", "[1]", "[1 2 3]"),
+        ("(n ?a (option ?b))", "(n 1 2)", "(n 1)", "(n 1 2 3)"),
+        (
+            "[:x [?a (option ?b)]]",
+            "[:x [1 2]]",
+            "[:x [1]]",
+            "[:x [1 2 3]]",
+        ),
+        (
+            "{:k [?a (option ?b)]}",
+            "{:k [1 2]}",
+            "{:k [1]}",
+            "{:k [1 2 3]}",
+        ),
+        (
+            "{:a ?a :b (option ?b)}",
+            "{:a 1 :b 2}",
+            "{:a 1}",
+            "{:a 1 :b 2 :c 3}",
+        ),
+    ] {
+        comes_to(
+            &rule(pattern, log),
+            &[(two, with), (one, without), (three, None)],
+        )
+        .await?;
+    }
+    // A part that is a pattern itself is there and fits, or is not there.
+    for (pattern, template, cases) in [
+        (
+            "?a (option [?b ?c])",
+            "?a",
+            vec![("1 [2 3]", Some("1")), ("1", Some("1")), ("1 2", None)],
+        ),
+        (
+            "?a (option [... ?b])",
+            "?a [... ?b]",
+            vec![
+                ("1 [2 3]", Some("1 [2 3]")),
+                ("1", Some("1 []")),
+                ("1 2", None),
+            ],
+        ),
+        (
+            "[?a (option #{... ?b})]",
+            "?a #{... ?b}",
+            vec![
+                ("[1 #{2 3}]", Some("1 #{2 3}")),
+                ("[1]", Some("1 #{}")),
+                ("[1 2]", None),
+            ],
+        ),
+        (
+            "?a (option :up)",
+            "?a",
+            vec![("1 :up", Some("1")), ("1", Some("1")), ("1 :down", None)],
+        ),
+        (
+            "(option _)",
+            ":taken",
+            vec![("1", Some(":taken")), ("", Some(":taken")), ("1 2", None)],
+        ),
+        (
+            "[(option _)]",
+            ":taken",
+            vec![
+                ("[1]", Some(":taken")),
+                ("[]", Some(":taken")),
+                ("[1 2]", None),
+            ],
+        ),
+        // One the pattern names again is there.
+        (
+            "?a (option ?a)",
+            "?a",
+            vec![("1 1", Some("1")), ("1", None), ("1 2", None)],
+        ),
+    ] {
+        comes_to(&rule(pattern, template), &cases).await?;
+    }
+    // One a premise reads is there, and one read under `unless` may be not.
+    let premised = |premise: &str| {
+        format!(
+            "(rule (deduce (?f :syntax-expansion* `(app/out ?a)))\n  \
+             (?f :syntax-form `(app/in ?a (option ?b)))\n  {premise})"
+        )
+    };
+    comes_to(
+        &premised("(?b = `2)"),
+        &[("1 2", Some("1")), ("1 3", None), ("1", None)],
+    )
+    .await?;
+    comes_to(
+        &premised("(unless (?b = `2))"),
+        &[("1 2", None), ("1 3", Some("1")), ("1", Some("1"))],
+    )
+    .await?;
+    comes_to(
+        "(rule (deduce (?f :syntax-expansion* `(app/out ... ?all)))\n  \
+         (?f :syntax-form `(app/in ... ?all))\n  \
+         (unless (?f :syntax-form `(app/in _ (option _)))))",
+        &[("1", None), ("1 2", None), ("1 2 3", Some("1 2 3"))],
+    )
+    .await
+}
+
+/// What a last part gave is written by the mark alone, where a key can be
+/// left out for it, as what a key gave is.
+#[dialog_common::test]
+fn a_last_part_that_may_be_nothing_is_marked_so() -> Result<()> {
+    for pattern in ["?a (option ?b)", "[?a (option ?b)]"] {
+        for template in ["?a ?b", "?a (option ?b)", "[?a (option ?b)]"] {
+            let why = refused(&rule(pattern, template))?;
+            assert!(
+                matches!(
+                    &why,
+                    Error::Collected(CollectedError::NothingLeftOut { name, .. })
+                        if &**name == "b"
+                ),
+                "{pattern}: {why:?}"
+            );
+        }
+        let why = refused(&rule(pattern, "{:a ?a :b ?b}"))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::MayBeNothing { name, .. }) if &**name == "b"
+            ),
+            "{pattern}: {why:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The mark on any other part is refused where the rule is written: what
+/// stands behind a part left out would move into its place, `...` takes what
+/// it would leave, and a set has no last part.
+#[dialog_common::test]
+fn a_mark_on_a_part_that_is_not_the_last_is_refused() -> Result<()> {
+    for (pattern, marked) in [
+        ("(option ?a) ?b", "(option ?a)"),
+        ("?a (option ?b) (option ?c)", "(option ?b)"),
+        ("?a (option ?b) {:k ?k}", "(option ?b)"),
+        ("(option ?a) ... ?b", "(option ?a)"),
+        ("... ?a (option ?b)", "(option ?b)"),
+        ("... (option ?a)", "(option ?a)"),
+        ("[(option ?a) ?b]", "(option ?a)"),
+        ("{:k [... ?a (option ?b)]}", "(option ?b)"),
+        ("#{... (option ?a)}", "(option ?a)"),
+        ("(option (option ?a))", "(option ?a)"),
+    ] {
+        let why = refused(&rule(pattern, ":taken"))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::NotLast { option, .. }) if &**option == marked
+            ),
+            "{pattern}: {why:?}"
+        );
+        // It says how such a form itself is matched.
+        assert!(why.to_string().contains(&format!("'{marked}")), "{why}");
+    }
+    Ok(())
+}
+
+/// `'(option ?x)` in a pattern is the form `(option …)`, wherever it stands.
+#[dialog_common::test]
+async fn a_quoted_mark_is_the_form() -> Result<()> {
+    for (pattern, given, other) in [
+        ("'(option ?x)", "(option 1)", "1"),
+        ("'(option ?x) :b", "(option 1) :b", ":b"),
+        ("['(option ?x)]", "[(option 1)]", "[]"),
+        ("{:a '(option ?x)}", "{:a (option 1)}", "{}"),
+        ("... '(option ?x)", "(option 1)", "1"),
+    ] {
+        let template = match pattern.starts_with("...") {
+            true => "... ?x",
+            false => "?x",
+        };
+        comes_to(
+            &rule(pattern, template),
+            &[(given, Some("1")), (other, None)],
+        )
+        .await?;
+    }
+    comes_to(
+        &rule("[1 '(option 2)]", ":taken"),
+        &[
+            ("[1 (option 2)]", Some(":taken")),
+            ("[1 2]", None),
+            ("[1]", None),
+        ],
+    )
+    .await
+}
+
 /// A rule that expands a person, whose nick a form may leave out, to
 /// `template`.
 fn person(template: &str) -> String {

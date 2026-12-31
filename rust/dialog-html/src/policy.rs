@@ -8,8 +8,8 @@
 //! it is a drawing's, under a list of its own ([`svg`]). Every other element
 //! is refused, MathML's among them. Of the attributes, it refuses the
 //! shapes known to let a row's values reach script: a name or local name
-//! `on…` that is no `on/` event, `xml/base`, `srcdoc`, a `style` a value
-//! writes, and an attribute that takes a URL (`URLS`) unless fixed text
+//! `on…` that is no `on/` event, `xml/base`, `srcdoc`, a `style` whose text
+//! a value writes, and an attribute that takes a URL (`URLS`) unless fixed text
 //! settles its scheme as `http`, `https` or `mailto` or starts it with a
 //! path, a query or a fragment (`/`, `?`, `#`), a constant included. A
 //! `srcset` a value is written into is refused, since each of its URLs
@@ -30,6 +30,7 @@ use dialog_notation::view::policy::{Policies, Policy, UI};
 use dialog_notation::view::{Attribute, Namespace, Piece, attribute};
 use dialog_notation::{Error, Syntax};
 
+pub(crate) mod style;
 pub(crate) mod svg;
 
 /// The HTML renderer's policy, for the `ui` display.
@@ -580,9 +581,10 @@ fn shaped(name: &str) -> Result<(), &'static str> {
 
 /// Refuse an attribute through which a row's values could reach script:
 /// one named `on…`, which is an inline handler, `srcdoc`, which is a
-/// document, a `style` a value writes, and a URL whose scheme is not
-/// settled as the web's or mail's by fixed text. Names are compared in
-/// any case. A value is written into the others as text, which the back
+/// document, a `style` whose text a value writes, and a URL whose scheme is
+/// not settled as the web's or mail's by fixed text. A `style` written as a
+/// record takes values, each held to its own property ([`style`]). Names are
+/// compared in any case. A value is written into the others as text, which the back
 /// end escapes. A name the page `listed` for the element needs no other
 /// leave for its hyphen.
 fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<(), Error> {
@@ -603,7 +605,12 @@ fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<()
         return refuse("srcdoc is a document of its own");
     }
     if name == "style" && written(attribute) {
-        return refuse("a style a value writes");
+        return refuse(
+            "a style a value writes: write the property it is for, `:style {:--tone ?color}`",
+        );
+    }
+    if let Attribute::Style(properties) = attribute {
+        return style::properties(tag, properties);
     }
     // A srcset is URLs separated by commas, so a value anywhere in it
     // could start one.
@@ -631,7 +638,7 @@ fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<()
             },
             Attribute::Variable(_) | Attribute::Value(_) => false,
             Attribute::Present => true,
-            Attribute::Option(..) => false,
+            Attribute::Option(..) | Attribute::Style(_) => false,
         };
         if !safe {
             return refuse(
@@ -734,8 +741,8 @@ mod tests {
 
     /// A template whose values could reach script is refused, naming the
     /// part: an element that runs what it holds, an attribute named
-    /// `on…` that is no `on/` event, `srcdoc`, a `style` a value writes,
-    /// and a URL a variable writes from its start. A URL with a fixed
+    /// `on…` that is no `on/` event, `srcdoc`, a `style` whose text a value
+    /// writes, and a URL a variable writes from its start. A URL with a fixed
     /// start that cannot turn into a scheme, and text and attributes
     /// otherwise, are taken.
     #[test]

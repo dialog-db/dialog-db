@@ -48,7 +48,7 @@ use std::fmt;
 use thiserror::Error;
 
 use super::{Pattern, Unmade, unify_leaf};
-use crate::concept::query::growth::largest;
+use crate::concept::query::growth::{Room, largest};
 use crate::corpus::{Composite, Value};
 use crate::error::EvaluationError;
 use crate::selection::Match;
@@ -1152,7 +1152,7 @@ impl SetPattern {
         // is nothing a set says.
         if self.built {
             let built = self
-                .members(row, &mut largest(false))
+                .members(row, &mut Room::exactly(largest(false)))
                 .ok()
                 .and_then(|members| CompositeDraft::set(members).ok())
                 .and_then(|draft| draft.build().ok());
@@ -1198,12 +1198,12 @@ impl SetPattern {
     }
 
     /// The members this pattern is under `row`, not yet written, of
-    /// parts that weigh no more than `room`: no value where a variable of
+    /// parts that there is `room` for: no value where a variable of
     /// it has none there, or a run holds what is no set.
     pub(super) fn members(
         &self,
         row: &Match,
-        room: &mut usize,
+        room: &mut Room,
     ) -> Result<Vec<CompositePart>, Unmade> {
         let mut members = Vec::with_capacity(self.parts.len());
         for part in &self.parts {
@@ -1455,9 +1455,9 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
                 }
             }
             differ.then(|| {
-                Pattern::List(super::ListPattern {
-                    tuple: this.is_tuple(),
-                    ..super::ListPattern::new(items)
+                Pattern::List(match this.is_tuple() {
+                    true => super::ListPattern::tuple(items),
+                    false => super::ListPattern::new(items),
                 })
             })
         }

@@ -48,11 +48,33 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 (assert (item:1 :grocery/tag* "dairy"))   ; dairy is added beside the others
 ```
 
-A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag.
+
+A rule that writes is held to the same. The values one rule writes are written at once, so none of them is the last, and a name with no star would show one of them and leave the others stored behind it. What is read with a star is written with a star:
+
+```clojure
+(rule (_ :grocery/copy! {:from ?from :to ?to})
+  (?from :grocery/tag* ?tag)
+  (assert (?to :grocery/tag* ?tag)))       ; :grocery/tag here is an error
+```
+
+What the command brings is one value each time, and so is what is read without a star of what it names. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
+
+A rule may deduce several facts. When every condition holds, each of them is deduced, and otherwise none. Each has a `deduce` of its own, or one `deduce` names several relations of an entity, as any fact may. These two are the same rule:
+
+```clojure
+(rule (deduce (?item :grocery/urgent true)) (deduce (?item :grocery/label "party"))
+  (?item :grocery/tag* "party"))
+
+(rule (deduce (?item :grocery/urgent true :grocery/label "party"))
+  (?item :grocery/tag* "party"))
+```
+
+Dialog stores either as one rule. Uninstalling it takes both facts away. To take one away, [uninstall the rule and write it again](./adapting.md) with the other.
 
 The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
@@ -67,10 +89,10 @@ All the forms in one source text are applied together. If one is refused, none i
 Three rules hold for every definition, and the steps below exist to keep them.
 
 - **A definition is named by what it means.** Its name is a hash of its canonical form. Variable names, the order of premises, a comment and an `@name` are no part of that. Two people who write the same rule have one rule.
-- **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica.
+- **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica. A definition has an age, as a fact has: the commit that first stored it. Storing it again does not make it younger, and every replica that holds it reads the same age.
 - **A type comes from the rule itself.** A variable has the type that the concepts it is read through give it, and no type at all if none does. What other rules a replica happens to hold does not change it. If two uses in one rule cannot agree, the rule is refused before anything is stored.
 
-A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts.
+A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts. The newest fact wins, whichever definition answers from it. Where two definitions answer from facts of the same age, the definition stored later gives the value, so a rule written to replace another is the one that is read, and of two stored in one commit the one whose name sorts later. A stored value wins over a concluded one of the same age. A pick, `(last ?v)`, `(max ?v)` or `(min ?v)`, does not ask which definition a value came from: between two of the same age and rank it goes by a hash of the value.
 
 ## The way down
 
@@ -325,6 +347,8 @@ The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last 
 
 A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
 
+A constant is never missing, so `(option 2)` is refused wherever you write it, and the refusal says to write `2`. `(option _)` is taken: it asks for some value or none.
+
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms
@@ -352,6 +376,9 @@ list       ::= ( value … ) | ( value … ... term )
 tuple      ::= [ value … ] | [ value … ... term ]
 term       ::= ?0 | _ | (type ?0) | (type _) | constant
             |  (type number)               ; (integer 4)
+constant   ::= "text" | number | true | false
+            |  todo:1 | :open              ; an entity
+            |  'demo.grocery/done          ; a symbol
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
             |  [ keyword … ]               ; one of these, [:done :todo]
