@@ -205,13 +205,6 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    /// Leave out what is said of the forms at `gone`.
-    #[cfg(feature = "repository")]
-    pub(crate) fn leave_out(&mut self, gone: &BTreeSet<usize>) {
-        let of = |said: &Diagnostic| matches!(said.path.first(), Some(Segment::Item(at)) if gone.contains(at));
-        self.diagnostics.retain(|said| !of(said));
-    }
-
     /// Say of the text what this says of the forms [`crate::rule::take`] made of
     /// it.
     pub(crate) fn of_text(&mut self, taken: crate::rule::Taken) {

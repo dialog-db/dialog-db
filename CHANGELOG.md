@@ -26919,9 +26919,9 @@ and names the rule.
     `(option ?t)` there too;
   - one that marks another part than the last: write `'(option ?x)` where the
     form itself was meant;
-  - one that marks a record or a list as the last part,
-    `(option {:k (option ?k)})`, or a part inside one that `...` repeats,
-    `... [?r (option _)]`: neither is supported yet.
+  - one that marks as the last part a record or a list that holds a mark
+    itself, `(option {:k (option ?k)})`, or marks a part inside one that `...`
+    repeats, `... [?r (option _)]`: neither is supported yet.
 
   No release has stored a macro, so only spaces used with a pre-release
   can hold one.
