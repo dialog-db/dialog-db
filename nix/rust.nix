@@ -356,7 +356,15 @@ let
           pkgs.lib.concatMapStrings (step: ''
             cargo test --no-run ${step}
           '') first
-          + archive "./tests-${name}.tar.zst";
+          + archive "./tests-${name}.tar.zst"
+          + ''
+            # A step of `first` that selects other features than the archive
+            # builds a second copy of the packages they reach. The tests
+            # still pass and the build takes longer, so say it.
+            find "''${CARGO_TARGET_DIR:-target}" -name 'libdialog_*.rlib' -printf '%f\n' \
+              | sed 's/-[0-9a-f]*\.rlib$//' | sort | uniq -d \
+              | sed 's/^lib/warning: built more than once, see `first`: /' || true
+          '';
 
         installPhaseCommand = ''
           mkdir -p $out
