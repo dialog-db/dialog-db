@@ -566,6 +566,20 @@ pub(crate) mod evaluations {
     pub(crate) fn take_rounds() -> usize {
         ROUNDS.with(|count| count.replace(0))
     }
+
+    thread_local! {
+        static TRIALS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that so many steps of a count were tried with numbers far on.
+    pub(crate) fn note_trials(steps: usize) {
+        TRIALS.with(|count| count.set(count.get() + steps));
+    }
+
+    /// The steps tried since the last take.
+    pub(crate) fn take_trials() -> usize {
+        TRIALS.with(|count| count.replace(0))
+    }
 }
 
 /// The bytes a bound entity is remembered by: its identity

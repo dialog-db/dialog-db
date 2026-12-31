@@ -110,7 +110,7 @@ use beside::{AT_ONCE, Allowance, Derived, ROWS, Turns, reads_stored};
 mod carried;
 use carried::Carried;
 mod laps;
-use laps::{Lap, Laps};
+use laps::{Lap, Laps, Noted, Trial};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -3162,13 +3162,10 @@ where
             break;
         }
         if let Some(laps) = &mut laps {
-            for lap in laps.round(table) {
-                let goes_on = goes_on(&lap, laps, members, table, &mut turn, env, descent)
-                    .await
-                    .map_err(|error| named(error, root, rounds))?;
-                if goes_on {
-                    return Err(endless());
-                }
+            let found = laps.round(table);
+            let goes_on = goes_on(&found, laps, members, table, &mut turn, env, descent);
+            if goes_on.await.map_err(|error| named(error, root, rounds))? {
+                return Err(endless());
             }
         }
 
@@ -3211,9 +3208,9 @@ where
                     if delta.is_empty() || read.contains(&occurrence) {
                         continue;
                     }
-                    let reading = occurrence.clone();
                     let noted = laps.as_mut().filter(|laps| laps.notes(&occurrence));
-                    let noted = noted.map(|laps| (laps, &reading));
+                    let reading = occurrence.clone();
+                    let noted = noted.map(|laps| Noted::Steps(laps, &reading));
                     derived.push(
                         fire_occurrence(
                             member,
@@ -3254,10 +3251,14 @@ where
     Ok(())
 }
 
-/// Whether the rules of `members` take the numbers of `lap` far on as they
-/// took those it was seen with, so that it has no end.
+/// Whether the rules of `members` take the numbers of one of `found` far on as
+/// they took those it was seen with, so that it has no end.
+///
+/// The first trial of each is made before the others: it tells of most that
+/// they end. The trials of one rule are made together, so that what it joins
+/// besides is walked once however many there are.
 async fn goes_on<'a, Env>(
-    lap: &Lap,
+    found: &[Lap],
     laps: &Laps,
     members: &BTreeMap<Entity, Member>,
     table: &InMemoryAnswerTable,
@@ -3268,40 +3269,64 @@ async fn goes_on<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    for trial in lap.trials() {
-        let (node, rule, index) = &trial.reading;
-        let member = &members[node];
-        let split = &member.rules[*rule];
-        let from = laps.asks(&split.reads[*index], trial);
-        let found = fire_occurrence(
-            member,
-            split,
-            *index,
-            &[&from],
-            &Total::each(split, table),
-            None,
-            None,
-            (table, Limit::large()),
-            &mut HashSet::new(),
-            &mut Stages {
-                settled: Vec::new(),
-                keeping: true,
-                makes: true,
-            },
-            turn,
-            env,
-            descent,
-        )
-        .await;
-        match found {
-            Ok(found) if trial.holds(laps, &found) => {}
-            // What the numbers far on are too much for is for the limits.
-            Ok(_) => return Ok(false),
-            Err(error) if is_outgrown(&error) => return Ok(false),
-            Err(error) => return Err(error),
+    let mut goes_on = vec![true; found.len()];
+    for first in [true, false] {
+        let mut readings: BTreeMap<&Occurrence, Vec<(usize, &Trial)>> = BTreeMap::new();
+        for (at, lap) in found.iter().enumerate() {
+            let (one, others) = lap.trials().split_at(1);
+            for trial in if first { one } else { others } {
+                let trials = readings.entry(&trial.reading).or_default();
+                trials.push((at, trial));
+            }
+        }
+        for (reading, mut trials) in readings {
+            trials.retain(|(lap, _)| goes_on[*lap]);
+            if trials.is_empty() {
+                continue;
+            }
+            let (node, rule, index) = reading;
+            let member = &members[node];
+            let split = &member.rules[*rule];
+            let trying: Vec<&Trial> = trials.iter().map(|(_, trial)| *trial).collect();
+            #[cfg(test)]
+            evaluations::note_trials(trying.len());
+            let from = trying.iter();
+            let from: Vec<Answer> = from
+                .map(|trial| laps.asks(&split.reads[*index], trial))
+                .collect();
+            let mut held = vec![false; trials.len()];
+            let fired = fire_occurrence(
+                member,
+                split,
+                *index,
+                &from.iter().collect::<Vec<_>>(),
+                &Total::each(split, table),
+                None,
+                Some(Noted::Trials(laps, &trying, &mut held)),
+                (table, Limit::large()),
+                &mut HashSet::new(),
+                &mut Stages {
+                    settled: Vec::new(),
+                    keeping: true,
+                    makes: true,
+                },
+                turn,
+                env,
+                descent,
+            )
+            .await;
+            match fired {
+                Ok(_) => {}
+                // What the numbers far on are too much for is for the limits.
+                Err(error) if is_outgrown(&error) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+            for ((lap, _), held) in trials.iter().zip(held) {
+                goes_on[*lap] &= held;
+            }
         }
     }
-    Ok(true)
+    Ok(goes_on.contains(&true))
 }
 
 /// A rule's occurrence that reads what a round changed: the member the rule is
@@ -3588,7 +3613,7 @@ async fn fire_occurrence<'a, Env>(
     delta: &[&Answer],
     totals: &[Total<'_>],
     linked: Option<(&Made, bool)>,
-    mut noted: Option<(&mut Laps, &Occurrence)>,
+    mut noted: Option<Noted<'_>>,
     (table, limit): (&InMemoryAnswerTable, Limit),
     steps: &mut HashSet<Step>,
     stages: &mut Stages,
@@ -3610,7 +3635,7 @@ where
     // What was derived weighs, and what it may until the rows held already
     // are taken out of it.
     let mut weighs = 0;
-    for row in delta {
+    for (at, row) in delta.iter().enumerate() {
         let mut matched = match stages.makes {
             true => Match::bounded(),
             false => Match::eager(),
@@ -3650,8 +3675,8 @@ where
                 let place = made.place(&node, &answer.row);
                 steps.insert((reads, (node.clone(), place), makes));
             }
-            if let Some((laps, reading)) = &mut noted {
-                laps.note(&split.reads[delta_index], reading, row, &answer.row);
+            if let Some(noted) = &mut noted {
+                noted.leads(&split.reads[delta_index], (at, row), &answer.row);
             }
             derived.push(answer);
         }

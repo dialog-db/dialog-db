@@ -352,7 +352,7 @@ impl Laps {
     }
 
     /// Notes that `reading` led from `from` to `to`.
-    pub(super) fn note(&mut self, read: &Entity, reading: &Reading, from: &Answer, to: &Row) {
+    fn note(&mut self, read: &Entity, reading: &Reading, from: &Answer, to: &Row) {
         let Some(places) = self.place(read, &from.row).zip(self.place(&reading.0, to)) else {
             return;
         };
@@ -449,32 +449,49 @@ pub(super) struct Trial {
 }
 
 impl Lap {
+    /// At least one, the step that adds most first.
     pub(super) fn trials(&self) -> &[Trial] {
         &self.trials
     }
 }
 
 impl Trial {
-    /// Whether `found` holds what the step has to lead to: whole numbers with
-    /// the same added, others above or below what they were as before.
-    pub(super) fn holds(&self, laps: &Laps, found: &[Answer]) -> bool {
+    /// Whether `to` is what the step has to lead to: whole numbers with the
+    /// same added, others above or below what they were as before.
+    fn holds(&self, laps: &Laps, to: &Row) -> bool {
         let concept = &self.reading.0;
-        found.iter().any(|answer| {
-            let there = laps.place(concept, &answer.row).as_ref() == Some(&self.to);
-            let numbers = laps.numbers(concept, &answer.row).filter(|_| there);
-            numbers.is_some_and(|numbers| {
-                let mut each = numbers.into_iter().zip(self.held.iter().zip(&self.added));
-                each.all(|(given, (held, added))| match (given, held, added) {
-                    (Number::Whole(_), Number::Whole(_), Number::Whole(_)) => {
-                        given == held.plus(*added)
-                    }
-                    _ => {
-                        given.above(*held) == added.above(NOTHING)
-                            && held.above(given) == NOTHING.above(*added)
-                    }
-                })
+        let there = laps.place(concept, to).as_ref() == Some(&self.to);
+        let numbers = laps.numbers(concept, to).filter(|_| there);
+        numbers.is_some_and(|numbers| {
+            let mut each = numbers.into_iter().zip(self.held.iter().zip(&self.added));
+            each.all(|(given, (held, added))| match (given, held, added) {
+                (Number::Whole(_), Number::Whole(_), Number::Whole(_)) => {
+                    given == held.plus(*added)
+                }
+                _ => {
+                    given.above(*held) == added.above(NOTHING)
+                        && held.above(given) == NOTHING.above(*added)
+                }
             })
         })
+    }
+}
+
+/// What is told where each row a rule is fired for leads.
+pub(super) enum Noted<'n> {
+    /// The laps, of each step of the rule.
+    Steps(&'n mut Laps, &'n Reading),
+    /// Which of the trials hold, one for each row.
+    Trials(&'n Laps, &'n [&'n Trial], &'n mut [bool]),
+}
+
+impl Noted<'_> {
+    /// Tells that `from`, the row at `at` and one of `read`, led to `to`.
+    pub(super) fn leads(&mut self, read: &Entity, (at, from): (usize, &Answer), to: &Row) {
+        match self {
+            Noted::Steps(laps, reading) => laps.note(read, reading, from, to),
+            Noted::Trials(laps, trials, held) => held[at] = held[at] || trials[at].holds(laps, to),
+        }
     }
 }
 

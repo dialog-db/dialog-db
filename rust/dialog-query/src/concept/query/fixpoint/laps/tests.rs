@@ -358,3 +358,94 @@ async fn it_leaves_what_it_cannot_tell_to_the_limits() -> Result<()> {
     assert!(rounds >= 400, "{rounds} rounds");
     Ok(())
 }
+
+/// A count is left out by the laps where the limits leave it out, and nowhere
+/// else: whatever number it is compared with, about the one it reaches when
+/// they stop it, the answer is that of the same rule in a form that only the
+/// limits tell.
+#[dialog_common::test]
+async fn it_leaves_out_what_the_limits_do_about_the_number_they_stop_at() -> Result<()> {
+    let _few = Limits {
+        of_one: 60,
+        ..Limits::RELEASED
+    }
+    .set();
+    let kind = "natural:";
+    let mut answered = BTreeSet::new();
+    for size in [1, 2] {
+        for than in (55..75).chain(115..135) {
+            let than = || less("m", json!({ kind: than }));
+            let same = json!({
+                "assert": "math/product",
+                "where": { "of": var("m"), "times": { kind: 1 }, "is": var("same") }
+            });
+            let mut answers = Vec::new();
+            for then in [
+                vec![than(), sum("m", json!({ kind: 1 }), "n")],
+                vec![than(), same, sum("same", json!({ kind: 1 }), "n")],
+            ] {
+                let mut facts = round(size);
+                facts.push(("n/start", 0, number(kind, 3)));
+                answers.push(counted(kind, counting(kind, then)?, facts).await?.0);
+            }
+            assert_eq!(answers[0], answers[1], "{size} things, {:?}", than());
+            answered.insert(answers[0].len() == 1);
+        }
+    }
+    assert_eq!(answered.len(), 2, "some end and some do not");
+    Ok(())
+}
+
+/// What it takes to tell stays in step with the rows there are, though the
+/// rule joins others of the recursion that only a value finds.
+#[dialog_common::test]
+async fn it_tries_few_steps_for_the_rows_there_are() -> Result<()> {
+    let kind = "natural:";
+    let seen: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "n/seen", "as": "text:", "cardinality": "many" },
+            "of": var("a"),
+            "is": var("t")
+        }],
+        "when": [read("n/count", kind, "a", "m"), read("n/tag", "text:", "a", "t")]
+    }))?;
+    let seen = seen.compile()?;
+    // Loops of four things each, by whether the count over them ends.
+    for (loops, cap, ends) in [(10, 40, true), (40, 40, true), (40, 1_000_000, false)] {
+        let mut rules = counting(
+            kind,
+            vec![
+                read("n/cap", kind, "b", "cap"),
+                less("m", var("cap")),
+                sum("m", json!({ kind: 1 }), "n"),
+                read("n/tag", "text:", "b", "t"),
+                read("n/seen", "text:", "x", "t"),
+            ],
+        )?;
+        rules.push(seen.clone());
+        let mut facts = Vec::new();
+        for first in (0..loops).map(|at| at * 4) {
+            facts.push(("n/start", first, number(kind, 3)));
+            for at in 0..4 {
+                let next = Value::Entity(thing(first + (at + 1) % 4));
+                facts.push(("n/next", first + at, next));
+                facts.push(("n/cap", first + at, number(kind, cap)));
+                facts.push((
+                    "n/tag",
+                    first + at,
+                    Value::String(format!("t{}", first + at)),
+                ));
+            }
+        }
+        evaluations::take_trials();
+        let (rows, _) = counted(kind, rules, facts).await?;
+        let tried = evaluations::take_trials();
+        let expected = if ends { loops * 38 } else { loops };
+        assert_eq!(rows.len(), expected, "{loops} loops");
+        // A loop that ends takes one trial each time they are looked for, as
+        // the rows double. One that does not takes one of each thing besides.
+        let most = if ends { loops * 3 } else { loops * 5 };
+        assert!((1..=most).contains(&tried), "{loops} loops: {tried} trials");
+    }
+    Ok(())
+}
