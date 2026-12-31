@@ -7,15 +7,16 @@
 //! - the copy's history is its own, and a delegation or an asset in a file is
 //!   none in the copy;
 //! - a rule that a commit would refuse stays out with the error it is refused
-//!   by, whatever is stored beside it, and one written by 0.5 is reported as
-//!   older;
+//!   by, whatever is stored beside it, and one written by 0.5 is the
+//!   rule its migration makes of it;
 //! - what a rule is found by is written from its body, not from the file;
 //! - what stays out does not keep the rest out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Error as IoError};
 use std::mem::take;
 use std::pin::Pin;
+use std::slice::from_ref;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -29,13 +30,14 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::{AttributeDescriptor, DeclarationError};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::migration::concept_identity_v1;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
 use dialog_query::rule::statement::index_attrs;
 use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type};
 use futures_util::{TryStreamExt as _, stream};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use tokio::io::{AsyncRead, ReadBuf, Result as IoResult};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1192,7 +1194,7 @@ async fn it_reports_an_imported_cycle_as_a_peer_s() -> Result<()> {
 
 /// A file that 0.5.0's own exporter wrote
 /// (`transaction/fixtures/README.md`) goes in: every value as it was, and its
-/// rule named as older.
+/// rule, which answers.
 #[dialog_common::test]
 async fn it_reads_a_file_the_exporter_of_the_release_before_wrote() -> Result<()> {
     let file = include_bytes!("transaction/fixtures/v0.5.0-export.csv");
@@ -1233,70 +1235,302 @@ async fn it_reads_a_file_the_exporter_of_the_release_before_wrote() -> Result<()
             "{the} of {of}: {held:?}"
         );
     }
-    let mut rules = 0;
     for left in &imported.left_out {
-        match left {
-            LeftOut::Rule { reason, .. } => {
-                rules += 1;
-                assert!(
-                    matches!(
-                        &**reason,
-                        CommitError::InvalidRule {
-                            reason: RuleError::Older { .. },
-                            ..
-                        }
-                    ),
-                    "{left}"
-                );
-            }
-            LeftOut::Fact { fact, .. } => assert_eq!(fact.the.as_str(), "dialog.db/revision"),
-            other => panic!("{other}"),
-        }
+        let of_history = matches!(
+            left,
+            LeftOut::Fact { fact, .. } if fact.the.as_str() == "dialog.db/revision"
+        );
+        assert!(of_history, "{left}");
     }
-    assert_eq!(rules, 1);
+    assert_eq!(imported.left_out.len(), 1);
+    let titles = texts(&copy, &session, "doc/title").await?;
+    assert_eq!(titles.len(), 3);
+    assert_eq!(texts(&copy, &session, "doc/label").await?, titles);
     Ok(())
 }
 
-/// A replica 0.5.0 wrote, exported by this release, goes in: its data, and
-/// each of its rules named as older.
+/// What the branch holds, but for what is of its own history.
+#[cfg(not(target_arch = "wasm32"))]
+async fn all_facts<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<BTreeSet<String>> {
+    let kept = Collect::default();
+    branch.export(kept.clone()).perform(session).await?;
+    let facts = take(&mut *kept.0.lock());
+    let facts = facts.into_iter();
+    let facts = facts.filter(|fact| fact.the.as_str() != "dialog.db/revision");
+    Ok(facts.map(|fact| format!("{fact:?}")).collect())
+}
+
+/// The stores earlier releases wrote: what wrote each, how many rules it holds,
+/// and what those write as it is migrated.
+#[cfg(not(target_arch = "wasm32"))]
+const STORES: [(&str, &[u8], usize, &[&str]); 4] = [
+    (
+        "0.5.0",
+        DEVICES,
+        5,
+        &["app.out/echo", "app.out/label", "app.out/later"],
+    ),
+    (
+        "tonk 0.6.17",
+        include_bytes!("transaction/fixtures/tonk-v0.6.17.json.zst"),
+        27,
+        &[],
+    ),
+    (
+        "tonk 0.6.17, then 0.9.5",
+        include_bytes!("transaction/fixtures/tonk-v0.6.17-v0.9.5.json.zst"),
+        7,
+        &[],
+    ),
+    (
+        "tonk 0.7.0, then 0.9.5",
+        include_bytes!("transaction/fixtures/tonk-v0.7.0-v0.9.5.json.zst"),
+        12,
+        &[],
+    ),
+];
+
+/// A file of a space an earlier release wrote makes the space that
+/// `Branch::migrate` makes of the original: the same rules under the same
+/// entities, and the same names for what they conclude.
 ///
-/// Native only, as the replica 0.5.0 wrote is. In the browser
-/// `it_leaves_out_a_rule_a_commit_refuses` covers what reports a rule.
+/// Native only, as the stores are. In the browser
+/// `it_reads_a_file_the_exporter_of_the_release_before_wrote` covers a rule
+/// that moves.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_takes_the_data_of_a_file_the_release_before_wrote() -> Result<()> {
+async fn it_makes_of_a_file_what_the_migration_makes_of_the_space() -> Result<()> {
+    for (name, packed, rules, written) in STORES {
+        let store = Store::open(packed).await?;
+        let main = store.branch("main").await?;
+        let file = exported(&main, &store.session).await?;
+        let (session, peer) = test_session_with_peer().await;
+        let (_, copy) = spaces(&session, &peer).await?;
+        let rows = CsvImporter::from(Cursor::new(file));
+        let imported = copy.import(rows).perform(&session).await?;
+        copy.refresh(&session).await?;
+        let missing = imported.left_out.iter().filter(|left| {
+            !matches!(left, LeftOut::Fact { fact, .. } if fact.the.as_str() == "dialog.db/revision")
+        });
+        assert_eq!(missing.count(), 0, "{name}: {:?}", imported.left_out);
+
+        let migrated = main.migrate().perform(&store.session).await?;
+        assert_eq!(migrated.rules.reinstalled.len(), rules, "{name}");
+        main.refresh(&store.session).await?;
+        let copied = all_facts(&copy, &session).await?;
+        let moved = all_facts(&main, &store.session).await?;
+        assert_eq!(copied.difference(&moved).next(), None, "{name}");
+        // The migration runs the rules over what had arrived, and an import
+        // runs none.
+        let ran = moved.difference(&copied);
+        let ran: Vec<&str> = ran.filter_map(|fact| fact.split('"').nth(1)).collect();
+        assert_eq!(ran, written, "{name}");
+    }
+    Ok(())
+}
+
+/// An effect of a file an earlier release wrote runs for what is written after
+/// the import. It writes over nothing a person edited before, and nothing for
+/// `user:bob`, whose name had come from another device and whom no rule had
+/// run over when the file was made: a file does not say so.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_runs_an_older_effect_for_what_is_written_after_the_import() -> Result<()> {
     let store = Store::open(DEVICES).await?;
     let file = exported(&store.branch("main").await?, &store.session).await?;
     let (session, peer) = test_session_with_peer().await;
     let (_, copy) = spaces(&session, &peer).await?;
     let rows = CsvImporter::from(Cursor::new(file));
-    let imported = copy.import(rows).perform(&session).await?;
+    copy.import(rows).perform(&session).await?;
     copy.refresh(&session).await?;
-    assert_eq!(
-        texts(&copy, &session, "app.out/label").await?,
-        [("user:ann".into(), "Edited".into())]
+    let label = async || texts(&copy, &session, "app.out/label").await;
+    let ann = ("user:ann".to_string(), "Edited".to_string());
+    assert_eq!(label().await?, from_ref(&ann));
+    let named = Facts(vec![fact("app.user/name", "user:cat", text("Cat"))?]);
+    commit(&copy, &session, named).await?;
+    let cat = ("user:cat".to_string(), "Cat".to_string());
+    assert_eq!(label().await?, [ann, cat]);
+    Ok(())
+}
+
+/// The rule by which `to` is what `from` is, as 0.5 stored it.
+fn older(does: &str, to: Json, from: &str) -> Result<Value> {
+    let rule = json!({
+        does: { "with": { "text": to } },
+        "when": [read(from, "text")]
+    });
+    let body = json!({ "format": 3, "rule": rule });
+    Ok(Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?))
+}
+
+fn as_text(the: &str) -> Json {
+    json!({ "the": the, "as": "text:" })
+}
+
+/// What a file says of a rule an earlier release wrote goes with the rule, and
+/// what names the rule, or the concept it concludes, names it as it is now.
+#[dialog_common::test]
+async fn it_moves_what_is_said_of_an_older_rule_with_it() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let entity = |named: &str| -> Result<Value> { Ok(Value::Entity(named.parse()?)) };
+    let label = deducing("doc/label", "doc/title")?;
+    let (first, second) = (
+        deducing("doc/first", "doc/title")?,
+        deducing("doc/second", "doc/title")?,
     );
-    let mut rules = 0;
-    for left in &imported.left_out {
-        match left {
-            LeftOut::Rule { rule, reason } => {
-                rules += 1;
-                assert!(
-                    matches!(
-                        &**reason,
-                        CommitError::InvalidRule {
-                            reason: RuleError::Older { .. },
-                            ..
-                        }
-                    ),
-                    "{left}"
-                );
-                assert_eq!(rule_facts(&copy, &session, rule).await?, []);
-            }
-            LeftOut::Fact { fact, .. } => assert_eq!(fact.the.as_str(), "dialog.db/revision"),
-            other => panic!("{other}"),
+    let quiet = deducing("doc/quiet", "doc/title")?;
+    let writes = inducing("doc/copy", "doc/size")?;
+    let concept = label.conclusion().this();
+    let called = concept_identity_v1(label.conclusion());
+    assert_ne!(called, concept);
+    let mut facts = Vec::new();
+    for (rule, to) in [
+        ("rule:one", "doc/label"),
+        ("rule:two", "doc/first"),
+        ("rule:two", "doc/second"),
+        ("rule:quiet", "doc/quiet"),
+    ] {
+        let body = older("deduce", as_text(to), "doc/title")?;
+        facts.push(fact("dialog.rule/source", rule, body)?);
+        if rule != "rule:quiet" {
+            facts.push(fact("dialog.rule/derives", rule, entity("on:doc/title")?)?);
         }
     }
-    assert_eq!(rules, 5);
+    let effect = older("assert!", as_text("doc/copy"), "doc/size")?;
+    let called = called.to_string();
+    facts.extend([
+        fact("dialog.rule/source", "rule:effect", effect)?,
+        fact("dialog.rule/on", "rule:effect", entity("on:doc/size")?)?,
+        fact(
+            "dialog.rule/name",
+            "rule:effect",
+            Value::Symbol("doc/copies".parse()?),
+        )?,
+        fact("dialog.meta/name", "rule:one", entity("doc/labels:")?)?,
+        fact("app.note/text", "rule:one", text("a note"))?,
+        fact("app.note/text", "rule:two", text("of both"))?,
+        fact("app.page/rule", "page:1", entity("rule:one")?)?,
+        fact("app.page/rule", "page:2", entity("rule:two")?)?,
+        fact("app.page/shows", "page:1", entity(&called)?)?,
+        fact("dialog.concept/transient", &called, Value::Boolean(true))?,
+        fact("doc/title", "doc:1", text("One"))?,
+    ]);
+    let imported = import(&copy, &session, facts).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+
+    let one = [("doc:1".to_string(), "One".to_string())];
+    for the in ["doc/label", "doc/first", "doc/second"] {
+        assert_eq!(texts(&copy, &session, the).await?, one, "{the}");
+    }
+    // Found by nothing in the file, so it is out of force here as well.
+    assert_eq!(texts(&copy, &session, "doc/quiet").await?, []);
+    assert_eq!(rule_facts(&copy, &session, &quiet.this()).await?.len(), 1);
+    for rule in ["rule:one", "rule:two", "rule:quiet", "rule:effect"] {
+        assert_eq!(rule_facts(&copy, &session, &rule.parse()?).await?, []);
+    }
+    let said = [
+        (
+            "app.note/text",
+            vec![
+                (label.this().to_string(), text("a note")),
+                (first.this().to_string(), text("of both")),
+                (second.this().to_string(), text("of both")),
+            ],
+        ),
+        (
+            "dialog.meta/name",
+            vec![
+                (label.this().to_string(), entity("doc/labels:")?),
+                (writes.this().to_string(), entity("doc/copies:")?),
+            ],
+        ),
+        (
+            "app.page/rule",
+            vec![
+                ("page:1".into(), Value::Entity(label.this())),
+                ("page:2".into(), entity("rule:two")?),
+            ],
+        ),
+        (
+            "app.page/shows",
+            vec![("page:1".into(), Value::Entity(concept.clone()))],
+        ),
+        (
+            "dialog.concept/transient",
+            vec![(concept.to_string(), Value::Boolean(true))],
+        ),
+    ];
+    for (the, expected) in said {
+        let found = held(&copy, &session, the).await?.into_iter();
+        let mut found: Vec<_> = found.map(|fact| (fact.of.to_string(), fact.is)).collect();
+        let mut expected = expected;
+        for facts in [&mut found, &mut expected] {
+            facts.sort_by_key(|fact| format!("{fact:?}"));
+        }
+        assert_eq!(found, expected, "{the}");
+    }
+    Ok(())
+}
+
+/// A rule an earlier release wrote that the migration would leave, or make no
+/// rule of, stays out and is named with why, and nothing of it is written. The
+/// rest of the file goes in.
+#[dialog_common::test]
+async fn it_names_an_older_rule_that_has_to_be_written_again() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let layered = |layer: &str| json!({ "the": "doc/label", "as": "text:", "in": layer });
+    let number = json!({ "the": "doc/label", "as": "natural:" });
+    let cases = [
+        (
+            older("assert!", as_text("dialog.db/label"), "doc/title")?,
+            "Reserved attribute",
+        ),
+        (
+            older("deduce", layered("control:"), "doc/title")?,
+            "channel",
+        ),
+        (
+            older("deduce", layered("no:layer"), "doc/title")?,
+            "no:layer",
+        ),
+        (
+            older("deduce", number, "doc/title")?,
+            "no rule this release can store",
+        ),
+    ];
+    for (body, why) in cases {
+        let (_, copy) = spaces(&session, &peer).await?;
+        let facts = vec![
+            fact("dialog.rule/source", "rule:old", body)?,
+            fact(
+                "dialog.rule/derives",
+                "rule:old",
+                Value::Entity("on:doc/label".parse()?),
+            )?,
+            fact(
+                "dialog.meta/name",
+                "rule:old",
+                Value::Entity("doc/labels:".parse()?),
+            )?,
+            fact("doc/title", "doc:1", text("One"))?,
+        ];
+        let imported = import(&copy, &session, facts).await?;
+        match &imported.left_out[..] {
+            [LeftOut::Unmoved { rule, reason }] => {
+                assert_eq!(rule.to_string(), "rule:old");
+                assert!(reason.contains(why), "{why}: {reason}");
+            }
+            other => panic!("{why}: {other:?}"),
+        }
+        let kept = Collect::default();
+        copy.export(kept.clone()).perform(&session).await?;
+        let mut kept = take(&mut *kept.0.lock());
+        kept.retain(|fact| fact.the.as_str() != "dialog.db/revision");
+        assert_eq!(kept, [fact("doc/title", "doc:1", text("One"))?], "{why}");
+    }
     Ok(())
 }

@@ -369,6 +369,53 @@ What may be missing is marked on both sides, as in a [query](./definitions.md#wh
 
 A rule may also conclude a relation of its author's, and other rules about syntax may read it. One rule can gather what a form asserts, another what it retracts, and a third can read both and conclude the expansion. No order is declared anywhere. A rule that reads what another concludes runs after it, as any two rules do.
 
+## A tag before a form
+
+Bob wants a short way to write the price of an item in cents. He gives
+`shop/cents` a rule that puts the number in place of the call.
+
+```clj
+(concept :grocery/price :the demo.grocery/price :as natural)
+
+(rule (deduce (?form :syntax-expansion* ?amount))
+  (?form :syntax-form `(shop/cents ?amount)))
+
+(assert (item:milk :grocery/price #shop/cents 315))
+```
+
+`#shop/cents 315` and `(shop/cents 315)` give the rule the same form.
+A tag takes a record, a list, a set, a call or another tag the same way.
+A quote keeps the call as data. The printer keeps the tag where Bob wrote
+it. A replica that reads the stored rule sees the call.
+
+Bob also wants to describe a path to an item. Each form that touches
+the previous one gives the call another argument. These spellings give
+the rule the same three arguments.
+
+```clj
+#shop/path "/items/"(entity ?item)"/edit"
+(shop/path "/items/" (entity ?item) "/edit")
+```
+
+One rule can take a fixed path and a path with a place for an item.
+Bob uses `... ?parts` to gather the arguments and quotes the list so
+the call `(entity ?item)` stays data.
+
+```clj
+(concept :grocery/path :the demo.grocery/path :as any)
+
+(rule (deduce (?form :syntax-expansion* `'[... ?parts]))
+  (?form :syntax-form `(shop/path ... ?parts)))
+
+(assert (page:list :grocery/path #shop/path "/items"))
+(assert (page:edit :grocery/path #shop/path "/items/"(entity ?item)"/edit"))
+```
+
+The first list has one member, `"/items"`. The second has three.
+A space between arguments ends the tag. Inside a string every character
+keeps its ordinary meaning. A list Bob writes himself, as in
+`#shop/path ["/items"]`, is one argument.
+
 <div class="aside">
 
 **Implementations.** Rules about syntax are run in [`dialog-notation/src/syntax_rules/`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation/src/syntax_rules). The line the chapter follows, with every rule name, warning and refusal printed on the way, is run by [`tests/guide_macros.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_macros.rs). Storing and finding a rule by its word is pinned by [`tests/syntax_rules_synced.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_rules_synced.rs), and approval by [`tests/syntax_approval.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_approval.rs).
