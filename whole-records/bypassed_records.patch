@@ -1,0 +1,109 @@
+diff --git a/rust/dialog-notation/tests/bypassed_records.rs b/rust/dialog-notation/tests/bypassed_records.rs
+index ce854e919..957537c50 100644
+--- a/rust/dialog-notation/tests/bypassed_records.rs
++++ b/rust/dialog-notation/tests/bypassed_records.rs
+@@ -235,3 +235,104 @@ async fn it_reports_a_record_that_a_peer_stored_whole() -> Result<()> {
+     assert_eq!(bypassed(&mut here).await?, ["list:1"]);
+     Ok(())
+ }
++
++const MORE: &str = "(concept :task/status :the d.task/status :as text) (concept :task/tag :the d.task/tag :as text)
++    (concept :task/count :the d.task/count :as integer) (concept :old/title :the d.old/title :as text)
++    (concept :app/one :the d.app/one :as {:title text}) (concept :app/any :the d.app/any :as any)
++    (concept :app/tagged :the d.app/tagged :as {:tag text}) (concept :app/num :the d.app/num :as {:n integer})
++    (concept :app/box :the d.app/box :as any) (concept :app/list-of :the d.app/list-of :as {:title text})";
++
++#[dialog_common::test]
++async fn zz_advice() -> Result<()> {
++    let plain = "(rule (deduce (?this :old/task {:done ?done :title ?title})) (?this :task/title ?title) (?this :task/done ?done))";
++    let one = "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x))";
++    let cases: &[(&str, &str, &str, &str)] = &[
++        ("plain", plain, r#"(assert (task:1 :old/task {:title "Milk" :done false}))"#, "old/task"),
++        ("another fact needed", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?t :task/status \"open\"))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("another fact needed, any", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?t :task/status _))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("another subject needed", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?o :task/for ?t))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("unless", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (not (?t :task/done true)))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("a bound", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (> ?x \"N\"))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("old data moved", "(rule (deduce (?t :app/one {:title ?x})) (?t :old/title ?x))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("many", "(rule (deduce (?t :app/tagged {:tag ?x})) (?t :task/tag* ?x))", r#"(assert (task:1 :app/tagged {:tag "a"}))"#, "app/tagged"),
++        ("number", "(rule (deduce (?t :app/num {:n ?x})) (?t :task/count ?x))", r#"(assert (task:1 :app/num {:n 3}))"#, "app/num"),
++        ("any", "(rule (deduce (?t :app/any {:title ?x})) (?t :task/title ?x))", r#"(assert (task:1 :app/any {:title 7}))"#, "app/any"),
++        ("any, another key", "(rule (deduce (?t :app/any {:title ?x})) (?t :task/title ?x))", r#"(assert (task:1 :app/any {:other "x"}))"#, "app/any"),
++        ("a field left out", "(rule (deduce (?t :app/any {:title ?x :done ?d})) (?t :task/title ?x) (?t :task/done ?d))", r#"(assert (task:1 :app/any {:title "Milk"}))"#, "app/any"),
++        ("nested", "(rule (deduce (?t :app/box {:part {:title ?x}})) (?t :task/title ?x))", r#"(assert (task:1 :app/box {:part {:title "Milk"}}))"#, "app/box"),
++        ("beside its fields", one, r#"(assert (task:1 :app/one {:title "Milk"}) (task:1 :task/title "Milk"))"#, "app/one"),
++        ("fields in one form", one, r#"(assert (task:1 :app/one {:title "Milk"} :task/title "Milk"))"#, "app/one"),
++        ("new subject", one, r#"(assert (?new :app/one {:title "Milk"}))"#, "app/one"),
++        ("one subject's rule", "(rule (deduce (task:9 :app/one {:title ?x})) (task:9 :task/title ?x))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("many records", "(rule (deduce (?t :app/list-of* {:title ?x})) (?t :task/title ?x))", r#"(assert (task:1 :app/list-of* {:title "Milk"}))"#, "app/list-of*"),
++        ("same field twice", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?t :task/status ?x))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("two rules", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x)) (rule (deduce (?t :app/one {:title ?x})) (?t :old/title ?x))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("a text with quotes", one, r#"(assert (task:1 :app/one {:title "a \"b\" `c`"}))"#, "app/one"),
++        ("moved and taken", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x))", r#"(retract (task:1 :app/one _)) (assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++    ];
++    for (what, rule, store, the) in cases {
++        let read = format!("(select (?s :{the} ?is))");
++        let mut a = holding(&[MORE]).await?;
++        if let Err(e) = a.submit(rule).await { eprintln!("ADV {what}: rule refused {}", format!("{e:#}").chars().take(200).collect::<String>()); continue; }
++        let said = match a.submit(store).await { Ok((_, said)) => told(&said), Err(e) => { eprintln!("ADV {what}: store refused {}", format!("{e:#}").chars().take(200).collect::<String>()); continue; } };
++        let stored = a.submit(&read).await?.0;
++        eprintln!("ADV {what}: {} said {}", said.len(), said.first().map(|s| s.split("None of").next().unwrap().to_string()).unwrap_or_default());
++        let Some(text) = said.first().and_then(|s| { let at = s.find("instead: `")? + 10; Some(s[at..s.len() - 1].to_string()) }) else { continue };
++        let mut b = holding(&[MORE, rule]).await?;
++        match b.submit(&text).await {
++            Err(e) => eprintln!("    SHOWN {text}: REFUSED {}", format!("{e:#}").chars().take(200).collect::<String>()),
++            Ok(_) => { let shown = b.submit(&read).await?.0; eprintln!("    SHOWN {text}: {} stored {stored:?} shown {shown:?}", if stored == shown { "same" } else { "NOT THE SAME" }); }
++        }
++    }
++    Ok(())
++}
++
++#[dialog_common::test]
++async fn zz_tonk() -> Result<()> {
++    let text = std::fs::read_to_string("/home/user/tools/v2695/tonk.txt")?;
++    let (mut n, mut all, mut refused) = (0, 0, 0);
++    for doc in text.split("\n====\n") {
++        n += 1;
++        let mut doc = doc.to_string();
++        for _ in 0..60 {
++            let mut a = Notebook::open().await?;
++            let Err(e) = a.submit(&doc).await else { break };
++            let e = format!("{e:#}");
++            let Some(name) = e.contains("a hyphenated name").then(|| e.split("{:").nth(1)).flatten().and_then(|e| e.split_whitespace().next()) else { break };
++            doc = doc.replace(&format!(":{name} "), &format!(":data-{name} "));
++        }
++        let doc = doc.as_str();
++        let mut a = Notebook::open().await?;
++        match a.submit(doc).await {
++            Ok((_, said)) => { all += said.len(); for s in told(&said) { eprintln!("TONK {n}: {s}"); } }
++            Err(e) => { refused += 1; eprintln!("TONK {n} refused {}", format!("{e:#}").chars().take(160).collect::<String>()) }
++        }
++    }
++    eprintln!("TONK {n} documents, {refused} refused, {all} diagnostics");
++    Ok(())
++}
++
++/// A peer's rules and records of every shape: what other reads answer with and without them.
++#[dialog_common::test]
++async fn zz_peer() -> Result<()> {
++    let mut both = Notebook::open_branches(&["here", "there"]).await?;
++    let (mut there, mut here) = (both.remove(1), both.remove(0));
++    for text in [CONCEPTS, MORE, TASK, r#"(assert (task:2 :task/title "Bread" :task/done true))"#, r#"(assert (task:3 :old/task {:title "Eggs" :done true}))"#] { here.submit(text).await?; }
++    let reads = ["(select (?t :task/title ?x))", "(select (?t :task/done ?x))", "(select (task:2 :app/task ?x))", "(select (task:3 :old/task ?x))", "(concept :rule/invalid :the dialog.rule/invalid :as text) (select (?r :rule/invalid* ?w))", "(concept :rule/warning :the dialog.rule/warning :as text) (select (?r :rule/warning* ?w))"];
++    let mut before = vec![]; for read in reads { before.push(here.submit(read).await?.0); }
++    there.submit(CONCEPTS).await?; there.submit(MORE).await?;
++    for text in [
++        "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?t :task/status _))",
++        "(rule (deduce (?t :app/one {:title ?x})) (?t :app/one {:title ?x}))",
++        "(rule (deduce (?t :app/any {:title ?x})) (?t :task/title ?x))",
++        "(rule (deduce (?t :app/any 7)) (?t :task/count 7))",
++        "(rule (deduce (?t :app/list-of* {:title ?x})) (?t :task/title ?x))",
++        "(rule (deduce (task:9 :app/box {:part {:title ?x}})) (task:9 :task/title ?x))",
++        r#"(assert (task:8 :app/one {:title "a"}))"#, r#"(assert (task:8 :app/any [1 2 3]))"#, r#"(assert (task:7 :app/any "text"))"#, r#"(assert (task:9 :app/box {:part {:title "a"}}))"#,
++        r#"(assert (task:8 :app/list-of* {:title "b"}))"#,
++    ] { if let Err(e) = there.submit(text).await { eprintln!("PEER {text}: refused {}", format!("{e:#}").chars().take(150).collect::<String>()); } }
++    here.branch.pull(dialog_repository::Download::MinimalRanges).from(&there.branch).perform(&here.operator).await?;
++    eprintln!("PEER bypassed {:?}", bypassed(&mut here).await?);
++    for (read, was) in reads.iter().zip(before) { let now = here.submit(read).await?.0; eprintln!("PEER {} {read}", if now == was { "same" } else { "DIFFERS" }); if now != was { eprintln!("PEER   {was:?}\nPEER   {now:?}"); } }
++    Ok(())
++}
