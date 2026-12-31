@@ -955,9 +955,9 @@ impl Conjunction {
             Plan::OptionalScan(_, optional) => optional.query().layer().is_constant(),
             _ => is_computed(step),
         });
-        let mut asking = pin!(self.may_be_derived(env).shared());
-        let known = asking.as_mut().now_or_never().transpose()?;
-        if known == Some(true) && reads_more {
+        let mut scans = pin!(self.may_be_derived(env));
+        let at_once = scans.as_mut().now_or_never().transpose()?;
+        if at_once == Some(true) && reads_more {
             return Ok(false);
         }
 
@@ -984,16 +984,40 @@ impl Conjunction {
         // The optional fields are weighed against the narrowest required scan,
         // and estimated beside them all: after, they would be a round trip
         // more, where a plan that is looped over needs none of it.
+        let mut estimates = pin!(future::join3(
+            join_all(selectors.into_iter().map(&estimate)),
+            join_all(optional.into_iter().map(&estimate)),
+            self.derives_far_more(base, env),
+        ));
+        let made = match at_once {
+            Some(_) => estimates.as_mut().now_or_never(),
+            None => None,
+        };
         // Asked while the estimates are made, and waited for only where the
-        // choice rests on it.
-        let mut derived = known;
-        let (sizes, optional, derives) = {
-            let estimates = pin!(future::join3(
-                join_all(selectors.into_iter().map(&estimate)),
-                join_all(optional.into_iter().map(&estimate)),
-                self.derives_far_more(base, env),
-            ));
-            match derived {
+        // choice rests on it. The rules of the first read are read meanwhile,
+        // as either plan reads them: where nothing is waited for, that is
+        // left to the plan.
+        // Side by side with the question begun above: that one may be what
+        // fetches a block these rules are in, and brings it only while it is
+        // polled.
+        let mut asking = pin!(async {
+            let scans = async {
+                match at_once {
+                    Some(derived) => Ok(derived),
+                    None => scans.await,
+                }
+            };
+            let (told, derived) = future::join(self.read_first_rules(env), scans).await;
+            told?;
+            derived
+        });
+        let mut derived = match made {
+            Some(_) => at_once,
+            None => asking.as_mut().now_or_never().transpose()?,
+        };
+        let (sizes, optional, derives) = match made {
+            Some(sizes) => sizes,
+            None => match derived {
                 Some(_) => estimates.await,
                 None => match future::select(asking.as_mut(), estimates).await {
                     // Where the rules fail to be read, what is under way still
@@ -1006,7 +1030,7 @@ impl Conjunction {
                     }
                     future::Either::Right((sizes, _)) => sizes,
                 },
-            }
+            },
         };
         if derives? {
             return Ok(false);
@@ -1199,9 +1223,9 @@ impl Conjunction {
     /// Whether a rule may derive one of the relations the scans read. One of
     /// which that cannot be told is taken for derived.
     ///
-    /// Either plan reads the rules of its first read, so where those fail to
-    /// be read, that is the answer: taken for derived, the plan chosen would
-    /// ask for the block that failed again.
+    /// Either plan reads the rules of its first read, so where those of the
+    /// first scan fail to be read, that is the answer: taken for derived, the
+    /// plan chosen would ask for the block that failed again.
     async fn may_be_derived<'a, Env>(&self, env: &'a Env) -> Result<bool, EvaluationError>
     where
         Env: crate::Scope<'a>,
@@ -1222,24 +1246,28 @@ impl Conjunction {
                 false => Ok(derived.unwrap_or(true)),
             }
         });
-        // A first read of an attribute's concept is no scan, and says only
-        // whether its rules are read.
-        let first_read = async {
-            match first.map(|at| &self.steps[at]) {
-                Some(Plan::Concept(_, query)) => match MergeInput::relation_field(query) {
-                    Some((_, field)) => {
-                        let reach = Reach::of(field.the());
-                        Provider::<DerivesRelation>::execute(env, reach).await
-                    }
-                    None => Ok(false),
-                },
-                _ => Ok(false),
-            }
-        };
-        let (told, derived) = future::join(first_read, join_all(asking)).await;
-        told?;
-        let derived: Vec<bool> = derived.into_iter().collect::<Result<_, _>>()?;
+        let derived: Vec<bool> = join_all(asking)
+            .await
+            .into_iter()
+            .collect::<Result<_, _>>()?;
         Ok(derived.contains(&true))
+    }
+
+    /// Read the rules of the first read where it is one of an attribute's
+    /// concept, which is no scan and so not asked by
+    /// [`may_be_derived`](Self::may_be_derived). It says only whether they
+    /// are read: where that fails, it is the answer, as above.
+    async fn read_first_rules<'a, Env>(&self, env: &'a Env) -> Result<(), EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let first = self.steps.iter().find(|step| !is_computed(step));
+        if let Some(Plan::Concept(_, query)) = first
+            && let Some((_, field)) = MergeInput::relation_field(query)
+        {
+            Provider::<DerivesRelation>::execute(env, Reach::of(field.the())).await?;
+        }
+        Ok(())
     }
 
     /// Whether a relation this plan reads through a concept is derived from far
