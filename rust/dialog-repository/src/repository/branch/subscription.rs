@@ -1324,6 +1324,10 @@ impl Touched {
     }
 }
 
+/// What a restriction of a live query gives: its rows, those it misses, and
+/// what it leaves out.
+type Restricted<C> = (Vec<C>, Missing, Report);
+
 /// A boxed evaluation future. The poll chain's inner evaluations are
 /// boxed (rather than returned as `impl Future`) deliberately: an
 /// opaque future carries its defining function's `Env:
@@ -2852,7 +2856,7 @@ where
         env: &'a Env,
         reading: &'a Reading<'a>,
         queries: &'a [Q],
-    ) -> EvaluationFuture<'a, Vec<(Vec<Q::Conclusion>, Missing, Report)>>
+    ) -> EvaluationFuture<'a, Vec<Restricted<Q::Conclusion>>>
     where
         Env: crate::OpenStackEnv,
     {
