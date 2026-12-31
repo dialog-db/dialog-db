@@ -289,6 +289,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -340,7 +341,7 @@ impl Reused {
             by,
             asked: 0,
             ask: ASKED,
-            many: MANY,
+            many: if crate::concept::query::ZB_FAR.load(std::sync::atomic::Ordering::SeqCst) { 1 } else { MANY },
             way: Way::Planned,
         })
     }
@@ -366,6 +367,7 @@ impl Reused {
             if matches!(self.way, Way::Planned) {
                 let choice = self.choose(split, plan, ahead, room, env, descent);
                 if let Some(way) = Box::pin(choice).await? {
+                    if matches!(way, Way::Tied(..) | Way::Among(_)) { crate::concept::query::ZB_NEARS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
                     self.way = way;
                 }
             }
@@ -447,7 +449,7 @@ impl Reused {
         Env: crate::Scope<'a>,
     {
         let many = self.asked + ahead.of(self.asked);
-        if self.asked < self.ask || (self.tied && (self.asked < TELLING || many < self.many)) {
+        if self.asked < self.ask || (self.tied && (self.asked < if crate::concept::query::ZB_FAR.load(std::sync::atomic::Ordering::SeqCst) { 1 } else { TELLING } || many < self.many)) {
             return Ok(None);
         }
         // Tried again once there are twice the rows.
@@ -471,7 +473,7 @@ impl Reused {
         };
         let finds = rows.len();
         let done = self.asked.saturating_mul(finds);
-        if done < AGAIN {
+        if done < AGAIN && !crate::concept::query::ZB_FAR.load(std::sync::atomic::Ordering::SeqCst) {
             // As soon as it is that much.
             self.ask = AGAIN.div_ceil(finds.max(1)).max(self.ask);
             return Ok(None);

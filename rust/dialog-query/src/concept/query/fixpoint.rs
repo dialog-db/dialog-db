@@ -3089,6 +3089,11 @@ fn finds(members: &HashMap<Entity, Member>) -> Finds {
 /// A recursion over facts alone takes as many rounds as the longest way
 /// through them, and ends. One that makes values is stopped once it made
 /// more rows than a read may ([`growth`](super::growth)).
+fn walked(members: &HashMap<Entity, Member>) -> Vec<&Member> {
+    let mut all: Vec<_> = members.iter().collect(); all.sort_by(|a, b| a.0.cmp(b.0));
+    if std::env::var("ZORDER").is_ok_and(|it| it == "down") { all.reverse(); }
+    all.into_iter().map(|it| it.1).collect()
+}
 async fn delta_rounds<'a, Env>(
     root: &Entity,
     members: &HashMap<Entity, Member>,
@@ -3163,7 +3168,7 @@ where
             break;
         }
 
-        for member in members.values() {
+        for member in walked(members) {
             let node = ProgramAnalysis::node(&member.descriptor);
             for (at, split) in member.rules.iter().enumerate() {
                 if split.occurrences.is_empty() {
