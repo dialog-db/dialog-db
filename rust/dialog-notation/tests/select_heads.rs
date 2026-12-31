@@ -365,3 +365,37 @@ fn trees(text: &str) -> Result<Vec<Syntax>> {
         .map(Syntax::try_from)
         .collect::<Result<_, _>>()?)
 }
+
+/// A symbol in a head has a quote, as anywhere a value stands, and shows it. A
+/// name without one is refused, wherever in the head it is written.
+#[dialog_common::test]
+async fn it_takes_a_symbol_with_its_quote_alone() -> Result<()> {
+    let premise = "(?i :g/name \"Rye\") (?i :g/tag* ?t)";
+    let mut notebook = held().await?;
+    for head in [
+        "{:kind NAME :item ?i}",
+        "{:kind {:of NAME} :item ?i}",
+        "[NAME ?i]",
+        "[?i [NAME]]",
+        "{:kind NAME :tags (count ?t)}",
+        "[... {?t [?i NAME]}]",
+    ] {
+        for name in ["foo", "foo/bar"] {
+            let bare = head.replace("NAME", name);
+            let why = refused(&mut notebook, &format!("(select {bare} {premise})")).await?;
+            assert!(
+                matches!(&why, Error::Unquoted(said) if said == name),
+                "{bare}: {why:?}"
+            );
+            let quoted = head.replace("NAME", &format!("'{name}"));
+            let (rows, _) = notebook
+                .submit(&format!("(select {quoted} {premise})"))
+                .await?;
+            assert!(!rows.is_empty(), "{quoted}");
+            for row in &rows {
+                assert!(row.contains(&format!("'{name}")), "{quoted}: {row}");
+            }
+        }
+    }
+    Ok(())
+}

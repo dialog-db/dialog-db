@@ -608,7 +608,16 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
              binds, or leave it out"
         ));
     }
-    let (read, _) = gathered(head);
+    let (read, gathers) = gathered(head);
+    // A head's constant is filled in as written and goes through no concept,
+    // so a name with no quote is refused here.
+    let rows = gathers
+        .iter()
+        .filter_map(|(_, part)| crate::pattern::rest_of(part));
+    let mut held = std::iter::once(&read).chain(rows);
+    if let Some(error) = held.find_map(|part| super::claim::unquoted(None, part)) {
+        return refuse(error);
+    }
     if let Some(part) = computed(&read) {
         return refused(format!(
             "{head} holds {part}, which is no value: a head gathers by `count`, `distinct`, \
