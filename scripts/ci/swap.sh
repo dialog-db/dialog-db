@@ -93,6 +93,8 @@ watch() {
     if [ "$both" -gt "$worst" ]; then
       worst=$both
       line="$at memory $used swap $now:$(largest)"
+      # The minute that is still running: the one a failed step ends in.
+      echo "$line" > "$log.now"
     fi
     sleep 5
   done
@@ -113,7 +115,7 @@ case "${1:-}" in
   report)
     cat "$log" "$log.peak"
     echo "Each minute (UTC) at its worst moment, in MB, with the largest processes:"
-    cat "$log.minutes"
+    cat "$log.minutes" "$log.now"
     swapon --show
     df -h /
     echo "Memory: $(meminfo MemTotal) MB."
