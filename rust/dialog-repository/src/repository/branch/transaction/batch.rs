@@ -3327,7 +3327,8 @@ async fn refuse_self_test(
 /// is not placed. A retraction of a fact some layer holds written is
 /// kept: that is the what-if a session layer is for. So is one of a fact
 /// the durable layer it names holds, though a session layer hides it from
-/// every read of the composite.
+/// every read of the composite. And so is one of what the share itself writes
+/// before it ([`without_unsaid`]).
 ///
 /// Called for `shares` that [retract](retracts_into_layers) something.
 /// `asked`, with the durable layers, is told what was found of the facts
@@ -3366,17 +3367,39 @@ async fn without_deduced_retractions(
             if stands == Stands::Deduced
                 && !stored_in(composite, &layer, &metadata, (&the, &of, &is), env).await?
             {
-                let cell = share
-                    .take_cell(&the, &of)
-                    .into_iter()
-                    .filter(|change| !matches!(change, Change::Retract(value) if *value == is))
-                    .collect();
-                share.put_cell(the, of, cell);
+                let cell = share.take_cell(&the, &of);
+                share.put_cell(the, of, without_unsaid(cell, &is));
             }
         }
         kept.push((layer, share));
     }
     Ok(kept)
+}
+
+/// `cell`, the changes of one cell of a layer that does not store `is`,
+/// without each retraction of `is` that finds nothing to take.
+///
+/// One that follows an assertion of `is` takes what that wrote, so it stays:
+/// the fact would otherwise be left in the layer, though the commit took it
+/// back. The assertion stays with it, since under cardinality one it also
+/// replaces what the layer held. A second retraction finds nothing again,
+/// and neither does one after another value took the place of `is`.
+fn without_unsaid(cell: Vec<Change>, is: &Value) -> Vec<Change> {
+    let mut said = false;
+    let mut kept = cell;
+    kept.retain(|change| match change {
+        Change::Retract(value) if value == is => take(&mut said),
+        Change::Assert(value, _) | Change::AssertThrough(value, _) if value == is => {
+            said = true;
+            true
+        }
+        Change::Assert(_, Cardinality::One) | Change::AssertThrough(..) => {
+            said = false;
+            true
+        }
+        Change::Assert(..) | Change::Retract(_) | Change::RetractThrough(..) => true,
+    });
+    kept
 }
 
 /// Whether the durable layer `layer` of `composite` stores `the` of `of` as
