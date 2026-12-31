@@ -89,7 +89,8 @@ fn puts_together(write: &Write, record: &[(Value, Pattern)], premise: &Premise) 
     };
     match premise {
         Premise::Assert(Proposition::Concept(query)) => {
-            query.terms.get("this") == Some(&write.of)
+            // The variable is the subject's, whichever of the two says its type.
+            same(query.terms.get("this").and_then(Term::name))
                 && query.predicate.with().iter().any(|(name, _)| {
                     // One whose value nothing asks for has no term.
                     let read = query.terms.get(name);
@@ -101,5 +102,57 @@ fn puts_together(write: &Write, record: &[(Value, Pattern)], premise: &Premise) 
         }
         Premise::Assert(Proposition::Attribute(read)) => same(read.of().name()) && holds(read.is()),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use crate::DeductiveRule;
+    use crate::rule::DeduceDescriptor;
+    use anyhow::Result;
+    use serde_json::json;
+
+    /// A record of nothing says that a fact is there whose value no variable
+    /// takes, in one layer or in any: the rule that puts it together is known
+    /// as one that does, as it is written and as it is stored.
+    #[dialog_common::test]
+    fn it_knows_a_record_of_nothing_by_a_fact_whose_value_is_not_asked_for() -> Result<()> {
+        let of = json!({ "?": { "name": "this" } });
+        for layer in [
+            None,
+            Some(json!({ "?": {} })),
+            Some(json!({ "?": { "name": "in" } })),
+        ] {
+            let mut read = json!({
+                "assert": { "the": { "symbol:": "d.list/song" }, "cardinality": "one" },
+                "where": { "of": of, "is": { "?": {} } }
+            });
+            if let Some(layer) = &layer {
+                read["where"]["in"] = layer.clone();
+            }
+            let rule: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [{ "attribute": { "the": "d.app/list" }, "of": of, "is": { "match": { "map": [] } } }],
+                "when": [read]
+            }))?;
+            let written = rule.compile()?.defined()?;
+            let stored = DeductiveRule::restore(&written.stored())?;
+            for (rule, how) in [(&written, "written"), (&stored, "stored")] {
+                let premises: Vec<_> = rule
+                    .analysis()
+                    .premises()
+                    .map(ToString::to_string)
+                    .collect();
+                assert_eq!(
+                    rule.records().len(),
+                    1,
+                    "{how}, {layer:?}: {premises:?} {:?}",
+                    rule.writes()
+                );
+            }
+        }
+        Ok(())
     }
 }
