@@ -15,3 +15,4 @@ At `ca9ed4a89`:
 - `c4`: a link that says a 0.5 name on purpose, written after both devices moved apart.
 - `REVIEW_CALL=1` with `c1`: a device's move as the call of #2676 would make it, pull, move and push in one step.
 - `trips.rs` goes to `migrate_once_tests/joined/review.rs`; `review::t1` prints the blocks of each round trip.
+- `classify.py`: for each of the 25 seeds that the move in one step (`REVIEW_CALL=1`) gets right today and wrong with #2681, which device wrote the value that is read, and whether it held the later one. The path of the test binary is at its top.
