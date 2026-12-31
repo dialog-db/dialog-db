@@ -54,7 +54,7 @@ const SAID: [&[&str]; 9] = [
     &[
         r#"(concept :a/kind :the xyz.a/on :as entity) (concept :a/name :the xyz.a/name :as text)
            (assert (t:1 :a/kind t:2)) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
-        "(select (?t :a/name ?n) (?s :a/kind ?t) (?t :a/name ?n))",
+        "(select {:t ?t :n ?n} (?t :a/name ?n) (?s :a/kind ?t) (?t :a/name ?n))",
     ],
     // The primitive form.
     &[

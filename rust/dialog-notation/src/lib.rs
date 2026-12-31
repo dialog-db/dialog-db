@@ -1074,14 +1074,14 @@ pub enum Error {
     #[error("nothing says what {0} is")]
     Unknown(String),
     /// A `select` that begins with a premise that is no fact, given as
-    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the first fact
-    /// among its premises, where one is: a select shows the fact it begins
-    /// with, so this one says nothing to show.
+    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the select that
+    /// says what each answer is, where a fact among its premises gives one.
     #[error(
-        "a select shows the fact it begins with, and `{0}` is no fact: {first}",
+        "a select says first what each answer is, and `{0}` is a condition: {first}",
         first = match .1 {
-            Some(fact) => format!("write the fact to show first, as `{fact}`"),
-            None => "begin it with the fact to show, `(?t :rel ?v)`".to_string(),
+            Some(select) => format!("write `{select}`"),
+            None => "write a record or a list, and a fact among the conditions, \
+                     `(select {:value ?v} (?t :rel ?v) …)`".to_string(),
         }
     )]
     Unshown(String, Option<String>),

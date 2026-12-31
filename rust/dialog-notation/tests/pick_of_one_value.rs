@@ -15,6 +15,10 @@ use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::DeductiveRule;
 use dialog_repository::Download;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 
@@ -31,7 +35,7 @@ const CLAIMS: &str = "(concept :k/r :the mx.k/r :as integer)
 /// `?v` of `?x`.
 fn forms(premise: &str) -> Vec<String> {
     vec![
-        format!("(select {premise})"),
+        asking(&premise),
         format!("(rule (deduce (?x :o/m* ?v)) {premise})"),
         format!(
             "(concept :o/held :the mx.o/held :as {{:v integer}})
@@ -44,7 +48,7 @@ fn forms(premise: &str) -> Vec<String> {
         format!("(rule (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
         format!("(rule (deduce (?x :o/m* ?v)) (?x :k/s* ?v) (unless {premise}))"),
-        format!("(select (?x :k/s* ?v) (unless {premise}))"),
+        format!("(select [?x ?v] (?x :k/s* ?v) (unless {premise}))"),
     ]
 }
 

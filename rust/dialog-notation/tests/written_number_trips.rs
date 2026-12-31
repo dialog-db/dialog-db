@@ -214,11 +214,11 @@ async fn within(reads: &[(&str, usize, u128)], count: usize, aheads: &[bool]) ->
 async fn it_joins_two_written_numbers_in_few_trips() -> Result<()> {
     let joins = |most| {
         [
-            ("(select (?p :a/any* 505) (?p :n/i* 4))", 0, most),
-            ("(select (?p :a/any* 505) (?p :n/any* 4))", 0, most),
-            ("(select (?p :a/any* 90005) (?p :n/i* 4))", 0, most),
-            ("(select (?p :a/any* 505) (?p :n/i* 3))", 0, most),
-            ("(select (?p :a/any* 116) (?p :n/i* 4))", 1, most),
+            ("(select {:p ?p} (?p :a/any* 505) (?p :n/i* 4))", 0, most),
+            ("(select {:p ?p} (?p :a/any* 505) (?p :n/any* 4))", 0, most),
+            ("(select {:p ?p} (?p :a/any* 90005) (?p :n/i* 4))", 0, most),
+            ("(select {:p ?p} (?p :a/any* 505) (?p :n/i* 3))", 0, most),
+            ("(select {:p ?p} (?p :a/any* 116) (?p :n/i* 4))", 1, most),
         ]
     };
     within(&joins(2), 50, &[true, false]).await?;
@@ -245,7 +245,7 @@ async fn it_reads_the_range_of_a_written_number_at_once() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn it_settles_an_unless_by_the_first_match() -> Result<()> {
     let _counted = simulation::counting().await;
-    let text = "(select (?p :a/any* 117) (unless (_ :f/i* 4)))";
+    let text = "(select {:p ?p} (?p :a/any* 117) (unless (_ :f/i* 4)))";
     for ahead in [true, false] {
         let told = Box::pin(costs(&[text], 16_000, ahead)).await?;
         for Cost {

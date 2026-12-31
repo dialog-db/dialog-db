@@ -15,6 +15,10 @@ use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -247,7 +251,7 @@ async fn it_retracts_the_number_its_type_reads() -> Result<()> {
                         wrong.push(format!("{way}: {document}: {error:#}"));
                     }
                 }
-                let select = format!("(select {})", fact("p:1", ":a/score", "?n"));
+                let select = asking(&fact("p:1", ":a/score", "?n"));
                 let found = notebook.submit(&select).await?.0;
                 let right = match after {
                     None => found.is_empty(),

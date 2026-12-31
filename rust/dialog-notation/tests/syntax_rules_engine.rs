@@ -1361,8 +1361,12 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
     assert_eq!(assert, ["(?todo :todo/done true)"]);
     assert_eq!(sets(&made)?, before_sets(form)?);
 
-    let asked = one(rules, "(select (?t :todo/title ?x) (app/open ?t))").await?;
-    let expected = tree("(select (?t :todo/title ?x) (?t :todo/done false))")?;
+    let asked = one(
+        rules,
+        "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/open ?t))",
+    )
+    .await?;
+    let expected = tree("(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/done false))")?;
     assert_eq!(asked, expected);
 
     let left = "(uninstall (rule :todo/toggle! :name :app.todo/flip))";

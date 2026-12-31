@@ -17,6 +17,10 @@ use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 struct Replica {
     operator: Peer<VolatileSpace, Session>,
     branch: Branch,
@@ -179,7 +183,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
         // Plain selects over the derived relation, in either order, kept.
         let paired = orders(&[&format!("(?x :h/i{many} ?i)"), "(?x :n/w* ?w)"])
             .into_iter()
-            .map(|premises| format!("(select {premises})"));
+            .map(|premises| asking(&premises));
         let mut kept = Vec::new();
         for select in paired {
             let standing = replica.keep(&select).await?;
@@ -207,7 +211,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                 let rows = replica.rows(select).await?;
                 let mut entities: Vec<String> = rows
                     .iter()
-                    .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+                    .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next())
                     .map(str::to_string)
                     .collect();
                 entities.sort();
@@ -240,7 +244,7 @@ async fn it_answers_the_entries_of_a_collection_whatever_keys_others_hold() -> R
         for (relation, value) in [("b*", "?v"), ("b*", "?w"), ("o", "?v"), ("o", "?w")] {
             for premises in orders(&[&format!("(?x :a/{relation} {value})"), "(?x :a/k* {?k ?v})"])
             {
-                let select = format!("(select {premises})");
+                let select = asking(&premises);
                 let rows = replica.rows(&select).await?;
                 assert_eq!(rows.len(), 1, "{keys:?} {select}: {rows:?}");
                 assert!(rows[0].contains("x:2"), "{keys:?} {select}: {rows:?}");

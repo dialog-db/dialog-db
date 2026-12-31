@@ -31,6 +31,10 @@ use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 /// The entries of `big:0`. Its other relations, and `few:0`, hold few.
 const ENTRIES: usize = 20_000;
 
@@ -302,7 +306,7 @@ async fn cost(
     ahead: bool,
 ) -> Result<[Cost; 2]> {
     let (session, stack, analyzer) = joined(site, layers, ahead).await?;
-    let select = format!("(select {read})");
+    let select = asking(&read);
     let checked = check(&analyzer, StoredRules::None, &select, &session).await?;
     assert_eq!(checked.refusals().next(), None);
     let mut costs = Vec::new();
@@ -469,7 +473,7 @@ async fn left(
     ahead: bool,
 ) -> Result<[Cost; 2]> {
     let (session, stack, analyzer) = joined(site, layers, ahead).await?;
-    let select = format!("(select {read})");
+    let select = asking(&read);
     let checked = check(&analyzer, StoredRules::None, &select, &session).await?;
     let query = checked.steps().iter().find_map(|step| match step {
         Step::Query(query) => Some(query.select.clone()),

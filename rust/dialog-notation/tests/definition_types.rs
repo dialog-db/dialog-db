@@ -9,6 +9,10 @@ use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Checked, Error, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -594,7 +598,7 @@ async fn it_writes_one_reader_on_two_replicas_in_two_orders() -> Result<()> {
             written.extend(identities(&notebook.check(reader)));
             let mut rows = Vec::new();
             for read in ["(?x :app.k/b ?v)", "(?x :out/a* ?v)", "(?x :out/f* ?v)"] {
-                rows.extend(notebook.submit(&format!("(select {read})")).await?.0);
+                rows.extend(notebook.submit(&asking(&read)).await?.0);
             }
             rows.sort();
             answers.push(rows);

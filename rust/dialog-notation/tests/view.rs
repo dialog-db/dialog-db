@@ -382,11 +382,11 @@ async fn asked_items(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
     };
     let (titles, _) = notebook
         .submit(
-            "(select (?t :todo/title ?title) (?t :todo/title ?title) (?t :todo/list list:home))",
+            "(select {:t ?t :title ?title} (?t :todo/title ?title) (?t :todo/title ?title) (?t :todo/list list:home))",
         )
         .await?;
     let (states, _) = notebook
-        .submit("(select (?t :todo/state ?s) (?t :todo/state ?s) (?t :todo/list list:home))")
+        .submit("(select {:t ?t :s ?s} (?t :todo/state ?s) (?t :todo/state ?s) (?t :todo/list list:home))")
         .await?;
     let states: std::collections::BTreeMap<String, String> = states
         .iter()

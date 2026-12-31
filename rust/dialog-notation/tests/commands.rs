@@ -632,7 +632,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
         .await?;
     let derived = rows(
         &mut notebook,
-        r#"(select (?e :todo/title ?x)
+        r#"(select {:e ?e :x ?x} (?e :todo/title ?x)
                    ({:relation :app.todo/title :payload ?x} entity-from ?e))"#,
     )
     .await?;
@@ -705,7 +705,7 @@ async fn derived(notebook: &mut Notebook, payload: &str) -> Result<(String, Stri
     let found = rows(
         notebook,
         &format!(
-            "(select (?todo :todo/made-under* ?task)
+            "(select [?todo ?task] (?todo :todo/made-under* ?task)
                ({{:relation :app.todo/create :payload {{{payload}}}}} entity-from ?task)
                ({{:todo ?task}} entity-from ?todo))"
         ),
@@ -1354,7 +1354,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?e :note/derived ?d) (:note/card {:title ?c}))"
+            "(select {:e ?e :d ?d} (?e :note/derived ?d) (:note/card {:title ?c}))"
         )
         .await?
         .len(),

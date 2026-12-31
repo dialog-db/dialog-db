@@ -193,7 +193,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
             for (rules, select) in [
                 (
                     each.clone(),
-                    format!("(select (?x :k/each* ({word} ?n)) (?x :k/on true))"),
+                    format!("(select [?x ?n] (?x :k/each* ({word} ?n)) (?x :k/on true))"),
                 ),
                 (
                     format!("{each} (rule (deduce (?x :k/held* ?n)) {instead})"),
@@ -201,7 +201,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
                 ),
                 (
                     gathers.clone(),
-                    "(select (?x :k/size {:n ?n}) (?x :k/on true))".into(),
+                    "(select {:x ?x :n ?n} (?x :k/size {:n ?n}) (?x :k/on true))".into(),
                 ),
                 (
                     format!(

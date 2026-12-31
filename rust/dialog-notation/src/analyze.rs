@@ -2101,7 +2101,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
             "(concept :a/n :the xyz.a/n :as natural)
-             (select (?x :a/n ?n) (nonesuch ?x))",
+             (select {:x ?x :n ?n} (?x :a/n ?n) (nonesuch ?x))",
         )?);
         let [refused] = analysis.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", analysis.diagnostics);

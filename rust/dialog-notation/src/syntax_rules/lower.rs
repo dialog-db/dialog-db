@@ -1204,6 +1204,13 @@ pub(super) fn template_retired(form: &Syntax) -> Option<Error> {
     in_templates(form, &phase::expand::word::deduce::in_template)
 }
 
+/// The refusal of a select of a fact with conditions after it that `form`, a
+/// rule about syntax, writes ([`phase::answer::headless`]): every use of the
+/// rule would be refused.
+pub(super) fn template_headless(form: &Syntax) -> Option<Error> {
+    in_templates(form, &phase::answer::headless)
+}
+
 /// The first answer of `ask` of a form that `form`, a rule about syntax,
 /// writes in place of the one it is given.
 fn in_templates<'a, T>(form: &'a Syntax, ask: &dyn Fn(&'a Syntax) -> Option<T>) -> Option<T> {

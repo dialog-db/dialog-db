@@ -263,7 +263,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} asks nothing: write `(select (?t :rel ?v) …)`"
+                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
             )),
         )
             .into());
@@ -279,8 +279,9 @@ fn lowered(
         let error = match premise {
             true => {
                 let shown = |item: &&Syntax| is_fact(item) || is_resolver(item);
-                let fact = operand.items.iter().find(shown).map(Syntax::to_string);
-                Error::Unshown(first.to_string(), fact)
+                let fact = operand.items.iter().find(shown);
+                let select = fact.map(|fact| super::answer::said(fact, &operand.items));
+                Error::Unshown(first.to_string(), select)
             }
             false => Error::Unknown(first.to_string()),
         };
@@ -492,7 +493,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} asks nothing: write `(select (?t :rel ?v) …)`"
+                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
             )),
         )
             .into());

@@ -143,7 +143,7 @@ const PAIRED: &str = "(select (?t :task/pair* ?pair))";
 
 /// A select joining two reads, which has a rule of its own deriving its
 /// report: what a standing select lays on the overlay and holds.
-const PAIRS: &str = "(select (?t :task/title ?title) (?t :task/tag* ?g))";
+const PAIRS: &str = "(select {:t ?t :title ?title} (?t :task/title ?title) (?t :task/tag* ?g))";
 
 /// A row of each task, its title and a chip of each of its tags: the
 /// tasks' fields claimed as `TAGGED` claims them, which a view reads.
@@ -692,7 +692,9 @@ async fn it_refuses_a_report_two_sites_would_derive_alike() -> Result<()> {
     let mut notebook = tasks().await?;
     dialog_notation::name_sites_with(0);
     let pairs = notebook.select(PAIRS);
-    let other = notebook.select("(select (?t :task/title ?title) (?t :task/tag* \"errand\"))");
+    let other = notebook.select(
+        "(select {:t ?t :title ?title} (?t :task/title ?title) (?t :task/tag* \"errand\"))",
+    );
     dialog_notation::name_sites_with(12);
     let (pairs, other) = (pairs?, other?);
     let live = Live::new(notebook.branch.clone());

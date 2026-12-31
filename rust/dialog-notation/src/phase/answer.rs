@@ -115,6 +115,41 @@ pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
     ))
 }
 
+/// The refusal of `form`, a select a rule about syntax wrote for the form it
+/// was given, where it is [`headless`]. One stored before a select had a head
+/// still writes it, and who uses the rule didn't write the select.
+#[cfg(feature = "repository")]
+pub(crate) fn written_headless(form: &Syntax) -> Option<Error> {
+    headless(form)?;
+    let mut plain = |part: &Syntax| match part {
+        Syntax::Variable(name) => Some(Syntax::Variable(untagged(name))),
+        _ => None,
+    };
+    let Some(Error::Conditioned(fact, select)) = headless(&changed(form, &mut plain)) else {
+        return headless(form);
+    };
+    Some(Error::Refused(format!(
+        "the rule about syntax for this form writes a select of a fact, {fact}, with conditions \
+         after it, and a select says first what each answer is. Define that rule again, with \
+         `{select}` in its place"
+    )))
+}
+
+/// The variable `name` without the tag that sets an expansion's own variables
+/// apart, `?due-1f0c55a2b9e4`. A stored rule numbers its variables, and one is
+/// said as `?x3`.
+#[cfg(feature = "repository")]
+fn untagged(name: &str) -> String {
+    let own = match name.rsplit_once('-') {
+        Some((own, tag)) if tag.len() == 12 && tag.chars().all(|c| c.is_ascii_hexdigit()) => own,
+        _ => return name.to_string(),
+    };
+    match own.starts_with(|c: char| c.is_ascii_digit()) {
+        true => format!("x{own}"),
+        false => own.to_string(),
+    }
+}
+
 /// The select `tree` of one fact of `_`, any entity, with a variable for it:
 /// each answer is a fact, which shows the entity it is of.
 pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
@@ -137,6 +172,13 @@ pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
 /// Whether `item` is a primitive resolver fact, `(_ claim-one {…})`.
 fn resolves(item: &Syntax) -> bool {
     matches!(super::primitive::Fact::read(item), Ok(Some(_)))
+}
+
+/// The select over `premises` that shows what `fact`, one of them, binds.
+pub(crate) fn said(fact: &Syntax, premises: &[Syntax]) -> String {
+    let head = shown(fact, premises);
+    let premises: Vec<String> = premises.iter().map(Syntax::to_string).collect();
+    format!("(select {head} {})", premises.join(" "))
 }
 
 /// The head that shows what `first`, a fact, binds: a record with a member a
@@ -569,8 +611,9 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
     let (read, _) = gathered(head);
     if let Some(part) = computed(&read) {
         return refused(format!(
-            "{head} holds {part}, which is no value: bind what it gives to a variable in a \
-             condition, and write that"
+            "{head} holds {part}, which is no value: a head gathers by `count`, `distinct`, \
+             `max`, `min` and `[... {{?at ?x}}]`, and what a formula gives is bound to a \
+             variable in a condition, which the head then says"
         ));
     }
     let mut each = named(head).into_iter();

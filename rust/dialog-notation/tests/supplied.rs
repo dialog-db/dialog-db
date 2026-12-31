@@ -35,14 +35,14 @@ const CELLS: &str = r#"
 
 /// The forms `syntax-read` reads of each cell's text.
 const FORMS: &str = r#"
-    (select (?c :cell/form {:at ?n :line ?l :character ?h :to-line ?tl :to-character ?th})
+    (select {:c ?c :n ?n :l ?l :h ?h :tl ?tl :th ?th} (?c :cell/form {:at ?n :line ?l :character ?h :to-line ?tl :to-character ?th})
       (?c :cell/source ?s)
       ({:text ?s} syntax-read {:at ?n :start-line ?l :start-character ?h
                                :end-line ?tl :end-character ?th}))"#;
 
 /// The places of the forms of each cell's text, as a select asks them.
 const PLACES: &str = r#"
-    (select (?c :cell/places ?n)
+    (select {:c ?c :n ?n} (?c :cell/places ?n)
       (?c :cell/source ?s)
       ({:text ?s} syntax-read {:at ?n}))"#;
 
@@ -476,7 +476,7 @@ async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let refused = match notebook
         .apply(
             "(concept :doc/forms :the xyz.doc/forms :as any)
-             (select (?d :doc/said ?k) (?d :doc/forms ?f) ({:forms ?f} syntax-analyze {:code ?k}))",
+             (select {:d ?d :k ?k} (?d :doc/said ?k) (?d :doc/forms ?f) ({:forms ?f} syntax-analyze {:code ?k}))",
         )
         .await
     {
@@ -704,7 +704,7 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
         .await?;
     let rows = notebook
         .answers(
-            r#"(select (?c :cell/expanded {:at ?n :is ?e :said ?r})
+            r#"(select {:c ?c :n ?n :e ?e :r ?r} (?c :cell/expanded {:at ?n :is ?e :said ?r})
                  (?c :cell/source ?s)
                  ({:text ?s} syntax-read {:at ?n :tree ?t})
                  ({:tree ?t} syntax-expand {:expanded ?e :said ?r}))"#,
@@ -712,10 +712,9 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
-        rows[0]
-            == "(x:1 :cell/expanded {:at 0 :is ['(assert (item:1 :grocery/done false))] :said []})",
+        rows[0] == "{:c x:1 :n 0 :e ['(assert (item:1 :grocery/done false))] :r []}",
         "the assert is a core form, given as it is, with nothing said: {rows:?}"
     );
-    assert_eq!(rows[1], "(x:1 :cell/expanded {:at 1 :is [] :said []})");
+    assert_eq!(rows[1], "{:c x:1 :n 1 :e [] :r []}");
     Ok(())
 }

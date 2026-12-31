@@ -222,7 +222,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 let both: usize = both.sum();
                 let [one, other] = keys;
                 let join = format!(
-                    "(select (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
+                    "(select [?x ?v] (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
                 );
                 let found = rows(&stacks[1], &author, &join, &operator).await?.len();
                 joined += found;

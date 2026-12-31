@@ -222,8 +222,8 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
             vec![r#"(x:1 :t/score* #{3 4})"#, r#"(x:2 :t/score* #{5})"#],
         ),
         (
-            "(select (?x :t/name ?a) (?x :t/num ?n))",
-            vec![r#"(x:1 :t/name "A")"#, r#"(x:2 :t/name "C")"#],
+            "(select {:x ?x :a ?a} (?x :t/name ?a) (?x :t/num ?n))",
+            vec![r#"{:x x:1 :a "A"}"#, r#"{:x x:2 :a "C"}"#],
         ),
     ] {
         let (rows, _) = notebook.submit(select).await?;

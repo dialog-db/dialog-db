@@ -2872,7 +2872,7 @@ impl Rules {
     /// that gathers, `(?t :todo/tag* (count ?n))`, is over its relation
     /// alone, whatever rule reads it.
     ///
-    /// Of a `select` it is told by where it is written: after the pattern,
+    /// Of a `select` it is told by where it is written: after the head,
     /// or in an `unless` there.
     fn premise(&self, form: &Syntax, path: &[Segment]) -> Result<bool, String> {
         if form.applies() == Some(SELECT) {

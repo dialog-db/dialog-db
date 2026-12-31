@@ -27,9 +27,13 @@ use dialog_query::attribute::Relation;
 use dialog_query::{AttributeStatement, Cardinality, Entity, Type, Value};
 use dialog_repository::CommitError;
 
+#[path = "support/asking.rs"]
+mod asking;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "support/filesystem.rs"]
 mod filesystem;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -456,7 +460,7 @@ impl<E: Writer> Grid<E> {
     /// Ask `question` as a select alone, which reports the subject of its
     /// first read.
     async fn select(&mut self, question: &Question) -> Result<()> {
-        let select = format!("(select {})", question.body);
+        let select = asking(&question.body);
         self.subjects(question.subject, &select, select.clone(), &question.pairs)
             .await
     }

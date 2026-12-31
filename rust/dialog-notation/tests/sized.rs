@@ -135,7 +135,7 @@ async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
             "(select (?r :reading/any (:SIZED ?v)))",
             "(select (?r :reading/any (SIZED 0.1)))",
             "(select (?r :reading/any {:size (SIZED ?v)}))",
-            "(select (?r :reading/any ?v) (unless (?r :reading/any (SIZED _))))",
+            "(select {:r ?r :v ?v} (?r :reading/any ?v) (unless (?r :reading/any (SIZED _))))",
             "(rule (deduce (?r :reading/any ?v)) (?r :reading/any (SIZED ?v)))",
             "(rule (deduce (?r :reading/item {:size (SIZED ?v)})) (?r :reading/any ?v))",
             "(induce {:when #{(?r :reading/any (SIZED ?v))} :assert #{(?r :reading/any 1)}})",

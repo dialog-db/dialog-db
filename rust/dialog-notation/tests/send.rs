@@ -45,7 +45,7 @@ const ASKED: &str = r#"
     (concept :task/title :the xyz.task/title :as text)
     (concept :task/named :the xyz.task/named :as text)
     (rule (deduce (?t :task/named ?title)) (?t :task/title ?title))
-    (select (?t :task/named ?n) (?t :task/title ?n))
+    (select {:t ?t :n ?n} (?t :task/named ?n) (?t :task/title ?n))
     (concept :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)

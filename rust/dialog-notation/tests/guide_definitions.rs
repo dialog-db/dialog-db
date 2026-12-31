@@ -59,19 +59,19 @@ async fn it_selects_the_items_the_section_says() -> Result<()> {
     );
     for (text, item) in [
         (
-            "(select (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))",
+            "(select {:item ?item :n ?n} (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))",
             "item:1",
         ),
         (
-            "(select (?item :grocery/name _) (?item :grocery/quantity _))",
+            "(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity _))",
             "item:1",
         ),
         (
-            "(select (?item :grocery/name _) (unless (?item :grocery/quantity _)))",
+            "(select {:item ?item} (?item :grocery/name _) (unless (?item :grocery/quantity _)))",
             "item:2",
         ),
         (
-            "(select (?item :grocery/name _) (?item :grocery/quantity 2))",
+            "(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity 2))",
             "item:1",
         ),
     ] {
@@ -91,7 +91,7 @@ async fn it_selects_the_items_the_section_says() -> Result<()> {
 async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
     let mut notebook = grocery().await?;
     for text in [
-        "(select (?item :grocery/name _) (?item :grocery/quantity ?n))",
+        "(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity ?n))",
         "(select (?o :grocery/order {:item ?item :note ?note}))",
     ] {
         let error = refusal(&mut notebook, text).await?;

@@ -45,8 +45,8 @@ const EMPTY: &[&str] = &[
     "(select (?i :g/record ?r :in :channel))",
     "(select (?i :g/up ?n :in :channel))",
     "(select (?i :g/never ?n :in :channel))",
-    "(select (?i :g/name _ :in LAYER) (?i :g/name ?n :in :channel))",
-    "(select (?i :g/name ?n :in :channel) (?i :g/name ?m :in :channel))",
+    "(select {:i ?i} (?i :g/name _ :in LAYER) (?i :g/name ?n :in :channel))",
+    "(select {:i ?i :n ?n} (?i :g/name ?n :in :channel) (?i :g/name ?m :in :channel))",
     "(select (?i :g/seen ?n))",
 ];
 
@@ -58,11 +58,11 @@ const FOUND: &[(&str, &str)] = &[
     ),
     ("(select (?i :g/up ?n))", r#"(item:3 :g/up "Bread")"#),
     (
-        "(select (?i :g/name ?n :in LAYER) (unless (?i :g/name _ :in :channel)))",
+        "(select {:i ?i :n ?n} (?i :g/name ?n :in LAYER) (unless (?i :g/name _ :in :channel)))",
         r#"(item:3 :g/name "Bread")"#,
     ),
     (
-        "(select (?i :g/name ?n :in LAYER) (unless (?i :g/name! _)))",
+        "(select {:i ?i :n ?n} (?i :g/name ?n :in LAYER) (unless (?i :g/name! _)))",
         r#"(item:3 :g/name "Bread")"#,
     ),
     ("(select (?i :g/quiet ?n))", r#"(item:3 :g/quiet "Bread")"#),

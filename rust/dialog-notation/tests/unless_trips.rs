@@ -71,7 +71,7 @@ async fn it_waits_for_no_more_trips_than_a_read_of_every_type() -> Result<()> {
                 }
                 let mut notebook = Notebook::on(reader, branch)?;
                 notebook.reopen(&[CLAIMS])?;
-                let select = format!("(select (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
+                let select = format!("(select [?x] (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
                 simulation::lockstep(true);
                 simulation::reset_tally();
                 let started = tokio::time::Instant::now();

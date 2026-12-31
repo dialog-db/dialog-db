@@ -81,13 +81,13 @@ async fn it_divides_a_number_of_any_width_as_the_number() -> Result<()> {
 /// is answered as the whole number it is, and a whole zero divides nothing.
 #[dialog_common::test]
 async fn it_reads_a_number_it_divides_as_it_is_stored() -> Result<()> {
-    const HALVED: &str = "(select (?p :c/n ?x) ({:of ?x :by 2} math-quotient ?r))";
+    const HALVED: &str = "(select {:p ?p :x ?x} (?p :c/n ?x) ({:of ?x :by 2} math-quotient ?r))";
     const INTO: &str = "(?p :c/n ?x) ({:of 3 :by ?x} math-quotient ?out)";
     for kind in WHOLE {
         let mut notebook = holding(kind, "3").await?;
         assert_eq!(
             notebook.submit(HALVED).await?.0,
-            vec!["(t:1 :c/n 3)"],
+            vec!["{:p t:1 :x 3}"],
             "{kind}"
         );
         let mut notebook = holding(kind, "0").await?;
@@ -108,7 +108,7 @@ async fn it_compares_a_number_of_any_width_with_a_float_by_value() -> Result<()>
                 .submit(&format!("(assert (t:1 :c/f {float}))"))
                 .await?;
             for equal in ["(?x = ?y)", "(?y = ?x)"] {
-                let ask = format!("(select (?p :c/n ?x) (?p :c/f ?y) {equal})");
+                let ask = format!("(select [?p ?x] (?p :c/n ?x) (?p :c/f ?y) {equal})");
                 assert_eq!(
                     notebook.submit(&ask).await?.0.is_empty(),
                     !holds,

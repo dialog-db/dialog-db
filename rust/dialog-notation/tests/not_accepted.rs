@@ -78,7 +78,7 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
             "(rule (deduce (todo {:of ?t :title ?x})) (?t :todo/title ?x))",
         ),
         (
-            "(select (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
+            "(select {:t ?t :x ?x} (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
             "(todo {:of ?t :title ?x})",
         ),
         (
@@ -256,7 +256,7 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
         "(+ ?n 1)",
         r#"(text-concatenate ?x "!" {:is ?y})"#,
     ] {
-        let case = format!("(select (?t :todo/count ?n) (?t :todo/title ?x) {formula})");
+        let case = format!("(select [?t ?n] (?t :todo/count ?n) (?t :todo/title ?x) {formula})");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Unknown(form) if form == formula),
@@ -265,7 +265,7 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
     }
     // An operator where a term stands is no formula, as any call is not.
     for (operator, call) in [("+", "(+ ?n 1)"), ("frob", "(frob ?n)")] {
-        let case = format!("(select (?t :todo/count ?n) (?m = {call}))");
+        let case = format!("(select [?t ?n] (?t :todo/count ?n) (?m = {call}))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -276,7 +276,7 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
     }
     // `!=` is a formula the notation does not have, as `frob` is not.
     for operator in ["!=", "frob"] {
-        let case = format!("(select (?t :todo/count ?n) (?n {operator} 1))");
+        let case = format!("(select [?t ?n] (?t :todo/count ?n) (?n {operator} 1))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::UnknownFormula(form, name, instead)
@@ -292,7 +292,11 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_labelled_position() -> Result<()> {
     let formula = r#"(position {:of ?b :after "a" :before "b" :is ?at})"#;
-    let refusal = refused(&format!("(select (?t :todo/at ?b) {formula})"), TITLES).await?;
+    let refusal = refused(
+        &format!("(select [?t ?b] (?t :todo/at ?b) {formula})"),
+        TITLES,
+    )
+    .await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == formula),
         "{refusal:?}"
@@ -304,7 +308,11 @@ async fn it_refuses_the_labelled_position() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_id() -> Result<()> {
     let formula = "(id {:of ?t :list ?l :text ?x})";
-    let refusal = refused(&format!("(select (?t :todo/title ?x) {formula})"), TITLES).await?;
+    let refusal = refused(
+        &format!("(select [?t ?x] (?t :todo/title ?x) {formula})"),
+        TITLES,
+    )
+    .await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == formula),
         "{refusal:?}"
@@ -357,7 +365,7 @@ async fn it_keeps_retracting_a_rule_by_its_entity_until_a_spelling_is_agreed() -
 #[dialog_common::test]
 async fn it_refuses_a_labelled_supplied_formula() -> Result<()> {
     let refusal = refused(
-        "(select (?t :todo/title ?s) (syntax-read {:text ?s :at 0 :tree ?f}))",
+        "(select {:t ?t :s ?s} (?t :todo/title ?s) (syntax-read {:text ?s :at 0 :tree ?f}))",
         TITLES,
     )
     .await?;
@@ -368,7 +376,7 @@ async fn it_refuses_a_labelled_supplied_formula() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
         &format!(
-            "{CLAIMS}\n(select (?t :todo/title ?s) ({{:text ?s}} syntax-read {{:at 0 :tree ?f}}))"
+            "{CLAIMS}\n(select [?t ?s] (?t :todo/title ?s) ({{:text ?s}} syntax-read {{:at 0 :tree ?f}}))"
         ),
     );
     assert!(

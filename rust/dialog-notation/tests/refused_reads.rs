@@ -198,7 +198,7 @@ fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Resul
     ];
     for premises in bodies {
         for form in [
-            "(select (?p :w/a ?q) %)",
+            "(select {:p ?p :q ?q} (?p :w/a ?q) %)",
             "(rule (deduce (?p :out/x ?p)) (?p :w/a ?q) %)",
         ] {
             let said: BTreeSet<_> = said(&analyzer, form, premises)

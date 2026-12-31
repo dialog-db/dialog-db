@@ -10,6 +10,10 @@ use anyhow::{Result, ensure};
 use dialog_notation::Query;
 use dialog_query::ConceptConclusion;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -38,7 +42,7 @@ async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<Stri
     let (aside, _) = notebook
         .submit("(select (?r :rule/quarantined* ?c))")
         .await?;
-    let (mut rows, _) = notebook.submit(&format!("(select {pattern})")).await?;
+    let (mut rows, _) = notebook.submit(&asking(&pattern)).await?;
     rows.sort();
     Ok((aside.len(), rows))
 }

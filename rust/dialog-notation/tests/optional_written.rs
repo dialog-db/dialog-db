@@ -191,7 +191,7 @@ fn it_refuses_a_plain_member_of_a_record_taken_apart() -> Result<()> {
     for form in [
         "(rule (deduce (?i :item/label ?note)) (?i :item/card ?card) %)",
         "(rule (_ :item/go! {:item ?i}) (?i :item/card ?card) % (assert (?i :item/told ?note)))",
-        "(select (?i :item/card ?card) %)",
+        "(select {:i ?i :card ?card} (?i :item/card ?card) %)",
     ] {
         for record in ["{:note % ... _}", "{:name _ :note %}"] {
             for equality in ["(?card = RECORD)", "(RECORD = ?card)"] {

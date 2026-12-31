@@ -720,6 +720,45 @@ Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet t
 - Nothing stored or synced changes, and the wire's version stays 5. An embedder with an
   applier of its own does the same (`dialog_html::wire`, `Set`).
 
+### Breaking: a select says what an answer is, and its conditions follow
+
+`(select HEAD premise…)` takes a record or a list, filled in for each answer.
+It is a rule asked once and not kept:
+
+```clj
+(select {:query :shops :shop ?shop :items (count ?item)}
+  (?item :grocery/shop ?shop))
+; {:query :shops :shop shop:bakery :items 2}
+```
+
+What this changes for you:
+
+- `(select FACT)` alone is as it was, answers included.
+- `(select FACT premise…)` is refused, `Error::Conditioned`, and the message
+  shows the select to write. A fact that was read stays as the first condition:
+  `(select (?i :g/name ?n) (?i :g/tag* ?t))` becomes
+  `(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))`, and
+  `(select (?i :out/most (max ?v)) (?i :g/v* ?v))` becomes
+  `(select {:i ?i :most (max ?v)} (?i :g/v* ?v))`. Its answers are records, no
+  longer facts, so code that reads them has to change too.
+- A head may hold constants (`{:query :shops …}`), be a list
+  (`[?shop ?item]`), nest records, lists and sets, and gather with `count`,
+  `distinct`, `max`, `min` and `[... {?at ?row}]`. It gathers for each
+  combination of the other variables in it, and equal answers are one. It
+  needs no concept, and nothing is stored.
+- Where nothing matches there is no answer, for `(count ?x)` too.
+- A variable read by `(option ?x)` is written `(option ?x)` in the head, and
+  its member is left out where it has no value.
+- `(select (_ :g/tag* "a"))` is taken, and each answer shows the entity it is
+  of: the facts `(retract (_ :g/tag* "a"))` takes. `_` as the subject of what a
+  rule writes is refused as before.
+- A macro is stored as it was written. One that writes a select of a fact with
+  conditions is refused where it is used, with the same message: define it again.
+
+Why: the first fact of a select was read and reported, so a question whose
+answer was no stored relation needed a concept declared for it, and one word
+in it, `max`, turned the read into a conclusion.
+
 ### A stored rule over a whole keyed collection is carried from 0.5.0
 
 [#2504](https://github.com/dialog-db/dialog-db/pull/2504), for [#2453](https://github.com/dialog-db/dialog-db/issues/2453).
@@ -25913,6 +25952,9 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A select with conditions** has another spelling. No select is stored and no
+  rule changes its form or its name, so nothing is rewritten. A stored macro that
+  writes the old spelling is refused at each use until it is defined again.
 - A rule with one fact of several relations under `unless`
   ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
   the spelling, so no released replica holds one, and nothing is rewritten. A

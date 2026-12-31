@@ -13,6 +13,10 @@ use dialog_notation::{Analyzer, Error, Step, compiler};
 use dialog_query::Proposition;
 use dialog_query::error::TypeError;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -610,7 +614,7 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
             rows.sort();
             assert_eq!(rows, expected, "{read}");
-            let selected = notebook.submit(&format!("(select {read})")).await?.0;
+            let selected = notebook.submit(&asking(&read)).await?.0;
             assert_eq!(selected.len(), expected.len(), "{read}: {selected:?}");
         }
     }

@@ -2037,11 +2037,11 @@ mod tests {
             "(concept :a/n :the xyz.a/n :as natural) (concept :b/m :the xyz.b/m :as natural)";
         let checked = check(
             &Analyzer::new()?,
-            &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
+            &format!("{claims} (select [?a ?n] (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
         );
         let plain = check(
             &Analyzer::new()?,
-            &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
+            &format!("{claims} (select [?a ?n] (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
         );
         assert_eq!(
             checked.refusals().count(),
@@ -2066,8 +2066,8 @@ mod tests {
              (concept :b/n :the xyz.b/n :as natural)
              (concept :c/n :the xyz.c/n :as natural)
              (concept :d/n :the xyz.d/n :as natural)
-             (select (?a :a/n ?n) (?b :b/n ?n))
-             (select (?a :c/n ?n) (?b :d/n ?n))",
+             (select {:a ?a :n ?n} (?a :a/n ?n) (?b :b/n ?n))
+             (select {:a ?a :n ?n} (?a :c/n ?n) (?b :d/n ?n))",
         );
         drop(short);
         let refusals: Vec<&Diagnostic> = checked.refusals().collect();
@@ -2493,7 +2493,7 @@ mod tests {
 
         let unknown = check(
             &analyzer,
-            "(concept :a/n :the xyz.a/n :as natural)\n(select (?a :a/n ?n)\n  (frobnicate ?a))",
+            "(concept :a/n :the xyz.a/n :as natural)\n(select {:a ?a :n ?n} (?a :a/n ?n)\n  (frobnicate ?a))",
         );
         let [refused] = unknown.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unknown.diagnostics);
@@ -2510,7 +2510,7 @@ mod tests {
 
         let unsupported = check(
             &analyzer,
-            "(concept :a/n :the xyz.a/n :as natural)\n  (select (?a :a/n ?n) (?n like \"x\"))",
+            "(concept :a/n :the xyz.a/n :as natural)\n  (select {:a ?a :n ?n} (?a :a/n ?n) (?n like \"x\"))",
         );
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
@@ -2552,7 +2552,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let refused = check(
             &analyzer,
-            "(concept :item/n :the xyz.a/n :as natural)\n(select (?a :item/n ?n) (?n like \"x\"))",
+            "(concept :item/n :the xyz.a/n :as natural)\n(select {:a ?a :n ?n} (?a :item/n ?n) (?n like \"x\"))",
         );
         assert!(matches!(
             refused
@@ -2712,7 +2712,7 @@ mod tests {
     fn it_keeps_the_other_forms_of_a_document_the_compiler_refuses_a_form_of() -> Result<(), Error>
     {
         let text = "(concept :item/n :the xyz.a/n :as natural)
-(select (?a :item/n ?n) (?n like \"x\"))
+(select {:a ?a :n ?n} (?a :item/n ?n) (?n like \"x\"))
 (assert (item:1 :item/n 1))
 ";
         let checked = check_forms(&Analyzer::new()?, text);
@@ -2734,7 +2734,8 @@ mod tests {
     fn it_quotes_the_authors_form_form_by_form_as_whole() -> Result<(), Error> {
         let claims = "(concept :list/name :the xyz.list/name :as text)
                       (concept :list/label :the xyz.list/label :as text)";
-        let text = format!("{claims} (select (?l :list/name ?n) (unless (?l :list/label ?q)))");
+        let text =
+            format!("{claims} (select [?l ?n] (?l :list/name ?n) (unless (?l :list/label ?q)))");
         let said = |checked: Checked| {
             checked
                 .diagnostics
@@ -2784,7 +2785,8 @@ mod tests {
                       (concept :b/o :the xyz.b/o :as text)";
         let counts = "(rule (deduce (?t :app.c/n ?n)) (?t :b/n ?n) (?t :b/m (count ?m)))";
         // Two rules, the second of which the compiler refuses.
-        let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
+        let refused =
+            "(select {:t ?t :n ?n} (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :app.c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
@@ -2915,7 +2917,7 @@ mod tests {
         for at in 0..50 {
             let select = check(
                 &analyzer,
-                &format!("(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = {at}))"),
+                &format!("(select [?t (max ?v)] (?t :c/v* ?v) (?v = {at}))"),
             );
             assert!(
                 select.refusals().next().is_none(),

@@ -83,8 +83,8 @@ async fn a_peers_report_facts_change_no_constrained_or_unless_select() -> Result
             vec![r#"(x:1 :t/name "A" :t/num 7)"#],
         ),
         (
-            r#"(select (?x :t/name ?a) (unless (?x :t/num 7)))"#,
-            vec![r#"(x:2 :t/name "C")"#],
+            r#"(select {:x ?x :a ?a} (?x :t/name ?a) (unless (?x :t/num 7)))"#,
+            vec![r#"{:x x:2 :a "C"}"#],
         ),
         (
             r#"(select (?x :t/name "A" :t/num ?n))"#,

@@ -192,8 +192,8 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
 #[dialog_common::test]
 async fn it_reports_the_select_a_select_repeats() -> Result<()> {
     let folded = [
-        "(select (?t :o/m (max ?v)) (?t :q/v* ?v))",
-        "(select (?t :o/again (max ?v)) (?t :q/v* ?v))",
+        "(select {:t ?t :m (max ?v)} (?t :q/v* ?v))",
+        "(select {:t ?t :again (max ?v)} (?t :q/v* ?v))",
     ];
     let plain = ["(select (?t :o/m ?v))", "(select (?t :o/again ?v))"];
     for [m, again] in [folded, plain] {
