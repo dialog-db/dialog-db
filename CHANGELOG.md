@@ -1237,6 +1237,33 @@ What this changes for you:
 Why: the rewrite took for an attribute only what names a relation, and passed
 over what names a collection.
 
+### A view refused over a stored rule says which one, and how to take it out
+
+[#2738](https://github.com/dialog-db/dialog-db/pull/2738), for [#2732](https://github.com/dialog-db/dialog-db/issues/2732).
+
+A view written by a new session doesn't take out the version it replaces: both
+are rules of the space, a page draws the later one, and a read of the relation
+as data is still answered by both. So a later view could be refused for closing
+a circle with a version whose text nobody has open any more, and the refusal
+named only the relations.
+
+What this changes for you:
+
+- `RuleError::Deepens` has a new field `by`, the stored rules the circle goes
+  through beside the one refused. It is empty where the rules written close it
+  among themselves. A match that names every field of the variant needs the new
+  one.
+- The message says that such a rule may be an earlier version of one you have
+  changed, and gives the `(uninstall rule:…)` that takes it out. The same
+  document with that line in it is accepted.
+- What is accepted and what is refused is unchanged.
+
+Why: an author can only act on a refusal that names what is in the way. The old
+version isn't taken out for them, since another app may have written it and may
+still answer by it.
+
+Nothing stored or synced changes, and nothing is rewritten.
+
 ### A rule may conclude or write one value that may be missing
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for
