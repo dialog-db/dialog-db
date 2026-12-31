@@ -22,28 +22,28 @@
 //!
 //! The parts stand in any order. A rule that has a `deduce` beside an
 //! `assert` or a `retract` is refused, and so is one that has none of the
-//! three. Several `deduce`s are as many rules, one a conclusion, each of
-//! the same conditions: `(rule (deduce A) (deduce B) C)` and the two rules
-//! `(rule (deduce A) C)` and `(rule (deduce B) C)` are stored as the same
-//! two. So `@name` names each of them, and what is asked of one definition
-//! is asked of each. A `deduce` of a fact of several relations is one of each:
-//! `(deduce (?item :grocery/urgent true :grocery/tag* "party"))` is `(deduce
-//! (?item :grocery/urgent true)) (deduce (?item :grocery/tag* "party"))`.
+//! three. Several `deduce`s are one rule that concludes several facts of the
+//! same conditions, and so is a `deduce` of a fact of several relations:
+//! `(rule (deduce (?item :grocery/urgent true)) (deduce (?item :grocery/tag*
+//! "party")) C)`, `(rule (deduce (?item :grocery/urgent true :grocery/tag*
+//! "party")) C)` and the map `(deduce {:when #{C} :assert #{…}})` of those two
+//! facts are stored as the same one.
 //!
 //! [`read`] gives the form every later phase reads of one that deduces,
-//! [`WHILE`], a word no author can write, ahead of the conclusion. [`Syntax`]
+//! [`WHILE`], a word no author can write, ahead of the conclusion, a fact or
+//! the set of several ([`conclusions`]). [`Syntax`]
 //! prints it as the `rule` it is ([`written`]). One that writes is read as it
 //! is written (`phase/expand/word/effect.rs`).
 
 #[cfg(feature = "repository")]
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::Error;
 // older-words: the form that this one replaced is refused here.
 use crate::form::{Form, Part};
 use crate::parse::Parsed;
-use crate::phase::expand::SEVERAL;
+use crate::phase::{members, set};
 use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::written::{Note, Path, Segment, Slot, Written};
 
@@ -53,7 +53,7 @@ pub(crate) const RULE: &str = "rule";
 /// What a rule concludes by, while its conditions hold.
 pub(crate) const DEDUCE: &str = "deduce";
 
-/// A rule of one conclusion as the later phases read it, and where each part of
+/// A rule as the later phases read it, and where each part of
 /// it was written: the way to it now, and in the form written.
 struct Read {
     form: Syntax,
@@ -141,29 +141,38 @@ fn deduced(part: &Syntax) -> Result<&Syntax, Error> {
 }
 
 /// `form` as the later phases read it, where it is a `(rule …)` that deduces;
-/// `None` for any other form. One of several conclusions is several forms
-/// ([`SEVERAL`]).
+/// `None` for any other form.
 pub(crate) fn read(form: &Syntax) -> Result<Option<Syntax>, Error> {
-    let mut rules = placed(form)?;
-    Ok(match rules.len() {
-        0 | 1 => rules.pop().map(|rule| rule.form),
-        _ => {
-            let forms = rules.into_iter().map(|rule| rule.form).collect();
-            Some(crate::phase::apply(SEVERAL, forms))
-        }
-    })
+    Ok(placed(form)?.map(|rule| rule.form))
 }
 
-/// The rules `form` is, each as [`read`] gives it, or `form` as it is where it
-/// is no rule that deduces, or one that is refused.
+/// Each fact that `head`, the first part of a [`WHILE`] form, concludes: the
+/// one it is, or those of the set.
+pub(crate) fn conclusions(head: &Syntax) -> Vec<&Syntax> {
+    members(head).unwrap_or_else(|| vec![head])
+}
+
+/// The rules about syntax `form` is, one a conclusion, or `form` as it is where
+/// it is no rule that deduces, or one that is refused. What a rule about syntax
+/// concludes is evaluated and is no stored fact, so each stands by itself.
 #[cfg(feature = "repository")]
 pub(crate) fn each(form: &Syntax) -> Vec<Cow<'_, Syntax>> {
-    match placed(form) {
-        Ok(rules) if !rules.is_empty() => {
-            (rules.into_iter().map(|rule| Cow::Owned(rule.form))).collect()
-        }
-        _ => vec![Cow::Borrowed(form)],
-    }
+    let Ok(Some(rule)) = read(form) else {
+        return vec![Cow::Borrowed(form)];
+    };
+    let items = rule.operand().map_or(&[][..], |operand| &operand.items);
+    let Some((head, after)) = items.split_first() else {
+        return vec![Cow::Owned(rule)];
+    };
+    let one = |head: &Syntax| {
+        let items = std::iter::once(head).chain(after).cloned().collect();
+        let one = crate::phase::apply(WHILE, items);
+        Cow::Owned(match form {
+            Syntax::Said(_, said) => Syntax::Said(Box::new(one), said.clone()),
+            _ => one,
+        })
+    };
+    conclusions(head).into_iter().map(one).collect()
 }
 
 /// `form` as [`read`] gives it, or as it is where it is no rule, or one
@@ -176,18 +185,17 @@ pub(crate) fn lenient(form: &Syntax) -> Cow<'_, Syntax> {
     }
 }
 
-/// The rules `form` is, one a conclusion: none where it is no `(rule …)`, or
-/// one that writes.
-fn placed(form: &Syntax) -> Result<Vec<Read>, Error> {
+/// The rule `form` is: `None` where it is no `(rule …)`, or one that writes.
+fn placed(form: &Syntax) -> Result<Option<Read>, Error> {
     if let Syntax::Said(inner, said) = form {
         let said = |read: Read| Read {
             form: Syntax::Said(Box::new(read.form), said.clone()),
             from: read.from,
         };
-        return Ok(placed(inner)?.into_iter().map(said).collect());
+        return Ok(placed(inner)?.map(said));
     }
     let Some(operand) = form.operand().filter(|_| form.applies() == Some(RULE)) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let Parts {
         deduced,
@@ -196,9 +204,9 @@ fn placed(form: &Syntax) -> Result<Vec<Read>, Error> {
         ..
     } = Parts::of(form, operand)?;
     let Some((_, head)) = deduced.first() else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    (deduced.iter()).try_for_each(|(_, head)| layered(head))?;
+    (deduced.iter()).try_for_each(|(_, head)| one_fact(head))?;
     if conditions.is_empty() {
         return Err(Error::Refused(format!(
             "{form} has no condition: a rule holds while something does. What always holds is \
@@ -206,13 +214,19 @@ fn placed(form: &Syntax) -> Result<Vec<Read>, Error> {
         )));
     }
     let after: Vec<Placed> = attributes.into_iter().chain(conditions).collect();
-    let rules = deduced.into_iter().flat_map(concluded);
-    Ok(rules.map(|head| applied(head, &after)).collect())
+    let concluded = deduced.into_iter().flat_map(concluded).collect();
+    Ok(Some(applied(concluded, &after)))
 }
 
-/// Refuses `head` where it names a layer beside several relations, which no
-/// fact does.
-fn layered(head: &Syntax) -> Result<(), Error> {
+/// Refuses `head` where it is a set, which holds facts and is none, and where
+/// it names a layer beside several relations, which no fact does.
+fn one_fact(head: &Syntax) -> Result<(), Error> {
+    if crate::phase::members(head).is_some() {
+        return Err(Error::Refused(format!(
+            "{head} is no fact a rule concludes: write a `(deduce …)` for each, `(deduce (?item \
+             :grocery/done true))`"
+        )));
+    }
     let facts = crate::phase::read::several(head).unwrap_or_default();
     let layer = |fact: &&Syntax| {
         let relation = fact.operand().and_then(|operand| operand.items.first());
@@ -250,14 +264,27 @@ fn concluded((was, head): Placed<'_>) -> Vec<Concluded> {
     facts.collect()
 }
 
-/// The rule of one conclusion, `head`, and the parts `after` it.
-fn applied((head, ways): Concluded, after: &[Placed<'_>]) -> Read {
-    let mut from: Vec<(Path, Path)> = (ways.into_iter())
-        .map(|(mut now, was)| {
-            now.insert(0, Segment::Item(0));
-            (now, was)
-        })
-        .collect();
+/// The rule of the conclusions `concluded` and the parts `after` them.
+fn applied(concluded: Vec<Concluded>, after: &[Placed<'_>]) -> Read {
+    let several = concluded.len() > 1;
+    let mut from: Vec<(Path, Path)> = Vec::new();
+    let mut facts = Vec::with_capacity(concluded.len());
+    for (at, (fact, ways)) in concluded.into_iter().enumerate() {
+        let mut to = vec![Segment::Item(0)];
+        to.extend(several.then_some(Segment::Value(at)));
+        from.extend(ways.into_iter().map(|(now, was)| {
+            let way = to.iter().cloned().chain(now).collect();
+            (way, was)
+        }));
+        facts.push(fact);
+    }
+    let head = match (facts.pop(), several) {
+        (Some(fact), false) => fact,
+        (last, _) => {
+            facts.extend(last);
+            set(facts)
+        }
+    };
     let mut items = vec![head];
     for (was, part) in after {
         from.push((vec![Segment::Item(items.len())], was.clone()));
@@ -270,47 +297,35 @@ fn applied((head, ways): Concluded, after: &[Placed<'_>]) -> Read {
 }
 
 /// Each `(rule …)` that deduces among the trees of `parsed` as the later phases
-/// read it: as many forms as it has conclusions, each with where its parts were
-/// written. One that is refused is left as it is: it is refused where forms are
-/// expanded.
+/// read it, with where its parts were written. One that is refused is left as
+/// it is: it is refused where forms are expanded.
 ///
 /// What is then said of the forms is said of the text again by what this gives.
 pub(crate) fn take(parsed: &mut Parsed) -> Taken {
-    let rules: Vec<Vec<Read>> = (parsed.trees.iter())
-        .map(|tree| placed(tree).unwrap_or_default())
-        .collect();
-    if rules.iter().all(Vec::is_empty) {
+    let mut from = Vec::with_capacity(parsed.trees.len());
+    for tree in &mut parsed.trees {
+        from.push(match placed(tree) {
+            Ok(Some(rule)) => {
+                *tree = rule.form;
+                rule.from
+            }
+            _ => Vec::new(),
+        });
+    }
+    if from.iter().all(Vec::is_empty) {
         return Taken::default();
     }
-    let mut forms = Vec::new();
-    let mut trees = Vec::new();
-    for (at, (tree, rules)) in std::mem::take(&mut parsed.trees)
-        .into_iter()
-        .zip(rules)
-        .enumerate()
-    {
-        if rules.is_empty() {
-            forms.push((at, Vec::new()));
-            trees.push(tree);
-        }
-        for rule in rules {
-            forms.push((at, rule.from));
-            trees.push(rule.form);
-        }
-    }
-    parsed.trees = trees;
-    let read = parsed.written.of_rules(&forms);
+    let read = parsed.written.of_rules(&from);
     let written = std::mem::replace(&mut parsed.written, read);
-    Taken { forms, written }
+    Taken { from, written }
 }
 
 /// What [`take`] did to the forms of a text.
 #[derive(Debug, Default)]
 pub(crate) struct Taken {
-    /// Of each form, the place in the text of the one it came of, and where each
-    /// part of it is now and was written: nothing for one that stands as it is.
-    /// Empty where every form does.
-    forms: Vec<(usize, Vec<(Path, Path)>)>,
+    /// Of each form, where each part of it is now and was written: nothing for
+    /// one that stands as it is. Empty where every form does.
+    from: Vec<Vec<(Path, Path)>>,
     /// What the text's own trees left out of it.
     written: Written,
 }
@@ -318,67 +333,38 @@ pub(crate) struct Taken {
 impl Taken {
     /// What the text's own trees left out of it, where a form was changed.
     pub(crate) fn written(self) -> Option<Written> {
-        (!self.forms.is_empty()).then_some(self.written)
-    }
-
-    /// The place in the text of the form that the one at `at` came of.
-    pub(crate) fn form(&self, at: usize) -> usize {
-        self.forms.get(at).map_or(at, |(from, _)| *from)
+        (!self.from.is_empty()).then_some(self.written)
     }
 
     /// The way in the text to the part that `path` is the way to in the forms.
     pub(crate) fn way(&self, path: &[Segment]) -> Path {
-        let Some((Segment::Item(at), within)) = path.split_first() else {
+        let Some((form @ Segment::Item(at), within)) = path.split_first() else {
             return path.to_vec();
         };
-        let Some((form, from)) = self.forms.get(*at) else {
-            return path.to_vec();
-        };
-        let mut way = vec![Segment::Item(*form)];
+        let from = self.from.get(*at).map_or(&[][..], Vec::as_slice);
         match from.iter().find(|(now, _)| within.starts_with(now)) {
-            Some((now, was)) => {
-                way.extend_from_slice(was);
-                way.extend_from_slice(&within[now.len()..]);
-            }
-            None => way.extend_from_slice(within),
-        }
-        way
-    }
-
-    /// The forms that came of the text's forms at `of`.
-    pub(crate) fn of(&self, of: &BTreeSet<usize>) -> BTreeSet<usize> {
-        match self.forms.is_empty() {
-            true => of.clone(),
-            false => (self.forms.iter().enumerate())
-                .filter(|(_, (from, _))| of.contains(from))
-                .map(|(at, _)| at)
+            Some((now, was)) => std::iter::once(form)
+                .chain(was)
+                .chain(&within[now.len()..])
+                .cloned()
                 .collect(),
+            None => path.to_vec(),
         }
-    }
-
-    /// The forms that stand with one of `refused`, of one rule of the text, and
-    /// are not refused themselves: a rule is refused whole.
-    pub(crate) fn beside(&self, refused: &BTreeSet<usize>) -> BTreeSet<usize> {
-        if self.forms.is_empty() {
-            return BTreeSet::new();
-        }
-        let of = refused.iter().map(|at| self.form(*at)).collect();
-        self.of(&of).difference(refused).copied().collect()
     }
 }
 
 impl Written {
-    /// What this says of the forms that [`take`] made of a text's, each by the
-    /// place of the one it came of and where its parts are now and were.
-    fn of_rules(&self, forms: &[(usize, Vec<(Path, Path)>)]) -> Written {
+    /// What this says of the forms that [`take`] made of a text's, each by where
+    /// its parts are now and were.
+    fn of_rules(&self, forms: &[Vec<(Path, Path)>]) -> Written {
         let mut notes = BTreeMap::new();
-        for (at, (form, from)) in forms.iter().enumerate() {
-            let root = vec![Segment::Item(*form)];
+        for (at, from) in forms.iter().enumerate() {
+            let root = vec![Segment::Item(at)];
             let theirs = (self.notes.range(root.clone()..))
                 .take_while(|(path, _)| path.starts_with(&root))
                 .map(|(path, note)| (&path[1..], note));
             let mut keep = |way: &[Segment], within: &[Segment], note: Note| {
-                let mut path = vec![Segment::Item(at)];
+                let mut path = root.clone();
                 path.extend_from_slice(way);
                 path.extend_from_slice(within);
                 notes.insert(path, note);
@@ -390,8 +376,13 @@ impl Written {
                     keep(path, &[], note.clone());
                 } else if path.is_empty() {
                     let mut note = note.clone();
-                    let parts = from.iter().filter(|(now, _)| now.len() == 1).count();
-                    note.order = (0..parts).map(|at| Slot::Item { at, of: None }).collect();
+                    // The conclusions are one part.
+                    let after = from.iter().filter(
+                        |(now, _)| matches!(now.as_slice(), [Segment::Item(at)] if *at > 0),
+                    );
+                    note.order = (0..=after.count())
+                        .map(|at| Slot::Item { at, of: None })
+                        .collect();
                     keep(path, &[], note);
                 } else {
                     for (now, was) in from.iter().filter(|(_, was)| path.starts_with(was)) {
@@ -402,7 +393,7 @@ impl Written {
         }
         Written {
             notes,
-            made: forms.iter().map(|(form, _)| self.form_of(*form)).collect(),
+            made: (0..forms.len()).map(|form| self.form_of(form)).collect(),
             trailing: self.trailing.clone(),
             end: self.end,
             commas: self.commas.clone(),
@@ -423,16 +414,16 @@ pub(crate) fn premised(operand: &Parameters) -> Error {
     )
 }
 
-/// The `(rule (deduce HEAD) condition…)` that says `form`, one [`read`] gave or
+/// The `(rule (deduce FACT)… condition…)` that says `form`, one [`read`] gave or
 /// a word of Dialog's own made. `None` where `form` is none.
 pub(crate) fn written(form: &Syntax) -> Option<Form> {
     let operand = form.operand().filter(|_| form.applies() == Some(WHILE))?;
     let (head, after) = operand.items.split_first()?;
-    let deduced = Form::Application(
-        Box::new(Form::symbol(DEDUCE)),
-        vec![Part::Bare(head.form())],
-    );
-    let parts = std::iter::once(deduced).chain(after.iter().map(Syntax::form));
+    let deduced = conclusions(head).into_iter().map(|fact| {
+        let fact = vec![Part::Bare(fact.form())];
+        Form::Application(Box::new(Form::symbol(DEDUCE)), fact)
+    });
+    let parts = deduced.chain(after.iter().map(Syntax::form));
     let parts = parts.map(Part::Bare).collect();
     Some(Form::Application(Box::new(Form::symbol(RULE)), parts))
 }

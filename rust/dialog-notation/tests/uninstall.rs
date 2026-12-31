@@ -441,8 +441,8 @@ on_both!(
 
 /// A document's forms are expanded by the rules about syntax that stand at its
 /// end: not by one it uninstalls, wherever the form is, and by the one it writes
-/// in its place. One it writes and then uninstalls is out of force, stored
-/// before or not, and one it uninstalls and writes again stands.
+/// in its place. One it writes and uninstalls stands, in either order, stored
+/// before or not.
 async fn expands_by_what_stands<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.apply(CLAIMS).await?;
     let old = desk.install(MACRO).await?.remove(0);
@@ -461,18 +461,20 @@ async fn expands_by_what_stands<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.rows(logged).await?, ["(item:1 :x/log \"welcome\")"]);
     assert!(!desk.in_force(&old).await?);
 
-    // Written and then uninstalled, out of force before and then in force.
     for before in ["", MACRO] {
-        desk.apply(before).await?;
-        desk.apply(&format!("{MACRO} {gone}")).await?;
-        assert!(!desk.in_force(&old).await?, "{before}");
-        assert_eq!(desk.stored(&old).await?, ["dialog.rule/source"]);
+        for text in [
+            format!("{MACRO} {gone}"),
+            format!("{gone} {MACRO}"),
+            format!("{MACRO} {gone} {MACRO}"),
+        ] {
+            desk.apply(before).await?;
+            desk.apply(&text).await?;
+            assert!(desk.in_force(&old).await?, "{before}: {text}");
+            desk.apply(&gone).await?;
+            assert!(!desk.in_force(&old).await?, "{before}: {text}");
+            assert_eq!(desk.stored(&old).await?, ["dialog.rule/source"]);
+        }
     }
-    // Uninstalled between two writings, it stands.
-    desk.apply(&format!("{MACRO} {gone} {MACRO}")).await?;
-    assert!(desk.in_force(&old).await?);
-    desk.apply(&format!("{gone} {MACRO}")).await?;
-    assert!(desk.in_force(&old).await?);
     Ok(())
 }
 on_both!(

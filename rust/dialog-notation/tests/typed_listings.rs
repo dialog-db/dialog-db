@@ -99,7 +99,9 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
             &format!("(rule (deduce (?t :out/done* ?v)) {read})"),
             "(concept :k/v :the xyz.k/v :as {:v any})",
             &format!("(rule (deduce (?t :k/v* {{:v ?v}})) {read})"),
-            &format!("(rule {read} @name :app/e (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"),
+            &format!(
+                "(rule {read} @name :app/e (unless (?t :c/one* ?v)) (assert (?t :c/one* ?v)))"
+            ),
         ])
         .await?;
         for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {

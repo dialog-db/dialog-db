@@ -152,23 +152,18 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
                   :description "Something on the list."})"#
         )
     );
-    // One that writes its relation in full expands to two forms: the
-    // claim of it, its members the variables its body binds, and the
-    // `deduce`.
+    // A concept is declared apart: a rule expands to its `deduce` alone,
+    // whatever its head names.
     let full = concludes(&one(
-        "(rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))",
+        "(rule (deduce (?item :demo-grocery/entry {:name ?name})) (?item :grocery/name ?name))",
     ))?;
-    let [claim, deduce] = full.forms().try_into().expect("two forms");
-    assert_eq!(
-        claim,
-        one("(concept :demo.grocery/entry :the demo.grocery/entry :as {:name ?name})")
-    );
+    let [deduce] = full.forms().try_into().expect("one form");
     assert_eq!(
         deduce,
         core_form(
             r#"(deduce {:when #{(?item :grocery/name ?name)}
-                        :assert #{(?item :demo.grocery/entry {:name ?name})}
-                        :name :demo.grocery/entry})"#
+                        :assert #{(?item :demo-grocery/entry {:name ?name})}
+                        :name :demo-grocery/entry})"#
         )
     );
 
@@ -292,13 +287,11 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                   :description "Something on the list."})"#
         )]
     );
-    // A concept of a relation written in full stands for two forms, the
-    // claim and the `deduce`, in one step: `(unless …)` is a premise of
-    // the core form, and no rule takes it.
+    // `(unless …)` is a premise of the core form, and no rule takes it.
     assert_eq!(
         chain(
             prelude,
-            &one(r#"(rule (deduce (?item :demo.grocery/open {:name ?name}))
+            &one(r#"(rule (deduce (?item :grocery/open {:name ?name}))
                       (?item :grocery/name ?name)
                       (unless (?item :grocery/done true))
                       (unless (?name = "milk")))"#)
@@ -306,12 +299,11 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
         [step(
             "deduce",
             vec![],
-            r#"[(concept :demo.grocery/open :the demo.grocery/open :as {:name ?name})
-                        (deduce {:when   #{(?item :grocery/name ?name)
+            r#"(deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (unless (?name = "milk"))}
-                                 :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open})]"#
+                                 :assert #{(?item :grocery/open {:name ?name})}
+                                 :name   :grocery/open})"#
         ),]
     );
     Ok(())
@@ -333,7 +325,7 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
             &["rule"][..],
         ),
         (
-            "(rule (deduce (?i :a.b/x {:n ?n})) (?i :a.b/y ?n))",
+            "(rule (deduce (?i :b/x {:n ?n})) (?i :a.b/y ?n))",
             &["rule", "deduce"],
         ),
     ] {
@@ -344,7 +336,7 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
         assert_eq!(taken, steps, "{written}");
     }
     for written in [
-        "(deduce {:when #{(?i :a.b/y ?n)} :assert #{(?i :a.b/x ?n)}})",
+        "(deduce {:when #{(?i :a.b/y ?n)} :assert #{(?i :b/x ?n)}})",
         "(assert (item:1 :a.b/done true))",
         "(retract (item:1 :a.b/done true))",
         "(unless (?i :a.b/done true))",
@@ -614,7 +606,7 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
             .collect())
     };
     let the = refused(
-        "(rule (deduce (?item :grocery/entry {:name ?name})) :the :demo.grocery/entry
+        "(rule (deduce (?item :grocery/entry {:name ?name})) :the :demo-grocery/entry
            (?item :grocery/name ?name))",
     )?;
     assert!(
@@ -1279,13 +1271,12 @@ fn it_refuses_an_attribute_whose_domain_has_no_dot() -> Result<()> {
     Ok(())
 }
 
-/// A concept's relation is the claim declared for it, or written in
-/// full in its head, or, where no claim declares its name, the claim it
-/// infers (`tests/inferred.rs`). One whose record no claim of its name
-/// has is refused, naming the relation and saying what to write. A
-/// concept says no `:the`.
+/// What a rule concludes is a relation a concept declares. One whose
+/// record no concept of its name has is refused, naming the relation and
+/// saying what to write, and so is the attribute's name in full. A rule
+/// says no `:the`.
 #[dialog_common::test]
-async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<()> {
+async fn it_takes_a_rules_relation_from_the_concept_declared() -> Result<()> {
     let concept = "(rule (deduce (?item :grocery/entry {:name ?name}))
        (?item :grocery/name ?name))";
     let refused = refusals(concept)?;
@@ -1307,34 +1298,39 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)]
             if message.contains("`:grocery/entry`")
-                && message.contains("declare a concept for it")
-                && message.contains("write the relation in full")),
+                && message.contains("declare a concept for it")),
         "{refused:?}"
     );
     let said = refusals(
-        "(rule (deduce (?item :grocery/entry {:name ?name})) :the :demo.grocery/entry
+        "(rule (deduce (?item :grocery/entry {:name ?name})) :the :demo-grocery/entry
            (?item :grocery/name ?name))",
     )?;
     assert!(
         matches!(said.as_slice(), [Error::Refused(message)] if message.contains("says `:the`")),
         "{said:?}"
     );
-    // Written in full, the relation is the attribute, and a read of it
-    // is answered the record.
+    let full = refusals(
+        "(concept :grocery/entry :the demo.grocery/entry :as {:name text})
+         (rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))",
+    )?;
+    assert!(
+        matches!(full.as_slice(), [Error::ClaimlessConcept(_, name, _)] if name == "demo.grocery/entry"),
+        "{full:?}"
+    );
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))
+            r#"(concept :demo-grocery/entry :the demo.grocery/entry :as {:name any}) (rule (deduce (?item :demo-grocery/entry {:name ?name})) (?item :grocery/name ?name))
                (assert (item:1 :grocery/name "milk"))"#,
         )
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?i :demo.grocery/entry {:name ?n}))")
+            .submit("(select (?i :demo-grocery/entry {:name ?n}))")
             .await?
             .0,
-        [r#"(item:1 :demo.grocery/entry {:name "milk"})"#]
+        [r#"(item:1 :demo-grocery/entry {:name "milk"})"#]
     );
     Ok(())
 }
@@ -1396,77 +1392,16 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
         .collect())
 }
 
-/// The signatures of the claims of `name` the forms of `text` declare.
-fn signatures(text: &str, name: &str) -> Result<Vec<String>> {
-    let mut relations = Relations::new();
-    let refused = phase::declare(&forms(text)?, &mut relations);
-    anyhow::ensure!(refused.is_empty(), "{refused:?}");
-    Ok(relations
-        .claims(name)
-        .iter()
-        .map(|claim| claim.signature())
-        .collect())
-}
-
-/// A concept that reads a concept written below it declares one claim,
-/// the shape of its head whatever the one below reads, and a read of it is
-/// not refused as fitting several: a relation's claim is its name, not the
-/// type each pass inferred for it. So for a chain of three written in reverse.
-#[dialog_common::test]
-async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result<()> {
-    let pair = r#"
-      (rule (deduce (?l :demo.a/listing {:title ?t})) (?l :demo.b/entry {:title ?t}))
-      (rule (deduce (?e :demo.b/entry {:title ?t})) (?e :grocery/name ?t))"#;
-    let refused = refusals(&format!(
-        "{pair}\n(select (?l :demo.a/listing {{:title ?t}}))"
-    ))?;
-    assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(
-        signatures(&format!("{GROCERY}\n{pair}"), "demo.a/listing")?,
-        ["(:demo.a/listing {:title any})"]
-    );
-
-    let chain = r#"
-      (rule (deduce (?x :demo.c/top {:title ?t})) (?x :demo.b/middle {:title ?t}))
-      (rule (deduce (?x :demo.b/middle {:title ?t})) (?x :demo.a/bottom {:title ?t}))
-      (rule (deduce (?e :demo.a/bottom {:title ?t})) (?e :grocery/name ?t))"#;
-    let refused = refusals(&format!("{chain}\n(select (?x :demo.c/top {{:title ?t}}))"))?;
-    assert!(refused.is_empty(), "{refused:?}");
-    for name in ["demo.c/top", "demo.b/middle", "demo.a/bottom"] {
-        assert_eq!(
-            signatures(&format!("{GROCERY}\n{chain}"), name)?,
-            [format!("(:{name} {{:title any}})")]
-        );
-    }
-
-    // Written in reverse and run, the top of the chain is answered.
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(GROCERY).await?;
-    notebook
-        .submit(&format!(
-            "{chain}\n(assert (item:1 :grocery/name \"milk\"))"
-        ))
-        .await?;
-    assert_eq!(
-        notebook
-            .submit("(select (?x :demo.c/top {:title ?t}))")
-            .await?
-            .0,
-        [r#"(item:1 :demo.c/top {:title "milk"})"#]
-    );
-    Ok(())
-}
-
 /// A concept checked again, edited so that a member is of another type,
 /// by the analyzer that checked it before: neither definition is judged by
 /// the type the other gives the member, whichever is first, and a read of the
 /// concept fits both.
 #[dialog_common::test]
 fn it_takes_a_concept_edited_so_that_a_member_is_of_another_type() -> Result<()> {
-    let name = "(rule (deduce (?e :demo.b/entry {:v ?v})) (?e :grocery/name ?v))
-         (select (?e :demo.b/entry {:v ?v}))";
-    let done = "(rule (deduce (?e :demo.b/entry {:v ?v})) (?e :grocery/done ?v))
-         (select (?e :demo.b/entry {:v ?v}))";
+    let name = "(concept :b/entry :the demo.b/entry :as {:v any}) (rule (deduce (?e :b/entry {:v ?v})) (?e :grocery/name ?v))
+         (select (?e :b/entry {:v ?v}))";
+    let done = "(concept :b/entry :the demo.b/entry :as {:v any}) (rule (deduce (?e :b/entry {:v ?v})) (?e :grocery/done ?v))
+         (select (?e :b/entry {:v ?v}))";
     for turns in [[name, done, name], [done, name, done]] {
         let refused = refusals_in_turn(&turns)?;
         assert!(refused.iter().all(Vec::is_empty), "{turns:?}: {refused:?}");
@@ -1708,7 +1643,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .join("\n");
     let checked = dialog_notation::compiler::check_forms(
         &analyzer,
-        &format!("{claims}\n(rule (deduce (?x :app.my/q ?y)) (?x :grocery/name ?y) (nope ?x))"),
+        &format!("{claims}\n(view/html (?x :my/q [:p ?y]) (?x :grocery/name ?y) (nope ?x))"),
     );
     analyzer.applied(&checked);
     assert!(
@@ -1716,13 +1651,13 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         "{:?}",
         checked.diagnostics()
     );
-    let read = check(&analyzer, "(select (?x :app.my/q ?y))");
+    let read = check(&analyzer, "(select (?x :my/q ?y))");
     let refused: Vec<Error> = read
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
         .collect();
     assert!(
-        matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":app.my/q"),
+        matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":my/q"),
         "{refused:?}"
     );
     Ok(())

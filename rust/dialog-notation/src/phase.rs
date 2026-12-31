@@ -59,6 +59,7 @@ pub(crate) mod blank;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+pub(crate) mod marked;
 pub(crate) mod negated;
 pub mod optional;
 pub(crate) mod place;
@@ -412,6 +413,21 @@ pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax>
     }
 }
 
+/// Whether `tree` is a symbol as a value: a name after a quote or a backtick,
+/// `'foo/bar`, or a variable or a blank after a quote, which is itself there.
+pub(crate) fn is_symbol(tree: &Syntax) -> bool {
+    match wrapped(tree, crate::primitive::QUOTE) {
+        Some(held) => matches!(
+            held,
+            Syntax::Reference(_) | Syntax::Variable(_) | Syntax::Blank
+        ),
+        None => matches!(
+            wrapped(tree, crate::primitive::QUASIQUOTE),
+            Some(Syntax::Reference(_))
+        ),
+    }
+}
+
 /// Whether `tree` is a form as data, after a quote or a backtick: what is in
 /// it is not said of anything.
 pub(crate) fn is_data(tree: &Syntax) -> bool {
@@ -443,10 +459,13 @@ pub(crate) fn under_key(written: &Syntax) -> (bool, &Syntax) {
         Some(inner) => (true, inner),
         None => (false, written),
     };
-    match wrapped(held, "quote").filter(|quoted| option(quoted).is_some()) {
-        Some(quoted) => (may_be_absent, quoted),
-        None => (may_be_absent, held),
-    }
+    (may_be_absent, quoted_option(held).unwrap_or(held))
+}
+
+/// The form `(option x)` that `'(option x)` says in a pattern, wherever it
+/// stands there: with no quote it is the mark.
+pub(crate) fn quoted_option(written: &Syntax) -> Option<&Syntax> {
+    wrapped(written, "quote").filter(|quoted| option(quoted).is_some())
 }
 
 /// The type word and the term of a typed term, `(text ?x)`, as the engine
