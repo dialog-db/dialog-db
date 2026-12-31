@@ -1,0 +1,23 @@
+view!:
+  this: note
+  show:
+    directory: |
+      <ul><li subject={this}><b>{title}</b><span>{body}</span></li></ul>
+concept!: &space-home
+  this: space:home
+  description: "The space home page, keyed by the repository's own subject DID."
+  with:
+    subject:
+      description: "The repository's subject DID."
+      the: dialog.replica/subject
+      as: entity
+
+view!:
+  this: space:home
+  show:
+    ui: |
+      <tonk-display model=note />
+
+name!:
+  this: id:tonk/space
+  entity: space:home
