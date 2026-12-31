@@ -1999,17 +1999,17 @@ pub(crate) fn rule_of(
         // A retract by pattern among a rule's heads, one a field: with `_`
         // as its entity it stands with no other field (see [`by_pattern`]).
         if kind == Kind::Induce
+            && heads.len() > 1
             && heads
                 .iter()
                 .any(|head| head.retract && patterned(&head.read))
+            && heads.iter().any(|head| head.read.entity == Term::Blank)
         {
-            if heads.len() > 1 && heads.iter().any(|head| head.read.entity == Term::Blank) {
-                return Err(Error::Refused(format!(
-                    "{form} retracts with `_` as its entity and names more than one field, and \
-                     whether it takes each field of every entity or the fields of the entities \
-                     holding all of them is not decided: retract each field on its own"
-                )));
-            }
+            return Err(Error::Refused(format!(
+                "{form} retracts with `_` as its entity and names more than one field, and \
+                 whether it takes each field of every entity or the fields of the entities \
+                 holding all of them is not decided: retract each field on its own"
+            )));
         }
         return heads
             .iter()

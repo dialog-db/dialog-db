@@ -449,30 +449,15 @@ fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
     let value = |at: usize| core.assert[at].written(&[Segment::Item(1)]);
     let starred = several.starred.into_iter().filter_map(|(at, hole)| {
         let (_, relation, _) = parts(at)?;
-        let error = Error::SeveralWritten(relation.to_string(), star(relation), hole);
+        let error = Error::SeveralWritten(relation.to_string(), hole);
         Some((value(at), error))
     });
     let constants = several.constants.into_iter().filter_map(|(before, at)| {
         let ((_, relation, one), (_, _, two)) = (parts(before)?, parts(at)?);
-        let error = Error::TwoWritten(
-            relation.to_string(),
-            star(relation),
-            one.to_string(),
-            two.to_string(),
-        );
+        let error = Error::TwoWritten(relation.to_string(), one.to_string(), two.to_string());
         Some((value(at), error))
     });
     starred.chain(constants).collect()
-}
-
-/// `relation` as it is named for every value: `:grocery/tag*`, and of a
-/// command `:grocery/add*!`.
-fn star(relation: &Syntax) -> String {
-    let name = relation.to_string();
-    match name.strip_suffix('!') {
-        Some(name) => format!("{name}*!"),
-        None => format!("{name}*"),
-    }
 }
 
 /// What is wrong with the parts of `core` taken together, each of its

@@ -138,8 +138,9 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
     ] {
         let refused = refusal(rule)?;
         assert!(
-            matches!(&refused, Some((Error::SeveralWritten(one, many, of), at))
-                if one == name && many == starred && of == hole && at == part),
+            matches!(&refused, Some((error @ Error::SeveralWritten(one, of), at))
+                if one == name && of == hole && at == part
+                        && error.to_string().contains(&format!("write {starred} to keep"))),
             "{rule}: {refused:?}"
         );
         // Written as the message says, it is taken.
@@ -165,8 +166,8 @@ fn it_refuses_two_constants_written_as_one_value() -> Result<()> {
             let rule = format!("(rule {facts} {when})");
             let refused = refusal(&rule)?;
             assert!(
-                matches!(&refused, Some((Error::TwoWritten(one, many, x, y), at))
-                    if one == ":o/t" && many == ":o/t*" && x == "\"x\"" && y == "\"y\""
+                matches!(&refused, Some((error @ Error::TwoWritten(one, x, y), at))
+                    if one == ":o/t" && error.to_string().contains("write :o/t* in both") && x == "\"x\"" && y == "\"y\""
                         && at == "\"y\""),
                 "{rule}: {refused:?}"
             );

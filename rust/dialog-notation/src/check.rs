@@ -1077,7 +1077,6 @@ impl At {
                         if let Some(one) = held.one.filter(|one| **one != fact.is) {
                             let error = Error::TwoWritten(
                                 format!("{}{sent}", name()),
-                                format!("{}*{sent}", name()),
                                 crate::compile::written(one).to_string(),
                                 crate::compile::written(&fact.is).to_string(),
                             );

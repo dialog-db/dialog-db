@@ -137,7 +137,7 @@ async fn it_refuses_two_values_where_one_is_kept() -> Result<()> {
     ] {
         let (rows, refused, _) = after(text).await?;
         assert!(
-            matches!(&refused, Some(Error::TwoWritten(of, _, one, two))
+            matches!(&refused, Some(Error::TwoWritten(of, one, two))
                 if of == name && one.contains("\"x\"") && two.contains("\"z\"")),
             "{text}: {refused:?}"
         );
