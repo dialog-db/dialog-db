@@ -3384,10 +3384,9 @@ async fn without_deduced_retractions(
 /// back. The assertion stays with it, since under cardinality one it also
 /// replaces what the layer held. A second retraction finds nothing again,
 /// and neither does one after another value took the place of `is`.
-fn without_unsaid(cell: Vec<Change>, is: &Value) -> Vec<Change> {
+fn without_unsaid(mut cell: Vec<Change>, is: &Value) -> Vec<Change> {
     let mut said = false;
-    let mut kept = cell;
-    kept.retain(|change| match change {
+    cell.retain(|change| match change {
         Change::Retract(value) if value == is => take(&mut said),
         Change::Assert(value, _) | Change::AssertThrough(value, _) if value == is => {
             said = true;
@@ -3399,7 +3398,7 @@ fn without_unsaid(cell: Vec<Change>, is: &Value) -> Vec<Change> {
         }
         Change::Assert(..) | Change::Retract(_) | Change::RetractThrough(..) => true,
     });
-    kept
+    cell
 }
 
 /// Whether the durable layer `layer` of `composite` stores `the` of `of` as
