@@ -133,6 +133,18 @@ impl Page {
         Ok(self.log.render())
     }
 
+    /// Poll once, and say whether that failed. A frame it gives is applied, as
+    /// a host does: a poll that reads on without the block that failed gives
+    /// one, and the next says only what changed since.
+    async fn fails(&mut self, env: &Failing<Env>) -> Result<bool> {
+        let polled = self.leveled.poll(env).await;
+        let failed = polled.is_err();
+        if let Ok(frame) = polled {
+            self.draw(frame)?;
+        }
+        Ok(failed)
+    }
+
     /// What the origin wrote since, read at the head.
     async fn pull(&self, written: &Written) -> Result<()> {
         let origin = &written.origin;
@@ -174,7 +186,7 @@ async fn it_says_after_a_failed_poll_what_that_poll_had_read() -> Result<()> {
         let mut page = written.page().await?;
         let env = Failing::new(page.reader.clone());
         env.fail(block);
-        failed += usize::from(page.leveled.poll(&env).await.is_err());
+        failed += usize::from(page.fails(&env).await?);
         env.heal();
         let frame = page.leveled.poll(&env).await?;
         assert_eq!(page.draw(frame)?, whole);
@@ -200,7 +212,7 @@ async fn it_says_after_a_failed_poll_what_that_poll_had_read() -> Result<()> {
         page.pull(&written).await?;
         let env = Failing::new(page.reader.clone());
         env.fail(block);
-        failed += usize::from(page.leveled.poll(&env).await.is_err());
+        failed += usize::from(page.fails(&env).await?);
         env.heal();
         let frame = page.leveled.poll(&env).await?;
         assert_eq!(page.draw(frame)?, whole);
