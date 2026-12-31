@@ -207,7 +207,7 @@ async fn merged(premises: Vec<Premise>, rules: RuleRegistry, seed: Match) -> Res
     let source = TestEnv::new(&branch, &operator, rules);
     let plan = Planner::from(premises).plan(&seed.environment())?;
     assert_eq!(plan.merge_variable().as_deref(), Some("this"));
-    assert!(plan.scans_balanced_for(&seed, &source).await);
+    assert!(plan.scans_balanced_for(&seed, &source).await?);
     Ok(Selection::try_vec(plan.evaluate(seed.seed(), &source)).await?)
 }
 
@@ -815,7 +815,7 @@ async fn it_merges_on_a_number_stored_as_several_types() -> Result<()> {
         for premises in [vec![whole.clone(), float.clone()], vec![float, whole]] {
             let plan = Planner::from(premises.clone()).plan(&Match::new().environment())?;
             assert_eq!(plan.merge_variable().as_deref(), Some("number"));
-            assert!(plan.scans_balanced_for(&Match::new(), &source).await);
+            assert!(plan.scans_balanced_for(&Match::new(), &source).await?);
             let rows = plan.evaluate(Match::new().seed(), &source);
             let rows = Selection::try_vec(rows).await?;
             assert_eq!(rows.len(), expected, "{premises:?}: {rows:?}");

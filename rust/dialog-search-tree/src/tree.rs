@@ -25,8 +25,9 @@ use crate::{
 use dialog_capability::{Provider, Subject};
 
 /// A node on a range estimate's edge path, with the range's bound on each
-/// side it cuts through (`None` where the range runs past the node's edge).
-type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>);
+/// side it cuts through (`None` where the range runs past the node's edge) and
+/// the scale its parent gives.
+type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>, u64);
 
 /// Where a run of look-ups is in a stored tree: the leaf the last search ended
 /// in, with the path to it.
@@ -463,14 +464,14 @@ where
         // node's whole extent on it counts.
         // A level holds one node while both edges run through it, and two
         // from where they part.
-        let mut level: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
+        let mut level: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper), u64::MAX)];
         let mut total = 0u64;
-        while let Some((hash, lower, upper)) = level.pop() {
+        while let Some((hash, lower, upper, _)) = level.pop() {
             let mut next = Vec::new();
             let other = level.pop();
             let node = match &other {
                 None => self.reading.node(storage, &hash).await?,
-                Some((beside, from, to)) => {
+                Some((beside, from, to, _)) => {
                     let (node, beside) = try_join(
                         self.reading.node(storage, &hash),
                         self.reading.node(storage, beside),
@@ -493,6 +494,46 @@ where
     /// Nothing is read of it yet.
     pub fn range_extent(&self, lower: Vec<u8>, upper: Vec<u8>) -> RangeExtent {
         RangeExtent::new(self.stored_root(), self.reading.clone(), lower, upper)
+    }
+
+    /// At most how many entries fall in the key range `[lower, upper)`, told
+    /// from the nodes this replica holds: an estimate as
+    /// [`range_estimate`](Self::range_estimate) makes it, where a node on an
+    /// edge that is not held counts whole, by the scale its parent gives.
+    ///
+    /// Nothing is fetched, so nothing is waited for. `None` where not even
+    /// the root is held.
+    pub async fn range_at_most<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        storage: &Env,
+    ) -> Result<Option<u64>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return Ok(Some(0));
+        };
+        let mut reading = self.reading.clone();
+        reading.local = true;
+        let Ok(node) = reading.node(storage, root).await else {
+            return Ok(None);
+        };
+        let mut cuts = Vec::new();
+        let mut total = Self::estimate_node(&node, (Some(lower), Some(upper)), &mut cuts)?;
+        while let Some((hash, lower, upper, scale)) = cuts.pop() {
+            // A node that is not held is an error to a local read, and of one
+            // that cannot be read no more is known.
+            let counted = match reading.node(storage, &hash).await {
+                Ok(node) => Self::estimate_node(&node, (lower, upper), &mut cuts)?,
+                Err(_) => scale,
+            };
+            total = total.saturating_add(counted);
+        }
+        Ok(Some(total))
     }
 
     /// How many entries of `node` between `lower` and `upper` can be told
@@ -529,10 +570,11 @@ where
         for at in start..end {
             let cut_lower = if at == start { lower } else { None };
             let cut_upper = if at + 1 == end { upper } else { None };
+            let scale = index.scale_at(at)?.estimate();
             if cut_lower.is_none() && cut_upper.is_none() {
-                total = total.saturating_add(index.scale_at(at)?.estimate());
+                total = total.saturating_add(scale);
             } else {
-                next.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
+                next.push((index.hash_at(at)?.clone(), cut_lower, cut_upper, scale));
             }
         }
         Ok(total)
@@ -1320,6 +1362,45 @@ mod tests {
                 .await?
                 .expect("a populated tree estimates");
             assert_eq!(straddling, 40, "forty keys from {start} count as forty");
+        }
+        Ok(())
+    }
+
+    /// What a replica that lacks the leaves says of a range is no less than
+    /// what is in it, and with the leaves it is the estimate.
+    #[dialog_common::test]
+    async fn it_says_at_most_how_many_from_what_is_held() -> Result<()> {
+        let (storage, indexes, nothing) = (Blocks::new(), Blocks::new(), Blocks::new());
+        let mut delta = Delta::zero();
+
+        const COUNT: u32 = 2_000;
+        let mut tree = PersistentTree::<[u8; 4], Vec<u8>>::empty_in(crate::helpers::test_subject());
+        assert_eq!(tree.range_at_most(&[0], &[1], &nothing).await?, Some(0));
+        let mut edit = tree.edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        tree = edit.persist(&mut delta)?;
+        for (_, node) in delta.flush() {
+            let block = node.buffer().expect("a node built from its block has one");
+            if node.as_segment().is_err() {
+                indexes.store(block.clone());
+            }
+            storage.store(block.clone());
+        }
+
+        for start in (0..COUNT - 40).step_by(97) {
+            let (lower, upper) = (start.to_be_bytes(), (start + 40).to_be_bytes());
+            let held = tree.range_at_most(&lower, &upper, &storage).await?;
+            assert_eq!(held, Some(40), "from {start}, all held");
+            let most = tree.range_at_most(&lower, &upper, &indexes).await?;
+            assert!(
+                most.is_some_and(|most| (40..u64::from(COUNT)).contains(&most)),
+                "from {start}, no leaf held: {most:?}"
+            );
+            assert_eq!(tree.range_at_most(&lower, &upper, &nothing).await?, None);
         }
         Ok(())
     }
