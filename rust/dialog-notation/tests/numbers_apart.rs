@@ -133,7 +133,7 @@ async fn it_meets_numbers_as_stored_whatever_type_they_are_written_into() -> Res
                 let mut premises: Vec<String> = makes.iter().map(|p| p.to_string()).collect();
                 // Nothing says which `?b` is beside an option of `any`, but
                 // what a count is made of.
-                if read.contains("option") && makes[0].contains("count") {
+                if read.contains("option") && makes.iter().any(|makes| makes.contains("count")) {
                     premises.push("(?b :b/word _)".into());
                 }
                 premises.push(read);

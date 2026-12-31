@@ -286,6 +286,27 @@ fn it_has_one_value_for_a_tie_in_a_gather() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A variable that is named once in a gather is `_` there, and then an `=` and
+/// a formula in it are said as they would be with the `_`: the value read back
+/// has the same one.
+#[dialog_common::test]
+fn it_has_one_value_for_what_a_gather_names_once() -> anyhow::Result<()> {
+    for beside in [
+        "(?9 dialog/= [?2 1])",
+        "([?2 1] dialog/= ?9)",
+        "(_ dialog/= [?2 1])",
+        "(?9 dialog/= {:n ?2})",
+        "({:of ?2 :with 1} dialog/math-sum ?9)",
+    ] {
+        let read = read("list", "?0", "?2");
+        let when = format!("({{:of ?2 :per [?0] :when #{{{read} {beside}}}}} dialog/count ?1)");
+        let one = definition(&over(&when, "?1")).canonical()?;
+        assert_eq!(Definition::read(&one)?.canonical()?, one, "{beside}");
+        Definition::read_canonical(&one)?;
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 fn it_refuses_a_gather_in_an_unless() {
     let count = format!(

@@ -71,6 +71,7 @@ use crate::phase::primitive::Definition;
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
 use crate::supplied::stored::{stored_form, tidy};
+use crate::supplied::ungathered::ungathered;
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::view::shape::is_view;
@@ -885,6 +886,8 @@ async fn competing<S: Read<E>, E: Reader>(
                 let bodies = store.read(source, &[], env).await.ok()?.rows;
                 let mut shown = (bodies.iter())
                     .filter_map(|fact| stored_form(&rule, &fact.is).ok())
+                    // What it counts stands in its head, as an author has it.
+                    .map(|form| ungathered(&form).unwrap_or(form))
                     .filter_map(|form| Definition::read(&form).ok());
                 shown.next().map(tidy).map(settled)
             });

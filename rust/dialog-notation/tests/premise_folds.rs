@@ -488,12 +488,12 @@ async fn it_counts_in_a_view_that_another_places() -> Result<()> {
 (concept :p/hall :the app.p/hall :as {:html any})
 (concept :p/house :the app.p/house :as {:html any})
 (view/html (?b :p/card [:p ?m \" \" ?n]) (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)))
-(view/html (p:1 :p/hall [:div ... (distinct ?c)]) (?b :p/card {:html ?c}))
+(view/html (p:1 :p/hall [:div ... {?m ?c}]) (?b :p/card {:html ?c}) (?b :board/name ?m))
 (view/html (p:2 :p/house [:main ?h]) (p:1 :p/hall {:html ?h}))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     here.write(views).await?;
-    let hall = "[:div [:p \"Home\" \" \" 2] [:p \"Away\" \" \" 0] [:p \"Solo\" \" \" 1]]";
+    let hall = "[:div [:p \"Away\" \" \" 0] [:p \"Home\" \" \" 2] [:p \"Solo\" \" \" 1]]";
     let shown = [
         (
             "(select (p:1 :p/hall ?v))",
@@ -1065,7 +1065,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
         ),
         (
             "(select (?b :board/name ?m) (?b :board/score* (count 2)))",
-            |error| matches!(error, Error::Refused(message) if message.contains("an aggregator in a read binds a variable")),
+            |error| matches!(error, Error::Refused(message) if message.contains("name what is gathered, `(?n = (count ?each))`")),
         ),
     ];
     for (select, expected) in cases {

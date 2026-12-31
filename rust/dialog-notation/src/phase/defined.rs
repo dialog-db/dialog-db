@@ -361,6 +361,15 @@ impl Making {
             return list([word(kind)?, self.shape(number)?]);
         }
         match node {
+            // A number a premise meets whatever its type is the number.
+            Syntax::Application(_, operand) if node.applies() == Some("number") => {
+                match operand.items.as_slice() {
+                    [Syntax::Constant(value)] if value.data_type().is_number() => {
+                        quote(value.clone())
+                    }
+                    _ => Err(unsaid(node)),
+                }
+            }
             Syntax::Application(_, operand) if node.applies() == Some("any") => {
                 match operand.items.as_slice() {
                     [of] => self.shape(of),

@@ -71,8 +71,9 @@ impl Branches<'_> {
             root.extend(named[at].iter().cloned());
             let direct = (at + 1..parts.len()).filter(inside);
             // An element that may be left out is no branch: what it shows is the
-            // part's.
+            // part's. What it reads for that alone may still be missing.
             let mut held = Vec::new();
+            let mut optional = Premises::new();
             for part in direct {
                 let within = (at + 1..part).filter(|other| above(parts, *other, part));
                 if within.clone().any(|other| held.contains(&other)) {
@@ -80,7 +81,10 @@ impl Branches<'_> {
                 }
                 match branches(part) {
                     true => held.push(part),
-                    false => root.extend(named[part].iter().cloned()),
+                    false => {
+                        root.extend(named[part].iter().cloned());
+                        optional.extend(&given[part]);
+                    }
                 }
             }
             let held: Vec<Branch> = held
@@ -111,12 +115,17 @@ impl Branches<'_> {
             // what it gathers was given it.
             let above = (0..at).filter(|part| above(parts, *part, at));
             let known: Premises = above.flat_map(|part| given[part].clone()).collect();
+            optional.extend(known);
             let between = all.iter().filter(|premise| {
-                !known.contains(premise) && self.is_between(**premise, &all, &root, &root)
+                !optional.contains(premise) && self.is_between(**premise, &all, &root, &root)
             });
             given[at].extend(between);
-            for (branch, read) in held.iter().zip(reads) {
-                given[branch.part].extend(moved.intersection(&read));
+            for (branch, read) in held.iter().zip(&reads) {
+                // What another one reads and this one does not is the other's.
+                given[branch.part].retain(|premise| {
+                    read.contains(premise) || !reads.iter().any(|read| read.contains(premise))
+                });
+                given[branch.part].extend(moved.intersection(read));
             }
         }
     }

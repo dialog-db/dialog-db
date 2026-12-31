@@ -255,9 +255,11 @@ impl Asked<'_> {
         };
         let gives = |at: &&usize| self.binds[**at] && self.names[**at].contains(subject);
         // One that reads what is counted into the value it holds, `(?l
-        // :list/limit ?n)`, has to hold too.
+        // :list/limit ?n)`, has to hold too, but one that may hold none.
         let reads = |at: &usize| {
-            self.names[*at].contains(name) && super::super::fact_parts(self.written[*at]).is_some()
+            let fact = super::super::fact_parts(self.written[*at]);
+            self.names[*at].contains(name)
+                && fact.is_some_and(|(.., value)| super::super::option(&value).is_none())
                 && formula_parts(self.written[*at]).is_none()
         };
         let mut holds = self.holds.iter().copied().chain((0..self.written.len()).filter(reads));

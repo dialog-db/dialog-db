@@ -93,6 +93,9 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     }
     // Which side of an `=` is first goes by which of its variables are left.
     for premise in when.iter_mut().flat_map(Member::premises_mut) {
+        if let Premise::Collected(held) = premise {
+            settle_collected(held)?;
+        }
         settle_premise(premise)?;
     }
     if let Definition::Deduce(rule) = &mut definition {
@@ -119,6 +122,10 @@ fn settle_collected(held: &mut Collected) -> Result<(), WriteError> {
             }
             Premise::Collected(inner) => settle_collected(inner)?,
             Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
+        }
+        // A cell asked for and named nowhere is one that is not asked for.
+        if let Some((entries, _)) = given(premise) {
+            entries.retain(|(_, held)| !matches!(held, Shape::Term(Term::Blank { kind: None })));
         }
         settle_premise(premise)?;
     }
