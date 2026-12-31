@@ -34,6 +34,33 @@ async fn said(notebook: &mut Notebook) -> Result<(usize, Vec<String>)> {
     Ok((aside.len(), rows))
 }
 
+/// `mine` with what `theirs` holds, or the other way round, whose rules are the
+/// later ones: the older rules on one side, `newer` on the other, and the one
+/// that pulled.
+async fn pulled(newer: &[&str], theirs: bool) -> Result<Notebook> {
+    let (mut one, mut other) = Notebook::open_two().await?;
+    older(&mut one).await?;
+    other.submit(CLAIMS).await?;
+    // Commits enough that its rules are the later ones.
+    for at in 0..16 {
+        other
+            .submit(&format!(r#"(assert (p:{} :p/key "k"))"#, at + 2))
+            .await?;
+    }
+    for rule in newer {
+        other.submit(rule).await?;
+    }
+    let (into, from) = match theirs {
+        true => (one, &other),
+        false => (other, &one),
+    };
+    let upstream = into.branch.set_upstream(&from.branch);
+    upstream.perform(&into.operator).await?;
+    let pull = (into.branch).pull(dialog_repository::Download::MinimalRanges);
+    pull.perform(&into.operator).await?;
+    Ok(into)
+}
+
 /// The last of `newer` closes a loop: saved, it is refused, and the rule
 /// that worked goes on answering. Written by a peer that has none of the
 /// older ones, and later than they were, it arrives by a pull: it is set
@@ -54,29 +81,33 @@ async fn keeps_the_older(newer: &[&str]) -> Result<()> {
     assert_eq!(said(&mut one).await?, (0, answers.clone()), "{last}");
 
     for theirs in [true, false] {
-        let (mut one, mut other) = Notebook::open_two().await?;
-        older(&mut one).await?;
-        other.submit(CLAIMS).await?;
-        // Commits enough that its rules are the later ones.
-        for at in 0..16 {
-            other
-                .submit(&format!(r#"(assert (p:{} :p/key "k"))"#, at + 2))
-                .await?;
-        }
-        for rule in newer {
-            other.submit(rule).await?;
-        }
-        assert_eq!(said(&mut one).await?, (0, answers.clone()));
-        let (into, from) = match theirs {
-            true => (&mut one, &other),
-            false => (&mut other, &one),
-        };
-        let upstream = into.branch.set_upstream(&from.branch);
-        upstream.perform(&into.operator).await?;
-        let pull = (into.branch).pull(dialog_repository::Download::MinimalRanges);
-        pull.perform(&into.operator).await?;
-        let found = said(into).await?;
+        let found = said(&mut pulled(newer, theirs).await?).await?;
         assert_eq!(found, (1, answers.clone()), "{newer:?}, theirs {theirs}");
+    }
+    Ok(())
+}
+
+/// The last of `newer` concludes any entry from what the older rule tests for,
+/// which rests on `"z"` and never on `"y"`: no loop goes through the test. It is
+/// saved, and every rule answers, saved here or pulled.
+async fn stands_beside_the_older(newer: &[&str]) -> Result<()> {
+    let mut one = Notebook::open().await?;
+    older(&mut one).await?;
+    for rule in newer {
+        one.submit(rule).await?;
+    }
+    let mut books = vec![one];
+    for theirs in [true, false] {
+        books.push(pulled(newer, theirs).await?);
+    }
+    for (at, book) in books.iter_mut().enumerate() {
+        let before = vec![r#"(p:1 :r/best {"y" 7})"#.to_string()];
+        assert_eq!(said(book).await?, (0, before), "{newer:?}, {at}");
+        // Tested for, 7 goes from `"y"`, and the newer rule concludes it.
+        book.submit(r#"(assert (p:1 :r/best {"z" 7}))"#).await?;
+        assert_eq!(said(book).await?, (0, vec![]), "{newer:?}, {at}");
+        let (rows, _) = book.submit(r#"(select (p:1 :r/best {"k" ?v}))"#).await?;
+        assert_eq!(rows, [r#"(p:1 :r/best {"k" 7})"#], "{newer:?}, {at}");
     }
     Ok(())
 }
@@ -93,12 +124,23 @@ async fn older(notebook: &mut Notebook) -> Result<()> {
 
 #[dialog_common::test]
 async fn it_keeps_an_older_rule_of_a_collection() -> Result<()> {
-    keeps_the_older(&["(rule (deduce (?p :r/best {?k ?v})) (?p :p/key ?k) (?p :r/c ?v))"]).await
+    keeps_the_older(&[r#"(rule (deduce (?p :r/best {"z" ?v})) (?p :r/best {"y" ?v}))"#]).await
 }
 
 #[dialog_common::test]
 async fn it_keeps_an_older_rule_where_another_passes_the_value_along() -> Result<()> {
     keeps_the_older(&[
+        r#"(rule (deduce (?p :r/b ?v)) (?p :r/best {"y" ?v}))"#,
+        r#"(rule (deduce (?p :r/best {"z" ?v})) (?p :r/b ?v))"#,
+    ])
+    .await
+}
+
+#[dialog_common::test]
+async fn it_saves_a_rule_of_every_entry_that_closes_no_loop() -> Result<()> {
+    stands_beside_the_older(&["(rule (deduce (?p :r/best {?k ?v})) (?p :p/key ?k) (?p :r/c ?v))"])
+        .await?;
+    stands_beside_the_older(&[
         "(rule (deduce (?p :r/b ?v)) (?p :r/c ?v))",
         "(rule (deduce (?p :r/best {?k ?v})) (?p :p/key ?k) (?p :r/b ?v))",
     ])

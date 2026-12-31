@@ -9285,14 +9285,11 @@ What this changes for you:
   where neither holds.
 - What was saved and left out before is refused, also where the loop would
   have an answer that the analysis does not see: a rule that wraps the one
-  value of a relation beside one that takes it out again, or rules of one
-  keyed collection that meet under different keys.
-  Two programs of [#1882](https://github.com/dialog-db/dialog-db/pull/1882)
-  are of the last kind. Beside
-  `(deduce (?p :r/best {"y" ?v}) (?p :r/best {"x" ?v}) (unless (?p :r/c ?v)))`,
-  `(deduce (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/c ?v))` is refused, and
-  so is a rule that derives an entry of `:r/best` from `:r/b` where `:r/b` is
-  derived from `:r/c`. A branch that holds one already keeps it, set aside.
+  value of a relation beside one that takes it out again. A branch that holds
+  one already keeps it, set aside.
+- A rule can be refused for one saved long before it, where neither is wrong
+  alone. The message names the relations of the loop, so the other is found by
+  them.
 - A loop the branch holds already, from a peer or from an older release,
   refuses no commit: neither one of unrelated facts and rules, nor one that
   saves a rule of it again, nor the one that takes it out. A rule of it is set
@@ -13085,10 +13082,13 @@ the new rule made it.
 What this changes for you:
 
 - With `best.y` derived from `best.x` unless `r/c`, and `r/c` from `best.z`,
-  a rule that derives any entry of `best` from `r/c` is refused where it is
-  saved ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)), and set
-  aside where a peer wrote it. The rule for `best.y` stays and answers. It was
-  set aside before.
+  a rule that derives any entry of `best` from `r/c` took the rule for `best.y`
+  out of force. That one stays and answers, and the new one stands beside it,
+  with [#2636](https://github.com/dialog-db/dialog-db/pull/2636).
+- A rule that does close a loop with them, as one that derives `best.z` from
+  `best.y`, is refused where it is saved
+  ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)), and set aside
+  where a peer wrote it.
 - The same goes for rules that read the greatest or least value of an entry,
   and for rules that type a relation of their cycle twice.
 - Rules of one commit have no order between them. Which of them goes follows
