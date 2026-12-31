@@ -46,6 +46,8 @@ mod begun_with_the_rarer;
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "bypassed_records.rs"]
+mod bypassed_records;
 #[path = "channel_select.rs"]
 mod channel_select;
 #[path = "channel_shorthand.rs"]

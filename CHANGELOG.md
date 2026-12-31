@@ -696,6 +696,42 @@ Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet t
 - Nothing stored or synced changes, and the wire's version stays 5. An embedder with an
   applier of its own does the same (`dialog_html::wire`, `Set`).
 
+### A record saved whole where a rule puts it together gets a warning
+
+[#2725](https://github.com/dialog-db/dialog-db/pull/2725), for [#2665](https://github.com/dialog-db/dialog-db/issues/2665).
+
+A rule makes a task out of its title and whether it is done, `(rule (deduce
+(?this :app/task {:title ?title :done ?done})) (?this :task/title ?title)
+(?this :task/done ?done))`, and somebody saves `(assert (task:1 :app/task {:title
+"Milk" :done false}))`. A read of `:app/task` finds that record. A read of
+`:task/title` finds nothing, and `(assert (task:1 :task/done true))` then changes
+nothing in the record, since the rule finds no title. Nothing said so.
+
+What this changes for you:
+
+- Such an `assert` gets a warning, on its own or in a rule. It names what the
+  rule reads and shows the text that saves the fields instead, `(assert (task:1
+  :task/title "Milk" :task/done false))`. The record is stored as before, and
+  nothing is refused.
+- A rule that the program never read, a peer's or an earlier session's, is found
+  in the database when the record is stored. The warning is then among
+  `Applied::diagnostics`, and names the attributes the rule reads, not the
+  names they are read by.
+- Nothing is said of a record that a rule makes of another record or of another subject,
+  or of one in another layer than `:memory`.
+- New: `dialog.rule/bypassed`, on the entity of such a rule, whose value is each
+  subject with a record stored whole beside it. A query finds by it what a peer
+  stored, or what was stored before the rule was. Such a record is not set aside
+  and answers as before.
+- New in Rust: `DeductiveRule::records` and `rule::statement::bypassed_attr`.
+
+Compatibility and migration: nothing stored changes. Applying a document waits
+for no wave of fetches more, and no read that there was does.
+
+Why: a stored record beside a deduced one is allowed, so it is not refused. On
+0.5 a write by the concept stored its fields, and whoever writes so from habit
+has to be told that this one doesn't.
+
 ### A stored rule over a whole keyed collection is carried from 0.5.0
 
 [#2504](https://github.com/dialog-db/dialog-db/pull/2504), for [#2453](https://github.com/dialog-db/dialog-db/issues/2453).
