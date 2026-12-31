@@ -9217,6 +9217,22 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
+### Moving a large space to 0.6 takes seconds, not minutes
+
+[#2808](https://github.com/dialog-db/dialog-db/pull/2808), for [#2787](https://github.com/dialog-db/dialog-db/issues/2787).
+A migration writes every entry of the tree anew, in key order. Such a write past
+the end of a tree now takes a batch together, where it re-cut the last leaves
+for every entry.
+
+What this changes for you:
+
+- The rewrite of a space of 100,000 facts takes about 2 seconds natively. It
+  took well over a minute.
+- The tree it makes is the same one, with the same root.
+
+Why: the work grew with the square of a batch, and an application waits for the
+migration the first time it opens a space.
+
 ### A branch is migrated and pushed as one step
 
 [#2707](https://github.com/dialog-db/dialog-db/pull/2707).
@@ -26926,6 +26942,8 @@ and names the rule.
 
   No release has stored a macro, so only spaces used with a pre-release
   can hold one.
+- **A faster rewrite of a space's tree** (#2808). Nothing stored or synced has
+  another form, and a space moved by an earlier pre-release has the same root.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
   has another form. A space that is migrated already is left as it is.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
