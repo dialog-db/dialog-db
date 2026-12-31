@@ -3407,8 +3407,9 @@ What this changes for you:
   each layer, entity, relation and kind of value, as it stood before the commit,
   in whatever order the transaction wrote. `Retractions::take` is as it was.
 - It is what the written layer itself stores. A value a rule derives, or another
-  layer shows over it, isn't told, as a write doesn't take its place. Where
-  nothing stood, or this replica can't read the cell, nothing is told.
+  layer shows over it, isn't told, as a write doesn't take its place. A value
+  this replica can't read is passed over, as a read does, and where nothing else
+  stood nothing is told.
 - It costs no fetch: the commit reads those cells to write them.
 
 Why: an editor that shows what a change replaced had to ask before the commit, a

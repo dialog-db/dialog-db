@@ -24,7 +24,7 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::Version;
 use dialog_corpus::{
-    AttributeKey, Cardinality, Datum, EntityKey, EntityKeyPart, Fact, Instruction, Key,
+    AttributeKey, Cardinality, Changes, Datum, EntityKey, EntityKeyPart, Fact, Instruction, Key,
     KeyViewConstruct, KeyViewMut as _, State, ValueKey,
 };
 use dialog_effects::storage::Location;
@@ -39,7 +39,7 @@ use dialog_search_tree::nodes::{Preload, Read};
 use dialog_storage::provider::storage::Storage;
 use futures_util::{StreamExt as _, stream};
 
-use crate::{Branch, RepositoryExt as _};
+use crate::{Branch, Replaced, RepositoryExt as _, Retractions, memory_layer};
 
 /// The entity every test here writes the cell of.
 pub(super) const ITEM: &str = "item:1";
@@ -451,6 +451,74 @@ async fn a_cardinality_one_write_evicts_an_unread_claim_on_the_filesystem() -> R
 
     let storage = test_owned(Storage::temp()).await;
     a_cardinality_one_write_evicts_an_unread_claim_on(storage).await
+}
+
+/// A commit asked what its write takes the place of tells the readable claim
+/// of the cell, which a read answered, wherever an unread one stands beside
+/// it, and nothing of a cell that holds an unread one alone.
+async fn a_write_beside_an_unread_claim_tells_what_a_read_answered_on<S: PeerSpace>(
+    storage: Storage<S>,
+) -> Result<()> {
+    let texts = |bad| ("item/size", Value::String("large".into()), bad);
+    let owners = |bad| Ok::<_, anyhow::Error>(("item/owner", entity("user:alice")?, bad));
+    for (the, readable, bad) in [
+        texts(not_utf8()),
+        owners(not_a_uri()?)?,
+        owners(not_canonical()?)?,
+    ] {
+        for stands in [Stands::Newer, Stands::Older, Stands::Alone] {
+            let (branch, operator) =
+                cell(storage.clone(), the, readable.clone(), bad.clone(), stands).await?;
+            let answered = read_one(&branch, the, &operator).await?;
+            assert_eq!(answered.is_empty(), matches!(stands, Stands::Alone));
+            let written = match &readable {
+                Value::Entity(_) => entity("user:bob")?,
+                _ => Value::String("fine".into()),
+            };
+            let retractions = Retractions::new();
+            branch
+                .transaction()
+                .integrate(Changes::from_iter([Instruction::Assert(
+                    claim(the, written.clone())?,
+                    Cardinality::One,
+                )]))
+                .tell(&retractions)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            let mut told = Vec::new();
+            for Replaced { layer, fact } in retractions.take_replaced() {
+                assert_eq!(
+                    (layer, &fact),
+                    (memory_layer(), &claim(the, fact.is.clone())?)
+                );
+                told.push(fact.is);
+            }
+            assert_eq!(told, answered, "{the}");
+            assert_eq!(read_one(&branch, the, &operator).await?, vec![written]);
+            assert_eq!(stored(&branch, the, &operator).await?, 1);
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn a_write_beside_an_unread_claim_tells_what_a_read_answered() -> Result<()> {
+    a_write_beside_an_unread_claim_tells_what_a_read_answered_on(test_storage().await).await
+}
+
+/// The same on the filesystem. Native only: `Storage::temp()` is a directory
+/// on disk. On wasm the volatile provider runs it, in
+/// [`a_write_beside_an_unread_claim_tells_what_a_read_answered`].
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn a_write_beside_an_unread_claim_tells_what_a_read_answered_on_the_filesystem() -> Result<()>
+{
+    use dialog_peer::helpers::test_owned;
+
+    let storage = test_owned(Storage::temp()).await;
+    a_write_beside_an_unread_claim_tells_what_a_read_answered_on(storage).await
 }
 
 /// A cardinality-many write beside a claim this replica cannot read yet lands and

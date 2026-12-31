@@ -939,9 +939,12 @@ fn unsettled(error: DialogCorpusError) -> CommitError {
 
 /// The value each cell of `asserted`, those a commit writes under one, stores
 /// in the layer named as `composite`, which holds none of the writes, reads it:
-/// the claim the write succeeds, or the one that reads as the value written. A
-/// cell that holds none, or can't be read, is left out: the commit doesn't fail
-/// for what is only told of it.
+/// the claim the write succeeds, or the one that reads as the value written.
+///
+/// A claim whose value this replica can't read is passed over, as every read
+/// passes it over. A cell that holds none it can read is left out, and so is
+/// one whose rows don't come: the commit doesn't fail for what is only told
+/// of it.
 pub(super) async fn replaced(
     composite: &Composite,
     metadata: &Ephemeral,
@@ -952,15 +955,20 @@ pub(super) async fn replaced(
     let mut found = Vec::with_capacity(asserted.len());
     for (layer, the, of, change) in asserted {
         found.push(Resume::later(async move {
-            let claims = claims_in(view, &the, &of, Some(&layer)).await;
-            let mut claims = claims.ok()?;
-            let settled =
-                Cardinality::settle(contending(claims.iter()), change.value(), change.lens());
-            let at = match settled {
+            let selector = Selector::new().the(the.clone()).of(of.clone());
+            let selector = selector.in_layer(layer.clone());
+            let rows = Provider::<Select<'_>>::execute(view, selector).await.ok()?;
+            let rows: Vec<FactView> = rows.try_collect().await.ok()?;
+            let mut claims: Vec<(Value, Standing)> = rows
+                .iter()
+                .filter_map(|row| Some((row.to_owned().ok()?.is, Standing::new(row.standing()))))
+                .collect();
+            let contending = claims.iter().map(|(is, standing)| (is, Some(standing)));
+            let at = match Cardinality::settle(contending, change.value(), change.lens()) {
                 Settled::Held(at) | Settled::Renews(at) => at,
                 Settled::Succeeds(at) => at?,
             };
-            let is = claims.swap_remove(at).value;
+            let is = claims.swap_remove(at).0;
             let fact = Fact { the, of, is };
             Some(Replaced { layer, fact })
         }));

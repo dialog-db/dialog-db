@@ -119,9 +119,10 @@ impl Retractions {
     /// What the last commit found stored where the transaction writes to
     /// relations of one value, taken out: once for each cell and kind of
     /// value, as it stood before the commit, whatever else the transaction
-    /// writes there and in whatever order. A cell where nothing stood is not
-    /// listed, nor is one this replica can't read. It holds for the branch
-    /// once the commit is published, as [`take`](Self::take).
+    /// writes there and in whatever order. A value
+    /// this replica can't read is passed over, as a read does, and a cell
+    /// where nothing else stood is not listed. It holds for the branch once
+    /// the commit is published, as [`take`](Self::take).
     pub fn take_replaced(&self) -> Vec<Replaced> {
         take(&mut self.0.lock().replaced)
     }
