@@ -669,6 +669,7 @@ impl SyncMigration<'_> {
                 // second way where it moved as it was written.
                 Err(SyncError::Push(
                     PushError::NonFastForward { .. }
+                    | PushError::UnsettledMigration { .. }
                     | PushError::Publish(PublishError::VersionMismatch { .. }),
                 )) => {}
                 Err(
@@ -1208,8 +1209,8 @@ impl PushMigration<'_> {
     ///
     /// Where a fact was written on the branch with the remote away, and no sync
     /// has looked since at what stood there, nothing is sent: this fails with
-    /// [`PublishError::VersionMismatch`] under [`SyncError::Pull`]. The pull
-    /// looks, so it is the same to do.
+    /// [`PushError::UnsettledMigration`]. The pull looks, so it is the same to
+    /// do.
     ///
     /// The migration is one begun with [`BeginMigration::to_push`] on `branch`:
     /// any other is refused with [`CommitError::NeedsMigration`], nothing sent.
@@ -1237,7 +1238,15 @@ impl PushMigration<'_> {
         // The migration stands on the head of the branch. What is still to be
         // settled there would leave the device in it, where no push settles it:
         // the pull that comes before does.
-        settling::settle(branch, Settling::Refuses, env).await?;
+        match settling::settle(branch, Settling::Refuses, env).await {
+            Ok(_) => {}
+            // How it says that a note is open.
+            Err(PullError::Publish(PublishError::VersionMismatch { .. })) => {
+                let branch = branch.name().to_string();
+                return Err(PushError::UnsettledMigration { branch }.into());
+            }
+            Err(error) => return Err(error.into()),
+        }
         let push = branch.push().ahead(ended.batch.revision());
         let mut answer = None;
         let first: Untyped<'_, bool> = Box::pin(async {

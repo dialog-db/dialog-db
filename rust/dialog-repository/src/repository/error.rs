@@ -1213,6 +1213,19 @@ pub enum PushError {
     #[error("Failed to settle what was written with the remote away: {0}")]
     Unsettled(#[source] Box<PullError>),
 
+    /// A migration was to be pushed ahead of the branch, which holds facts that
+    /// were written with the remote away and that no sync has settled since.
+    /// Nothing is sent and the branch stays as it is. A pull settles them, so
+    /// `migrate().sync()` on the [branch](crate::Branch::migrate) goes through, or a pull and
+    /// another migration.
+    #[error(
+        "The migration of branch {branch} is not pushed: the branch holds facts written with the remote away that are not settled yet. Nothing was sent. Sync the migration again, or pull and begin another"
+    )]
+    UnsettledMigration {
+        /// The branch the migration was begun on.
+        branch: String,
+    },
+
     /// Publishing the revision to the remote upstream failed.
     #[error("Failed to publish to remote upstream: {0}")]
     PublishRemoteBranch(#[from] PublishRemoteBranchError),

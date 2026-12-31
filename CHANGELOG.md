@@ -1162,8 +1162,8 @@ What this changes for you:
 - `Migrate::sync` settles such saves before it migrates. A migration that is pushed
   by hand (`migration().to_push()`) looks at everything it writes, so a commit in it
   can fail with the remote away. Where such a save is still open on the branch its
-  push fails with `PublishError::VersionMismatch` under `SyncError::Pull`, and nothing
-  is sent: pull, and begin another.
+  push fails with `PushError::UnsettledMigration`, and nothing is sent.
+  `Migrate::sync` then goes through, or a pull and another migration.
 - A sync with nothing written that way takes the waves of fetches it took. One after
   such saves can take up to two waves more than after the same saves made online: a
   push 4 or 5 instead of 3, and a pull after a long run of them 3 instead of 1, or 4

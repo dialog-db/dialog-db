@@ -565,9 +565,7 @@ async fn it_pushes_no_migration_over_a_note_open() -> Result<()> {
     assert!(
         matches!(
             refused,
-            Err(SyncError::Pull(PullError::Publish(
-                PublishError::VersionMismatch { .. }
-            )))
+            Err(SyncError::Push(PushError::UnsettledMigration { .. }))
         ),
         "{refused:?}"
     );
