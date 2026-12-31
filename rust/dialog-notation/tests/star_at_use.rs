@@ -154,38 +154,32 @@ async fn it_shows_a_value_held_already_once_it_is_written_as_the_one() -> Result
     Ok(())
 }
 
-/// Two writes in one document do what they do in two: each reads what the
-/// one before it left.
+/// Two writes in one document have no order, and two documents do: in one, the
+/// plain name's value takes the place of what was shown and the starred one's
+/// is beside it; of two, each reads what the one before it left.
 #[dialog_common::test]
-async fn it_writes_through_both_names_in_one_document_as_in_two() -> Result<()> {
+async fn it_writes_through_both_names_in_one_document() -> Result<()> {
     let plain = r#"(assert (item:1 :grocery/tag "breakfast"))"#;
     let starred = r#"(assert (item:1 :grocery/tag* "vegan"))"#;
-    for (first, second, all, shown) in [
-        // breakfast takes the place of organic, and vegan is added.
-        (plain, starred, ["breakfast", "dairy", "vegan"], "vegan"),
+    let beside = (["breakfast", "dairy", "vegan"], "vegan");
+    let last = (["breakfast", "dairy", "organic"], "breakfast");
+    for (documents, (all, shown)) in [
+        (vec![format!("{plain} {starred}")], beside),
+        (vec![format!("{starred} {plain}")], beside),
+        (vec![plain.to_string(), starred.to_string()], beside),
         // vegan is added, and breakfast takes its place.
-        (
-            starred,
-            plain,
-            ["breakfast", "dairy", "organic"],
-            "breakfast",
-        ),
+        (vec![starred.to_string(), plain.to_string()], last),
     ] {
-        for documents in [
-            vec![format!("{first} {second}")],
-            vec![first.to_string(), second.to_string()],
-        ] {
-            let mut notebook = tagged().await?;
-            for document in &documents {
-                notebook.submit(document).await?;
-            }
-            assert_eq!(values(&mut notebook, ALL).await?, all, "{documents:?}");
-            assert_eq!(
-                values(&mut notebook, SHOWN).await?,
-                [shown],
-                "{documents:?}"
-            );
+        let mut notebook = tagged().await?;
+        for document in &documents {
+            notebook.submit(document).await?;
         }
+        assert_eq!(values(&mut notebook, ALL).await?, all, "{documents:?}");
+        assert_eq!(
+            values(&mut notebook, SHOWN).await?,
+            [shown],
+            "{documents:?}"
+        );
     }
     Ok(())
 }
@@ -278,55 +272,79 @@ async fn it_retracts_no_value_but_the_last_through_the_plain_name() -> Result<()
     Ok(())
 }
 
-/// Of two retractions in one document the second is of what the first left
-/// last, as it is where each is a document of its own.
+/// Two retractions in one document are of what the document found, in any order:
+/// the last value there goes, and no other. Of two documents the second is of
+/// what the first left last.
 #[dialog_common::test]
-async fn it_retracts_twice_in_one_document_as_in_two() -> Result<()> {
-    let plain = r#"(retract (item:1 :grocery/tag "dairy"))"#;
+async fn it_retracts_the_last_value_once_in_a_document() -> Result<()> {
+    let dairy = r#"(retract (item:1 :grocery/tag "dairy"))"#;
+    let organic = r#"(retract (item:1 :grocery/tag "organic"))"#;
+    let starred = r#"(retract (item:1 :grocery/tag* "organic"))"#;
+    let vegan = r#"(assert (item:1 :grocery/tag* "vegan"))"#;
     let blank = "(retract (item:1 :grocery/tag _))";
-    for (first, second, left) in [
-        (
-            r#"(retract (item:1 :grocery/tag "organic"))"#,
-            plain,
-            vec![],
-        ),
-        (
-            r#"(retract (item:1 :grocery/tag* "organic"))"#,
-            plain,
-            vec![],
-        ),
-        (blank, blank, vec![]),
+    for (first, second, together, apart) in [
+        (organic, dairy, vec!["dairy"], vec![]),
         // dairy is not the last yet.
+        (dairy, organic, vec!["dairy"], vec!["dairy"]),
+        (starred, dairy, vec!["dairy"], vec![]),
+        (blank, blank, vec!["dairy"], vec![]),
+        (blank, dairy, vec!["dairy"], vec![]),
         (
-            plain,
-            r#"(retract (item:1 :grocery/tag "organic"))"#,
-            vec!["dairy"],
-        ),
-        (
-            r#"(assert (item:1 :grocery/tag* "vegan"))"#,
+            vegan,
             blank,
+            vec!["dairy", "vegan"],
             vec!["dairy", "organic"],
         ),
     ] {
-        for documents in [
-            vec![format!("{first} {second}")],
-            vec![first.to_string(), second.to_string()],
+        for (documents, left) in [
+            (vec![format!("{first} {second}")], &together),
+            (vec![format!("{second} {first}")], &together),
+            (vec![first.to_string(), second.to_string()], &apart),
         ] {
             let mut notebook = tagged().await?;
             for document in &documents {
                 notebook.submit(document).await?;
             }
-            assert_eq!(values(&mut notebook, ALL).await?, left, "{documents:?}");
+            assert_eq!(&values(&mut notebook, ALL).await?, left, "{documents:?}");
         }
     }
     Ok(())
 }
 
-/// Two values one document adds have no order, so the last is the one a read
-/// elects: a retraction in the same document takes that one, whichever was
-/// written last.
+/// A pattern takes the last value of each entity and leaves the ones before,
+/// whatever the order of the values.
 #[dialog_common::test]
-async fn it_retracts_the_value_a_read_shows_of_two_added_in_its_document() -> Result<()> {
+async fn it_leaves_the_values_before_the_last_to_a_pattern() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIM).await?;
+    let written = [
+        ["b", "a", "c"],
+        ["a", "b", "c"],
+        ["c", "b", "a"],
+        ["b", "c", "a"],
+    ];
+    for at in 0..3 {
+        let facts = written.iter().enumerate();
+        let facts = facts
+            .map(|(item, tags)| format!(r#"(assert (item:{item} :grocery/tag* "{}"))"#, tags[at]));
+        let text = facts.collect::<Vec<_>>().join(" ");
+        notebook.submit(&text).await?;
+    }
+    notebook.submit("(retract (_ :grocery/tag _))").await?;
+    for (item, [one, two, _]) in written.iter().enumerate() {
+        let read = format!("(select (item:{item} :grocery/tag* ?tag))");
+        let mut left = [*one, *two];
+        left.sort();
+        assert_eq!(values(&mut notebook, &read).await?, left, "{item}");
+    }
+    Ok(())
+}
+
+/// Two values one document adds have no order, so the last is the one a read
+/// elects, and a retraction takes that one, whichever was written last. One in
+/// the same document finds neither.
+#[dialog_common::test]
+async fn it_retracts_the_value_a_read_shows_of_two_added_in_one_document() -> Result<()> {
     for (one, two) in [("b", "a"), ("a", "b")] {
         let added = format!(
             r#"{CLAIM} (assert (item:1 :grocery/tag* "{one}")) (assert (item:1 :grocery/tag* "{two}"))"#
@@ -344,6 +362,9 @@ async fn it_retracts_the_value_a_read_shows_of_two_added_in_its_document() -> Re
         ] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(&format!("{added} {retraction}")).await?;
+            let held = values(&mut notebook, ALL).await?;
+            assert_eq!(held, ["a", "b"], "{one} {two} {retraction}");
+            notebook.submit(&retraction).await?;
             let held = values(&mut notebook, ALL).await?;
             assert_eq!(held, [left], "{one} {two} {retraction}");
         }

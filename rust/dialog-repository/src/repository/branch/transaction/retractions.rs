@@ -40,6 +40,13 @@ pub struct Retraction {
     /// take the fact. `None`, and none past the end, where it is `held` that
     /// says.
     pub each: Vec<Option<RetractionOutcome>>,
+    /// What the relation held of the entity before the commit, where the
+    /// commit read all of it to say that a retraction of one value took
+    /// nothing, the fact being [`Absent`](RetractionOutcome::Absent). A value
+    /// close to the one named, such as a record that holds more, is found
+    /// here. Empty where the commit looked for the one fact alone, as it does
+    /// for a retraction from a relation of many values.
+    pub beside: Vec<Value>,
 }
 
 /// What one retraction of a fact did ([`Retraction::each`]).
@@ -93,6 +100,7 @@ pub(super) struct Asked {
     listed: HashSet<At>,
     found: HashMap<At, bool>,
     each: HashMap<At, Vec<Option<RetractionOutcome>>>,
+    beside: HashMap<At, Vec<Value>>,
 }
 
 impl Asked {
@@ -104,6 +112,7 @@ impl Asked {
             listed: HashSet::new(),
             found: HashMap::new(),
             each: HashMap::new(),
+            beside: HashMap::new(),
         }
     }
 
@@ -137,10 +146,18 @@ impl Asked {
     /// transaction asserted before is asked about too: which of its values is
     /// the last its author does not know.
     pub(super) fn named(&mut self, named: Named) {
-        let Named { layer, fact, each } = named;
+        let Named {
+            layer,
+            fact,
+            each,
+            beside,
+        } = named;
         let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
         if self.listed.insert(at.clone()) {
             self.retracted.push((at.0.clone(), fact));
+        }
+        if !beside.is_empty() {
+            self.beside.insert(at.clone(), beside);
         }
         self.each.insert(at, each);
     }
@@ -166,11 +183,13 @@ impl Asked {
                     true => self.found.get(&at).copied().unwrap_or(false),
                     false => each.contains(&Some(RetractionOutcome::Taken)),
                 };
+                let beside = self.beside.remove(&at).unwrap_or_default();
                 Retraction {
                     layer: at.0,
                     fact,
                     held,
                     each,
+                    beside,
                 }
             })
             .collect();

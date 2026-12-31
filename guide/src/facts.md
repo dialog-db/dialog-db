@@ -78,7 +78,7 @@ A value is one of eight types. Each type has a number, and that number is writte
 | `02` | `boolean:` | `false` |
 | `03` | `text:` | `"Oat milk"` |
 | `07` | `record:` | opaque structured bytes |
-| `08` | `symbol:` | a relation name used as a value |
+| `08` | `symbol:` | `'demo.grocery/done`, a name used as a value |
 | `09` | `number:` | `2`, `-3`, `1.5` |
 | `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a tuple, a list or a set of values |
 
@@ -87,6 +87,18 @@ The types are themselves identified by entities. `text:` is a URI like `item:1`,
 Composite values are new in 0.6, and a replica on an older release cannot read a fact that holds one.
 
 An entity value is how facts link things together. If Bob adds `the demo.grocery/store of item:2 is store:corner-shop`, the item now points at a store, and the store can have facts of its own.
+
+### Symbols
+
+A name written plainly, such as `demo.grocery/done`, refers to something: a relation, a formula or a constraint. A quote before it makes the name itself the value, a symbol, and so does a backtick:
+
+```clj
+(concept :shop/sorted-by :the demo.shop/sorted-by :as symbol)
+
+(assert (list:1 :shop/sorted-by 'demo.grocery/quantity))
+```
+
+An answer shows it with the quote. The three spellings that look alike are three values: `:demo.grocery/quantity` is an entity, `'demo.grocery/quantity` a symbol and `"demo.grocery/quantity"` a text. A plain name where a value stands is refused.
 
 ### Forms
 
@@ -106,7 +118,7 @@ A variable in the form is the value it is bound to. Where a form is read, a vari
   (?note :shop/request `(shop/buy ?item ... _)))
 ```
 
-A form is a list: `` `(1 2) `` is the list of `1` and `2`, and `[1 2]` is a tuple, another value. A name in a form, such as `shop/buy`, is a symbol.
+A form is a list: `` `(1 2) `` is the list of `1` and `2`, and `[1 2]` is a tuple, another value. A name in a form, such as `shop/buy`, is a symbol, and needs no quote of its own there.
 
 After a quote, `'(shop/buy ?item)`, a variable stands for itself. An answer shows a form this way: `(note:1 :shop/request '(shop/buy item:2 2))`.
 
