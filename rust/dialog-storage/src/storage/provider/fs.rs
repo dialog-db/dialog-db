@@ -418,9 +418,11 @@ impl FileSystemHandle {
     }
 
     /// Write `bytes` into the file at this location at `offset`, and keep the
-    /// rest of the file. A file that is missing is made, with its parent
-    /// directories; a write past the end of the file leaves a hole before it.
-    /// This is not atomic: a reader can see the write in part.
+    /// rest of the file. A write past the end of the file leaves a hole
+    /// before it. A file that is missing is not made: the write is refused
+    /// with [`FileSystemError::NotFound`], so one that comes after the file
+    /// was moved or removed leaves no new file of holes in its place. This is
+    /// not atomic: a reader can see the write in part.
     pub async fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<(), FileSystemError> {
         backend::write_at(self, offset, bytes).await
     }

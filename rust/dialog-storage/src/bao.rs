@@ -49,9 +49,13 @@ pub const PAIR: usize = 64;
 
 /// The largest blob whose tree this platform walks: [`bao_tree`] counts the
 /// bytes below a parent in a `usize`, so in a browser, where that has 32 bits,
-/// it is just under 4 GiB. A peer names the size of a blob, so a larger one is
-/// refused, and never walked.
-pub const LARGEST: u64 = usize::MAX as u64;
+/// it is just under 4 GiB. Elsewhere it is 2^63 - 1, the longest a file can
+/// be: past the last of the sizes, the tree overflows. A peer names the size
+/// of a blob, so a larger one is refused, and never walked.
+pub const LARGEST: u64 = match usize::MAX as u64 {
+    all if all > i64::MAX as u64 => i64::MAX as u64,
+    less => less,
+};
 
 /// The Bao tree of a blob of `size` bytes.
 pub fn tree(size: u64) -> BaoTree {
@@ -211,7 +215,7 @@ pub fn group_range(size: u64, offset: u64, length: Option<u64>) -> Result<u64, S
 /// Whether this platform walks the tree of a blob of `size` bytes: whether it
 /// is no larger than [`LARGEST`].
 pub(crate) fn is_walkable(size: u64) -> bool {
-    usize::try_from(size).is_ok()
+    size <= LARGEST
 }
 
 /// Why this platform refuses a blob of `size` bytes, over [`LARGEST`].
@@ -913,11 +917,19 @@ mod tests {
             GROUP,
             1 << 40,
             1 << 53,
+            LARGEST,
             1 << 63,
             u64::MAX - 1,
             u64::MAX,
         ] {
-            for (start, end) in [(0, GROUP), (0, size), (size / 2 / GROUP * GROUP, size)] {
+            let last = size.saturating_sub(1) / GROUP * GROUP;
+            for (start, end) in [
+                (0, GROUP),
+                (0, size),
+                (size / 2 / GROUP * GROUP, size),
+                (last, size),
+                (last, last.saturating_add(1)),
+            ] {
                 let mut decoder = Decoder::new(&hash, size, start, end);
                 decoder.push(&[1; 2 * GROUP as usize]);
                 while let Some(item) = decoder.next_item() {
@@ -2021,6 +2033,129 @@ pub(crate) mod conformance {
             };
             assert_eq!(hashes.unwrap(), expected, "{range:?}");
         }
+    }
+
+    /// Opens a sink of the groups from `start` to `end` of `bytes`.
+    async fn open<P>(
+        store: &P,
+        subject: &Subject,
+        bytes: &[u8],
+        start: u64,
+        end: u64,
+    ) -> dialog_effects::blob::BlobWriter
+    where
+        P: Provider<ImportRange> + dialog_common::ConditionalSync,
+    {
+        let range = ByteRange {
+            offset: start,
+            length: Some(end - start),
+        };
+        let blob = subject.clone().writer().archive().blob();
+        blob.import_range(Blake3Hash::hash(bytes), bytes.len() as u64, range)
+            .perform(store)
+            .await
+            .unwrap()
+    }
+
+    /// An import whose part another size removed adds nothing to the part
+    /// that began after it, so what the store then holds is what it verified.
+    pub async fn it_keeps_the_bytes_right_where_a_part_began_again<P>(store: &P, subject: &Subject)
+    where
+        P: Provider<ImportRange> + Provider<Held> + Provider<Read> + dialog_common::ConditionalSync,
+    {
+        let bytes = blob(6 * GROUP as usize - 100);
+        let size = bytes.len() as u64;
+        let digest = Blake3Hash::hash(&bytes);
+        let part = |start, end| encoding(&bytes, start, end);
+        let middle = part(2 * GROUP, 4 * GROUP);
+        let mut sink = open(store, subject, &bytes, 2 * GROUP, 4 * GROUP).await;
+        // All but the last group of the range.
+        let (written, rest) = middle.split_at(middle.len() - GROUP as usize);
+        sink.write_all(written).await.unwrap();
+        let (other, end) = (size + 1, 2 * GROUP);
+        let start = part(0, end);
+        import_at(store, subject, digest.clone(), other, 0, end, &start)
+            .await
+            .unwrap();
+        let tail = part(4 * GROUP, size);
+        import(store, subject, &bytes, 4 * GROUP, size, &tail)
+            .await
+            .unwrap();
+
+        let refused = sink.write_all(rest).await;
+        let _ = sink.finish().await;
+
+        assert!(matches!(refused, Err(BlobError::Storage(_))), "{refused:?}");
+        assert_eq!(
+            holding(store, subject, &digest).await,
+            Some((size, vec![(4 * GROUP, size)]))
+        );
+        import(store, subject, &bytes, 0, end, &start)
+            .await
+            .unwrap();
+        assert_eq!(
+            holding(store, subject, &digest).await,
+            Some((size, vec![(0, 2 * GROUP), (4 * GROUP, size)]))
+        );
+        import(store, subject, &bytes, 2 * GROUP, 4 * GROUP, &middle)
+            .await
+            .unwrap();
+        let whole = read(store, subject, &bytes, 0, None).await;
+        assert_eq!(whole, Some(bytes));
+    }
+
+    /// A reader of a part gives its bytes also where one import completes the
+    /// blob meanwhile, and another one of the same groups still writes.
+    pub async fn it_reads_on_while_two_imports_complete_the_blob<P>(store: &P, subject: &Subject)
+    where
+        P: Provider<ImportRange> + Provider<Read> + dialog_common::ConditionalSync,
+    {
+        let bytes = blob(6 * GROUP as usize - 100);
+        let size = bytes.len() as u64;
+        let digest = Blake3Hash::hash(&bytes);
+        let start = encoding(&bytes, 0, 2 * GROUP);
+        import(store, subject, &bytes, 0, 2 * GROUP, &start)
+            .await
+            .unwrap();
+        let reading = Read::range(digest.clone(), 0, Some(2 * GROUP));
+        let reading = subject.clone().reader().archive().blob().invoke(reading);
+        let reader = reading.perform(store).await.unwrap();
+        let rest = encoding(&bytes, 2 * GROUP, size);
+        let mut slow = open(store, subject, &bytes, 2 * GROUP, size).await;
+        let (first, last) = rest.split_at(rest.len() / 2);
+        slow.write_all(first).await.unwrap();
+
+        import(store, subject, &bytes, 2 * GROUP, size, &rest)
+            .await
+            .unwrap();
+        slow.write_all(last).await.unwrap();
+
+        assert_eq!(drain(reader).await, bytes[..2 * GROUP as usize]);
+        slow.finish().await.unwrap();
+        let whole = read(store, subject, &bytes, 0, None).await;
+        assert_eq!(whole, Some(bytes));
+    }
+
+    /// The empty blob has no group: an import of it holds it at its end, and
+    /// one under another hash is refused.
+    pub async fn it_holds_an_empty_blob_that_it_imports<P>(store: &P, subject: &Subject)
+    where
+        P: Provider<ImportRange> + Provider<Held> + dialog_common::ConditionalSync,
+    {
+        import(store, subject, &[], 0, 0, &[]).await.unwrap();
+        let other = Blake3Hash::from([7; 32]);
+        let refused = import_at(store, subject, other.clone(), 0, 0, 0, &[]).await;
+
+        let empty = Blake3Hash::hash(&[]);
+        assert_eq!(
+            holding(store, subject, &empty).await,
+            Some((0, vec![(0, 0)]))
+        );
+        assert!(
+            matches!(refused, Err(BlobError::Unverified { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(holding(store, subject, &other).await, None);
     }
 
     /// The usage of a store counts each whole blob and its outboard, and the

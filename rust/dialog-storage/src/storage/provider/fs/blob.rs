@@ -17,14 +17,20 @@
 //! end removes what it staged.
 //!
 //! A blob that the store holds in part, from [`ImportRange`], is three files
-//! beside the blobs: `{base58(digest)}.partial`, the bytes of the groups that
-//! it holds at their offsets, with holes between; `.partial.outboard`, the
-//! hashes that verified them at their places in the outboard; and `.held`,
-//! the record of the groups that it holds (see [`Groups::encode`]). A group
-//! counts as held only once the record names it, and the record is written
-//! after the bytes. Once the record names each group, the store moves the
-//! outboard and the bytes to the places of a whole blob, and removes the
-//! record.
+//! beside the blobs: `{base58(digest)}.{part}.partial`, the bytes of the
+//! groups that it holds at their offsets, with holes between;
+//! `.{part}.partial.outboard`, the hashes that verified them at their places
+//! in the outboard; and `{base58(digest)}.held`, the record of the groups that
+//! it holds (see [`Record`]). A group counts as held only once the record
+//! names it, and the record is written after the bytes. Once the record names
+//! each group, the store moves the outboard and the bytes to the places of a
+//! whole blob, and removes the record.
+//!
+//! `{part}` is a random name that the record gives. A part that is begun again
+//! after it was removed has another, so a sink or a reader of the part before
+//! never meets its files. The files are made once, when the part begins, and
+//! a write to one that is gone fails: no file stands at the name of a part
+//! with holes where the record named bytes.
 
 use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle, FileWriter};
 use crate::bao::{self, Decoder, Encoder, Groups, Item, Need, OutboardBuilder};
@@ -79,15 +85,80 @@ fn outboard_key(digest: &Blake3Hash) -> String {
     format!("{}.{OUTBOARD}", blob_key(digest))
 }
 
-/// The names of the bytes, the outboard, and the record of the blob
-/// `digest` that the store holds in part, in the blob directory.
-fn partial_keys(digest: &Blake3Hash) -> [String; 3] {
-    let key = blob_key(digest);
-    [
-        format!("{key}.{PARTIAL}"),
-        format!("{key}.{PARTIAL}.{OUTBOARD}"),
-        format!("{key}.{HELD}"),
-    ]
+/// The name of the record of the blob `digest` that the store holds in part,
+/// in the blob directory.
+fn record_key(digest: &Blake3Hash) -> String {
+    format!("{}.{HELD}", blob_key(digest))
+}
+
+/// The random name of one part of a blob, from its first group until it is
+/// removed or the blob is whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Part([u8; 16]);
+
+impl Part {
+    /// A name that no part had.
+    fn unique() -> Result<Self, BlobError> {
+        let mut name = [0; 16];
+        dialog_common::random::fill(&mut name)
+            .map_err(|error| BlobError::Storage(error.to_string()))?;
+        Ok(Self(name))
+    }
+
+    /// The name of the bytes of this part of the blob whose name is `key`.
+    fn data(&self, key: &str) -> String {
+        format!("{key}.{}.{PARTIAL}", self.0.to_base58())
+    }
+
+    /// The bytes and the outboard of this part of the blob `digest`.
+    fn files(
+        &self,
+        blob_dir: &FileSystemHandle,
+        digest: &Blake3Hash,
+    ) -> Result<[FileSystemHandle; 2], BlobError> {
+        let data = self.data(&blob_key(digest));
+        Ok([
+            blob_dir.resolve(&data)?,
+            blob_dir.resolve(&format!("{data}.{OUTBOARD}"))?,
+        ])
+    }
+}
+
+/// The record of a blob that the store holds in part: the name of the part,
+/// and then the size of the blob and the groups (see [`Groups::encode`]).
+struct Record {
+    part: Part,
+    size: u64,
+    groups: Groups,
+}
+
+impl Record {
+    fn encode(&self) -> Vec<u8> {
+        [&self.part.0[..], &self.groups.encode(self.size)].concat()
+    }
+
+    /// The record at `at`, if one is there that reads.
+    async fn read(at: &FileSystemHandle) -> Result<Option<Self>, BlobError> {
+        let bytes = at.read_optional().await?;
+        Ok(bytes.as_deref().and_then(|bytes| {
+            let (part, rest) = bytes.split_first_chunk()?;
+            let (size, groups) = Groups::decode(rest)?;
+            Some(Self {
+                part: Part(*part),
+                size,
+                groups,
+            })
+        }))
+    }
+
+    /// Which bytes of the blob the part holds. A part that began holds none
+    /// until its first record.
+    fn holding(&self) -> Option<Holding> {
+        (!self.groups.is_empty()).then(|| Holding {
+            size: self.size,
+            ranges: self.groups.bytes(self.size),
+        })
+    }
 }
 
 /// A [`BlobSource`] over a file's streaming reader.
@@ -226,23 +297,25 @@ impl BlobSink for FileBlobSink {
         } else {
             writer.finish_to(&dest).await?;
         }
-        drop_partial(&blob_dir, &hash).await?;
+        // The blob is stored, whether or not what is left of its part goes.
+        let _ = drop_partial(&blob_dir, &hash).await;
         Ok(hash)
     }
 }
 
 /// Removes what the store held of the blob `digest` in part, once it holds the
-/// blob whole. A sink of a range that still writes removes what it wrote since
-/// at its next record.
+/// blob whole. A sink of a range that still writes finds its files gone, and
+/// goes on with the whole blob.
 async fn drop_partial(blob_dir: &FileSystemHandle, digest: &Blake3Hash) -> Result<(), BlobError> {
-    let [data, outboard, held] = partial_keys(digest);
-    let record = blob_dir.resolve(&held)?;
+    let record = blob_dir.resolve(&record_key(digest))?;
     if !record.exists().await {
         return Ok(());
     }
     locked(&record, async || {
-        for leftover in [&blob_dir.resolve(&data)?, &blob_dir.resolve(&outboard)?] {
-            leftover.remove().await?;
+        if let Some(kept) = Record::read(&record).await? {
+            for leftover in kept.part.files(blob_dir, digest)? {
+                leftover.remove().await?;
+            }
         }
         Ok(record.remove().await?)
     })
@@ -259,21 +332,15 @@ impl FileSystem {
                 ranges: vec![(0, size)],
             }));
         }
-        let [_, _, held] = partial_keys(digest);
-        // A record that does not read names no group: the store holds nothing
-        // that it can answer for, and the next import starts the record again.
-        let record = blob_dir.resolve(&held)?.read_optional().await?;
-        let Some((size, groups)) = record.as_deref().and_then(Groups::decode) else {
-            return Ok(None);
-        };
-        // A sink that opened writes the record of no group yet.
-        if groups.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Holding {
-            size,
-            ranges: groups.bytes(size),
-        }))
+        Ok(self.partial(digest).await?.map(|(_, holding)| holding))
+    }
+
+    /// The part that the store holds of the blob `digest`, and which bytes it
+    /// has. A record that does not read names no group: the store holds
+    /// nothing that it can answer for, and the next import begins a new part.
+    async fn partial(&self, digest: &Blake3Hash) -> Result<Option<(Part, Holding)>, BlobError> {
+        let record = Record::read(&self.blob()?.resolve(&record_key(digest))?).await?;
+        Ok(record.and_then(|record| Some((record.part, record.holding()?))))
     }
 }
 
@@ -325,13 +392,13 @@ struct RangeSink {
     kept: Groups,
     /// The bytes of `kept`.
     unrecorded: u64,
-    /// Whether the store held the blob whole at the start: the sink still
-    /// verifies each part, and writes a group only where the bytes of the
-    /// blob went bad.
+    /// Whether the store holds the blob whole, from the start or since another
+    /// sink completed it: the sink still verifies each part, and writes a
+    /// group only where the bytes of the blob went bad.
     whole: bool,
-    /// Whether the record names the size of this sink. See
+    /// The part of the blob that this sink writes, once it has one. See
     /// [`RangeSink::claim`].
-    claimed: bool,
+    part: Option<Part>,
     /// The items that verified before the first group, which the sink keeps
     /// once it claims the record: the pairs of one path of the tree.
     pending: Vec<Item>,
@@ -360,7 +427,7 @@ impl FileSystem {
             kept: Groups::new(),
             unrecorded: 0,
             whole,
-            claimed: false,
+            part: None,
             pending: Vec::new(),
             failed: false,
         })
@@ -374,8 +441,7 @@ impl RangeSink {
     async fn keep(&mut self) -> Result<(), BlobError> {
         while let Some(item) = self.decoder.next_item() {
             match item {
-                Ok(item) if self.whole => self.mend(item).await?,
-                Ok(item) if !self.claimed => {
+                Ok(item) if !self.whole && self.part.is_none() => {
                     let group = matches!(item, Item::Group { .. });
                     self.pending.push(item);
                     if group {
@@ -389,7 +455,7 @@ impl RangeSink {
                 Err(unverified) => {
                     self.failed = true;
                     // A sink that claimed no record kept nothing to record.
-                    if self.claimed {
+                    if self.part.is_some() {
                         self.record().await?;
                     }
                     return Err(BlobError::Unverified {
@@ -401,7 +467,7 @@ impl RangeSink {
         }
         if self.decoder.excess() > 0 {
             self.failed = true;
-            if self.claimed {
+            if self.part.is_some() {
                 self.record().await?;
             }
             return Err(BlobError::Unverified {
@@ -429,62 +495,106 @@ impl RangeSink {
     }
 
     /// Writes `item`, a pair of the outboard or a group of the blob, into the
-    /// partial blob.
+    /// part that the sink claimed, or [mends](Self::mend) the whole blob.
     async fn put(&mut self, item: Item) -> Result<(), BlobError> {
-        let [data, outboard, _] = partial_keys(&self.digest);
-        match item {
-            Item::Parent { node, pair } => {
-                if let Some(offset) = bao::pair_offset(&self.tree, node) {
-                    self.blob_dir
-                        .resolve(&outboard)?
-                        .write_at(offset, &pair)
-                        .await?;
+        let Some(part) = self.part.filter(|_| !self.whole) else {
+            return self.mend(item).await;
+        };
+        let [data, outboard] = part.files(&self.blob_dir, &self.digest)?;
+        let (file, offset, bytes) = match &item {
+            Item::Parent { node, pair } => match bao::pair_offset(&self.tree, *node) {
+                Some(offset) => (outboard, offset, &pair[..]),
+                None => return Ok(()),
+            },
+            Item::Group { offset, bytes } => (data, *offset, &bytes[..]),
+        };
+        match file.write_at(offset, bytes).await {
+            Ok(()) => {
+                if let Item::Group { offset, bytes } = item {
+                    self.kept.insert(offset / bao::GROUP);
+                    self.unrecorded += bytes.len() as u64;
                 }
+                Ok(())
             }
-            Item::Group { offset, bytes } => {
-                self.blob_dir
-                    .resolve(&data)?
-                    .write_at(offset, &bytes)
-                    .await?;
-                self.kept.insert(offset / bao::GROUP);
-                self.unrecorded += bytes.len() as u64;
+            Err(error) if file.exists().await => Err(error.into()),
+            // The part is gone: the blob is whole, or a sink of another size
+            // took the place.
+            Err(_) if self.place()?.exists().await => {
+                self.whole = true;
+                self.mend(item).await
             }
+            Err(_) => Err(self.displaced()),
         }
-        Ok(())
     }
 
-    /// Makes the record of the partial blob name the size of this sink,
-    /// once its first group verified, before the sink writes a pair or a
-    /// group. The tree depends on the size, so a part of another size has
+    /// The place of the whole blob.
+    fn place(&self) -> Result<FileSystemHandle, BlobError> {
+        Ok(self.blob_dir.resolve(&blob_key(&self.digest))?)
+    }
+
+    /// Why a sink fails whose part another one removed.
+    fn displaced(&self) -> BlobError {
+        BlobError::Storage(format!(
+            "an import of the blob {} at another size than {} bytes took the place of this one",
+            blob_key(&self.digest),
+            self.size
+        ))
+    }
+
+    /// Joins the part of the blob that the record names, or begins one if the
+    /// record names none of the size of this sink, once its first group
+    /// verified, before the sink writes a pair or a group. The tree depends on the size, so a part of another size has
     /// its pairs at other places of the outboard. Bao proves a size only
     /// with the last group, so a group of the start verifies at more than
     /// one size, and a part of the blob does not prove its size. So the size
     /// whose group verified last wins: the part of another size goes, and a
-    /// sink of that size that still writes fails at its next record. The
-    /// pairs that it writes until then can sit at places of the new tree.
-    /// The encoder of a verified range checks each pair before it sends it,
-    /// so such an answer ends short there, and sends no wrong pair. A sink
-    /// whose size no group proved writes nothing, and binds no size.
+    /// sink of that part that still writes fails, also where a sink of its
+    /// own size began another part since. A sink whose size no group proved
+    /// writes nothing, and binds no size.
     async fn claim(&mut self) -> Result<(), BlobError> {
-        let [data, outboard, held] = partial_keys(&self.digest);
-        let blob_dir = self.blob_dir.clone();
-        let size = self.size;
-        let record = blob_dir.resolve(&held)?;
-        locked(&record, async || {
-            let ours = record
-                .read_optional()
-                .await?
-                .and_then(|bytes| Groups::decode(&bytes))
-                .is_some_and(|(held, _)| held == size);
-            if !ours {
-                blob_dir.resolve(&data)?.remove().await?;
-                blob_dir.resolve(&outboard)?.remove().await?;
-                record.write_atomic(&Groups::new().encode(size)).await?;
+        let (blob_dir, digest, size) = (&self.blob_dir, &self.digest, self.size);
+        let whole = self.place()?;
+        let record = blob_dir.resolve(&record_key(digest))?;
+        self.part = locked(&record, async || {
+            if whole.exists().await {
+                return Ok(None);
             }
-            Ok::<_, BlobError>(())
+            let before = Record::read(&record).await?;
+            if let Some(before) = &before
+                && before.size == size
+            {
+                let [data, outboard] = before.part.files(blob_dir, digest)?;
+                // A crash between the two moves of a completion left the
+                // outboard at the place of a whole blob's.
+                let moved = blob_dir.resolve(&outboard_key(digest))?;
+                if !outboard.exists().await && moved.exists().await {
+                    moved.rename(&outboard).await?;
+                }
+                if data.exists().await && outboard.exists().await {
+                    return Ok(Some(before.part));
+                }
+            }
+            // The files before the record, so a part that a record names has
+            // its files.
+            let part = Part::unique()?;
+            for file in part.files(blob_dir, digest)? {
+                file.write(&[]).await?;
+            }
+            let begun = Record {
+                part,
+                size,
+                groups: Groups::new(),
+            };
+            record.write_atomic(&begun.encode()).await?;
+            if let Some(before) = before {
+                for leftover in before.part.files(blob_dir, digest)? {
+                    leftover.remove().await?;
+                }
+            }
+            Ok(Some(part))
         })
         .await?;
-        self.claimed = true;
+        self.whole = self.part.is_none();
         Ok(())
     }
 
@@ -495,63 +605,59 @@ impl RangeSink {
     async fn record(&mut self) -> Result<(), BlobError> {
         let kept = std::mem::take(&mut self.kept);
         self.unrecorded = 0;
-        let [data, outboard, held] = partial_keys(&self.digest);
-        let blob_dir = self.blob_dir.clone();
-        let (digest, size) = (self.digest.clone(), self.size);
-        let record = blob_dir.resolve(&held)?;
-        locked(&record, async || {
-            let dest = blob_dir.resolve(&blob_key(&digest))?;
-            let (data, outboard) = (blob_dir.resolve(&data)?, blob_dir.resolve(&outboard)?);
+        let Some(part) = self.part.filter(|_| !self.whole) else {
+            return Ok(());
+        };
+        let (blob_dir, digest, size) = (&self.blob_dir, &self.digest, self.size);
+        let dest = self.place()?;
+        let record = blob_dir.resolve(&record_key(digest))?;
+        let whole = locked(&record, async || {
+            let [data, outboard] = part.files(blob_dir, digest)?;
+            let ours = Record::read(&record)
+                .await?
+                .filter(|record| record.part == part);
             if dest.exists().await {
                 // Another sink completed the blob: what this one wrote since
                 // is a copy of bytes that the blob holds.
-                for leftover in [&data, &outboard, &record] {
+                for leftover in [&data, &outboard] {
                     leftover.remove().await?;
                 }
-                return Ok(());
+                if ours.is_some() {
+                    record.remove().await?;
+                }
+                return Ok(true);
             }
+            let Some(Record { mut groups, .. }) = ours else {
+                return Err(self.displaced());
+            };
             data.sync().await?;
             outboard.sync().await?;
-            let mut groups = match record.read_optional().await? {
-                Some(bytes) => match Groups::decode(&bytes) {
-                    Some((held, groups)) if held == size => groups,
-                    _ => {
-                        return Err(BlobError::Storage(format!(
-                            "an import of the blob {} at another size than {size} bytes took \
-                             the place of this one",
-                            blob_key(&digest)
-                        )));
-                    }
-                },
-                None => Groups::new(),
-            };
             groups.extend(&kept);
             if !groups.covers(bao::groups(size)) {
                 if !kept.is_empty() {
-                    record.write_atomic(&groups.encode(size)).await?;
+                    let named = Record { part, size, groups };
+                    record.write_atomic(&named.encode()).await?;
                 }
-                return Ok(());
+                return Ok(false);
             }
             // The outboard first: a blob that the store holds has its
             // outboard. An outboard that is there already is whole, as one
             // that a crash left between the two moves is: the partial one,
             // which can hold the pairs of one range alone, does not replace
             // it.
-            let whole_outboard = blob_dir.resolve(&outboard_key(&digest))?;
-            if whole_outboard.exists().await {
+            let whole_outboard = blob_dir.resolve(&outboard_key(digest))?;
+            if size <= bao::GROUP || whole_outboard.exists().await {
                 outboard.remove().await?;
-            } else if outboard.exists().await {
+            } else {
                 outboard.rename(&whole_outboard).await?;
             }
-            if data.exists().await {
-                data.rename(&dest).await?;
-            } else {
-                dest.write(&[]).await?;
-            }
+            data.rename(&dest).await?;
             record.remove().await?;
-            Ok(())
+            Ok(true)
         })
-        .await
+        .await?;
+        self.whole = whole;
+        Ok(())
     }
 }
 
@@ -570,7 +676,16 @@ impl BlobSink for RangeSink {
     }
 
     async fn finish(mut self: Box<Self>) -> Result<Blake3Hash, BlobError> {
-        if !self.whole && !self.kept.is_empty() {
+        if self.size == 0 {
+            // The empty blob has no group to verify, and its hash says all.
+            if self.digest != Blake3Hash::hash(&[]) {
+                return Err(BlobError::Unverified {
+                    digest: blob_key(&self.digest),
+                    reason: "it is not the hash of an empty blob".into(),
+                });
+            }
+            self.place()?.write(&[]).await?;
+        } else if !self.kept.is_empty() {
             self.record().await?;
         }
         Ok(self.digest.clone())
@@ -634,8 +749,7 @@ struct VerifiedSource {
     outboard: FileSystemHandle,
     /// Whether the blob is whole: a pair of its outboard that does not verify
     /// then removes the outboard, which the next read builds again from the
-    /// bytes. A sink of another size that lost its claim can leave such a
-    /// pair in a partial outboard that later became whole.
+    /// bytes.
     whole: bool,
     /// Why the next call fails, after a call that gave the parts before it.
     failure: Option<BlobError>,
@@ -703,13 +817,9 @@ impl FileSystem {
             }
             let ranges = vec![(0, size)];
             (Holding { size, ranges }, whole, outboard)
-        } else if let Some(holding) = self.holding(digest).await? {
-            let [data, outboard, _] = partial_keys(digest);
-            (
-                holding,
-                blob_dir.resolve(&data)?,
-                blob_dir.resolve(&outboard)?,
-            )
+        } else if let Some((part, holding)) = self.partial(digest).await? {
+            let [data, outboard] = part.files(&blob_dir, digest)?;
+            (holding, data, outboard)
         } else {
             return Err(BlobError::NotFound(blob_key(digest)));
         };
@@ -783,16 +893,16 @@ impl Provider<Read> for FileSystem {
         }
         // Raw bytes cannot say that they end short, so the store answers a
         // range that it holds each byte of, and no other.
-        let Some((offset, end)) = self
-            .holding(digest)
+        let Some((part, (offset, end))) = self
+            .partial(digest)
             .await?
-            .and_then(|holding| holding.range(offset, length))
+            .and_then(|(part, holding)| Some((part, holding.range(offset, length)?)))
         else {
             return Err(BlobError::NotFound(blob_key(digest)));
         };
-        let [data, _, _] = partial_keys(digest);
+        let [partial, _] = part.files(&self.blob()?, digest)?;
         Ok(Box::new(HeldSource {
-            partial: self.blob()?.resolve(&data)?,
+            partial,
             whole: handle,
             at: offset,
             end,
@@ -810,7 +920,8 @@ impl Provider<Usage> for FileSystem {
     async fn execute(&self, _effect: Capability<Usage>) -> Result<u64, BlobError> {
         let blob_dir = self.blob()?;
         let mut kept = 0u64;
-        for name in blob_dir.list().await? {
+        let names: std::collections::HashSet<_> = blob_dir.list().await?.into_iter().collect();
+        for name in &names {
             // The outboard of a partial blob is sparse: what it keeps is the
             // pairs that verify the groups of the record.
             if name.starts_with(STAGING)
@@ -820,15 +931,16 @@ impl Provider<Usage> for FileSystem {
             {
                 continue;
             }
-            let file = blob_dir.resolve(&name)?;
-            if let Some(key) = name.strip_suffix(&format!(".{PARTIAL}")) {
-                // The bytes of a partial blob have holes: what it keeps is
-                // the groups that its record names, and their pairs.
-                let record = blob_dir.resolve(&format!("{key}.{HELD}"))?;
-                if let Some((size, groups)) = record
-                    .read_optional()
-                    .await?
-                    .and_then(|record| Groups::decode(&record))
+            let file = blob_dir.resolve(name)?;
+            // The bytes of a partial blob have holes: what it keeps is the
+            // groups that its record names, and their pairs.
+            if name.ends_with(&format!(".{PARTIAL}")) {
+                continue;
+            }
+            if let Some(key) = name.strip_suffix(&format!(".{HELD}")) {
+                kept += file.size().await?.unwrap_or(0);
+                if let Some(Record { part, size, groups }) = Record::read(&file).await?
+                    && names.contains(&part.data(key))
                 {
                     kept += groups
                         .bytes(size)
@@ -895,15 +1007,17 @@ impl Provider<Proof> for FileSystem {
                     (outboard, true)
                 }
                 None => {
-                    let holding = match self.holding(digest).await? {
-                        Some(holding) if holding.size == size => holding,
+                    let (part, holding) = match self.partial(digest).await? {
+                        Some((part, holding)) if holding.size == size => (part, holding),
+                        // Another sink completed the blob since.
+                        None if whole.exists().await => continue,
                         _ => return Ok(None),
                     };
                     if !proof.groups().all(|group| holding.held_from(group) > group) {
                         return Ok(None);
                     }
-                    let [_, outboard, _] = partial_keys(digest);
-                    (blob_dir.resolve(&outboard)?, false)
+                    let [_, outboard] = part.files(&blob_dir, digest)?;
+                    (outboard, false)
                 }
             };
             let mut pairs = std::collections::HashMap::new();
@@ -1323,13 +1437,10 @@ mod tests {
         // outboard with it.
         let blob_dir = fs.blob().unwrap();
         let outboard = crate::bao::outboard(&bytes).1;
-        let [_, partial_outboard, _] = partial_keys(&digest);
-        blob_dir
-            .resolve(&partial_outboard)
-            .unwrap()
-            .remove()
-            .await
-            .unwrap();
+        let record = blob_dir.resolve(&record_key(&digest)).unwrap();
+        let part = Record::read(&record).await.unwrap().unwrap().part;
+        let [_, partial_outboard] = part.files(&blob_dir, &digest).unwrap();
+        partial_outboard.remove().await.unwrap();
         blob_dir
             .resolve(&outboard_key(&digest))
             .unwrap()
@@ -1387,9 +1498,9 @@ mod tests {
         let bytes = blob(8 * crate::bao::GROUP as usize);
         let digest = Blake3Hash::hash(&bytes);
         let half = 4 * crate::bao::GROUP;
-        let [_, _, held] = partial_keys(&digest);
+        let held = record_key(&digest);
         let record = fs.blob().unwrap().resolve(&held).unwrap();
-        for damage in [&b"not a record"[..], &[0xff; 24]] {
+        for damage in [&b"not a record"[..], &[0xff; 24], &[0xff; 40]] {
             record.write(damage).await.unwrap();
 
             let read = subject().reader().archive().blob();
@@ -1402,6 +1513,99 @@ mod tests {
             let holding = fs.holding(&digest).await.unwrap().unwrap();
             assert_eq!(holding.ranges, [(0, half)]);
         }
+    }
+
+    /// A sink whose part was removed, and begun again at its own size, says so
+    /// at its end, and records none of what it wrote.
+    #[dialog_common::test]
+    async fn it_refuses_the_end_of_an_import_whose_part_began_again() {
+        use crate::bao::GROUP;
+        use crate::bao::conformance::{blob, encoding, import, import_at};
+        use dialog_effects::blob::ByteRange;
+        let fs = test_space("blob-partial-again").await;
+        let bytes = blob(6 * GROUP as usize - 100);
+        let size = bytes.len() as u64;
+        let digest = Blake3Hash::hash(&bytes);
+        let part = |start, end| encoding(&bytes, start, end);
+        let range = ByteRange {
+            offset: 2 * GROUP,
+            length: Some(2 * GROUP),
+        };
+        let mut sink = subject()
+            .writer()
+            .archive()
+            .blob()
+            .import_range(digest.clone(), size, range)
+            .perform(&fs)
+            .await
+            .unwrap();
+        sink.write_all(&part(2 * GROUP, 4 * GROUP)).await.unwrap();
+        let (other, group) = (size + 1, 2 * GROUP);
+        let start = part(0, group);
+        import_at(&fs, &subject(), digest.clone(), other, 0, group, &start)
+            .await
+            .unwrap();
+        let end = part(4 * GROUP, size);
+        import(&fs, &subject(), &bytes, 4 * GROUP, size, &end)
+            .await
+            .unwrap();
+
+        let ended = sink.finish().await;
+
+        assert!(matches!(ended, Err(BlobError::Storage(_))), "{ended:?}");
+        let holding = fs.holding(&digest).await.unwrap().unwrap();
+        assert_eq!(holding.ranges, [(4 * GROUP, size)]);
+        let mut files = blob_files(&fs).await;
+        files.retain(|name| !name.ends_with(".lock"));
+        assert_eq!(files.len(), 3, "one part and its record: {files:?}");
+    }
+
+    /// A reader of a part that an import of another size removes fails, and
+    /// gives no bytes that the store doesn't hold.
+    #[dialog_common::test]
+    async fn it_ends_a_read_of_a_part_that_was_removed() {
+        use crate::bao::GROUP;
+        use crate::bao::conformance::{blob, encoding, import, import_at};
+        let fs = test_space("blob-partial-removed").await;
+        let bytes = blob(6 * GROUP as usize - 100);
+        let size = bytes.len() as u64;
+        let digest = Blake3Hash::hash(&bytes);
+        let (half, end) = (2 * GROUP, 4 * GROUP);
+        let start = encoding(&bytes, 0, half);
+        import(&fs, &subject(), &bytes, 0, half, &start)
+            .await
+            .unwrap();
+        let read = Read::range(digest.clone(), 0, Some(half));
+        let read = subject().reader().archive().blob().invoke(read);
+        let mut reader = read.perform(&fs).await.unwrap();
+
+        let later = encoding(&bytes, half, end);
+        import_at(&fs, &subject(), digest, size + 1, half, end, &later)
+            .await
+            .unwrap();
+
+        let read = reader.next().await;
+        assert!(matches!(read, Err(BlobError::Storage(_))), "{read:?}");
+    }
+
+    #[dialog_common::test]
+    async fn it_keeps_the_bytes_of_a_blob_right_where_its_part_began_again() {
+        let fs = test_space("blob-partial-begun").await;
+        crate::bao::conformance::it_keeps_the_bytes_right_where_a_part_began_again(&fs, &subject())
+            .await;
+    }
+
+    #[dialog_common::test]
+    async fn it_reads_on_while_two_imports_complete_the_blob() {
+        let fs = test_space("blob-partial-completed").await;
+        crate::bao::conformance::it_reads_on_while_two_imports_complete_the_blob(&fs, &subject())
+            .await;
+    }
+
+    #[dialog_common::test]
+    async fn it_holds_an_empty_blob_that_it_imports_as_a_range() {
+        let fs = test_space("blob-partial-empty").await;
+        crate::bao::conformance::it_holds_an_empty_blob_that_it_imports(&fs, &subject()).await;
     }
 
     /// A verified group replaces the bytes of a whole blob that went bad on
@@ -1443,7 +1647,7 @@ mod tests {
         let bytes = blob(8 * crate::bao::GROUP as usize);
         let digest = Blake3Hash::hash(&bytes);
         let half = 4 * crate::bao::GROUP;
-        let [_, _, held] = partial_keys(&digest);
+        let held = record_key(&digest);
         let lock = fs.blob().unwrap().resolve(&format!("{held}.lock")).unwrap();
         // A lock file that does not name its holder is held.
         lock.write(b"another process").await.unwrap();
@@ -1528,9 +1732,8 @@ mod tests {
         assert_eq!(groups, 4, "the groups before the bad one");
     }
 
-    /// A whole blob whose outboard holds a pair that does not verify, as a
-    /// sink of another size that lost its claim can leave, ends its verified
-    /// range at that pair once, and removes the outboard. The next read
+    /// A whole blob whose outboard holds a pair that does not verify, as one
+    /// that went bad on the disk does, ends its verified range at that pair once, and removes the outboard. The next read
     /// builds it again from the bytes, and answers the whole range.
     #[dialog_common::test]
     async fn it_builds_again_an_outboard_whose_pair_does_not_verify() {

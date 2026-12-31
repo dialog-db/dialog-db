@@ -1075,16 +1075,13 @@ pub(super) async fn write_at(
 ) -> Result<(), FileSystemError> {
     let path: PathBuf = handle.try_into()?;
     let io = |e: io::Error| FileSystemError::Io(e.to_string());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await.map_err(io)?;
-    }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .await
-        .map_err(io)?;
+    let mut file = match fs::OpenOptions::new().write(true).open(&path).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(FileSystemError::NotFound(path.display().to_string()));
+        }
+        Err(e) => return Err(io(e)),
+    };
     file.seek(SeekFrom::Start(offset)).await.map_err(io)?;
     file.write_all(bytes).await.map_err(io)?;
     file.flush().await.map_err(io)

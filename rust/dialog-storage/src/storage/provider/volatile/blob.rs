@@ -128,6 +128,9 @@ impl Volatile {
 /// outboard.
 #[derive(Debug, Default)]
 pub(super) struct Partial {
+    /// Which part this is: a sink writes to the one that it claimed, and not
+    /// to another that began after that was removed.
+    part: Arc<()>,
     size: u64,
     groups: BTreeMap<u64, Vec<u8>>,
     pairs: BTreeMap<u64, [u8; bao::PAIR]>,
@@ -153,9 +156,9 @@ struct MemoryRangeSink {
     size: u64,
     tree: bao_tree::BaoTree,
     decoder: Decoder,
-    /// Whether the partial blob is of the size of this sink: see the claim
-    /// of the file system store.
-    claimed: bool,
+    /// The part that this sink writes, once it has one: see the claim of the
+    /// file system store.
+    part: Option<Arc<()>>,
     /// The items that verified before the first group.
     pending: Vec<Item>,
     failed: bool,
@@ -174,7 +177,7 @@ impl MemoryRangeSink {
         if session.blobs.contains_key(&key) {
             return Ok(());
         }
-        let items = if self.claimed {
+        let items = if self.part.is_some() {
             vec![item]
         } else {
             let group = matches!(item, Item::Group { .. });
@@ -189,23 +192,28 @@ impl MemoryRangeSink {
             {
                 session.partials.remove(&key);
             }
-            self.claimed = true;
+            let partial = session
+                .partials
+                .entry(key.clone())
+                .or_insert_with(|| Partial {
+                    size: self.size,
+                    ..Partial::default()
+                });
+            self.part = Some(partial.part.clone());
             std::mem::take(&mut self.pending)
         };
-        let partial = session
-            .partials
-            .entry(key.clone())
-            .or_insert_with(|| Partial {
-                size: self.size,
-                ..Partial::default()
-            });
-        if partial.size != self.size {
+        let ours = session.partials.get_mut(&key).filter(|partial| {
+            self.part
+                .as_ref()
+                .is_some_and(|part| Arc::ptr_eq(part, &partial.part))
+        });
+        let Some(partial) = ours else {
             return Err(BlobError::Storage(format!(
                 "an import of the blob {key} at another size than {} bytes took the place of \
                  this one",
                 self.size
             )));
-        }
+        };
         for item in items {
             match item {
                 Item::Parent { node, pair } => {
@@ -275,6 +283,18 @@ impl BlobSink for MemoryRangeSink {
     }
 
     async fn finish(self: Box<Self>) -> Result<Blake3Hash, BlobError> {
+        if self.size == 0 {
+            // The empty blob has no group to verify, and its hash says all.
+            if self.digest != Blake3Hash::hash(&[]) {
+                return Err(BlobError::Unverified {
+                    digest: blob_key(&self.digest),
+                    reason: "it is not the hash of an empty blob".into(),
+                });
+            }
+            let mut sessions = self.sessions.write();
+            let session = sessions.entry(self.subject.clone()).or_default();
+            session.blobs.entry(blob_key(&self.digest)).or_default();
+        }
         Ok(self.digest.clone())
     }
 }
@@ -494,7 +514,7 @@ impl Provider<ImportRange> for Volatile {
             size,
             tree: bao::tree(size),
             decoder: Decoder::new(effect.digest(), size, range.offset, end),
-            claimed: false,
+            part: None,
             pending: Vec::new(),
             failed: false,
         }))
@@ -545,6 +565,36 @@ mod tests {
             out.extend(chunk);
         }
         out
+    }
+
+    #[dialog_common::test]
+    async fn it_keeps_the_bytes_of_a_blob_right_where_its_part_began_again() {
+        let store = Volatile::new();
+        crate::bao::conformance::it_keeps_the_bytes_right_where_a_part_began_again(
+            &store,
+            &unique_subject("blob-partial"),
+        )
+        .await;
+    }
+
+    #[dialog_common::test]
+    async fn it_reads_on_while_two_imports_complete_the_blob() {
+        let store = Volatile::new();
+        crate::bao::conformance::it_reads_on_while_two_imports_complete_the_blob(
+            &store,
+            &unique_subject("blob-partial"),
+        )
+        .await;
+    }
+
+    #[dialog_common::test]
+    async fn it_holds_an_empty_blob_that_it_imports_as_a_range() {
+        let store = Volatile::new();
+        crate::bao::conformance::it_holds_an_empty_blob_that_it_imports(
+            &store,
+            &unique_subject("blob-partial"),
+        )
+        .await;
     }
 
     #[dialog_common::test]

@@ -1219,14 +1219,11 @@ pub(super) async fn write_at(
     bytes: &[u8],
 ) -> Result<(), FileSystemError> {
     let _guard = lock(handle).await?;
-    let Some((parent, name)) = handle.navigate_parent(true).await? else {
-        return Err(FileSystemError::Io(
-            "parent directory navigation failed".into(),
-        ));
-    };
-    let file_handle = get_file_handle(&parent, &name, true)
+    let missing = || FileSystemError::NotFound(handle.url().path().to_string());
+    let (parent, name) = handle.navigate_parent(false).await?.ok_or_else(missing)?;
+    let file_handle = get_file_handle(&parent, &name, false)
         .await?
-        .ok_or_else(|| FileSystemError::Io(format!("could not create file '{name}'")))?;
+        .ok_or_else(missing)?;
     if has_method(&file_handle, "createWritable") {
         write_at_via_writable(&file_handle, offset, bytes).await
     } else {
