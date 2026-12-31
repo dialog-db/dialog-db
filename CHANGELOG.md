@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A persona's handover that was stopped is finished by the next one
+
+[#2785](https://github.com/dialog-db/dialog-db/pull/2785), for [#2784](https://github.com/dialog-db/dialog-db/issues/2784).
+
+A handover recorded the new owner of a space before the space delegated to it.
+If the program stopped between the two, the next handover passed the space over,
+and the owner could not prove authority over it. Now a principal delegates
+first, each of its grants by itself, and the owner is recorded after that.
+
+What this changes for you:
+
+- Hand the persona over again after a stop, until it answers `Ok`: the owner
+  then proves everything the persona held, and the persona no longer does.
+- A space the new owner had shared with the persona it takes over is no longer
+  shared with it afterwards.
+- Sharing a principal that was granted something since it was last shared with
+  the same holder passes on the new grant too.
+
 ### 0.6.0-rc.1 in short
 
 **This candidate is for trying out. Don't move a space you keep to it.** Below
