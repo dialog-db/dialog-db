@@ -351,6 +351,9 @@ list       ::= ( value … ) | ( value … ... term )
 tuple      ::= [ value … ] | [ value … ... term ]
 term       ::= ?0 | _ | (type ?0) | (type _) | constant
             |  (type number)               ; (integer 4)
+constant   ::= "text" | number | true | false
+            |  todo:1 | :open              ; an entity
+            |  'demo.grocery/done          ; a symbol
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
             |  [ keyword … ]               ; one of these, [:done :todo]

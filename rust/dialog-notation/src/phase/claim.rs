@@ -523,6 +523,9 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
+            (Type::Word(word), quoted) if super::is_symbol(quoted) => {
+                (word != "symbol").then(|| format!("{value} is a symbol, and no {}", self.form()))
+            }
             // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
             // where any value is.
             (_, quoted)
@@ -537,6 +540,36 @@ impl Type {
             // resolved or refused elsewhere.
             (_, Syntax::Application(..) | Syntax::Reference(_) | Syntax::Said(..)) => None,
         }
+    }
+}
+
+/// The refusal of a name in `value` that stands bare where a value does, and
+/// so is none: the first of them. `kind` is what the claim says the value is.
+pub(super) fn unquoted(kind: Option<&Type>, value: &Syntax) -> Option<Error> {
+    match value {
+        Syntax::Reference(name) if name != crate::pattern::REST => {
+            let entity = match kind {
+                Some(Type::Keyword | Type::Enum(_)) => true,
+                Some(Type::Word(word)) => word == "entity",
+                _ => false,
+            };
+            Some(match entity {
+                true => Error::Uncoloned(name.clone()),
+                false => Error::Unquoted(name.clone()),
+            })
+        }
+        Syntax::Tuple(items) => items.iter().find_map(|item| unquoted(None, item)),
+        Syntax::Map(entries) => entries.iter().find_map(|(key, value)| {
+            let kind = match kind {
+                Some(Type::Record(members)) => member(key)
+                    .and_then(|name| members.iter().find(|(known, _)| known == name))
+                    .map(|(_, field)| &field.kind),
+                Some(Type::Keyed { value, .. }) => Some(&**value),
+                _ => None,
+            };
+            unquoted(kind, value)
+        }),
+        _ => None,
     }
 }
 
@@ -3335,7 +3368,15 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let several = self.claims(name).len() > 1;
+        let claims = self.claims(name);
+        let several = claims.len() > 1;
+        let kind = claims
+            .first()
+            .filter(|_| !several)
+            .map(|claim| &claim.value);
+        if let Some(error) = unquoted(kind, value) {
+            return Err((Some(2), error));
+        }
         // What is retracted is a written claim's before a view's, whichever holds
         // the value, which `fits` does not tell.
         if !(retracts && several)
