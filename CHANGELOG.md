@@ -37,7 +37,8 @@ which a merge has beside each other too.
 
 ### A sum or a comparison beside the reads of a rule costs no wave of fetches
 
-[#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2178](https://github.com/dialog-db/dialog-db/pull/2178), for [#2048](https://github.com/dialog-db/dialog-db/issues/2048).
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2178](https://github.com/dialog-db/dialog-db/pull/2178), for [#2048](https://github.com/dialog-db/dialog-db/issues/2048)
+and [#2049](https://github.com/dialog-db/dialog-db/issues/2049).
 
 A rule that reads two relations of one thing and computes of what they hold
 reads each relation once and in order, as the two reads alone do. It looked the
@@ -57,14 +58,23 @@ What this changes for you:
   19.
 - So does a thing read with many optional fields. With one that is required and
   twelve that are not, 2,000 things take 7 where they took 42.
-- Two reads of one thing alone take the waves they did.
-- Where few things have the relation a rule reads first, a rule that also
-  computes may fetch one block more than it did, in no more waves.
-- Seldom, a read with an optional field beside two required ones or more waits
-  for one wave more: 2 of 9,584 random reads did, 3 waves each before and 4 now,
-  and 4,487 waited for fewer.
-- A rule that compares with a constant, `(?x < 4000)`, and one that computes
-  beside a relation another rule derives, read as before.
+- Two reads of one thing alone take the waves they did. Where few of the things
+  have the second, that is more than with something computed beside them: 7
+  waves for 2,000 things of which 40 do, against 4.
+- Of few things, a rule that computes or reads an optional field may fetch one
+  block more than it did, in no more waves.
+- An optional field that is looked up for each row is asked for ahead, for up
+  to 256 rows at once, as a plain read is. Beside what a rule derives and
+  computes, 4,800 things take 3 waves where they took 19.
+- Of 9,584 random reads 6,587 wait for fewer waves and 36 for more: 32 of them
+  for one more, two for two and two for three.
+- Of 1,790 random reads of rules over rules 827 wait for fewer waves and 78 for
+  more, 44 of these for one more. The longest, four reads of one database, took
+  10 or 11 waves and take 40 to 42: a relation a rule derives is still looked up
+  one row after another
+  ([#1842](https://github.com/dialog-db/dialog-db/issues/1842)), and the plan
+  taken before had fetched the blocks for it.
+- A rule that compares with a constant, `(?x < 4000)`, reads as before.
 - The rows are the same, and may come in another order.
 
 Why: what is computed of a row asks the store nothing, so it is no reason to

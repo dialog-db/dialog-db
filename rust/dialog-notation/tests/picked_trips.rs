@@ -206,18 +206,23 @@ async fn it_reads_an_optional_field_beside_what_a_rule_computes() -> Result<()> 
             &[
                 "(select (?c :p/sum* ?x))",
                 "(select (?c :p/sum* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select (?c :p/both* ?x))",
                 "(select (?c :p/both* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
                 "(select (?c :p/filled* ?x))",
             ],
             ahead,
         )
         .await?;
-        let [(alone, _), merged @ .., (looked_up, _)] = &costs[..] else {
+        let [pairs @ .., (looked_up, _)] = &costs[..] else {
             unreachable!("one of each select");
         };
-        for (trips, rows) in merged {
+        // Each rule's rows alone, then with the field and the step beside.
+        for pair in pairs.chunks(2) {
+            let [(alone, _), (beside, rows)] = pair else {
+                unreachable!("two selects of a rule");
+            };
             assert_eq!(*rows, ENTITIES);
-            assert!(*trips <= alone + 1, "ahead {ahead}: {costs:?}");
+            assert!(*beside <= alone + 1, "ahead {ahead}: {costs:?}");
         }
         assert!(*looked_up <= 12, "ahead {ahead}: {costs:?}");
     }

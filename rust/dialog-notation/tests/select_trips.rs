@@ -492,7 +492,7 @@ async fn it_asks_a_link_that_is_down_twice() -> Result<()> {
 
 /// The bodies of rules over two reads of one card: first the reads alone,
 /// then with what is computed of the numbers they give.
-const BESIDE: [&str; 8] = [
+const BESIDE: [&str; 10] = [
     "(?p :a/v ?x) (?p :b/v ?f)",
     "(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?x)",
     "(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?s) ({:of ?s :with 1} math-sum ?x)",
@@ -501,6 +501,8 @@ const BESIDE: [&str; 8] = [
     "(?p :a/v ?x) (?p :b/v ?f) (unless ({:of ?x :with ?f} math-sum 10))",
     "(?p :a/v ?x) (?p :b/v (option ?f))",
     "(?p :a/v ?u) (?p :b/v (option ?f)) ({:source ?f :fallback 3} coalesce ?x)",
+    "(?p :a/v (option ?u)) (?p :b/v ?x)",
+    "(?p :a/v (option ?u)) (?p :b/v ?f) ({:source ?u :fallback ?f} coalesce ?x)",
 ];
 
 /// Beside a relation a rule derives, a rule that compares drives from what is
@@ -547,7 +549,7 @@ async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Resul
 /// A formula or a comparison of the numbers two reads give costs no trip and
 /// no request beyond those of the reads: each relation is read once, in
 /// order, however many cards there are (#2048). An optional read is one of
-/// them, and the choice to read so costs a small database no trip either.
+/// them (#2049), and the choice to read so costs a small database no trip either.
 #[tokio::test(start_paused = true)]
 async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -568,15 +570,17 @@ async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> 
         .collect();
     let runs: Vec<(&str, Range<u64>)> = texts.iter().map(|text| (text.as_str(), 0..0)).collect();
     let mut dearer = Vec::new();
-    // The trips and the requests of the two reads. Looked up card by card,
-    // those of 2,000 cards take three times the trips.
-    for (layers, cards, every, most) in [
-        (1, 20, 1, (4, 5)),
-        (1, 2_000, 1, (5, 19)),
-        (1, 2_000, 50, (4, 11)),
-        (3, 20, 1, (6, 10)),
-        (3, 2_000, 1, (7, 24)),
-        (3, 2_000, 50, (6, 16)),
+    // The most trips and requests of the two reads alone, then of the others.
+    // Looked up card by card, those of 2,000 cards take three times the trips.
+    // Where one card in 50 has the second number, the reads alone are looked up
+    // so. An optional read asks for one block more of 20 cards.
+    for (layers, cards, every, reads, most) in [
+        (1, 20, 1, (4, 5), (4, 6)),
+        (1, 2_000, 1, (4, 19), (5, 19)),
+        (1, 2_000, 50, (7, 16), (4, 11)),
+        (3, 20, 1, (6, 11), (6, 11)),
+        (3, 2_000, 1, (6, 25), (7, 24)),
+        (3, 2_000, 50, (9, 24), (6, 16)),
     ] {
         let joined = Joined {
             cards,
@@ -585,7 +589,7 @@ async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> 
         };
         let costs = costs_over(&runs, layers, &joined).await?;
         let alone = costs.first().context("the reads alone")?;
-        for (body, cost) in BESIDE.iter().zip(&costs) {
+        for (at, (body, cost)) in BESIDE.iter().zip(&costs).enumerate() {
             // Seen with `--nocapture`.
             println!(
                 "{layers} layers, {cards} cards, one in {every}, {body}: {}/{}, the reads {}/{}",
@@ -595,7 +599,8 @@ async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> 
             // Of so few cards none has a number of `:b/v` below that of `:a/v`.
             let some = cost.answers.iter().any(|rows| !rows.is_empty());
             assert!(some || cards == 20, "{body}");
-            if cost.trips > most.0 || cost.requests > most.1 {
+            let (trips, requests) = if at == 0 { reads } else { most };
+            if cost.trips > trips || cost.requests > requests {
                 dearer.push((layers, cards, every, *body, cost.trips, cost.requests));
             }
         }
