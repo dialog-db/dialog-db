@@ -378,3 +378,25 @@ async fn o6_small() -> Result<()> {
     }
     Ok(())
 }
+
+/// The first types a label and moves. The second typed another later, and a text
+/// after that, which is the newest. A third saved the label again (from 2 on), or
+/// did not. The last typed nothing.
+#[dialog_common::test]
+async fn o7_small() -> Result<()> {
+    for way in 0..6 {
+        let mut world = World::open(4).await?;
+        let same = way % 2 == 1;
+        world.affirm(0, LABEL).await?;
+        world.change(0, vec![(LABEL, [text("theirs"), text("theirs")])], vec![]).await?;
+        if way >= 4 { for turn in 0..4 { let is = text(&format!("note {turn}")); world.change(0, vec![("plain/note", [is.clone(), is])], vec![]).await?; } }
+        let note = text("mine"); world.change(1, vec![("plain/note", [note.clone(), note])], vec![]).await?;
+        if same { world.affirm(1, LABEL).await?; } else { world.change(1, vec![(LABEL, [text("mine"), text("mine")])], vec![]).await?; }
+        world.change(1, vec![(TEXT, [text("new"), text("new")])], vec![]).await?;
+        if way >= 2 { world.affirm(2, LABEL).await?; }
+        for _ in 0..2 { for at in 0..4 { world.sync(at).await?; if !world.moved[0] { world.moves(0).await?; } } }
+        let read = shown(&world.two, world.at(3)).await?;
+        println!("O7 {way}: {:?}", &read[2..]);
+    }
+    Ok(())
+}

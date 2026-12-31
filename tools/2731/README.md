@@ -45,3 +45,15 @@ as the newest of its claims, each at the age it stands for.
   things first differ. "N pulled" for a device that had moved is #2767.
 - Seed 7683 (3 devices, `REVIEW_AFFIRM=1`): a label copied by two migrations in turn is dated by the first copy. It is
   wrong with `REVIEW_OFF=1` too, in another way.
+
+## At edb4ca0ec
+
+`hooks-edb4ca0ec.patch` goes on edb4ca0ec. `REVIEW_CURE7=1` is in `asked` of `migrate/overruled.rs`: a cell that is to be
+written again for what else it holds is asked about too.
+
+- `o7` (`REVIEW_CALL=1`), four devices: one types a label and moves, another typed a later label and a text after it, the
+  last typed nothing. The text is the newest and the label is read. With `REVIEW_CURE7=1`, and with `REVIEW_OFF=1`, the
+  text is read.
+- `o1`, seeds 8071 and 8461 with `REVIEW_DEVICES=4 REVIEW_AFFIRM=1`: the same.
+- The library tests don't build on 16 GB with all test modules in. Those that have nothing to do with this were left out by
+  putting `#[cfg(any())]` on them.
