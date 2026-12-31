@@ -31,7 +31,12 @@ struct World {
     trace: Vec<String>,
     /// How often a migration of a device that had migrated was due.
     due: usize,
+    /// All that 0.5.0 stores of the rule.
+    facts: Vec<Fact>,
 }
+
+const THERE: (&str, &str) = ("rule/there", "id:rulemark");
+fn rules_too() -> bool { std::env::var_os("REVIEW_RULE").is_some() }
 
 impl World {
     async fn open(devices: usize) -> Result<Self> {
@@ -49,6 +54,9 @@ impl World {
             (VIEW.0, VIEW.1, was.clone(), one), (VIEW.0, TWIN, entity("plain:x"), one),
             (ABOUT, old.as_str(), text("first"), one), (ABOUT, RULED, text("first"), one),
         ]).await?;
+        store.land(&a, &[(THERE.0, THERE.1, text("yes"), one)]).await?;
+        let facts = a.claims().select(Selector::new().of(old.parse()?)).to_owned().perform(&store.session).await?;
+        let facts: Vec<Fact> = facts.try_collect().await?;
         let mut all = vec![a];
         for name in ["joined", "third", "between"].into_iter().take(devices - 1).chain(["hub"]) {
             let next = store.branch(name).await?;
@@ -57,7 +65,7 @@ impl World {
         }
         for branch in &all { ran(&store, branch, &wrote).await?; }
         let hub = all.pop().expect("the hub");
-        Ok(Self { store, moved: vec![false; all.len()], devices: all, hub, hub_moved: false, wrote, was, now: now()?, old, new, trace: vec![], due: 0 })
+        Ok(Self { store, moved: vec![false; all.len()], devices: all, hub, hub_moved: false, wrote, was, now: now()?, old, new, trace: vec![], due: 0, facts })
     }
 
     async fn top(&self, branch: &Branch, the: &str, of: &str) -> Result<Option<Value>> {
@@ -89,6 +97,34 @@ impl World {
         Ok(())
     }
 
+    /// Removes the rule, or installs it again, with its mark in one commit.
+    async fn rule_goes(&self, at: usize, goes: bool) -> Result<()> {
+        let (branch, session) = (&self.devices[at], &self.store.session);
+        let mut changes = Changes::new();
+        let (the, of) = (THERE.0.parse()?, THERE.1.parse()?);
+        match goes { true => changes.dissociate(the, of, text("yes")), false => changes.associate(the, of, text("yes"), Cardinality::Many) }
+        if !self.moved[at] {
+            for Fact { the, of, is } in self.facts.iter().cloned() {
+                if the.as_str() == ABOUT { continue }
+                match goes { true => changes.dissociate(the, of, is), false => changes.associate(the, of, is, Cardinality::Many) }
+            }
+            arrive(branch, session, changes).await?;
+            branch.refresh(session).await?;
+            return ran(&self.store, branch, &self.wrote).await;
+        }
+        let body = self.facts.iter().find_map(|fact| match &fact.is { Value::Bytes(body) if fact.the == source_attr() => moved(body), _ => None });
+        let transaction = branch.transaction().assert(changes);
+        let transaction = match (body.expect("a rule"), goes) {
+            (Decoded::Deductive(rule), true) => transaction.retract(rule),
+            (Decoded::Inductive(rule), true) => transaction.retract(rule),
+            (Decoded::Deductive(rule), false) => transaction.assert(rule),
+            (Decoded::Inductive(rule), false) => transaction.assert(rule),
+        };
+        transaction.commit().publish().perform(session).await?;
+        branch.refresh(session).await?;
+        Ok(())
+    }
+
     async fn migrate(&mut self, at: usize) -> Result<()> {
         if self.moved[at] { self.due += 1; }
         self.store.migrate(&self.devices[at]).await?;
@@ -96,9 +132,34 @@ impl World {
         Ok(())
     }
 
+    /// `REVIEW_TRACE=1`: what each device holds of the two cells.
+    async fn show(&self, when: &str) -> Result<()> {
+        if std::env::var_os("REVIEW_TRACE").is_none() { return Ok(()) }
+        println!("T {when}");
+        for (name, branch) in self.devices.iter().enumerate().map(|(at, branch)| (at.to_string(), branch)).chain([("hub".to_string(), &self.hub)]) {
+            let mut line = String::new();
+            for (the, of) in [(VIEW.0, VIEW.1), (VIEW.0, TWIN), (ABOUT, self.old.as_str()), (ABOUT, self.new.as_str()), (ABOUT, RULED)] {
+                let cell = Selector::new().of(of.parse()?).the(the.parse()?);
+                let rows = branch.claims().select(cell).perform(&self.store.session);
+                let rows: Vec<FactView> = rows.await?.try_collect().await?;
+                line += &format!(" {}:", if of == self.old { "OLD" } else if of == self.new { "NEW" } else { of });
+                for row in rows {
+                    let is = row.to_owned()?.is;
+                    let says = if is == self.now { "X'".into() } else if is == self.was { "Xold".into() } else if is == entity(&self.new) { "Y'".into() } else if is == entity(&self.old) { "Yold".into() } else { match &is { Value::Entity(is) => is.to_string(), Value::String(is) => is.to_string(), is => format!("{is:?}") } };
+                    let versions: Vec<String> = row.versions().map(|v| format!("{}@{}", v.edition, v.origin.to_string().chars().take(4).collect::<String>())).collect();
+                    line += &format!(" {says}{versions:?}");
+                }
+                line += ";";
+            }
+            println!("T   {name}:{line}");
+        }
+        Ok(())
+    }
+
     async fn sync(&mut self, at: usize) -> Result<()> {
         let session = self.store.session.clone();
         self.store.pull(&self.devices[at], &self.hub).await?;
+        self.show(&format!("  {at} pulled")).await?;
         if !self.moved[at] && !self.hub_moved {
             ran(&self.store, &self.devices[at], &self.wrote).await?;
         } else if !self.moved[at] || self.devices[at].needs_migration(&session).await? {
@@ -117,6 +178,8 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
     let steps = 4 + rng.below(12);
     for step in 0..steps {
         let at = rng.below(devices);
+        let said = world.trace.last().cloned().unwrap_or_default();
+        world.show(&said).await?;
         match rng.below(10) {
             0..=2 => {
                 // Y is a rule, by its entity, which the migration renames too.
@@ -135,6 +198,13 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
                 for of in [VIEW.1, TWIN] { for is in world.store.values(&world.devices[at], VIEW.0, of).await? { takes.push((VIEW.0, of.to_string(), is)); } }
                 world.trace.push(format!("{step}: device {at} (moved {}) takes the view back: {}", world.moved[at], takes.len()));
                 if !takes.is_empty() { world.change(at, vec![], takes).await?; }
+            }
+            4 | 5 if rules_too() => {
+                let branch = &world.devices[at];
+                let there = !world.store.values(branch, THERE.0, THERE.1).await?.is_empty();
+                let goes = if rng.below(8) == 0 { !there } else { there };
+                world.trace.push(format!("{step}: device {at} (moved {}) {} the rule", world.moved[at], if goes { "removes" } else { "installs" }));
+                world.rule_goes(at, goes).await?;
             }
             4 => {
                 let is = text(&format!("said {step}"));
@@ -164,6 +234,7 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
             _ => {}
         }
     }
+    world.show("the steps are over").await?;
     for at in 0..devices {
         if !world.moved[at] && rng.below(2) == 0 { world.trace.push(format!("end: device {at} migrates by itself")); world.migrate(at).await?; }
     }
@@ -172,6 +243,7 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
             let due = world.due;
             if round == 0 { world.trace.push(format!("end: device {at} (moved {}) syncs", world.moved[at])); }
             world.sync(at).await?;
+            if round < 2 { world.show(&format!("end: round {round}: device {at} synced")).await?; }
             if !world.moved[at] { world.migrate(at).await?; }
             if round == 3 && world.due != due { world.trace.push("IT DOES NOT END".into()); }
         }
@@ -181,6 +253,15 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
         let (view, twin) = (world.top(branch, VIEW.0, VIEW.1).await?, world.top(branch, VIEW.0, TWIN).await?);
         let like = |is: Option<Value>| is.map(|is| if is == world.now { entity("plain:x") } else if is == entity(&world.new) { entity("plain:y") } else { is });
         if like(view.clone()) != twin { wrong.push(format!("view on {at}: reads {view:?}, its twin {twin:?}")); }
+        if rules_too() {
+            let there = !world.store.values(branch, THERE.0, THERE.1).await?.is_empty();
+            let stored = world.store.stored(branch).await?;
+            let has = stored.contains(&world.new.parse()?);
+            if stored.contains(&world.old.parse()?) { wrong.push(format!("device {at} holds the EARLIER rule")); }
+            if has != there { wrong.push(format!("rule on {at}: {}", if has { "came BACK" } else { "is LOST" })); }
+            if branch.revision() != world.devices[0].revision() { wrong.push(format!("device {at} is not level")); }
+            continue;
+        }
         let (said, twin) = (world.top(branch, ABOUT, &world.new).await?, world.top(branch, ABOUT, RULED).await?);
         if said != twin { wrong.push(format!("rule on {at}: reads {said:?}, its twin {twin:?}")); }
         if branch.revision() != world.devices[0].revision() { wrong.push(format!("device {at} is not level")); }
