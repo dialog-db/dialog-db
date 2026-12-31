@@ -555,7 +555,7 @@ pub(crate) fn awaits_migration(branch: &Branch, mark: Option<&Revision>, head: &
 }
 
 /// Whether `at` was minted by a release before this one: at format level 0.
-fn stored_before(at: &Revision) -> bool {
+pub(crate) fn stored_before(at: &Revision) -> bool {
     matches!(at.format.level(), Ok(0))
 }
 
