@@ -116,6 +116,8 @@ struct Site {
     vault: Did,
     repository: Repository<dialog_credentials::SignerCredential>,
     operator: Operator,
+    /// What the names of its entries, and of the windows, hold.
+    content: String,
 }
 
 fn layer(at: usize) -> Result<Entity> {
@@ -127,8 +129,9 @@ fn layer(at: usize) -> Result<Entity> {
 
 /// The claim of the window `at` and its rule, its premises as listed or from
 /// the last. Each layer holds a part of a window, so each read is of every
-/// layer.
-fn rule(at: usize, reversed: bool) -> [String; 2] {
+/// layer. Where the leaf that holds the rules is cut follows their names, so
+/// `content` is in them too.
+fn rule(at: usize, reversed: bool, content: &str) -> [String; 2] {
     let (name, premises) = WINDOWS[at];
     let reads = [" :l/", " :p/", " :q/", " :m/"];
     let mut premises: Vec<String> = premises
@@ -141,24 +144,28 @@ fn rule(at: usize, reversed: bool) -> [String; 2] {
     if reversed {
         premises.reverse();
     }
-    let turned = if reversed { "-reversed" } else { "" };
+    let named = window(name, reversed, content);
     // In the domain a concept no claim declared had, which the trees the
     // limits are of were built with. A claim in another domain puts what is
     // stored of it in another leaf, one block more to read.
     [
+        format!("(concept :q/{named} :the concept.q/{named} :as {{:k text :x text}})\n"),
         format!(
-            "(concept :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})\n"
-        ),
-        format!(
-            "(rule (deduce (?m :q/{name}{turned}* {{:k ?k :x ?x}})) {})\n",
+            "(rule (deduce (?m :q/{named}* {{:k ?k :x ?x}})) {})\n",
             premises.join(" ")
         ),
     ]
 }
 
+/// What the window `name` of a site of `content` is called.
+fn window(name: &str, reversed: bool, content: &str) -> String {
+    let turned = if reversed { "-reversed" } else { "" };
+    format!("{name}{turned}-n{}", content.trim_end_matches('-'))
+}
+
 /// The claims of every window, and the rules.
-fn rules() -> [String; 2] {
-    let all = (0..WINDOWS.len()).flat_map(|at| [rule(at, false), rule(at, true)]);
+fn rules(content: &str) -> [String; 2] {
+    let all = (0..WINDOWS.len()).flat_map(|at| [rule(at, false, content), rule(at, true, content)]);
     let (claims, rules): (Vec<_>, Vec<_>) = all.map(<(String, String)>::from).unzip();
     [claims.concat(), rules.concat()]
 }
@@ -232,10 +239,9 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
     upstream.set_upstream(served).perform(&operator).await?;
 
     // The author knows the claims, and the document does not store them: the
-    // limits of `most` are those of the trees this content splits into, and
-    // other content splits elsewhere and takes a trip more or less.
+    // select is counted over a store without them.
     let mut author = Analyzer::new()?;
-    let [claims, mut document] = rules();
+    let [claims, mut document] = rules(content);
     let told = dialog_notation::compiler::check(&author, &(CLAIMS.to_string() + &claims));
     author.applied(&told);
     for log in 0..LOGS {
@@ -282,6 +288,7 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
         .perform(&operator)
         .await?;
     Ok(Site {
+        content: content.to_string(),
         address,
         vault,
         repository,
@@ -357,7 +364,7 @@ async fn cost(
     let mut analyzer = Analyzer::new()?;
     // The document writes no rule about syntax, and a look for one would read
     // blocks the select is to be counted for.
-    let document = CLAIMS.to_string() + &rules().concat();
+    let document = CLAIMS.to_string() + &rules(&site.content).concat();
     let told = check(&analyzer, StoredRules::None, &document, &session).await?;
     analyzer.applied(&told);
     let (name, _) = WINDOWS[at];
@@ -365,8 +372,8 @@ async fn cost(
         &analyzer,
         StoredRules::None,
         &format!(
-            "(select (?m :q/{name}{}* ?v :in _))",
-            if reversed { "-reversed" } else { "" }
+            "(select (?m :q/{}* ?v :in _))",
+            window(name, reversed, &site.content)
         ),
         &session,
     )
