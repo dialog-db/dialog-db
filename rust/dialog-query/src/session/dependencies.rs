@@ -78,6 +78,7 @@ use crate::constraint::Constraint;
 use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
+use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Selected, Shaped};
@@ -669,13 +670,46 @@ fn read_key(query: &ConceptQuery) -> By {
 /// cardinality one, or one that declares a selective aggregator. It
 /// has no cell of its own to rewrite.
 fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
+    decides_by(rule, index, query, Among::Handed)
+}
+
+/// Whether `rule` decides on a value that a premise reading a concept `among`
+/// says reads as one, on a cycle that makes other values. Two things are a
+/// decision there that are none elsewhere ([`decides`]), as one no reader
+/// elects may meet what is asked where the elected does not: a pattern the
+/// value is taken apart by, and what a rule asks of the cell it concludes.
+fn decides_among_made(rule: &DeductiveRule, among: impl Fn(&Entity) -> bool) -> bool {
+    let mut premises = rule.analysis().premises().enumerate();
+    premises.any(|(index, premise)| match premise {
+        Premise::Assert(Proposition::Concept(query)) => {
+            among(&ProgramAnalysis::node(&query.predicate))
+                && reads_one(&query.predicate)
+                && decides_by(rule, index, query, Among::Made)
+        }
+        _ => false,
+    })
+}
+
+/// What the candidates are that a rule on a cycle reads one of
+/// ([`decides_by`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Among {
+    /// Those that are handed on.
+    Handed,
+    /// Those that a rule of the cycle makes of others, too.
+    Made,
+}
+
+/// [`decides`], where what is read is one `among` such candidates.
+fn decides_by(rule: &DeductiveRule, index: usize, query: &ConceptQuery, among: Among) -> bool {
     let Some((name, _)) = query.predicate.attribute_field() else {
         return query.predicate.with().iter().any(|(name, field)| {
             (field.pick().is_some() || field.cardinality() == Cardinality::One)
-                && decides_on(rule, index, query.terms.get(name))
+                && decides_on(rule, index, query.terms.get(name), among)
         });
     };
-    !rewrites(rule, query) && decides_on(rule, index, query.terms.get(name))
+    (among == Among::Made || !rewrites(rule, query))
+        && decides_on(rule, index, query.terms.get(name), among)
 }
 
 /// Whether `query`, a premise of `rule` over an attribute's concept, reads
@@ -727,7 +761,7 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
 
 /// Whether `rule` decides on the value `term` binds in its premise
 /// `index` (see [`decides`]).
-fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>) -> bool {
+fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>, among: Among) -> bool {
     let named = |term: &Term<Any>| term.name().map(str::to_string);
     let mut carried: HashSet<String> = match term {
         None => return false,
@@ -792,7 +826,11 @@ fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>) -> b
                         if !one.terms().iter().any(|term| carries(term)) {
                             continue;
                         }
-                        if other.is_constant() {
+                        // A pattern that holds what is carried builds a value.
+                        let taken = matches!(one, Pattern::Term(_))
+                            && !matches!(other, Pattern::Term(_))
+                            && !other.terms().iter().any(|term| carries(term));
+                        if other.is_constant() || taken && among == Among::Made {
                             return true;
                         }
                         aliases.extend(other.variables().into_iter().map(str::to_string));
@@ -1028,10 +1066,17 @@ struct Testing {
     /// ([`Polarity::Opaque`]).
     opaque: bool,
     /// A read of it does where a rule of the cycle makes another value of
-    /// what it reads ([`Polarity::Passing`]), or a deeper one ([`judged`]).
+    /// what it reads ([`Polarity::Passing`]).
     passes: bool,
+    /// A read of it does where the way round the cycle makes a value deeper:
+    /// it reads one value through a concept, and decides on none
+    /// ([`judged`]).
+    elects: bool,
     /// It makes another value of something it reads ([`makes_another`]).
     makes: bool,
+    /// It decides on a value it reads through a concept as one, where a rule
+    /// of the cycle makes another ([`decides_among_made`]).
+    judges: bool,
 }
 
 impl Testing {
@@ -1046,6 +1091,7 @@ impl Testing {
         }
         Self {
             makes: makes_another_of(rule, |_| true),
+            judges: decides_among_made(rule, |_| true),
             ..Self::default()
         }
     }
@@ -1056,15 +1102,15 @@ impl Testing {
         if self.folds {
             return;
         }
-        if let Premise::Assert(Proposition::Attribute(read)) = premise {
-            self.opaque |= read.unrewritten_collection_read().is_some();
-            self.passes |= read.cardinality() == Cardinality::One && !tests;
-        }
-        // The same read as a stored rule holds it ([`judged`]).
-        if let Premise::Assert(Proposition::Concept(query)) = premise {
-            let read = query.predicate.attribute_field();
-            self.passes |=
-                !tests && read.is_some_and(|(_, field)| field.cardinality() == Cardinality::One);
+        match premise {
+            Premise::Assert(Proposition::Attribute(read)) => {
+                self.opaque |= read.unrewritten_collection_read().is_some();
+                self.passes |= read.cardinality() == Cardinality::One && !tests;
+            }
+            Premise::Assert(Proposition::Concept(query)) => {
+                self.elects |= reads_one(&query.predicate) && !tests;
+            }
+            _ => {}
         }
     }
 }
@@ -1159,10 +1205,18 @@ impl RuleNames {
         };
         let opaque = names.into_iter().any(collected);
         let (mut passes, mut makes) = (false, false);
+        let (mut elects, mut builds) = (false, false);
+        let mut judges = false;
         rules.into_iter().any(|rule| {
             passes |= rule.testing.passes;
             makes |= rule.testing.makes;
-            rule.tests(&on) || opaque && rule.testing.opaque || passes && makes
+            elects |= rule.testing.elects;
+            builds |= rule.builds;
+            judges |= rule.testing.judges;
+            rule.tests(&on)
+                || opaque && rule.testing.opaque
+                || (passes || judges) && makes
+                || elects && builds
         })
     }
 
@@ -2565,8 +2619,9 @@ fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize, Polarity)> {
 /// [`Passing`]. A premise over the attribute's concept is one that decides
 /// where the way round the cycle makes a value deeper
 /// ([`deepening`](mod@deepening)), of which there is no last: a rule that
-/// counts to a bound comes to an end, and so does one that wraps a value
-/// another takes out again.
+/// counts to a bound comes to an end. So does one that wraps a value another
+/// takes out again, but the other decides on what it takes apart
+/// ([`decides_among_made`]).
 ///
 /// Judged anew each time, since a cycle is smaller with a rule set aside.
 ///
@@ -2615,8 +2670,26 @@ fn judged(
         })
         .flat_map(|deepening| deepening.rules)
         .collect();
-    of_concepts.retain(|(rule, _, _)| rules[*rule].rule().is_some_and(|id| deeper.contains(id)));
-    let cycles: BTreeSet<usize> = on_cycle.iter().map(|(_, _, cycle)| *cycle).collect();
+    let reads_cycle = |cycle: usize, read: &Entity| {
+        let mut nodes = graph.nodes.iter();
+        nodes.any(|node| on(node) == Some(cycle) && node.is_read_by(read))
+    };
+    let judging: HashSet<usize> = (of_concepts.iter())
+        .filter(|(rule, _, cycle)| {
+            let source = rules[*rule].source;
+            source
+                .is_some_and(|source| decides_among_made(source, |read| reads_cycle(*cycle, read)))
+        })
+        .map(|(rule, _, _)| *rule)
+        .collect();
+    let cycles: BTreeSet<usize> = (on_cycle.iter())
+        .chain(
+            of_concepts
+                .iter()
+                .filter(|(rule, _, _)| judging.contains(rule)),
+        )
+        .map(|(_, _, cycle)| *cycle)
+        .collect();
     let making: BTreeSet<usize> = cycles
         .into_iter()
         .filter(|cycle| {
@@ -2631,6 +2704,10 @@ fn judged(
             })
         })
         .collect();
+    of_concepts.retain(|(rule, _, cycle)| {
+        judging.contains(rule) && making.contains(cycle)
+            || rules[*rule].rule().is_some_and(|id| deeper.contains(id))
+    });
     on_cycle.retain(|(_, _, cycle)| making.contains(cycle));
     on_cycle.append(&mut of_concepts);
     if on_cycle.is_empty() {

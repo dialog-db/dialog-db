@@ -4482,6 +4482,11 @@ What this changes for you:
   ends, `(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))`
   over a chain that does. One that never ends is left out of what is read, and
   reported.
+- 0.6.0-rc.1 refuses that rule at the commit (`closes-cycle`) where it reads the
+  relation itself as one value, as a document does, and takes it where it reads the
+  field of a concept or every value (`:k/a*`). From here on it is taken however it is
+  written, as in 0.5.1. A loop through `unless`, an optional read, a fold, a pick or
+  a value compared with a constant is refused as before.
 
 Why: a stored rule reads each relation as a concept does, and a read's type says
 which rows it takes. It says nothing of what the loop concludes.
@@ -4526,6 +4531,9 @@ What this changes for you:
   says a type of numbers, since it finds what is stored by it.
 - An `induce` with no command fires on the value a retraction uncovers, and typed
   reads on a cycle of rules are accepted.
+- Three rules that were refused or set aside are kept and answer: one with a `/` in
+  the name of a variable, one that writes a constant to a `natural` and to an
+  `integer`, and one that writes a fact that may be missing to a relation it reads.
 - A concept with a field over one relation finds what a rule concludes under that
   name in a keyed collection, where no rule in force concludes the relation itself:
   in a rule, in an effect and read by itself, as a premise that names the attribute

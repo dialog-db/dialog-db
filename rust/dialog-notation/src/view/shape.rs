@@ -2171,6 +2171,12 @@ impl Shaped {
     /// such names too and follows from the rest.
     #[cfg(feature = "repository")]
     pub(crate) fn comes_to(&self, other: &Shaped) -> bool {
+        use dialog_query::DeductiveRule;
+        let same = |own: &[DeductiveRule], others: &[DeductiveRule]| {
+            own.iter()
+                .map(DeductiveRule::this)
+                .eq(others.iter().map(DeductiveRule::this))
+        };
         self.same_rule(other)
             && self.entity == other.entity
             && self.stored_of == other.stored_of
@@ -2178,8 +2184,7 @@ impl Shaped {
             && self.held == other.held
             && self.warnings == other.warnings
             && self.source == other.source
-            && (self.laid.iter().map(|rule| rule.this()))
-                .eq(other.laid.iter().map(|rule| rule.this()))
+            && same(&self.laid, &other.laid)
             && (self.stored.iter().map(|rule| rule.this()))
                 .eq(other.stored.iter().map(|rule| rule.this()))
     }

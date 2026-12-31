@@ -1851,11 +1851,15 @@ async fn it_uninstalls_a_rule_in_as_many_trips_whatever_is_beside_it() -> Result
     let text = format!("(uninstall {})", rule.this());
     let mut counted = Vec::new();
     for ahead in [false, true] {
-        for beside in [None, Some(b"no rule".to_vec()), Some(other.encode())] {
+        for beside in [
+            None,
+            Some(Value::Bytes(b"no rule".to_vec())),
+            Some(other.stored()),
+        ] {
             let mut brought = Changes::new();
             if let Some(body) = beside {
                 let the = "dialog.rule/source".parse()?;
-                brought.associate(the, rule.this(), Value::Bytes(body), Cardinality::Many);
+                brought.associate(the, rule.this(), body, Cardinality::Many);
             }
             let device =
                 device_with("k", Claims::All, Before::Nothing, "", 1, ahead, brought).await?;
@@ -2055,7 +2059,7 @@ async fn it_waits_no_longer_to_tell_of_a_record_a_rule_puts_together() -> Result
     let _alone = simulation::counting().await;
     let text = "(assert (g:17 :g/card {:title \"seven\"}))";
     let mut wrong = Vec::new();
-    let waits = [[3, 4], [3, 4], [6, 7]];
+    let waits = [[2, 4], [2, 4], [5, 7]];
     for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
         for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
             let cost = cost_of(

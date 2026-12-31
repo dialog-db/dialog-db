@@ -15,18 +15,15 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
-use dialog_corpus::{
-    Cardinality, Changes, Composite, Entity, Fact, Instruction, Selector, Statement as _,
-    Update as _, Value,
-};
+use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
-use dialog_query::definition::NamedDefinition;
-use dialog_query::definition::text::named;
+use dialog_query::definition::text::{named, value};
+use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::TERMS_FORMAT;
-use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor, InduceDescriptor};
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term, TypeError};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
@@ -437,8 +434,17 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             .perform(&operator)
             .await;
         if kind == "stored" {
-            refused?;
-            assert!(set_aside(&branch, &operator).await?.is_empty());
+            // It gathers what it concludes, which closes a cycle.
+            assert!(
+                matches!(
+                    &refused,
+                    Err(CommitError::InvalidRule {
+                        reason: RuleError::Closes { .. },
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
             assert_eq!(DeductiveRule::restore(&rule.stored())?.this(), rule.this());
             continue;
         }
@@ -481,90 +487,40 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
     Ok(())
 }
 
-/// `rule`, a stored rule that reads one entry of a keyed collection by a named
-/// key, with a premise that says the key is an entity: what no release writes,
-/// and a peer can.
-fn keyed_by_an_entity(rule: &Value) -> Result<Value> {
-    let parts = |value: &Value| match value {
-        Value::Composite(held) => held.items().collect(),
-        _ => Vec::new(),
-    };
-    let entries = |value: &Value| match value {
-        Value::Composite(held) => held.entries().collect(),
-        _ => Vec::new(),
-    };
-    let at = |value: &Value, name: &str| {
-        let name = Value::String(name.into());
-        let mut entries: Vec<(Value, Value)> = entries(value);
-        entries.retain(|(key, _)| *key == name);
-        entries.pop().map(|(_, held)| held)
-    };
-    let said: Vec<Value> = parts(rule);
-    let [kind, body] = said.as_slice() else {
-        panic!("a rule is a word and a record: {rule:?}");
-    };
-    let mut when: Vec<Value> = at(body, "when").iter().flat_map(parts).collect();
-    let keys = when.iter().filter_map(|premise| {
-        let said: Vec<Value> = parts(premise);
-        at(&at(said.last()?, "the")?, "name")
-    });
-    let keys: Vec<Value> = keys.collect();
-    let [key] = keys.as_slice() else {
-        panic!("one entry read by its key: {rule:?}");
-    };
-    let entity = Value::Symbol("/entity".parse()?);
-    when.push(Value::Composite(Composite::list([entity, key.clone()])?));
-    let when = Value::Composite(Composite::set(when)?);
-    let body = entries(body).into_iter().map(|(key, held)| match key {
-        Value::String(name) if name == "when" => (Value::String(name), when.clone()),
-        key => (key, held),
-    });
-    let body = Value::Composite(Composite::map(body)?);
-    Ok(Value::Composite(Composite::list([kind.clone(), body])?))
-}
-
 /// A rule and an effect whose named key says it is an entity (#2712), as a
-/// peer stores them: a commit writing such a body is refused as ill-typed
+/// peer stores them: a commit writing such a definition is refused as ill-typed
 /// and writes nothing. One that arrived is set aside and reported, and the
 /// relation it derives, the write it would fire on and every other read
 /// answer without it.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_whose_key_says_it_is_an_entity() -> Result<()> {
-    let var = |name: &str| json!({ "?": { "name": name } });
-    let entry = json!({
-        "assert": { "the": { "domain": "doc.part", "keyed": "dictionary" }, "cardinality": "many" },
-        "where": {
-            "of": var("e"),
-            "is": var("v"),
-            "key": { "?": { "name": "k", "type": { "type": { "text": {} } } } }
+    let deduced = "(deduce {:when #{(_ dialog/claim-many
+                                      {:the {:domain :doc.part :name (KEY ?0)} :of ?1 :is _})}
+                             :assert #{(_ dialog/claim-many {:the :out/f0 :of ?1 :is ?0})}})";
+    let induced = "(induce {:when #{(_ dialog/claim-many
+                                      {:the {:domain :doc.part :name (KEY ?0)} :of ?1 :is _})
+                                     (_ dialog/claim-many {:the :doc/label :of ?1 :is _})}
+                             :assert #{(:memory dialog/claim-many {:the :out/f0 :of ?1 :is ?0})}})";
+    for form in [deduced, induced] {
+        // The rule of a key that is a text, for its index entries.
+        let good = named(&form.replace("(KEY ?0)", "?0"));
+        let mut indexes = Changes::new();
+        match good.lower()? {
+            Lowered::Deduce(rule) => rule.assert(&mut indexes),
+            Lowered::Induce(rule) => rule.assert(&mut indexes),
         }
-    });
-    let label = json!({
-        "assert": { "the": { "symbol:": "doc/label" }, "cardinality": "many" },
-        "where": { "of": var("e"), "is": var("l") }
-    });
-    let head = json!([{
-        "attribute": { "the": "out/f0", "cardinality": "many" }, "of": var("e"), "is": var("k")
-    }]);
-    let deduced: DeduceDescriptor =
-        serde_json::from_value(json!({ "deduce": head, "when": [entry] }))?;
-    let induced: InduceDescriptor =
-        serde_json::from_value(json!({ "induce": { "assert": head }, "when": [entry, label] }))?;
-    let (deduced, induced) = (deduced.compile()?, induced.compile()?);
-    let mut stored = [Changes::new(), Changes::new()];
-    deduced.clone().assert(&mut stored[0]);
-    induced.clone().assert(&mut stored[1]);
-    let rules = [
-        (deduced.this(), deduced.stored()),
-        (induced.this(), induced.stored()),
-    ];
-
-    for ((written_as, body), stored) in rules.into_iter().zip(stored) {
-        let body = keyed_by_an_entity(&body)?;
-        // The name its body has: under another it would be no rule at all.
-        let rule = NamedDefinition::of(&body)?.entity().clone();
+        let bad = named(&form.replace("KEY", "entity"));
+        let (rule, body) = (bad.entity().clone(), bad.value().clone());
+        let mut peer = Changes::new();
+        for (_, the, change) in indexes.iter() {
+            let is = match change.value() {
+                is if is == good.value() => body.clone(),
+                is => is.clone(),
+            };
+            peer.associate(the.clone(), rule.clone(), is, Cardinality::Many);
+        }
         let (operator, branch) = branch().await?;
-        let refused = write(&branch, &operator, &rule, body.clone()).await;
+        let refused = write(&branch, &operator, &rule, body).await;
         assert!(
             matches!(
                 &refused,
@@ -575,27 +531,6 @@ async fn it_sets_aside_a_rule_whose_key_says_it_is_an_entity() -> Result<()> {
         );
         assert_eq!(written(&branch, &operator).await?, (0, false));
 
-        // Its index entries as they were, under its name, and the other body.
-        let mut peer = Changes::from_iter(stored.into_iter().map(|instruction| {
-            let named = |mut fact: Fact| {
-                if fact.of == written_as {
-                    fact.of = rule.clone();
-                }
-                fact
-            };
-            match instruction {
-                Instruction::Assert(fact, cardinality) => {
-                    Instruction::Assert(named(fact), cardinality)
-                }
-                other => other,
-            }
-        }));
-        peer.associate(
-            "dialog.rule/source".parse()?,
-            rule.clone(),
-            body,
-            Cardinality::One,
-        );
         peer.associate(
             "doc.part/first".parse()?,
             "doc:1".parse()?,
@@ -737,20 +672,28 @@ const TRIPLES: &str = "abwacradmaepafkaguahvaioajxalnaqyastaz{bcgbdhbenbfqbimbjo
      jlujnpjvzjw{kmxknokpzkqvkrwkt{lmolqslrzlxympvmqtmrsmuymwznqzntxnu{opyoqwotzov{pquprxry{swy\
      tvyuvx";
 
+/// Every two of 15 points in exactly one triple, as [`TRIPLES`] of 27.
+const FEWER: &str = "abiaceadgaflahkajmanobchbdlbembfobgjbkncdmcfgcilcjnckodekdfidhndjoefnegheioejlfhmfjkgingklgmohijhloikmlmn";
+
 /// A body too symmetric to name canonically: `out/n(this) := n` from
 /// `g/root(this) = n` beside 27 variables, every two of them read together by
 /// exactly one premise ([`TRIPLES`]). They look alike until several are told
 /// apart, and few renamings keep the body, so telling them apart takes more
 /// steps than the canonical labelling has (#1219).
 fn too_symmetric() -> Json {
+    beside_triples(TRIPLES)
+}
+
+/// `out/n(this) := n` from `g/root(this) = n` beside a premise for each of
+/// `triples`, the points its variables.
+fn beside_triples(triples: &str) -> Json {
     let var = |name: String| json!({ "?": { "name": name } });
     let mut when = vec![json!({
         "assert": { "with": { "n": { "the": "g/root", "as": "entity:" } } },
         "where": { "this": var("this".into()), "n": var("n".into()) }
     })];
     let field = json!({ "the": "g/point", "as": "entity:" });
-    let points: Vec<char> = TRIPLES.chars().collect();
-    assert_eq!(points.len(), 117 * 3);
+    let points: Vec<char> = triples.chars().collect();
     when.extend(points.chunks(3).map(|points| {
         let [a, b, c] = [points[0], points[1], points[2]];
         json!({
@@ -915,5 +858,99 @@ async fn it_refuses_a_rule_too_symmetric_to_name_and_sets_aside_a_peers() -> Res
         .collect()
         .await;
     assert_eq!(label.len(), 1, "the fact beside it reads as before");
+    Ok(())
+}
+
+/// The definition of [`beside_triples`], written out by one who numbers its
+/// variables as they come: `(deduce {:version "1" :when … :assert …})`.
+fn numbered_as_they_come(triples: &str) -> NamedDefinition {
+    let points: Vec<char> = triples.chars().collect();
+    let mut names: Vec<char> = points.clone();
+    names.sort();
+    names.dedup();
+    let at = |point: &char| {
+        2 + names
+            .iter()
+            .position(|name| name == point)
+            .expect("a point")
+    };
+    let claim = |the: &str, of: usize, is: usize| {
+        format!("(_ dialog/claim-one {{:the :{the} :of ?{of} :is (entity ?{is})}})")
+    };
+    let mut when = vec![claim("g/root", 0, 1)];
+    for (triple, three) in points.chunks(3).enumerate() {
+        let read = 2 + names.len() + triple;
+        when.extend(three.iter().map(|point| claim("g/point", read, at(point))));
+    }
+    let value = value(&format!(
+        "(deduce {{:version \"1\" :when #{{{}}} :assert #{{{}}}}})",
+        when.join(" "),
+        claim("out/n", 0, 1)
+    ));
+    NamedDefinition::of(&value).expect("a definition")
+}
+
+/// A rule that takes too much to number is refused where its author compiles
+/// it, saying so. A definition of the same rule that a peer wrote, its
+/// variables numbered as they come, is not numbered again as it is read, so
+/// nothing about it fails: it is a rule under the entity that names it, and
+/// answers. So does one no release could name before, of 27 points.
+#[dialog_common::test]
+async fn it_refuses_a_rule_that_takes_too_much_to_number_and_reads_a_peers() -> Result<()> {
+    for triples in [FEWER, TRIPLES] {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(beside_triples(triples))?;
+        let refused = descriptor.compile();
+        assert!(
+            match &refused {
+                Err(TypeError::Unnamed { reason }) => {
+                    reason.contains("too much to number the variables")
+                }
+                Err(TypeError::Unlabellable { .. }) => true,
+                _ => false,
+            },
+            "{refused:?}"
+        );
+
+        let (operator, branch) = branch().await?;
+        let (thing, root): (Entity, Entity) = ("thing:1".parse()?, "root:1".parse()?);
+        let mut changes = Changes::new();
+        for the in ["g/root", "g/point"] {
+            changes.associate(
+                the.parse()?,
+                thing.clone(),
+                Value::Entity(root.clone()),
+                Cardinality::One,
+            );
+        }
+        arrive(&branch, &operator, changes).await?;
+        let peers = numbered_as_they_come(triples);
+        let mut changes = Changes::new();
+        DeductiveRule::restore(peers.value())?.assert(&mut changes);
+        arrive(&branch, &operator, changes).await?;
+        assert_eq!(written(&branch, &operator).await?, (1, false));
+        for said in ["dialog.rule/invalid", "dialog.rule/error"] {
+            assert_eq!(reported(&branch, &operator, said).await?, vec![]);
+        }
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("n".into(), Term::var("n"));
+        let (rows, report) = branch
+            .query()
+            .select(ConceptQuery {
+                predicate: serde_json::from_value(json!({ "with": {
+                    "n": { "the": "out/n", "as": "entity:" }
+                }}))?,
+                terms,
+            })
+            .perform(&operator)
+            .try_report()
+            .await?;
+        assert!(report.entries().is_empty(), "{:?}", report.entries());
+        let found: Vec<_> = rows
+            .iter()
+            .map(|row| (row.entity().clone(), row.source().value_of("n").cloned()))
+            .collect();
+        assert_eq!(found, vec![(thing, Some(Value::Entity(root)))]);
+    }
     Ok(())
 }

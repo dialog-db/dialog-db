@@ -223,7 +223,17 @@ async fn written_scenario<S: PeerSpace>(
         .await?;
         for (name, rule) in testing_itself(order)? {
             if unsaid(&rule).is_some() {
-                assert_never_held(&branch, operator, &rule).await?;
+                let before = branch.revision();
+                let committed = install(&branch, operator, &[&rule]).await;
+                assert!(
+                    matches!(
+                        &committed,
+                        Err(CommitError::InvalidRule { rule: named, reason: RuleError::IllTyped { .. } })
+                            if *named == rule.this()
+                    ),
+                    "{name}: {committed:?}"
+                );
+                assert_eq!(branch.revision(), before, "{name}: nothing is written");
             } else {
                 refused(&branch, operator, &rule, name).await?;
             }

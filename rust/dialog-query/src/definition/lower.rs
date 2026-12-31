@@ -18,6 +18,7 @@
 //! A definition is lowered where it is checked. One that lowers is a rule that
 //! plans, and one that does not is refused here, with the reason.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
@@ -1796,19 +1797,19 @@ pub(super) fn given_by_name(formula: &Formula) -> Option<Vec<String>> {
 /// the engine has no formula for.
 pub(super) fn one_taken(formula: &Formula) -> Option<String> {
     let name = engine_name(formula).filter(|name| *name != ENTITY_FROM && *name != COALESCE)?;
-    match required(&schema_of(name)?).as_slice() {
+    let schema = schema_of(name)?;
+    match required(&schema).as_slice() {
         [one] => Some(one.to_string()),
         _ => None,
     }
 }
 
 /// The cells of the engine's `name`. `None` where it has nothing of the name.
-fn schema_of(name: &str) -> Option<Schema> {
-    if let Some(resolver) = resolver(name) {
-        return Some(resolver.schema());
+fn schema_of(name: &str) -> Option<Cow<'static, Schema>> {
+    match resolver(name) {
+        Some(resolver) => Some(Cow::Owned(resolver.schema())),
+        None => FormulaQuery::registered_as(name).map(Cow::Borrowed),
     }
-    let mut registered = FormulaQuery::registered().into_iter();
-    registered.find_map(|(known, schema)| (known == name).then_some(schema))
 }
 
 /// The cells of `schema` that have to be given.

@@ -152,11 +152,11 @@ async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
     Ok(())
 }
 
-/// A rule that counts up from the value it reads does so without end about
-/// itself or round a loop of parents. Whether it ends is up to the facts, so
-/// the read finds out: it leaves the rule out, answers without it, and the rule
-/// is reported (#1482). One that puts the value in a record is refused when it
-/// is saved (#1563), and the relation answers as before.
+/// A rule that counts up from the value it reads may do so without end,
+/// about itself or round a loop of parents: it is saved, set aside while the
+/// facts give it no end, and the relation answers without it. One that puts the
+/// value in a record is refused when it is saved (#1563), and the relation
+/// answers as before.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result<()> {
     let loops = "(assert (p:1 :p/lo 3)) (assert (p:1 :p/up p:2)) (assert (p:2 :p/up p:1))";
@@ -183,7 +183,7 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
         let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
         let aside = usize::from(kind == "integer");
         match notebook.lands(step).await {
-            Ok(told) => assert!(aside == 1 && told.is_some(), "{step} is refused"),
+            Ok(told) => assert!(aside == 1 && told.is_some(), "{step} is saved"),
             Err(refused) => assert!(
                 aside == 0 && format!("{refused:#}").contains("deepens: "),
                 "{step}: {refused:#}"
@@ -272,10 +272,9 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 }
 
 /// Rules that make another value of the one they read, and one that passes it
-/// along, over one relation: one that counts up a chain that ends is kept, and
-/// counts the 3 of `p:2` to a 4, and one that puts the value in a record is
-/// refused (#1563), and no other, in every order they are saved. In one
-/// document as well, where a refusal saves none of it.
+/// along, over one relation: one that counts is refused, and set aside from a peer, and one that puts
+/// the value in a record refused (#1563), and no other, in every order they
+/// are saved. In one document as well, where a refusal saves none of it.
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
     let record = "(rule (deduce (?p :k/a {:at ?t})) (?p :p/w ?q) (?q :k/a ?t))";

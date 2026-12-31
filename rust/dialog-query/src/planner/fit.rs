@@ -14,6 +14,7 @@ use crate::attribute::query::all::CAUSE;
 use crate::concept::query::ConceptQuery;
 use crate::corpus::Type as ValueType;
 use crate::proposition::slots::Slot;
+use crate::rule::deductive::rename::Rename;
 use crate::selection::{Match, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -56,6 +57,16 @@ impl Check {
             needs: slot.needs,
             subject: subject(slot),
         })
+    }
+
+    /// This check of the slots of a body whose variables were renamed as
+    /// `names` says.
+    pub(crate) fn renamed(&self, names: &Rename) -> Self {
+        let name = names.get(&*self.variable);
+        Check {
+            variable: name.map_or_else(|| self.variable.clone(), |name| name.as_str().into()),
+            ..self.clone()
+        }
     }
 
     /// Whether `row` holds a value the slot takes, or none yet.

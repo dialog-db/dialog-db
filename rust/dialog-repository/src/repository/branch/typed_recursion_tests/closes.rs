@@ -216,6 +216,7 @@ async fn waiting_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let value = serde_json::json!({ "?": { "name": "v" } });
+    let (derives, needed) = needed()?;
     let waits = order
         .rule(serde_json::json!({
             "deduce": [{
@@ -225,12 +226,11 @@ async fn waiting_scenario<S: PeerSpace>(
             }],
             "when": [
                 reading("x/n", "many", value),
-                reading("q/d", "many", serde_json::json!({ "?": { "name": "d" } })),
+                reading(&needed, "one", serde_json::json!({ "?": { "name": "d" } })),
                 deciding("x/v", "other")
             ]
         }))?
-        .needing(vec!["q/d".to_string()])?;
-    let derives = passing(order, "q/d", "x/s")?;
+        .needing(vec![needed.clone()])?;
     let branch = seeded(&repo, operator, "waiting").await?;
     install(&branch, operator, &[&waits]).await?;
     let round = (&["x/v"][..], (Absence::Decided, "x/v"));

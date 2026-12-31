@@ -10,6 +10,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use super::*;
+use anyhow::Context as _;
 
 /// How a rule here holds the value it reads: `?v`, or `?v` in a map under
 /// `left`, that many deep.
@@ -171,8 +172,8 @@ async fn waiting_scenario<S: PeerSpace>(
 /// What makes no value deeper all the way round is not refused for that: a
 /// value put in a map by one rule and taken out by another, one passed on in
 /// the map it came in, one that comes from another relation, and one that
-/// facts bound. All are written, none is set aside, and the relation
-/// answers.
+/// facts bound. Each is written, none is set aside, and the relation answers,
+/// also where a rule makes another of the one value it reads round the cycle.
 async fn level_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -217,15 +218,16 @@ async fn level_scenario<S: PeerSpace>(
         for rule in before {
             install(&branch, operator, &[rule]).await?;
         }
-        install(&branch, operator, &[last]).await?;
+        let committed = install(&branch, operator, &[last]).await;
+        committed.with_context(|| format!("{at}"))?;
         // A map for the rules that read one, two deep.
         let nested = moving(order, ("x/v", 2), ("x/n", 0))?;
         install(&branch, operator, &[&nested]).await?;
         let (aside, errors) = set_aside(&branch, operator).await?;
         assert!(aside.is_empty(), "{at}: {errors:?}");
         let rows = read(&branch, operator, "x/v", None).await?;
-        // Every value concluded: the one of `x/n`, that one two deep, and what
-        // the rules make of them.
+        // Every value concluded: the one of `x/n`, that one two deep,
+        // and what the rules make of them.
         assert_eq!(rows.len(), [2, 2, 3, 3, 3][at], "{at}: {rows:?}");
     }
     Ok(())
