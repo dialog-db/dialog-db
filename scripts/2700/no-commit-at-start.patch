@@ -1,0 +1,158 @@
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index d98c273b..c52e226c 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -6331,17 +6331,49 @@ async fn write_replica_status(
+     Ok(())
+ }
+ 
++/// Whether the profile's branch holds `replica` and `branch` whole, as they
++/// would be written now. A read that fails says no, and they are written.
++async fn holds_own_replica(tonk: &TonkState, replica: &Replica, branch: &MetaBranch) -> bool {
++    let profile = tonk.reactor.profile_repository();
++    let reference = profile.branch(&tonk.active_branch);
++    let Ok(session) = reference.acquire(&tonk.operator).await else {
++        return false;
++    };
++    let handle = session.handle();
++    let replicas: Result<Vec<Replica>, _> = handle
++        .query()
++        .select(Query::<Replica> {
++            this: Term::from(replica.this.clone()),
++            subject: Term::var("subject"),
++            profile: Term::var("profile"),
++            kind: Term::var("kind"),
++        })
++        .perform(&tonk.operator)
++        .try_vec()
++        .await;
++    let branches: Result<Vec<MetaBranch>, _> = handle
++        .query()
++        .select(Query::<MetaBranch> {
++            this: Term::from(branch.this.clone()),
++            name: Term::var("name"),
++            replica: Term::var("replica"),
++        })
++        .perform(&tonk.operator)
++        .try_vec()
++        .await;
++    replicas.is_ok_and(|held| held == [replica.clone()])
++        && branches.is_ok_and(|held| held == [branch.clone()])
++}
++
+ /// Bootstrap the profile repository's meta branch.
+ ///
+ /// Called on every worker startup. Asserts the profile's "self"
+ /// replica record (profile DID == subject DID) and a [`MetaBranch`]
+ /// concept for the meta branch itself.
+ ///
+-/// A no-op when the profile has already been bootstrapped — both
+-/// assertions are content-addressed (entity hashes depend only on
+-/// `(profile, subject)` / `(replica, name)`), so re-asserting the
+-/// same facts produces the same entities and attribute values and
+-/// the dialog layer deduplicates.
++/// Neither is written where both are there already, as they would be
++/// written now: the entities depend only on `(profile, subject)` and
++/// `(replica, name)`, so another boot asks for the same facts.
+ pub async fn bootstrap_profile(tonk: &TonkState) -> Result<(), RepositoryError> {
+     let profile_did = tonk.profile.did();
+     let replica = Replica::new(profile_did.clone(), profile_did);
+@@ -6350,19 +6382,26 @@ pub async fn bootstrap_profile(tonk: &TonkState) -> Result<(), RepositoryError>
+     // state (which every read also goes through) advances on this
+     // commit — see `record_replica_in_profile` for why a separate
+     // `Repository::from` handle would leave the reader stale.
+-    tonk.reactor
+-        .profile_repository()
+-        .branch(&tonk.active_branch)
+-        .transaction()
+-        .assert(replica.clone())
+-        .assert(replica.branch(PROFILE_BRANCH))
+-        .commit()
+-        .perform(&tonk.operator)
+-        .await
+-        .map_err(|e| {
+-            RepositoryError::Internal(format!("Failed to bootstrap profile branch: {}", e))
+-        })?;
+-    log!("Profile branch bootstrapped");
++    //
++    // Only where they are not there as this version writes them: a commit
++    // asks who waits for what it writes before it finds that it changes
++    // nothing, and that decodes rules a boot has no other use for.
++    let own = replica.branch(PROFILE_BRANCH);
++    if !holds_own_replica(tonk, &replica, &own).await {
++        tonk.reactor
++            .profile_repository()
++            .branch(&tonk.active_branch)
++            .transaction()
++            .assert(replica.clone())
++            .assert(own)
++            .commit()
++            .perform(&tonk.operator)
++            .await
++            .map_err(|e| {
++                RepositoryError::Internal(format!("Failed to bootstrap profile branch: {}", e))
++            })?;
++        log!("Profile branch bootstrapped");
++    }
+ 
+     // Seed the lean profile library onto the profile meta branch so a
+     // `<tonk-display>` reading the profile (the Hub at `/`) can resolve
+@@ -9249,6 +9288,58 @@ pub(crate) mod profile_library_tests {
+     async fn test_state() -> TonkState {
+         crate::router::tests::test_state_without_root().await
+     }
++
++    fn own_records(tonk: &TonkState) -> (Replica, MetaBranch) {
++        let replica = Replica::new(tonk.profile.did(), tonk.profile.did());
++        let branch = replica.branch(PROFILE_BRANCH);
++        (replica, branch)
++    }
++
++    async fn head(tonk: &TonkState) -> Option<Revision> {
++        let profile = tonk.reactor.profile_repository();
++        let reference = profile.branch(&tonk.active_branch);
++        let session = reference.acquire(&tonk.operator).await.expect("it opens");
++        session.handle().revision()
++    }
++
++    #[dialog_common::test]
++    async fn it_boots_again_without_a_write() -> anyhow::Result<()> {
++        let tonk = test_state().await;
++        let (replica, branch) = own_records(&tonk);
++        assert!(!holds_own_replica(&tonk, &replica, &branch).await);
++        bootstrap_profile(&tonk).await?;
++        assert!(holds_own_replica(&tonk, &replica, &branch).await);
++        let first = head(&tonk).await;
++        assert!(first.is_some());
++        bootstrap_profile(&tonk).await?;
++        assert_eq!(head(&tonk).await, first);
++        Ok(())
++    }
++
++    /// As one an earlier release wrote otherwise, or a boot that stopped
++    /// half way left out.
++    #[dialog_common::test]
++    async fn it_writes_a_record_that_differs_or_is_missing() -> anyhow::Result<()> {
++        let tonk = test_state().await;
++        let (replica, branch) = own_records(&tonk);
++        bootstrap_profile(&tonk).await?;
++        let mut other = replica.clone();
++        other.kind = Replica::repository_kind();
++        let profile = tonk.reactor.profile_repository();
++        let reference = profile.branch(&tonk.active_branch);
++        let differs = reference.transaction().assert(other).commit();
++        differs.perform(&tonk.operator).await?;
++        assert!(!holds_own_replica(&tonk, &replica, &branch).await);
++        bootstrap_profile(&tonk).await?;
++        assert!(holds_own_replica(&tonk, &replica, &branch).await);
++
++        let missing = reference.transaction().retract(branch.clone()).commit();
++        missing.perform(&tonk.operator).await?;
++        assert!(!holds_own_replica(&tonk, &replica, &branch).await);
++        bootstrap_profile(&tonk).await?;
++        assert!(holds_own_replica(&tonk, &replica, &branch).await);
++        Ok(())
++    }
+ }
+ 
+ /// Those that need a service worker.

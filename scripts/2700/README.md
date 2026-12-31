@@ -23,3 +23,5 @@ The round of 31 December: tonk `main` 78167eab0; tonk `feat/notation-0.6` cc5d55
 The build of `main` is called `maing` there: a name that begins with `main` gets 0.5's notation.
 
 `web.mjs`, `lib.mjs` and `firstvisit.mjs` are from `wip/2389-pages`.
+
+`no-commit-at-start.patch` (on tonk cc5d5558f) leaves out the commit that tonk makes at every start where its two records are there. It wasn't taken: the worker is ready 0.16 s earlier, but the page is drawn no earlier, since the next commits then read the rules that this one read.
