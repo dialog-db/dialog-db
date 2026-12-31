@@ -10,3 +10,5 @@ Nothing here is built into tonk. The paths are those of the container it ran in.
 For the review of #2592 (compiled code kept between starts): `mkrev.py` makes the pages with and without the patch, `webs.mjs` serves them, `rel2.mjs` releases one after another under open tabs, `disk.sh` runs Chromium on a small disk that is nearly full, `writes.mjs` counts what each start writes, `initfail.mjs` fails a start, `ff.mjs` and `wk.mjs` drive Firefox and WebKitGTK, and `only-if-cached.mjs` serves a page that asks for a file that was never fetched.
 
 Functions compiled more than once: `join2.sh` builds the worker with and without one commit of dialog, `copies.py` lists the source functions with the most copies and bytes, `leave30.py` says what the file is as sent with one copy of each, and `leavesum.py` the same for kinds of functions.
+
+A first visit without what it does not need: `first-visit.patch` is for tonk 6ab7312cd. `page6a.sh` builds the page with it and without, `visits.sh` makes the visits by turns, `upg.mjs` updates an open tonk to the patched one. `noconv.sh` builds the worker without the converter's entry, `partsent.py` weighs its parts as sent.

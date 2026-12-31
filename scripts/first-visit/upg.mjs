@@ -1,0 +1,10 @@
+// upg.mjs PORT STATE: `before` met first, then `after` at the same address: by an update, and by a browser that lost its worker but not its HTTP cache
+const { open, stands } = await import('./lib.mjs'); import { rmSync, symlinkSync } from 'node:fs'; const [port, state] = process.argv.slice(2); const base = `http://localhost:${port}`;
+const put = (n) => { rmSync('/home/user/dist/cur', { force: true }); symlinkSync(`/home/user/dist/${n}`, '/home/user/dist/cur'); };
+const drawn = async (p, s = 30) => { for (let i = 0; i < s * 5; i++) { const t = (await stands(p)).flatMap((f) => f.texts).join(' '); if (/Connect an agent/.test(t) && /add an account/.test(t)) return true; await p.waitForTimeout(200); } return false; };
+const ui = (p) => p.evaluate(async () => ({ ui: performance.getEntriesByType('resource').map((r) => r.name).find((n) => /\/ui-.*\.js$/.test(n))?.split('/').pop(), controlled: !!navigator.serviceWorker.controller, caches: (await caches.keys()).map((k) => k.slice(0, 26)) }));
+for (const lose of [false]) { rmSync(state, { recursive: true, force: true }); put('before'); let t = await open({ base, state }); let p = t.page; const errs = []; p.on('pageerror', (e) => errs.push(e.message.slice(0, 160))); p.on('console', (m) => m.type() === 'error' && errs.push(m.text().slice(0, 160)));
+ await p.goto(base); console.log(lose ? 'LOSES ITS WORKER' : 'UPDATES', 'before drawn', await drawn(p)); await p.waitForTimeout(14000); console.log(JSON.stringify(await ui(p)));
+ put('after'); errs.length = 0;
+ if (lose) await p.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k); });
+ await p.goto('about:blank'); await p.goto(base); console.log('after drawn', await drawn(p)); for (const w of [12000, 15000]) { await p.waitForTimeout(w); await p.reload(); console.log('again', await drawn(p), (await ui(p)).ui); } console.log(JSON.stringify(await ui(p)), [...new Set(errs)].slice(0, 4)); await t.context.close(); }

@@ -1,0 +1,7 @@
+const { open, stands } = await import('./lib.mjs'); import { rmSync } from 'node:fs'; const [base, state] = process.argv.slice(2); rmSync(state, { recursive: true, force: true });
+const { context, page } = await open({ base, state }); const t0 = Date.now();
+page.on('console', (m) => { if (m.text().startsWith('SIG')) console.log(((Date.now() - t0) / 1000).toFixed(2), m.text().slice(0, 200)); });
+await page.addInitScript(() => { const top = window === window.top; for (const e of ['tonk:guest-ready', 'tonk:guest-rows', 'tonk:guest-booted']) window.addEventListener(e, () => console.log('SIG', e, top));
+  if (!top) return; const on = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage'); Object.defineProperty(MessagePort.prototype, 'onmessage', { ...on, set(f) { on.set.call(this, function (e) { if (e.data?.type) console.log('SIG in', e.data.type, JSON.stringify(e.data).slice(0, 150)); return f.call(this, e); }); } });
+  const post = MessagePort.prototype.postMessage; MessagePort.prototype.postMessage = function (d, ...r) { if (d?.type) console.log('SIG out', d.type); return post.call(this, d, ...r); }; });
+await page.goto(base); for (let i = 0; i < 300; i++) { const s = (await stands(page)).flatMap((f) => f.texts).join(' '); if (/Connect an agent/.test(s) && /add an account/.test(s)) { console.log(((Date.now() - t0) / 1000).toFixed(2), 'DRAWN'); break; } await page.waitForTimeout(100); } await page.waitForTimeout(4000); await context.close();
