@@ -518,7 +518,8 @@ pub async fn check_forms<'a, E: Reader>(
         parsed.trees[*at] = Syntax::Blank;
     }
     let mut checked = check_drawn(analyzer, stored, parsed, env, By::Form).await?;
-    checked.leave_out(&gone);
+    let left_out = |said: &Diagnostic| matches!(said.path.first(), Some(Segment::Item(at)) if gone.contains(at));
+    checked.diagnostics.retain(|said| !left_out(said));
     for (at, said) in marked {
         checked.say(said, at);
     }

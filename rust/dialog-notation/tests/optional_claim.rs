@@ -6,7 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
-use dialog_notation::Error;
+use dialog_notation::{Analyzer, Error, Segment};
 
 #[path = "support/session.rs"]
 mod session;
@@ -605,6 +605,47 @@ async fn it_refuses_a_constant_marked_as_one_that_may_be_missing() -> Result<()>
     );
     let (rows, _) = notebook.submit("(select (?p :app/name ?n))").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
+    Ok(())
+}
+
+/// Read form by form, a form that marks a constant is refused alone, a rule of
+/// several conclusions whole, and the forms around it stand at their places.
+#[dialog_common::test]
+async fn it_refuses_only_the_form_that_marks_a_constant() -> Result<()> {
+    let notebook = notebook().await?;
+    let document = format!(
+        "{CLAIMS}
+         (rule (deduce (?p :app/title ?n)) (deduce (?p :app/shown ?n)) (?p :app/name ?n))
+         (rule (deduce (?p :app/seen true)) (deduce (?p :app/nick (option \"B\")))
+           (?p :app/name _))
+         (assert (person:cy :app/name \"Cy\"))"
+    );
+    let forms = dialog_notation::parse(&document)?.len();
+    let analyzer = Analyzer::new()?;
+    let (branch, env) = (&notebook.branch, &notebook.operator);
+    for checked in [
+        dialog_notation::compiler::check_forms(&analyzer, &document),
+        dialog_notation::check_forms(&analyzer, branch, &document, env).await?,
+    ] {
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [said] if matches!(&said.refusal, Some(Error::MarksConstant(..)))
+                    && said.path.first() == Some(&Segment::Item(forms - 2))
+            ),
+            "{refused:?}"
+        );
+        let without = document.replace(
+            "(rule (deduce (?p :app/seen true)) (deduce (?p :app/nick (option \"B\")))
+           (?p :app/name _))",
+            "",
+        );
+        assert_ne!(without, document);
+        let without = dialog_notation::check(&analyzer, branch, &without, env).await?;
+        assert_eq!(without.refusals().count(), 0);
+        assert_eq!(checked.steps().len(), without.steps().len());
+    }
     Ok(())
 }
 
