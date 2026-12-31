@@ -1707,7 +1707,7 @@ async fn it_takes_a_view_back_with_its_form() -> Result<()> {
 }
 
 /// An uninstalled view is drawn by no program, wherever its document writes the
-/// view that takes its place or the view itself.
+/// view that takes its place; one the document writes itself is drawn.
 #[dialog_common::test]
 async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
     const ONE: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
@@ -1728,8 +1728,8 @@ async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
         (format!("(uninstall {one}) {TWO}"), heading("h2")),
         (format!("{TWO} (uninstall {one})"), heading("h2")),
         (format!("(uninstall {one}) {ONE}"), heading("h1")),
-        (format!("{ONE} (uninstall {one})"), vec![]),
-        (format!("{TWO} (uninstall {two})"), vec![]),
+        (format!("{ONE} (uninstall {one})"), heading("h1")),
+        (format!("{TWO} (uninstall {two})"), heading("h2")),
     ]
     .into_iter()
     .enumerate()
