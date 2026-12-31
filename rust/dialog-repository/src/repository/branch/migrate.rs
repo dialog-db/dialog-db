@@ -117,8 +117,8 @@ use crate::{
 };
 
 mod carried;
+pub(super) use carried::{Came, Strays, came_since, has_moved, strays};
 use carried::{Held, Names, carried_from, held, settle, wrote_before};
-pub(super) use carried::{Strays, came_since, has_moved, strays};
 mod overruled;
 pub(super) use overruled::Ages;
 use overruled::{Age, overruled};
@@ -1078,7 +1078,7 @@ async fn carry_names<Env: MigrateEnv>(
     drop(before);
     // What an application carried, or this does, by the age it stands for.
     let mut ages = Ages::default();
-    for (fact, age) in dated.into_iter().flatten() {
+    for (fact, age) in dated.into_iter().flatten().chain(settled.dated) {
         ages.date(&fact, age);
     }
     let mut writes = Changes::new();
@@ -1091,7 +1091,7 @@ async fn carry_names<Env: MigrateEnv>(
             if let Some(since) = since {
                 ages.date(&fact, since);
             }
-            Said(fact).assert(&mut writes);
+            write_again(fact, &mut writes);
         }
     }
     for (fact, to, since) in standing.into_iter().flatten() {
@@ -1107,7 +1107,7 @@ async fn carry_names<Env: MigrateEnv>(
         Said(named).assert(&mut writes);
     }
     for fact in Box::pin(overruled(&view, &writes, ages, env)).await? {
-        Said(fact).assert(&mut writes);
+        write_again(fact, &mut writes);
     }
     let transaction = batch.transaction().assert(writes);
     Box::pin(transaction.commit().perform(env)).await
@@ -1191,6 +1191,14 @@ impl Statement for Said {
     fn retract(self, update: &mut impl Update) {
         update.dissociate(self.0.the, self.0.of, self.0.is);
     }
+}
+
+/// Write a stored `fact` again. It is taken back first, so the record of it
+/// names the claims it stands for, and another device can tell it from one that
+/// a person chose.
+fn write_again(fact: Fact, writes: &mut Changes) {
+    Said(fact.clone()).retract(writes);
+    Said(fact).assert(writes);
 }
 
 /// What the rules run over at the end of a migration, and whether the

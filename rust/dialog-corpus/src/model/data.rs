@@ -155,6 +155,14 @@ impl Datum {
         Named::from_bytes(bytes)
     }
 
+    /// Whether this is the history record of a value that one commit took back
+    /// and wrote again: the claims it supersedes are earlier ones of that value,
+    /// and of no other. `false` for a record of a release that names no claim.
+    pub fn is_written_again(&self) -> bool {
+        let named = self.named();
+        !self.retraction && named.is_some_and(|named| named.own && !named.beside)
+    }
+
     /// Say which claims this record takes out.
     pub(crate) fn set_named(&mut self, named: Option<Named>) {
         self.reserved = named.map(|named| Reserved(named.to_bytes()));

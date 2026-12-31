@@ -2,7 +2,9 @@
 //! reference that the migration writes anew. Whichever of the two was read
 //! before is read after.
 
-use super::carried::{MEETINGS, Two, VIEW, ran};
+use dialog_query::attribute::declaration::Declaration;
+
+use super::carried::{MEETINGS, PAGE, Two, VIEW, Way, converts, ran};
 use super::*;
 
 const LABEL: &str = "app.shown/label";
@@ -23,8 +25,9 @@ fn labels() -> Result<DeductiveRule> {
 }
 
 /// Two level devices with the rule: of `id:later` a person wrote the label
-/// after the view, and of `id:earlier` before it.
-async fn overruled(more: usize) -> Result<Two> {
+/// after the view, and of `id:earlier` before it. The view names `was`, or what
+/// that of the space does.
+async fn overruled(more: usize, was: Option<Value>) -> Result<Two> {
     let two = Two::open(more).await?;
     let install = two.a.transaction().assert(labels()?).commit().publish();
     // 0.5.0 stored the rule, so nothing but the mark says how it came.
@@ -36,7 +39,7 @@ async fn overruled(more: usize) -> Result<Two> {
         two.a.refresh(&two.store.session).await?;
         ran(&two.store, &two.a, &two.wrote).await?;
     }
-    let was = two.store.values(&two.a, VIEW.0, VIEW.1).await?[0].clone();
+    let was = was.unwrap_or(two.was.clone());
     for of in ["id:later", "id:earlier"] {
         two.says(&two.a, TEXT, of, text("the rule's")).await?;
     }
@@ -69,12 +72,117 @@ fn rows(rows: &[(&str, &str)]) -> Vec<(String, String)> {
 async fn it_reads_the_later_of_a_persons_value_and_a_rules() -> Result<()> {
     let before = rows(&[("id:earlier", "the rule's"), ("id:later", "hand")]);
     for (way, more) in MEETINGS {
-        let two = overruled(more).await?;
+        let two = overruled(more, None).await?;
         two.store.migrate(&two.a).await?;
         assert_eq!(shown(&two, &two.a).await?, before, "migrated {way:?}");
         two.meet(way).await?;
         for branch in [&two.a, &two.b] {
             assert_eq!(shown(&two, branch).await?, before, "{way:?} {more}");
+        }
+    }
+    Ok(())
+}
+
+/// A person's edit or removal of such a value, which the device that migrated
+/// did not know of, stands: that one wrote the value again, and nobody chose it
+/// anew.
+#[dialog_common::test]
+async fn it_keeps_an_edit_of_a_value_that_was_written_again() -> Result<()> {
+    for more in [0, 3] {
+        for edit in ["changes", "removes", "back"] {
+            let two = overruled(more, None).await?;
+            let of = "id:later";
+            let read = match edit {
+                "changes" => {
+                    two.says(&two.b, LABEL, of, text("mine")).await?;
+                    "mine"
+                }
+                "removes" => {
+                    two.takes(&two.b, LABEL, of, text("hand")).await?;
+                    "the rule's"
+                }
+                // The view is chosen anew, so the rule's is the later.
+                _ => {
+                    let was = two.store.values(&two.b, VIEW.0, of).await?;
+                    two.says(&two.b, VIEW.0, of, entity("mine:b")).await?;
+                    two.says(&two.b, VIEW.0, of, was[0].clone()).await?;
+                    "the rule's"
+                }
+            };
+            let read = rows(&[("id:earlier", "the rule's"), (of, read)]);
+            assert_eq!(shown(&two, &two.b).await?, read, "before, {edit}");
+            two.store.migrate(&two.a).await?;
+            two.meet(Way::Pulls).await?;
+            for branch in [&two.a, &two.b] {
+                assert_eq!(shown(&two, branch).await?, read, "{edit}, {more}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// In a relation that holds many values nothing is written again: a read gives
+/// each, so none is overruled, and one that another device removed and did not
+/// send stays removed.
+#[dialog_common::test]
+async fn it_writes_nothing_again_where_many_values_hold() -> Result<()> {
+    for removes in [false, true] {
+        let two = overruled(0, None).await?;
+        let of = "id:later";
+        // Declared to hold many, as an attribute of the application.
+        let many: AttributeDescriptor = serde_json::from_value(json!({
+            "the": LABEL, "as": "text:", "cardinality": "many"
+        }))?;
+        let mut declared = Changes::new();
+        Declaration::of(&many)?.assert_into(&mut declared);
+        for branch in [&two.a, &two.b] {
+            arrive(branch, &two.store.session, declared.clone()).await?;
+            branch.refresh(&two.store.session).await?;
+            ran(&two.store, branch, &two.wrote).await?;
+        }
+        if removes {
+            two.takes(&two.b, LABEL, of, text("hand")).await?;
+        }
+        two.store.migrate(&two.a).await?;
+        two.meet(Way::Pulls).await?;
+        for branch in [&two.a, &two.b] {
+            let holds = two.store.values(branch, LABEL, of).await?;
+            let is = if removes { vec![] } else { vec![text("hand")] };
+            assert_eq!(holds, is, "{removes}");
+        }
+    }
+    Ok(())
+}
+
+/// The same where the application writes the reference by itself and says so:
+/// the value is written again in a commit of its own, and an edit of it that was
+/// not sent stands.
+#[dialog_common::test]
+async fn it_reads_the_later_where_the_application_carries() -> Result<()> {
+    for edit in ["none", "changes", "removes"] {
+        let two = overruled(0, Some(entity(PAGE.0))).await?;
+        let of = "id:later";
+        let read = match edit {
+            "changes" => {
+                two.says(&two.b, LABEL, of, text("mine")).await?;
+                "mine"
+            }
+            "removes" => {
+                two.takes(&two.b, LABEL, of, text("hand")).await?;
+                "the rule's"
+            }
+            _ => "hand",
+        };
+        let read = rows(&[("id:earlier", "the rule's"), (of, read)]);
+        converts(&two.store, &two.a, PAGE.1).await?;
+        for (to, from) in [(&two.b, &two.a), (&two.a, &two.b)] {
+            two.store.pull(to, from).await?;
+            if to.needs_migration(&two.store.session).await? {
+                converts(&two.store, to, PAGE.1).await?;
+            }
+        }
+        for branch in [&two.a, &two.b] {
+            assert_eq!(shown(&two, branch).await?, read, "{edit}");
         }
     }
     Ok(())

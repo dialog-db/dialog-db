@@ -60,7 +60,7 @@ pub(super) struct Two {
     pub(super) a: Branch,
     pub(super) b: Branch,
     /// What the view names, as 0.5.0 calls it.
-    was: Value,
+    pub(super) was: Value,
     /// The entity 0.5.0 stored a rule under.
     rule: String,
     /// A head 0.5.0 wrote.
@@ -106,7 +106,13 @@ impl Two {
     }
 
     /// Takes `is` back on `branch` as a person does on 0.5.0.
-    async fn takes(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
+    pub(super) async fn takes(
+        &self,
+        branch: &Branch,
+        the: &str,
+        of: &str,
+        is: Value,
+    ) -> Result<()> {
         let mut changes = Changes::new();
         changes.dissociate(the.parse()?, of.parse()?, is);
         arrive(branch, &self.store.session, changes).await?;
@@ -780,12 +786,12 @@ async fn it_keeps_an_edit_of_what_the_application_renamed() -> Result<()> {
 
 /// What the application's own writes carry in a migration: a page it gives
 /// another name, in a view and in what is said of the page.
-const PAGE: (&str, &str) = ("page:old", "page:new");
+pub(super) const PAGE: (&str, &str) = ("page:old", "page:new");
 
 /// A migration in which the application writes what it finds under the earlier
 /// name of [`PAGE`] by itself, and says so. It asks to migrate as often as it is
 /// told to.
-async fn converts(store: &Store, branch: &Branch, to: &str) -> Result<()> {
+pub(super) async fn converts(store: &Store, branch: &Branch, to: &str) -> Result<()> {
     let session = &store.session;
     let begun = branch.migration().perform(session).await?;
     let mut batch = begun.expect("a head").batch;

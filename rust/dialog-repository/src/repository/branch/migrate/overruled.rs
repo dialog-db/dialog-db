@@ -51,10 +51,13 @@ pub(super) type Age = (Edition, [u8; 32]);
 pub(crate) struct Ages(BTreeMap<(Relation, Entity), Vec<(Value, Age)>>);
 
 impl Ages {
-    /// Say that `fact` is read as one written at `age`.
+    /// Say that `fact` is read as one written at `age`, whatever was said of it
+    /// before.
     pub(super) fn date(&mut self, fact: &Fact, age: Age) {
         let cell = (fact.the.clone(), fact.of.clone());
-        self.0.entry(cell).or_default().push((fact.is.clone(), age));
+        let held = self.0.entry(cell).or_default();
+        held.retain(|(is, _)| *is != fact.is);
+        held.push((fact.is.clone(), age));
     }
 
     /// Whether every claim is read at its own.
@@ -167,7 +170,10 @@ async fn concluded_from<Env: MigrateEnv>(
         }
         for on in &concluded {
             let the = derived_relation(on).and_then(|the| the.parse::<Relation>().ok());
-            read.extend(the.into_iter().flat_map(|the| Reach::Relation(the).probes()));
+            read.extend(
+                the.into_iter()
+                    .flat_map(|the| Reach::Relation(the).probes()),
+            );
             read.insert(on.clone());
         }
     }

@@ -47,7 +47,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
     Alone, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
-use crate::repository::branch::migrate::{came_since, has_moved};
+use crate::repository::branch::migrate::{Came, came_since, has_moved};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
@@ -79,7 +79,7 @@ use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::history::{
-    CausalityCache, Context, ContextCache, Record, RecordCache, RevisionRecord, Version,
+    CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
 };
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, WriteScope};
@@ -249,7 +249,7 @@ pub(crate) struct Migrating {
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
     /// The history of that, where a migration may have to settle it.
-    pub(crate) records: Vec<(Version, Record)>,
+    pub(crate) records: Vec<Came>,
     /// The writer this device is, where it minted the head, over what came:
     /// then what it wrote before may be unknown to whoever wrote that. A head
     /// it took as it came knows all of it.
