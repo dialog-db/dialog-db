@@ -4962,6 +4962,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             });
             let written = match key.or(field.map(|field| &field.term)) {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                _ if variable.starts_with('?') => variable,
                 _ => format!("what the head gives `{variable}:`"),
             };
             Error::Refused(format!(
