@@ -193,11 +193,6 @@ impl<'a> Computed<'a> {
         }
     }
 
-    /// Whether there are any.
-    fn any(&self) -> bool {
-        self.selects || !self.binds.is_empty()
-    }
-
     /// Whether `read` has to stay after them. It does where it looks up what
     /// one of them binds. It does too where one leaves rows out: the loop
     /// then looks up the rows that are left, which may be few, and a merge
@@ -743,9 +738,7 @@ impl Conjunction {
     ///
     /// A [computed](is_computed) step reads nothing and is no input: it is run
     /// over the rows the inputs merge to, wherever it stands, unless an input
-    /// after it needs it ([`Computed::precedes`]). Not beside a concept read:
-    /// a rule may derive its rows, how many is not known before it runs, and
-    /// a merge would read all of them for a scan that gives a few.
+    /// after it needs it ([`Computed::precedes`]).
     ///
     /// This is only the structural test. Whether a merge actually reads fewer
     /// blocks than the nested loop depends on the incoming row's bindings (a
@@ -760,7 +753,6 @@ impl Conjunction {
 
         let mut shared: Option<String> = None;
         let mut required = false;
-        let mut derived = false;
         let mut computed = Computed::default();
         for step in &self.steps {
             if is_computed(step) {
@@ -789,7 +781,6 @@ impl Conjunction {
                 // sorts the few that do not (`relation_unsorted`).
                 Plan::Concept(_, query) => {
                     required = true;
-                    derived = true;
                     MergeInput::relation_variable(query)?
                 }
                 _ => return None,
@@ -802,9 +793,6 @@ impl Conjunction {
             if computed.precedes(step) {
                 return None;
             }
-        }
-        if derived && computed.any() {
-            return None;
         }
         // Something must say which entities there are: optional fields
         // alone only widen.
@@ -869,7 +857,14 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        self.scans_balanced_by(base, env, Driver::First).await
+        // The rows a plan of plain reads looks up are weighed by the narrowest
+        // of them: where a rule's rows are looked up by entity afterwards, its
+        // loop has fetched the blocks they lie on, and a merge has not.
+        let by = match self.reads_beside() {
+            true => Driver::First,
+            false => Driver::Narrowest,
+        };
+        self.scans_balanced_by(base, env, by).await
     }
 
     /// [`scans_balanced_for`](Self::scans_balanced_for), weighed against a
@@ -1132,10 +1127,8 @@ impl Conjunction {
         if let Some(balanced) = estimates.as_mut().now_or_never() {
             return Ok(chosen(balanced?));
         }
-        let reads_beside =
-            |step: &Plan| is_computed(step) || matches!(step, Plan::OptionalScan(..));
         let picks = self.picks();
-        if !picks && !self.steps.iter().any(reads_beside) {
+        if !self.reads_beside() {
             return Ok(chosen(estimates.await?));
         }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
@@ -1225,10 +1218,23 @@ impl Conjunction {
                 false => Ok(derived.unwrap_or(true)),
             }
         });
-        let derived: Vec<bool> = join_all(asking)
-            .await
-            .into_iter()
-            .collect::<Result<_, _>>()?;
+        // A first read of an attribute's concept is no scan, and says only
+        // whether its rules are read.
+        let first_read = async {
+            match first.map(|at| &self.steps[at]) {
+                Some(Plan::Concept(_, query)) => match MergeInput::relation_field(query) {
+                    Some((_, field)) => {
+                        let reach = Reach::of(field.the());
+                        Provider::<DerivesRelation>::execute(env, reach).await
+                    }
+                    None => Ok(false),
+                },
+                _ => Ok(false),
+            }
+        };
+        let (told, derived) = future::join(first_read, join_all(asking)).await;
+        told?;
+        let derived: Vec<bool> = derived.into_iter().collect::<Result<_, _>>()?;
         Ok(derived.contains(&true))
     }
 
@@ -1267,6 +1273,14 @@ impl Conjunction {
                     .resolved_selector(row)
                     .is_ok_and(|selector| checks_cells(query, &selector))
         })
+    }
+
+    /// Whether something stands beside the plain reads of this plan: a step
+    /// that computes, an optional field, or a read that picks a claim of each
+    /// entity.
+    fn reads_beside(&self) -> bool {
+        let beside = |step: &Plan| is_computed(step) || matches!(step, Plan::OptionalScan(..));
+        self.picks() || self.steps.iter().any(beside)
     }
 
     /// Whether an optional field stands beside more than one scan that says

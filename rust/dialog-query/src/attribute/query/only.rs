@@ -780,6 +780,39 @@ impl AttributeQueryOnly {
         self.evaluate_as(env, selection, false)
     }
 
+    /// The scan this read makes for `base`, to be asked for ahead of its turn.
+    /// `None` where it makes none, or one not worth asking for.
+    ///
+    /// It mirrors the sliding-window path's blanked scan exactly, and of the
+    /// challenge path the scan that finds its candidates: that path pipelines
+    /// its secondary lookups itself, but only among the candidates of one
+    /// row, and a value each row gives has few of them.
+    pub(crate) fn probe(&self, base: &Match) -> Option<Selector<Constrained>> {
+        let query = &self.query;
+        if query.absent_blocked(base) {
+            return None;
+        }
+        let resolved = query.resolve(base);
+        let entity_known = resolved.of().is_constant();
+        let attribute_known = resolved.the().is_constant();
+        let value_known = resolved.is().is_constant();
+        let ranged = resolved.is_ranged() && !value_known;
+        if entity_known || (attribute_known && !value_known && !ranged) {
+            let scan = AttributeQueryAll::lookup(
+                resolved.the().clone(),
+                resolved.of().clone(),
+                Term::blank(),
+                resolved.cause().clone(),
+            )
+            .with_layer(resolved.layer().clone());
+            (&scan).try_into().ok()
+        } else if attribute_known && value_known {
+            query.selecting(&resolved, base).ok()
+        } else {
+            None
+        }
+    }
+
     /// [`evaluate`](Self::evaluate), of rows that may be left before the last
     /// where they are `partial`
     /// ([`Descent::in_part`](crate::concept::query::nesting::Descent::in_part)).
@@ -797,36 +830,9 @@ impl AttributeQueryOnly {
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
-        // one round trip per row (see `super::pipelined`). The hint
-        // mirrors the sliding-window path's blanked scan exactly, and of the
-        // challenge path the scan that finds its candidates: that path
-        // pipelines its secondary lookups itself, below, but only among the
-        // candidates of one row, and a value each row gives has few of them.
+        // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
-            if hinted.absent_blocked(base) {
-                return None;
-            }
-            let resolved = hinted.resolve(base);
-            let entity_known = resolved.of().is_constant();
-            let attribute_known = resolved.the().is_constant();
-            let value_known = resolved.is().is_constant();
-            let ranged = resolved.is_ranged() && !value_known;
-            if entity_known || (attribute_known && !value_known && !ranged) {
-                let scan = AttributeQueryAll::lookup(
-                    resolved.the().clone(),
-                    resolved.of().clone(),
-                    Term::blank(),
-                    resolved.cause().clone(),
-                )
-                .with_layer(resolved.layer().clone());
-                (&scan).try_into().ok()
-            } else if attribute_known && value_known {
-                hinted.selecting(&resolved, base).ok()
-            } else {
-                None
-            }
-        });
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the

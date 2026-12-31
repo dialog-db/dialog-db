@@ -1,5 +1,5 @@
 use crate::attribute::Relation;
-use crate::attribute::query::DynamicAttributeQuery;
+use crate::attribute::query::{DynamicAttributeQuery, Pipelined};
 use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
@@ -12,6 +12,9 @@ use crate::{
     Schema, Term, try_stream,
 };
 use core::pin::Pin;
+use dialog_corpus::Selector;
+use dialog_corpus::selector::Constrained;
+use futures_util::StreamExt as _;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 
@@ -181,9 +184,12 @@ impl OptionalAttributeQuery {
         Env: crate::Scope<'a>,
     {
         let selector = self;
+        // The lookups of the rows to come are asked for while one is awaited,
+        // as a plain read of the attribute asks for them.
+        let hinted = selector.clone();
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
         try_stream! {
-            for await candidate in selection {
-                let mut base = candidate?;
+            while let Some(mut base) = selection.next().await? {
                 // Every row this one extends into shares its bindings.
                 base.share();
 
@@ -204,24 +210,10 @@ impl OptionalAttributeQuery {
                 }
 
                 let is_term = selector.query.is().clone();
-                // A cause or a `deduced:` the row binds is compared with
-                // the fact's, as a value is.
                 let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
                 let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
-                let compared = base.is_present(&is_term)
-                    || [&cause_term, &deduced_term]
-                        .into_iter()
-                        .any(|term| term.name().is_some() && base.is_present(term));
-
-                // The row claims there is no fact where it holds missing what
-                // this read binds of one: its value, its layer, its cause or
-                // whether it was deduced, as another read that found nothing
-                // leaves them.
                 let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
-                let claimed_absent = [&is_term, &layer_term, &cause_term, &deduced_term]
-                    .into_iter()
-                    .filter_map(Term::name)
-                    .any(|name| base.absent(name));
+                let Held { compared, claimed_absent } = selector.held(&base);
 
                 let mut produced = false;
                 if claimed_absent {
@@ -233,19 +225,18 @@ impl OptionalAttributeQuery {
                         continue;
                     }
                     let probe = selector.contradiction(&is_term, &base);
-                    let inner: Pin<Box<dyn Selection + 'a>> =
+                    let mut inner: Pin<Box<dyn Selection + 'a>> =
                         probe.evaluate_within(env, base.clone().seed(), descent.clone());
-                    for await extension in inner {
+                    if let Some(extension) = selection.during(inner.next()).await {
                         extension?;
                         produced = true;
-                        break;
                     }
                 } else {
-                    let inner: Pin<Box<dyn Selection + 'a>> = selector
+                    let mut inner: Pin<Box<dyn Selection + 'a>> = selector
                         .query
                         .clone()
                         .evaluate_within(env, base.clone().seed(), descent.clone());
-                    for await extension in inner {
+                    while let Some(extension) = selection.during(inner.next()).await {
                         let extension = extension?;
                         produced = true;
                         yield extension;
@@ -272,7 +263,49 @@ impl OptionalAttributeQuery {
     }
 }
 
+/// What a row says of the fact an optional read looks for, before it looks.
+struct Held {
+    /// The row binds a value, a cause or a `deduced:` that a fact found is
+    /// compared with.
+    compared: bool,
+    /// The row claims there is no fact: it holds missing what this read binds
+    /// of one (its value, its layer, its cause or whether it was deduced), as
+    /// another read that found nothing leaves them.
+    claimed_absent: bool,
+}
+
 impl OptionalAttributeQuery {
+    /// What `row` says of the fact this read looks for.
+    fn held(&self, row: &Match) -> Held {
+        let is = self.query.is();
+        let cause: Term<Any> = Term::<Any>::from(self.query.cause());
+        let deduced: Term<Any> = Term::<Any>::from(self.query.deduced());
+        let layer: Term<Any> = Term::<Any>::from(self.query.layer());
+        Held {
+            compared: row.is_present(is)
+                || [&cause, &deduced]
+                    .into_iter()
+                    .any(|term| term.name().is_some() && row.is_present(term)),
+            claimed_absent: [is, &layer, &cause, &deduced]
+                .into_iter()
+                .filter_map(Term::name)
+                .any(|name| row.absent(name)),
+        }
+    }
+
+    /// The scan of stored facts this read makes for `row`, to be asked for
+    /// ahead of its turn. `None` where it makes none.
+    fn probe(&self, row: &Match) -> Option<Selector<Constrained>> {
+        match self.held(row) {
+            Held {
+                claimed_absent: false,
+                ..
+            } => self.query.probe(row),
+            Held { compared: true, .. } => None,
+            _ => self.contradiction(self.query.is(), row).probe(row),
+        }
+    }
+
     /// The read that finds a value where one `is` stands for is there to be
     /// found: of the type `is` is read as, and of the cause and the `deduced`
     /// this read says, so that a row is held against what this read finds and

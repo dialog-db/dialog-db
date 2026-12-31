@@ -2572,10 +2572,7 @@ impl<'a> QueryEnv<'a> {
             // ([`refuse_laid_facts`], and any `dialog.` fact is refused).
             //
             // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
-            if input
-                .attribute()
-                .is_some_and(|attribute| is_own(attribute.as_str()))
-            {
+            if reads_nothing_stored(&input) {
                 let rows: FactStream<'a> = Box::pin(stream::empty());
                 return Ok(A::rows(in_order(rows, order).await?));
             }
@@ -2908,6 +2905,14 @@ fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
             .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
 }
 
+/// Whether `input` reads a relation of the notation's own ([`is_own`]), of
+/// which no stored fact is an answer.
+fn reads_nothing_stored(input: &Selector<Constrained>) -> bool {
+    input
+        .attribute()
+        .is_some_and(|attribute| is_own(attribute.as_str()))
+}
+
 /// Whether `row` is a stored fact under a relation of the notation's own
 /// ([`is_own`]): its relation's bytes, borrowed from the row, are
 /// compared with the namespace first, so a row under any other relation
@@ -3078,13 +3083,14 @@ impl Provider<EachAtHand> for QueryEnv<'_> {
 // fetch from it does nothing (see `warm_source`). Such an env refuses
 // hints, which also tells an evaluator to stop composing them: a
 // selection that hands each scan many rows otherwise queues a hint per
-// row only for it to be dropped.
+// row only for it to be dropped. So is a hint of a relation no stored fact
+// answers for: its read asks no line for anything.
 #[dialog_capability::provider]
 impl Provider<Preload> for QueryEnv<'_> {
     async fn execute(&self, input: PreloadRequest) -> bool {
         // Warming ahead of demand has something to do only for a line whose
         // misses hydrate from somewhere.
-        if !self.fetches() {
+        if !self.fetches() || reads_nothing_stored(&input.selector) {
             return false;
         }
         // A lookup of a row this query holds is this query's own: taken

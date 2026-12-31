@@ -3,6 +3,9 @@
 //! beyond the same select of every value. The picks were looked up a group of
 //! entities at a time, each group after the one before it.
 //!
+//! And what it waits for to read an optional field beside what a rule computes:
+//! the field was looked up one row after another.
+//!
 //! Native only: the trips are counted on the paused clock of the simulated
 //! remote, which the browser has none of. `picked_beside.rs` holds what is
 //! picked on both.
@@ -16,7 +19,7 @@ use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, FetchBudget, Speculation, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, answer, compiler::check};
+use dialog_notation::{Analyzer, answer, compiler::check, stage};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
@@ -30,6 +33,12 @@ const ENTITIES: usize = 1_500;
 const CLAIMS: &str = "
 (concept :p/n :the app.p/n :as natural)
 (concept :p/m :the app.p/m :as natural)
+(concept :p/sum :the app.p/sum :as natural)
+(concept :p/both :the app.p/both :as natural)
+(concept :p/filled :the app.p/filled :as natural)
+(rule (deduce (?c :p/sum* ?z)) (?c :p/n ?x) (?c :p/m ?y) ({:of ?x :with ?y} math-sum ?z))
+(rule (deduce (?c :p/both* ?x)) (?c :p/n ?x) (?c :p/m ?y))
+(rule (deduce (?c :p/filled* ?z)) (?c :p/sum* ?x) (?c :p/n (option ?y)) ({:source ?y :fallback 0} coalesce ?z))
 ";
 
 /// The round trips each of `selects` waits for one after another, each on a
@@ -88,8 +97,12 @@ async fn costs(selects: &[&str], ahead: bool) -> Result<Vec<(u64, usize)>> {
             hold("app.p/m", (at * 7 + value * 1_000) as u128)?;
         }
     }
-    upstream
-        .transaction()
+    let author = Analyzer::new()?;
+    let told = check(&author, CLAIMS);
+    assert_eq!(told.refusals().next(), None);
+    let transaction = upstream.transaction();
+    let (transaction, _) = stage(transaction, &author, &told, &operator).await?;
+    transaction
         .integrate(facts)
         .commit()
         .publish()
@@ -178,6 +191,35 @@ async fn it_picks_beside_another_read_within_a_trip_of_reading_both() -> Result<
             assert_eq!(*rows, ENTITIES);
             assert!(*trips <= both + 1, "ahead {ahead}: {costs:?}");
         }
+    }
+    Ok(())
+}
+
+/// Read beside a rule's rows, an optional field and a computed step cost no
+/// wave for each row: the field is merged with them, and where the plan can't
+/// tell how many rows a rule gives and looks it up, for many rows at once.
+#[tokio::test(start_paused = true)]
+async fn it_reads_an_optional_field_beside_what_a_rule_computes() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for ahead in [false, true] {
+        let costs = costs(
+            &[
+                "(select (?c :p/sum* ?x))",
+                "(select (?c :p/sum* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select (?c :p/both* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select (?c :p/filled* ?x))",
+            ],
+            ahead,
+        )
+        .await?;
+        let [(alone, _), merged @ .., (looked_up, _)] = &costs[..] else {
+            unreachable!("one of each select");
+        };
+        for (trips, rows) in merged {
+            assert_eq!(*rows, ENTITIES);
+            assert!(*trips <= alone + 1, "ahead {ahead}: {costs:?}");
+        }
+        assert!(*looked_up <= 12, "ahead {ahead}: {costs:?}");
     }
     Ok(())
 }
