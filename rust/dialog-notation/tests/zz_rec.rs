@@ -609,3 +609,125 @@ fn given() -> Vec<Rule> {
         Rule { head, when: conds(when), unless: conds(unless) }
     }).collect()
 }
+
+/// Concepts of some fields read by a number, by a link and unbound, whole and stopped early, with #2763 off and on.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_num() -> Result<()> {
+    use dialog_corpus::Selector;
+    use dialog_query::concept::query::{ZB_LEAD, ZB_STILL};
+    use futures_util::{StreamExt as _, TryStreamExt as _};
+    let n = at("ZN", 1000) as usize; let wide = at("ZWIDE", 60) as usize; let runs = at("ZRUNS", 2) as usize;
+    let list = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into()).split(',').map(str::to_owned).collect::<Vec<_>>();
+    let name_of = |one: usize| format!("id:{:08x}", (one as u32).wrapping_mul(2_654_435_761));
+    let up = Upstream::new().await?;
+    let mut changes = Changes::new();
+    for one in 0..n {
+        let of = name_of(one);
+        let mut put = |the: &str, is: Value| -> Result<()> { changes.associate(the.parse()?, of.parse()?, is, Cardinality::Many); Ok(()) };
+        put("cell/quarter", Value::UnsignedInt((one % 4) as u128))?;
+        if std::env::var("ZBARE").is_ok() {
+            put("cell/third", [Value::UnsignedInt(1), Value::Float(1.25), Value::Float(1.5)][one % 3].clone())?;
+            put("cell/text", Value::String(format!("{one:0>wide$}")))?;
+            continue;
+        }
+        put("cell/few", Value::UnsignedInt((one % 50) as u128))?;
+        put("cell/kind", Value::String(format!("kind{}", one % 4)))?;
+        put("cell/text", Value::String(format!("{one:0>wide$}")))?;
+        put("cell/up", Value::Entity(name_of(one % 4).parse()?))?;
+        if one % 10 == 0 { put("cell/rare", Value::String(format!("rare{one}")))?; }
+    }
+    up.write("main", vec![changes]).await?;
+    let root = std::env::temp_dir().join(unique_name("num")); std::fs::create_dir_all(&root)?;
+    let shapes: Vec<(&str, Vec<(&str, &str, &str, Option<Value>)>)> = vec![
+        ("quarter+text", vec![("a", "cell/quarter", "integer:", Some(Value::UnsignedInt(1))), ("b", "cell/text", "text:", None)]),
+        ("third+text", vec![("a", "cell/third", "integer:", Some(Value::UnsignedInt(1))), ("b", "cell/text", "text:", None)]),
+        ("few+text", vec![("a", "cell/few", "integer:", Some(Value::UnsignedInt(1))), ("b", "cell/text", "text:", None)]),
+        ("quarter+rare", vec![("a", "cell/quarter", "integer:", Some(Value::UnsignedInt(2))), ("b", "cell/rare", "text:", None)]),
+        ("quarter+text+up", vec![("a", "cell/quarter", "integer:", Some(Value::UnsignedInt(1))), ("b", "cell/text", "text:", None), ("c", "cell/up", "entity:", None)]),
+        ("quarter+few", vec![("a", "cell/quarter", "integer:", Some(Value::UnsignedInt(1))), ("b", "cell/few", "integer:", None)]),
+        ("up+text", vec![("a", "cell/up", "entity:", Some(Value::Entity(name_of(1).parse()?))), ("b", "cell/text", "text:", None)]),
+        ("kind+text", vec![("a", "cell/kind", "text:", Some(Value::String("kind1".into()))), ("b", "cell/text", "text:", None)]),
+        ("text+up", vec![("b", "cell/text", "text:", None), ("c", "cell/up", "entity:", None)]),
+        ("text+rare+up", vec![("b", "cell/text", "text:", None), ("d", "cell/rare", "text:", None), ("c", "cell/up", "entity:", None)]),
+    ];
+    let only = std::env::var("ZONLY").unwrap_or_default();
+    for (shape, fields) in shapes { if !shape.contains(&only) { continue }
+        for cardinality in list("ZCARD", "one,many") { for ahead in [false, true] { for held in list("ZHELD", "nothing,a,b,part") { for late in list("ZLATE", "no,yes") { for take in list("ZTAKE", "all,1,20") {
+            let mut line = Vec::new(); let mut found: Vec<BTreeSet<String>> = Vec::new();
+            for run in 0..runs * 2 {
+                let still = match std::env::var("ZMODES").as_deref() { Ok("aa") => true, Ok("bb") => false, _ => run % 2 == 0 };
+                let (session, peer) = filesystem_session_with_peer(&root).await?;
+                Provider::<Speculation>::execute(&session, ()).await.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
+                peer.access().save(up.repository.access().claim(&up.repository).delegate(peer.did()).perform(&up.operator).await?).perform(&session).await?;
+                let replica = peer.space(unique_name("replica")).open().perform(&session).await?;
+                let origin = contact(Seed::new(2703).signer("origin").await?.did());
+                origin.clone().add_address(up.address.clone()).name("origin").perform(&session).await?;
+                let remote = origin.connect().repository(up.repository.did()).open().perform(&session).await?;
+                let branch = replica.branch("main").open().perform(&session).await?;
+                let tracked = remote.branch("main").open().perform(&session).await?;
+                branch.set_upstream(tracked).perform(&session).await?;
+                branch.pull(Download::MinimalRanges).perform(&session).await?.context("the head")?;
+                let env = Counting::new(session); let env = if late == "yes" { env.late() } else { env };
+                let concept = |some: &[(&str, &str, &str, Option<Value>)]| -> Result<ConceptQuery> {
+                    let mut with = serde_json::Map::new(); let mut terms = Parameters::new(); terms.insert("this".into(), Term::var("this"));
+                    for (name, the, kind, is) in some {
+                        with.insert((*name).into(), json!({ "the": the, "as": kind, "cardinality": cardinality }));
+                        terms.insert((*name).into(), is.clone().map_or_else(|| Term::var(*name), Term::Constant));
+                    }
+                    Ok(ConceptQuery { predicate: serde_json::from_value(json!({ "with": with }))?, terms })
+                };
+                match held.as_str() {
+                    "a" => { branch.query().select(concept(&fields[..1])?).perform(&env).try_vec().await?; }
+                    "b" => { branch.query().select(concept(&fields[1..2])?).perform(&env).try_vec().await?; }
+                    "part" => for one in (0..n).filter(|one| one % 97 == 0) { branch.claims().select(Selector::new().of(name_of(one).parse()?)).perform(&env).await?.try_collect::<Vec<_>>().await?; },
+                    _ => {}
+                }
+                env.reset(); ZB_STILL.store(still, Ordering::SeqCst); for one in &ZB_LEAD { one.store(0, Ordering::SeqCst); }
+                let most = match take.as_str() { "all" => usize::MAX, some => some.parse()? };
+                let source = branch.query();
+                let read = source.select(concept(&fields)?).perform(&env).take(most).try_collect::<Vec<_>>();
+                let (rows, trips) = env.rounds(Order::Together, read).await;
+                let rows = rows?;
+                line.push(format!("{} {} {} {:?}", trips.len(), trips.iter().sum::<usize>(), env.count("hydrate::Hydrate"), ZB_LEAD.iter().map(|it| it.load(Ordering::SeqCst)).collect::<Vec<_>>()));
+                found.push(rows.iter().map(|row| format!("{} {:?}", row.entity(), ["a", "b", "c", "d"].map(|name| row.source().value_of(name).cloned()))).collect());
+                ZB_STILL.store(false, Ordering::SeqCst);
+            }
+            if found.windows(2).any(|two| two[0] != two[1]) { println!("ZN-WRONG {shape} {cardinality} {ahead} {held} {late} {take}: {:?}", found.iter().map(BTreeSet::len).collect::<Vec<_>>()); }
+            println!("ZN {n} {shape} {cardinality} {} held={held} late={late} take={take} rows={} | {}", if ahead { "ahead" } else { "demand" }, found[0].len(), line.join(" | "));
+        } } } } }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+async fn filesystem_session_with_peer(
+    root: &std::path::Path,
+) -> anyhow::Result<(dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace, Session>, dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace>)> {
+    use dialog_capability::Subject;
+    use dialog_effects::storage::{Directory, Location};
+    use dialog_peer::helpers::{onboard, test_grant, test_state, test_system, unique_name};
+    use dialog_storage::provider::storage::CredentialStore;
+    use dialog_varsig::Principal as _;
+
+    let base = Directory::At(root.to_string_lossy().into_owned());
+    let name = unique_name("peer");
+    let storage = dialog_storage::provider::storage::Storage::<dialog_storage::provider::storage::NativeSpace>::default().owned_by(test_system().await.did());
+    let credential = dialog_peer::OpenCredential::open(name.clone())
+        .at(base.clone())
+        .perform(&CredentialStore::<dialog_storage::provider::storage::NativeSpace>::default())
+        .await?;
+    let peer = dialog_peer::Peer::new(credential.clone())
+        .at(Location::new(base.clone(), name))
+        .with(storage)
+        .space(test_state(&credential.did()))
+        .grant(test_grant().await)
+        .base(base)
+        .await?;
+    onboard(&peer).await?;
+    let session = peer
+        .session(b"test")
+        .space(peer.state())
+        .allow(Subject::any())
+        .await?;
+    Ok((session, peer))
+}

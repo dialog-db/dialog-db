@@ -592,7 +592,11 @@ impl<S: Selection, Key> Leading<S, Key> {
         K: Fn(&Match) -> Option<Key>,
     {
         self.asked += 1;
-        let most = self.asked.min(PROBE_LOOKAHEAD);
+        use std::sync::atomic::Ordering::SeqCst;
+        use crate::concept::query::{ZB_LEAD, ZB_STILL};
+        let still = ZB_STILL.load(SeqCst);
+        if self.asked == 1 { ZB_LEAD[0].fetch_add(1, SeqCst); }
+        let most = if still { 1 } else { self.asked.min(PROBE_LOOKAHEAD) };
         let mut beside = pin!(beside);
         let mut waits = true;
         poll_fn(|context| {
@@ -607,6 +611,8 @@ impl<S: Selection, Key> Leading<S, Key> {
             }
         })
         .await?;
+        ZB_LEAD[1].fetch_max(self.ahead.len(), SeqCst);
+        if self.ahead.len() > 1 { ZB_LEAD[2].fetch_add(1, SeqCst); }
         Ok(self.ahead.pop_front())
     }
 }

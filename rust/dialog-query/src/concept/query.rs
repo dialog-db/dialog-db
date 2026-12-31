@@ -6483,3 +6483,8 @@ mod tests {
 pub static ZB_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Scratch.
 pub static ZB_WAYS: [std::sync::atomic::AtomicUsize; 5] = [const { std::sync::atomic::AtomicUsize::new(0) }; 5];
+
+/// Scratch: whether a merge stands still while another input waits, as before.
+pub static ZB_STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch: how many merges read on, the most rows held, and the steps that held some.
+pub static ZB_LEAD: [std::sync::atomic::AtomicUsize; 3] = [const { std::sync::atomic::AtomicUsize::new(0) }; 3];
