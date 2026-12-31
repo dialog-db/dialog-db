@@ -13147,6 +13147,31 @@ one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
 
+### A fact that one commit writes into a layer and takes back is not left there
+
+[#2752](https://github.com/dialog-db/dialog-db/pull/2752).
+
+Taking back a fact that only a rule concludes does nothing, since there is
+nothing stored to take. That was judged by what was stored before the commit.
+Where the commit itself had just written the fact into `session:` or a stored
+layer, what took it back was dropped and the fact stayed.
+
+What this changes for you:
+
+- Such a fact is gone after the commit. Before, it was still answered once the
+  rule concluded it no longer. 0.5.1 did this right.
+- Within one layer, what a commit says last holds: taking a fact back and then
+  writing it still keeps it.
+- What a commit takes back in `session:` is hidden there also where the same
+  commit writes it into another layer, as in 0.5.1.
+
+Why: a retraction must never be lost, whatever rules conclude.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact that an earlier build of 0.6 left in a stored
+  layer stays until it is retracted again.
+
 ### Writing the number a cell already answers with changes nothing, whatever other number stands beside it
 
 [#1426](https://github.com/dialog-db/dialog-db/issues/1426).
