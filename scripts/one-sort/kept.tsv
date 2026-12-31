@@ -1,0 +1,23 @@
+rust/dialog-query/src/rule/canonical.rs	1769	occurring.arrange();
+rust/dialog-repository/src/rules.rs	1303	ranges.arrange_by(|a, b| a.start().cmp(b.start()));
+rust/dialog-query/src/type_system/unifier.rs	199	names.arrange_by_key(|(name, _)| *name);
+rust/dialog-query/src/session/dependencies.rs	1025	list[first..].arrange();
+rust/dialog-query/src/rule/canonical.rs	1706	.gather();
+rust/dialog-repository/src/repository/branch/transaction/induce.rs	2213	.gather();
+rust/dialog-query/src/rule/deductive.rs	682	fields.arrange();
+rust/dialog-query/src/rule/analyzer.rs	184	binding.arrange();
+rust/dialog-repository/src/repository/branch/transaction/induce.rs	1064	.gather();
+rust/dialog-query/src/rule/canonical.rs	1814	occurring.arrange();
+rust/dialog-query/src/concept/descriptor.rs	193	operands.arrange();
+rust/dialog-query/src/concept/query.rs	1210	rows.arrange_by(|a, b| a.0.cmp(&b.0));
+rust/dialog-query/src/concept/query/fixpoint.rs	152	values.arrange_by(|(one, _), (other, _)| one.cmp(other));
+rust/dialog-query/src/rule/canonical.rs	2016	fields.arrange_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+rust/dialog-repository/src/repository/staged.rs	304	writes.arrange_by(|(of, the, _), (other_of, other_the, _)| {
+rust/dialog-query/src/rule/canonical.rs	645	.gather();
+rust/dialog-repository/src/repository/ephemeral.rs	568	rows.arrange();
+rust/dialog-repository/src/repository/branch/transaction/induce.rs	4226	found.arrange_by_key(|(at, _)| *at);
+rust/dialog-query/src/rule/canonical.rs	616	.gather();
+rust/dialog-repository/src/repository/branch/transaction/induce.rs	4398	groups.arrange_by_key(|group| group[0]);
+rust/dialog-query/src/rule/types.rs	1399	named.arrange_by_key(|(name, _)| name.as_str());
+rust/dialog-query/src/rule/canonical.rs	1872	distinct.arrange();
+rust/dialog-query/src/rule/canonical.rs	2954	slots.arrange();
