@@ -85,8 +85,9 @@ fn puts_together(write: &Write, record: &[(Value, Pattern)], premise: &Premise) 
     };
     match premise {
         Premise::Assert(Proposition::Concept(query)) => {
-            // A field whose value is `_` is not among the terms.
-            query.terms.get("this") == Some(&write.of)
+            // The two may be typed apart. A field whose value is `_` is not
+            // among the terms.
+            same(query.terms.get("this").and_then(Term::name))
                 && (record.is_empty()
                     || query
                         .predicate
