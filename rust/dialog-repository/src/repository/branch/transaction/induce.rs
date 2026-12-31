@@ -2948,7 +2948,9 @@ impl<'a> Dispatch<'a> {
                 let key = Value::Entity(key.clone());
                 Ok(rows.iter().any(|row| row.is == key))
             };
-            let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
+            let bodies = committed(&line.view, source_selector(rule), env);
+            let (filed, bodies) = try_join(files, bodies).await?;
+            let bodies = source_bodies(bodies);
             let own = filed
                 && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))

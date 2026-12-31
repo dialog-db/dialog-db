@@ -1922,6 +1922,8 @@ async fn unread_names_scenario<S: PeerSpace>(
                 _ => None,
             })
             .collect();
+        // The nodes that fail may hold the names of the other rules too: no
+        // body lies among them that would have been read before.
         assert!(unread.contains(&maps[0].0), "{unread:?}");
         assert_eq!(
             unread.len(),

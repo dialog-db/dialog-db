@@ -295,7 +295,7 @@ async fn device_of(
 /// `text`, with the relations it calls `k` and a number called `of` and it.
 fn called(text: &str, of: &str) -> String {
     text.replace(":k", &format!(":{of}"))
-        .replace(":app.k", &format!(":app.{of}"))
+        .replace("app.k", &format!("app.{of}"))
 }
 
 /// [`device_of`], of a space whose relations are called by `of` where all else
@@ -646,15 +646,15 @@ async fn cost_of(
 /// last column, what it waited for with its names told while what applying it
 /// reads was not asked for ahead (commit `1c3645d70`).
 const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
-    ("claims all", [[5, 5, 8], [8, 8, 11]]),
+    ("claims all", [[3, 3, 8], [6, 6, 11]]),
     ("one name", [[2, 3, 7], [5, 6, 10]]),
     ("one name read", [[2, 2, 3], [5, 5, 6]]),
     ("one name written", [[2, 3, 6], [5, 6, 9]]),
-    ("16 names", [[6, 7, 13], [9, 10, 16]]),
+    ("16 names", [[3, 4, 13], [6, 7, 16]]),
     ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
     ("every fact of 16 names", [[2, 3, 4], [5, 6, 7]]),
     ("a rule that reads a name", [[2, 3, 4], [5, 6, 7]]),
-    ("rule and effect", [[4, 5, 7], [7, 8, 9]]),
+    ("rule and effect", [[4, 5, 7], [6, 7, 9]]),
     ("a stored word and a name", [[3, 3, 7], [6, 6, 10]]),
 ];
 
@@ -767,7 +767,7 @@ const RELATION_WAITS: [(&str, RelationWaits); 6] = [
     ("one relation written", [[[3, 6], [6, 9]], [[2, 4], [2, 4]]]),
     (
         "16 relations written",
-        [[[7, 12], [10, 15]], [[5, 10], [5, 10]]],
+        [[[4, 12], [7, 15]], [[3, 10], [3, 10]]],
     ),
     ("one relation read", [[[3, 3], [6, 6]], [[1, 1], [1, 1]]]),
     (
@@ -957,24 +957,27 @@ type RuleWaits = [[(u128, u128); 3]; 4];
 /// The most rules of [`primitive_rules`] wait for, all of [`CALLED`] together,
 /// and the most one of them does: over each of [`OVER`] and over three layers
 /// with reads ahead, on a replica that holds nothing, on one that read other
-/// claims, and evaluated again. Counted at 54529e146, with no room on top.
+/// claims, and evaluated again. Counted with no room on top, and at 5ecc3d7e7,
+/// before a stored rule was named by its definition: 84 and 48 over one layer
+/// for the first rule, 82 and 50 for the second, 107 and 38, and 105 and 40
+/// over three.
 const RULE_WAITS: [(&str, RuleWaits); 2] = [
     (
         "a primitive rule and a name",
         [
-            [(84, 10), (47, 6), (0, 0)],
-            [(84, 10), (47, 6), (3, 1)],
-            [(106, 12), (37, 5), (0, 0)],
-            [(106, 12), (37, 5), (3, 1)],
+            [(75, 10), (46, 5), (0, 0)],
+            [(73, 9), (44, 5), (0, 0)],
+            [(107, 12), (45, 5), (0, 0)],
+            [(105, 12), (43, 5), (0, 0)],
         ],
     ),
     (
         "a primitive rule",
         [
-            [(79, 9), (48, 6), (0, 0)],
-            [(79, 9), (48, 6), (0, 0)],
-            [(101, 11), (38, 5), (0, 0)],
-            [(101, 11), (38, 5), (0, 0)],
+            [(78, 10), (50, 6), (0, 0)],
+            [(73, 9), (45, 5), (0, 0)],
+            [(101, 12), (40, 5), (0, 0)],
+            [(96, 11), (35, 4), (0, 0)],
         ],
     ),
 ];
@@ -1253,20 +1256,27 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
 }
 
 /// A rule this replica knows to be uninstalled is written again by the text
-/// that defines it, and the text waits no longer than it did when every
-/// definition was written each time (d1cfad063: 4 and 7).
+/// that defines it, and the text waits no longer than it did when a rule was
+/// stored under a name made from its text (5ecc3d7e7: 17 and 33). Which leaf a
+/// rule lies in follows its name, so the round trips are counted over five
+/// names of the relations, together.
 #[tokio::test(start_paused = true)]
 async fn it_writes_an_uninstalled_rule_again_and_waits_no_longer() -> Result<()> {
     let _alone = simulation::counting().await;
     for name in ["described claims, a rule", "claims, a rule"] {
         let table = storing();
         let row = table.iter().find(|row| row.0 == name).context("the row")?;
-        for (layers, trips) in [(1, 3), (3, 6)] {
-            let cost =
-                cost_after(Before::Uninstalled, &row.1, Names::Stored, layers, false).await?;
+        for (layers, trips) in [(1, 13), (3, 30)] {
+            let mut waited = Vec::new();
+            for of in ["k", "a", "c", "m", "q"] {
+                let (all, before) = (Claims::All, Before::Uninstalled);
+                let cost = cost_of(of, all, before, &row.1, Names::Stored, layers, false).await?;
+                waited.push(cost.trips);
+            }
             // Seen with `--nocapture`.
-            println!("{layers} layers, uninstalled, {name}: {cost:?}");
-            assert_eq!(cost.trips, trips, "{layers} layers, {name}");
+            println!("{layers} layers, uninstalled, {name}: {waited:?}");
+            let together: u128 = waited.iter().sum();
+            assert_eq!(together, trips, "{layers} layers, {name}: {waited:?}");
         }
     }
     let text = claim(500) + RULE;
@@ -1982,8 +1992,13 @@ async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
                 rows[0].starts_with(&format!("(id:7-3 :k400/loud {held}")),
                 "{value}: {rows:?}"
             );
-            // The tree is three blocks deep.
-            assert!(trips <= 3, "{value}, ahead {ahead}: {trips} trips");
+            // The tree is three blocks deep. With nothing asked for on a
+            // guess, the leaf the rule lies in by its entity, which holds
+            // facts it reads in a space this small, is asked for only when
+            // those are: over twelve names of the relations 4.75 round trips
+            // on average, and 3.33 with it asked for.
+            let most = if ahead { 3 } else { 5 };
+            assert!(trips <= most, "{value}, ahead {ahead}: {trips} trips");
         }
     }
     Ok(())
