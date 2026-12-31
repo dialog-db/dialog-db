@@ -907,7 +907,7 @@ into its place. A row was lost and nothing said so.
 
 ### Breaking: a symbol as a value has a quote, and a bare name is refused
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2745](https://github.com/dialog-db/dialog-db/pull/2745).
 
 `foo/bar` refers to something: a relation, a formula or a constraint. Where a
 value stood it was read as a symbol, so a forgotten colon, `(assert (list:1
