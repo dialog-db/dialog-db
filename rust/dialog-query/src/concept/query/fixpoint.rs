@@ -3106,7 +3106,7 @@ where
     let mut stages: HashMap<Occurrence, Stages> = HashMap::new();
     // Which rules that make values are left out follows from what each may
     // hold ([`settle`]), so those are read one after another.
-    let mut together = making.is_empty().then(Together::default);
+    let mut together = (making.is_empty() && !super::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst)).then(Together::default);
     loop {
         let more = table.advance();
         rounds += 1;
@@ -3163,7 +3163,7 @@ where
             let beside = rules.read(members, table, limit, &mut stages, env, descent);
             read = beside.await.map_err(|error| named(error, root, rounds))?;
         }
-        for member in members.values() {
+        for member in in_order(members) {
             let node = ProgramAnalysis::node(&member.descriptor);
             for (at, split) in member.rules.iter().enumerate() {
                 if split.occurrences.is_empty() {
@@ -3236,6 +3236,13 @@ where
 /// of, its place among the member's, and the occurrence's among the rule's.
 type Occurrence = (Entity, usize, usize);
 
+/// Scratch: the members one way round or the other.
+fn in_order(members: &BTreeMap<Entity, Member>) -> Vec<&Member> {
+    let mut all: Vec<&Member> = members.values().collect();
+    if super::ZB_BACK.load(std::sync::atomic::Ordering::SeqCst) { all.reverse(); }
+    all
+}
+
 /// The rules of a recursion that makes no values, each round of which reads
 /// side by side those of them that may ([`beside`]).
 #[derive(Default)]
@@ -3266,7 +3273,7 @@ impl Together {
     {
         let mut fired: Vec<(&Member, &SplitRule, Occurrence)> = Vec::new();
         let mut changed = 0;
-        for member in members.values() {
+        for member in in_order(members) {
             for (at, split) in member.rules.iter().enumerate() {
                 for (index, read) in split.reads.iter().enumerate() {
                     let rows = table.delta_found(read, &split.layers[index]).len();

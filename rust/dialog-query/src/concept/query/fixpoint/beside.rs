@@ -68,7 +68,7 @@ impl Allowance {
     }
 
     fn is_spent(&self) -> bool {
-        self.rows.load(Ordering::Relaxed) > ROWS || self.bytes.load(Ordering::Relaxed) > BYTES
+        self.rows.load(Ordering::Relaxed) > super::super::ZB_ROWS.load(Ordering::SeqCst) || self.bytes.load(Ordering::Relaxed) > BYTES
     }
 
     /// `work`, one of several, left where it is once they spent the allowance
@@ -93,6 +93,7 @@ impl Allowance {
             Poll::Pending => Poll::Pending,
         })
         .await;
+        super::super::ZB_ROUNDS.fetch_add(1, Ordering::SeqCst); if done.is_none() { super::super::ZB_OVER.fetch_add(1, Ordering::SeqCst); } super::super::ZB_MOST.fetch_max(self.rows.load(Ordering::Relaxed), Ordering::SeqCst);
         #[cfg(test)]
         spent::note(self.rows.load(Ordering::Relaxed), done.is_none());
         done

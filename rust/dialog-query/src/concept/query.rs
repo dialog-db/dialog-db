@@ -6478,3 +6478,16 @@ mod tests {
         }
     }
 }
+
+/// Scratch.
+pub static ZB_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch.
+pub static ZB_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch.
+pub static ZB_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(16_384);
+/// Scratch.
+pub static ZB_OVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Scratch.
+pub static ZB_ROUNDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Scratch.
+pub static ZB_MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
