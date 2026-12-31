@@ -515,14 +515,15 @@ Why: no everyday step should take more round trips than in 0.5.1.
 
 ### A stored rule is shown as its author wrote it
 
-[#PRMAP](https://github.com/dialog-db/dialog-db/pull/PRMAP), part of
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
 [#1512](https://github.com/dialog-db/dialog-db/issues/1512)
 
 A rule is stored in one spelling, whoever writes it: its variables are numbered
-and its parts sorted. `(select (?def :syntax ?form))` gave that spelling, `(rule
-(deduce (?1 :task/title ?0)) (?1 :task/name ?0))`. A rule or a view submitted as
-notation now has a source map, `dialog.source/names`, and the select gives `(rule (?task :task/name ?name) (deduce (?task :task/title ?name)))`, as it
-was written. No text is stored.
+and its parts sorted. `(select (?def :syntax ?form))` gave that spelling,
+`(rule (deduce (?1 :task/title ?0)) (?1 :task/name ?0))`. A rule or a view
+submitted as notation now has a source map, `dialog.source/names`, and the
+select gives `(rule (?task :task/name ?name) (deduce (?task :task/title
+?name)))`, as it was written. No text is stored.
 
 What this changes for you:
 
@@ -731,7 +732,7 @@ Why: `(option ?x)` means one thing wherever it stands.
 
 ### A source map of a later release is read in silence
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), part of
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
 [#1512](https://github.com/dialog-db/dialog-db/issues/1512)
 
 A source map (`dialog.source/names`) says how a rule was written. This release
