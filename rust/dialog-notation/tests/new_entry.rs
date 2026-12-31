@@ -9,6 +9,12 @@
 use anyhow::{Context as _, Result};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_query::attribute::query::only::AttributeQueryOnly;
+use dialog_query::attribute::statement::AttributeStatement;
+use dialog_query::query::Output as _;
+use dialog_query::{Any, Cardinality, Entity, Statement as _, Term, Value};
+use dialog_repository::{LayerDeclaration, LayerType};
 
 #[path = "support/session.rs"]
 mod session;
@@ -92,5 +98,106 @@ async fn it_reads_the_same_rows_for_a_new_entry_whatever_a_live_window_holds() -
     for (listed, shown) in [(400, 100), (1_600, 2)] {
         assert_eq!(reads(listed, shown).await?, first, "{shown} of {listed}");
     }
+    Ok(())
+}
+
+/// Which keys a list holds a message under, through a stack: what a read of
+/// every entry says of that message, after each write into the primary, the
+/// session or a layer beside it, and after each retraction there.
+#[dialog_common::test]
+async fn it_finds_an_entry_by_its_message_in_every_layer() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(
+            "memory:a".parse()?,
+            LayerType::Branch,
+        ))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+    let stack = branch.stack().perform(&env).await?;
+
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) % bound
+    };
+    let message = |at: u64| Ok::<_, anyhow::Error>(Value::Entity(format!("m:{at}").parse()?));
+    let entry = |key: u64, at: u64, cardinality| {
+        Ok::<_, anyhow::Error>(AttributeStatement {
+            the: format!("eg.l.log/k{key:03}").parse()?,
+            of: "log:0".parse()?,
+            is: message(at)?,
+            cardinality: Some(cardinality),
+        })
+    };
+    let places = [None, Some("session:state"), Some("memory:a")];
+    let mut told: Vec<(AttributeStatement, Option<Entity>)> = Vec::new();
+    let (mut found, mut gone) = (0, 0);
+    for round in 0..16 {
+        let mut writes = stack.transaction();
+        // Many entries first, more than are read before the message's claims.
+        for _ in 0..if round == 0 { 240 } else { 12 } {
+            let back = round > 0 && below(2) == 0;
+            let (fact, place) = if back {
+                gone += 1;
+                told.swap_remove(below(told.len() as u64) as usize)
+            } else {
+                let cardinality = [Cardinality::One, Cardinality::Many][below(2) as usize];
+                let place = places[below(3) as usize].map(str::parse).transpose()?;
+                (entry(below(200), below(40), cardinality)?, place)
+            };
+            writes = match (back, place.clone()) {
+                (true, None) => writes.retract(fact.clone()),
+                (true, Some(place)) => writes.retract(fact.clone().at(place)),
+                (false, None) => writes.assert(fact.clone()),
+                (false, Some(place)) => writes.assert(fact.clone().at(place)),
+            };
+            if !back {
+                told.push((fact, place));
+            }
+        }
+        writes.commit().publish().perform(&env).await?;
+
+        for layer in [None, Some("session:state"), Some("memory:a")] {
+            let read = async |is: Term<Any>| {
+                let mut query = AttributeQueryOnly::new(
+                    Term::var("the"),
+                    Term::from("log:0".parse::<Entity>()?),
+                    is,
+                    Term::blank(),
+                );
+                if let Some(layer) = layer {
+                    query = query.with_layer(Term::from(layer.parse::<Entity>()?));
+                }
+                let rows = stack.query().select(query).perform(&env).try_vec().await?;
+                Ok::<_, anyhow::Error>(rows)
+            };
+            let every = read(Term::var("is")).await?;
+            for at in 0..41 {
+                let is = message(at)?;
+                let expected: Vec<_> = (every.iter())
+                    .filter(|claim| *claim.is() == is)
+                    .map(|claim| claim.the().clone())
+                    .collect();
+                let answered: Vec<_> = (read(Term::Constant(is)).await?.iter())
+                    .map(|claim| claim.the().clone())
+                    .collect();
+                assert_eq!(answered, expected, "m:{at} in {layer:?} after {round}");
+                found += answered.len();
+            }
+        }
+    }
+    assert!(
+        found > 1_000 && gone > 40,
+        "{found} found, {gone} taken back"
+    );
     Ok(())
 }

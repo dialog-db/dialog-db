@@ -472,6 +472,7 @@ fn seek_member<'a, 'b, Env>(
     base: &'b Match,
     held: Selector<Constrained>,
     ranking: Option<&'b Ranking>,
+    placement: &'b mut Option<Placement>,
 ) -> impl Selection + 'b
 where
     'a: 'b,
@@ -480,7 +481,6 @@ where
     try_stream! {
         let electing = scan.reading(resolved, base);
         let pinned = resolved.pinned_layer();
-        let mut placement: Option<Placement> = None;
         let mut window: Option<FactView> = None;
         // The attributes answered, so that the second way says none twice.
         let mut answered: HashSet<CorpusRelation> = HashSet::new();
@@ -490,7 +490,7 @@ where
             let Some(fact) = held.next().await else {
                 let last = window
                     .take()
-                    .map(|winner| elected(scan, resolved, electing, &mut placement, base, winner, pinned))
+                    .map(|winner| elected(scan, resolved, electing, placement, base, winner, pinned))
                     .transpose()?
                     .flatten();
                 if let Some(row) = last {
@@ -502,7 +502,7 @@ where
                 continue;
             };
             let relation = winner.relation()?;
-            if let Some(row) = elected(scan, resolved, electing, &mut placement, base, winner, pinned)? {
+            if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
                 answered.insert(relation);
                 yield row;
             }
@@ -524,7 +524,7 @@ where
                         continue;
                     };
                     let relation = winner.relation()?;
-                    if let Some(row) = elected(scan, resolved, electing, &mut placement, base, winner, pinned)? {
+                    if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
                         answered.insert(relation);
                         yield row;
                     }
@@ -532,7 +532,7 @@ where
                 Sought::HeldAll => {
                     let last = window
                         .take()
-                        .map(|winner| elected(scan, resolved, electing, &mut placement, base, winner, pinned))
+                        .map(|winner| elected(scan, resolved, electing, placement, base, winner, pinned))
                         .transpose()?
                         .flatten();
                     if let Some(row) = last {
@@ -545,7 +545,7 @@ where
                         if answered.contains(&winner.relation()?) {
                             continue;
                         }
-                        if let Some(row) = elected(scan, resolved, electing, &mut placement, base, winner, pinned)? {
+                        if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
                             yield row;
                         }
                     }
@@ -1093,6 +1093,7 @@ impl AttributeQueryOnly {
                             &base,
                             input,
                             ranking.as_ref(),
+                            &mut placement,
                         ));
                         while let Some(extension) = selection.during(found.next()).await {
                             yield extension?;
@@ -2025,7 +2026,8 @@ mod tests {
         let holder = |at: usize| format!("list:{at}").parse::<Entity>();
         let member = |at: u64| format!("item:{at}").parse::<Entity>();
         // Two commits, each a claim of its own in the cells that both name,
-        // of which the read elects one.
+        // of which the read elects one, and a third that takes some back.
+        let mut told = Vec::new();
         for round in 0..2 {
             let mut transaction = branch.transaction();
             for (at, size) in sizes.into_iter().enumerate() {
@@ -2035,16 +2037,23 @@ mod tests {
                     }
                     // Item 0 is all over the lists, and most others are rare.
                     let item = [0, 1 + below(3), 4 + below(400)][below(3) as usize];
-                    transaction = transaction.assert(AttributeStatement {
+                    let entry = AttributeStatement {
                         the: format!("list.entry/k{key:04}").parse()?,
                         of: holder(at)?,
                         is: Value::Entity(member(item)?),
                         cardinality: Some(Cardinality::Many),
-                    });
+                    };
+                    told.push(entry.clone());
+                    transaction = transaction.assert(entry);
                 }
             }
             transaction.commit().publish().perform(&operator).await?;
         }
+        let mut transaction = branch.transaction();
+        for entry in told.drain(..).filter(|_| below(5) == 0) {
+            transaction = transaction.retract(entry);
+        }
+        transaction.commit().publish().perform(&operator).await?;
 
         let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
         let read = |of: Entity, is: Term<Any>| {
@@ -2055,7 +2064,8 @@ mod tests {
         let (mut found, mut lost) = (0, 0);
         for (at, size) in sizes.into_iter().enumerate() {
             let every = read(holder(at)?, Term::var("is")).await?;
-            assert_eq!(every.len(), size as usize);
+            let left = every.len() as u64;
+            assert!(left <= size && left >= size / 2, "{left} of {size}");
             for item in (0..12).chain([4 + below(400), 4 + below(400), 999]) {
                 let item = Value::Entity(member(item)?);
                 let expected: Vec<_> = every
