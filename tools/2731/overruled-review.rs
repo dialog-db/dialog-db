@@ -360,3 +360,21 @@ async fn o5_small() -> Result<()> {
     }
     Ok(())
 }
+
+/// `o6`: a label two devices saved again, and a third typed anew later.
+#[dialog_common::test]
+async fn o6_small() -> Result<()> {
+    for more in 0..4 {
+        let mut world = World::open(3).await?;
+        world.affirm(0, LABEL).await?;
+        for turn in 0..more { let is = text(&format!("note {turn}")); world.change(0, vec![("plain/note", [is.clone(), is])], vec![]).await?; }
+        world.moves(0).await?;
+        world.change(1, vec![], vec![LABEL, VIEW.0]).await?;
+        world.change(1, vec![("plain/note", [text("n"), text("n")])], vec![]).await?;
+        world.change(1, vec![(LABEL, [text("new"), text("new")])], vec![]).await?;
+        world.affirm(2, LABEL).await?;
+        for _ in 0..3 { for at in [1, 2, 0] { world.sync(at).await?; } }
+        println!("O6 {more}: {:?}", shown(&world.two, world.at(2)).await?);
+    }
+    Ok(())
+}

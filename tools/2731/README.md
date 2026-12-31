@@ -33,3 +33,15 @@ looks for the claim a rule's answer is as new as in the records that came.
 - `o5` (`REVIEW_CALL=1`), three devices: what a rule reads was last changed by a person on a second device, who did not
   read the rule's value. The third migrates and reads the older label. `REVIEW_CURE=1` shows it right.
 - `o1` ran seeds 3000 to 3499 and 6000 to 6499.
+
+## At 56841f3f0
+
+`hooks-56841f3f0.patch` goes on 56841f3f0. There `REVIEW_CURE=1` is in `settle` of `migrate/carried.rs`: a value is as new
+as the newest of its claims, each at the age it stands for.
+
+- `o6` (`REVIEW_CALL=1`), three devices: two save the same label again, the third typed a later one. The older one is
+  written again over it. `REVIEW_CURE=1` shows it right.
+- `o1` ran seeds 7000 to 7999. `when.py` reads its output with `REVIEW_TRACE=1` for one seed and says at which step the two
+  things first differ. "N pulled" for a device that had moved is #2767.
+- Seed 7683 (3 devices, `REVIEW_AFFIRM=1`): a label copied by two migrations in turn is dated by the first copy. It is
+  wrong with `REVIEW_OFF=1` too, in another way.
