@@ -185,23 +185,23 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
     let mut notebook = held().await?;
     for (select, written, rows) in [
         (
-            "(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))",
+            "(select (?i :g/name ?n) (?i :g/tag* ?t))",
             "(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(select {:i ?i :most (max ?t)} (?i :g/tag* ?t))",
+            "(select (?i :out/most (max ?t)) (?i :g/tag* ?t))",
             "(select {:i ?i :most (max ?t)} (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(select {:i ?i :n ?n :t (option ?t)} (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
+            "(select (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
             "(select {:i ?i :n ?n :t (option ?t)} \
              (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
             5,
         ),
         (
-            r#"(select {:found true} (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
+            r#"(select (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
             r#"(select {:found true} (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
             1,
         ),
@@ -213,6 +213,19 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
         assert_eq!(shown, written, "{select}");
         assert!(why.to_string().contains(written), "{why}");
         assert_eq!(notebook.submit(written).await?.0.len(), rows, "{written}");
+    }
+    Ok(())
+}
+
+/// A value that an equality or a comparison names first is answered as it is:
+/// it is no entity a row could be of.
+#[dialog_common::test]
+async fn it_answers_a_value_that_an_equality_names_first() -> Result<()> {
+    let mut notebook = held().await?;
+    for tie in ["(?n = ?m)", "(?n = \"Oat\")", "(?n = ?m) (text ?m)"] {
+        let select = format!("(select [?n] (item:1 :g/name ?n) {tie})");
+        let (rows, _) = notebook.submit(&select).await?;
+        assert_eq!(rows, [r#"["Oat"]"#], "{select}");
     }
     Ok(())
 }
@@ -324,7 +337,7 @@ async fn it_refuses_a_select_a_macro_writes_without_a_head() -> Result<()> {
                (?f :syntax-form `(app/tagged ?n ?tag)))"
         )
     };
-    let old = macros("(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?tag))");
+    let old = macros("(select (?i :g/name ?n) (?i :g/tag* ?tag))");
     let mut notebook = held().await?;
     let why = refused(&mut notebook, &old).await?;
     assert!(matches!(why, Error::Conditioned(..)), "{why:?}");

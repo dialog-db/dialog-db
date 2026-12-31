@@ -715,13 +715,15 @@ pub(crate) fn row(tree: &Syntax, apart: bool) -> Option<Syntax> {
 /// The first variable of `head` that a fact of `premises` reads as its subject,
 /// and so is an entity wherever they hold.
 fn shows(head: &Syntax, premises: &[Syntax], missing: &BTreeSet<String>) -> Option<Syntax> {
-    let subject = |premise: &Syntax| match fact_parts(premise)?.0 {
-        Some(Syntax::Variable(name)) => Some(name.clone()),
+    // `(?a = ?b)` has the shape of a fact, and says nothing of an entity.
+    let subject = |premise: &Syntax| match premise {
+        Syntax::Application(subject, _) => match &**subject {
+            Syntax::Variable(name) => Some(name.clone()),
+            _ => None,
+        },
         _ => None,
     };
-    let held = premises
-        .iter()
-        .filter(|premise| premise.applies() != Some("unless"));
+    let held = premises.iter().filter(|premise| is_fact(premise));
     let subjects: Vec<String> = held.filter_map(subject).collect();
     let mut names = named(head).into_iter();
     names
