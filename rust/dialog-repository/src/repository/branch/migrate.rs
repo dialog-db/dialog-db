@@ -80,7 +80,8 @@
 //! [`Migrate::perform`] on a branch with a remote is refused with
 //! [`CommitError::MigratesWithRemote`] while a migration is due. Where no other
 //! device has what the branch holds, as before the remote took anything of it,
-//! say so with [`Migrate::alone`].
+//! say so with [`Migrate::alone`]. So it is with [`BeginMigration::perform`] and
+//! [`BeginMigration::alone`].
 //!
 //! The call needs the remote, so a device that is offline does not migrate this way.
 //! It stays in the earlier form until it has a connection: it reads and
