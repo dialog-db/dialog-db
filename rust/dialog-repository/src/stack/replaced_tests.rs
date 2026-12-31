@@ -22,6 +22,9 @@ use crate::{Branch, CommitError, LayerDeclaration, LayerType, Retractions, Stack
 /// The layers a write goes into: the primary, a durable layer and a session's.
 const LAYERS: [&str; 3] = ["memory:", "memory:notes", "session:a"];
 
+/// A write put among the others of a transaction.
+type Write<'a> = &'a dyn Fn(&mut Changes);
+
 fn text(is: &str) -> Value {
     Value::String(is.into())
 }
@@ -162,7 +165,7 @@ async fn whatever_the_order<S: PeerSpace>(
         let first = |changes: &mut Changes| write(changes, at, text("a"), Cardinality::One);
         let second = |changes: &mut Changes| write(changes, at, text("b"), Cardinality::One);
         let beside = |changes: &mut Changes| write(changes, at, text("c"), Cardinality::Many);
-        let orders: [&[&dyn Fn(&mut Changes)]; 6] = [
+        let orders: [&[Write]; 6] = [
             &[&first, &second],
             &[&second, &first],
             &[&retract, &first],
@@ -218,7 +221,7 @@ async fn of_its_kind<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) 
     for is in [4i128, 5] {
         assert_eq!(
             commit(&stack, operator, number(Value::from(is))).await?,
-            [stored.clone()],
+            std::slice::from_ref(&stored),
             "{is} is written"
         );
     }
