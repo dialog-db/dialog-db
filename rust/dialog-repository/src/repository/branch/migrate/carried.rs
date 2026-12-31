@@ -277,7 +277,7 @@ fn came(arrived: &[Instruction], names: &Names) -> BTreeSet<Cell> {
 /// A history record that came: the commit it is of, what it says, and whether
 /// that commit took the value back and wrote it again.
 #[derive(Clone)]
-pub(in crate::repository::branch) struct Came {
+pub(crate) struct Came {
     version: Version,
     record: Record,
     again: bool,

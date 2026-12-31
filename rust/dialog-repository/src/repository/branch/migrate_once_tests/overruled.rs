@@ -7,11 +7,11 @@ use dialog_query::attribute::declaration::Declaration;
 use super::carried::{MEETINGS, PAGE, Two, VIEW, Way, converts, ran};
 use super::*;
 
-const LABEL: &str = "app.shown/label";
-const TEXT: &str = "app.shown/text";
+pub(super) const LABEL: &str = "app.shown/label";
+pub(super) const TEXT: &str = "app.shown/text";
 
 /// Concludes the label of what has a view and a text: the text.
-fn labels() -> Result<DeductiveRule> {
+pub(super) fn labels() -> Result<DeductiveRule> {
     Ok(serde_json::from_value(json!({
         "deduce": { "with": { "out": { "the": LABEL, "as": "text:", "cardinality": "one" } } },
         "when": [{

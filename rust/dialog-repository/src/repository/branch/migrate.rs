@@ -94,10 +94,11 @@ use dialog_query::attribute::declaration::{Declaration, identifier_attr};
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{join, try_join, try_join_all};
+use futures_util::future::{join, try_join, try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
+use tokio::sync::oneshot;
 
 use crate::placement::{Declared, branch_tree_attr, declared, layer_type_attr};
 use crate::repository::archive::persist;
@@ -121,7 +122,7 @@ pub(super) use carried::{Came, Strays, came_since, has_moved, strays};
 use carried::{Held, Names, carried_from, held, settle, wrote_before};
 mod overruled;
 pub(super) use overruled::Ages;
-use overruled::{Age, overruled};
+use overruled::{ALONE, Age, Beside, Reads, overruled};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -1045,18 +1046,32 @@ async fn carry_names<Env: MigrateEnv>(
         let facts = facts.filter(|fact| !elsewhere.contains(from) || before(fact));
         Ok::<_, CommitError>(facts.map(|fact| (fact, to)).collect::<Vec<_>>())
     });
+    // What a rule concludes from these is read ahead, while the cells are.
+    let (tell, told) = oneshot::channel();
+    let touches = batch.migrating.iter().flat_map(|held| held.touched.iter());
+    let touches: BTreeSet<Relation> = touches.map(|(the, _)| the.clone()).collect();
+    let beside = async {
+        let reads = Reads::of(&view, env).await?;
+        // The other side fails where nothing is told.
+        let (named, many) = told.await.unwrap_or_default();
+        let beside = Beside::ahead(&view, &reads, named, many, env).await?;
+        Ok::<_, CommitError>((reads, beside))
+    };
     let cells = async {
-        let named = try_join_all(named).await?.into_iter().flatten();
+        let named: Vec<_> = try_join_all(named).await?.into_iter().flatten().collect();
+        let relations = named.iter().map(|(fact, _)| fact.the.clone());
+        let relations: BTreeSet<Relation> = relations.chain(touches).collect();
+        let _ = tell.send((relations, named.len() > ALONE));
         // Which cells hold them is known only now, so these reads wait for
         // those.
-        let cells = named.map(async |(fact, to)| {
+        let cells = named.into_iter().map(async |(fact, to)| {
             let cell = (fact.the.clone(), fact.of.clone());
             let held = held(&view, &cell, env).await?;
             Ok::<_, CommitError>((fact, to, held))
         });
         try_join_all(cells).await
     };
-    let (cells, settled) = try_join(cells, settled).await?;
+    let (cells, settled, (reads, beside)) = try_join3(cells, settled, Box::pin(beside)).await?;
     let standing = cells.into_iter().map(async |(fact, to, held)| {
         // What goes stands over nothing.
         let goes = |is: &Value| {
@@ -1106,7 +1121,8 @@ async fn carry_names<Env: MigrateEnv>(
         Said(fact).retract(&mut writes);
         Said(named).assert(&mut writes);
     }
-    for fact in Box::pin(overruled(&view, &writes, ages, env)).await? {
+    let again = overruled(&view, &writes, ages, (&reads, beside), env);
+    for fact in Box::pin(again).await? {
         write_again(fact, &mut writes);
     }
     let transaction = batch.transaction().assert(writes);

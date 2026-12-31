@@ -15,6 +15,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use tempfile::TempDir;
 
+use super::carried::VIEW;
+use super::overruled::{LABEL, TEXT, labels};
 use super::replica::unpack;
 use super::unrun::writer;
 use super::*;
@@ -440,6 +442,70 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
             assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
             branch.refresh(env).await?;
             device.holds("plain/note", &["mine"]).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The most a cold device waits for the space of each fixture where a person
+/// stored a value over what a rule concludes from a reference that has a new
+/// name: in few cells, and in many. In few it waits 3 times and 7 where it asks
+/// nothing of the rules.
+const CONCLUDES: [[usize; 2]; 2] = [[3, 6], [8, 8]];
+
+/// A cold device that gives such a reference its new name asks what the rule
+/// concludes from it before and after. It reads that beside the rest, as far as
+/// it can know what to read.
+#[dialog_common::test]
+async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Result<()> {
+    const PAGE: (&str, &str) = ("page:old", "page:new");
+    for ((rules, packed), most) in SHARED.into_iter().zip(CONCLUDES) {
+        for (cells, most) in [30, 300].into_iter().zip(most) {
+            let first = Joined::open(packed).await?;
+            let ran = first.branch.revision().expect("a head");
+            first.branch.migrate().perform(&first.env).await?;
+            first.branch.refresh(&first.env).await?;
+            let of = |at: usize| format!("id:cell{at}").parse::<Entity>();
+            let mut library = Changes::new();
+            dialog_query::Statement::assert(labels()?, &mut library);
+            let (mut said, mut hand) = (Changes::new(), Changes::new());
+            for at in 0..cells {
+                let one = Cardinality::One;
+                said.associate(VIEW.0.parse()?, of(at)?, entity(PAGE.0), one);
+                said.associate(TEXT.parse()?, of(at)?, text("the rule's"), one);
+                hand.associate(LABEL.parse()?, of(at)?, text("hand"), one);
+            }
+            for changes in [library, said, hand] {
+                arrive(&first.branch, &first.env, changes).await?;
+                first.branch.refresh(&first.env).await?;
+            }
+            first.branch.push().perform(&first.env).await?;
+            for order in Order::ALL {
+                let device = Joined::again_as(first.shared.path(), 77).await?;
+                let (branch, env) = (&device.branch, &device.env);
+                let head = branch.revision().expect("a head");
+                let format = ran.format.clone();
+                let cell = branch.induction_cell();
+                cell.resolve().perform(env).await?;
+                cell.publish(Revision { format, ..head })
+                    .perform(env)
+                    .await?;
+                env.reset();
+                let migrate = async {
+                    let begun = branch.migration().perform(env).await?;
+                    let batch = begun.expect("a head").batch;
+                    let batch = batch.rename(PAGE.0.parse()?, PAGE.1.parse()?);
+                    batch.migrate().perform(env).await?;
+                    anyhow::Ok(())
+                };
+                let (migrated, waits) = env.rounds(order, migrate).await;
+                migrated?;
+                println!("TRIP {rules} rules, {cells} cells, {order:?}: {waits:?}");
+                assert!(
+                    waits.len() <= most,
+                    "{rules}, {cells}, {order:?}: {waits:?}"
+                );
+            }
         }
     }
     Ok(())

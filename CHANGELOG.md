@@ -158,6 +158,33 @@ no more than it did before.
 Why: a commit that was reported as written and pushed must not go away because of
 what somebody else says.
 
+### A value stored over what a rule concludes is still read after a migration
+
+For [#2669](https://github.com/dialog-db/dialog-db/issues/2669).
+
+What a rule concludes is as new as the newest claim it read. The one-time
+migration writes a reference to a renamed concept anew, so a rule that reads one
+concluded a value newer than one that a person had stored over it later, and the
+rule's was read. The migration now asks the rules twice, with the reference as
+old as the one it was carried from and as new as it is. Where the first gives the
+stored value and the second does not, it writes that value again.
+
+What this changes for you:
+
+- A value that was read over a rule's before the migration is read after it,
+  also where the application carries the reference by its own writes and says so
+  with `TransactionBatch::carries`.
+- An edit or a removal of such a value that another device had not sent stands.
+- In the history the value is then of the commit that migrated, as the
+  references are. Its record names the claims it was written over.
+- A relation that is declared to hold many values is left as it is.
+- A rule that finds its relation by a variable is not known to read the
+  reference, and what it concludes may still be read over a stored value.
+- A device that holds little of the space waits for it once or twice more where
+  there are many rules or many such values.
+
+Why: nothing the rule says had changed, so nothing the person sees should.
+
 ### A read that goes on to a second remote is not told by another read's miss at the first
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398).
@@ -25897,6 +25924,9 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A value stored over a rule's** (#2669). Nothing stored or synced has another
+  form. A migration may write such a value again, which an earlier build of 0.6
+  reads as any other.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
   nothing a device keeps for itself, has another form, and nothing is
   rewritten. What the migration puts right it writes as it writes the rest.
