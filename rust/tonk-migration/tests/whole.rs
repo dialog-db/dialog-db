@@ -1995,11 +1995,30 @@ impl Far {
         let (standing, rounds) = Box::pin(rounds).await;
         Ok((standing?, rounds))
     }
+
+    /// How many levels the space's tree has: the round trips that a read of one
+    /// fact takes where nothing is held.
+    async fn levels(&self) -> Result<usize> {
+        self.env.reset();
+        let one = Selector::new()
+            .the("app.garden/title".parse()?)
+            .of("g:0-0".parse()?);
+        let read = self.branch.claims().select(one).to_owned();
+        let read = async {
+            let rows: Vec<Fact> = read.perform(&self.env).await?.try_collect().await?;
+            anyhow::Ok(rows)
+        };
+        let (rows, rounds) = Box::pin(self.env.rounds(Order::ALL[0], Box::pin(read))).await;
+        assert_eq!(rows?.len(), 1);
+        Ok(rounds.len())
+    }
 }
 
 /// A space that was converted is asked once on a device. After that an
 /// opening and a pull of a plain edit read no definition, in a round trip at
-/// most beside the head's root.
+/// most for each level of the tree. That is one beside the head's root, but
+/// for a few spaces: the hash of a key decides where a level is cut, and may
+/// give a tree of this size a third one.
 #[tokio::test]
 async fn it_reads_no_definition_for_a_plain_edit() -> Result<()> {
     let garden = Garden::open().await?;
@@ -2024,8 +2043,12 @@ async fn it_reads_no_definition_for_a_plain_edit() -> Result<()> {
         Box::pin(garden.says(&main, &edit)).await?;
         let (standing, rounds) = far.asks().await?;
         assert_eq!(standing, Standing::Current);
-        assert!(rounds.len() <= 2 && rounds[0] == 1, "{at}: {rounds:?}");
-        more += rounds.len() - 1;
+        assert_eq!(rounds[0], 1, "{at}: {rounds:?}");
+        if rounds.len() > 1 {
+            let levels = garden.far("main").await?.levels().await?;
+            assert!(rounds.len() <= levels, "{at}: {rounds:?} of {levels}");
+        }
+        more += usize::from(rounds.len() > 1);
     }
     assert!(more <= 10, "{more} edits read more than the root");
     Ok(())
