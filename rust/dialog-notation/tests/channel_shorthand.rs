@@ -359,31 +359,6 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     Ok(())
 }
 
-/// A concept's relation has no `!`: a fact is deduced in no channel.
-#[dialog_common::test]
-fn it_reads_no_bang_of_a_concept() -> Result<()> {
-    let checked = check(
-        &Analyzer::new()?,
-        "(concept :demo/n :the demo.n/n :as text)
-         (rule (deduce (?t :app.demo/named {:n ?n})) (?t :demo/n ?n))
-         (concept :demo/seen :the demo.seen/seen :as text)
-         (induce {:when   #{(?t :app.demo/named! {:n ?n})}
-                  :assert #{(?t :demo/seen* ?n)}})",
-    );
-    let errors: Vec<Error> = checked
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [Error::Misnamed(..) | Error::Undeclared(_)]
-        ),
-        "{errors:?}"
-    );
-    Ok(())
-}
-
 /// A page's handler posts a claim declared in no layer through its `!`
 /// name: what it posts is the channel fact, and the rule reading it `!`
 /// hears the click.

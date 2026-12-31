@@ -314,7 +314,7 @@ async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
 /// by `=`, is compared as it is written, whatever number types the concept's
 /// body reads the field as and in whatever order: what a definition reads
 /// types no reader. `0.1` meets the `0.1` kept and not the one a single
-/// float holds, whether the reader or the concept's claim says `float` or
+/// float holds, whether the reader or the concept says `float` or
 /// neither does.
 #[dialog_common::test]
 async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
@@ -336,29 +336,22 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
         "(?p :a/f2 ?x) (?p :a/any ?x)",
         "(?p :a/f2 ?x)",
     ] {
-        for claim in ["", "(concept :c/k :the xyz.c/k :as {:x float})"] {
-            // Without a claim the concept is named in full.
-            let named = |text: &str| match claim.is_empty() {
-                true => text.to_string(),
-                false => text.replace(":app.c/k", ":c/k"),
-            };
+        for claim in ["any", "float"] {
             let mut notebook = notebook(&facts).await?;
-            let concept = named(&format!(
-                "{claim} (rule (deduce (?p :app.c/k {{:x ?x}})) {body})"
-            ));
+            let concept = format!(
+                "(concept :c/k :the xyz.c/k :as {{:x {claim}}})
+                 (rule (deduce (?p :c/k {{:x ?x}})) {body})"
+            );
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
-                ("(select (?p :app.c/k {:x 0.5}))", &["x:1"][..]),
-                ("(select (?p :app.c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
-                ("(select (?p :app.c/k {:x 0.1}))", &["x:2"]),
-                ("(select (?p :app.c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
-                (
-                    "(select (?p :app.c/k {:x (float ?x)}) (?x = 0.1))",
-                    &["x:2"],
-                ),
+                ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),
+                ("(select (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
+                ("(select (?p :c/k {:x 0.1}))", &["x:2"]),
+                ("(select (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
+                ("(select (?p :c/k {:x (float ?x)}) (?x = 0.1))", &["x:2"]),
             ] {
                 assert_eq!(
-                    answered(&mut notebook, &named(read)).await?,
+                    answered(&mut notebook, read).await?,
                     set(subjects),
                     "{concept} {read}"
                 );
