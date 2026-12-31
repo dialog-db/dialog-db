@@ -1743,19 +1743,6 @@ fn parted(rows: Vec<Instruction>) -> (Vec<Fact>, Vec<Fact>) {
     (added, removed)
 }
 
-/// What entered and left the primary between two of its trees, but for the
-/// version-control records.
-pub(crate) async fn between(
-    branch: &Branch,
-    then: &TreeReference,
-    now: &TreeReference,
-    store: &dyn TreeEnv,
-) -> Result<Vec<Instruction>, CommitError> {
-    let archive = ArchiveScope::new(branch.subject());
-    let read = difference(&archive, Some(then), now, store, store);
-    Ok(read.await?.rows)
-}
-
 /// What differs between the trees `then`, or none, and `now`, the nodes of
 /// `then` read through `earlier`.
 async fn difference(

@@ -653,6 +653,25 @@ fn value(is: &Value) -> (u8, Vec<u8>) {
     (is.data_type().into(), is.to_bytes())
 }
 
+/// Which of the facts that hold an earlier name an earlier release wrote, where
+/// the rules that name stood for are stored anew already.
+///
+/// A branch that had migrated got them with what `arrived`. One that had not
+/// held them before that, and what came to it is of a device that had: there
+/// an earlier name is one that a person wrote knowing the new one.
+pub(super) fn wrote_before<'a>(
+    mark: Option<&Revision>,
+    arrived: &'a [Instruction],
+) -> impl Fn(&Fact) -> bool + use<'a> {
+    let moved = mark.is_some_and(has_moved);
+    let came = arrived
+        .iter()
+        .filter(|row| !matches!(row, Instruction::Retract(_)));
+    let key = |fact: &Fact| (fact.the.clone(), fact.of.clone(), value(&fact.is));
+    let came: BTreeSet<_> = came.map(|row| key(row.fact())).collect();
+    move |fact| came.contains(&key(fact)) == moved
+}
+
 /// Whether the rules here ran last on this release: the branch was migrated.
 fn has_moved(mark: &Revision) -> bool {
     matches!(mark.format.level(), Ok(level) if level > 0)

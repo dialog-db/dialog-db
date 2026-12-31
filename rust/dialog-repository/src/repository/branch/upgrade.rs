@@ -810,6 +810,8 @@ pub(super) struct Concepts {
     /// Those of the rules that moved since the rules here last ran, which may
     /// be stored no longer, and what those rules were called.
     pub(super) moved: Vec<(Entity, Entity)>,
+    /// What those of these rules that are stored still were called themselves.
+    pub(super) rules: Vec<(Entity, Entity)>,
 }
 
 /// Withdraw every rule body `batch` holds as an earlier release stored it and
@@ -828,8 +830,8 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let strays = async {
         match &batch.migrating {
             Some(held) => {
-                let (before, came) = held.met();
-                strays(&branch, before, came, held.merged, env).await
+                let mark = held.mark.as_ref();
+                strays(&branch, mark, &held.arrived, held.merged, env).await
             }
             None => Ok(Strays::default()),
         }
@@ -1030,6 +1032,8 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut installs: Vec<Decoded> = Vec::new();
     // A rule that was removed where the device that moved it did not know of
     // it, unless a body of it is stored here still.
+    let held = strays.names.iter().filter(|(_, to)| stored.contains(to));
+    concepts.rules = held.cloned().collect();
     concepts.moved = strays.names;
     let mut removed = strays.removed;
     removed.retain(|rule| {

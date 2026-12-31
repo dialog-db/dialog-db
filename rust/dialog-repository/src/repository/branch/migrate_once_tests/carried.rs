@@ -3,7 +3,7 @@
 //! comment. A person edits them on one, and the other migrates, which writes
 //! each anew under the name it has now. The edit stands on both.
 //!
-//! The two may meet in three ways, and each case runs in all of them.
+//! The two may meet in two ways, and each case runs in both.
 
 use std::cmp::Reverse;
 use std::fmt::Debug;
@@ -29,19 +29,15 @@ enum Way {
     Pulls,
     /// What it wrote is pulled by that one, which had migrated.
     IsPulled,
-    /// Both had migrated.
-    Apart,
 }
 
 /// Every way, each where the two stand level and where the one that migrates
 /// wrote more.
-const MEETINGS: [(Way, usize); 6] = [
+const MEETINGS: [(Way, usize); 4] = [
     (Way::Pulls, 0),
     (Way::Pulls, 3),
     (Way::IsPulled, 0),
     (Way::IsPulled, 3),
-    (Way::Apart, 0),
-    (Way::Apart, 3),
 ];
 
 /// Says that `branch` is on 0.5.0 and its rules ran over all it holds. What a
@@ -179,15 +175,6 @@ impl Two {
         Ok(())
     }
 
-    /// Migrates `a`, and `b` where they move apart.
-    async fn migrate(&self, way: Way) -> Result<()> {
-        if way == Way::Apart {
-            self.store.migrate(&self.b).await?;
-        }
-        self.store.migrate(&self.a).await?;
-        Ok(())
-    }
-
     /// Syncs the two until neither has anything new, each asking after every
     /// pull whether it has to migrate, as an application does.
     async fn meet(&self, way: Way) -> Result<()> {
@@ -244,7 +231,7 @@ fn now() -> Result<Value> {
 async fn it_carries_a_reference_nobody_edited() -> Result<()> {
     for (way, more) in MEETINGS {
         let two = Two::open(more).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         two.meet(way).await?;
         two.views(&[now()?], (way, more)).await?;
         for branch in [&two.a, &two.b] {
@@ -267,7 +254,7 @@ async fn it_keeps_an_edit_the_migration_did_not_know_of() -> Result<()> {
                 let mine = entity(&format!("mine:{at}"));
                 two.says(&two.b, VIEW.0, VIEW.1, mine).await?;
             }
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             two.meet(way).await?;
             let mine = [entity(&format!("mine:{}", edits - 1))];
             two.views(&mine, (way, more, edits)).await?;
@@ -303,12 +290,41 @@ async fn it_reads_an_edit_by_the_name_it_has_now() -> Result<()> {
             } else {
                 two.says(&two.b, VIEW.0, VIEW.1, entity(&two.rule)).await?;
             }
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             let rule = Value::Entity(two.moved(&two.a).await?);
             two.meet(way).await?;
             let read = if back { now()? } else { rule };
             two.views(&[read], (way, more, saves, back)).await?;
         }
+    }
+    Ok(())
+}
+
+/// What names a rule by the entity 0.5.0 stored it under, and was written once
+/// a device had migrated, stays as it was written: the migration of the other
+/// device carries only what was written before.
+#[dialog_common::test]
+async fn it_leaves_the_earlier_name_of_a_rule_written_since() -> Result<()> {
+    const LINK: (&str, &str) = ("link/referent", "id:link");
+    for (way, more) in MEETINGS {
+        let two = Two::open(more).await?;
+        let session = &two.store.session;
+        two.says(&two.b, VIEW.0, VIEW.1, entity("mine:b")).await?;
+        two.says(&two.b, VIEW.0, VIEW.1, entity(&two.rule)).await?;
+        two.store.migrate(&two.a).await?;
+        let rule = Value::Entity(two.moved(&two.a).await?);
+        let mut link = Changes::new();
+        let (the, of) = (LINK.0.parse()?, LINK.1.parse()?);
+        link.associate(the, of, entity(&two.rule), Cardinality::One);
+        let link = two.a.transaction().assert(link).commit().publish();
+        link.perform(session).await?;
+        two.a.refresh(session).await?;
+        two.meet(way).await?;
+        for branch in [&two.a, &two.b] {
+            let is = two.store.values(branch, LINK.0, LINK.1).await?;
+            assert_eq!(is, [entity(&two.rule)], "{way:?}, {more}");
+        }
+        two.views(&[rule], (way, more)).await?;
     }
     Ok(())
 }
@@ -319,7 +335,7 @@ async fn it_brings_back_no_reference_that_was_taken_back() -> Result<()> {
     for (way, more) in MEETINGS {
         let two = Two::open(more).await?;
         two.takes(&two.b, VIEW.0, VIEW.1, two.was.clone()).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         two.meet(way).await?;
         two.views(&[], (way, more)).await?;
     }
@@ -349,7 +365,7 @@ async fn it_keeps_a_list_that_was_edited() -> Result<()> {
             if takes {
                 two.takes(&two.b, VIEW.0, VIEW.1, two.was.clone()).await?;
             }
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             two.meet(way).await?;
             let mut held = two.store.values(&two.b, VIEW.0, VIEW.1).await?;
             held.sort_by_key(Value::to_bytes);
@@ -378,7 +394,7 @@ async fn it_reads_the_later_of_two_edits_made_before() -> Result<()> {
                 let mine = entity(&format!("mine:{at}"));
                 two.says(&two.b, VIEW.0, VIEW.1, mine).await?;
             }
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             two.meet(way).await?;
             let read = match later {
                 true => entity(&format!("mine:{}", saves - 1)),
@@ -398,7 +414,7 @@ async fn it_leaves_what_was_chosen_after_the_migration() -> Result<()> {
         for same in [false, true] {
             let two = Two::open(more).await?;
             two.says(&two.b, VIEW.0, VIEW.1, entity("mine:b")).await?;
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             let mut chosen = vec![entity("mine:a")];
             if same {
                 chosen.push(now()?);
@@ -443,7 +459,7 @@ async fn it_brings_back_no_edit_that_had_lost_before() -> Result<()> {
             "the one on `b` lost"
         );
         two.says(b, "plain/note", "id:own", text("own")).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         two.meet(way).await?;
         two.views(&[now()?], (way, more)).await?;
     }
@@ -458,7 +474,7 @@ async fn it_keeps_what_was_said_of_a_rule() -> Result<()> {
         let two = Two::open(more).await?;
         two.says(&two.b, NAME, &two.rule, entity("mine:")).await?;
         two.says(&two.b, ABOUT, &two.rule, text("mine")).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         two.meet(way).await?;
         for branch in [&two.a, &two.b] {
             let name = two.said(branch, NAME).await?;
@@ -477,7 +493,7 @@ async fn it_brings_back_nothing_that_was_said_of_a_rule() -> Result<()> {
         let two = Two::open(more).await?;
         two.takes(&two.b, NAME, &two.rule, entity("first:")).await?;
         two.takes(&two.b, ABOUT, &two.rule, text("first")).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         two.meet(way).await?;
         for branch in [&two.a, &two.b] {
             assert_eq!(two.said(branch, NAME).await?, (vec![], vec![]), "{way:?}");
@@ -495,37 +511,13 @@ async fn it_brings_back_no_rule_that_was_removed() -> Result<()> {
         let two = Two::open(more).await?;
         let kept = two.store.stored(&two.a).await?.len() - 1;
         two.removes(&two.b).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         two.meet(way).await?;
         for branch in [&two.a, &two.b] {
             let stored = two.store.stored(branch).await?;
             assert_eq!(stored.len(), kept, "{way:?}, {more}");
             assert_eq!(two.said(branch, NAME).await?, (vec![], vec![]), "{way:?}");
             assert_eq!(two.said(branch, ABOUT).await?, (vec![], vec![]), "{way:?}");
-        }
-    }
-    Ok(())
-}
-
-/// The same for one that was removed on this release, where the other device
-/// moved by itself.
-#[dialog_common::test]
-async fn it_brings_back_no_rule_that_was_removed_since() -> Result<()> {
-    for more in [0, 3] {
-        for own in [false, true] {
-            let two = Two::open(more).await?;
-            two.migrate(Way::Apart).await?;
-            let kept = two.store.stored(&two.a).await?.len() - 1;
-            let rule = two.moved(&two.a).await?;
-            let on = if own { &two.a } else { &two.b };
-            two.uninstalls(on, &rule).await?;
-            two.meet(Way::Apart).await?;
-            for branch in [&two.a, &two.b] {
-                let stored = two.store.stored(branch).await?;
-                assert_eq!(stored.len(), kept, "{more}, {own}");
-                assert!(!stored.contains(&rule), "{more}, {own}");
-                assert_eq!(two.said(branch, ABOUT).await?.0, [], "{more}, {own}");
-            }
         }
     }
     Ok(())
@@ -546,7 +538,7 @@ async fn it_removes_a_rule_that_was_renamed_elsewhere() -> Result<()> {
             };
             two.removes(on).await?;
             two.says(by, NAME, &two.rule, entity("mine:")).await?;
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             two.meet(way).await?;
             for branch in [&two.a, &two.b] {
                 let stored = two.store.stored(branch).await?;
@@ -571,7 +563,7 @@ async fn it_keeps_an_edit_where_the_rule_was_removed() -> Result<()> {
                 two.says(&two.b, VIEW.0, VIEW.1, entity("mine:")).await?;
                 vec![entity("mine:")]
             };
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             for rule in two.store.stored(&two.a).await? {
                 two.uninstalls(&two.a, &rule).await?;
             }
@@ -596,7 +588,7 @@ async fn it_reads_the_later_of_what_was_said_of_a_rule() -> Result<()> {
                 two.says(&two.b, "plain/note", &note, text("own")).await?;
             }
             two.says(&two.b, ABOUT, &two.rule, text("b")).await?;
-            two.migrate(way).await?;
+            two.store.migrate(&two.a).await?;
             if after {
                 let rules = two.store.stored(&two.a).await?;
                 for rule in rules.iter().map(Entity::as_str) {
@@ -620,188 +612,6 @@ async fn it_reads_the_later_of_what_was_said_of_a_rule() -> Result<()> {
     Ok(())
 }
 
-/// Two devices that moved apart are told of a migration that is due once they
-/// meet. Until it runs nothing is refused, whether the application asks or
-/// not, and nothing but the edit waits for it.
-#[dialog_common::test]
-async fn it_refuses_nothing_while_the_one_that_is_due_waits() -> Result<()> {
-    let two = Two::open(0).await?;
-    let (store, a, b) = (&two.store, &two.a, &two.b);
-    two.says(b, VIEW.0, VIEW.1, entity("mine:b")).await?;
-    two.migrate(Way::Apart).await?;
-    assert!(!b.needs_migration(&store.session).await?);
-    store.pull(b, a).await?;
-    assert!(b.needs_migration(&store.session).await?, "one is due");
-    // A save, a push and a pull go through, and so do more of each.
-    for at in 0..2 {
-        let note = format!("id:note{at}");
-        store.writes(b, "plain/note", &note, "saved").await?;
-        store.pull(a, b).await?;
-        store.writes(a, "plain/other", &note, "saved").await?;
-        store.pull(b, a).await?;
-    }
-    assert!(!a.needs_migration(&store.session).await?);
-    // A handle opened anew knows of it too, and says so until it has run.
-    let b = &store.branch("joined").await?;
-    assert!(b.needs_migration(&store.session).await?, "it is kept");
-    let migrated = store.migrate(b).await?;
-    assert!(migrated.stored.is_empty(), "there is no rule to convert");
-    assert!(migrated.rules.reinstalled.is_empty(), "{migrated:?}");
-    assert!(!b.needs_migration(&store.session).await?);
-    let again = store.branch("joined").await?;
-    assert!(!again.needs_migration(&store.session).await?);
-    store.pull(a, b).await?;
-    // The handle that was open before sees what the other wrote.
-    two.b.refresh(&store.session).await?;
-    two.views(&[entity("mine:b")], "once it ran").await?;
-    for at in 0..2 {
-        let read = store
-            .values(a, "plain/note", &format!("id:note{at}"))
-            .await?;
-        assert_eq!(read, [text("saved")], "what was saved meanwhile");
-    }
-    Ok(())
-}
-
-/// Both had moved, and a person then changes the view or takes it away on `a`,
-/// where they had not seen what `b` did: before `a` pulls what `b` merged, or
-/// after. That stands, whether the migration that is due on `b` has run or not.
-/// The one order left out is where it had run and `a` had not pulled: that edit
-/// is undone (#2676).
-#[dialog_common::test]
-async fn it_keeps_an_edit_made_while_one_is_due() -> Result<()> {
-    for (pulled, removes) in [(false, false), (false, true), (true, false), (true, true)] {
-        for ran in [false, true] {
-            if ran && !pulled {
-                continue;
-            }
-            let two = Two::open(0).await?;
-            let (store, a, b) = (&two.store, &two.a, &two.b);
-            // So that they moved apart.
-            two.says(b, "plain/note", "id:own", text("own")).await?;
-            two.migrate(Way::Apart).await?;
-            let other = &store.branch("between").await?;
-            store.pull(other, a).await?;
-            store.pull(b, other).await?;
-            assert!(b.needs_migration(&store.session).await?);
-            if ran {
-                store.migrate(b).await?;
-            }
-            if pulled {
-                store.pull(a, b).await?;
-            }
-            let (the, of): (_, Entity) = (VIEW.0.parse()?, VIEW.1.parse()?);
-            let mut edit = Changes::new();
-            match removes {
-                true => edit.dissociate(the, of, now()?),
-                false => edit.associate(the, of, entity("mine:a"), Cardinality::One),
-            }
-            let edit = a.transaction().assert(edit).commit().publish();
-            edit.perform(&store.session).await?;
-            a.refresh(&store.session).await?;
-            for _ in 0..2 {
-                for (to, from) in [(a, b), (b, a)] {
-                    store.pull(to, from).await?;
-                    if to.needs_migration(&store.session).await? {
-                        store.migrate(to).await?;
-                    }
-                }
-            }
-            assert_eq!(a.revision(), b.revision());
-            let read = if removes {
-                vec![]
-            } else {
-                vec![entity("mine:a")]
-            };
-            two.views(&read, (pulled, removes, ran)).await?;
-        }
-    }
-    Ok(())
-}
-
-/// Two devices that moved apart, merge at the same time and each run what is
-/// due come to one head, and stay there.
-#[dialog_common::test]
-async fn it_ends_where_both_run_it_at_once() -> Result<()> {
-    for edited in [false, true] {
-        let two = Two::open(0).await?;
-        let (store, a, b) = (&two.store, &two.a, &two.b);
-        let other = &store.branch("between").await?;
-        store.pull(other, a).await?;
-        if edited {
-            // Written again by both: the edit is later, and `a` made one too.
-            two.says(a, VIEW.0, VIEW.1, entity("mine:a")).await?;
-            two.says(a, VIEW.0, VIEW.1, two.was.clone()).await?;
-            for at in 0..4 {
-                let mine = entity(&format!("mine:{at}"));
-                two.says(b, VIEW.0, VIEW.1, mine).await?;
-            }
-        }
-        two.migrate(Way::Apart).await?;
-        // `other` holds what `b` pushed before it pulled.
-        store.pull(other, b).await?;
-        store.pull(b, a).await?;
-        store.pull(a, other).await?;
-        for branch in [a, b] {
-            assert!(branch.needs_migration(&store.session).await?, "{edited}");
-            store.migrate(branch).await?;
-        }
-        for _ in 0..2 {
-            for (to, from) in [(a, b), (b, a)] {
-                store.pull(to, from).await?;
-                assert!(!to.needs_migration(&store.session).await?, "it ends");
-            }
-        }
-        assert_eq!(a.revision(), b.revision(), "{edited}: one head");
-        let read = if edited { entity("mine:3") } else { now()? };
-        two.views(&[read], edited).await?;
-    }
-    Ok(())
-}
-
-/// Three devices that moved apart, where nobody edited anything, keep the
-/// reference, whichever meet first.
-#[dialog_common::test]
-async fn it_loses_no_reference_on_three_devices() -> Result<()> {
-    for turned in [false, true] {
-        let two = Two::open(0).await?;
-        let (store, a, b) = (&two.store, &two.a, &two.b);
-        let c = &store.branch("third").await?;
-        store.pull(c, a).await?;
-        for (at, branch) in [a, b, c].into_iter().enumerate() {
-            let note = format!("id:own{at}");
-            two.says(branch, "plain/note", &note, text("own")).await?;
-            store.migrate(branch).await?;
-        }
-        let pairs = [
-            (b, a),
-            (c, b),
-            (a, c),
-            (b, c),
-            (c, a),
-            (a, b),
-            (b, a),
-            (c, a),
-        ];
-        for at in 0..2 * pairs.len() {
-            let (to, from) = match turned {
-                false => pairs[at % pairs.len()],
-                true => pairs[(2 * pairs.len() - 1 - at) % pairs.len()],
-            };
-            store.pull(to, from).await?;
-            if to.needs_migration(&store.session).await? {
-                assert!(at < pairs.len(), "{turned}: it ends");
-                store.migrate(to).await?;
-            }
-            let read = store.read_one(to, VIEW.0, VIEW.1).await?;
-            assert_eq!(read, [now()?], "{turned}, {at}");
-        }
-        assert_eq!(a.revision(), b.revision(), "{turned}");
-        assert_eq!(a.revision(), c.revision(), "{turned}");
-    }
-    Ok(())
-}
-
 /// A record that a peer wrote into the history of a migration, and that does
 /// not read here, stops no migration and no save after it.
 #[dialog_common::test]
@@ -811,7 +621,7 @@ async fn it_settles_beside_a_record_that_does_not_read() -> Result<()> {
         let (store, a, b) = (&two.store, &two.a, &two.b);
         two.says(b, VIEW.0, VIEW.1, entity("mine:b")).await?;
         two.says(b, ABOUT, &two.rule, text("mine")).await?;
-        two.migrate(way).await?;
+        two.store.migrate(&two.a).await?;
         // Beside the record of each reference and of each rule it wrote.
         let named = Selector::new().the(VIEW.0.parse()?).of(VIEW.1.parse()?);
         let bodies = Selector::new().the(source_attr());
@@ -862,39 +672,33 @@ async fn it_settles_beside_a_record_that_does_not_read() -> Result<()> {
 /// same, and none writes over another in turns.
 #[dialog_common::test]
 async fn it_ends_alike_on_three_devices() -> Result<()> {
-    for apart in [false, true] {
-        let two = Two::open(0).await?;
-        let (store, a, b) = (&two.store, &two.a, &two.b);
-        let c = &store.branch("third").await?;
-        store.pull(c, a).await?;
-        ran(store, c, &two.wrote).await?;
-        two.says(b, VIEW.0, VIEW.1, entity("mine:b")).await?;
-        for at in 0..6 {
-            let mine = entity(&format!("mine:c{at}"));
-            two.says(c, VIEW.0, VIEW.1, mine).await?;
-        }
-        store.migrate(a).await?;
-        if apart {
-            store.migrate(b).await?;
-            store.migrate(c).await?;
-        }
-        // Each syncs with what the others pushed, `a` holding it.
-        let mut settled = None;
-        for _ in 0..4 {
-            for (to, from) in [(b, a), (a, b), (c, a), (a, c), (b, a)] {
-                store.pull(to, from).await?;
-                if to.needs_migration(&store.session).await? {
-                    assert!(settled.is_none(), "{apart}: it ends");
-                    store.migrate(to).await?;
-                }
+    let two = Two::open(0).await?;
+    let (store, a, b) = (&two.store, &two.a, &two.b);
+    let c = &store.branch("third").await?;
+    store.pull(c, a).await?;
+    ran(store, c, &two.wrote).await?;
+    two.says(b, VIEW.0, VIEW.1, entity("mine:b")).await?;
+    for at in 0..6 {
+        let mine = entity(&format!("mine:c{at}"));
+        two.says(c, VIEW.0, VIEW.1, mine).await?;
+    }
+    store.migrate(a).await?;
+    // Each syncs with what the others pushed, `a` holding it.
+    let mut settled = None;
+    for _ in 0..4 {
+        for (to, from) in [(b, a), (a, b), (c, a), (a, c), (b, a)] {
+            store.pull(to, from).await?;
+            if to.needs_migration(&store.session).await? {
+                assert!(settled.is_none(), "it ends");
+                store.migrate(to).await?;
             }
-            settled = a.revision();
         }
-        for branch in [a, b, c] {
-            assert_eq!(branch.revision(), settled, "{apart}: they are level");
-            let read = store.read_one(branch, VIEW.0, VIEW.1).await?;
-            assert_eq!(read, [entity("mine:c5")], "{apart}: the later edit");
-        }
+        settled = a.revision();
+    }
+    for branch in [a, b, c] {
+        assert_eq!(branch.revision(), settled, "they are level");
+        let read = store.read_one(branch, VIEW.0, VIEW.1).await?;
+        assert_eq!(read, [entity("mine:c5")], "the later edit");
     }
     Ok(())
 }
@@ -1046,9 +850,6 @@ async fn it_keeps_an_edit_of_what_the_application_carries() -> Result<()> {
                 }
                 _ => (vec![entity(PAGE.1)], vec![text("first")]),
             };
-            if way == Way::Apart {
-                converts(store, b, PAGE.1).await?;
-            }
             converts(store, a, PAGE.1).await?;
             let turns = match way {
                 Way::IsPulled => [(a, b), (b, a), (a, b), (b, a)],
@@ -1071,38 +872,5 @@ async fn it_keeps_an_edit_of_what_the_application_carries() -> Result<()> {
             }
         }
     }
-    Ok(())
-}
-
-/// Two devices may give one thing two names. Both read the same one then, and
-/// neither runs the migration for ever.
-#[dialog_common::test]
-async fn it_ends_alike_where_one_name_became_two() -> Result<()> {
-    let two = Two::open(0).await?;
-    let (store, a, b) = (&two.store, &two.a, &two.b);
-    let of = "id:page";
-    two.says(a, VIEW.0, of, entity(PAGE.0)).await?;
-    store.pull(b, a).await?;
-    ran(store, b, &two.wrote).await?;
-    converts(store, a, PAGE.1).await?;
-    converts(store, b, "page:other").await?;
-    for (at, (to, from, name)) in [
-        (b, a, "page:other"),
-        (a, b, PAGE.1),
-        (b, a, "page:other"),
-        (a, b, PAGE.1),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        store.pull(to, from).await?;
-        if to.needs_migration(&store.session).await? {
-            assert!(at < 2, "it ends");
-            converts(store, to, name).await?;
-        }
-    }
-    let read = store.read_one(a, VIEW.0, of).await?;
-    assert_eq!(read.len(), 1);
-    assert_eq!(read, store.read_one(b, VIEW.0, of).await?);
     Ok(())
 }
