@@ -32,9 +32,11 @@ What this changes for you:
   takes 6, and 5 where the storage fetches ahead. The wait grew with the list,
   and no longer does. It fetches the same blocks and answers the same.
 - Of 1,790 random reads of rules over rules 987 wait for fewer waves and 36 for
-  more, 28 of these for one more: 16,409 waves in all, and 6,119 now. The
-  longest is one read of four relations with an optional field, three of them
-  derived: 10 waves over 2,400 things, and 36 now.
+  more, 28 of these for one more: 16,409 waves in all, and 6,119 now.
+- Not cured (#2773): a field that has to be there and is derived through another
+  thing, written before a computed one and an optional one that a rule derives.
+  It waits longer the more things there are: 10 waves over 2,400 before, and 39
+  now. With the computed field written first it takes 8.
 - A cold read over a derived relation whose reader stops at the first rows may
   fetch more blocks than before, for rows it does not get to. So may one that
   names the layer it reads, in the other layers, where those hold much of the
