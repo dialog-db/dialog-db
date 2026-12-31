@@ -3177,8 +3177,9 @@ async fn it_draws_a_row_once_whether_the_page_shows_a_thing_or_its_name() -> Res
 
 /// A row that the page leads to by two ways, with lists inside that go
 /// through one of them, each or none. It stands once, and never where the
-/// page does not lead to it: with a list on one way the other finds it, and
-/// with a list on each both do.
+/// page does not lead to it. With a list on one way the other finds it. With
+/// lists of what both go through, or of what those have, both do. Where one
+/// lists what its way goes through, the other finds it.
 async fn keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside(
     mut part: Part,
 ) -> Result<()> {
@@ -3223,8 +3224,14 @@ async fn keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside(
         (vec![t], vec![("ann", vec![ts]), ("cat", vec![""])]),
         (vec![u], vec![("ann", vec![us]), ("bob", vec![""])]),
         (vec![m, k], vec![("ann", vec![ms, ks])]),
-        (vec![m, u], vec![("ann", vec![ms, us])]),
-        (vec![t, k], vec![("ann", vec![ts, ks])]),
+        (
+            vec![m, u],
+            vec![("ann", vec![ms, us]), ("cat", vec!["", "<p>k3</p>"])],
+        ),
+        (
+            vec![t, k],
+            vec![("ann", vec![ts, ks]), ("bob", vec!["<p>m3</p>", ""])],
+        ),
         (vec![t, u], vec![("ann", vec![ts, us])]),
     ] {
         for named in [false, true] {

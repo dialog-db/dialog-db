@@ -769,9 +769,9 @@ const BOARD_EDITS: [&[&str]; 10] = [
     &[r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"]) :done] true)"#],
     &[
         r#"(move [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])] [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "a"])] :after nil)"#,
-        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])] [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"])] :after [i:1 "a"])"#,
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:3 "m"])] {:text "m tea" :done false} :after [i:1 "a"])"#,
         r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "a"]) :text] "a milk")"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:3 "m"])] {:text "m tea" :done false} :after [i:1 "a"])"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])] [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"])] :after [i:3 "m"])"#,
         r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"]) :text] "z eggs")"#,
     ],
     &[r#"(remove [:lists (... "To do") :cards (... "Milk") :tags (... "shop")])"#],
@@ -1768,7 +1768,7 @@ async fn keeps(
 }
 
 /// Rows of a keyed collection: they stand in the order of their keys,
-/// and an entry is a row of its own: one put under another key is another row.
+/// and an entry is a row of its own. One put under another key moves there.
 const KEYED: &str = r#"
 (concept :app/name :the app.app/name :as text)
 (concept :app/items :the app.app.items :as {text entity})
@@ -1812,13 +1812,10 @@ const KEYED_STEPS: [(&str, &str, &str, &[&str]); 8] = [
         &[r#"(add [:items (... "a")] {:title "c"} :after nil)"#],
     ),
     (
-        "a key changed alone: the row at the old one goes, and one comes at the new",
+        "a key changed alone: the row moves, and nothing in it is set",
         r#"(retract (app:main :app/items {"a" i:3})) (assert (app:main :app/items {"z" i:3}))"#,
         r#"{:items [{:title "b"} {:title "a"} {:title "c"}]}"#,
-        &[
-            r#"(remove [:items (... "a")])"#,
-            r#"(add [:items (... "z")] {:title "c"} :after "m")"#,
-        ],
+        &[r#"(move [:items (... "a")] [:items (... "z")] :after "m")"#],
     ),
     (
         "a title changed alone: the row is set where it stands",

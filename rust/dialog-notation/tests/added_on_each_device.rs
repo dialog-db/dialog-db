@@ -148,8 +148,8 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         (
             format!("(rule (?i :grocery/shop ?s) (unless (?i :grocery/done true)) {guard} {adds})"),
             Some(
-                "(rule (deduce (?s :shop/size (count ?i))) (?i :grocery/shop ?s) \
-                 (unless (?i :grocery/done true)))",
+                "(rule (deduce (?s :shop/size (count ?i))) (_ :grocery/shop ?s) \
+                 (?i :grocery/shop ?s) (unless (?i :grocery/done true)))",
             ),
         ),
         (
@@ -162,7 +162,10 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         // One thing alone, so no guard has to say which.
         (
             format!("(rule (?i :grocery/shop ?s) {adds})"),
-            Some("(rule (deduce (?s :shop/size (count ?i))) (?i :grocery/shop ?s))"),
+            Some(
+                "(rule (deduce (?s :shop/size (count ?i))) (_ :grocery/shop ?s) \
+                 (?i :grocery/shop ?s))",
+            ),
         ),
         (
             format!("(rule (?s :shop/name _) (?i :grocery/shop ?s) {one})"),

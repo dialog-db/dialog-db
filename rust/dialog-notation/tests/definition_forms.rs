@@ -76,8 +76,8 @@ const DEFINITIONS: &[&str] = &[
     "(rule (deduce (?t :task/place ?x)) (?t :task/title ?x) (?t :task/rank 4))",
     "(rule (deduce (?t :task/card {:title ?x :note (option ?n)})) (?t :task/title ?x) \
      (?t :task/note (option ?n)))",
-    "(rule (deduce (?t :task/total (count ?g))) (?t :task/tag* ?g))",
-    "(rule (deduce (?t :task/groups* (distinct ?g))) (?t :task/tag* ?g))",
+    "(rule (deduce (?t :task/total (count ?g))) (?t :task/tag* _) (?t :task/tag* ?g))",
+    "(rule (deduce (?t :task/groups* (distinct ?g))) (?t :task/tag* _) (?t :task/tag* ?g))",
     "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next ?o) (?o :task/rank ?r) \
      (?o :task/title ?x))",
     "(rule (deduce (cfg:list :list/first {:rank (min ?r)})) (_ :task/rank ?r))",

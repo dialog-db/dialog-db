@@ -28,6 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Part, above};
+use crate::syntax::Syntax;
 
 /// Premises, by their place among the rule's.
 pub(crate) type Premises = BTreeSet<usize>;
@@ -43,6 +44,16 @@ pub(crate) struct Branches<'a> {
     pub binds: &'a [bool],
 }
 
+/// `premise` as the line that says which `free` there are, without what it says
+/// of anything else.
+pub(crate) fn rooting(premise: &Syntax, free: &str) -> Syntax {
+    let mut others = Vec::new();
+    premise.variables(&mut others);
+    others.retain(|name| name != free);
+    let blank = others.into_iter().map(|name| (name, Syntax::Blank));
+    crate::pattern::replaced(premise, &blank.collect())
+}
+
 /// A part's gathers: each a branch, with what it shows that the part does not.
 struct Branch {
     part: usize,
@@ -52,12 +63,14 @@ struct Branch {
 impl Branches<'_> {
     /// Move each premise that only a gather of a part needs from the part to
     /// that gather. `given` holds what each of `parts` reads, `named` what each
-    /// names plainly or its rows are of, and `branches` says whether a part may be empty with the
-    /// one it stands in there all the same.
+    /// names plainly or its rows are of, `shown` what any row shows or is the
+    /// entry of, and `branches` says whether a part may
+    /// be empty with the one it stands in there all the same.
     pub fn give_out(
         &self,
         parts: &[Part],
         named: &[Names],
+        shown: &Names,
         branches: &dyn Fn(usize) -> bool,
         given: &mut [Premises],
     ) {
@@ -117,9 +130,8 @@ impl Branches<'_> {
             let known: Premises = outer.flat_map(|part| given[part].clone()).collect();
             // What a list's rows are of and do not show is no part of the list
             // where it has to be there anyway: whose entries they are.
-            let shown = |name: &String| parts.iter().any(|part| part.holes.contains(name));
             let written = |shows: &Names| -> Names {
-                let written: Names = shows.iter().filter(|name| shown(name)).cloned().collect();
+                let written: Names = shows.intersection(shown).cloned().collect();
                 if written.is_empty() {
                     return shows.clone();
                 }

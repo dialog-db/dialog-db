@@ -606,7 +606,8 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
             "[... (distinct {:item ?i :tags [... (distinct [?g ?t])]})]",
             &*tagged,
         ),
-        // Of an item the rows beside read, and the rows in them.
+        // Of an item the rows beside read, and the rows in them. What says
+        // something of the item is asked of it, whoever shows what it leads to.
         (
             "[... (distinct [?i ?t])]",
             "[... (distinct {:title ?t :parts [... (distinct ?u)]})]",
@@ -622,7 +623,7 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
         let branch = branch.await?;
         let mut author = Program::open(&branch, &env).await?;
         author.write(FACTS).await?;
-        let theirs = rows.contains(":tags") || rows.contains(":parts");
+        let theirs = rows.contains(":tags");
         let own = if theirs { ITEMS } else { premises };
         for rule in [
             format!("(rule (deduce (?l :list/shape {{:rows {rows} :x {field}}})) {premises})"),

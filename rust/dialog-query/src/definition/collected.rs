@@ -92,7 +92,7 @@ fn tuple(first: Vec<Shape>) -> Shape {
     Shape::Tuple(Items { first, rest: None })
 }
 
-fn name_of(term: &Term) -> Option<&str> {
+pub(super) fn name_of(term: &Term) -> Option<&str> {
     match term {
         Term::Variable { name, .. } => Some(name),
         _ => None,

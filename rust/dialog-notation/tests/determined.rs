@@ -695,10 +695,10 @@ async fn it_takes_one_value_of_an_entry_whose_key_the_subject_determines() -> Re
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Result<()> {
     const COUNTED: &str = "(concept :k/count :the app.k/count :as integer)
-(rule (deduce (?p :k/count (count ?t))) (?p :k/n* ?t))";
+(rule (deduce (?p :k/count (count ?t))) (?p :k/n* _) (?p :k/n* ?t))";
     const GATHERED: &str = "(concept :k/all :the app.k/all :as any)
 (concept :k/sets :the app.k.sets :as {text any})
-(rule (deduce (?p :k/all (distinct ?t))) (?p :k/n* ?t))";
+(rule (deduce (?p :k/all (distinct ?t))) (?p :k/n* _) (?p :k/n* ?t))";
     // What is refused, what the message names, and the rule that takes it,
     // with what that answers of `n:1`.
     let remedies = [

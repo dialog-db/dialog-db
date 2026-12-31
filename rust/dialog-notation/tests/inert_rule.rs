@@ -48,7 +48,11 @@ const RULES: [(&str, &str, &str); 6] = [
     (":item/last", "(?i :item/many* (max ?n))", "?n"),
     (":item/last", "(?i :item/one ?n) (?i :item/f _)", "?n"),
     (":item/last", "(?i :item/b ?n) (?i :item/in* _)", "?n"),
-    (":item/last", "(?i :item/in* ?x)", "(count ?x)"),
+    (
+        ":item/last",
+        "(?i :item/in* _) (?i :item/in* ?x)",
+        "(count ?x)",
+    ),
 ];
 
 /// A small deterministic generator (xorshift64).

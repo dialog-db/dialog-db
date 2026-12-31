@@ -1574,6 +1574,9 @@ fn mistyped(
         if let Some(error) = mispicked(&write, value, claim, &types).filter(refuses) {
             return Some((member.written(&[]), error));
         }
+        if let Some(error) = misgathered(&write, value, claim).filter(refuses) {
+            return Some((member.written(&[]), error));
+        }
         let mut found = Vec::new();
         typed_parts(value, &claim.value, &mut found);
         for (written, declared) in found {
@@ -1653,6 +1656,41 @@ fn mispicked(
             given: None,
         };
         misfit.never().then(|| Error::Mistyped(Box::new(misfit)))
+    })
+}
+
+/// The refusal of `write`, whose value counts or gathers a set, `(count ?v)` or
+/// `(distinct ?v)`, where its claim takes no number or no set: every one is
+/// dropped, so the rule would conclude nothing.
+fn misgathered(write: &str, value: &Syntax, claim: &Claim) -> Option<Error> {
+    let mut found = Vec::new();
+    typed_parts(value, &claim.value, &mut found);
+    found.into_iter().find_map(|(written, declared)| {
+        let word = crate::view::shape::spread::Gather::written(written)
+            .and_then(|gather| crate::view::shape::spread::Gather::of(&gather))?
+            .word();
+        let (bound, given) = match word {
+            "count" => (
+                "natural",
+                "a count is a `natural`; declare the concept `natural`",
+            ),
+            "distinct" => ("a set", "it is a set; declare the concept `any`"),
+            _ => return None,
+        };
+        let holds = match &declared {
+            Type::Word(kind) => word == "count" && super::claim::number(kind),
+            _ => false,
+        };
+        let misfit = || crate::Mistyped {
+            write: write.to_string(),
+            variable: written.to_string(),
+            declared: declared.form().to_string(),
+            bound: bound.to_string(),
+            folds: false,
+            whole: None,
+            given: Some(given.to_string()),
+        };
+        (!holds).then(|| Error::Mistyped(Box::new(misfit())))
     })
 }
 

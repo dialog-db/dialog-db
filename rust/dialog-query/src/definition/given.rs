@@ -6,8 +6,9 @@
 //! one. It is what the rule concludes: a command is found by it, and two rules
 //! that conclude one relation under two types are not two that say none.
 
+use super::collected::name_of;
 use super::lower::one_taken;
-use super::{Fold, Formula, Member, Pick, Premise, Shape, Term, Write, Written};
+use super::{Collection, Fold, Formula, Member, Pick, Premise, Shape, Term, Write, Written};
 use crate::corpus::Value;
 
 /// Takes each out of a rule of `when` and `writes`.
@@ -44,6 +45,29 @@ fn bare(formula: &mut Formula) {
     };
     if !again(held) && one_taken(formula).as_ref() == Some(cell) {
         formula.input = held.clone();
+    }
+}
+
+/// Has each set of `writes` that a condition of `when` gathers picked in one way,
+/// as [`picked`] has a `distinct`. Of a rule that deduces: one that asserts a
+/// set puts it beside the others or in their place, as its star says.
+pub(super) fn picked_once(when: &[Member], writes: &mut [Write]) {
+    let sets: Vec<&Term> = when
+        .iter()
+        .filter_map(|member| match member {
+            Member::Holds(Premise::Collected(held)) if held.into == Collection::Distinct => {
+                Some(&held.gives)
+            }
+            _ => None,
+        })
+        .collect();
+    for write in writes {
+        if let Written::Each(Shape::Term(is)) = &write.is
+            && let Some(name) = name_of(is)
+            && sets.iter().any(|set| name_of(set) == Some(name))
+        {
+            write.pick = Pick::One;
+        }
     }
 }
 

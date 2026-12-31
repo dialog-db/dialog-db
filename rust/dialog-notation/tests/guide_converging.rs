@@ -217,6 +217,7 @@ const SHELF: &str = r#"
 
 const SIZE: &str = r#"
 (rule (deduce (?shop :shop/size (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 "#;
 

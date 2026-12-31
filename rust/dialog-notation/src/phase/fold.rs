@@ -27,7 +27,7 @@
 mod named;
 
 use named::said as said_as;
-pub(crate) use named::{as_authored, as_lowered, as_stored, misspelled, names_a_gather};
+pub(crate) use named::{as_authored, as_lowered, as_stored, binds, misspelled, names_a_gather};
 
 use std::collections::{BTreeMap, BTreeSet};
 

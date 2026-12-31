@@ -926,7 +926,9 @@ What this changes for you:
   nothing is found, in a head, in a record, in a page and in each of its rows.
   Which conditions may find nothing follows from the variables alone: those that
   lead from what the head names to `?x`, and to nothing else the head names, or
-  only to what another condition ties to it already. Each count has its own, so a project with items and no members has its items counted.
+  only to what another condition ties to it already. Each count has its own, so a
+  project with items and no members has its items counted. What is said of the
+  thing counted itself holds for it, also where a list beside it says it.
   Something other than what is counted has to say what it is counted for:
 
   ```clj
@@ -958,6 +960,9 @@ What this changes for you:
   writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
   condition can't set the number beside one of the things counted, `(?n > ?at)`,
   and one read for several variables at once is concluded by a rule of its own.
+- A count written where a concept takes no number, and a set where it takes one of
+  its members, are refused (`Error::Mistyped`). The rule was taken and concluded
+  nothing.
 - Where a rule that others gather from can't be used, the rule that reads it is set
   aside whole, and answers nothing. It answered an empty list.
 

@@ -17,7 +17,7 @@ use crate::phase::claim::Relations;
 use crate::phase::{fact_parts, formula_parts, wrapped};
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::ShapeError;
-use crate::view::shape::branches::{Branches, Names, Premises};
+use crate::view::shape::branches::{Branches, Names, Premises, rooting};
 use crate::view::shape::spread::Gather;
 
 /// A premise that names what is gathered.
@@ -279,11 +279,9 @@ impl Asked<'_> {
             .chain((0..self.written.len()).filter(reads));
         if !holds.any(|at| gives(&&at)) {
             let first = hung.iter().find(gives).expect("the group is of these");
-            let others = self.names[*first].iter().filter(|held| *held != subject);
-            let blank = others.map(|held| (held.clone(), Syntax::Blank)).collect();
             return Err(ShapeError::Unrooted {
                 free: subject.clone(),
-                line: crate::pattern::replaced(self.written[*first], &blank).to_string(),
+                line: rooting(self.written[*first], subject).to_string(),
             }
             .into());
         }
@@ -578,7 +576,7 @@ pub(crate) fn as_lowered(rule: Syntax) -> Syntax {
 }
 
 /// Whether `premise` gives what it names a value.
-fn binds(premise: &Syntax) -> bool {
+pub(crate) fn binds(premise: &Syntax) -> bool {
     premise.applies() != Some("unless")
         && !formula_parts(premise).is_some_and(|(_, name, _)| super::comparison(name))
 }

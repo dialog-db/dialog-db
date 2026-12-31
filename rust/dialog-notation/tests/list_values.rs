@@ -119,7 +119,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(concept :t/g :the xyz.t/g :as any) (concept :t/k :the xyz.t/k :as any) \
                  (concept :t/p :the xyz.t/p :as any) (concept :o/u :the xyz.o/u :as any) \
-                 (rule (deduce (?g :o/u [... {?k ?v}])) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (rule (deduce (?g :o/u [... {?k ?v}])) (_ :t/g ?g) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
@@ -198,7 +198,7 @@ async fn it_spreads_an_item_for_each_entry() -> Result<()> {
             r#"{:all #{"a" "b" "c"} :n 3}"#,
         ),
     ] {
-        for (named, of_none) in [("(?l :l/name _)", true), ("", false)] {
+        for (named, of_none) in [("(?l :l/name _)", true), ("(?l :l/entry* _)", false)] {
             let mut notebook = Notebook::open().await?;
             let rule = of_entries(value, beside).replace("(?l :l/name _)", named);
             notebook.submit(&format!("{ENTRIES} {rule}")).await?;
@@ -225,7 +225,8 @@ async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
         .submit(
             "(concept :l/slot :the xyz.l.slot :as {keyword keyword})
              (concept :l/all :the xyz.l/all :as {:list any :set any})
-             (rule (deduce (?l :l/all {:list [... {?k ?v}] :set [... (distinct ?v)]})) (?l :l/slot* {?k ?v}))
+             (rule (deduce (?l :l/all {:list [... {?k ?v}] :set [... (distinct ?v)]}))
+               (?l :l/slot* {_ _}) (?l :l/slot* {?k ?v}))
              (assert (l:1 :l/slot* {:a :A})) (assert (l:1 :l/slot* {:a :B})) (assert (l:1 :l/slot* {:b :B}))",
         )
         .await?;
@@ -239,7 +240,7 @@ async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
 }
 
 /// `list` is no word of a rule: each spelling of it is refused with the spread
-/// that says it. A set is not worked out beside `=`.
+/// that says it.
 #[dialog_common::test]
 fn it_refuses_a_list_with_the_spread_that_says_it() -> Result<()> {
     let spread = "`[... {?at ?t}]`";
@@ -251,7 +252,6 @@ fn it_refuses_a_list_with_the_spread_that_says_it() -> Result<()> {
         ("(list ?t)", "", spread),
         ("?xs", "(?xs = (list {?at ?t}))", spread),
         ("?xs", "(?xs = (list {:of ?t :order ?at}))", spread),
-        ("?xs", "(?xs = (distinct ?t))", "beside `=`"),
     ] {
         let rule = of_entries(value, beside);
         let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));

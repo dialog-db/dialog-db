@@ -2495,7 +2495,7 @@ const FOLDED: &str = r#"
 (concept :board/many :the app.board/many :as natural)
 (rule (deduce (?b :board/many ?n)) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))
 (concept :board/set :the app.board/set :as any)
-(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))
+(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))
 (concept :board/peak :the app.board/peak :as integer)
 (rule (deduce (?b :board/peak ?x)) (?b :board/score* (max ?x)))
 (concept :board/edge :the app.board/edge :as {:low integer})
@@ -2667,7 +2667,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
         match twofold {
             true => assert!(
                 matches!(&refused, Some(Error::Twofold(first, second))
-                    if first.contains(":board/score*") && second.contains(":board/name")),
+                    if first == "(?n = (count ?each))" && second == "(?n = (count ?each2))"),
                 "{refused:?}"
             ),
             false => assert!(refused.is_none(), "{refused:?}"),
@@ -2686,7 +2686,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
 #[dialog_common::test]
 async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
     let rule = "(concept :board/set :the app.board/set :as any)
-(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))";
+(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))";
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{SCORES}\n{rule}"));
     let deduced = checked
@@ -2728,21 +2728,28 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
 async fn it_elects_beside_a_distinct_however_its_write_is_picked() -> Result<()> {
     let concepts = "(concept :board/set :the app.board/set :as any)
 (concept :board/sets :the app.board/sets :as any)";
-    let gathers = "(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))
-(rule (deduce (?b :board/sets* (distinct ?x))) (?b :board/score* ?x))";
+    let gathers =
+        "(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))
+(rule (deduce (?b :board/sets* (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))";
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{SCORES}\n{concepts}\n{gathers}"));
     let mut rules = 0;
     for step in checked.steps() {
         let Step::Deduce(rule) = step else { continue };
-        let Definition::Deduce(said) = Definition::try_from(&rule.rule)? else {
+        let Definition::Deduce(said) = rule
+            .rule
+            .named_definition()
+            .context("it is stored")?
+            .definition()
+            .clone()
+        else {
             bail!("a deduction");
         };
         let lowered = [Pick::One, Pick::Many].map(|pick| {
             let mut said = said.clone();
             said.assert[0].pick = pick;
             match Definition::Deduce(said).lower() {
-                Ok(Lowered::Deduce(lowered)) => lowered.encode(),
+                Ok(Lowered::Deduce(lowered)) => (lowered.this(), lowered.stored()),
                 other => panic!("{pick:?}: {other:?}"),
             }
         });

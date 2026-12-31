@@ -4309,6 +4309,7 @@ fn told(
         premises,
         &read,
         &beside.placed,
+        &introduced,
         &subject_names,
         &mut given,
     )?;
@@ -4574,6 +4575,7 @@ fn rooted(
     premises: &[Syntax],
     read: &[Vec<String>],
     placed: &BTreeSet<String>,
+    introduced: &[Vec<String>],
     subject: &[String],
     given: &mut [ways::Reads],
 ) -> Result<(), ShapeError> {
@@ -4613,7 +4615,9 @@ fn rooted(
         read,
         binds: &binds,
     };
-    branches.give_out(parts, &named, &is_branch, &mut asks);
+    let shown = parts.iter().flat_map(|part| &part.holes);
+    let shown = shown.chain(introduced.iter().flatten()).cloned().collect();
+    branches.give_out(parts, &named, &shown, &is_branch, &mut asks);
     let bound: BTreeSet<&String> = asks[0]
         .iter()
         .filter(|premise| binds[**premise])
@@ -4623,12 +4627,9 @@ fn rooted(
     if let Some(free) = plain.find(|name| !bound.contains(name))
         && let Some(reads) = (0..premises.len()).find(|at| binds[*at] && read[*at].contains(free))
     {
-        let others = read[reads].iter().filter(|name| *name != free);
-        let blank = others.map(|name| (name.clone(), Syntax::Blank)).collect();
-        let said = crate::pattern::replaced(&premises[reads], &blank);
         return Err(ShapeError::Unrooted {
             free: free.clone(),
-            line: spoken(&said),
+            line: spoken(&branches::rooting(&premises[reads], free)),
         });
     }
     for (reads, premises) in given.iter_mut().zip(asks) {

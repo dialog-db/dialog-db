@@ -30,7 +30,7 @@ const RULES: [&str; 3] = [
 const READERS: [&str; 3] = [
     "(rule (deduce (?p :z/copy* ?v)) (?p :x/vi* ?v))",
     "(rule (deduce (?p :z/none \"none\")) (?p :x/f* _) (unless (?p :x/vi* _)))",
-    "(rule (deduce (?p :z/total (count ?v))) (?p :x/vi* ?v))",
+    "(rule (deduce (?p :z/total (count ?v))) (?p :x/vi* _) (?p :x/vi* ?v))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

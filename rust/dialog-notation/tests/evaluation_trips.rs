@@ -261,7 +261,7 @@ const TREE: &str = "(concept :g/parent :the app.g/parent :as entity)
     (concept :g/size :the app.g/size :as natural)
     (rule (deduce (?a :g/anc* ?b)) (?a :g/parent ?b))
     (rule (deduce (?a :g/anc* ?c)) (?a :g/parent ?b) (?b :g/anc* ?c))
-    (rule (deduce (?t :g/size (count ?x))) (?x :g/parent ?t))\n";
+    (rule (deduce (?t :g/size (count ?x))) (_ :g/parent ?t) (?x :g/parent ?t))\n";
 
 /// How many entities the tree has, each a child of the one a quarter as far.
 const NODES: usize = 6000;
@@ -687,7 +687,7 @@ async fn it_waits_for_nothing_asked_ahead_of_what_a_rule_concludes() -> Result<(
     let mut wrong = Vec::new();
     for (text, waits) in [
         ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 69]]),
-        ("(select (?t :g/size ?a))", [[5, 6], [4, 6]]),
+        ("(select (?t :g/size ?a))", [[5, 5], [4, 6]]),
     ] {
         for ahead in [false, true] {
             let [told, looked_up] = waits[usize::from(ahead)];
@@ -1899,7 +1899,7 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
     let _alone = simulation::counting().await;
     let text = "(assert (g:17 :g/size 7))";
     let mut wrong = Vec::new();
-    let waits = [[3, 5], [3, 5], [5, 7]];
+    let waits = [[3, 4], [3, 4], [5, 6]];
     for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
         for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
             let cost = cost_of(
