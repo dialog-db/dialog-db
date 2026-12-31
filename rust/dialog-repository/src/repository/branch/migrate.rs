@@ -72,6 +72,7 @@
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSync, Holds};
+use dialog_corpus::history::Version;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::is_reserved;
@@ -111,7 +112,7 @@ use crate::repository::branch::transaction::{
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{is_rule_attribute, on_attr, source_attr};
-use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
+use crate::stack::durable::{claims, facts_of, on_entity, standing, tree_named};
 use crate::untyped::Untyped;
 use crate::{
     Branch, CommitError, Entry, Index, PublishError, REGISTRY, RemoteSite, Report, Revision,
@@ -119,7 +120,7 @@ use crate::{
 };
 
 mod carried;
-use carried::settle;
+use carried::{Held, Names, held, settle};
 pub(super) use carried::{Strays, strays};
 
 /// What a migration runs with: every capability a commit needs.
@@ -867,6 +868,30 @@ impl TransactionBatch {
         self
     }
 
+    /// Say that this application writes what it finds under `from` as `to` by
+    /// itself, a reference to it or what is said of it. This writes nothing. It
+    /// tells the migration which facts are carried ones, so that an edit
+    /// another device had not sent stands over them, as it does over what
+    /// [`rename`](Self::rename) carries.
+    ///
+    /// For that an application
+    ///
+    /// - says it in every migration, on every device, also where it finds
+    ///   nothing under `from`: what another device carried is there under `to`
+    ///   alone;
+    /// - takes the earlier fact back and writes the new one in one commit.
+    ///
+    /// One name may be carried to several. A chain that is no migration takes no
+    /// notice of it.
+    pub fn carries(mut self, from: Entity, to: Entity) -> Self {
+        if let Some(migrating) = &mut self.migrating
+            && from != to
+        {
+            migrating.carries.insert((from, to));
+        }
+        self
+    }
+
     /// End a migration: see [`Migration`].
     pub fn migrate(self) -> EndMigration {
         EndMigration { batch: self }
@@ -898,6 +923,10 @@ impl EndMigration {
         let wrote = batch.migrating.iter().flat_map(|held| held.touched.iter());
         let own = wrote.filter(|(the, _)| *the == source_attr());
         let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
+        // What it carried may meet an edit of the earlier name elsewhere.
+        let held = batch.migrating.iter();
+        let mut wrote = held.filter(|held| !held.carries.is_empty());
+        let wrote = wrote.any(|held| !held.touched.is_empty());
         let (batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
         let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
         // A rule whose entity held several names none of them by itself: what
@@ -906,7 +935,8 @@ impl EndMigration {
             let same = rules.reinstalled.iter().filter(|(of, _)| of == from);
             same.count() == 1
         });
-        let names = moved.chain(concepts.iter()).chain(said);
+        let came = concepts.moved.iter();
+        let names = came.chain(moved).chain(concepts.stored.iter()).chain(said);
         let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
         let (batch, carried) = Box::pin(carry_names(batch, &renamed, env)).await?;
         let (mut batch, needed, rows, replaced) = Box::pin(arrived(batch, &renamed, env)).await?;
@@ -933,7 +963,7 @@ impl EndMigration {
         set_aside.sort_by_key(|aside| !aside.installed);
         let unchanged = batch.is_unchanged();
         // What it wrote under a new name may meet an edit of the earlier one.
-        if carried || !rules.reinstalled.is_empty() {
+        if carried || wrote || !rules.reinstalled.is_empty() {
             // Before the head is: one that never comes to be is seen by none,
             // this branch's own included, so what is noted for it says nothing.
             let at = batch.revision().version();
@@ -988,7 +1018,15 @@ async fn carry_names<Env: MigrateEnv>(
         Some(migrating) => migrating.met(),
         None => (None, &[][..]),
     };
-    let settled = Box::pin(settle(&view, mark, arrived, renamed, env));
+    let mut known = Names::default();
+    for (from, to) in renamed {
+        known.refer(from.clone(), to.clone());
+    }
+    let carries = batch.migrating.iter().flat_map(|held| held.carries.iter());
+    for (from, to) in carries.cloned() {
+        known.carry(from, to);
+    }
+    let settled = Box::pin(settle(&view, mark, arrived, &known, env));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
             .claims()
@@ -1005,24 +1043,40 @@ async fn carry_names<Env: MigrateEnv>(
         let facts = facts.filter(|fact| !is_reserved(fact.the.as_str()));
         Ok::<_, CommitError>(facts.map(|fact| (fact, to)).collect::<Vec<_>>())
     });
-    let standing = async {
+    let cells = async {
         let named = try_join_all(named).await?.into_iter().flatten();
         // Which cells hold them is known only now, so these reads wait for
         // those.
-        let stands = named.map(async |(fact, to)| {
-            let stands = stands(&view, &fact, env).await?;
-            Ok::<_, CommitError>(stands.then_some((fact, to)))
+        let cells = named.map(async |(fact, to)| {
+            let cell = (fact.the.clone(), fact.of.clone());
+            let held = held(&view, &cell, env).await?;
+            Ok::<_, CommitError>((fact, to, held))
         });
-        try_join_all(stands).await
+        try_join_all(cells).await
     };
-    let (standing, settled) = try_join(standing, settled).await?;
+    let (cells, settled) = try_join(cells, settled).await?;
+    let standing = cells.into_iter().map(async |(fact, to, held)| {
+        // What goes stands over nothing.
+        let goes = |is: &Value| {
+            let mut withdrawn = settled.withdrawn.iter();
+            withdrawn.any(|gone| (&gone.the, &gone.of, &gone.is) == (&fact.the, &fact.of, is))
+        };
+        let held = held.into_iter().filter(|(is, _)| !goes(is)).collect();
+        // One that is to be read is read by the name it has now.
+        let again = settled.again.contains(&fact);
+        let stands = again || stands(&view, &fact, held, env).await?;
+        Ok::<_, CommitError>(stands.then_some((fact, to)))
+    });
+    let standing = try_join_all(standing).await?;
     let carries = standing.iter().any(Option::is_some);
     let mut transaction = batch.transaction();
     for fact in settled.withdrawn {
         transaction = transaction.retract(Said(fact));
     }
     for fact in settled.again {
-        transaction = transaction.assert(Said(fact));
+        if !standing.iter().flatten().any(|(named, _)| *named == fact) {
+            transaction = transaction.assert(Said(fact));
+        }
     }
     for (fact, to) in standing.into_iter().flatten() {
         let (the, of) = (fact.the.clone(), fact.of.clone());
@@ -1036,27 +1090,18 @@ async fn carry_names<Env: MigrateEnv>(
     Ok((batch, carries))
 }
 
-/// Whether a read of its cell gives `fact`: no later revision wrote another
-/// value there, or the attribute is declared to hold many. Where it is not
-/// declared, a later value is taken for an edit.
+/// Whether a read of its cell, which holds `held`, gives `fact`: no later
+/// revision wrote another value there, or the attribute is declared to hold
+/// many. Where it is not declared, a later value is taken for an edit.
 async fn stands<Env: MigrateEnv>(
     view: &Snapshot,
     fact: &Fact,
+    held: Held,
     env: &Env,
 ) -> Result<bool, CommitError> {
-    let cell = Selector::new().the(fact.the.clone()).of(fact.of.clone());
-    let rows = view.claims().select(cell).perform(env).await?;
-    let rows: Vec<FactView> = rows.try_collect().await?;
-    let mut own = None;
-    let mut latest = None;
-    for row in &rows {
-        let standing = row.standing();
-        if row.to_owned()?.is == fact.is {
-            own = standing;
-        }
-        latest = latest.max(standing);
-    }
-    if own == latest {
+    let of = |(_, versions): &(Value, Vec<Version>)| standing(versions);
+    let own = held.iter().find(|(is, _)| *is == fact.is).and_then(of);
+    if own == held.iter().filter_map(of).max() {
         return Ok(true);
     }
     holds_many(view, &fact.the, env).await

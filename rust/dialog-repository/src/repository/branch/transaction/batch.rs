@@ -249,6 +249,10 @@ pub(crate) struct Migrating {
     pub(crate) apart: Option<(Revision, Vec<Instruction>)>,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
+    /// The writer this device is, where it minted the head, over what came:
+    /// then what it wrote before may be unknown to whoever wrote that. A head
+    /// it took as it came knows all of it.
+    pub(crate) merged: Option<Origin>,
     /// The rules that came since they did and that never ran here.
     pub(crate) unrun: Replacing,
     /// The cells the links wrote.
@@ -256,6 +260,9 @@ pub(crate) struct Migrating {
     /// What a concept or an attribute was called, and is now, as the
     /// application says.
     pub(crate) renamed: Vec<(Entity, Entity)>,
+    /// What the application writes under another name by itself: the name it
+    /// had, and the one it has now.
+    pub(crate) carries: BTreeSet<(Entity, Entity)>,
     /// What the next link runs the rules over.
     pub(crate) runs: Option<(Vec<Instruction>, Replacing)>,
     /// What was set aside as they ran: each rule, and why.
@@ -310,7 +317,8 @@ impl TransactionBatch {
         let mark = mark.await?.map(|(mark, _)| mark);
         let needed = awaits_migration(branch, mark.as_ref(), &tip);
         let authority = Identify.perform(env).await?;
-        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
+        let (line, origin) = branch.commit_identity(authority.profile(), &authority.did());
+        let merged = (tip.origin() == origin).then_some(origin);
         let apart = branch.based().apart().cloned();
         let store = erased(env);
         let since = async {
@@ -370,6 +378,7 @@ impl TransactionBatch {
                 needed,
                 mark,
                 apart,
+                merged,
                 arrived: arrived
                     .rows
                     .into_iter()

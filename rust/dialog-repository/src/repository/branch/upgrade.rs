@@ -231,7 +231,8 @@ pub struct RulesUpgraded {
     /// Each body left of a rule that was uninstalled, which the upgrade
     /// withdrew and did not install again: the entity it was stored under, and
     /// the rule. It stood there without the index facts of what the rule
-    /// concludes, so the `uninstall` did not find it.
+    /// concludes, so the `uninstall` did not find it. Or another device's
+    /// migration had stored the rule anew and did not know that it was removed.
     pub uninstalled: Vec<(Entity, Entity)>,
     /// Each rule already under its identity whose body was in an
     /// earlier format and is now rewritten in the current one.
@@ -656,6 +657,30 @@ pub fn moved_to(body: &[u8]) -> Option<Entity> {
     Some(moved(body)?.identity())
 }
 
+/// What an earlier release called the concept that the rule of `body` concludes,
+/// and what it is called now.
+pub(crate) fn concepts_of(body: &[u8]) -> Vec<(Entity, Entity)> {
+    let Some(rule) = moved(body) else {
+        return Vec::new();
+    };
+    called(rule.conclusion(), &EarlierReads::of_head(body)).collect()
+}
+
+/// What earlier releases called `concept`, each beside what it is called now,
+/// where that is another name.
+fn called(
+    concept: &ConceptDescriptor,
+    floats: &EarlierReads,
+) -> impl Iterator<Item = (Entity, Entity)> {
+    let now = concept.this();
+    let earlier = [
+        concept_identity_v0(concept),
+        concept_identity_v1_of(concept, floats),
+    ];
+    let names = earlier.into_iter().map(move |was| (was, now.clone()));
+    names.filter(|(was, now)| was != now)
+}
+
 /// The rule [`Branch::migrate`] makes of the one `body` holds.
 pub(crate) fn moved(body: &[u8]) -> Option<Decoded> {
     match Decoded::read(body) {
@@ -777,13 +802,23 @@ fn rename_layers(spelled: &mut Json) -> bool {
     renamed
 }
 
+/// What the concepts that rules conclude were called, and are called now.
+#[derive(Default)]
+pub(super) struct Concepts {
+    /// Those of the rules that are stored.
+    pub(super) stored: Vec<(Entity, Entity)>,
+    /// Those of the rules that moved since the rules here last ran, which may
+    /// be stored no longer, and what those rules were called.
+    pub(super) moved: Vec<(Entity, Entity)>,
+}
+
 /// Withdraw every rule body `batch` holds as an earlier release stored it and
 /// install the rule as this release does, in one link of the migration, and
 /// carry what a person wrote of a concept to the name it has now.
 pub(super) async fn convert<Env: MigrateEnv>(
     batch: TransactionBatch,
     env: &Env,
-) -> Result<(TransactionBatch, RulesUpgraded, Vec<(Entity, Entity)>), CommitError> {
+) -> Result<(TransactionBatch, RulesUpgraded, Concepts), CommitError> {
     let branch = batch.staged_view().clone();
     let sources = async {
         let sources = Selector::new().the(source_attr());
@@ -794,7 +829,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
         match &batch.migrating {
             Some(held) => {
                 let (before, came) = held.met();
-                strays(&branch, before, came, env).await
+                strays(&branch, before, came, held.merged, env).await
             }
             None => Ok(Strays::default()),
         }
@@ -817,7 +852,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut conclusions: Vec<(ConceptDescriptor, EarlierReads)> = Vec::new();
     // What each concept a rule concludes was called, and those whose rule is
     // converted by this run.
-    let mut concepts: Vec<(Entity, Entity)> = Vec::new();
+    let mut concepts = Concepts::default();
     let mut converted: Vec<Entity> = Vec::new();
     let mut decoded = Vec::with_capacity(sources.len());
     // The entities that keep a body the upgrade leaves as it is: one
@@ -993,6 +1028,14 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // the upgrade reached first. Withdrawn first, they are written
     // back whatever the order.
     let mut installs: Vec<Decoded> = Vec::new();
+    // A rule that was removed where the device that moved it did not know of
+    // it, unless a body of it is stored here still.
+    concepts.moved = strays.names;
+    let mut removed = strays.removed;
+    removed.retain(|rule| {
+        let mut bodies = decoded.iter().filter(|(_, body)| body.identity() == *rule);
+        bodies.all(|(stored, _)| stored.of == *rule)
+    });
     // What was said of a rule that moves, by the entity it moves
     // from: it is no part of the rule, so it is moved beside it.
     let mut said: Vec<(Entity, CorpusRelation, Value)> = Vec::new();
@@ -1007,6 +1050,14 @@ pub(super) async fn convert<Env: MigrateEnv>(
             .any(|(known, read)| *read == reads && known.this() == rule.conclusion().this())
         {
             conclusions.push((rule.conclusion().clone(), reads));
+        }
+        if removed.contains(&identity) {
+            transaction = match rule {
+                Decoded::Deductive(rule) => transaction.retract(rule),
+                Decoded::Inductive(rule) => transaction.retract(rule),
+            };
+            upgraded.uninstalled.push((stored.of, identity));
+            continue;
         }
         if identity == stored.of {
             // Under its identity: rewritten if its body is in an
@@ -1129,6 +1180,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
         let writes = Change::Assert(fact.is.clone(), Cardinality::Many);
         if stored.contains(&fact.of)
             || !stored.contains(&to)
+            || removed.contains(&to)
             || refuse_unwritable([&writes].into_iter()).is_err()
         {
             continue;
@@ -1161,19 +1213,15 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // A transient marker under a concluded concept's earlier
     // identities, moved to its current one.
     for (concept, floats) in conclusions {
-        let current = concept.this();
-        for earlier in [
-            concept_identity_v0(&concept),
-            concept_identity_v1_of(&concept, &floats),
-        ] {
+        for (earlier, current) in called(&concept, &floats) {
             let renamed = (earlier.clone(), current.clone());
-            if earlier != current && !concepts.contains(&renamed) {
+            if !concepts.stored.contains(&renamed) {
                 if converted.contains(&current) {
                     upgraded.concepts.push(renamed.clone());
                 }
-                concepts.push(renamed);
+                concepts.stored.push(renamed);
             }
-            if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
+            if upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                 continue;
             }
             if !marks.contains(&earlier) {

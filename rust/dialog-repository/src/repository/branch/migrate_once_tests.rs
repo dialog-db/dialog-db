@@ -858,16 +858,20 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
         };
         assert!(!main.needs_migration(&store.session).await?);
         assert_eq!(store.missed(&main, seen("one")?).await?, vec![]);
-        // Eve came by a pull no rule had run over there either.
+        // Eve came by a pull no rule had run over there either. The rule that
+        // labels by name was dropped there, and stays so: only the application's
+        // own labels Eve.
+        let eve: &[&str] = if replaces { &["Eve"] } else { &[] };
         let label: [(&str, &str, &[&str]); 4] = [
             ("app.out/label", "user:ann", &["Edited"]),
             ("app.out/label", "user:bob", &["Changed"]),
             ("app.out/label", "user:dan", &["Dan"]),
-            ("app.out/label", "user:eve", &["Eve"]),
+            ("app.out/label", "user:eve", eve),
         ];
         store.holds(&main, &label, "migrated again").await?;
         let noted: &[&str] = if replaces { &[] } else { &["Eve"] };
         let noted: [(&str, &str, &[&str]); 1] = [("app.out/noted", "user:eve", noted)];
+        // Moved again: the rule it brought is one of this release, and ran.
         store
             .holds(&main, &noted, "the rule that came with it")
             .await?;

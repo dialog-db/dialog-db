@@ -812,8 +812,6 @@ impl Branch {
         self.revise_bases(doubt, env).await
     }
 
-    /// Apply `revise` to the bases cell, on what another write left in it
-    /// where one came first. Writes nothing where it changes nothing.
     /// Note that the branch, whose head was `before`, merges one that another
     /// device migrated apart from it. An earlier such note stays, as nothing
     /// has gone over what came since.
@@ -828,6 +826,8 @@ impl Branch {
         self.revise_bases(note, env).await
     }
 
+    /// Apply `revise` to the bases cell, on what another write left in it
+    /// where one came first. Writes nothing where it changes nothing.
     async fn revise_bases<Env, E>(
         &self,
         revise: impl Fn(&mut Bases) + ConditionalSend,
