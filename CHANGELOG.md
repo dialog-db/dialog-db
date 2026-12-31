@@ -8474,6 +8474,43 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
+### A branch is migrated and pushed as one step
+
+[#2707](https://github.com/dialog-db/dialog-db/pull/2707).
+`Branch::migrate().sync(download)` pulls, migrates the branch and pushes what
+the migration wrote. The branch goes forward only once its upstream took that.
+Where another device pushed first, the migration is dropped and made again over
+what that device pushed, so two devices that migrate at once do not each keep a
+copy of what the migration renames.
+
+```rust
+if branch.needs_migration(&env).await? {
+    branch.migrate().sync(Download::MinimalRanges).perform(&env).await?;
+}
+```
+
+What this changes for you:
+
+- An application whose devices sync a branch calls this in place of a pull,
+  `Branch::migrate` and a push. `Branch::migrate` alone does what it did.
+- An application that adds writes of its own begins the migration with
+  `Branch::migration().to_push()` and ends it with
+  `batch.migrate().push(&branch)`. Its writes land with the rest or not at all.
+  Where the push is refused, pull and begin again.
+- The call needs the upstream. A device without a connection stays as it is: it
+  reads, and its commits are refused with `CommitError::NeedsMigration` until it
+  is migrated. Hold what a person writes meanwhile, and make it again after.
+- Stopped at any point, the call can be made again. The branch is as it was, or
+  migrated and pushed.
+- One who may only read cannot migrate a space. Their branch stays in the earlier
+  form, which reads, until somebody who may write has migrated it.
+- A device that pulls a migrated head and has nothing of its own to migrate no
+  longer writes an empty commit.
+
+Why: a migration writes each fact that names a rule or a concept anew. Two
+devices that each did that held two copies, and an edit made to one was undone
+by the other's when they met (#2676).
+
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
 [#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
@@ -25928,6 +25965,8 @@ and names the rule.
 - **A value stored over a rule's** (#2669). Nothing stored or synced has another
   form. A migration may write such a value again, which an earlier build of 0.6
   reads as any other.
+- **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
+  has another form. A space that is migrated already is left as it is.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
   nothing a device keeps for itself, has another form, and nothing is
   rewritten. What the migration puts right it writes as it writes the rest.

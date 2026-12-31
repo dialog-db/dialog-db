@@ -529,6 +529,37 @@ async fn it_brings_back_no_rule_that_was_removed() -> Result<()> {
     Ok(())
 }
 
+/// So it is where each pulls, migrates and pushes as one step: the migration is
+/// minted on a line of its own then, and the device is told by its own writer.
+#[dialog_common::test]
+async fn it_brings_back_no_rule_that_was_removed_and_not_sent() -> Result<()> {
+    for more in [0, 3] {
+        let two = Two::open(more).await?;
+        let session = &two.store.session;
+        let kept = two.store.stored(&two.a).await?.len() - 1;
+        let shared = two.store.branch("shared").await?;
+        two.store.pull(&shared, &two.a).await?;
+        for branch in [&two.a, &two.b] {
+            branch.set_upstream(&shared).perform(session).await?;
+        }
+        two.removes(&two.b).await?;
+        for branch in [&two.a, &two.b, &two.a] {
+            let sync = branch.migrate().sync(Download::MinimalRanges);
+            sync.perform(session).await?;
+            branch.refresh(session).await?;
+            assert!(!branch.needs_migration(session).await?);
+        }
+        assert_eq!(two.a.revision(), two.b.revision(), "they are level");
+        for branch in [&two.a, &two.b] {
+            let stored = two.store.stored(branch).await?;
+            assert_eq!(stored.len(), kept, "{more}");
+            assert_eq!(two.said(branch, NAME).await?, (vec![], vec![]), "{more}");
+            assert_eq!(two.said(branch, ABOUT).await?, (vec![], vec![]), "{more}");
+        }
+    }
+    Ok(())
+}
+
 /// A rule that one removed while the other renamed it is gone whole, whichever
 /// of them migrated.
 #[dialog_common::test]
