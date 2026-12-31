@@ -140,6 +140,7 @@ async fn save(apart: usize) -> Result<(u64, u64)> {
 /// and what that rule reads would be read first. It took 81 requests.
 #[test]
 fn it_begins_with_no_derived_relation_for_the_few_facts_stored_of_it() -> Result<()> {
+    let _counting = crate::COUNTING.blocking_lock();
     // Counted with no room on top. How many round trips a layout takes follows
     // the names of its rules: over 24 sets of names, 6.3 on average.
     let before = [(0, (6, 8)), (2, (6, 10)), (20, (7, 14)), (60, (5, 10))];

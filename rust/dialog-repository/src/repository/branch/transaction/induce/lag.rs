@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Edition, Version};
-use dialog_corpus::tree::fetch_spilled;
+use dialog_corpus::tree::{fetch_spilled, is_rule_storage};
 use dialog_corpus::{
     Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
     Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value,
@@ -44,7 +44,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
+    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand, Withdrew,
 };
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::source::{Source, View};
@@ -222,6 +222,9 @@ pub(crate) struct Turn {
     /// Where they last ran.
     pub(super) stand: Stand,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
+    /// What left with the rules this replica retracted meanwhile
+    /// ([`take_own`]), which are to be read as its own writes are.
+    pub(super) own_rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
 }
 
@@ -373,6 +376,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let Owes {
         layers: owed,
         behind,
+        withdrew,
     } = owes;
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
@@ -396,6 +400,8 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         };
         let primary = Box::pin(primary).await?;
         let dated = installs(from_ref(&primary));
+        let mut withdrew = withdrew;
+        returned(&mut withdrew, &memory_layer(), &primary.rows);
         let owing = Box::pin(left_owed(
             owed,
             primary.repointed,
@@ -409,6 +415,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
             owing: Outstanding {
                 layers: owing.await?,
                 behind: behind.into_iter().map(left).collect(),
+                withdrew,
                 ..Outstanding::default()
             },
             ..Arrivals::default()
@@ -435,6 +442,10 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         owed: &now.owed,
     };
     let entered = layers(view, reads, changes, since, &archive, env);
+    let reads = Reads {
+        withdrew: &withdrew,
+        ..reads
+    };
     // What the rules of the primary that waited run over is read beside what
     // the others do, so catching up puts none of its reads behind theirs.
     let waiting = async {
@@ -472,10 +483,14 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         turns: Vec::new(),
         owing: Outstanding {
             layers: entered.owing,
+            withdrew: withdrew.clone(),
             ..Outstanding::default()
         },
         stand: None,
     };
+    for (layer, rows) in &arrivals.rows {
+        returned(&mut arrivals.owing.withdrew, layer, rows);
+    }
     if behind.is_empty()
         && lagging.is_none()
         && entered.passed.is_empty()
@@ -540,7 +555,7 @@ pub(crate) fn awaits_migration(branch: &Branch, mark: Option<&Revision>, head: &
 }
 
 /// Whether `at` was minted by a release before this one: at format level 0.
-fn stored_before(at: &Revision) -> bool {
+pub(crate) fn stored_before(at: &Revision) -> bool {
     matches!(at.format.level(), Ok(0))
 }
 
@@ -1051,6 +1066,7 @@ async fn turn<Env: RuleEnv>(
     rows.extend(entered.rows);
     // What this commit retracts wakes nothing, and firing over it would ask
     // for what only it needed.
+    let mut own_rows = Vec::new();
     for (layer, rows) in &mut rows {
         let named = (*layer != memory_layer()).then_some(&*layer);
         rows.retain(|row| {
@@ -1058,6 +1074,7 @@ async fn turn<Env: RuleEnv>(
             let last = changes.cell(named, &fact.the, &fact.of).last();
             !matches!(last, Some(Change::Retract(is)) if *is == fact.is)
         });
+        own_rows.push((layer.clone(), take_own(rows, layer, reads.withdrew)));
     }
     let mut beside: Vec<(Entity, Vec<Source>)> = Vec::new();
     for (layer, source) in entered.beside {
@@ -1075,11 +1092,92 @@ async fn turn<Env: RuleEnv>(
             own,
             stand: stand.clone(),
             rows,
+            own_rows,
             dated,
         }),
         owing: entered.owing,
         beside,
     })
+}
+
+/// Take out of `rows`, what entered or left `layer` while a rule waited, what
+/// left with the rules this replica retracted (`withdrew`).
+///
+/// What such a retraction made derive woke nothing as it was done, so it wakes
+/// nothing late. The facts it took did wake what reads them: they are returned.
+/// A rule that came back and is there is installed, and one that came back and
+/// is gone was retracted by a peer.
+fn take_own(
+    rows: &mut Vec<Instruction>,
+    layer: &Entity,
+    withdrew: &[Withdrew],
+) -> Vec<Instruction> {
+    let own = withdrew.iter().filter(|it| it.layer == *layer);
+    let own: Vec<_> = own.collect();
+    if own.is_empty() {
+        return Vec::new();
+    }
+    let source = source_attr();
+    let stored = rows.iter().filter_map(Instruction::asserted);
+    let stored = stored.filter(|fact| fact.the == source);
+    let stored: BTreeSet<Entity> = stored.map(|fact| fact.of.clone()).collect();
+    let (taken, left) = take(rows).into_iter().partition(|row| {
+        let Instruction::Retract(fact) = row else {
+            return false;
+        };
+        let taken = |it: &&Withdrew| it.rule == fact.of && (!it.back || stored.contains(&it.rule));
+        is_rule_storage(&fact.the.to_string()) && own.iter().any(taken)
+    });
+    *rows = left;
+    taken
+}
+
+/// Note in `withdrew` the rules `rows` installed in `layer`.
+fn returned(withdrew: &mut [Withdrew], layer: &Entity, rows: &[Instruction]) {
+    if withdrew.is_empty() {
+        return;
+    }
+    let source = source_attr();
+    for fact in rows.iter().filter_map(Instruction::asserted) {
+        if fact.the == source {
+            Withdrew::returned(withdrew, layer, &fact.of);
+        }
+    }
+}
+
+/// Note in `owing` the rules a commit takes back and installs, those of
+/// `writes` into each layer, where rules wait that are to run over what came
+/// meanwhile.
+///
+/// One the layer did not hold was gone before, and who retracted it stays as
+/// it was: `held` says at which tree each layer stands.
+pub(in super::super) async fn withdrew(
+    owing: &mut Outstanding,
+    writes: &[(Entity, Entity, bool)],
+    held: impl Fn(&Entity) -> Option<TreeReference>,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) {
+    let source = source_attr();
+    let stood = join_all(writes.iter().map(async |(layer, rule, installs)| {
+        if *installs {
+            return false;
+        }
+        let Some(tree) = held(layer) else {
+            return false;
+        };
+        // Where that does not read, the retraction is taken for this
+        // replica's: the commit reads the same to write it.
+        let read = on_entity(archive, &tree, &source, rule, store).await;
+        read.map_or(true, |bodies| !bodies.is_empty())
+    }));
+    for ((layer, rule, installs), stood) in writes.iter().zip(stood.await) {
+        match (installs, stood) {
+            (true, _) => Withdrew::returned(&mut owing.withdrew, layer, rule),
+            (false, true) => Withdrew::note(&mut owing.withdrew, layer.clone(), rule.clone()),
+            (false, false) => {}
+        }
+    }
 }
 
 /// Where the rules last ran over the durable layers.

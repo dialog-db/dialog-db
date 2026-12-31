@@ -80,7 +80,7 @@ impl Column {
 
 impl Carried {
     /// What is kept of `total`, the rows of the recursion through `members`.
-    pub(super) fn of(members: &HashMap<Entity, Member>, total: &Rows) -> Self {
+    pub(super) fn of(members: &BTreeMap<Entity, Member>, total: &Rows) -> Self {
         let mut carried = Carried::default();
         for (concept, member) in members {
             let columns = member
@@ -215,6 +215,8 @@ impl Carried {
 fn alike(before: &Answer, now: &Answer) -> bool {
     before.row == now.row
         && before.standing == now.standing
+        // Of rows that stand equal the read elects by where they come from.
+        && before.installed == now.installed
         && before.fields == now.fields
         && before.displaced == now.displaced
 }
@@ -225,6 +227,26 @@ mod tests {
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    /// A row that another rule now gives reads differently, though it says
+    /// and stands as it did: where it stands equal with another value the
+    /// read elects by where each comes from, so whoever holds the answers
+    /// has to take it in again.
+    #[dialog_common::test]
+    fn it_tells_a_row_from_itself_given_by_another_rule() -> anyhow::Result<()> {
+        use crate::concept::query::rules::{Installed, RuleSource};
+        let row = || Row::from_iter([("value", Value::String("x".into()))]);
+        let by = |nth: u64| -> anyhow::Result<Answer> {
+            let mut answer = Answer::new(row(), None);
+            let rule = format!("rule:{nth}").parse()?;
+            answer.installed = Some(RuleSource::new(Installed::Registered(nth), rule));
+            Ok(answer)
+        };
+        assert!(alike(&by(1)?, &by(1)?));
+        assert!(!alike(&by(1)?, &by(3)?));
+        assert!(!alike(&by(1)?, &Answer::new(row(), None)));
+        Ok(())
+    }
 
     /// A lookup by an entity misses no row that can join with it: beside the
     /// rows that hold it, those that hold something else than an entity

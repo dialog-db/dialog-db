@@ -48,6 +48,8 @@ mod begun_with_the_rarer;
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "bypassed_records.rs"]
+mod bypassed_records;
 #[path = "channel_select.rs"]
 mod channel_select;
 #[path = "channel_shorthand.rs"]
@@ -66,6 +68,8 @@ mod claim_takes;
 mod claimed_names;
 #[path = "claimed_names_cost.rs"]
 mod claimed_names_cost;
+#[path = "closes_cycle.rs"]
+mod closes_cycle;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -100,6 +104,8 @@ mod cycle_read_otherwise;
 mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
+#[path = "deduce_declared.rs"]
+mod deduce_declared;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -154,6 +160,8 @@ mod election;
 mod engine_rules;
 #[path = "entry_elections.rs"]
 mod entry_elections;
+#[path = "entry_loops.rs"]
+mod entry_loops;
 #[path = "entry_restated.rs"]
 mod entry_restated;
 #[path = "entry_trips.rs"]
@@ -236,8 +244,6 @@ mod imported_library;
 mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
-#[path = "inferred.rs"]
-mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
 #[path = "inner_forms.rs"]
@@ -316,6 +322,8 @@ mod listings;
 mod lists;
 #[path = "live.rs"]
 mod live;
+#[path = "live_entry_loops.rs"]
+mod live_entry_loops;
 #[path = "live_equal_rows.rs"]
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
@@ -354,6 +362,10 @@ mod natural_and_integer;
 mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "new_entry.rs"]
+mod new_entry;
+#[path = "no_order.rs"]
+mod no_order;
 #[path = "node_chain.rs"]
 mod node_chain;
 #[path = "node_commands.rs"]
@@ -435,6 +447,8 @@ mod pick_fits_its_claim;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plain_is_one.rs"]
+mod plain_is_one;
 #[path = "plan_order.rs"]
 mod plan_order;
 #[path = "policy.rs"]
@@ -456,6 +470,8 @@ mod primitive_writes;
 mod query;
 #[path = "query_word.rs"]
 mod query_word;
+#[path = "quoted_symbols.rs"]
+mod quoted_symbols;
 #[path = "quotient.rs"]
 mod quotient;
 #[path = "record_reads.rs"]
@@ -508,6 +524,8 @@ mod round_trip;
 mod rule_identities;
 #[path = "rule_relations.rs"]
 mod rule_relations;
+#[path = "said_and_taken_back.rs"]
+mod said_and_taken_back;
 #[path = "said_of_definitions.rs"]
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
@@ -578,6 +596,8 @@ mod syntax_select;
 mod syntax_set_meaning;
 #[path = "syntax_value_cost.rs"]
 mod syntax_value_cost;
+#[path = "text_suffix.rs"]
+mod text_suffix;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]
@@ -586,6 +606,8 @@ mod tied_number_types;
 mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
+#[path = "touched_rows.rs"]
+mod touched_rows;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "tree_reads.rs"]
@@ -608,6 +630,8 @@ mod uninstall;
 mod unless_any_key;
 #[path = "unless_beyond_floats.rs"]
 mod unless_beyond_floats;
+#[path = "unless_facts.rs"]
+mod unless_facts;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
@@ -616,6 +640,8 @@ mod unless_number_types;
 mod unless_parts;
 #[path = "unless_trips.rs"]
 mod unless_trips;
+#[path = "unplaced.rs"]
+mod unplaced;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]

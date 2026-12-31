@@ -33,7 +33,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
-use crate::concept::query::growth::{largest, outgrown, weight};
+use crate::concept::query::growth::{Room, largest, outgrown, weight};
 use crate::unmade::ValueLimit;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -67,7 +67,8 @@ use dialog_corpus::{CompositeDraft, CompositePart};
 ///
 /// A pattern is no larger than a [`Term<Any>`], so what holds a
 /// pattern where it held a term (an [`Equality`]'s two sides) is the
-/// size it was, and is moved and cloned at the cost it was.
+/// size it was, and is moved at the cost it was. What a map or a list holds
+/// is shared by its clones (see [`Shared`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Pattern {
     /// A leaf: a variable or a constant, with the descriptor a term has.
@@ -96,29 +97,35 @@ pub(crate) struct LeafDepth<'a> {
 /// A map pattern: a pattern for the value under each key it names, and
 /// what the entries it did not name are bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MapPattern {
+pub struct MapPattern(Shared<HeldMap>);
+
+/// What a [`MapPattern`] holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HeldMap {
     /// The named entries, in the order a map of them is written in.
     entries: Vec<(Value, Pattern)>,
     /// What the entries not named are bound to, as a map. `None` when
-    /// the map holds no other entry. Boxed, as a run is, so that a
-    /// pattern is no larger than the term its leaf is.
-    rest: Option<Box<Term<Any>>>,
+    /// the map holds no other entry.
+    rest: Option<Term<Any>>,
 }
 
 /// A tuple's or a list's pattern: a pattern for each of its first items, what the
 /// items after them are bound to, and a pattern for each of its last
 /// items, after those.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ListPattern {
+pub struct ListPattern(Shared<HeldList>);
+
+/// What a [`ListPattern`] holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HeldList {
     /// Whether it is a tuple's, and matches tuples alone, or a list's, and
     /// matches lists alone.
     tuple: bool,
     /// The first items, in order.
     items: Vec<Pattern>,
     /// What takes the items after them, and the last items after those.
-    /// `None` when the list holds no other item. Boxed, so that a
-    /// pattern is no larger than the term its leaf is.
-    run: Option<Box<Run>>,
+    /// `None` when the list holds no other item.
+    run: Option<Run>,
 }
 
 /// What takes the items after its first, and the last items,
@@ -195,56 +202,58 @@ impl MapPattern {
             };
             named.push((key, pattern));
         }
-        Ok(Self {
+        Ok(Self(Shared::new(HeldMap {
             entries: named,
             rest: None,
-        })
+        })))
     }
 
     /// This pattern with the entries it does not name bound to `rest`,
     /// as a map. A blank takes them and binds nothing.
-    pub fn with_rest(mut self, rest: Term<Any>) -> Self {
-        self.rest = Some(Box::new(rest));
-        self
+    pub fn with_rest(self, rest: Term<Any>) -> Self {
+        let mut held = self.0.into_held();
+        held.rest = Some(rest);
+        Self(Shared::new(held))
     }
 
     /// The named entries, in the order a map of them is written in.
     pub fn entries(&self) -> &[(Value, Pattern)] {
-        &self.entries
+        &self.0.entries
     }
 
     /// What the entries not named are bound to.
     pub fn rest(&self) -> Option<&Term<Any>> {
-        self.rest.as_deref()
+        self.0.rest.as_ref()
     }
 }
 
 impl ListPattern {
     /// The pattern of a list that holds exactly `items`.
     pub fn new(items: impl IntoIterator<Item = Pattern>) -> Self {
-        Self {
-            tuple: false,
-            items: items.into_iter().collect(),
-            run: None,
-        }
+        Self::holding(false, items)
     }
 
     /// The pattern of a tuple that holds exactly `items`.
     pub fn tuple(items: impl IntoIterator<Item = Pattern>) -> Self {
-        Self {
-            tuple: true,
-            ..Self::new(items)
-        }
+        Self::holding(true, items)
+    }
+
+    fn holding(tuple: bool, items: impl IntoIterator<Item = Pattern>) -> Self {
+        Self(Shared::new(HeldList {
+            tuple,
+            items: items.into_iter().collect(),
+            run: None,
+        }))
     }
 
     /// Whether this is the pattern of a tuple, and not of a list.
     pub fn is_tuple(&self) -> bool {
-        self.tuple
+        self.0.tuple
     }
 
     /// The kind of value this pattern matches and builds.
     pub fn kind(&self) -> CompositeKind {
-        match self.tuple {
+        match self.0.tuple {
             true => CompositeKind::Tuple,
             false => CompositeKind::List,
         }
@@ -252,15 +261,16 @@ impl ListPattern {
 
     /// This pattern with the items after its own bound to `run`, as a value
     /// of its kind. A blank takes them and binds nothing.
-    pub fn with_run(mut self, run: Term<Any>) -> Self {
-        let after = self.run.take().map(|run| run.after).unwrap_or_default();
-        self.run = Some(Box::new(Run {
+    pub fn with_run(self, run: Term<Any>) -> Self {
+        let mut held = self.0.into_held();
+        let after = held.run.take().map(|run| run.after).unwrap_or_default();
+        held.run = Some(Run {
             taken: run,
             each: None,
             of_shape: false,
             after,
-        }));
-        self
+        });
+        Self(Shared::new(held))
     }
 
     /// This pattern with each of the items after its own matching
@@ -275,19 +285,20 @@ impl ListPattern {
     /// A variable of `each` is typed as the tuple it holds, and what it
     /// takes of one item is matched untyped. An `each` that is one
     /// variable is a run bound to it ([`Self::with_run`]).
-    pub fn with_each(mut self, each: Pattern) -> Self {
+    pub fn with_each(self, each: Pattern) -> Self {
         let each = match each {
             Pattern::Term(run @ Term::Variable { .. }) => return self.with_run(run),
             each => each,
         };
-        let after = self.run.take().map(|run| run.after).unwrap_or_default();
-        self.run = Some(Box::new(Run {
+        let mut held = self.0.into_held();
+        let after = held.run.take().map(|run| run.after).unwrap_or_default();
+        held.run = Some(Run {
             taken: Term::blank(),
             each: Some(each),
             of_shape: false,
             after,
-        }));
-        self
+        });
+        Self(Shared::new(held))
     }
 
     /// This pattern with `after` for the last items of the list, after
@@ -295,35 +306,36 @@ impl ListPattern {
     /// takes what stands between the first items and these, however
     /// many, so a list shorter than the first and the last together is
     /// not matched. A pattern given no run takes them under a blank.
-    pub fn with_after(mut self, after: impl IntoIterator<Item = Pattern>) -> Self {
-        let (taken, each) = match self.run.take() {
+    pub fn with_after(self, after: impl IntoIterator<Item = Pattern>) -> Self {
+        let mut held = self.0.into_held();
+        let (taken, each) = match held.run.take() {
             Some(run) => (run.taken, run.each),
             None => (Term::blank(), None),
         };
-        self.run = Some(Box::new(Run {
+        held.run = Some(Run {
             taken,
             each,
             of_shape: false,
             after: after.into_iter().collect(),
-        }));
-        self
+        });
+        Self(Shared::new(held))
     }
 
     /// The first items, in order.
     pub fn items(&self) -> &[Pattern] {
-        &self.items
+        &self.0.items
     }
 
     /// What the items after the first are bound to: a blank where each
     /// of them matches a pattern ([`Self::each`]).
     pub fn run(&self) -> Option<&Term<Any>> {
-        self.run.as_deref().map(|run| &run.taken)
+        self.0.run.as_ref().map(|run| &run.taken)
     }
 
     /// The pattern each item after the first matches, where the run is
     /// one ([`Self::with_each`]).
     pub fn each(&self) -> Option<&Pattern> {
-        self.run.as_deref().and_then(|run| run.each.as_ref())
+        self.0.run.as_ref().and_then(|run| run.each.as_ref())
     }
 
     /// The last item, where the pattern holds exactly its items and the last
@@ -331,9 +343,9 @@ impl ListPattern {
     /// optional `?note`: a list may end before it. An item before it stands at
     /// its place, and has to be there.
     pub fn optional_last(&self) -> Option<&Term<Any>> {
-        match self.run {
+        match self.0.run {
             Some(_) => None,
-            None => self.items.last()?.optional_member(),
+            None => self.0.items.last()?.optional_member(),
         }
     }
 
@@ -342,15 +354,15 @@ impl ListPattern {
     fn held_items(&self, row: &Match) -> &[Pattern] {
         let absent = |term| matches!(row.lookup(term), Ok(Binding::Absent));
         match self.optional_last().is_some_and(absent) {
-            true => &self.items[..self.items.len() - 1],
-            false => &self.items,
+            true => &self.0.items[..self.0.items.len() - 1],
+            false => &self.0.items,
         }
     }
 
     /// The last items, in order, which stand after the ones the run
     /// takes. None where the pattern has no run.
     pub fn after(&self) -> &[Pattern] {
-        self.run.as_deref().map_or(&[], |run| &run.after)
+        self.0.run.as_ref().map_or(&[], |run| &run.after)
     }
 }
 
@@ -457,29 +469,28 @@ impl Pattern {
     pub(crate) fn of_any_members(&self) -> Pattern {
         match self {
             Pattern::Term(term) => Pattern::Term(term.clone()),
-            Pattern::Map(map) => Pattern::Map(MapPattern {
+            Pattern::Map(map) => Pattern::Map(MapPattern(Shared::new(HeldMap {
                 entries: map
+                    .0
                     .entries
                     .iter()
                     .map(|(key, part)| (key.clone(), part.of_any_members()))
                     .collect(),
-                rest: map.rest.clone(),
-            }),
-            Pattern::List(list) => Pattern::List(ListPattern {
-                tuple: list.tuple,
-                items: list.items.iter().map(Pattern::of_any_members).collect(),
-                run: list.run.as_deref().map(|run| {
-                    Box::new(Run {
-                        taken: run.taken.clone(),
-                        each: run
-                            .each
-                            .as_ref()
-                            .map(|each| each.untyped().of_any_members()),
-                        of_shape: true,
-                        after: run.after.iter().map(Pattern::of_any_members).collect(),
-                    })
+                rest: map.0.rest.clone(),
+            }))),
+            Pattern::List(list) => Pattern::List(ListPattern(Shared::new(HeldList {
+                tuple: list.0.tuple,
+                items: list.0.items.iter().map(Pattern::of_any_members).collect(),
+                run: list.0.run.as_ref().map(|run| Run {
+                    taken: run.taken.clone(),
+                    each: run
+                        .each
+                        .as_ref()
+                        .map(|each| each.untyped().of_any_members()),
+                    of_shape: true,
+                    after: run.after.iter().map(Pattern::of_any_members).collect(),
                 }),
-            }),
+            }))),
             Pattern::Set(_) => Self::any_set().unwrap_or_else(|| self.clone()),
         }
     }
@@ -562,11 +573,11 @@ impl Pattern {
                 return;
             }
             Pattern::Map(map) => {
-                inner.extend(map.entries.iter().map(|(_, pattern)| (pattern, false)));
-                rests.extend(map.rest.as_deref());
+                inner.extend(map.0.entries.iter().map(|(_, pattern)| (pattern, false)));
+                rests.extend(map.0.rest.as_ref());
             }
             Pattern::List(list) => {
-                inner.extend(list.items.iter().map(|pattern| (pattern, false)));
+                inner.extend(list.0.items.iter().map(|pattern| (pattern, false)));
                 match list.each() {
                     Some(each) => inner.push((each, true)),
                     None => rests.extend(list.run()),
@@ -603,13 +614,13 @@ impl Pattern {
         match self {
             Pattern::Term(term) => terms.push(term),
             Pattern::Map(map) => {
-                for (_, pattern) in &map.entries {
+                for (_, pattern) in &map.0.entries {
                     pattern.collect(terms);
                 }
-                terms.extend(map.rest.as_deref());
+                terms.extend(map.0.rest.as_ref());
             }
             Pattern::List(list) => {
-                for pattern in &list.items {
+                for pattern in &list.0.items {
                     pattern.collect(terms);
                 }
                 match list.each() {
@@ -668,7 +679,7 @@ impl Pattern {
         match self {
             Pattern::Term(term) => leaf(term, next, placed),
             Pattern::Map(map) => {
-                for (_, pattern) in &map.entries {
+                for (_, pattern) in &map.0.entries {
                     pattern.place(within, parts, next, placed);
                 }
                 if let Some(rest) = map.rest() {
@@ -676,7 +687,7 @@ impl Pattern {
                 }
             }
             Pattern::List(list) => {
-                for pattern in &list.items {
+                for pattern in &list.0.items {
                     pattern.place(within, parts, next, placed);
                 }
                 match (list.each(), list.run()) {
@@ -737,9 +748,9 @@ impl Pattern {
     fn unsized_run(&self) -> bool {
         match self {
             Pattern::Term(_) => false,
-            Pattern::Map(map) => map.entries.iter().any(|(_, part)| part.unsized_run()),
+            Pattern::Map(map) => map.0.entries.iter().any(|(_, part)| part.unsized_run()),
             Pattern::List(list) => {
-                list.items.iter().any(Pattern::unsized_run)
+                list.0.items.iter().any(Pattern::unsized_run)
                     || list.after().iter().any(Pattern::unsized_run)
                     || list
                         .each()
@@ -784,29 +795,28 @@ impl Pattern {
     pub fn map_terms(&self, f: &impl Fn(&Term<Any>) -> Term<Any>) -> Pattern {
         match self {
             Pattern::Term(term) => Pattern::Term(f(term)),
-            Pattern::Map(map) => Pattern::Map(MapPattern {
+            Pattern::Map(map) => Pattern::Map(MapPattern(Shared::new(HeldMap {
                 entries: map
+                    .0
                     .entries
                     .iter()
                     .map(|(key, pattern)| (key.clone(), pattern.map_terms(f)))
                     .collect(),
-                rest: map.rest.as_deref().map(|rest| Box::new(f(rest))),
-            }),
-            Pattern::List(list) => Pattern::List(ListPattern {
-                tuple: list.tuple,
-                items: list.items.iter().map(|item| item.map_terms(f)).collect(),
-                run: list.run.as_deref().map(|run| {
-                    Box::new(Run {
-                        taken: match run.each {
-                            Some(_) => run.taken.clone(),
-                            None => f(&run.taken),
-                        },
-                        each: run.each.as_ref().map(|each| each.map_terms(f)),
-                        of_shape: run.of_shape,
-                        after: run.after.iter().map(|item| item.map_terms(f)).collect(),
-                    })
+                rest: map.0.rest.as_ref().map(f),
+            }))),
+            Pattern::List(list) => Pattern::List(ListPattern(Shared::new(HeldList {
+                tuple: list.0.tuple,
+                items: list.0.items.iter().map(|item| item.map_terms(f)).collect(),
+                run: list.0.run.as_ref().map(|run| Run {
+                    taken: match run.each {
+                        Some(_) => run.taken.clone(),
+                        None => f(&run.taken),
+                    },
+                    each: run.each.as_ref().map(|each| each.map_terms(f)),
+                    of_shape: run.of_shape,
+                    after: run.after.iter().map(|item| item.map_terms(f)).collect(),
                 }),
-            }),
+            }))),
             Pattern::Set(set) => Pattern::Set(set.map_terms(f)),
         }
     }
@@ -828,7 +838,7 @@ impl Pattern {
         match self {
             Pattern::Term(_) => {}
             Pattern::Map(map) => {
-                for (_, part) in &map.entries {
+                for (_, part) in &map.0.entries {
                     match part.optional_member().and_then(Term::name) {
                         Some(name) => {
                             found.insert(name.to_string());
@@ -840,7 +850,7 @@ impl Pattern {
             Pattern::List(list) => {
                 // A variable of a pattern each item of a run matches holds
                 // what it took of all of them, and so is never absent.
-                for part in list.items.iter().chain(list.after()) {
+                for part in list.0.items.iter().chain(list.after()) {
                     part.optional_members(found);
                 }
                 found.extend(
@@ -880,7 +890,7 @@ impl Pattern {
     /// number below. The record holds
     /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
-        self.build_within(row, &mut largest(false)).ok()
+        self.build_to(row, largest(false)).ok()
     }
 
     /// [`build`](Self::build), for a row of a rule on a cycle that makes
@@ -888,7 +898,7 @@ impl Pattern {
     /// ends the recursion. For any other row it makes no value there
     /// either, and says which limit it met.
     pub(crate) fn make(&self, row: &Match) -> Result<Made, EvaluationError> {
-        match self.build_within(row, &mut largest(row.is_bounded())) {
+        match self.build_to(row, largest(row.is_bounded())) {
             Ok(value) => Ok(Made::Value(value)),
             Err(Unmade::Outgrown(_)) if row.is_bounded() => Err(outgrown()),
             Err(Unmade::Outgrown(limit)) => Ok(Made::Outgrown(limit)),
@@ -925,6 +935,7 @@ impl Pattern {
             Pattern::Term(Term::Variable { .. }) => Ok(CompositePart::Value(Value::Boolean(true))),
             Pattern::Map(map) => {
                 let entries = map
+                    .0
                     .entries
                     .iter()
                     .map(|(key, pattern)| Ok((Cow::Borrowed(key), pattern.outline(room)?)))
@@ -932,7 +943,7 @@ impl Pattern {
                 Ok(CompositePart::Draft(CompositeDraft::map(entries)?))
             }
             Pattern::List(list) => {
-                let mut items = parts(&list.items, room)?;
+                let mut items = parts(&list.0.items, room)?;
                 items.extend(parts(list.after(), room)?);
                 Ok(CompositePart::Draft(CompositeDraft::tuple(items)?))
             }
@@ -946,8 +957,20 @@ impl Pattern {
         }
     }
 
-    /// [`build`](Self::build), of parts that weigh no more than `room`.
-    fn build_within(&self, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
+    /// [`build`](Self::build), of parts that weigh no more than `limit`.
+    ///
+    /// What a nested composite weighs is only known by writing it, so the
+    /// parts are weighed only where the buffers they are in are more than
+    /// `limit`.
+    fn build_to(&self, row: &Match, limit: usize) -> Result<Value, Unmade> {
+        match self.build_within(row, &mut Room::roughly(limit)) {
+            Err(Unmade::Outgrown(_)) => self.build_within(row, &mut Room::exactly(limit)),
+            built => built,
+        }
+    }
+
+    /// [`build`](Self::build), of parts that there is `room` for.
+    fn build_within(&self, row: &Match, room: &mut Room) -> Result<Value, Unmade> {
         // A pattern a variable of which has no value yet is no value,
         // and is asked for one each time its premise is tried: said
         // here before any part of it is put together.
@@ -977,9 +1000,9 @@ impl Pattern {
     fn holds_set(&self) -> bool {
         match self {
             Pattern::Term(_) => false,
-            Pattern::Map(map) => map.entries.iter().any(|(_, part)| part.holds_set()),
+            Pattern::Map(map) => map.0.entries.iter().any(|(_, part)| part.holds_set()),
             Pattern::List(list) => {
-                list.items.iter().any(Pattern::holds_set)
+                list.0.items.iter().any(Pattern::holds_set)
                     || list.after().iter().any(Pattern::holds_set)
                     || list.each().is_some_and(Pattern::holds_set)
             }
@@ -997,9 +1020,9 @@ impl Pattern {
     pub fn builds_only(&self) -> bool {
         match self {
             Pattern::Term(_) => false,
-            Pattern::Map(map) => map.entries.iter().any(|(_, part)| part.builds_only()),
+            Pattern::Map(map) => map.0.entries.iter().any(|(_, part)| part.builds_only()),
             Pattern::List(list) => {
-                list.items.iter().any(Pattern::builds_only)
+                list.0.items.iter().any(Pattern::builds_only)
                     || list.after().iter().any(Pattern::builds_only)
                     || list.each().is_some_and(Pattern::builds_only)
             }
@@ -1034,12 +1057,12 @@ impl Pattern {
     }
 
     /// [`Self::leaf`], taking what the value weighs from `room`.
-    fn leaf_within(term: &Term<Any>, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
+    fn leaf_within(term: &Term<Any>, row: &Match, room: &mut Room) -> Result<Value, Unmade> {
         let value = Self::leaf(term, row).ok_or(Unmade::NoValue)?;
-        *room = room
-            .checked_sub(weight(&value))
-            .ok_or(Unmade::Outgrown(ValueLimit::Size))?;
-        Ok(value)
+        match room.take(&value) {
+            true => Ok(value),
+            false => Err(Unmade::Outgrown(ValueLimit::Size)),
+        }
     }
 
     /// Whether every leaf of this pattern has a value under `row`: a
@@ -1058,10 +1081,11 @@ impl Pattern {
         match self {
             Pattern::Term(term) => bound(term),
             Pattern::Map(map) => {
-                map.entries
+                map.0
+                    .entries
                     .iter()
                     .all(|(_, pattern)| pattern.absent_member(row) || pattern.built_by(row))
-                    && map.rest.as_deref().is_none_or(bound)
+                    && map.0.rest.as_ref().is_none_or(bound)
             }
             Pattern::List(list) => {
                 (list.held_items(row).iter()).all(|pattern| pattern.built_by(row))
@@ -1080,15 +1104,15 @@ impl Pattern {
     }
 
     /// What this pattern is under `row`, a map or a list not yet
-    /// written: [`Self::build`] writes the whole of it once. Its parts
-    /// weigh no more than `room`.
-    fn draft(&self, row: &Match, room: &mut usize) -> Result<CompositePart, Unmade> {
+    /// written: [`Self::build`] writes the whole of it once. There is
+    /// `room` for its parts.
+    fn draft(&self, row: &Match, room: &mut Room) -> Result<CompositePart, Unmade> {
         match self {
             Pattern::Term(term) => Self::leaf_within(term, row, room).map(CompositePart::Value),
             Pattern::Map(map) => {
                 let mut entries: Vec<(Cow<'_, Value>, CompositePart)> =
-                    Vec::with_capacity(map.entries.len());
-                for (key, pattern) in &map.entries {
+                    Vec::with_capacity(map.0.entries.len());
+                for (key, pattern) in &map.0.entries {
                     // A member whose variable is absent, and may be, is
                     // left out: the record does not hold it.
                     if pattern.absent_member(row) {
@@ -1096,7 +1120,7 @@ impl Pattern {
                     }
                     entries.push((Cow::Borrowed(key), pattern.draft(row, room)?));
                 }
-                if let Some(rest) = map.rest.as_deref() {
+                if let Some(rest) = map.0.rest.as_ref() {
                     let Value::Composite(others) = Self::leaf_within(rest, row, room)? else {
                         return Err(Unmade::NoValue);
                     };
@@ -1109,11 +1133,11 @@ impl Pattern {
                 Ok(CompositePart::Draft(CompositeDraft::map(entries)?))
             }
             Pattern::List(list) => {
-                let drafted = |items: Vec<CompositePart>| match list.tuple {
+                let drafted = |items: Vec<CompositePart>| match list.0.tuple {
                     true => CompositeDraft::tuple(items),
                     false => CompositeDraft::list(items),
                 };
-                let mut items = Vec::with_capacity(list.items.len() + list.after().len());
+                let mut items = Vec::with_capacity(list.0.items.len() + list.after().len());
                 for pattern in list.held_items(row) {
                     items.push(pattern.draft(row, room)?);
                 }
@@ -1161,7 +1185,7 @@ impl Pattern {
     /// pattern built once for every place of the tuples its variables
     /// hold. No value where it names no variable, one of them holds no
     /// tuple, or two hold tuples of different lengths.
-    fn repeated(&self, row: &Match, room: &mut usize) -> Result<Vec<CompositePart>, Unmade> {
+    fn repeated(&self, row: &Match, room: &mut Room) -> Result<Vec<CompositePart>, Unmade> {
         let names = self.variables();
         let mut held = Vec::with_capacity(names.len());
         for name in &names {
@@ -1285,7 +1309,7 @@ impl Pattern {
             }
             (Pattern::Map(map), Value::Composite(composite)) => {
                 let entries = composite.entries().map(|(key, held)| {
-                    let named = map.entries.iter().find(|(name, _)| *name == key);
+                    let named = map.0.entries.iter().find(|(name, _)| *name == key);
                     let read = part(named.map(|(_, pattern)| pattern), held)?;
                     Some((key, read))
                 });
@@ -1295,14 +1319,14 @@ impl Pattern {
                 let last = composite.len().checked_sub(list.after().len())?;
                 let items = composite.items().enumerate().map(|(at, held)| {
                     let named = match at {
-                        at if at < list.items.len() => list.items.get(at),
+                        at if at < list.0.items.len() => list.0.items.get(at),
                         at if at >= last => list.after().get(at - last),
                         _ => list.each(),
                     };
                     part(named, held)
                 });
                 let items = items.collect::<Option<Vec<_>>>()?;
-                match list.tuple {
+                match list.0.tuple {
                     true => Composite::tuple(items),
                     false => Composite::list(items),
                 }
@@ -1355,17 +1379,18 @@ impl Pattern {
                 // A map without a rest holds exactly its members, an
                 // optional member it may not hold among them.
                 let required = pattern
+                    .0
                     .entries
                     .iter()
                     .filter(|(_, part)| part.optional_member().is_none())
                     .count();
-                if pattern.rest.is_none()
-                    && !(required..=pattern.entries.len()).contains(&composite.len())
+                if pattern.0.rest.is_none()
+                    && !(required..=pattern.0.entries.len()).contains(&composite.len())
                 {
                     return Ok(false);
                 }
                 let mut held = 0;
-                for (key, part) in &pattern.entries {
+                for (key, part) in &pattern.0.entries {
                     let values = composite.get(key);
                     let value = match (values.as_slice(), part.optional_member()) {
                         ([value], _) => value,
@@ -1381,13 +1406,13 @@ impl Pattern {
                         return Ok(false);
                     }
                 }
-                if pattern.rest.is_none() && held != composite.len() {
+                if pattern.0.rest.is_none() && held != composite.len() {
                     return Ok(false);
                 }
-                match pattern.rest.as_deref() {
+                match pattern.0.rest.as_ref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),
                     Some(rest) => {
-                        let named = pattern.entries.iter().map(|(key, _)| key);
+                        let named = pattern.0.entries.iter().map(|(key, _)| key);
                         // Entries read out of a map make a map: what is
                         // refused here is a map past the encoder's
                         // limits, which the one read already is not.
@@ -1399,27 +1424,27 @@ impl Pattern {
                 }
             }
             (Pattern::List(pattern), kind) if kind == pattern.kind() => {
-                let named = pattern.items.len();
+                let named = pattern.0.items.len();
                 let last = pattern.after();
                 let held = composite.len();
                 // A list that ends before a last item that may be absent.
                 if let Some(term) = pattern.optional_last()
                     && held + 1 == named
                 {
-                    for (part, item) in pattern.items.iter().zip(composite.items()) {
+                    for (part, item) in pattern.0.items.iter().zip(composite.items()) {
                         if !part.take_apart(&item, row)? {
                             return Ok(false);
                         }
                     }
                     return absent(term, row);
                 }
-                if held < named + last.len() || (pattern.run.is_none() && held != named) {
+                if held < named + last.len() || (pattern.0.run.is_none() && held != named) {
                     return Ok(false);
                 }
                 // Items are decoded as they are reached, so only the ones
                 // the pattern names, and the run only when it is bound.
                 let mut items = composite.items();
-                for part in &pattern.items {
+                for part in &pattern.0.items {
                     let Some(item) = items.next() else {
                         return Ok(false);
                     };
@@ -1432,7 +1457,7 @@ impl Pattern {
                 let between = held - named - last.len();
                 if let Some(each) = pattern.each() {
                     let taken = items.by_ref().take(between);
-                    if pattern.run.as_ref().is_some_and(|run| run.of_shape) {
+                    if pattern.0.run.as_ref().is_some_and(|run| run.of_shape) {
                         // A shape binds nothing: each item is asked alone.
                         for item in taken {
                             if !each.take_apart(&item, &mut Match::new())? {
@@ -1605,22 +1630,22 @@ impl fmt::Display for Pattern {
             Pattern::Term(term) => leaf(term, f),
             Pattern::Map(map) => {
                 write!(f, "{{")?;
-                for (index, (key, pattern)) in map.entries.iter().enumerate() {
+                for (index, (key, pattern)) in map.0.entries.iter().enumerate() {
                     if index > 0 {
                         write!(f, ", ")?;
                     }
                     write!(f, "{key:?}: {pattern}")?;
                 }
-                rest(map.entries.is_empty(), map.rest.as_deref(), f)?;
+                rest(map.0.entries.is_empty(), map.0.rest.as_ref(), f)?;
                 write!(f, "}}")
             }
             Pattern::List(list) => {
-                let (open, close) = match list.tuple {
+                let (open, close) = match list.0.tuple {
                     true => ('[', ']'),
                     false => ('(', ')'),
                 };
                 write!(f, "{open}")?;
-                for (index, pattern) in list.items.iter().enumerate() {
+                for (index, pattern) in list.0.items.iter().enumerate() {
                     if index > 0 {
                         write!(f, ", ")?;
                     }
@@ -1628,12 +1653,12 @@ impl fmt::Display for Pattern {
                 }
                 match list.each() {
                     Some(each) => {
-                        if !list.items.is_empty() {
+                        if !list.0.items.is_empty() {
                             write!(f, ", ")?;
                         }
                         write!(f, "...each {each}")?;
                     }
-                    None => rest(list.items.is_empty(), list.run(), f)?,
+                    None => rest(list.0.items.is_empty(), list.run(), f)?,
                 }
                 for pattern in list.after() {
                     write!(f, ", {pattern}")?;
@@ -1792,7 +1817,7 @@ impl serde::Serialize for Within<'_> {
         match self.0 {
             Pattern::Map(map) => written.serialize_entry(MAP, &Entries(map))?,
             Pattern::List(list) => {
-                let key = match list.tuple {
+                let key = match list.0.tuple {
                     true => TUPLE,
                     false => LIST,
                 };
@@ -2091,7 +2116,12 @@ impl Shape {
     /// premises holding one pattern share it: with its variables bound
     /// it is one value in both.
     pub fn whole_of(pattern: &Pattern) -> Term<Any> {
-        Term::var(format!("{pattern}"))
+        let named = || Term::var(format!("{pattern}"));
+        match pattern {
+            Pattern::Map(map) => map.0.whole(named).clone(),
+            Pattern::List(list) => list.0.whole(named).clone(),
+            Pattern::Term(_) | Pattern::Set(_) => named(),
+        }
     }
 
     /// The shape of `pattern` for one run of a premise. A pattern that
@@ -2291,8 +2321,10 @@ pub(crate) fn take_apart(
 }
 
 mod set;
+mod shared;
 pub use set::{SetPart, SetPattern, SetPatternError, Specificity, Unordered, Why};
 pub(crate) use set::{parted, telling};
+use shared::Shared;
 
 #[cfg(test)]
 mod property_tests;

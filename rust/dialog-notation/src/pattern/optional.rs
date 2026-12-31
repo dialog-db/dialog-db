@@ -23,6 +23,8 @@
 
 use dialog_query::definition::syntax::is_dialog_operator;
 
+use super::collected::CollectedError;
+use super::{optional_last, rest_of};
 use crate::phase;
 use crate::select::{empty_set, is_empty_set, is_set};
 use crate::syntax::{Parameters, Syntax};
@@ -35,6 +37,57 @@ pub(crate) const WRITTEN: &str = "syntax-";
 /// with a slash is the driver's own, `syntax-rule/origin`.
 pub(crate) fn of_syntax(relation: &str) -> bool {
     relation.starts_with(WRITTEN) && !relation.contains('/')
+}
+
+/// Refuse a mark `(option PATTERN)` of `pattern`, what a form is matched by,
+/// that stands where a form can leave nothing out: it may be the value of a
+/// key, or the last part of a call or of a list whose parts are all written
+/// out ([`optional_last`]). Before another part, or beside `...`, which of
+/// them a form left out could not be told; a set has no last part.
+pub(crate) fn placed(pattern: &Syntax) -> Result<(), CollectedError> {
+    fn run(parts: &[Syntax], within: &Syntax) -> Result<(), CollectedError> {
+        let (parts, last) = match optional_last(parts) {
+            Some((before, held)) => (before, Some(held)),
+            None => (parts, None),
+        };
+        for part in parts {
+            walk(rest_of(part).unwrap_or(part), within)?;
+        }
+        last.map_or(Ok(()), |held| walk(held, within))
+    }
+    fn walk(node: &Syntax, within: &Syntax) -> Result<(), CollectedError> {
+        let node = match phase::quoted_option(node) {
+            Some(form) => form,
+            None if phase::option(node).is_some() => {
+                return Err(CollectedError::NotLast {
+                    option: node.to_string().into(),
+                    within: within.to_string().into(),
+                });
+            }
+            None => node,
+        };
+        let key = |value: &Syntax| match phase::quoted_option(value) {
+            Some(_) => walk(value, node),
+            None => walk(phase::option(value).unwrap_or(value), node),
+        };
+        match node {
+            Syntax::Application(operator, operand) => {
+                walk(operator, node)?;
+                run(&operand.items, node)?;
+                operand.terms.values().try_for_each(key)
+            }
+            Syntax::Tuple(items) => run(items, node),
+            Syntax::Map(entries) if is_set(node) || is_empty_set(node) => entries
+                .iter()
+                .try_for_each(|(_, member)| walk(rest_of(member).unwrap_or(member), node)),
+            Syntax::Map(entries) => entries.iter().try_for_each(|(name, value)| {
+                walk(name, node)?;
+                key(value)
+            }),
+            _ => Ok(()),
+        }
+    }
+    walk(pattern, pattern)
 }
 
 /// The variable a mark `(option ?name)` names.

@@ -307,17 +307,23 @@ impl Write {
     }
 
     /// Whether the entity, the value and the key are variables, no two of
-    /// them one.
+    /// them one. A value that is folded is of its own: the fold defines it.
     pub(crate) fn has_operands_of_its_own(&self) -> bool {
-        let value = self.is.as_term().and_then(Term::name);
-        let (Some(of), Some(value)) = (self.of.name(), value) else {
+        let Some(of) = self.of.name() else {
             return false;
         };
-        of != value
-            && self
-                .key
-                .as_ref()
-                .is_none_or(|key| key.name().is_some_and(|key| key != of && key != value))
+        let value = match &self.fold {
+            Some(_) => None,
+            None => match self.is.as_term().and_then(Term::name) {
+                Some(value) => Some(value),
+                None => return false,
+            },
+        };
+        Some(of) != value
+            && self.key.as_ref().is_none_or(|key| {
+                key.name()
+                    .is_some_and(|key| key != of && Some(key) != value)
+            })
     }
 
     /// Whether the write retracts whatever its cell holds: a retraction

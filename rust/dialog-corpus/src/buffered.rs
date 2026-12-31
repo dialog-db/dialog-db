@@ -2429,6 +2429,7 @@ mod tests {
             "dialog.rule/error",
             "dialog.rule/dormant",
             "dialog.rule/warning",
+            "dialog.rule/bypassed",
             "dialog.rule/set-aside",
             "dialog.attribute/revoked",
             "dialog.rulex/source",

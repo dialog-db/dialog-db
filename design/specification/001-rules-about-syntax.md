@@ -1120,9 +1120,9 @@ their variables. Pass: the form compiles to one record.
 
 ### A concept gives a claim and a rule
 
-Setup: a rule for `concept` that expands to a `claim`, a second that expands
+Setup: a rule for `app/item` that expands to a `concept`, a second that expands
 the same form to a `deduce`, and the form
-`(rule (deduce (?i :app.grocery/item {:name ?n})) (?i :grocery/name ?n))`. Pass: the
+`(app/item (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))`. Pass: the
 form compiles to one claim and one rule, and the warning names the two rules.
 
 ### Two results of one kind that differ are both compiled, with a warning

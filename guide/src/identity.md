@@ -177,11 +177,12 @@ A remote peer that speaks UCAN takes one HTTP request per operation. The signed 
 
 The remote peer checks, in order:
 
-1. The chain links up: each issuer is the previous audience, and the first issuer is the subject.
-2. The current time falls inside every delegation's window.
-3. The command is covered by every delegation in the chain, and the arguments meet their conditions.
-4. Every signature holds, and no link has been revoked.
-5. The body is what the invocation promised. For a block, its BLAKE3 hash is the digest the invocation named and its SHA-256 is the checksum. For a cell, its SHA-256 is the checksum. For an asset, its size and digest match.
+1. The invocation is addressed to its subject, the repository. The remote peer answers for the repository, not as itself, so it refuses one addressed to anybody else, itself included.
+2. The chain links up: each issuer is the previous audience, and the first issuer is the subject.
+3. The current time falls inside every delegation's window.
+4. The command is covered by every delegation in the chain, and the arguments meet their conditions.
+5. Every signature holds, and no link has been revoked.
+6. The body is what the invocation promised. For a block, its BLAKE3 hash is the digest the invocation named and its SHA-256 is the checksum. For a cell, its SHA-256 is the checksum. For an asset, its size and digest match.
 
 Only then does the remote peer store the block or answer the read. The remote peer never needs to know who Alice is. It only needs to know the repository's DID, and to check signatures.
 

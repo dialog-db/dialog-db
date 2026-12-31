@@ -36,7 +36,7 @@ pub(in crate::repository::branch) use batch::refuse_unwritable_value;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
 use induce::Firing;
-pub(crate) use induce::{Replacing, awaits_migration};
+pub(crate) use induce::{Replacing, awaits_migration, stored_before};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
@@ -51,6 +51,7 @@ use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::commit::{Minted, Outcome};
 use crate::repository::branch::context::begin_successor;
+use crate::repository::branch::induction::Outstanding;
 use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
@@ -669,7 +670,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
-            &[],
+            &Outstanding::default(),
             self.tell,
             None,
             Firing::Lag,

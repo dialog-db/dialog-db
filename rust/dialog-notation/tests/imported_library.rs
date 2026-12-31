@@ -37,8 +37,8 @@ const LIBRARY: &str = r#"
     (view/html (?p :page/card [:b ?t]) (?p :page/title ?t))
     (view/html (?p :page/main [:main ?c]) (?p :page/card {:html ?c}))
     (assert (page:1 :page/title "Home"))
-    (assert (page:1 :page/tag "a"))
-    (assert (page:1 :page/tag "b"))
+    (assert (page:1 :page/tag* "a"))
+    (assert (page:1 :page/tag* "b"))
     (assert (:page/name! {:page page:2 :title "By default"}))
 "#;
 

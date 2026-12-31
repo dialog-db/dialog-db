@@ -76,7 +76,9 @@ pub(crate) fn several(fact: &Syntax) -> Option<Vec<Syntax>> {
 /// `form` with every fact of several relations in it read as the set of
 /// its facts, one a relation, in place: in a run of parts, a list and a
 /// set, and as the value of a map or a field. What is quoted is
-/// data, and is not read so.
+/// data, and is not read so. The fact of a `(deduce HEAD)` stays as it is
+/// written: it is a rule a relation (`crate::rule`), and a set there is
+/// refused.
 pub fn facts(form: &Syntax) -> Syntax {
     apart(form, says_values(form))
 }
@@ -123,7 +125,10 @@ fn apart(form: &Syntax, values: bool) -> Syntax {
                 items: operand
                     .items
                     .iter()
-                    .map(|item| apart(item, values))
+                    .map(|item| match several(item) {
+                        Some(_) if form.applies() == Some(crate::rule::DEDUCE) => item.clone(),
+                        _ => apart(item, values),
+                    })
                     .collect(),
                 terms: operand
                     .terms

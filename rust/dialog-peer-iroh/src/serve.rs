@@ -8,8 +8,10 @@
 //!
 //! # Three questions, asked in order
 //!
-//! 1. **Is the invocation real?** [`InvocationChain::verify`] walks the
-//!    proof chain, checks every signature and every revocation, and
+//! 1. **Is the invocation real?** It must be addressed to its subject:
+//!    a peer answers for the replica it holds, never as itself, so any
+//!    other audience is refused. [`InvocationChain::verify`] then walks
+//!    the proof chain, checks every signature and every revocation, and
 //!    bounds it in time. Nothing else here re-derives any of that.
 //! 2. **What does it invoke?** The command path selects the effect and
 //!    the arguments rebuild its capability. Both come out of the
@@ -381,6 +383,12 @@ where
         &self,
         chain: &InvocationChain<dialog_varsig::AnySignature>,
     ) -> Result<(), Refusal> {
+        let (audience, subject) = (chain.invocation.audience(), chain.subject());
+        if audience != subject {
+            return Err(Refusal::Unauthorized(format!(
+                "the invocation is addressed to '{audience}', not to its subject '{subject}'"
+            )));
+        }
         let resolver = PerformingResolver::new(self.resolver.as_ref());
         let environment = Environment::new(chain.proof_store(), resolver, &*self.revocations);
         chain

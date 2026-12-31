@@ -511,7 +511,7 @@ const ZEBRA: &str = r#"(assert (doc:a :doc/local* {:rank 2 :title "Zebra"}))"#;
 /// Ant from shared at 10, of `doc:a`.
 const ANT: &str = r#"(assert (doc:a :doc/shared* {:rank 10 :title "Ant"}))"#;
 
-/// A relation written in full, `:app.doc/card`, picks by its `max` field as
+/// A relation written in full, `:app-doc/card`, picks by its `max` field as
 /// a short name does: the whole record of the highest rank, by a rule that is
 /// one deduction.
 #[dialog_common::test]
@@ -520,7 +520,8 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             "{CARD_CLAIMS}
-             (rule (deduce (?d :app.doc/card {{:rank (max ?r) :title ?t}}))
+             (concept :app-doc/card :the app.doc/card :as {{:rank any :title any}})
+             (rule (deduce (?d :app-doc/card {{:rank (max ?r) :title ?t}}))
                (?d :doc/shared* {{:rank ?r :title ?t}}))"
         ))
         .await?;
@@ -532,10 +533,10 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?d :app.doc/card {:rank ?r :title ?t}))"
+            "(select (?d :app-doc/card {:rank ?r :title ?t}))"
         )
         .await?,
-        [r#"(doc:a :app.doc/card {:rank 10 :title "Ant"})"#]
+        [r#"(doc:a :app-doc/card {:rank 10 :title "Ant"})"#]
     );
     Ok(())
 }

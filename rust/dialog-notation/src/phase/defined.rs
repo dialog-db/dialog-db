@@ -49,15 +49,22 @@ pub fn defined(rule: &primitive::Definition) -> Result<Definition, Error> {
     }
     for absent in &rule.unless {
         let beside = made.beside.len();
-        let premise = made.premise(absent)?;
-        // One `unless` is one premise, and what is said beside it would have to
-        // hold.
-        if made.beside.len() > beside {
-            return Err(unsaid(&absent.form()));
+        let mut premises: Vec<Value> = Vec::new();
+        for one in absent {
+            let premise = made.premise(one)?;
+            // One `unless` is one premise, and what is said beside it would have
+            // to hold.
+            if made.beside.len() > beside {
+                return Err(unsaid(&one.form()));
+            }
+            premises.extend(premise.filter(|premise| !premises.contains(premise)));
         }
-        if let Some(premise) = premise {
-            when.push(list([word("unless")?, premise])?);
-        }
+        // What must not hold together is a set, and one premise is said alone.
+        when.push(match premises.as_slice() {
+            [] => continue,
+            [one] => list([word("unless")?, one.clone()])?,
+            _ => list([word("unless")?, set(premises)?])?,
+        });
     }
     let mut writes = |facts: &[Fact]| -> Result<Option<Value>, Error> {
         if facts.is_empty() {

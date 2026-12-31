@@ -19,6 +19,9 @@
 //! A write made once has no premises, and its entity is worked out where
 //! it is written ([`settle`]).
 //!
+//! An `assert` with no subject says where its fact goes, by a `!` or an `:in`:
+//! one that says neither is refused, [`Error::PlaceUnsaid`].
+//!
 //! A `retract` names what it retracts: one written with no subject is
 //! refused where it is resolved, [`Error::Subjectless`], and a command is
 //! refused however it is named, [`Error::Unsupported`].
@@ -224,8 +227,9 @@ impl Names {
     /// The names no variable of `core` has.
     fn of(core: &Core) -> Self {
         let mut names = Vec::new();
-        for member in [&core.when, &core.unless, &core.assert, &core.retract]
+        for member in [&core.when, &core.assert, &core.retract]
             .into_iter()
+            .chain(&core.unless)
             .flatten()
         {
             member.form.variables(&mut names);

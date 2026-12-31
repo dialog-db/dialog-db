@@ -28,7 +28,7 @@ use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
 use crate::compile::Written;
-use crate::compile::{ENGINE_FORMULAS, Step};
+use crate::compile::{Defined, ENGINE_FORMULAS, Step};
 use crate::primitive::{self, Keyed};
 use crate::syntax::{self, Parameters, Syntax};
 use crate::view::shape::{self, ShapeError};
@@ -212,22 +212,15 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// an entry of a keyed collection has its key beside them, and is
 /// [`ShapeError::UndeterminedEntry`]. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
-/// an aggregate in the head says which. An `induce`'s head is not asked
-/// this: it writes, once a match, and two writes of one cell in one
-/// commit are settled by that commit's election, the same on every
-/// replica.
+/// an aggregate in the head says which. An `induce`'s head is asked less
+/// ([`several`]), and only where its text is checked: one that is stored
+/// writes, once a match, and two writes of one cell in one commit are
+/// settled by that commit's election, the same on every replica.
 fn singular(definition: &Definition) -> Result<(), Error> {
     if definition.kind != Kind::Deduce {
         return Ok(());
     }
-    let mut keys = Keys::default();
-    let mut premises = Vec::new();
-    for premise in &definition.when {
-        premises.push(match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
-            other => engine_premise(other)?,
-        });
-    }
+    let premises = read(definition)?;
     for fact in &definition.assert {
         if fact.selector != Selector::One {
             continue;
@@ -249,6 +242,74 @@ fn singular(definition: &Definition) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// The premises of `definition` as the engine reads them.
+fn read(definition: &Definition) -> Result<Vec<Syntax>, Error> {
+    let mut keys = Keys::default();
+    (definition.when.iter())
+        .map(|premise| match premise {
+            Premise::Fact(fact) => engine_read(&keys.apart(fact)),
+            other => engine_premise(other),
+        })
+        .collect()
+}
+
+/// The facts a rule asserts under a name with no star, which says one value,
+/// and gives several values of each time it is fired, by their place in
+/// `:assert`.
+#[derive(Debug, Default)]
+pub(crate) struct Several {
+    /// A variable that a starred read gives several values of
+    /// ([`shape::starred`]).
+    pub(crate) starred: Vec<(usize, String)>,
+    /// A fact that says another constant than one before it does.
+    pub(crate) constants: Vec<(usize, usize)>,
+}
+
+/// What `definition` asserts several values of under a name for one. A
+/// deduction's variables are judged where it is compiled ([`singular`]), and
+/// more strictly.
+///
+/// What a command brings is given with the subject: each command is one, and
+/// the rule fires for each.
+pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
+    let mut several = Several::default();
+    let mut asserted: Vec<(usize, &Fact)> = Vec::new();
+    for (at, fact) in definition.assert.iter().enumerate() {
+        if fact.selector != Selector::One {
+            continue;
+        }
+        let other = asserted.iter().find(|(_, other)| {
+            (&other.the, &other.of, &other.layer) == (&fact.the, &fact.of, &fact.layer)
+                && matches!((&other.is, &fact.is), (Syntax::Constant(one), Syntax::Constant(two)) if one != two)
+        });
+        several
+            .constants
+            .extend(other.map(|(other, _)| (*other, at)));
+        asserted.push((at, fact));
+    }
+    if definition.kind != Kind::Induce || asserted.is_empty() {
+        return Ok(several);
+    }
+    let premises = read(definition)?;
+    let commands: Vec<&Syntax> = (definition.when.iter())
+        .filter_map(|premise| match premise {
+            Premise::Fact(fact) if super::resolve::is_channel(&fact.layer) => Some(fact),
+            _ => None,
+        })
+        .flat_map(|fact| [&fact.of, &fact.is])
+        .collect();
+    for (at, fact) in asserted {
+        let mut given = commands.clone();
+        given.extend([&fact.of, &fact.layer]);
+        if let The::Entry { key, .. } = &fact.the {
+            given.push(key);
+        }
+        let hole = shape::starred(&given, &fact.is, &premises);
+        several.starred.extend(hole.map(|hole| (at, hole)));
+    }
+    Ok(several)
 }
 
 /// The steps the primitive form `form` compiles to, its `description:`
@@ -316,7 +377,7 @@ fn shaped(
         || definition
             .when
             .iter()
-            .chain(&definition.unless)
+            .chain(definition.unless.iter().flatten())
             .any(|premise| spread_in(&premise.form()).is_some())
     {
         return Ok(None);
@@ -370,11 +431,8 @@ fn shaped(
             })?);
         }
     }
-    for premise in &definition.unless {
-        let read = match premise {
-            Premise::Fact(fact) => engine_absent(fact)?,
-            other => engine_premise(other)?,
-        };
+    for fact in &definition.unless {
+        let read = one_read(fact.iter().map(absent_read).collect::<Result<_, _>>()?)?;
         let unless = Syntax::Application(
             Box::new(Syntax::Reference("unless".into())),
             Parameters {
@@ -388,7 +446,7 @@ fn shaped(
     let whole = value;
     crate::view::shape::unmarked(&whole, &premises)?;
     // What it comes to follows from its value, its premises and the fact it
-    // concludes alone, which is what `stored_of` holds.
+    // concludes alone.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
         let (shown, reads, mut needed) =
             crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
@@ -399,10 +457,30 @@ fn shaped(
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
-    let stored_of = (whole.clone(), reads.clone(), fact.clone());
+    let stored_of = (whole.clone(), reads.clone(), definition.bare());
     let kept = shapes
         .get(relation)
         .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
+    // A rule that reads its own value, directly or through the rules it reads, is
+    // what it says alone: the one of its relation known here is the one it is
+    // written in place of, and no part of it.
+    if shapes.contains_key(relation) && shape::reached(&reads, shapes).contains(relation) {
+        let mut shaped = match shaped(definition, &without(relation, &reads, shapes))? {
+            Some(shaped) => shaped,
+            // An ordinary rule. It takes the place of the one known, so it is
+            // kept as it did, and its page reads what the branch holds.
+            None => {
+                let mut shaped = of(&whole, reads.clone(), For::Page, BTreeSet::new())?;
+                shaped.lowerable()?;
+                shaped.stored = deduced(definition)?;
+                shaped.stored_of = Some(Arc::new(stored_of));
+                shaped.held = true;
+                shaped
+            }
+        };
+        shaped.reads = read;
+        return Ok(Some(shaped));
+    }
     // The shape, with the rules it places put in but for those its premises at
     // `held` read, and whether it places any.
     let laid_with = |held: &BTreeSet<usize>| {
@@ -473,12 +551,7 @@ fn shaped(
                 )?
                 .is_none();
             shaped.stored = if borrowed {
-                let steps = ordinary(definition)?;
-                let deduced = steps.into_iter().filter_map(|step| match step {
-                    Step::Deduce(rule) => Some(*rule),
-                    _ => None,
-                });
-                deduced.collect()
+                deduced(definition)?
             } else if calls || crate::view::shape::marked(whole) {
                 let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
                 crate::view::stored::rules(&laid, fact)?
@@ -494,6 +567,54 @@ fn shaped(
             .any(|name| shapes.get(name).is_some_and(|rule| rule.held));
     shaped.reads = read;
     Ok(Some(shaped))
+}
+
+/// The rules `definition` deduces by where its value is kept as no shape.
+fn deduced(definition: &Definition) -> Result<Vec<Defined<DeductiveRule>>, Error> {
+    let steps = ordinary(definition)?.into_iter();
+    let deduced = steps.filter_map(|step| match step {
+        Step::Deduce(rule) => Some(*rule),
+        _ => None,
+    });
+    Ok(deduced.collect())
+}
+
+/// The rules of `shapes` that one of `relation` made of `premises` comes to, as a
+/// program keeps them that knows no rule of `relation`: each that its rule was
+/// put in is laid out again without it, after those it reads. One that is
+/// refused so is none of them: that is said where it is checked.
+///
+/// The rest are left out. The rule reads none of them, and to lay each out
+/// again would make an edit cost as much as every rule that reads this one.
+fn without(relation: &str, premises: &[Syntax], shapes: &Shapes) -> Shapes {
+    let mut others = shapes.clone();
+    others.remove(relation);
+    let reached = shape::reached(premises, &others);
+    others.retain(|name, _| reached.contains(name));
+    let (mut waiting, mut known): (Shapes, Shapes) = others
+        .into_iter()
+        .partition(|(_, shaped)| shape::reached(shaped.stored_reads(), shapes).contains(relation));
+    let none = Shapes::new();
+    let mut reads: BTreeMap<String, BTreeSet<String>> = waiting
+        .iter()
+        .map(|(name, shaped)| (name.clone(), shape::reached(shaped.stored_reads(), &none)))
+        .collect();
+    // Of those that read each other the first by name is laid out first.
+    while let Some(next) = reads
+        .iter()
+        .find(|(_, read)| !read.iter().any(|name| waiting.contains_key(name)))
+        .or(reads.first_key_value())
+        .map(|(name, _)| name.clone())
+        && let Some(before) = waiting.remove(&next)
+    {
+        reads.remove(&next);
+        if let Some(stored_of) = before.stored_of.as_deref()
+            && let Ok(Some(shaped)) = shaped(&stored_of.2, &known)
+        {
+            known.insert(next, shaped);
+        }
+    }
+    known
 }
 
 /// The first spread of rows in `tree`, read as the check reads one
@@ -638,7 +759,7 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(absent)
+        .map(|fact| absent(fact))
         .collect::<Result<Vec<_>, _>>()?;
     // How a number is spelled types no conclusion and no write: one a claim of
     // a number type types stands typed by it, and any other is as it is,
@@ -779,13 +900,108 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     }
 }
 
-/// [`premise`] under `unless` ([`engine_absent`]).
-fn absent(member: &Premise) -> Result<primitive::Premise, Error> {
-    match member {
-        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
-            fact,
+/// The one read of `reads`, the relations of one fact that must not hold
+/// together: Dialog-DB negates one proposition, and a read of one entity
+/// is one, whatever domains its fields are of. Each field is named by its
+/// attribute in full, and a relation read twice by which of its values it
+/// is, so the read is the same in whatever order the fact was written. One
+/// read is as it is.
+///
+/// Only reads of one entity are one read: a formula beside them, or a
+/// count, which is a comparison by here, is refused.
+pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
+    if let [one] = reads.as_slice() {
+        return Ok(one.clone());
+    }
+    let mut entity: Option<Syntax> = None;
+    let mut fields: Vec<(String, Syntax)> = Vec::new();
+    for read in &reads {
+        let apart = || {
+            Error::Unsupported(format!(
+                "{read} stands with others in one premise of `unless`, and is no read of the \
+                 same entity: what must not hold together is one fact, `(unless (?t :todo/done \
+                 true :todo/hidden true))`; else conclude what holds together by a rule of its \
+                 own, and write that under `unless`"
+            ))
+        };
+        let (Some(domain), Some(operand), true) = (read.applies(), read.operand(), read.is_read())
+        else {
+            return Err(apart());
+        };
+        let [of] = operand.items.as_slice() else {
+            return Err(apart());
+        };
+        if entity.get_or_insert_with(|| of.clone()) != of {
+            return Err(apart());
+        }
+        for (label, term) in &operand.terms {
+            if super::wrapped(term, "distinct").is_some() {
+                return Err(apart());
+            }
+            fields.push((format!("{domain}/{label}"), term.clone()));
+        }
+    }
+    fields.sort_by_cached_key(|(label, term)| (label.clone(), term.to_string()));
+    fields.dedup();
+    let domain = fields
+        .first()
+        .and_then(|(label, _)| label.rsplit_once('/'))
+        .map(|(domain, _)| domain.to_string())
+        .unwrap_or_default();
+    let mut terms = BTreeMap::new();
+    for (label, term) in fields {
+        let mut named = label.clone();
+        let mut again = 1;
+        while terms.contains_key(&named) {
+            again += 1;
+            named = format!("{label}{}{again}", primitive::AGAIN);
+        }
+        terms.insert(named, term);
+    }
+    Ok(Syntax::Application(
+        Box::new(Syntax::Reference(domain)),
+        Parameters {
+            items: entity.into_iter().collect(),
+            terms,
+        },
+    ))
+}
+
+/// [`engine_absent`] of `fact`, as an author wrote it under `unless`. A value
+/// that may be missing is refused: `(option …)` marks what a rule goes on
+/// without, and an `unless` goes on with nothing.
+pub(crate) fn written_absent(fact: &Fact) -> Result<Syntax, Error> {
+    if option(&fact.is).is_some() {
+        return Err(Error::Unsupported(format!(
+            "{} stands under `unless` and may be missing: name there only what has a value, or \
+             conclude the fact by a rule of its own, and write that under `unless`",
+            fact.form()
+        )));
+    }
+    engine_absent(fact)
+}
+
+/// What must not hold, `premise`, as the engine reads it
+/// ([`written_absent`]).
+fn absent_read(premise: &Premise) -> Result<Syntax, Error> {
+    match premise {
+        Premise::Fact(fact) => written_absent(fact),
+        other => engine_premise(other),
+    }
+}
+
+/// The one proposition of `fact`, a premise of `unless`: the premise it is,
+/// or the relations of one fact, which must not hold together
+/// ([`one_read`]).
+fn absent(fact: &[Premise]) -> Result<primitive::Premise, Error> {
+    match fact {
+        [one @ Premise::Fact(_)] => Ok(primitive::Premise::Read(primitive::read(&absent_read(
+            one,
         )?)?)),
-        other => premise(other),
+        [other] => premise(other),
+        several => primitive::premise(&one_read(
+            several.iter().map(absent_read).collect::<Result<_, _>>()?,
+        )?),
     }
 }
 
@@ -1427,6 +1643,49 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use dialog_query::rule::DeductiveRuleDescriptor;
+
+    /// Of the rules that read a rule, only those that its new text comes to
+    /// are laid out again: an edit costs nothing for each of the others.
+    #[dialog_common::test]
+    fn it_lays_out_only_the_rules_an_edit_comes_to() -> Result<(), Error> {
+        let mut analyzer = crate::Analyzer::new()?;
+        let mut document = String::new();
+        for name in ["a", "b", "c", "d"] {
+            document += &format!(
+                "(concept :{name}/value :the app.{name}/value :as any)
+                 (concept :{name}/of :the app.{name}/of :as entity)"
+            );
+        }
+        // `b` and `c` read `a`, `d` reads `c`.
+        document += "(concept :a/name :the app.a/name :as text)
+            (rule (deduce (?x :a/value {:r (distinct ?t)}))
+              (?x :a/name _) (?i :a/of ?x) (?i :a/name ?t))";
+        for (name, read) in [("b", "a"), ("c", "a"), ("d", "c")] {
+            document += &format!(
+                "(rule (deduce (?x :{name}/value {{:r (distinct ?t) :up ?v}}))
+                   (?x :{name}/of ?o) (?o :{read}/value ?v)
+                   (?i :a/of ?x) (?i :a/name ?t))"
+            );
+        }
+        let checked = crate::check::check(&analyzer, &document);
+        assert_eq!(checked.refusals().next(), None);
+        analyzer.applied(&checked);
+        let shapes = analyzer.shapes();
+        assert_eq!(shapes.len(), 4);
+
+        let after = |premise: &str| -> Vec<String> {
+            let premises = crate::parse_document(premise).trees;
+            let known = without("app.a/value", &premises, shapes);
+            known.into_keys().collect()
+        };
+        assert_eq!(after("(?y :app.a/value _)"), Vec::<String>::new());
+        assert_eq!(after("(?y :app.b/value ?v)"), ["app.b/value"]);
+        assert_eq!(
+            after("(?y :app.d/value ?v)"),
+            ["app.c/value", "app.d/value"]
+        );
+        Ok(())
+    }
 
     /// The check refuses a rule whose stored body is another rule's, or no
     /// rule's, and takes one whose body is its own.

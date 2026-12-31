@@ -45,6 +45,7 @@ use crate::{Branch, CommitError, Download, Entry, RuleError};
 
 mod asks;
 mod caused;
+mod closes;
 mod deepens;
 mod effects;
 mod graph;

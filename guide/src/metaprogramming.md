@@ -343,11 +343,22 @@ A form after a backtick, in a premise, is a pattern. These are its parts:
 | `... _` | every part that is left |
 | `{:flag ?flag}` | a record with that key |
 | `{:note (option ?note)}` | a record with or without that key |
+| `?name (option ?note)` | the last part of a call or a list, there or missing |
 | `#{... (assert ?a)}` | a set, whatever its order |
 
 A pattern is closed. It is met only when it accounts for every part of the form. A record in a pattern is closed too, where a record that a fact is read through takes one that holds more. A key the pattern does not name is one part too many, and a key it names has to be there unless it says `option`. A use that leaves out a key is refused, and the message names the key.
 
-A list is taken in the order written, and `...` may stand before the last part.
+A list is taken in the order written, and `...` may stand before the last part. Only the last part takes `option`, with no `...` before it, since anything behind a missing part would move into its place.
+
+A pattern gives the shape of a form: which parts there are, which may be missing, and where the rest goes. What kind of value a part is goes in a condition of its own:
+
+```clj
+(rule (deduce (?form :syntax-expansion* `(assert (?item :grocery/name ?name :grocery/note (option ?note)))))
+  (?form :syntax-form `(app/item ?item ?name (option ?note)))
+  (text ?name))
+```
+
+This takes `(app/item item:milk "Milk")` and `(app/item item:milk "Milk" "oat")`, and not `(app/item item:milk 3)`. Inside the pattern, `(text ?name)` would be the form `(text …)` itself, and match only a use that says `(app/item item:milk (text "Milk"))`. A use that says `(option …)` itself is matched with a quote, `'(option ?note)`.
 
 A set has no order, so a set pattern divides the set by shape. Each part with `...` holds every member that fits it:
 
@@ -357,7 +368,7 @@ A set has no order, so a set pattern divides the set by shape. Each part with `.
 
 `?a` holds every asserted fact and `?r` every retracted one, in whatever order they were written. A variable that was filled this way is written under `...` in a set of the conclusion, `` `#{... ?a} ``. Where two parts of a set pattern fit one member, the more specific part takes it, and two parts that are equally specific are refused when the rule is written.
 
-What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left the key out, the fact is left out too.
+What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left it out, the fact is left out too.
 
 ## What a rule about syntax may conclude
 
@@ -368,6 +379,53 @@ What may be missing is marked on both sides, as in a [query](./definitions.md#wh
 | `:syntax-warning*` | the reason is reported, and nothing is refused |
 
 A rule may also conclude a relation of its author's, and other rules about syntax may read it. One rule can gather what a form asserts, another what it retracts, and a third can read both and conclude the expansion. No order is declared anywhere. A rule that reads what another concludes runs after it, as any two rules do.
+
+## A tag before a form
+
+Bob wants a short way to write the price of an item in cents. He gives
+`shop/cents` a rule that puts the number in place of the call.
+
+```clj
+(concept :grocery/price :the demo.grocery/price :as natural)
+
+(rule (deduce (?form :syntax-expansion* ?amount))
+  (?form :syntax-form `(shop/cents ?amount)))
+
+(assert (item:milk :grocery/price #shop/cents 315))
+```
+
+`#shop/cents 315` and `(shop/cents 315)` give the rule the same form.
+A tag takes a record, a list, a set, a call or another tag the same way.
+A quote keeps the call as data. The printer keeps the tag where Bob wrote
+it. A replica that reads the stored rule sees the call.
+
+Bob also wants to describe a path to an item. Each form that touches
+the previous one gives the call another argument. These spellings give
+the rule the same three arguments.
+
+```clj
+#shop/path "/items/"(entity ?item)"/edit"
+(shop/path "/items/" (entity ?item) "/edit")
+```
+
+One rule can take a fixed path and a path with a place for an item.
+Bob uses `... ?parts` to gather the arguments and quotes the list so
+the call `(entity ?item)` stays data.
+
+```clj
+(concept :grocery/path :the demo.grocery/path :as any)
+
+(rule (deduce (?form :syntax-expansion* `'[... ?parts]))
+  (?form :syntax-form `(shop/path ... ?parts)))
+
+(assert (page:list :grocery/path #shop/path "/items"))
+(assert (page:edit :grocery/path #shop/path "/items/"(entity ?item)"/edit"))
+```
+
+The first list has one member, `"/items"`. The second has three.
+A space between arguments ends the tag. Inside a string every character
+keeps its ordinary meaning. A list Bob writes himself, as in
+`#shop/path ["/items"]`, is one argument.
 
 <div class="aside">
 

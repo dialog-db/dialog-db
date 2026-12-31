@@ -64,7 +64,7 @@ const FORMS: [(&str, &str, &str, &str); 7] = [
 async fn opened(texts: &[&str]) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     for text in texts {
-        notebook.submit(text).await?;
+        notebook.lands(text).await?;
     }
     Ok(notebook)
 }
@@ -130,8 +130,9 @@ async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
 }
 
 /// A rule over the same cycle that decides on the value it reads (compares
-/// it, joins on it, names it, reads it under `unless`) is set aside and
-/// reported, and the relation answers without it.
+/// it, joins on it, names it, reads it under `unless`) is refused. Where a
+/// peer wrote it it is set aside and reported, and the relation answers
+/// without it.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
     let claim = "(concept :k/a :the app.k/a :as integer)";
@@ -181,9 +182,8 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
         let claim = format!("(concept :k/a :the app.k/a :as {kind})");
         let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
         let aside = usize::from(kind == "integer");
-        let saved = notebook.submitted(step).await;
-        match saved {
-            Ok(_) => assert_eq!(aside, 1, "{step} is refused"),
+        match notebook.lands(step).await {
+            Ok(told) => assert!(aside == 1 && told.is_none(), "{step} is refused"),
             Err(refused) => assert!(
                 aside == 0 && format!("{refused:#}").contains("deepens: "),
                 "{step}: {refused:#}"
@@ -202,8 +202,9 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
 }
 
 /// A rule that decides on the value and one that passes it along, over one
-/// relation: the first alone is set aside, in every order they are saved, in
-/// one document as well as three, and whatever the relation and the
+/// relation: a commit closing the cycle is refused. Where a peer wrote it the
+/// first alone is set aside, in every order they are saved, in one document
+/// as well as three, and whatever the relation and the
 /// variables are named (rules saved together are told apart by a hash of what
 /// they say).
 #[dialog_common::test]
@@ -234,9 +235,11 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
             let together = format!("{one}\n{two}\n{three}");
             for documents in [vec![one, two, three], vec![&*together]] {
                 let mut notebook = opened(&[CLAIMS, &claim]).await?;
+                let mut refused = false;
                 for document in &documents {
-                    notebook.submit(document).await?;
+                    refused |= notebook.lands(document).await?.is_none();
                 }
+                assert!(refused, "{documents:?}");
                 notebook.submit(CHAIN).await?;
                 let (errors, _) = notebook.submit(ERRORS).await?;
                 assert_eq!(errors.len(), 1, "{documents:?}: {errors:?}");
@@ -296,8 +299,7 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
                 let refused = |document: &str| kind == "any" && making.contains(&document);
                 let whole = documents.len() == 1 && kind == "any";
                 for document in &documents {
-                    let saved = notebook.submitted(document).await;
-                    match saved {
+                    match notebook.lands(document).await {
                         Ok(_) => assert!(!whole && !refused(document), "{document}"),
                         Err(error) => assert!(
                             (whole || refused(document))
@@ -330,8 +332,8 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
 /// no value and decides on none: it is kept, and answers.
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
-    let base = "(rule (deduce (?t :app.k/n {:left ?n})) (?t :k/o ?n))";
-    let again = "(rule (deduce (?t :app.k/n {:left ?n})) (?t :app.k/n {:left ?n}))";
+    let base = "(concept :k/n :the app.k/n :as {:left any}) (rule (deduce (?t :k/n {:left ?n})) (?t :k/o ?n))";
+    let again = "(concept :k/n :the app.k/n :as {:left any}) (rule (deduce (?t :k/n {:left ?n})) (?t :k/n {:left ?n}))";
     let claims = "(concept :k/o :the app.k/o :as integer) (concept :rule/error :the dialog.rule/error :as text)";
     for rules in [[base, again], [again, base]] {
         let together = rules.join("\n");
@@ -344,8 +346,8 @@ async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
             for document in &documents {
                 notebook.submit(document).await?;
             }
-            let (rows, _) = notebook.submit("(select (?t :app.k/n ?v))").await?;
-            assert_eq!(rows, ["(t:1 :app.k/n {:left 4})"], "{documents:?}");
+            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
+            assert_eq!(rows, ["(t:1 :k/n {:left 4})"], "{documents:?}");
             let (errors, _) = notebook.submit(ERRORS).await?;
             assert!(errors.is_empty(), "{documents:?}: {errors:?}");
         }

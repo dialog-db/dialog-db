@@ -129,7 +129,7 @@ where
     E: Reader,
 {
     let mut parsed = parse_document(text);
-    let read = crate::rule::take(&mut parsed);
+    crate::rule::take(&mut parsed);
     let trees = parsed.trees;
     let rules: StoredRules<'a> = store.into();
     let mut wanted = wanted(&trees);
@@ -218,8 +218,12 @@ where
     for aside in held.set_aside.iter().take(WARNED) {
         // Both read the forms after the reader's were taken out.
         let at = wanted.get(&aside.name).or(relations.get(&aside.name));
-        let at = at.copied().flatten().map(|at| read.form(at));
-        let path = at.map(Segment::Item).into_iter().collect();
+        let path = at
+            .copied()
+            .flatten()
+            .map(Segment::Item)
+            .into_iter()
+            .collect();
         let mut warning = Diagnostic::warned(None, path, aside.to_string());
         warning.span = warning.place(&checked.written);
         checked.diagnostics.push(warning);
@@ -623,7 +627,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         .iter()
         .filter_map(|step| match step {
             Step::Unrule(of) => Some(of.clone()),
-            // One that a later form of the document takes the place of.
+            // One that a form of the document takes the place of.
             Step::Shaped(shaped) => Some(shaped.replaced.as_ref()?.this()),
             _ => None,
         })

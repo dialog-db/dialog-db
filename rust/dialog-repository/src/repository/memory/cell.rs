@@ -461,6 +461,15 @@ impl<T> Cell<T> {
         self.capability.cell_name()
     }
 
+    /// Whether `other` is a handle of this very cell.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        let place = |cell: &Self| {
+            let place = &cell.capability;
+            (place.subject().clone(), place.space_name().to_string())
+        };
+        self.name() == other.name() && place(self) == place(other)
+    }
+
     /// How long ago this replica confirmed this cell's value.
     ///
     /// For a cell read over the network, this is how stale the local
