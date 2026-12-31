@@ -88,6 +88,21 @@ pub struct Fold<G, Q> {
     inputs: Q,
     reduce: Reduce,
     projection: Option<Arc<(Term<Any>, Pattern)>>,
+    /// Whether both queries are one, as [`Fold::over`] makes them: its
+    /// rows are then read once, for the groups and for what they fold.
+    one: bool,
+}
+
+impl<Q: Application + Clone> Fold<Q, Q> {
+    /// Fold the rows of `query` with `reduce`, grouped by those same
+    /// rows: what [`new`](Self::new) of `query` twice gives, evaluated,
+    /// and kept by a subscription, once.
+    pub fn over(query: Q, reduce: Reduce) -> Self {
+        Self {
+            one: true,
+            ..Self::new(query.clone(), query, reduce)
+        }
+    }
 }
 
 impl<G: Application, Q: Application> Fold<G, Q> {
@@ -123,11 +138,19 @@ impl<G: Application, Q: Application> Fold<G, Q> {
             inputs,
             reduce,
             projection: None,
+            one: false,
         }
     }
 }
 
 impl<G, Q> Fold<G, Q> {
+    /// Whether the groups and the inputs are the rows of one query (see
+    /// [`over`](Fold::over)), so that whoever evaluates it need evaluate
+    /// that query once.
+    pub fn is_over_one(&self) -> bool {
+        self.one
+    }
+
     /// Bind a field to a value built from this fold's grouping fields
     /// and aggregate outputs. A map pattern, for example, packages a
     /// group's fields as one record another fold can collect.
@@ -403,13 +426,19 @@ where
         Env: crate::Scope<'a>,
     {
         try_stream! {
-            // The inputs of each group, by its key.
+            let groups = self.groups.clone().evaluate(Match::new().seed(), env).try_vec().await?;
+            // The inputs of each group, by its key: the groups' own rows
+            // where one query gives both.
+            let inputs = if self.one {
+                groups.clone()
+            } else {
+                self.inputs.clone().evaluate(Match::new().seed(), env).try_vec().await?
+            };
             let mut joined: HashMap<Vec<u8>, Vec<Match>> = HashMap::new();
-            for row in self.inputs.clone().evaluate(Match::new().seed(), env).try_vec().await? {
+            for row in inputs {
                 joined.entry(self.key(&row)?).or_default().push(row);
             }
             // Every group, with its inputs, or with each input absent.
-            let groups = self.groups.clone().evaluate(Match::new().seed(), env).try_vec().await?;
             let mut met = LimitsMet::new();
             let inputs = |key: &[u8]| joined.get(key).into_iter().flatten();
             let mut folded = Vec::new();
@@ -595,6 +624,7 @@ mod tests {
                     vec![ReduceEntry::new("out", aggregator, Term::var(of))],
                 ),
                 projection: None,
+                one: false,
             };
             let asked = Cell::new(0);
             let count = |_: &[u8]| {
