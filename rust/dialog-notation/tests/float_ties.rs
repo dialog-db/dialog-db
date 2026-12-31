@@ -188,6 +188,43 @@ async fn it_answers_one_rule_alike_in_each_spelling_of_its_number() -> Result<()
     Ok(())
 }
 
+/// A number tied to what an `=` takes out of a record, a list or a form
+/// is compared by its value in each form of a rule, as one read by a fact is.
+#[dialog_common::test]
+async fn it_compares_a_number_taken_out_of_a_value_by_its_value() -> Result<()> {
+    let held = |number: &str| {
+        format!(
+            "(assert (x:{0} :a/any {{:n {number}}})) (assert (y:{0} :a/any [{number} \"b\"]))
+             (assert (z:{0} :a/any '(app/f {number})))",
+            number.replace('.', "-")
+        )
+    };
+    for (pattern, of) in [("{:n ?n}", "x"), ("[?n _]", "y"), ("`(app/f ?n)", "z")] {
+        for number in ["1", "1.0"] {
+            for premises in [
+                format!("(?p :a/any ?r) (?r = {pattern}) (?n = {number})"),
+                format!("(?p :a/any {pattern}) (?n = {number})"),
+            ] {
+                for rule in [
+                    format!("(rule (deduce (?p :d/f 7)) {premises})"),
+                    format!("(deduce {{:when #{{{premises}}} :assert #{{(?p :d/f 7)}}}})"),
+                ] {
+                    let mut notebook = notebook(&[]).await?;
+                    for number in ["1", "1.0", "1.5"] {
+                        notebook.submit(&held(number)).await?;
+                    }
+                    notebook.submit(&rule).await?;
+                    let (rows, _) = notebook.submit("(select (?p :d/f ?v))").await?;
+                    let expected = [format!("{of}:1"), format!("{of}:1-0")];
+                    let expected = expected.iter().map(String::as_str).collect::<Vec<_>>();
+                    assert_eq!(subjects(&rows), set(&expected), "{rule}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Asserting a number into a cardinality-one cell holding that number in
 /// another type changes nothing (the integer `1` over a stored `1.0`),
 /// and asserting it over another number replaces it (the `1` over a

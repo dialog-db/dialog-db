@@ -45,6 +45,7 @@ const CLAIMS: &str = "(concept :c/b :the xyz.c/b :as text)
     (concept :c/other :the xyz.c/other :as any)
     (concept :c/s :the xyz.c/s :as text)
     (concept :c/k :the xyz.c/k :as keyword)
+    (concept :c/word :the xyz.c/word :as symbol)
     (concept :c/n :the xyz.c/n :as integer)
     (concept :c/m :the xyz.c/m :as integer)
     (concept :c/r :the xyz.c/r :as {:x text})
@@ -107,6 +108,26 @@ const CASES: &[Case] = &[
         ],
     ),
     (
+        "a symbol concluded",
+        &[
+            ("'foo/bar", &[B]),
+            ("`foo/bar", &[B]),
+            ("?v", &[B, "(?v = 'foo/bar)"]),
+            ("?v", &[B, "('foo/bar = ?v)"]),
+            ("?v", &[B, "(`foo/bar = ?v)"]),
+            ("?v", &[B, "(?v = ?w)", "(?w = 'foo/bar)"]),
+            ("?v", &[B, "(?v = 'foo/bar)", "(?v = `foo/bar)"]),
+        ],
+    ),
+    (
+        "a symbol of no domain concluded",
+        &[
+            ("'option", &[B]),
+            ("?v", &[B, "(?v = 'option)"]),
+            ("?v", &[B, "('option = ?v)"]),
+        ],
+    ),
+    (
         "a boolean concluded",
         &[
             ("true", &[B]),
@@ -128,6 +149,35 @@ const CASES: &[Case] = &[
             ("?b", &[B, "(?t :c/k :tui)"]),
             ("?b", &[B, "(?t :c/k ?k)", "(?k = :tui)"]),
             ("?b", &[B, "(?t :c/k ?k)", "(:tui = ?k)"]),
+        ],
+    ),
+    (
+        "a symbol read",
+        &[
+            ("?b", &[B, "(?t :c/word 'foo/bar)"]),
+            ("?b", &[B, "(?t :c/word ?w)", "(?w = 'foo/bar)"]),
+            ("?b", &[B, "(?t :c/word ?w)", "(`foo/bar = ?w)"]),
+        ],
+    ),
+    (
+        "a symbol read as any value",
+        &[
+            ("?b", &[B, "(?t :c/other 'foo/bar)"]),
+            ("?b", &[B, "(?t :c/other ?w)", "(?w = 'foo/bar)"]),
+        ],
+    ),
+    (
+        "a symbol read under `unless`",
+        &[
+            ("?b", &[B, "(unless (?t :c/word 'foo/bar))"]),
+            ("?b", &[B, "(unless (?t :c/word ?w))", "(?w = 'foo/bar)"]),
+        ],
+    ),
+    (
+        "a symbol in a list",
+        &[
+            ("?b", &[B, "(?t :c/other ['foo/bar ?x])"]),
+            ("?b", &[B, "(?t :c/other [?w ?x])", "(?w = 'foo/bar)"]),
         ],
     ),
     (
@@ -169,7 +219,19 @@ const CASES: &[Case] = &[
     ),
     (
         "a number concluded",
-        &[("3", &[B]), ("?v", &[B, "(?v = 3)"])],
+        &[
+            ("3", &[B]),
+            ("?v", &[B, "(?v = 3)"]),
+            ("?v", &[B, "(3 = ?v)"]),
+            ("?v", &[B, "(?v = ?w)", "(?w = 3)"]),
+        ],
+    ),
+    (
+        "a number compared with",
+        &[
+            ("?b", &[B, "(?t :c/n ?n)", "(?n > 3)"]),
+            ("?b", &[B, "(?t :c/n ?n)", "(?n > ?m)", "(?m = 3)"]),
+        ],
     ),
     (
         "a number read",
@@ -189,17 +251,10 @@ const EVERY: &[&str] = &[
     "induce, core",
 ];
 
-/// Every form but `assert`, the one that lifts a number tied in its body.
-const NUMBERS: &[&str] = &["deduce, core", "effect", "induce, core"];
-
-/// What is several rules, by case and form. That an `assert` makes one
-/// already of a number concluded is #1281. A number read is one in every
-/// form, for it is seen through the claim's type however it is written
-/// (#1592).
+/// What is several rules, by case and form.
 const APART: &[(&str, &[&str])] = &[
     ("an order turned", EVERY),
     ("an order of two reads turned", EVERY),
-    ("a number concluded", NUMBERS),
 ];
 
 /// The entity of the rule `text` is, beside [`CLAIMS`].
@@ -228,6 +283,31 @@ fn rule(text: &str) -> Result<String> {
 /// premises at `%`. The row and the map of a rule are among them, and so are
 /// a `concept` and a `rule` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
+    (
+        "a number concluded of a type, in the row and the map",
+        &[
+            ("(rule (deduce (?t :c/n 3)) %)", &[B]),
+            ("(rule (deduce (?t :c/n ?v)) %)", &[B, "(?v = 3)"]),
+            ("(deduce {:when #{%} :assert #{(?t :c/n 3)}})", &[B]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :c/n ?v)}})",
+                &[B, "(?v = 3)"],
+            ),
+        ],
+    ),
+    (
+        "a number written, tied",
+        &[
+            (
+                "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :c/n 3)))",
+                &[B],
+            ),
+            (
+                "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :c/n ?v)))",
+                &[B, "(3 = ?v)"],
+            ),
+        ],
+    ),
     (
         "a record picked by a field",
         &[

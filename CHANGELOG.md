@@ -270,6 +270,12 @@ Why: no value that a peer writes may stop a replica.
 
 #### Compatibility and migration
 
+- **A symbol or a number tied by `=`** (#2796). Nothing is rewritten. A stored rule that
+  holds the `=` keeps its name and answers as before. Written again, the rule is
+  stored under the name of the one with the constant in its place, beside the
+  old one, and both answer alike: uninstall the old one if it is in the way.
+  Only a build of 0.6 before its first tag stored such a rule. An older build
+  reads what this one writes.
 - Nothing is rewritten, and there is nothing to run. A key with no type, or
   one that may be a text, compiles to the same bytes as before.
 
@@ -973,6 +979,37 @@ into its place. A row was lost and nothing said so.
   Rows that hold no list keep their entity.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
+
+### Breaking: a constant tied by `=` is the constant written in its place, a symbol and a number too
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for #2796.
+
+`(?t :task/sort ?s) (?s = 'task/due)` is the same rule as
+`(?t :task/sort 'task/due)`, as it already was for a text, a name, an entity
+and a boolean. A symbol kept its `=`, and so did a number that a map, an
+`induce` or a rule that writes concludes, so one rule written in two ways was
+stored twice.
+
+What this changes for you:
+
+- A rule, a `deduce`, a rule that writes or an `induce` that ties a symbol to a
+  variable is stored under the name of the one with the symbol in its place, by
+  either quote and with either side of the `=` first.
+- `(deduce {:when #{(?t :task/title _) (?n = 3)} :assert #{(?t :task/size ?n)}})`
+  is stored under the name of the one that says `(?t :task/size 3)`, as
+  `(rule (deduce …) …)` was. So is a number compared with or computed with. A
+  number tied to what a condition reads was one rule already.
+- `('task/due = ?s)` is taken. It was refused as no condition, though
+  `("due" = ?s)` was taken.
+- What can never hold is refused where it is written, as for a text: a symbol
+  tied to a variable of another type, `(integer ?s)`, or a variable tied to two
+  symbols. Each was stored and answered nothing.
+- The `=` stays where it says something else: beside a type written on the
+  variable, `(symbol ?s)`, and where the variable is a part of a form after a
+  backtick. It also stays for a symbol that spells a variable, `'?x`.
+
+Why: a rule is one rule however it is written, so that two people who write it
+in different ways store one.
 
 ### Breaking: a `deduce` concludes a relation a concept declares, never an attribute's name in full
 

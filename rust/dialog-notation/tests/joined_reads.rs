@@ -449,7 +449,10 @@ fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
     ] {
         let refused = refusals(document)?;
         assert!(
-            matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            matches!(
+                refused.as_slice(),
+                [Error::Refused(why)] if why.contains("is no natural")
+            ),
             "{document}: {refused:?}"
         );
     }
