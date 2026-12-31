@@ -121,6 +121,95 @@ async fn it_keeps_an_edit_of_a_value_that_was_written_again() -> Result<()> {
     Ok(())
 }
 
+/// The other way round: another device migrated and wrote the value again, and
+/// this one had since changed what the rule reads, and not sent it. The rule's
+/// is still the later.
+#[dialog_common::test]
+async fn it_reads_a_rules_value_that_became_the_later_elsewhere() -> Result<()> {
+    for more in [0, 3] {
+        for (the, is, read) in [
+            (VIEW.0, entity("mine:b"), "the rule's"),
+            (TEXT, text("changed"), "changed"),
+        ] {
+            let two = overruled(more, None).await?;
+            let of = "id:later";
+            two.says(&two.b, the, of, is).await?;
+            let read = rows(&[("id:earlier", "the rule's"), (of, read)]);
+            assert_eq!(shown(&two, &two.b).await?, read, "before, {the}");
+            two.store.migrate(&two.a).await?;
+            two.meet(Way::Pulls).await?;
+            for branch in [&two.a, &two.b] {
+                assert_eq!(shown(&two, branch).await?, read, "{the}, {more}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A reference that a person takes back after the migration and then writes by
+/// hand is as new as that, though the migration had written the same.
+#[dialog_common::test]
+async fn it_dates_a_reference_a_person_wrote_by_itself() -> Result<()> {
+    let two = overruled(0, None).await?;
+    let (session, of) = (&two.store.session, "id:later");
+    two.says(&two.b, VIEW.0, of, entity("mine:b")).await?;
+    two.store.migrate(&two.a).await?;
+    let view = two.store.values(&two.a, VIEW.0, of).await?.remove(0);
+    let (the, at) = (
+        VIEW.0.parse::<dialog_corpus::Relation>()?,
+        of.parse::<Entity>()?,
+    );
+    let (mut back, mut label, mut same) = (Changes::new(), Changes::new(), Changes::new());
+    back.dissociate(the.clone(), at.clone(), view.clone());
+    label.associate(LABEL.parse()?, at.clone(), text("mine"), Cardinality::One);
+    same.associate(the, at, view, Cardinality::One);
+    for changes in [back, label, same] {
+        let saved = two.a.transaction().assert(changes).commit().publish();
+        saved.perform(session).await?;
+    }
+    let read = rows(&[("id:earlier", "the rule's"), (of, "the rule's")]);
+    assert_eq!(shown(&two, &two.a).await?, read, "before");
+    two.meet(Way::Pulls).await?;
+    for branch in [&two.a, &two.b] {
+        assert_eq!(shown(&two, branch).await?, read);
+    }
+    Ok(())
+}
+
+/// A person who takes a value back and writes it again in one commit chose it,
+/// and it stands over what another device did to the earlier one and had not
+/// sent: also a value that the migration had written again just before.
+#[dialog_common::test]
+async fn it_keeps_a_value_that_a_person_wrote_again() -> Result<()> {
+    for (the, of) in [("plain/note", "id:note"), (LABEL, "id:later")] {
+        for edit in [None, Some("other")] {
+            let two = overruled(0, None).await?;
+            if the != LABEL {
+                two.says(&two.a, the, of, text("hand")).await?;
+                two.store.pull(&two.b, &two.a).await?;
+                ran(&two.store, &two.b, &two.wrote).await?;
+            }
+            match edit {
+                Some(other) => two.says(&two.b, the, of, text(other)).await?,
+                None => two.takes(&two.b, the, of, text("hand")).await?,
+            }
+            two.store.migrate(&two.a).await?;
+            let mut again = Changes::new();
+            again.dissociate(the.parse()?, of.parse()?, text("hand"));
+            again.associate(the.parse()?, of.parse()?, text("hand"), Cardinality::One);
+            let saved = two.a.transaction().assert(again).commit().publish();
+            saved.perform(&two.store.session).await?;
+            two.meet(Way::Pulls).await?;
+            for branch in [&two.a, &two.b] {
+                let holds = two.store.values(branch, the, of).await?;
+                assert!(holds.contains(&text("hand")), "{the}, {edit:?}: {holds:?}");
+                assert_eq!(holds.len(), 1 + edit.iter().len(), "{the}: {holds:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// In a relation that holds many values nothing is written again: a read gives
 /// each, so none is overruled, and one that another device removed and did not
 /// send stays removed.

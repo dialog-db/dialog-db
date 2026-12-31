@@ -101,9 +101,9 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::Version;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::tree::rekey::rekey_tree;
+use dialog_corpus::tree::{META_NAME, WRITTEN_AGAIN};
 use dialog_corpus::{
     ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND,
     Relation, Selector, Statement, Update, Value,
@@ -148,11 +148,11 @@ use crate::{
 };
 
 mod carried;
-pub(super) use carried::{Came, Strays, came_since, has_moved, strays};
-use carried::{Held, Names, carried_from, held, settle, wrote_before};
+pub(super) use carried::{Came, Strays, Unsent, came_since, has_moved, strays, unsent};
+use carried::{Held, Names, carried_from, carried_in, held, settle, wrote_before};
 mod overruled;
 pub(super) use overruled::Ages;
-use overruled::{Age, Beside, overruled};
+use overruled::{Age, Moves, overrule, told};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -1289,7 +1289,8 @@ async fn carry_names<Env: MigrateEnv>(
         known.carry(from, to);
     }
     let before = wrote_before(mark, arrived);
-    let settled = Box::pin(settle(&view, mark, (arrived, records), &known, env));
+    let came = carried_in(records, &known);
+    let settled = Box::pin(settle(&view, mark, (arrived, records, &came), &known, env));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
             .claims()
@@ -1308,13 +1309,19 @@ async fn carry_names<Env: MigrateEnv>(
         Ok::<_, CommitError>(facts.map(|fact| (fact, to)).collect::<Vec<_>>())
     });
     // What a rule concludes from these is read ahead, while the cells are.
-    let (tell, told) = oneshot::channel();
+    let (tell, hear) = oneshot::channel();
     let touches = batch.migrating.iter().flat_map(|held| held.touched.iter());
     let touches: BTreeSet<Relation> = touches.map(|(the, _)| the.clone()).collect();
+    let unsent = batch.migrating.as_ref();
+    let unsent = unsent.and_then(|held| held.unsent.as_deref());
+    let moves = Moves {
+        came: &came.dated,
+        unsent,
+    };
     let beside = async {
         // The other side fails where nothing is told.
-        let named = told.await.unwrap_or_default();
-        Beside::ahead(&view, named, env).await
+        let named = async { hear.await.unwrap_or_default() };
+        moves.ahead(&view, named, env).await
     };
     let cells = async {
         let named: Vec<_> = try_join_all(named).await?.into_iter().flatten().collect();
@@ -1352,11 +1359,17 @@ async fn carry_names<Env: MigrateEnv>(
     drop(before);
     // What an application carried, or this does, by the age it stands for.
     let mut ages = Ages::default();
-    for (fact, age) in dated.into_iter().flatten().chain(settled.dated) {
+    for came in &came.dated {
+        ages.stands(came);
+    }
+    for (fact, age) in dated.into_iter().flatten() {
         ages.date(&fact, age);
     }
     let mut writes = Changes::new();
+    let mut done = BTreeSet::new();
+    let mut again = Vec::new();
     for fact in settled.withdrawn {
+        done.insert(told(&fact));
         Said(fact).retract(&mut writes);
     }
     for (fact, since) in settled.again {
@@ -1365,7 +1378,7 @@ async fn carry_names<Env: MigrateEnv>(
             if let Some(since) = since {
                 ages.date(&fact, since);
             }
-            write_again(fact, &mut writes);
+            again.push(fact);
         }
     }
     for (fact, to, since) in standing.into_iter().flatten() {
@@ -1377,12 +1390,20 @@ async fn carry_names<Env: MigrateEnv>(
         if let Some(since) = since {
             ages.date(&named, since);
         }
+        done.extend([told(&fact), told(&named)]);
         Said(fact).retract(&mut writes);
         Said(named).assert(&mut writes);
     }
-    let again = overruled(&view, &writes, ages, beside, env);
-    for fact in Box::pin(again).await? {
+    let again = overrule(&view, &writes, again, ages, beside, done, env);
+    let again = Box::pin(again).await?;
+    let any = !again.is_empty();
+    for fact in again {
         write_again(fact, &mut writes);
+    }
+    if any {
+        let the = WRITTEN_AGAIN.parse()?;
+        let of = "dialog:migration".parse()?;
+        writes.record(the, of, Value::Boolean(true), Cardinality::Many);
     }
     let transaction = batch.transaction().assert(writes);
     Box::pin(transaction.commit().perform(env)).await
@@ -1469,8 +1490,8 @@ impl Statement for Said {
 }
 
 /// Write a stored `fact` again. It is taken back first, so the record of it
-/// names the claims it stands for, and another device can tell it from one that
-/// a person chose.
+/// names the claims it stands for. The commit says beside it that a migration
+/// did ([`WRITTEN_AGAIN`]): a person may write the same.
 fn write_again(fact: Fact, writes: &mut Changes) {
     Said(fact.clone()).retract(writes);
     Said(fact).assert(writes);

@@ -453,31 +453,27 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
 /// name: in few cells, and in many.
 const CONCLUDES: [[usize; 2]; 2] = [[2, 5], [7, 8]];
 
-/// The same where another device had moved the space, and this one has nothing of
-/// its own to move, or a reference it was given while it was away.
-const RETURNS: [[usize; 2]; 2] = [[3, 2], [4, 7]];
+/// The most a device waits that held the space on 0.5.0 and pulled it once
+/// another had moved it, where it has nothing of its own, a note, or a reference
+/// by its earlier name: what it waited before anything was read for this.
+const RETURNS: [[usize; 3]; 2] = [[2, 2, 2], [6, 5, 6]];
 
 /// The name of what the reference names, before a migration and after it.
 const NAMED: (&str, &str) = ("page:old", "page:new");
 
-/// Share the space `packed` holds, `moved` by a device or not, with `cells` in
-/// which a person stored a label over that of a rule, which concludes it from a
-/// reference by the name `named`. The device that has it holds none of its
+/// Share the space `packed` holds, with `cells` in which a person stored a label over that of a rule, which concludes it from a
+/// reference by its earlier name. The device that has it holds none of its
 /// blocks, and its rules last ran on 0.5.0.
-async fn labelled(packed: &[u8], moved: bool, cells: usize, named: &str) -> Result<Joined> {
+async fn labelled(packed: &[u8], cells: usize) -> Result<Joined> {
     let first = Joined::open(packed).await?;
     let (branch, env) = (&first.branch, &first.env);
     let then = branch.revision().expect("a head").format;
-    if moved {
-        branch.migrate().perform(env).await?;
-        branch.refresh(env).await?;
-    }
     let mut library = Changes::new();
     dialog_query::Statement::assert(labels()?, &mut library);
     let (mut said, mut hand) = (Changes::new(), Changes::new());
     for at in 0..cells {
         let (one, of) = (Cardinality::One, cell(at)?);
-        said.associate(VIEW.0.parse()?, of.clone(), entity(named), one);
+        said.associate(VIEW.0.parse()?, of.clone(), entity(NAMED.0), one);
         said.associate(TEXT.parse()?, of.clone(), text("the rule's"), one);
         hand.associate(LABEL.parse()?, of, text("hand"), one);
     }
@@ -555,7 +551,7 @@ async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Resul
     for ((rules, packed), most) in SHARED.into_iter().zip(CONCLUDES) {
         for (cells, most) in [30, 300].into_iter().zip(most) {
             for order in [Order::Together, Order::LastFirstAlone] {
-                let device = labelled(packed, false, cells, NAMED.0).await?;
+                let device = labelled(packed, cells).await?;
                 let waits = renames(&device, order).await?;
                 println!("{rules} rules, {cells} cells, {order:?}: {waits:?}");
                 assert!(
@@ -568,24 +564,40 @@ async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Resul
     Ok(())
 }
 
-/// A device that opens a space another one moved finds no earlier name there, and
-/// asks nothing of its rules. One that was away with an edit of its own asks.
+/// The device that moved the space settled all it knew. One that pulls it asks
+/// the rules only about what it had not sent, and waits no more often for that.
 #[dialog_common::test]
-async fn it_asks_the_rules_of_a_moved_space_only_for_an_edit_of_its_own() -> Result<()> {
+async fn it_asks_the_rules_only_of_what_a_device_had_not_sent() -> Result<()> {
     for ((rules, packed), most) in SHARED.into_iter().zip(RETURNS) {
-        for (edits, most) in [false, true].into_iter().zip(most) {
-            let device = labelled(packed, true, 30, NAMED.1).await?;
-            if edits {
-                let (branch, env) = (&device.branch, &device.env);
-                let mut mine = Changes::new();
-                let (the, was) = (VIEW.0.parse()?, entity(NAMED.0));
-                mine.associate(the, cell(1)?, was, Cardinality::One);
+        for (edit, most) in ["nothing", "a note", "a view"].into_iter().zip(most) {
+            let device = labelled(packed, 30).await?;
+            let (branch, env) = (&device.branch, &device.env);
+            let mark = branch.induction_cell();
+            mark.resolve().perform(env).await?;
+            let mark = mark.content().expect("a mark");
+            let mover = Joined::again_as(device.shared.path(), 88).await?;
+            ran_at(&mover.branch, mark, &mover.env).await?;
+            renames(&mover, Order::Together).await?;
+            mover.branch.refresh(&mover.env).await?;
+            mover.branch.push().perform(&mover.env).await?;
+
+            let mut mine = Changes::new();
+            let (note, view) = ("plain/note".parse()?, VIEW.0.parse()?);
+            match edit {
+                "nothing" => {}
+                "a note" => mine.associate(note, cell(1)?, text("mine"), Cardinality::One),
+                _ => mine.associate(view, cell(1)?, entity(NAMED.0), Cardinality::One),
+            }
+            if edit != "nothing" {
                 arrive(branch, env, mine).await?;
                 branch.refresh(env).await?;
             }
+            let pull = branch.pull(Download::MinimalRanges);
+            pull.perform(env).await?;
+            branch.refresh(env).await?;
             let waits = renames(&device, Order::LastFirstAlone).await?;
-            println!("{rules} rules, {edits}: {waits:?}");
-            assert!(waits.len() <= most, "{rules}, {edits}: {waits:?}");
+            println!("{rules} rules, {edit}: {waits:?}");
+            assert!(waits.len() <= most, "{rules} rules, {edit}: {waits:?}");
         }
     }
     Ok(())

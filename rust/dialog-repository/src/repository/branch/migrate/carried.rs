@@ -35,23 +35,26 @@ use std::sync::Arc;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::history::{Claim, Context, History as _, Origin, Record, Version};
+use dialog_corpus::history::{
+    Claim, Context, Edition, History as _, HistorySelector, Origin, Record, TreeHistory, Version,
+};
 use dialog_corpus::merge::history_scope;
-use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::tree::is_reserved;
+use dialog_corpus::tree::{META_NAME, WRITTEN_AGAIN};
 use dialog_corpus::{
     DialogCorpusError, Entity, Fact, FactView, Instruction, Relation, Selector, State, Value,
     history_key_version,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{Change, Prefetch};
-use futures_util::future::{try_join, try_join_all};
+use futures_util::future::{join, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use super::overruled::Age;
 use super::{MigrateEnv, holds_many};
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::branch::Branch;
 use crate::repository::branch::context::full_context;
 use crate::repository::branch::upgrade::{concepts_of, moved_to};
 use crate::repository::snapshot::Snapshot;
@@ -75,9 +78,6 @@ pub(super) struct Settled {
     pub(super) withdrawn: Vec<Fact>,
     /// The values written again, each with how new it is by what it stands for.
     pub(super) again: Vec<(Fact, Option<Age>)>,
-    /// What another device's migration carried or wrote again, each with how new
-    /// it is by what it stands for.
-    pub(super) dated: Vec<(Fact, Age)>,
 }
 
 /// What was called one thing, and is called another now. One name may have
@@ -149,7 +149,7 @@ impl Names {
 pub(super) async fn settle<Env: MigrateEnv>(
     view: &Snapshot,
     mark: Option<&Revision>,
-    (arrived, records): (&[Instruction], &[Came]),
+    (arrived, records, Carried { again, .. }): (&[Instruction], &[Came], &Carried),
     names: &Names,
     env: &Env,
 ) -> Result<Settled, CommitError> {
@@ -165,15 +165,11 @@ pub(super) async fn settle<Env: MigrateEnv>(
         Box::pin(covered(view, records, names, env)).await
     };
     let came: BTreeSet<Cell> = came(arrived, names);
-    let Carried { dated, again } = carried_in(records, names);
     let covered = edits.await?;
     let cells = came.iter().chain(covered.keys()).chain(again.keys());
     let cells: BTreeSet<Cell> = cells.cloned().collect();
     if cells.is_empty() {
-        return Ok(Settled {
-            dated,
-            ..Settled::default()
-        });
+        return Ok(Settled::default());
     }
 
     let before = Snapshot::new(view.subject(), mark.clone())?;
@@ -227,10 +223,7 @@ pub(super) async fn settle<Env: MigrateEnv>(
         }
         Ok::<_, CommitError>(settled)
     });
-    let mut all = Settled {
-        dated,
-        ..Settled::default()
-    };
+    let mut all = Settled::default();
     for settled in try_join_all(settled).await? {
         all.withdrawn.extend(settled.withdrawn);
         all.again.extend(settled.again);
@@ -285,12 +278,21 @@ pub(crate) struct Came {
 
 /// What the migrations of other devices wrote, by the history that came.
 #[derive(Default)]
-struct Carried {
-    /// Each fact they carried or wrote again, with the age it stands for.
-    dated: Vec<(Fact, Age)>,
+pub(super) struct Carried {
+    /// Each fact they carried or wrote again.
+    pub(super) dated: Vec<Dated>,
     /// Each value they wrote again, by its cell: the commit that did, and the
     /// claims it was written over.
     again: BTreeMap<Cell, Vec<Written>>,
+}
+
+/// A fact that a migration wrote, how new its claim is, and the age of what that
+/// stands for. The same fact at another age is a person's.
+#[derive(Clone)]
+pub(super) struct Dated {
+    pub(super) fact: Fact,
+    pub(super) at: Age,
+    pub(super) since: Age,
 }
 
 /// A value, the commit that wrote it again, and the claims it had before.
@@ -298,8 +300,19 @@ type Written = (Value, Version, Vec<Version>);
 
 /// Find in `records` what was carried by `names`, and what the commits that did
 /// wrote again.
-fn carried_in(records: &[Came], names: &Names) -> Carried {
+pub(super) fn carried_in(records: &[Came], names: &Names) -> Carried {
     let mut commits: BTreeMap<Version, (BTreeMap<Cell, Vec<&Claim>>, Vec<_>)> = BTreeMap::new();
+    // A person may take a value back and write it in one commit as well. Theirs
+    // does not say that a migration did, and cannot.
+    let says = |came: &&Came| {
+        let written = matches!(came.record, Record::Assert(_));
+        written && came.record.claim().the.as_str() == WRITTEN_AGAIN
+    };
+    let ours: BTreeSet<Version> = records
+        .iter()
+        .filter(says)
+        .map(|came| came.version)
+        .collect();
     for Came {
         version,
         record,
@@ -316,7 +329,7 @@ fn carried_in(records: &[Came], names: &Names) -> Carried {
                 let cell = (claim.the.clone(), claim.of.clone());
                 withdrawn.entry(cell).or_default().push(claim);
             }
-            Record::Assert(_) => written.push((claim, *again)),
+            Record::Assert(_) => written.push((claim, *again && ours.contains(version))),
         }
     }
     let mut carried = Carried::default();
@@ -337,14 +350,17 @@ fn carried_in(records: &[Came], names: &Names) -> Carried {
             });
             let from = from.flat_map(|was| was.cause.versions()).copied();
             let from: Vec<Version> = from.collect();
-            if let Some(age) = standing(&from) {
-                carried.dated.push((fact, age));
-            } else if let Some(age) = standing(claim.cause.versions())
+            let Some(at) = standing(from_ref(&version)) else {
+                continue;
+            };
+            if let Some(since) = standing(&from) {
+                carried.dated.push(Dated { fact, at, since });
+            } else if let Some(since) = standing(claim.cause.versions())
                 && again
             {
                 let held = carried.again.entry(cell).or_default();
                 held.push((fact.is.clone(), version, claim.cause.versions().to_vec()));
-                carried.dated.push((fact, age));
+                carried.dated.push(Dated { fact, at, since });
             }
         }
     }
@@ -457,6 +473,66 @@ pub(in crate::repository::branch) async fn came_since(
     });
     let records = try_join_all(records).await?;
     Ok(records.into_iter().flatten().collect())
+}
+
+/// A write that whoever wrote what came last had not seen: the commit, and the
+/// cell it wrote.
+pub(crate) type Unsent = (Version, Relation, Entity);
+
+/// What `tip`, the head of `branch`, holds that whoever wrote what came last had
+/// not seen: nothing where this device took their head as it came, and what it
+/// had not sent where it `merged` that into its own.
+///
+/// `None` where what they had seen is not remembered from the merge, which only
+/// costs a migration more to ask.
+pub(in crate::repository::branch) async fn unsent(
+    branch: &Branch,
+    tip: &Revision,
+    merged: Option<Origin>,
+    store: &dyn TreeEnv,
+) -> Result<Option<Vec<Unsent>>, CommitError> {
+    let Some(own) = merged else {
+        return Ok(Some(Vec::new()));
+    };
+    let subject = branch.subject();
+    let root = tip.tree.hash();
+    let history = TreeHistory::from_root(subject, root, store).with_record_cache(branch.records());
+    let contexts = branch.contexts();
+    let Some(record) = history.revision_record(&tip.version()).await? else {
+        return Ok(None);
+    };
+    let (ours, theirs): (Vec<Version>, Vec<Version>) = record
+        .parents
+        .iter()
+        .partition(|parent| parent.origin == own);
+    let ([_], [theirs]) = (&ours[..], &theirs[..]) else {
+        return Ok(None);
+    };
+    let head = tip.version();
+    let known = join(contexts.cached(&head), contexts.cached(theirs));
+    let (Some(all), Some(theirs)) = known.await else {
+        return Ok(None);
+    };
+    let spans = all.iter().filter_map(|(origin, held)| {
+        let seen = theirs.get(origin).map(|seen| seen.edition);
+        let first = seen.map_or(Edition::new(0), |seen| seen.successor());
+        let first = Version::new(*origin, first);
+        (first.edition <= held.edition).then(|| (first, Version::new(*origin, held.edition)))
+    });
+    let history = &history;
+    let writes = spans.map(async |(first, last)| {
+        let records = history.select(HistorySelector::Between(first, last));
+        let writes = records.map_ok(|(version, record)| {
+            let claim = record.claim();
+            (version, claim.the.clone(), claim.of.clone())
+        });
+        writes.try_collect::<Vec<Unsent>>().await
+    });
+    match try_join_all(writes).await {
+        Ok(writes) => Ok(Some(writes.into_iter().flatten().collect())),
+        Err(error) if unreadable_content(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// What the head `mark`, which `before` reads, had seen.
@@ -782,7 +858,7 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
 }
 
 /// A value to tell it from others by.
-fn value(is: &Value) -> (u8, Vec<u8>) {
+pub(super) fn value(is: &Value) -> (u8, Vec<u8>) {
     (is.data_type().into(), is.to_bytes())
 }
 

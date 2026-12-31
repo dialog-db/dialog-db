@@ -35,6 +35,9 @@ pub enum HistorySelector {
     All,
     /// Every claim recorded by the revision identified by this version.
     At(Version),
+    /// Every claim recorded by the revisions of one origin, from the first of
+    /// these versions to the second, both included.
+    Between(Version, Version),
 }
 
 impl From<Version> for HistorySelector {
@@ -195,6 +198,11 @@ where
             }
             HistorySelector::At(version) => {
                 let (min, max) = history_version_range(&version);
+                (Bound::Included(min), Bound::Excluded(max))
+            }
+            HistorySelector::Between(first, last) => {
+                let (min, _) = history_version_range(&first);
+                let (_, max) = history_version_range(&last);
                 (Bound::Included(min), Bound::Excluded(max))
             }
         };

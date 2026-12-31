@@ -47,7 +47,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
     Alone, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
-use crate::repository::branch::migrate::{Came, came_since, has_moved};
+use crate::repository::branch::migrate::{Came, Unsent, came_since, has_moved, unsent};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
@@ -102,7 +102,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
@@ -260,6 +260,9 @@ pub(crate) struct Migrating {
     /// then what it wrote before may be unknown to whoever wrote that. A head
     /// it took as it came knows all of it.
     pub(crate) merged: Option<Origin>,
+    /// What this device had written, or had from others, that whoever wrote
+    /// what came last had not seen. `None` where that is not known.
+    pub(crate) unsent: Option<Vec<Unsent>>,
     /// The rules that came since they did and that never ran here.
     pub(crate) unrun: Replacing,
     /// The cells the links wrote.
@@ -334,7 +337,8 @@ impl TransactionBatch {
         };
         let nothing = Changes::new();
         let arrived = arrivals(&view, reads, &nothing, true, env);
-        let (arrived, records) = try_join(arrived, records).await?;
+        let unsent = unsent(branch, &tip, merged, erased(env));
+        let (arrived, records, unsent) = try_join3(arrived, records, unsent).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the
         // process ends before the mark says so.
@@ -385,6 +389,7 @@ impl TransactionBatch {
                 mark,
                 records,
                 merged,
+                unsent,
                 arrived: arrived
                     .rows
                     .into_iter()

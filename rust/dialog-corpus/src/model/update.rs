@@ -635,6 +635,11 @@ impl Standing {
         }
     }
 
+    /// Whether what it is newest by is a claim at `version`.
+    pub fn is_of(&self, version: (Edition, [u8; 32])) -> bool {
+        self.version == Self::new(Some(version)).version
+    }
+
     /// Whether the claim carries a version: a commit has landed it.
     pub fn is_versioned(&self) -> bool {
         self.version != UNVERSIONED
