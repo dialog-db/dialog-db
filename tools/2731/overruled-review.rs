@@ -341,3 +341,22 @@ async fn o4_small() -> Result<()> {
     }
     Ok(())
 }
+
+/// `o5`: the newest a rule reads came from a person on a third device, who saw no
+/// value of the rule's.
+#[dialog_common::test]
+async fn o5_small() -> Result<()> {
+    for more in 0..4 {
+        let mut world = World::open(3).await?;
+        for turn in 0..more { let is = text(&format!("note {turn}")); world.change(0, vec![("plain/note", [is.clone(), is])], vec![]).await?; }
+        world.moves(0).await?;
+        let mine = entity("mine:2");
+        world.change(2, vec![(VIEW.0, [mine.clone(), mine])], vec![]).await?;
+        world.change(1, vec![("plain/note", [text("n"), text("n")])], vec![]).await?;
+        world.change(1, vec![(TEXT, [text("later"), text("later")])], vec![]).await?;
+        world.change(1, vec![], vec![VIEW.0]).await?;
+        for _ in 0..3 { for at in [1, 0, 2] { world.sync(at).await?; } }
+        println!("O5 {more}: {:?}", shown(&world.two, world.at(2)).await?);
+    }
+    Ok(())
+}

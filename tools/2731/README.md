@@ -24,3 +24,12 @@ row as the newest over all its claims, and `REVIEW_NONE=1` takes what a device h
 - `o3` (`REVIEW_CALL=1`): a label saved again loses to the rule's. `REVIEW_CURE=1` shows it right.
 - `o4` (`REVIEW_CALL=1`): an older label is read over a later label, text or view of a device that has moved.
 - `o1` ran seeds 3000 to 3499. `REVIEW_AFFIRM=1` adds a step that takes a value back and writes it again.
+
+## At 89edb583e
+
+`hooks-89edb583e.patch` goes on 89edb583e. There `REVIEW_CURE=1` is another one: `read_at` in `migrate/overruled.rs` also
+looks for the claim a rule's answer is as new as in the records that came.
+
+- `o5` (`REVIEW_CALL=1`), three devices: what a rule reads was last changed by a person on a second device, who did not
+  read the rule's value. The third migrates and reads the older label. `REVIEW_CURE=1` shows it right.
+- `o1` ran seeds 3000 to 3499 and 6000 to 6499.
