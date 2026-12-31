@@ -1,0 +1,102 @@
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index 4f01f5cc..5203785a 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -334,9 +334,20 @@ impl<'a> BranchReference<'a> {
+         let branch = &state.branch;
+         trial::admitted(self.reactor().libraries(), branch.of())?;
+         if tonk_account::peer::upstream(branch).is_some() && !state.moves_alone() {
+-            match self.pull(Download::QueriedRanges).perform(env).await {
+-                Ok(_) => {}
+-                Err(error) => moving::waits(branch, error)?,
++            let mut attempt = 1;
++            loop {
++                match self.pull(Download::QueriedRanges).perform(env).await {
++                    Ok(_) => break,
++                    // Something else that has the branch open moved its head,
++                    // as signing in does. No server is waited for.
++                    Err(error) if attempt < moving::ATTEMPTS && moving::is_overtaken(&error) => {
++                        attempt += 1;
++                        branch.refresh(env).await.map_err(|error| {
++                            ReactorError::unopened(branch.of().as_ref(), branch.name(), error)
++                        })?;
++                    }
++                    Err(error) => break moving::waits(branch, error)?,
++                }
+             }
+         }
+         let _transacting = state.transactor().lock().await;
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index 5d0f4033..a196cad3 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -15,7 +15,7 @@ use dialog_capability::access::AuthorizeError;
+ use dialog_common::{ConditionalSend, ConditionalSync};
+ use dialog_corpus::{DialogCorpusError, Entity, Fact, Instruction, Relation, Selector, Value};
+ use dialog_notation::Analyzer;
+-use dialog_repository::{Branch, CommitError, Download};
++use dialog_repository::{Branch, CommitError, Download, PublishError, PullError};
+ use futures_util::StreamExt as _;
+ use tonk_migration::{
+     Install, Library, MigrationError, Report, Standing, migrate, needed, standing,
+@@ -151,7 +151,16 @@ fn failed(error: impl std::fmt::Display) -> ReactorError {
+ 
+ /// How often a move begins again over what another writer published while it
+ /// ran.
+-const ATTEMPTS: usize = 4;
++pub(crate) const ATTEMPTS: usize = 4;
++
++/// Whether a pull failed with `error` for the branch's head moved in its store
++/// since the branch read it. Once refreshed, the branch can pull.
++pub(crate) fn is_overtaken(error: &ReactorError) -> bool {
++    matches!(
++        error,
++        ReactorError::Pull(PullError::Publish(PublishError::VersionMismatch { .. }))
++    )
++}
+ 
+ /// Move `branch`, if it has to be, with the libraries read from `libraries`.
+ /// Nothing is pulled: see [`catch_up`].
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 1daee3a1..d2291030 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -456,6 +456,38 @@ async fn it_pulls_before_it_moves() -> Result<()> {
+     Ok(())
+ }
+ 
++/// Something else that has the same branch open, as a sign-in has, moves its
++/// head after the reactor opened it. The pull before the move takes up the head
++/// that stands now, and the branch isn't kept waiting for a server that
++/// answered.
++#[tokio::test]
++async fn it_takes_up_a_head_that_moved_since_the_branch_was_opened() -> Result<()> {
++    let garden = Garden::open().await?;
++    let device = garden.branch("device").await?;
++    let before = garden.branch(BEFORE).await?.revision().context("a head")?;
++    device.reset(before).perform(&garden.session).await?;
++    let main = garden.branch("main").await?;
++    device.set_upstream(&main).perform(&garden.session).await?;
++    let names = "xyz.pets.pet/name";
++    let late = garden.facts(&main, names).await?;
++
++    let reactor = garden.reactor().await?;
++    let opened = reactor.repository("garden").branch("device");
++    let held = opened.acquire(&garden.session).await?;
++    let elsewhere = Garden::opened(garden.root.clone()).await?;
++    let other = elsewhere.reactor().await?;
++    let other = other.repository("garden").branch("device");
++    assert!(other.migrate_once(&elsewhere.session).await?.is_some());
++    let moved = other.acquire(&elsewhere.session).await?;
++    let moved = moved.handle().revision();
++    assert_ne!(held.handle().revision(), moved);
++
++    opened.migrate_once(&garden.session).await?;
++    assert_eq!(held.handle().revision(), moved);
++    assert_eq!(garden.facts(held.handle(), names).await?, late);
++    Ok(())
++}
++
+ /// With its server out of reach a space is not moved: it says so, to who
+ /// opens it and to who saves, and it stays byte for byte what 0.5 stored, a
+ /// change not sent yet among it. It reads all the while.
