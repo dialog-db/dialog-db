@@ -1904,6 +1904,41 @@ and two releases side by side would disagree. Types there come later.
 
 - Nothing is rewritten. A stored rule with such a type runs on without asking it.
 
+### A view passes another view's markup on as its own
+
+[#2735](https://github.com/dialog-db/dialog-db/pull/2735), for [#2545](https://github.com/dialog-db/dialog-db/issues/2545).
+
+```clj
+(view/html (?tab :hub/account ?view)
+  (?tab :tab/path "account")
+  (?tab :hub/view ?view))
+```
+
+`:hub/view` is another view, and `:hub/account` is now its markup wherever the
+other conditions hold. This was refused with `Error::Unmarked`, and the markup
+had to be placed in an element, `(?view = [:main ?hub])`.
+
+What this changes for you:
+
+- `(?tab :hub/view ?view)` and `(?tab :hub/view {:html ?view})` both read the
+  view that is passed on.
+- What no rule concludes as markup is still refused there, with
+  `Error::Unmarked`, whose message now names this way too, and so is a
+  variable that two views are read into: a view passes on exactly one.
+- A view that comes, through the views it reads, to read itself is refused
+  where it is written, with `ShapeError::Recursive`, also where the others are
+  stored already: none of them would have markup. Where two replicas close such
+  a ring between them, both views stay accepted, and one is drawn as it was
+  before.
+
+Why: one page at several addresses is one view and a page for each, and the
+element around it was there only to satisfy the check.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no encoding is new: the view is stored as a rule
+that reads `{:html ?view}` and deduces the same.
+
 ### Breaking: a list of rows inside a list stays a list
 
 [#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
