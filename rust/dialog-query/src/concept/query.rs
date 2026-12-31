@@ -6478,3 +6478,12 @@ mod tests {
         }
     }
 }
+
+/// Scratch.
+pub static ZB_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch.
+pub static ZB_FAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch.
+pub static ZB_NEARS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Scratch: how low the thresholds are.
+pub static ZB_LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

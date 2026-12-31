@@ -3141,7 +3141,7 @@ where
     let room = Room::default();
     // Which rules that make values are left out follows from what each may
     // hold ([`settle`]), so those are read one after another.
-    let mut together = making.is_empty().then(Together::default);
+    let mut together = (making.is_empty() && !super::ZB_FAR.load(std::sync::atomic::Ordering::SeqCst)).then(Together::default);
     loop {
         let more = table.advance();
         rounds += 1;
@@ -3198,7 +3198,7 @@ where
             let beside = rules.read(members, table, limit, (&mut stages, &room), env, descent);
             read = beside.await.map_err(|error| named(error, root, rounds))?;
         }
-        for member in members.values() {
+        for member in walked(members) {
             let node = ProgramAnalysis::node(&member.descriptor);
             for (at, split) in member.rules.iter().enumerate() {
                 if split.occurrences.is_empty() {
@@ -3269,6 +3269,13 @@ where
     Ok(())
 }
 
+/// Scratch.
+fn walked(members: &BTreeMap<Entity, Member>) -> Vec<&Member> {
+    let mut all: Vec<_> = members.values().collect();
+    if std::env::var("ZORDER").is_ok_and(|it| it == "down") { all.reverse(); }
+    all
+}
+
 /// A rule's occurrence that reads what a round changed: the member the rule is
 /// of, its place among the member's, and the occurrence's among the rule's.
 type Occurrence = (Entity, usize, usize);
@@ -3303,7 +3310,7 @@ impl Together {
     {
         let mut fired: Vec<(&Member, &SplitRule, Occurrence)> = Vec::new();
         let mut changed = 0;
-        for member in members.values() {
+        for member in walked(members) {
             for (at, split) in member.rules.iter().enumerate() {
                 for (index, read) in split.reads.iter().enumerate() {
                     let rows = table.delta_found(read, &split.layers[index]).len();
