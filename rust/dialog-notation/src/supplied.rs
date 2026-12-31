@@ -455,7 +455,6 @@ fn word(error: &Error) -> &str {
         Error::Supplants(..) => "supplants",
         Error::Overlapping(..) => "overlapping",
         Error::ClaimlessConcept(..) => "undeclared-conclusion",
-        Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
         Error::Uninstalls(..) => "uninstalls",
         Error::NotInstalled(..) => "not-installed",

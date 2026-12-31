@@ -350,8 +350,8 @@ fn no_rule_approves_two_rules() -> Result<()> {
 }
 
 /// A text says of its rules what applying it stores: an approval in a set
-/// counts, one into a session layer does not, and of an approval and its
-/// retraction the last stands.
+/// counts, one into a session layer does not, and one the text retracts as well
+/// stands, in either order.
 #[dialog_common::test]
 async fn a_text_approves_what_applying_it_stores() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -364,7 +364,7 @@ async fn a_text_approves_what_applying_it_stores() -> Result<()> {
         (format!("(assert {memory})"), 0),
         (format!("(assert #{{{fact}}})"), 0),
         (format!("(assert {session})"), 1),
-        (format!("(assert {fact}) (retract {fact})"), 1),
+        (format!("(assert {fact}) (retract {fact})"), 0),
         (format!("(retract {fact}) (assert {fact})"), 0),
     ] {
         let analyzer = Analyzer::new()?;

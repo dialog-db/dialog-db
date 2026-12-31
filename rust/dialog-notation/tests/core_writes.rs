@@ -349,94 +349,58 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
     Ok(())
 }
 
-/// Of several commands sent to one entity the last is the one that holds,
-/// so one written again after another is invoked again, however it is
-/// written. A command of the entity its payload derives is one invocation
-/// however often it is written in a row, and
-/// `it_keeps_the_last_of_several_commands_to_a_derived_entity` has it with
-/// another between.
+/// A command sent to one entity is one invocation however often a text writes
+/// it and however it is written, one that names no entity and derives the same
+/// among them; two that say different things to one entity are refused, as the
+/// text says neither is the later.
 #[dialog_common::test]
-async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
-    const HEAR: &str =
-        "(concept :n/say :the xyz.n/say :as text) (concept :n/heard :the xyz.n/heard :as text)
-        (rule (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
-    type Spelled = fn(&str) -> String;
-    let spellings: [Spelled; 3] = [
-        |text| format!(r#"(assert (t:1 :n/say! "{text}"))"#),
-        |text| format!(r#"(assert (t:1 :n/say "{text}" :in :channel))"#),
-        |text| format!(r#"(induce {{:assert #{{(t:1 :n/say! "{text}")}}}})"#),
-    ];
-    for spelled in spellings {
-        for (sent, heard) in [
-            (&["a", "b", "a"][..], "a"),
-            (&["a", "b"], "b"),
-            (&["b", "a", "b", "b"], "b"),
-        ] {
-            let mut notebook = Notebook::open().await?;
-            notebook.submit(HEAR).await?;
-            let text: String = sent.iter().map(|text| spelled(text)).collect();
-            let (_, said) = notebook.submit(&text).await?;
-            assert!(said.is_empty(), "{text}: {said:?}");
-            assert_eq!(
-                rows(&mut notebook, "(select (?t :n/heard* ?x))").await?,
-                [format!(r#"(t:1 :n/heard* "{heard}")"#)],
-                "{text}"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// The entity a command derives from its payload is one an author can write
-/// out and invoke another command on. Of several the last still holds, so
-/// the first written again after another is invoked again (#1278), and one
-/// written twice in a row is one invocation.
-#[dialog_common::test]
-async fn it_keeps_the_last_of_several_commands_to_a_derived_entity() -> Result<()> {
+async fn it_takes_one_command_to_one_entity() -> Result<()> {
     const HEAR: &str =
         "(concept :n/say :the xyz.n/say :as text) (concept :n/heard :the xyz.n/heard :as text)
         (concept :n/all :the xyz.n :as {text text})
-        (rule (?t :n/say! ?x) @name :n/h (assert (?t :n/heard ?x)))";
+        (rule (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(HEAR).await?;
     notebook.submit(r#"(:n/say! "a")"#).await?;
-    let heard = rows(&mut notebook, "(select (?t :n/heard ?x))").await?;
+    let heard = rows(&mut notebook, "(select (?t :n/heard* ?x))").await?;
     let derived = heard
         .first()
         .and_then(|row| row.strip_prefix('(')?.split(' ').next())
         .ok_or_else(|| anyhow::anyhow!("no command was received: {heard:?}"))?;
-    // `a` derives the entity, written with no entity and with it written
-    // out. `b` is another command to that entity, in each way one writes
-    // the attribute: its relation, an `induce`, and a key of a collection
-    // over the attributes of its domain.
-    let bare = r#"(:n/say! "a")"#.to_string();
     let to = |text: &str| format!(r#"(assert ({derived} :n/say! "{text}"))"#);
+    let into = |text: &str| format!(r#"(assert ({derived} :n/say "{text}" :in :channel))"#);
     let induced = |text: &str| format!(r#"(induce {{:assert #{{({derived} :n/say! "{text}")}}}})"#);
+    let bare = r#"(:n/say! "a")"#.to_string();
     let keyed = format!(r#"(assert ({derived} :n/all! {{"say" "b"}}))"#);
-    for (invoked, heard, steps) in [
-        (vec![bare.clone(), keyed.clone(), bare.clone()], "a", 3),
-        (vec![to("a"), keyed.clone(), to("a"), to("a")], "a", 3),
-        (vec![to("a"), keyed], "b", 2),
-        (vec![to("a"), to("b"), to("a")], "a", 3),
-        (vec![bare.clone(), to("b"), bare.clone()], "a", 3),
-        (vec![bare.clone(), to("b"), to("a"), bare.clone()], "a", 3),
-        (vec![to("a"), induced("b"), bare.clone()], "a", 3),
-        (vec![to("a"), to("b"), to("a"), to("b")], "b", 4),
-        (vec![to("a"), to("b")], "b", 2),
-        (vec![bare.clone(), to("a"), bare.clone()], "a", 1),
+    for (sent, taken) in [
+        (vec![bare.clone(), to("a"), bare.clone()], true),
+        (vec![to("a"), into("a"), induced("a")], true),
+        (vec![to("a"), to("b")], false),
+        (vec![to("b"), bare.clone()], false),
+        (vec![to("a"), into("b")], false),
+        (vec![to("a"), induced("b"), bare.clone()], false),
+        (vec![bare.clone(), keyed.clone(), bare.clone()], false),
+        (vec![keyed, to("a")], false),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(HEAR).await?;
-        let text = invoked.join(" ");
-        let checked = notebook.check(&text);
-        assert_eq!(checked.steps().len(), steps, "{text}");
-        let (_, said) = notebook.submit(&text).await?;
-        assert!(said.is_empty(), "{text}: {said:?}");
-        assert_eq!(
-            rows(&mut notebook, "(select (?t :n/heard ?x))").await?,
-            [format!(r#"({derived} :n/heard "{heard}")"#)],
-            "{text}"
-        );
+        let text = sent.join(" ");
+        let submitted = notebook.submit(&text).await;
+        let heard = rows(&mut notebook, "(select (?t :n/heard* ?x))").await?;
+        match submitted {
+            Ok((_, said)) => {
+                assert!(taken && said.is_empty(), "{text}: {said:?}");
+                assert_eq!(heard, [format!(r#"({derived} :n/heard* "a")"#)], "{text}");
+            }
+            Err(refused) => {
+                assert!(
+                    !taken
+                        && matches!(refused.downcast_ref::<Error>(), Some(Error::TwoWritten(..))),
+                    "{text}: {refused:#}"
+                );
+                assert!(heard.is_empty(), "{text}: {heard:?}");
+            }
+        }
     }
     Ok(())
 }

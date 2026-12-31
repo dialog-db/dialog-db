@@ -79,12 +79,11 @@
 //!   [`not_in_force`]. Ask it wherever an author is shown what a document did.
 //! - [`stage`](stage()) stages a document into a transaction the caller
 //!   holds, on a branch or through a stack, and never commits. Its forms
-//!   are a sequence for what they read as for what they write: a write's
-//!   a write's premises read, through the transaction, what the forms before it
-//!   wrote, and a form written twice writes twice. It reports what each
-//!   form did ([`DocumentReport`]).
+//!   have no order: what they retract is found as the document finds it and
+//!   goes first, and what they assert, define and send stands after it. It
+//!   reports what each form did ([`DocumentReport`]).
 //! - A command a form issues, and what the rules it fires write, land at
-//!   commit: a later write's premises does not see what a rule makes of it.
+//!   commit.
 //! - [`answer`](answer()) answers the queries, selects and views from
 //!   the branch after the commit, form by form: a form that fails says so
 //!   in its own entry and hides no other ([`Answers`]).
@@ -508,7 +507,6 @@ impl Error {
             Error::Supplants(a, b) => Error::Supplants(a, b),
             Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
-            Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
             Error::Uninstalls(a) => Error::Uninstalls(a),
             Error::NotInstalled(a) => Error::NotInstalled(a),
@@ -959,8 +957,7 @@ const LISTED: usize = 8;
 pub struct TakingBack {
     /// Of the claims made before the document: they may stand anywhere in it.
     pub before: Vec<String>,
-    /// Of the claims the document makes again: they do so where they stand
-    /// below the claim.
+    /// Of the claims the document makes again: they do so in it alone.
     pub again: Vec<String>,
 }
 
@@ -979,8 +976,7 @@ fn overlapping(name: &str, claims: &[String], taking_back: &TakingBack) -> Strin
     }
     if !again.is_empty() {
         instead += &format!(
-            ", or keep the concept this text declares again and take it back below it, `{}`, in this \
-             text",
+            ", or keep the concept this text declares again and take it back, `{}`, in this text",
             few(again, " ")
         );
     }
@@ -1475,10 +1471,12 @@ pub enum Error {
          its last value, or by `(max ?{2})` or `(min ?{2})`"
     )]
     SeveralWritten(String, String, String),
-    /// A rule that says two values of one entity under a name with no star,
-    /// which says one: the name, the name with its star, and the two.
+    /// A rule, or a document, that says two values of one entity under a name
+    /// with no star, which says one: the name, the name with its star, and
+    /// the two. What a rule writes and what a document writes is written at
+    /// once, so neither is the later.
     #[error(
-        "{0} is written as one value, and this rule says two of one entity, {2} and {3}: write \
+        "{0} is written as one value, and two are written of one entity, {2} and {3}: write \
          {1} in both to keep both, or leave one out"
     )]
     TwoWritten(String, String, String, String),
@@ -1643,16 +1641,6 @@ pub enum Error {
     /// beside each other, and a typed use tells them apart.
     #[error("{}", overlapping(.0, .1, .2))]
     Overlapping(String, Vec<String>, Box<TakingBack>),
-    /// A retraction, by its entity, of one of several rules a form before
-    /// it in the same text stands for, as a macro's that concludes two
-    /// concepts: the rule and the relation it derives. A form of a text is
-    /// read whole or not at all, so what uses the rules left could not be
-    /// told from what uses the one retracted.
-    #[error(
-        "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
-         the text uninstalls it without the rest: uninstall it in a text of its own, after this one"
-    )]
-    RetractedPart(String, String),
     /// A retract or uninstall of a name alone, `(uninstall :todo/open)`: the name, and the
     /// entities of the rules known here that define it, sorted. A rule is
     /// uninstalled by its entity: a name may be defined by several, some of

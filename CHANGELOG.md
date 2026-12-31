@@ -621,21 +621,15 @@ What this changes for you:
 
 Why: no everyday step should take more round trips than in 0.5.1.
 
-### A command invoked again after another one is the one that holds
+### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
 
-Of several commands to one entity in a submission the last holds. That was
-not so where the entity is the one a command derives from its payload: "a",
-then "b", then "a" again left "b", since the second "a" was taken for a
-repeat of the first and dropped.
-
 What this changes for you:
 
-- `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
-  `(:n/say! "a")` derives, leaves "a", whichever way the one between writes
-  the attribute. `(:n/say! "a")` written again, or as its `assert`, with no
-  other command to its entity between is still one invocation and one step.
+- `(:n/say! "a")` written again, or as its `assert`, is one invocation and one
+  step. Another command to the entity it derives, in the same text, is refused:
+  see "the forms of one text have no order" below.
 - `(retract (?t :n/say! "x"))` and `(retract (:n/say! "x"))` are refused with
   `Error::Unsupported`, as the retract is with its entity written out: what
   retracting a command means is not decided. They were `Error::Refused` and
@@ -648,8 +642,7 @@ What this changes for you:
 
 Nothing stored or synced changes its form.
 
-Why: a repeat was told by its form alone, whatever came between, so the
-answer was the one before last with nothing said.
+Why: what a text says twice it says once.
 
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
@@ -758,6 +751,48 @@ Why: the mistake is easy to make and nothing showed it.
 - Nothing is stored differently and nothing is rewritten. A stored rule that writes
   such a fact stays in force and writes what it did. It is refused only when its text
   is applied again.
+
+### Breaking: the forms of one text have no order
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+The parts of a rule never had an order. The forms of a text did, for facts and for
+`uninstall`: of two values the later won, and a `retract` took back what was asserted
+above it and not what was asserted below. Now a text is taken as a rule is. What it
+retracts goes first, found as it was before the text, and what it asserts, defines
+and sends stands.
+
+What this changes for you:
+
+- `(assert F) (retract F)` leaves F, as `(retract F) (assert F)` did, and `apply`
+  gives a warning at the `retract`. To store a fact and take it back, send two texts.
+- `(retract (p:1 :p/tag* _))` takes what was there before the text, and never what
+  the text asserts, so it may stand beside an `assert` in one form too.
+- Two values of one entity under a name with no star are refused with
+  `Error::TwoWritten`, wherever in the text the two are. So are two commands that say
+  different things to one entity. The same value twice is one, a name with a star
+  keeps each, and commands that name no entity, `(:todo/add! {:title "a"})`, are
+  each sent.
+- A value under a plain name and another under the same name with its star get the
+  warning a rule that writes both gets, and read alike in either order.
+- A definition a text writes and uninstalls stands, in either order, with a warning at
+  the `uninstall`. A use of it anywhere in the text is taken. `Error::RetractedPart`
+  is gone, as an `uninstall` of one of several rules a form came to leaves them all.
+- A concept taken back in the text that declares the one in its place gives way
+  wherever the line that takes it back stands.
+- `Step::Write` is a retraction by pattern alone, and its field `retract` is gone. An
+  embedder that applies steps itself stages every retraction, and reads every
+  pattern, before anything the text writes.
+- Texts sent one after another have an order as before, and so do the calls on a
+  transaction in Rust.
+
+Why: a reader of a text should not have to know that its rules are read in no order
+and its facts from top to bottom.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A text an app applies at
+  each start has to be read once for a value it says twice.
 
 ### A retraction of a part of a record says which record is there
 

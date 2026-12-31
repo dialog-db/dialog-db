@@ -60,12 +60,10 @@ use crate::syntax::{self, Parameters, Syntax};
 ///
 /// An embedder applies a document's steps with
 /// `apply`, the crate's one driver, which runs them as
-/// one transaction whose forms are a sequence. One that drives the steps
-/// itself keeps that only by doing what `apply` does: staging them in
-/// order, reading each [`Write`] through the transaction the steps
-/// before it are staged in, and answering queries and selects after the
-/// commit. Read from the branch instead, a write's premises does not see
-/// what its document wrote before it.
+/// one transaction whose forms have no order. One that drives the steps
+/// itself keeps that only by doing what `apply` does: reading each
+/// [`Write`] and staging every retraction before anything else, and
+/// answering queries and selects after the commit.
 #[derive(Debug, Clone)]
 pub enum Step {
     /// Facts to assert.
@@ -109,11 +107,11 @@ pub enum Step {
     Unrule(Entity),
 }
 
-/// A write at the top level with premises: what its premises match, and
-/// the write each match makes. `apply` reads the
-/// matches through the transaction the document's earlier steps are
-/// staged in, with [`Query::rule`] laid over that read alone, and stages
-/// each match's [`statement`](Self::statement) in it.
+/// A retraction at the top level by pattern, `(retract (p:1 :post/tag* _))`:
+/// what the pattern matches, and the retraction each match makes. `apply`
+/// reads the matches as the document finds them, before anything it writes is
+/// staged, with [`Query::rule`] laid over that read alone, and stages each
+/// match's [`statement`](Self::statement) retracted.
 ///
 /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
 /// and [`answer`](crate::answer), and should prefer them over this.
@@ -122,13 +120,11 @@ pub struct Write {
     /// What the premises match, as a query whose row is every variable
     /// the write holds.
     pub query: Query,
-    /// Whether the write retracts.
-    pub retract: bool,
     head: Read,
 }
 
 impl Write {
-    /// The facts one match writes: the head with each variable as the
+    /// The facts one match retracts: the head with each variable as the
     /// match bound it.
     pub fn statement(&self, conclusion: &ConceptConclusion) -> Result<ConceptStatement, Error> {
         let row = self.query.row(conclusion)?;
@@ -409,23 +405,13 @@ fn holds_blank(tree: &Syntax) -> bool {
     }
 }
 
-/// A write at the top level with premises. It runs once: what the premises
-/// matches is a query, and each match makes the write.
+/// A retraction at the top level by pattern. It runs once: what the pattern
+/// matches is a query, and each match is retracted.
 fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
-    let (read, retract) = match &rule.head {
-        Head::Assert(read) => (read, false),
-        Head::Retract(read) => (read, true),
-        Head::Hold(_) => {
-            return Err(Error::Unsupported(format!(
-                "{form} issues a command with premises: whether a command at the top level takes \
-                 premises is not decided"
-            )));
-        }
-        _ => {
-            return Err(Error::Refused(format!(
-                "{form} is not a write, and only a write takes premises at the top level"
-            )));
-        }
+    let Head::Retract(read) = &rule.head else {
+        return Err(Error::Refused(format!(
+            "{form} is not a retraction, and only one by pattern takes premises at the top level"
+        )));
     };
     // A formula the head computes is computed by the premises, as a rule
     // computes one among its premises: it is lifted out of the head into
@@ -498,7 +484,6 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
     }
     Ok(Step::Write(Box::new(Write {
         query: *query,
-        retract,
         head: read.clone(),
     })))
 }
@@ -2011,21 +1996,13 @@ pub(crate) fn rule_of(
                 "{form} says what must not hold and nothing that must"
             )));
         }
-        // A retract by pattern among a rule's heads, one a field: it
-        // reads through what the heads before it stage, so it stands with
-        // no write but retracts, and with `_` as its entity, with no other
-        // field (see [`by_pattern`]).
+        // A retract by pattern among a rule's heads, one a field: with `_`
+        // as its entity it stands with no other field (see [`by_pattern`]).
         if kind == Kind::Induce
             && heads
                 .iter()
                 .any(|head| head.retract && patterned(&head.read))
         {
-            if heads.iter().any(|head| !head.retract) {
-                return Err(Error::Refused(format!(
-                    "{form} retracts by pattern and writes more: a retract by pattern reads what \
-                     is written before it, so write it on its own"
-                )));
-            }
             if heads.len() > 1 && heads.iter().any(|head| head.read.entity == Term::Blank) {
                 return Err(Error::Refused(format!(
                     "{form} retracts with `_` as its entity and names more than one field, and \

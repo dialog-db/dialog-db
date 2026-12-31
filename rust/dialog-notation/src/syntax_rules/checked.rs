@@ -577,42 +577,11 @@ fn refused_at(said: &Diagnostic) -> Option<usize> {
 
 /// Have `checked` store `own`, the rules about syntax the text defines, and
 /// `facts`, what is said of them, each with its place.
-///
-/// One the text uninstalls after it writes it is stored before that. One it
-/// writes again after an uninstall stands: the uninstall takes effect where the
-/// rule was not written before it, and is left out where it was.
 fn store(checked: &mut Checked, own: Vec<(usize, SyntaxRule)>, facts: Vec<(usize, Step)>) {
     let mut stored = BTreeMap::new();
-    let mut places: BTreeMap<Entity, (usize, usize)> = BTreeMap::new();
-    for (at, rule) in &own {
-        let place = places.entry(rule.entity().clone()).or_insert((*at, *at));
-        *place = (place.0.min(*at), place.1.max(*at));
-    }
-    let steps = std::mem::take(&mut checked.steps);
-    let forms = std::mem::take(&mut checked.step_forms);
-    for (step, at) in steps.into_iter().zip(forms) {
-        if let Step::Unrule(rule) = &step
-            && let Some((first, last)) = places.get(rule)
-        {
-            if *first < at && at < *last {
-                continue;
-            }
-            if *last < at
-                && !stored.contains_key(rule)
-                && let Some((_, own)) = own.iter().find(|(_, own)| own.entity() == rule)
-            {
-                stored.insert(rule.clone(), *first);
-                checked.steps.push(Step::Syntax(Box::new(own.clone())));
-                checked.step_forms.push(*first);
-            }
-        }
-        checked.steps.push(step);
-        checked.step_forms.push(at);
-    }
     for (at, rule) in own {
         // One rule written twice is stored once, where it is first written.
         match stored.get(rule.entity()) {
-            Some(first) if *first == at => {}
             Some(first) => checked.repeats.push((at, *first)),
             None => {
                 stored.insert(rule.entity().clone(), at);
@@ -672,7 +641,7 @@ struct Own {
     others: Vec<usize>,
     /// Each rule, with its place.
     rules: Vec<(usize, SyntaxRule)>,
-    /// The definitions the text uninstalls and does not write after, so that
+    /// The definitions the text uninstalls and does not write, so that
     /// no form of it is expanded by one.
     gone: BTreeSet<Entity>,
     /// What is said of the rules, each fact with the place of its rule.
@@ -820,10 +789,8 @@ impl Own {
                 Err(error) => own.refused.push(refusal(at, error)),
             }
         }
-        for (at, rule) in &own.rules {
-            if uninstalls(trees).all(|(gone, of)| of != rule.entity() || gone < *at) {
-                own.gone.remove(rule.entity());
-            }
+        for (_, rule) in &own.rules {
+            own.gone.remove(rule.entity());
         }
         let (facts, refused) = said_of(analyzer, trees, &beside, &own.rules);
         own.facts = facts;

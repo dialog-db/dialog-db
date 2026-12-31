@@ -2,6 +2,8 @@
 //! one that says neither is most likely a command whose `!` was forgotten, and
 //! is refused.
 
+#![allow(deprecated)]
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
