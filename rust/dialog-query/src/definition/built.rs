@@ -616,6 +616,9 @@ impl Body {
             _ if read.len() == 1 && read[0].1.conforms().is_none() => Term::Blank { kind: None },
             _ => self.fresh("this"),
         };
+        // The variables of the slots nothing binds: the fields that read in one
+        // slot read in one layer.
+        let mut unbound: BTreeMap<&str, String> = BTreeMap::new();
         let mut facts = Vec::new();
         for (name, field) in read {
             let mut is = match query.terms.pattern(name) {
@@ -667,7 +670,12 @@ impl Body {
                         // conclude too. An `unless` binds nothing, so there it
                         // has no way to be said.
                         _ if self.denies => return Err(Unsayable::UnboundLayer),
-                        _ => Layer::Variable(self.fresh_name(slot)),
+                        _ => Layer::Variable(
+                            unbound
+                                .entry(slot)
+                                .or_insert_with(|| self.fresh_name(slot))
+                                .clone(),
+                        ),
                     },
                     Some(layer) => read_layer(layer)?,
                 },

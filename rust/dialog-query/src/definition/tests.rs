@@ -1255,7 +1255,6 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         ),
         // Layers of a checked target: one, two, and which reads share them.
         (on(&["{2}", "{2}"]), 3),
-        (on(&["{2}", "{3}"]), 4),
         (on(&["{2}", "{3}", "{2}", "{2}"]), 4),
         (on(&["{2}", "{3}", "{2}", "{3}"]), 4),
         (on(&["session:one", "session:two", "{2}"]), 3),
@@ -1292,6 +1291,12 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         assert!(!seen.contains(&canonical), "{premises}");
         seen.push(canonical);
     }
+    // One read twice, each in a layer nothing else names, is that read.
+    let [once, twice] = [&["{2}"][..], &["{2}", "{3}"]].map(on);
+    assert_eq!(
+        canonical_of(&once, &names(3, 0)),
+        canonical_of(&twice, &names(4, 0))
+    );
 }
 
 /// A composite with no variable in it is one constant however it is written.
@@ -2070,7 +2075,9 @@ fn names_of_random_rules(count: usize, held: &[&str], skip: fn(&str) -> bool) ->
 /// The names of the format do not move, over many rules, over many that hold
 /// sets and tuples in quoted lists, and over many that hold sets and maps with
 /// variables in them. A rule that deduces in a layer a variable names had none
-/// before it was accepted, and moves none of the others.
+/// before it was accepted, and moves none of the others. One of the ten
+/// thousand has another since a rule says once what it says of two variables:
+/// it holds `(?2 < ?2)` and `(?3 < ?3)`.
 #[dialog_common::test]
 fn it_gives_random_rules_the_names_it_gave() {
     let held = [
@@ -2110,7 +2117,7 @@ fn it_gives_random_rules_the_names_it_gave() {
             ),
             (
                 872,
-                "eb4679026a8fccdccef89f725fcf5ce769ccca8f78e30ef585ac5248dbed5241".into()
+                "ef67fffb92d23394277ed353d497fac5c058cd556002445a2bca379b350c9efd".into()
             ),
             (
                 842,
@@ -2131,7 +2138,7 @@ fn it_gives_random_rules_the_names_it_gave() {
             ),
             (
                 1_077,
-                "ec7b606b181a013e39a1081a446c0158755561d382e39af26d75851275f9729c".into()
+                "7f0eadb56d525aa11cf0bf7d9f43bce0f17eba5e21083a8b22f0cb7066f25dcd".into()
             ),
             (
                 978,
@@ -2176,6 +2183,75 @@ fn it_takes_a_write_given_twice_for_one() {
         rule.when.push(rule.when[0].clone());
     }
     assert_eq!(definition.canonical(), Ok(once));
+}
+
+/// A variable no write names of which is said only what is said of another says
+/// nothing more: a rule with both is the rule with one. That goes for a layer
+/// alone, for what a layer or an entity holds together, under `unless`, and for
+/// what is left alike once another is left out.
+#[dialog_common::test]
+fn it_says_once_what_it_says_of_two_variables() {
+    let read = |layer: &str, the: &str, of: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")
+    };
+    let alone = |name: &str, is: &str| {
+        read("_", ":a/b", "?0", &format!("?{name}")) + &read("_", ":a/c", &format!("?{name}"), is)
+    };
+    let absent = |name: &str| {
+        read("_", ":a/b", "?0", &format!("?{name}"))
+            + &format!("(unless (_ dialog/claim-one {{:the :a/c :of ?{name} :is 7}})) ")
+    };
+    let equal = |name: &str| read("_", ":a/b", "?0", name) + &format!("(?0 dialog/= {name}) ");
+    for (one, both) in [
+        (
+            read("?1", ":a/b", "?0", "7"),
+            read("?1", ":a/b", "?0", "7") + &read("?2", ":a/b", "?0", "7"),
+        ),
+        (
+            read("?1", ":a/b", "?0", "7") + &read("?1", ":a/c", "?0", "_"),
+            read("?1", ":a/b", "?0", "7")
+                + &read("?1", ":a/c", "?0", "_")
+                + &read("?2", ":a/c", "?0", "_")
+                + &read("?2", ":a/b", "?0", "7"),
+        ),
+        (
+            alone("1", "_"),
+            alone("1", "?4") + &alone("2", "?4") + &alone("3", "_"),
+        ),
+        (absent("1"), absent("1") + &absent("2")),
+        (equal("?1"), equal("?1") + &equal("?2")),
+    ] {
+        let [one, both] = [one, both].map(|said| {
+            let read = Definition::read(&holding(&said)).expect("a definition");
+            read.canonical().expect("a canonical value")
+        });
+        assert_eq!(one, both);
+        Definition::read_canonical(&one).expect("its own canonical value");
+    }
+}
+
+/// Two variables stay two where more is said of one, where a premise names both,
+/// and where a write names one of them.
+#[dialog_common::test]
+fn it_keeps_two_variables_that_differ() {
+    let read = |the: &str, of: &str, is: &str| {
+        format!("(_ dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")
+    };
+    let two = |name: &str| read(":a/b", "?0", name) + &read(":a/c", name, "7");
+    for said in [
+        two("?1") + &two("?2") + &read(":a/d", "?2", "8"),
+        two("?1") + &two("?2") + "(?1 dialog/< ?2)",
+        two("?1") + &two("?2") + &read(":a/d", "?1", "?2") + &read(":a/d", "?2", "?1"),
+        two("?1") + &two("?0"),
+    ] {
+        let count = said.matches("(_ dialog/claim-one").count() + said.matches("dialog/<").count();
+        let read = Definition::read(&holding(&said)).expect("a definition");
+        let settled = super::settle::settled(&read).expect("a definition");
+        let Definition::Deduce(rule) = settled else {
+            panic!("a deduction")
+        };
+        assert_eq!(rule.when.len(), count, "{said}");
+    }
 }
 
 /// A definition made in memory may hold a member of a set twice, or say a part
