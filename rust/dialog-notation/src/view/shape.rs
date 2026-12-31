@@ -108,9 +108,6 @@ pub struct Part {
     pub holes: Vec<String>,
     /// The premises it reads itself: none of a part above or below it.
     pub premises: Vec<Syntax>,
-    /// Whether its rows are the pairs of a list a rule names, each once
-    /// ([`crate::phase::list`]).
-    pub listed: bool,
     /// What the row above gathers of its rows, where it does: such a
     /// part's rows are a level and stand nowhere, and the row above holds
     /// their set or their count as one hole ([`spread::Gather::hole`]).
@@ -138,7 +135,7 @@ pub struct Shaped {
     /// The parts, the root first.
     pub parts: Vec<Part>,
     /// One layer per part, the conditions of its level's query.
-    layers: Vec<Layer>,
+    pub(crate) layers: Vec<Layer>,
     /// The chains, each the parts down one line, as the mount takes
     /// them.
     chains: Vec<(Chain, Vec<usize>)>,
@@ -2063,7 +2060,6 @@ impl Reading {
                     identity: Vec::new(),
                     holes: Vec::new(),
                     premises: Vec::new(),
-                    listed: spread::listed(tree).is_some(),
                     gather: spread::Gather::of(tree),
                 });
                 self.written.push(tree.clone());
@@ -2235,7 +2231,6 @@ impl Shaped {
                 identity: Vec::new(),
                 holes: Vec::new(),
                 premises: Vec::new(),
-                listed: false,
                 gather: None,
             }],
             written: vec![value.clone()],
@@ -2300,11 +2295,14 @@ impl Shaped {
             return Err(ShapeError::Unbound(hole.clone()));
         }
         // A value of each subject is there with no rows too, so what the
-        // subject is is read outside the repeats. A list a rule names is one of
-        // its premises, so with nothing beside it there is a value for each
-        // subject it is of; a page is drawn from its root, and has to have one.
-        let given = !is_view(value) && parts.iter().any(|part| part.listed);
-        if !entity.is_empty() && layers[0].conditions.is_empty() && parts.len() > 1 && !given {
+        // subject is is read outside the repeats. Where nothing reads that, a
+        // value is of each subject that has rows; a page is drawn from its
+        // root, and has to have one.
+        if is_view(value)
+            && !entity.is_empty()
+            && layers[0].conditions.is_empty()
+            && parts.len() > 1
+        {
             return Err(ShapeError::Unrooted(entity));
         }
         let mut chains = Vec::new();
@@ -4404,9 +4402,9 @@ fn told(
         let keyed: Vec<String> = keyed.into_iter().flatten().collect();
         // A keyed spread, `... {?at ROW}`, stands in the order of the key
         // of the entry that introduces its rows, and names that key; a
-        // set, `... (distinct ROW)`, in the order of its rows' identity. Either
-        // way the entry's key is no part of a row's identity: a member
-        // under two keys is one row. A key of no entry is a value the row
+        // set, `... (distinct ROW)`, in the order of its rows' identity, which
+        // the entry's key is no part of: a member under two keys is one row
+        // of the set, and two of the spread. A key of no entry is a value the row
         // reads. One that the row determines, `(?t :todo/position ?at)`,
         // orders it alone: a write of that value moves the row. One it
         // does not, `(?t :t/tag* ?at)`, tells rows apart too, so the row
@@ -4469,13 +4467,6 @@ fn told(
         // Two of these may change places only as two of those do.
         before.extend(introduced.iter().cloned());
         let hidden = placed(hidden.cloned(), &before, &line_reads, &whole);
-        // A list a rule names is the set of its pairs, whatever else its
-        // premises tell apart ([`crate::phase::list`]).
-        let listed = spread::listed(&written[at]);
-        let (introduced, hidden) = match listed {
-            Some(_) => (Vec::new(), Vec::new()),
-            None => (introduced, hidden),
-        };
         for entities in [true, false] {
             let order = parts[at].holes.iter().chain(&introduced);
             for name in order.chain(&hidden) {
@@ -4485,9 +4476,12 @@ fn told(
             }
         }
         // A key that is itself what is gathered, `(distinct ?k)`, tells its
-        // rows apart: a member under two keys has both.
+        // rows apart, and so does the one a spread names: a member under two
+        // keys has both.
         let gathers = |name: &String| {
-            parts[at].gather.is_some() && matches!(&parts[at].row, Shape::Hole(of) if of == name)
+            order.contains(name)
+                || parts[at].gather.is_some()
+                    && matches!(&parts[at].row, Shape::Hole(of) if of == name)
         };
         let mut identity: Vec<String> = Vec::new();
         let mut known = fixed.clone();
@@ -4527,19 +4521,6 @@ fn told(
             .collect();
         parts[at].identity = identity;
         parts[at].order = order;
-        if let Some(listed) = listed {
-            parts[at].identity.retain(|name| !listed.contains(name));
-            parts[at].least = Vec::new();
-            parts[at].order = listed;
-            // The position they make was for the order alone.
-            if let Some(key) = key.filter(|key| !parts[at].order.contains(key)) {
-                let is_key = |side: &Syntax| matches!(side, Syntax::Variable(name) if *name == key);
-                parts[at].premises.retain(|held| {
-                    !matches!(held, Syntax::Application(left, operand)
-                        if is_key(left) || operand.items.iter().any(is_key))
-                });
-            }
-        }
     }
     Ok(())
 }

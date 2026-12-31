@@ -874,7 +874,6 @@ fn formula_result(
         // A member of a collection is whatever the collection holds.
         "collection-member"
         | "collection-concatenate"
-        | "collection-firsts"
         | "collection-whole" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }

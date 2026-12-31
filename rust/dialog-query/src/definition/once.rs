@@ -369,12 +369,11 @@ fn named(held: &mut Collected) {
     let Collected {
         per,
         order,
-        once,
         when,
         gives,
         ..
     } = held;
-    let terms = per.iter_mut().chain(order).chain(once);
+    let terms = per.iter_mut().chain(order);
     terms.chain([gives]).for_each(one);
     for premise in when.iter_mut().flat_map(Member::premises_mut) {
         match premise {

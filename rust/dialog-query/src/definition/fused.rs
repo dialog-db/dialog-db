@@ -94,7 +94,6 @@ impl<'a> Folded<'a> {
                 _ => Vec::new(),
             },
             order: Vec::new(),
-            once: Vec::new(),
             when,
             into: self.into,
             gives,

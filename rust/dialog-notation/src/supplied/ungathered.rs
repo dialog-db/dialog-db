@@ -34,7 +34,6 @@ use crate::phase::{apply, keyword, member, members, option, set, wrapped, writte
 use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, tagged};
 use crate::view::shape::is_view;
-use crate::view::shape::spread::listing;
 
 use super::stored::bare_word;
 
@@ -51,14 +50,10 @@ struct Gather {
     is: Syntax,
     of: Vec<String>,
     by: Vec<String>,
-    once: Vec<String>,
     /// Its conditions that gather nothing.
     when: Vec<Syntax>,
     within: Vec<Gather>,
     gives: String,
-    /// Whether nothing beside it says what it is one of: such a list is there for
-    /// each it finds, which a spread is not.
-    alone: bool,
     /// The variables its rows show, in the order they do, those of a part that
     /// may be missing where that stands.
     shows: Vec<String>,
@@ -90,37 +85,6 @@ impl Gather {
         let places: Option<Vec<_>> = self.by.iter().map(place).collect();
         let as_shown = places.is_some_and(|places| places.is_sorted());
         Some(first).filter(|_| !as_shown)
-    }
-
-    /// What orders its rows where they are the pairs of a list a rule names,
-    /// `(?xs = (list {:of ROW :order [?at ?name]}))`. `None` where a spread
-    /// says the same.
-    ///
-    /// Such a list goes by its order and by what it shows. A spread goes by its
-    /// order and by the entities its rows are read of, or holds an item once
-    /// however many keys it has.
-    fn listed(&self) -> Option<&[String]> {
-        if self.word != LIST || !self.once.is_empty() {
-            return None;
-        }
-        let first = match self.alone {
-            true => self.by.first()?,
-            false => self.key()?,
-        };
-        let shown = &self.shows;
-        let hidden = |name: &String| ![&self.of, &self.by].iter().any(|held| held.contains(name));
-        let keyed = self.when.iter().any(|form| at_key(form, first));
-        let mut named = self.when.iter().flat_map(variables);
-        if !self.alone
-            && !(keyed && self.by.len() > 1)
-            && !named.any(|name| hidden(&name) && self.is_entity(&name))
-        {
-            return None;
-        }
-        (1..=self.by.len())
-            .map(|at| self.by.split_at(at))
-            .find(|(_, rest)| rest.iter().all(|name| shown.contains(name)))
-            .map(|(order, _)| order)
     }
 
     /// Whether its rows go by nothing but what they show, as those of a part
@@ -403,11 +367,9 @@ fn read(form: &Syntax) -> Option<Gather> {
         is: part("of")?.clone(),
         of: names("per"),
         by: names("order"),
-        once: names("once"),
         when,
         within,
         gives: gives.clone(),
-        alone: false,
         shows: Vec::new(),
     })
 }
@@ -495,15 +457,11 @@ impl Writing {
     /// be missing, `(option [:li ?n])`: elsewhere the same is a list of one.
     fn of(
         root: Vec<Syntax>,
-        mut held: Vec<Gather>,
+        held: Vec<Gather>,
         parts: &[(Syntax, Syntax)],
         to: To,
         page: bool,
     ) -> Self {
-        let beside: BTreeSet<String> = root.iter().flat_map(variables).collect();
-        for gather in &mut held {
-            gather.alone = !gather.of.iter().all(|name| beside.contains(name));
-        }
         let mut gathers = Vec::new();
         every(held, &mut gathers);
         let mut when = root;
@@ -784,7 +742,7 @@ impl Writing {
         }
         for gather in &mut self.gathers {
             gather.is = replaced(&gather.is, same);
-            let names = [&mut gather.of, &mut gather.by, &mut gather.once];
+            let names = [&mut gather.of, &mut gather.by];
             for name in names.into_iter().flatten() {
                 if let Some(Syntax::Variable(is)) = same.get(name) {
                     name.clone_from(is);
@@ -838,26 +796,6 @@ impl Writing {
         if self.optional.contains(&at) {
             let row = gather.is.clone();
             return apply("option", vec![self.put(&row)]);
-        }
-        let gives = Syntax::Variable(gather.gives.clone());
-        if let Some(order) = gather.listed().map(<[String]>::to_vec) {
-            let row = gather.is.clone();
-            let row = self.put(&row);
-            if self.to == To::Compile {
-                return listing(row, order[0].clone(), &order);
-            }
-            let order: Vec<Syntax> = order.into_iter().map(Syntax::Variable).collect();
-            let order = match <[Syntax; 1]>::try_from(order) {
-                Ok([one]) => one,
-                Err(several) => Syntax::Tuple(several),
-            };
-            let parts = vec![(keyword("of"), row), (keyword("order"), order)];
-            let list = apply(LIST, vec![Syntax::Map(parts)]);
-            let premise = infix(gives.clone(), "=", list);
-            if !self.named.contains(&premise) {
-                self.named.push(premise);
-            }
-            return rest(gives);
         }
         let key = gather.key().cloned();
         let row = gather.is.clone();
@@ -921,15 +859,7 @@ impl Writing {
                     let gather = &self.gathers[at];
                     let row = gather.is.clone();
                     match gather.word.as_str() {
-                        LIST => match self.spread(at) {
-                            // A list named in a premise is one already.
-                            spread
-                                if self.to == To::Show && self.gathers[at].listed().is_some() =>
-                            {
-                                rest_of(&spread).cloned().unwrap_or(spread)
-                            }
-                            spread => Syntax::Tuple(vec![spread]),
-                        },
+                        LIST => Syntax::Tuple(vec![self.spread(at)]),
                         FIRST => apply("option", vec![self.put(&row)]),
                         word => apply(word, vec![row]),
                     }

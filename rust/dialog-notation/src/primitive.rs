@@ -435,28 +435,30 @@ pub(crate) const FITS: &str = "as";
 /// The folds that go by something, `:by`.
 const ORDERED: [&str; 2] = ["max", "min"];
 
-/// `node`, a list, as a rule names one: `(list {:of ?x :order ?at})`.
-pub(crate) fn as_list(node: &Syntax) -> String {
+/// Why `node`, a list, is refused: ordered rows are a spread, `[... {?at ?x}]`.
+pub(crate) fn list_in_place(node: &Syntax) -> String {
     let operand = node.operand();
     let items = operand.map_or(&[][..], |operand| &operand.items);
-    let (of, order) = match by_of(items) {
-        Some((of, order)) => (Some(of), Some(order)),
-        None => (items.first(), operand.and_then(|it| it.terms.get("order"))),
+    let held = |name: &str| match items {
+        [Syntax::Map(entries)] => entries
+            .iter()
+            .find(|(key, _)| crate::phase::member(key) == Some(name))
+            .map(|(_, held)| held),
+        _ => None,
+    };
+    let (of, order) = match (items, by_of(items)) {
+        (_, Some((of, order))) => (Some(of), Some(order)),
+        ([Syntax::Map(entries)], _) => match entries.as_slice() {
+            [(key @ Syntax::Variable(_), of)] => (Some(of), Some(key)),
+            _ => (held("of"), held("order")),
+        },
+        _ => (items.first(), operand.and_then(|it| it.terms.get("order"))),
     };
     let said = |held: Option<&Syntax>, else_: &str| held.map_or(else_.into(), Syntax::to_string);
     format!(
-        "(list {{:of {} :order {}}})",
-        said(of, "?x"),
-        said(order, "?at")
-    )
-}
-
-/// Why `node`, a list where a value stands, is refused.
-pub(crate) fn list_in_place(node: &Syntax) -> String {
-    format!(
-        "{node} stands in no head: name the list in a premise of the rule, `(?xs = {})`, and \
-         write `?xs` in its place",
-        as_list(node)
+        "{node} is no value: write what is listed in the order of its key, `[... {{{} {}}}]`",
+        said(order, "?at"),
+        said(of, "?x")
     )
 }
 

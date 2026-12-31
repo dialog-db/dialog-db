@@ -108,9 +108,6 @@ fn it_reads_and_writes_a_gather() -> anyhow::Result<()> {
         format!("({{:of ?1 :per [?0] :when #{{{item}}}}} dialog/count ?3)"),
         format!("({{:of {{:n ?2}} :per [?0] :when #{{{item} {title}}}}} dialog/distinct ?3)"),
         format!("({{:of ?2 :per [?0] :order [?2 ?1] :when #{{{item} {title}}}}} dialog/list ?3)"),
-        format!(
-            "({{:of ?2 :per [?0] :order [?2] :once [?1] :when #{{{item} {title}}}}} dialog/list ?3)"
-        ),
         format!("({{:of ?2 :per [?0] :order [?2] :when #{{{item} {title}}}}} dialog/first ?3)"),
         format!(
             "({{:of ?4 :per [?0] :order [?1]
@@ -168,12 +165,6 @@ async fn it_gathers_the_matches_of_each_group() -> anyhow::Result<()> {
         (
             format!("({{:of ?2 :per [?0] :order [?2 ?1] :when #{{{when}}}}} dialog/list ?3)"),
             ["l [\"milk\" \"tea\" \"tea\"]", "m []"],
-        ),
-        (
-            format!(
-                "({{:of ?2 :per [?0] :order [?2 ?1] :once [?1] :when #{{{when}}}}} dialog/list ?3)"
-            ),
-            ["l [\"milk\" \"tea\"]", "m []"],
         ),
     ] {
         assert_eq!(

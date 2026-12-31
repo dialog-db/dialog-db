@@ -238,7 +238,6 @@ pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term, bool)
                 of,
                 per,
                 order,
-                once,
                 when,
                 gives,
                 ..
@@ -248,7 +247,6 @@ pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term, bool)
             each(gives, true);
             per.iter_mut()
                 .chain(order)
-                .chain(once)
                 .for_each(|term| each(term, true));
             terms_of(of, true, each);
             for premise in when.iter_mut().flat_map(Member::premises_mut) {

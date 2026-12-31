@@ -209,9 +209,6 @@ fn collected(held: &Collected) -> Result<Draft, WriteError> {
     if ordered {
         entries.push((text("order"), variables(&held.order)?));
     }
-    if !held.once.is_empty() {
-        entries.push((text("once"), variables(&held.once)?));
-    }
     let gives = match &held.gives {
         Term::Variable { kind: None, .. } => term(&held.gives)?,
         gives => return unwritable(Part::Fold, spelled(gives)),

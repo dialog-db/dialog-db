@@ -105,8 +105,6 @@ struct Level {
     under: Vec<String>,
     /// The variables its rows stand in the order of.
     by: Vec<String>,
-    /// The variables that tell a row which may stand more than once.
-    once: Vec<String>,
     /// What it reads.
     body: Body,
 }
@@ -123,9 +121,9 @@ struct Split<'s> {
 }
 
 /// What a gather is, but for the variable of what it gives: its word, its row,
-/// the variables it is of, by and once of, and its premises. Two that are the
+/// the variables it is of and by, and its premises. Two that are the
 /// same are one, `{:n (count ?i) :of (count ?i)}`.
-type Same = (String, Syntax, [Vec<String>; 3], Vec<Syntax>, Vec<Value>);
+type Same = (String, Syntax, [Vec<String>; 2], Vec<Syntax>, Vec<Value>);
 
 /// The premises of one query being made, each as the engine reads one.
 #[derive(Clone)]
@@ -259,15 +257,6 @@ impl Split<'_> {
             }
         }
         shape::settled(&mut body.premises, &self.whole, &self.told);
-        // A member an entry holds at two keys is one row, where it first
-        // stands: what tells it apart is said beside it.
-        let firsts = level.gather.is_none()
-            && !self.shaped.parts[part].listed
-            && level
-                .premises
-                .iter()
-                .filter_map(shape::entry)
-                .any(|(_, key)| level.order.iter().any(|order| key.contains(order)));
         let row = match (level.gather, &level.row) {
             (Some(_), Shape::Hole(of)) => Syntax::Variable(of.clone()),
             _ => self.value(&level.row, &mut body)?,
@@ -276,18 +265,17 @@ impl Split<'_> {
         // apart, as the rows of a mount stand ([`RowKey`](super::mount::RowKey)).
         let by = match level.gather {
             Some(_) => Vec::new(),
-            None => level.order.iter().chain(&level.identity).cloned().collect(),
-        };
-        let once = match firsts {
-            true => level.identity.clone(),
-            false => Vec::new(),
+            None => {
+                let told = level.identity.iter();
+                let told = told.filter(|name| !level.order.contains(name));
+                level.order.iter().chain(told).cloned().collect()
+            }
         };
         let level = Level {
             word: level.gather.map_or(LIST, Gather::word),
             row,
             under,
             by,
-            once,
             body,
         };
         self.named.insert(part, level);
@@ -369,7 +357,7 @@ impl Split<'_> {
         let same: Same = (
             word.to_string(),
             row.clone(),
-            [level.under.clone(), level.by.clone(), level.once.clone()],
+            [level.under.clone(), level.by.clone()],
             level.body.premises.clone(),
             level.body.gathers.clone(),
         );
@@ -382,7 +370,6 @@ impl Split<'_> {
             is: row,
             of: &level.under,
             by: &level.by,
-            once: &level.once,
             when: &level.body.premises,
             within: level.body.gathers,
             gives: &gives,

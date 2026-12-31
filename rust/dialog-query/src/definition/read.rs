@@ -290,18 +290,18 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
 const GATHER: &str = "a gather";
 
 /// The keys of a gather.
-const COLLECTED: [&str; 5] = ["of", "per", "order", "once", "when"];
+const COLLECTED: [&str; 4] = ["of", "per", "order", "when"];
 
-/// `({:of … :per … :order … :once … :when …} dialog/list ?0)`, which `value` is.
+/// `({:of … :per … :order … :when …} dialog/list ?0)`, which `value` is.
 fn collected(
     value: &Value,
     body: &Value,
     into: Collection,
     gives: &Value,
 ) -> Result<Premise, ReadError> {
-    let [of, per, order, once, when] = fields(GATHER, Part::Premise, body, COLLECTED)?;
+    let [of, per, order, when] = fields(GATHER, Part::Premise, body, COLLECTED)?;
     let ordered = matches!(into, Collection::List | Collection::First);
-    if ordered != order.is_some() || (once.is_some() && into != Collection::List) {
+    if ordered != order.is_some() {
         return expected(Part::Premise, value);
     }
     let gives = collected_term(gives)?;
@@ -316,18 +316,10 @@ fn collected(
         Some(held) => variables(&held),
         None => Ok(Vec::new()),
     };
-    let once = match once {
-        Some(once) => match variables(&once)? {
-            once if once.is_empty() => return expected(Part::Premise, value),
-            once => once,
-        },
-        None => Vec::new(),
-    };
     Ok(Premise::Collected(Box::new(Collected {
         of: shape(&present(GATHER, "of", of)?)?,
         per: variables(&present(GATHER, "per", per)?)?,
         order: named(order)?,
-        once,
         when,
         into,
         gives,

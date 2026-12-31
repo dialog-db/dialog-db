@@ -71,7 +71,7 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     // layer, one value a layer: many a subject, star or none (R45). The
     // shape's own count of a read (`view::shape::one`) takes the read so,
     // premise by premise, for a view and for `singular` alike.
-    if let Some(shaped) = shaped(definition, shapes)? {
+    if let Some(shaped) = shaped(definition, shapes, None)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
             name,
@@ -116,6 +116,9 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
     dialog_owned(definition)?;
     let label = label(definition)?;
     let mut steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    if let ([Step::Deduce(rule)], Some(grouped)) = (steps.as_mut_slice(), grouped(definition)) {
+        **rule = grouped;
+    }
     let folds = folds(definition)?;
     for step in &mut steps {
         match step {
@@ -142,6 +145,31 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
         }
     }
     Ok(steps)
+}
+
+/// The rule `definition` is where a `(count ?x)` or a `(distinct ?x)` is the
+/// whole value of what it deduces, and a condition that reads no `?x` names
+/// what it counts for: 0, or the empty set, is then said of one with nothing to
+/// count, as it is of a count in a record. `None` where none does: there is
+/// then nothing to say it of, and the fact is there for what has some.
+///
+/// A fact about one thing the rule names itself, `(app:tasks :task/left (count
+/// ?t))`, is there where there is something to count alone.
+fn grouped(definition: &Definition) -> Option<Defined<DeductiveRule>> {
+    let [fact] = definition.assert.as_slice() else {
+        return None;
+    };
+    let counted = crate::view::shape::spread::Gather::written(&fact.is)?;
+    if fact.selector != Selector::One || !matches!(fact.of, Syntax::Variable(_)) {
+        return None;
+    }
+    // What a page would refuse of it is no fault of a rule.
+    let shaped = shaped(definition, &Shapes::new(), Some(counted)).ok()??;
+    if shaped.layers.first()?.conditions.is_empty() {
+        return None;
+    }
+    let [rule] = <[_; 1]>::try_from(shaped.stored).ok()?;
+    Some(rule)
 }
 
 /// The key a rule's form holds the rules of the folds its premises read under
@@ -392,9 +420,13 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
 /// it calls, and whose
 /// premises hold no repeat, laid out as the shape its value is kept by;
 /// `None` for any other definition.
+///
+/// `counted` is what gathers the whole value, where a `count` or a `distinct`
+/// does ([`grouped`]).
 fn shaped(
     definition: &Definition,
     shapes: &Shapes,
+    counted: Option<Syntax>,
 ) -> Result<Option<crate::view::shape::Shaped>, Error> {
     use crate::view::shape::For;
     let [fact] = definition.assert.as_slice() else {
@@ -416,7 +448,10 @@ fn shaped(
     // A starred head holds many values a subject, each a match: with no
     // repeat inside it, its value is the record each match derives, read
     // as any starred concept's is, and no shape is kept for it.
-    let value = crate::view::shape::spread::collapsed(&fact.is)?;
+    let value = match counted {
+        Some(node) => node,
+        None => crate::view::shape::spread::collapsed(&fact.is)?,
+    };
     if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }

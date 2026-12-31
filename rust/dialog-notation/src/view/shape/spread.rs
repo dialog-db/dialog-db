@@ -45,38 +45,6 @@ pub(super) const ELEMENT: &str = "spread element";
 /// outside the list does not tell from another.
 const PLACED: &str = "placed";
 
-/// The term of the node of a list a rule names, `(list {:of ?x :order [?at
-/// ?name]})`: what orders it, each a variable. The node is keyed by one variable
-/// for all of them.
-const LISTED: &str = "listed";
-
-/// The node of the list of `of` at each `key`, ordered by `order`.
-pub(crate) fn listing(of: Syntax, key: String, order: &[String]) -> Syntax {
-    let order = order.iter().cloned().map(Syntax::Variable).collect();
-    Syntax::Application(
-        Box::new(Syntax::Reference(ROWS.into())),
-        Parameters {
-            items: vec![of, Syntax::Variable(key)],
-            terms: [(LISTED.to_string(), Syntax::Tuple(order))].into(),
-        },
-    )
-}
-
-/// What orders the list a rule names, where `tree` is the node of one.
-pub(crate) fn listed(tree: &Syntax) -> Option<Vec<String>> {
-    let Syntax::Application(_, operand) = tree else {
-        return None;
-    };
-    let Some(Syntax::Tuple(order)) = operand.terms.get(LISTED).filter(|_| is_rows(tree)) else {
-        return None;
-    };
-    let names = order.iter().filter_map(|held| match held {
-        Syntax::Variable(name) => Some(name.clone()),
-        _ => None,
-    });
-    Some(names.collect())
-}
-
 /// The term of the node of an element that says what the row it stands in is
 /// told by of what the element shows, each variable beside that
 /// ([`super::seen`]).
@@ -286,7 +254,7 @@ impl Gather {
 
     /// The node of `(word ?x)` written where a value stands, where `tree`
     /// is one.
-    fn written(tree: &Syntax) -> Option<Syntax> {
+    pub(crate) fn written(tree: &Syntax) -> Option<Syntax> {
         let Syntax::Application(operator, operand) = tree else {
             return None;
         };
@@ -336,7 +304,7 @@ pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
         || operand
             .terms
             .keys()
-            .any(|term| ![PLACED, SEEN, LISTED].contains(&term.as_str()))
+            .any(|term| term != PLACED && term != SEEN)
     {
         return None;
     }
@@ -406,13 +374,6 @@ fn each(next: &Syntax) -> bool {
 pub(crate) fn said(tree: &Syntax) -> String {
     if let (Some(gather), Some((row, _))) = (Gather::of(tree), parts(tree)) {
         return format!("({} {row})", gather.word());
-    }
-    if let (Some(order), Some((row, _))) = (listed(tree), parts(tree)) {
-        let order: Vec<String> = order.iter().map(|name| format!("?{name}")).collect();
-        return match order.as_slice() {
-            [one] => format!("(list {{:of {row} :order {one}}})"),
-            several => format!("(list {{:of {row} :order [{}]}})", several.join(" ")),
-        };
     }
     match parts(tree) {
         Some((row, Some(key))) => format!("... {{?{key} {row}}}"),

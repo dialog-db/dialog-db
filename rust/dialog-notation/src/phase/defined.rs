@@ -73,7 +73,6 @@ pub(crate) struct Gathering<'a> {
     pub is: &'a Syntax,
     pub of: &'a [String],
     pub by: &'a [String],
-    pub once: &'a [String],
     pub when: &'a [Syntax],
     pub within: Vec<Value>,
     pub gives: &'a Syntax,
@@ -104,9 +103,6 @@ impl Gathering<'_> {
         let mut body = vec![("of", is), ("per", named(self.of)?), ("when", set(when)?)];
         if matches!(self.word, LIST | "first") {
             body.push(("order", named(self.by)?));
-        }
-        if !self.once.is_empty() {
-            body.push(("once", named(self.once)?));
         }
         list([record(body)?, data::symbol(&full_of(self.word))?, gives])
     }

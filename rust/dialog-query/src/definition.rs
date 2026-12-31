@@ -17,7 +17,7 @@
 //!             |  (layer pick {:the relation :of term :is (distinct ?0)})
 //! collected  ::= ({:of shape :per [?0 ...] :when set} dialog/count ?1)        and distinct
 //!             |  ({:of shape :per [?0 ...] :order [?2 ...] :when set} dialog/list ?1)
-//!             |  ({:of shape :per [?0 ...] :order [?2 ...] :once [?3 ...] :when set}
+//!             |  ({:of shape :per [?0 ...] :order [?2 ...] :when set}
 //!                 dialog/list ?1)
 //!             |  ({:of shape :per [?0 ...] :order [?2 ...] :when set} dialog/first ?1)
 //! write      ::= (layer pick {:the relation :of term :is shape :among listed?})
@@ -90,8 +90,7 @@
 //! `?1`, and an empty one where there is none: no items, no members, a count of
 //! `0`. A list holds each pair of a place and an item once: an item at two
 //! places stands twice, and two at one place both stand, in the order of what
-//! they are. `:once` keeps, of the items alike in it, the one that stands
-//! first. `dialog/first` gives the first item alone, and may give none.
+//! they are. `dialog/first` gives the first item alone, and may give none.
 //!
 //! Only a variable of `:of` is the rule's own. Another that a gather and the
 //! rule both name is said by a premise of each, and is one name so that a
@@ -339,9 +338,6 @@ pub struct Collected {
     /// `:order`: what a list is in the order of, each a variable. Left out of a
     /// count and of a set.
     pub order: Vec<Term>,
-    /// `:once`: what tells the items of a list apart, where it holds the first
-    /// of those alike. Left out where it holds each.
-    pub once: Vec<Term>,
     /// `:when`: its own premises.
     pub when: Vec<Member>,
     /// What the matches come to.

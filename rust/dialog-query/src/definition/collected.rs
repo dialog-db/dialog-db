@@ -121,7 +121,7 @@ fn names(when: &[Member], into: &mut BTreeSet<String>) {
         if let Premise::Collected(held) = premise {
             names(&held.when, into);
             held.of.name(into);
-            let terms = held.order.iter().chain(&held.once);
+            let terms = held.order.iter();
             into.extend(terms.filter_map(name_of).map(str::to_string));
         }
     }
@@ -310,18 +310,13 @@ impl Steps {
             Collection::First => record(vec![(text(ITEM), held.of.clone())]),
             _ => held.of.clone(),
         };
-        let mut row = self.equal(&row, &mut when);
+        let row = self.equal(&row, &mut when);
         let (word, fold) = match held.into {
             Collection::Count => ("count", Fold::Count(row)),
             Collection::Distinct => ("distinct", Fold::Distinct(row)),
             Collection::List | Collection::First => {
                 let by = self.told(&held.order, &held.when, &mut when);
                 let by = self.named(by, &mut when);
-                if !held.once.is_empty() {
-                    let told = self.told(&held.once, &held.when, &mut when);
-                    let pair = tuple(vec![told, Shape::Term(row)]);
-                    row = self.named(pair, &mut when);
-                }
                 ("list", Fold::List { of: row, by })
             }
         };
@@ -384,7 +379,7 @@ impl Steps {
                 .map_err(|error: crate::corpus::CompositeError| LowerError::Step(error.to_string()))
         };
         // What the read gives, where more is done with it than to take it.
-        let last = held.into == Collection::First || !held.once.is_empty();
+        let last = held.into == Collection::First;
         let rows = match last {
             true => plain(&self.fresh()),
             false => held.gives.clone(),
@@ -421,12 +416,6 @@ impl Steps {
                     first: vec![record(vec![(text(ITEM), item)])],
                     rest: Some(Term::Blank { kind: None }),
                 }),
-            })));
-        } else if !held.once.is_empty() {
-            into.push(Member::Holds(Premise::Formula(Formula {
-                input: record(vec![(text("of"), Shape::Term(rows))]),
-                name: "dialog/collection-firsts".into(),
-                output: Shape::Term(held.gives.clone()),
             })));
         }
         Ok(())
