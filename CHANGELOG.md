@@ -407,7 +407,8 @@ What this changes for you:
   withdraw the one and install the other in one commit. A rule may be replaced by
   several.
 - A rule that nobody removed stays, though every device's migration withdrew the
-  one before it.
+  one before it. So do two that two devices put in the place of one.
+- A rule that takes the place of several goes only if all of those were removed.
 - Two devices that each migrated before they met are not told to migrate again.
   There the rule stays until a migration runs.
 
