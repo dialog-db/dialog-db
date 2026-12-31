@@ -8937,7 +8937,7 @@ What this changes for you:
   server takes nothing of it yet. A branch of this release that comes back in an
   earlier layout is laid out anew this way too, before it is pulled.
 - An exhaustive `match` on `CommitError` needs an arm for the variant.
-- A migration an application adds commits to is refused as well (#NNNN):
+- A migration an application adds commits to is refused as well (#2779):
   `branch.migration().perform(&env)` where it is begun, and
   `batch.migrate().perform(&env)` where it was begun with `to_push()`. Begin it
   with `branch.migration().to_push()` and end it with
