@@ -94,6 +94,11 @@ What this changes for you:
   waves for 2,000 things of which 40 do, against 4.
 - Of few things, a rule that computes or reads an optional field may fetch one
   block more than it did, in no more waves.
+- An optional field beside two or more fields that are required is looked up for
+  the first rows while the choice between a merge and lookups is made. Where it
+  is a merge, those blocks are of no use: `(?d :doc/title ?t) (?d :doc/shared ?l)
+  (?d :doc/note (option ?n) :in ?l)` over 1,000 to 6,000 documents fetched up to
+  6 blocks more, and took one wave less in most shapes and none more.
 - An optional field that is looked up for each row is asked for ahead, for up
   to 256 rows at once, as a plain read is. Beside what a rule derives and
   computes, 4,800 things take 3 waves where they took 19.
