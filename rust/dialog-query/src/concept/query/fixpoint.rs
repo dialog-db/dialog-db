@@ -3106,7 +3106,8 @@ where
     let mut stages: HashMap<Occurrence, Stages> = HashMap::new();
     // Which rules that make values are left out follows from what each may
     // hold ([`settle`]), so those are read one after another.
-    let mut together = making.is_empty().then(Together::default);
+    let mut together =
+        (making.is_empty() && !super::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst)).then(Together::default);
     loop {
         let more = table.advance();
         rounds += 1;
@@ -3359,6 +3360,7 @@ impl Together {
         };
         let (apart, beside) = Box::pin(turns.all(try_join(apart, beside))).await?;
         self.over = beside.is_none();
+        super::ZB_WAYS[if self.over { 3 } else { 1 }].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut read = HashSet::new();
         for fired in beside.into_iter().flatten().chain(apart) {
             for answer in fired.derived {
