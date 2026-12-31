@@ -321,7 +321,7 @@ fn no_rule_approves_two_rules() -> Result<()> {
         "(deduce {:when #{(?a :app/pair ?b)} :assert #{(?a :app/fine ?b)}})",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b :in :session)}})",
-        "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine ?b :in :session)}})",
+        "(induce {:when #{(?a :app/pair ?b)} :assert #{(?a :app/fine ?b :in :session)}})",
     ] {
         let analyzer = Analyzer::new()?;
         let checked = check(&analyzer, &format!("{claims}\n{rule}"));

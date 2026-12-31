@@ -492,6 +492,8 @@ impl Error {
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
+            Error::SeveralWritten(a, b, c) => Error::SeveralWritten(a, b, c),
+            Error::TwoWritten(a, b, c, d) => Error::TwoWritten(a, b, say(&c), say(&d)),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
@@ -1453,6 +1455,22 @@ pub enum Error {
          none of them is the last: say `*` where it is used, {1}"
     )]
     UnstarredPosition(String, String),
+    /// A rule that writes a variable a star gives it several values of under
+    /// a name with no star, which says one: the name, the name with its star,
+    /// and the variable.
+    #[error(
+        "?{2} can take several values each time this rule runs, and {0} is written as one: write \
+         {1} to keep each of them, or read the one ?{2} that is meant, by a name with no `*` for \
+         its last value, or by `(max ?{2})` or `(min ?{2})`"
+    )]
+    SeveralWritten(String, String, String),
+    /// A rule that says two values of one entity under a name with no star,
+    /// which says one: the name, the name with its star, and the two.
+    #[error(
+        "{0} is written as one value, and this rule says two of one entity, {2} and {3}: write \
+         {1} in both to keep both, or leave one out"
+    )]
+    TwoWritten(String, String, String, String),
     /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
     /// used with no star: the read is of the last value alone, so there
     /// is nothing to elect among, and the election would count a value a

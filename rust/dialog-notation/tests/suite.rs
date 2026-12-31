@@ -433,6 +433,8 @@ mod pick_fits_its_claim;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plain_is_one.rs"]
+mod plain_is_one;
 #[path = "plan_order.rs"]
 mod plan_order;
 #[path = "policy.rs"]

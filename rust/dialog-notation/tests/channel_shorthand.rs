@@ -125,7 +125,7 @@ async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
     let checked = check(
         &analyzer,
         &format!(
-            "{PING}\n(induce {{:when #{{(?t :demo/heard* ?n)}} \
+            "{PING}\n(induce {{:when #{{(?t :demo/heard ?n)}} \
              :assert #{{(?t :demo/ping {{:n ?n}} :in channel:outbox)}}}})"
         ),
     );

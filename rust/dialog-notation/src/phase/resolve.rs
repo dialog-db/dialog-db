@@ -419,12 +419,52 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         }
     }
     refused.extend(judged);
+    if refused.is_empty() && judge == Judged::Whole {
+        refused.extend(several(core, &primitive));
+    }
     Refusals::gathered(refused)?;
     Ok(Resolved {
         primitive,
         uses,
         warnings: unmet(core, relations),
     })
+}
+
+/// The facts of `core`, resolved as `primitive`, that give a relation several
+/// values under a name with no star ([`super::compile::several`]).
+fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
+    // What cannot be read is refused where it is compiled.
+    let Ok(several) = super::compile::several(primitive) else {
+        return Vec::new();
+    };
+    let parts = |at: usize| fact_parts(&core.assert[at].form);
+    let value = |at: usize| core.assert[at].written(&[Segment::Item(1)]);
+    let starred = several.starred.into_iter().filter_map(|(at, hole)| {
+        let (_, relation, _) = parts(at)?;
+        let error = Error::SeveralWritten(relation.to_string(), star(relation), hole);
+        Some((value(at), error))
+    });
+    let constants = several.constants.into_iter().filter_map(|(before, at)| {
+        let ((_, relation, one), (_, _, two)) = (parts(before)?, parts(at)?);
+        let error = Error::TwoWritten(
+            relation.to_string(),
+            star(relation),
+            one.to_string(),
+            two.to_string(),
+        );
+        Some((value(at), error))
+    });
+    starred.chain(constants).collect()
+}
+
+/// `relation` as it is named for every value: `:grocery/tag*`, and of a
+/// command `:grocery/add*!`.
+fn star(relation: &Syntax) -> String {
+    let name = relation.to_string();
+    match name.strip_suffix('!') {
+        Some(name) => format!("{name}*!"),
+        None => format!("{name}*"),
+    }
 }
 
 /// What is wrong with the parts of `core` taken together, each of its

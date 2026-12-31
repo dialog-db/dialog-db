@@ -697,6 +697,45 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
+### Breaking: a rule writes a name with no star with one value
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+
+A name with no star says one value and a name with one says every value. A
+`deduce` was held to that and a rule that writes was not:
+
+```clj
+(rule (_ :c/go! {:p ?p})
+  (?p :p/tag* ?t)
+  (assert (?p :o/t ?t)))        ; stored every tag, and a read showed one
+```
+
+What this changes for you:
+
+- Such a rule is refused with `Error::SeveralWritten`, which names the star to
+  write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
+  condition gives it, directly, by a formula or by what it finds, and where the
+  command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
+  or a pick, `(?p :p/tag* (max ?t))`, is one.
+- Two constants of one entity under a plain name are refused with
+  `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
+  or in one. They were refused by the engine, in its own terms.
+- A command sent to an entity is held to the same, `(assert (?p :c/told! {:t ?t}))`:
+  of several to one entity the last alone holds. `:c/told*!` sends each.
+- What is read without a star is taken for one, also of any entity,
+  `(_ :grocery/user ?who :in :session)`, and of one found by its value.
+- A stored macro keeps the rule it writes as it was typed. One that writes such a
+  rule is refused where it is used, with the same message, until it is written
+  again.
+
+Why: the values beyond the last were left in people's data, and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A rule of this shape
+  that a replica holds, from an older build or a peer, stays in force and writes
+  what it did. It is refused only when its text is applied again.
+
 ### A page's script keeps what it set on an element until the data says otherwise
 
 [#2615](https://github.com/dialog-db/dialog-db/pull/2615), for [#2614](https://github.com/dialog-db/dialog-db/issues/2614).

@@ -2138,6 +2138,8 @@ mod tests {
             Error::CollectionAttribute(..) => "collection-attribute",
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
+            Error::SeveralWritten(..) => "several-written",
+            Error::TwoWritten(..) => "two-written",
             Error::ElectsOne(..) => "elects-one",
             Error::Unranked(..) => "unranked",
             Error::ClaimLayer(..) => "concept-layer",
