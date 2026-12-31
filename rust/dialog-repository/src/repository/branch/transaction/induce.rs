@@ -115,7 +115,7 @@ use dialog_query::{
     InductiveRule, Match, Planner, Premise, Proposition, Term, Type,
 };
 use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
-use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
 use parking_lot::Mutex;
 
 use super::batch::{self, beside};
@@ -1145,7 +1145,15 @@ where
             let installable = 0..stimulus.installable;
             gone.note(stimulus.placed(&installable).map(|(_, row)| row));
             let installable = stimulus.placed(&installable);
+            // The bodies the round says, by the rule each is stored under.
+            let mut said: BTreeMap<&Entity, Vec<&Value>> = BTreeMap::new();
             for (at, (layer, instruction)) in installable.enumerate() {
+                if let Instruction::Assert(Fact { the, of, is: body }, _) = instruction
+                    && *the == *SOURCE
+                    && is_body(body)
+                {
+                    said.entry(of).or_default().push(body);
+                }
                 match instruction {
                     Instruction::Assert(a, _) if a.the == on => {
                         if round == 1 && !pass.installs(at, layer, &a.of) {
@@ -1221,8 +1229,20 @@ where
             let mut bodies = Vec::new();
             let unnamed = Named::default();
             for entity in &installed_deductive {
-                let deductive = dispatch.deductive(entity, &unnamed, &overlay, env);
-                bodies.extend(deductive.await?);
+                let cache = dispatch.view.rule_cache();
+                let mut said = said.get(entity).into_iter().flatten();
+                let said = said.find_map(|body| match cache.stored(entity, body) {
+                    Ok(Hydrated::Deductive(rule)) => Some(rule),
+                    _ => None,
+                });
+                match said {
+                    Some(rule) => bodies.push(rule),
+                    // Its index rows arrived without its body.
+                    None => {
+                        let deductive = dispatch.deductive(entity, &unnamed, &overlay, env);
+                        bodies.extend(deductive.await?);
+                    }
+                }
             }
             // The body a retraction names is in the retraction.
             for (entity, body) in withdrawn {
@@ -2785,18 +2805,17 @@ impl<'a> Dispatch<'a> {
         let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
-                let mut footprint = TriggerFootprint::default();
-                for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.on.insert(key);
-                    }
-                }
-                for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.reads.insert(key);
-                    }
-                }
-                let footprint = Arc::new(footprint);
+                let keys = async |the| {
+                    let claims = committed(&view, Selector::new().the(the), env).await?;
+                    let keys = claims.into_iter().filter_map(|claim| match claim.is {
+                        Value::Entity(key) => Some(key),
+                        _ => None,
+                    });
+                    Ok::<_, CommitError>(keys.collect())
+                };
+                // Together: they can lie in two blocks.
+                let (on, reads) = try_join(keys(on_attr()), keys(reads_attr())).await?;
+                let footprint = Arc::new(TriggerFootprint { on, reads });
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -4363,7 +4382,7 @@ async fn seeded_matches<'a>(
     seeding: Seeding,
     aside: &mut Vec<String>,
 ) -> Result<Vec<Match>, CommitError> {
-    let mut matches: Vec<Match> = Vec::new();
+    let mut seeds: Vec<(usize, Seed)> = Vec::new();
     for (at, premise) in rule.analysis().premises.iter().enumerate() {
         let Premise::Assert(Proposition::Concept(query)) = premise else {
             continue;
@@ -4371,81 +4390,124 @@ async fn seeded_matches<'a>(
         // A premise that leaves its subject unnamed is seeded with the
         // subject named, so the seed binds the entity its rows are
         // about (see [`subject_named`]).
-        let named = subject_named(rule, at);
-        let (query, premises) = match &named {
-            Some((premises, query)) => (query, Some(premises.as_slice())),
-            None => (query, None),
+        let (premises, query) = match subject_named(rule, at) {
+            Some((premises, query)) => (Some(premises), query),
+            None => (None, query.clone()),
         };
         // A stored number is read through the type the rule gives the variable
         // too, so a row's is: a 7.5 of a field of any type is the 7 of the
         // `integer` it is written into, and the rule finds in the store the
         // number it was woken by.
-        let numbers = rows.iter().any(|row| row.is.data_type().is_number());
-        let typed = numbers.then(|| Planner::typed(query.clone(), &rule.analysis().types));
-        let query = typed.as_ref().unwrap_or(query);
+        let query = match rows.iter().any(|row| row.is.data_type().is_number()) {
+            true => Planner::typed(query, &rule.analysis().types),
+            false => query,
+        };
         let groups = match seeding {
-            Seeding::Grouped => seed_groups(query, rows),
+            Seeding::Grouped => seed_groups(&query, rows),
             Seeding::PerRow => (0..rows.len()).map(|at| vec![at]).collect(),
         };
-        // What each group or row found, keyed by the row it stands at.
-        let mut found: Vec<(usize, Vec<Match>)> = Vec::with_capacity(groups.len());
-        for group in groups {
-            #[cfg(test)]
-            if seeding == Seeding::Grouped {
-                oracle::count(if group.len() > 1 { 1 } else { group.len() });
-            }
-            if group.len() > 1 {
-                let together = evaluate_seed(
-                    rule,
-                    premises,
-                    query,
-                    group.iter().map(|&at| &rows[at]),
-                    view,
-                )
-                .await;
-                match together {
-                    Ok(together) if !together.is_empty() => {
-                        found.push((group[0], together));
-                        continue;
-                    }
-                    Ok(_) => {}
-                    // The group's error is some row's, or arises only
-                    // with the rows together: each row alone says which.
-                    Err(Seeded::Evaluation(
-                        error @ (EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. }),
-                    )) => {
-                        evaluation(rule, "a seeded firing", error)?;
-                    }
-                    Err(_) => {}
-                }
-            }
-            #[cfg(test)]
-            if seeding == Seeding::Grouped && group.len() > 1 {
-                oracle::count(group.len());
-            }
-            for at in group {
-                let alone = match evaluate_seed(rule, premises, query, [&rows[at]], view).await {
-                    Ok(alone) => alone,
-                    Err(failed) => {
-                        let what =
-                            format!("its firing seeded by {} of {}", rows[at].the, rows[at].of);
-                        aside.push(match failed {
-                            Seeded::Evaluation(error) => evaluation(rule, &what, error)?,
-                            Seeded::Planning(error) => planning(rule, &what, error),
-                        });
-                        Vec::new()
-                    }
-                };
-                found.push((at, alone));
+        if !groups.is_empty() {
+            let seed = Seed {
+                premises,
+                query,
+                groups,
+            };
+            seeds.push((at, seed));
+        }
+    }
+    // Every seed reads the frozen view alone, so none waits for another.
+    let mut found: Vec<((usize, usize), Vec<Match>)> = Vec::new();
+    {
+        let mut seeded: Vec<Untyped<'_, _>> = Vec::new();
+        for (premise, seed) in &seeds {
+            for group in &seed.groups {
+                seeded.push(Box::pin(async move {
+                    let seeded = seeded_group(rule, seed, group, rows, view, seeding);
+                    (*premise, seeded.await)
+                }));
             }
         }
-        // Groups come in the order of their first rows, so only rows
-        // seeded alone after their group found nothing are out of
-        // place; a stable sort puts them back between the others.
-        found.sort_by_key(|(at, _)| *at);
-        matches.extend(found.into_iter().flat_map(|(_, found)| found));
+        let mut seeded = stream::iter(seeded).buffered(SEEDS_TOGETHER);
+        while let Some((premise, seeded)) = seeded.next().await {
+            let (matches, reasons) = seeded?;
+            found.extend(
+                matches
+                    .into_iter()
+                    .map(|(at, found)| ((premise, at), found)),
+            );
+            aside.extend(reasons);
+        }
     }
-    Ok(matches)
+    // Groups come in the order of their first rows, so only rows
+    // seeded alone after their group found nothing are out of
+    // place; a stable sort puts them back between the others.
+    found.sort_by_key(|(at, _)| *at);
+    Ok(found.into_iter().flat_map(|(_, found)| found).collect())
+}
+
+/// How many seeds of one firing are evaluated at a time.
+const SEEDS_TOGETHER: usize = 16;
+
+/// A concept premise as the rows that touch it are bound into it.
+struct Seed {
+    /// The rule's premises with this one's subject named, where the rule
+    /// leaves it unnamed.
+    premises: Option<Vec<Premise>>,
+    query: ConceptQuery,
+    /// The rows bound together, each by its place among them.
+    groups: Vec<Vec<usize>>,
+}
+
+/// What one group of rows of `seed` finds, keyed by the row it stands at,
+/// and why a row found nothing (see [`seeded_matches`]).
+async fn seeded_group(
+    rule: &InductiveRule,
+    seed: &Seed,
+    group: &[usize],
+    rows: &[Fact],
+    view: &QueryEnv<'_>,
+    #[cfg_attr(not(test), allow(unused_variables))] seeding: Seeding,
+) -> Result<(Vec<(usize, Vec<Match>)>, Vec<String>), CommitError> {
+    let (premises, query) = (seed.premises.as_deref(), &seed.query);
+    #[cfg(test)]
+    if seeding == Seeding::Grouped {
+        oracle::count(if group.len() > 1 { 1 } else { group.len() });
+    }
+    if group.len() > 1 {
+        let together = group.iter().map(|&at| &rows[at]);
+        match evaluate_seed(rule, premises, query, together, view).await {
+            Ok(together) if !together.is_empty() => {
+                return Ok((vec![(group[0], together)], Vec::new()));
+            }
+            Ok(_) => {}
+            // The group's error is some row's, or arises only
+            // with the rows together: each row alone says which.
+            Err(Seeded::Evaluation(
+                error @ (EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. }),
+            )) => {
+                evaluation(rule, "a seeded firing", error)?;
+            }
+            Err(_) => {}
+        }
+    }
+    #[cfg(test)]
+    if seeding == Seeding::Grouped && group.len() > 1 {
+        oracle::count(group.len());
+    }
+    let (mut found, mut aside) = (Vec::with_capacity(group.len()), Vec::new());
+    for &at in group {
+        match evaluate_seed(rule, premises, query, [&rows[at]], view).await {
+            Ok(alone) => found.push((at, alone)),
+            Err(failed) => {
+                let what = format!("its firing seeded by {} of {}", rows[at].the, rows[at].of);
+                aside.push(match failed {
+                    Seeded::Evaluation(error) => evaluation(rule, &what, error)?,
+                    Seeded::Planning(error) => planning(rule, &what, error),
+                });
+            }
+        }
+    }
+    Ok((found, aside))
 }
 
 /// Evaluates `rule` with `rows` bound into `query` (see [`seed`]); no
