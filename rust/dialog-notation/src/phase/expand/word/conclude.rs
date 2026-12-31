@@ -215,6 +215,9 @@ fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
     apply("concept", items)
 }
 
+/// The heads of a rule, and its premises.
+type HeadsAndPremises = (Vec<Syntax>, Vec<Syntax>);
+
 /// What a rule one of whose `heads` holds a record with a field that is a
 /// variable one `=` among its premises binds to a list written out, `(?view = [:ul ...
 /// (distinct [:li ?title])])`, is with the list in every head: each head's value,
@@ -240,10 +243,7 @@ fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
 /// list, is refused, [`Error::BoundTwice`] ([`bound_at`]); a premise
 /// reading the variable where the list cannot be put,
 /// [`Error::Unsubstituted`]. `None` where the head has no such field.
-fn bound(
-    heads: &[&Syntax],
-    premises: &[Syntax],
-) -> Result<Option<(Vec<Syntax>, Vec<Syntax>)>, Error> {
+fn bound(heads: &[&Syntax], premises: &[Syntax]) -> Result<Option<HeadsAndPremises>, Error> {
     let mut variables: Vec<&str> = Vec::new();
     for head in heads {
         let Some((_, relation, Syntax::Map(entries), _)) = derived(head) else {
