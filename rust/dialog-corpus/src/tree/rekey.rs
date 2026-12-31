@@ -30,6 +30,10 @@ use crate::{
 };
 
 /// How many entries one edit batch of the rewrite inserts.
+///
+/// The root depends on it: a last batch too small to fill the buffer of the
+/// root node stays there. So replicas come to one root only while all of them
+/// write batches of this size.
 const BATCH: usize = 4096;
 
 /// `key`, as the same key reads under `value_encoding`: a number in its
@@ -277,6 +281,64 @@ mod tests {
             Some(BlobRecord::new(4096)),
             "the blob-index entry survives the rewrite"
         );
+        Ok(())
+    }
+
+    /// The entity of number `at`. Its name shares a long prefix with the next
+    /// one's, as the entities of one import do.
+    fn numbered(at: usize) -> anyhow::Result<Entity> {
+        Ok(format!("item:{}{at:06}", "entity/".repeat(8)).parse()?)
+    }
+
+    /// The rewrite of a larger tree has the root it had when each entry was
+    /// written after the one before it. Two replicas that rewrite a tree have
+    /// to come to one root, whichever release each runs, so the way it is
+    /// written must not show. The sizes end in batches of different lengths:
+    /// a short last one stays in the buffer of the root.
+    #[dialog_common::test]
+    async fn it_rewrites_a_larger_tree_to_the_root_it_always_had() -> anyhow::Result<()> {
+        for (count, root) in [
+            (
+                700,
+                "a5954b0ba2024f549b21d0c16629598c99c5f392825bcd6ac0cab7b7727b72f6",
+            ),
+            (
+                1400,
+                "18168c11f97613024d32c4cdb938e4092995869a69dd13101e0bf9ef151c69b9",
+            ),
+            (
+                2803,
+                "f4c6541013021af7d639909249e95ae75386affdbf4cb3b5a7bccddc89d42a7f",
+            ),
+        ] {
+            let store = Blocks::new();
+            let mut facts = Vec::new();
+            for at in 0..count {
+                let is = match at % 3 {
+                    0 => Value::UnsignedInt(at as u128),
+                    1 => Value::Float(at as f64 / 2.0),
+                    _ => Value::String("done".repeat(at % 50)),
+                };
+                let of = numbered(at)?;
+                facts.push(Instruction::Assert(
+                    Fact {
+                        the: size(),
+                        of,
+                        is,
+                    },
+                    Cardinality::Many,
+                ));
+            }
+            let original = tree(&store, facts).await?;
+            let legacy = rekeyed(&original, &store, 0).await?;
+            let read: String = legacy
+                .root()
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(read, root, "{count} facts");
+        }
         Ok(())
     }
 }
