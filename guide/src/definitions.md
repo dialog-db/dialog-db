@@ -48,13 +48,23 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 (assert (item:1 :grocery/tag* "dairy"))   ; dairy is added beside the others
 ```
 
-A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag.
+
+A rule that writes is held to the same. The values one rule writes are written at once, so none of them is the last, and a name with no star would show one of them and leave the others stored behind it. What is read with a star is written with a star:
+
+```clojure
+(rule (_ :grocery/copy! {:from ?from :to ?to})
+  (?from :grocery/tag* ?tag)
+  (assert (?to :grocery/tag* ?tag)))       ; :grocery/tag here is an error
+```
+
+What the command brings is one value each time, and so is what is read without a star of what it names. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
-A rule may deduce several facts. Each has a `deduce` of its own, or one `deduce` names several relations of an entity, as any fact may. These two are the same:
+A rule may deduce several facts. When every condition holds, each of them is deduced, and otherwise none. Each has a `deduce` of its own, or one `deduce` names several relations of an entity, as any fact may. These two are the same rule:
 
 ```clojure
 (rule (deduce (?item :grocery/urgent true)) (deduce (?item :grocery/label "party"))
@@ -64,7 +74,7 @@ A rule may deduce several facts. Each has a `deduce` of its own, or one `deduce`
   (?item :grocery/tag* "party"))
 ```
 
-Dialog stores either as two rules, one for each fact.
+Dialog stores either as one rule. Uninstalling it takes both facts away. To take one away, [uninstall the rule and write it again](./adapting.md) with the other.
 
 The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
@@ -323,6 +333,8 @@ A list says it of its last part, and ends before it where there is nothing:
 The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last part can be left out, since anything behind it would move into its place. `[(option ?n) ?name]` is refused, and a record says it instead: `{:quantity (option ?n) :name ?name}`.
 
 A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
+
+A constant is never missing, so `(option 2)` is refused wherever you write it, and the refusal says to write `2`. `(option _)` is taken: it asks for some value or none.
 
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 

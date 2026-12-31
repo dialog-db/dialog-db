@@ -1013,6 +1013,9 @@ pub(crate) struct Named {
     /// What each, in order, does, `None` for one that is found as any
     /// retraction is.
     pub(crate) each: Vec<Option<RetractionOutcome>>,
+    /// What the cell held before the commit, where one of them found the fact
+    /// absent.
+    pub(crate) beside: Vec<Value>,
 }
 
 /// Put in place of each retraction in `written`, the writes bound for the
@@ -1066,6 +1069,7 @@ pub(crate) async fn name_retracted(
                     changes: &[Change],
                     (held, own): (Vec<Value>, bool)| {
         let mut facts: Vec<Named> = Vec::new();
+        let stood = held.clone();
         // Every value that was in the cell so far.
         let mut seen = held.clone();
         let mut wrote: Vec<Value> = Vec::new();
@@ -1106,7 +1110,13 @@ pub(crate) async fn name_retracted(
                         is: value.clone(),
                     },
                     each: vec![outcome],
+                    beside: Vec::new(),
                 }),
+            }
+        }
+        for named in &mut facts {
+            if named.each.contains(&Some(RetractionOutcome::Absent)) {
+                named.beside = stood.clone();
             }
         }
         named.extend(facts);

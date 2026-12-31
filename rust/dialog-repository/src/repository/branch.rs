@@ -174,6 +174,8 @@ mod cold_unless_fact_tests;
 #[cfg(test)]
 mod cold_unless_tests;
 #[cfg(test)]
+mod cold_window_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod concept_number_tests;
@@ -298,6 +300,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod recursion_round_tests;
 #[cfg(test)]
 mod registry_level_tests;
 #[cfg(test)]

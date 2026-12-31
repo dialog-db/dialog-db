@@ -114,19 +114,13 @@ fn way_as_written(written: &Syntax, read: &Syntax, inside: Path) -> Path {
 }
 
 /// Each rule a form stands for, of what it `expands` to, resolved by
-/// `resolve`, beside the core forms they are of, or what each is refused for. A
-/// `deduce` whose conclusions are not of one body stands for several
-/// ([`resolve::apart`]).
+/// `resolve`, beside the core forms they are of, or what each is refused for.
 fn resolved(
     expands: &Expands,
-    relations: &Relations,
-    judged: Judged,
     resolve: impl Fn(&Core) -> Result<resolve::Resolved, Refusals>,
 ) -> Result<(Vec<resolve::Resolved>, Vec<Core>), Refusals> {
     let cores: Vec<Core> = match expands {
-        Ok(Some(expanded)) => (expanded.cores.iter())
-            .flat_map(|core| resolve::apart(core, relations, judged))
-            .collect(),
+        Ok(Some(expanded)) => (expanded.cores.iter()).map(Core::unnamed).collect(),
         Ok(None) => Vec::new(),
         Err(refusal) => return Err(refusal.clone().into()),
     };
@@ -309,12 +303,10 @@ fn concepts_of(trees: &[Syntax], walks: &Walks) -> (BTreeSet<String>, Vec<Claim>
                 held.push(claim);
             }
         }
-        named.extend(
-            cores
-                .iter()
-                .filter_map(|core| core.key("name").and_then(Syntax::as_label))
-                .map(str::to_string),
-        );
+        named.extend((cores.iter().flat_map(Core::each)).filter_map(|core| {
+            let name = core.key("name").and_then(Syntax::as_label);
+            name.map(str::to_string)
+        }));
     }
     (named, held)
 }
@@ -489,7 +481,7 @@ fn claims(at: usize, tree: &Syntax, walks: &Walks) -> Vec<Syntax> {
 }
 
 /// The entity of the claim `tree` takes back, `(uninstall concept:…)`, where it does.
-fn retracted_claim(tree: &Syntax) -> Option<String> {
+pub(crate) fn retracted_claim(tree: &Syntax) -> Option<String> {
     let retracts = matches!(tree.applies(), Some(UNINSTALL | crate::compile::UNRULED));
     let [Syntax::Constant(dialog_corpus::Value::Entity(of))] =
         tree.operand().filter(|_| retracts)?.items.as_slice()
@@ -516,37 +508,22 @@ fn declare_with(
             }
         }
     }
-    // A claim that a later line of the document takes back, and none claims again
-    // after that, gives way to one it could not stand beside: a document may
-    // keep every line it ever had.
-    let taken: Vec<(usize, String)> = trees
-        .iter()
-        .enumerate()
-        .filter_map(|(at, tree)| Some((at, retracted_claim(tree)?)))
-        .collect();
-    let goes = |at: usize, claim: &Claim| {
-        let of = claim.refers();
-        let last = taken.iter().filter(|(_, taken)| *taken == of);
-        let last = last.map(|(at, _)| *at).max();
-        let again = |last: usize| {
-            read.iter()
-                .any(|(other, claim)| *other > last && claim.refers() == of)
-        };
-        last.is_some_and(|last| last > at && !again(last))
-    };
-    let gives_way = |(at, claim): &(usize, Claim)| {
-        goes(*at, claim)
-            && read.iter().any(|(other, beside)| {
+    // A claim the document takes back as well, wherever, gives way to one it
+    // could not stand beside: a document may keep every line it ever had.
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
+    let goes = |claim: &Claim| retracted.contains(&claim.refers());
+    let gives_way = |(_, claim): &(usize, Claim)| {
+        goes(claim)
+            && read.iter().any(|(_, beside)| {
                 super::claim::bare(&beside.name) == super::claim::bare(&claim.name)
                     && overlaps(&beside.value, &claim.value)
-                    && !goes(*other, beside)
+                    && !goes(beside)
             })
     };
     let (gone, read): (Vec<_>, Vec<_>) = read.iter().cloned().partition(gives_way);
     // Each claim is held against every other the document has of its name, and
     // refused alike wherever it stands. A name two of them leave open means
     // neither.
-    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
     let mut named: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
     for (_, claim) in &read {
         relations.claim_here(&claim.name);
@@ -760,7 +737,8 @@ fn infer(
     for (at, Expanded { cores, .. }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
         let viewed = viewed(at, tree, walks);
-        for core in cores {
+        for core in cores.iter().flat_map(Core::each) {
+            let core = &*core;
             let name = core.key("name").and_then(Syntax::as_label);
             let view = name.is_some_and(|name| viewed.contains(name));
             let concept = declare_concept(tree, core, view, relations);
@@ -1128,13 +1106,19 @@ fn equated_right(tree: &Syntax) -> Syntax {
     }
 }
 
+/// Whether `head`, the first part of a form, is what it concludes: a fact, or
+/// the set of several.
+fn concludes(head: &Syntax) -> bool {
+    super::expand::is_shaped("fact", head)
+}
+
 /// The premises of the form `tree`: a select's items, its head among them, and
 /// what a rule, an effect or a view reads. `None` of a form that reads nothing.
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
     let operand = tree.operand()?;
     let premises: Vec<Syntax> = match tree.applies() {
         Some("select") => operand.items.clone(),
-        Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
+        Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(concludes) => {
             operand.items.get(1..).unwrap_or_default().to_vec()
         }
         // An effect's head is a premise, and so is each part of its
@@ -1323,7 +1307,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         let of_a_fact = tree
             .operand()
             .and_then(|operand| operand.items.first())
-            .is_some_and(is_fact);
+            .is_some_and(concludes);
         let closed = match tree.applies() {
             Some("select" | "deduce" | EFFECT) => true,
             Some(WHILE) => of_a_fact,
@@ -1405,7 +1389,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         let agreed_head = tree
             .operand()
             .and_then(|operand| operand.items.first())
-            .is_some_and(is_fact);
+            .is_some_and(concludes);
         if agreed_head && matches!(tree.applies(), Some(WHILE | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
@@ -1623,7 +1607,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if let Some(lifted) = folds.get(&at) {
             let mut laid: Vec<Syntax> = Vec::new();
             for rule in lifted {
-                match resolved(&words.expanded_all(rule), relations, judged, |core| {
+                match resolved(&words.expanded_all(rule), |core| {
                     resolve::resolve_whole(core, relations, judged)
                 }) {
                     Ok((resolved, _)) => {
@@ -1672,7 +1656,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         }
         // A form may stand for several rules, each its primitive form,
         // and each said to be the form's.
-        match resolved(&walks.expanded(at, tree), relations, judged, |core| {
+        match resolved(&walks.expanded(at, tree), |core| {
             resolve::resolve_written_whole(core, relations, judged)
         }) {
             Ok((resolved, _)) if resolved.is_empty() => {

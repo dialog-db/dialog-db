@@ -1353,7 +1353,7 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
            (concept :c/go :the xyz.c/go :as entity) (assert (c:2 :c/s :done)) (assert (c:2 :out/t "kept"))"#,
         "(rule (deduce (?x :k/w* ?v)) (?x :c/s ?v))",
         "(rule (deduce (?x :k/w* ?v)) (?x :c/t ?v))",
-        "(rule (?x :c/go! ?y) @name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
+        "(rule (?x :c/go! ?y) @name :app.c/x (?y :k/w ?v) (assert (?y :out/t ?v)))",
         "(assert (c:7 :c/go! c:2))",
     ] {
         notebook.submit(document).await?;

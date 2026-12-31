@@ -91,6 +91,11 @@ where
             .get_or_init(|| self.rows.values().cloned().collect())
     }
 
+    /// How many entities the kept rows are about.
+    pub(super) fn entities(&self) -> usize {
+        self.entities.len()
+    }
+
     /// Whether no row is kept.
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty()
