@@ -1,0 +1,83 @@
+diff --git a/rust/dialog-notation/src/view.rs b/rust/dialog-notation/src/view.rs
+index 7752623081..a24382cf57 100644
+--- a/rust/dialog-notation/src/view.rs
++++ b/rust/dialog-notation/src/view.rs
+@@ -43,7 +43,7 @@ pub(crate) mod answering;
+ #[cfg(feature = "repository")]
+ pub mod followed;
+ #[cfg(feature = "repository")]
+-pub(crate) mod kept;
++pub mod kept;
+ #[cfg(feature = "repository")]
+ pub mod leveled;
+ pub mod lower;
+diff --git a/rust/dialog-notation/src/view/kept.rs b/rust/dialog-notation/src/view/kept.rs
+index 948acef773..addb2de567 100644
+--- a/rust/dialog-notation/src/view/kept.rs
++++ b/rust/dialog-notation/src/view/kept.rs
+@@ -44,6 +44,12 @@ static FORMS: Mutex<Kept<Entry>> = Mutex::new(Kept::new(FORMS_HELD));
+ 
+ static RULES: Mutex<Kept<(Vec<u8>, DeductiveRule)>> = Mutex::new(Kept::new(RULES_HELD));
+ 
++/// Trial: let go of every compiled view.
++pub fn forget() {
++    *open(&FORMS) = Kept::new(FORMS_HELD);
++    *open(&RULES) = Kept::new(RULES_HELD);
++}
++
+ /// The rule that `bytes` store under `entity`: `None` where they hold none, or
+ /// another.
+ pub(crate) fn stored(entity: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
+diff --git a/rust/dialog-repository/src/repository.rs b/rust/dialog-repository/src/repository.rs
+index cb35d25e2b..1d287280fc 100644
+--- a/rust/dialog-repository/src/repository.rs
++++ b/rust/dialog-repository/src/repository.rs
+@@ -23,7 +23,7 @@ pub(crate) mod branch;
+ pub use branch::*;
+ 
+ mod caches;
+-pub use caches::{CacheBudget, HeldCaches};
++pub use caches::{CacheBudget, HeldCaches, TRIAL_KEEPS};
+ 
+ mod create;
+ pub use create::*;
+diff --git a/rust/dialog-repository/src/repository/caches.rs b/rust/dialog-repository/src/repository/caches.rs
+index 67fb29474a..ebdffc0738 100644
+--- a/rust/dialog-repository/src/repository/caches.rs
++++ b/rust/dialog-repository/src/repository/caches.rs
+@@ -264,6 +264,13 @@ impl Repository {
+ /// What every repository opened through an environment shares: rule
+ /// content and query plans, pure functions of content that answer
+ /// nothing about what a repository holds.
++/// Trial: which of the shared caches the next environment takes over.
++pub static TRIAL_KEEPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++
++thread_local! {
++    static TRIAL: std::cell::RefCell<Option<Shared>> = const { std::cell::RefCell::new(None) };
++}
++
+ #[derive(Clone)]
+ struct Shared {
+     content: Arc<RuleContent>,
+@@ -272,10 +279,19 @@ struct Shared {
+ 
+ impl Shared {
+     fn new(budget: &CacheBudget) -> Self {
+-        Self {
++        let fresh = Self {
+             content: Arc::new(RuleContent::with_capacity(budget.rules)),
+             plans: PlanCache::with_capacity(budget.plans),
+-        }
++        };
++        let keeps = TRIAL_KEEPS.load(std::sync::atomic::Ordering::Relaxed);
++        TRIAL.with(|trial| {
++            let mut trial = trial.borrow_mut();
++            let held = trial.get_or_insert_with(|| fresh.clone());
++            Self {
++                content: if keeps & 1 != 0 { held.content.clone() } else { fresh.content },
++                plans: if keeps & 2 != 0 { held.plans.clone() } else { fresh.plans },
++            }
++        })
+     }
+ }
+ 

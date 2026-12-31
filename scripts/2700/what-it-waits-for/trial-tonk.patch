@@ -1,0 +1,19 @@
+diff --git a/rust/tonk-worker/src/lib.rs b/rust/tonk-worker/src/lib.rs
+index e8840fb0..72bc9d22 100644
+--- a/rust/tonk-worker/src/lib.rs
++++ b/rust/tonk-worker/src/lib.rs
+@@ -205,3 +205,14 @@ pub mod helpers;
+ pub(crate) fn reactor_for(profile: dialog_credentials::SignerCredential) -> Reactor {
+     Reactor::new(profile).with_libraries(std::sync::Arc::new(router::library::Shipped))
+ }
++
++/// Trial: which compiled things the next activation takes over from this one:
++/// 1 the rules, 2 the plans, 4 the views.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn trial_keeps(keeps: u8) {
++    dialog_repository::TRIAL_KEEPS.store(keeps, std::sync::atomic::Ordering::Relaxed);
++    if keeps & 4 == 0 {
++        dialog_notation::view::kept::forget();
++    }
++}

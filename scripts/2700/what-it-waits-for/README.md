@@ -1,0 +1,9 @@
+# What a page waits for at a reopening
+
+The probes behind the comments of 31 December on #2700 and #2701. They run beside the scripts one directory up, on a server that `stack.sh` started and `prep.mjs` filled.
+
+- `io.py <dist>/service_worker.js` notes every request and storage read of the worker. `time.mjs <version> <port> <runs>` opens the page and writes `tl-*.json`; `mile.py`, `tl.py`, `stat.py` and `ev.py` read those.
+- `exp3.mjs <version> <port> <runs>`: the page keeps the files it has loaded, or asks for them together, against neither.
+- `flag.mjs <version> <port> <runs>`: Chromium compiles the worker's code beforehand, against at each function's first call.
+- `replay.py` and `rep.mjs`: the reads of the opening before are answered once before the page is let in. `repsum.py` sums up.
+- `trial-dialog.patch` (on dialog d22581fe5) and `trial-tonk.patch` (on tonk 75d4ff2df), `trial.py` and `trial.mjs`: a second start in the same process that takes over compiled rules, plans or views. `trialsum.py` sums up. For the trial only: never to be merged.
