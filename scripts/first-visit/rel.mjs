@@ -1,0 +1,14 @@
+// rel.mjs PORT LINK STATE: releases under open tabs. LINK is the dist the server serves.
+import { open } from './lib.mjs'; import { rmSync, symlinkSync, renameSync, readFileSync } from 'node:fs';
+const [port, link, state] = process.argv.slice(2); const base = `http://localhost:${port}`; rmSync(state, { recursive: true, force: true });
+const put = (n) => { rmSync(link + '.t', { force: true }); symlinkSync('/home/user/dist/' + n, link + '.t'); renameSync(link + '.t', link); return JSON.parse(readFileSync(link + '/version.json')); };
+const say = async (page) => page.evaluate(async () => { const m = (n) => document.querySelector(`meta[name="${n}"]`)?.content; const h = await fetch('/api/health').then((r) => r.json()).catch((e) => ({ error: String(e) })); return { doc: m('tonk-worker-build'), worker: h.build, wasm: h.workerWasm, state: h.worker, boot: (h.log ?? []).map((l) => l.message).filter((l) => /BOOT|did not start|damaged|missing/.test(l)).map((l) => l.replace('[Tonk Service Worker] ', '')) }; }).catch((e) => String(e).slice(0, 80));
+const drawn = async (page) => { for (let i = 0; i < 300; i++) { const h = await page.evaluate(() => fetch('/api/health').then((r) => r.json()).then((h) => h.worker)).catch(() => ''); if (h === 'ok') return i / 10; await page.waitForTimeout(100); } return 'never'; };
+let t; const start = async (n) => { t = await open({ base, state }); const pages = [t.page]; while (pages.length < n) pages.push(await t.context.newPage()); for (const p of pages) { await p.goto(base, { waitUntil: 'commit' }).catch(() => {}); await drawn(p); } return pages; };
+const show = async (what, v, pages) => { for (const [i, p] of pages.entries()) { const s = await say(p); console.log(what, 'tab', i + 1, s.worker === v.build ? 'served build' : 'OTHER build ' + s.worker, s.worker === s.doc ? 'doc same' : 'doc ' + s.doc, 'wasm', s.wasm, s.state, JSON.stringify(s.boot)); } };
+let v = put('rnow'); let p = await start(1); await p[0].waitForTimeout(14000); await show('1 first visit, as now', v, p);
+v = put('rkeptA'); p.push(await t.context.newPage()); await p[1].goto(base); await p[1].waitForTimeout(16000); await show('2 patched released, old tab + new tab', v, p); await t.context.close();
+p = await start(2); await show('3 browser opened again', v, p); await p[0].waitForTimeout(8000);
+v = put('rkeptB'); p.push(await t.context.newPage()); await p[2].goto(base); await p[2].waitForTimeout(500); await show('4 B released, at once', v, p); await p[0].waitForTimeout(16000); await show('4 B, 16 s later', v, p); await t.context.close();
+p = await start(2); await show('5 opened again', v, p); await p[0].waitForTimeout(6000); await t.context.close();
+v = put('rnow'); p = await start(2); await p[0].waitForTimeout(16000); await show('6 back to as now', v, p); await t.context.close(); p = await start(1); await show('7 opened again', v, p); await t.context.close();
