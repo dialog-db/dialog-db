@@ -95,7 +95,9 @@ stores and syncs them as data. The examples build on one another; the
   stored rule is named and written
   ([#1630](https://github.com/dialog-db/dialog-db/issues/1630)). It will set
   aside the rules this one stored, views included, and not move them: you write
-  them again. Facts are not touched by that.
+  them again. Dialog does not keep the text you wrote and can't print a rule back
+  ([#1512](https://github.com/dialog-db/dialog-db/issues/1512)), so keep the text
+  yourself. Facts are not touched by that.
 - **There is no way back to 0.5.** This candidate migrates a store that 0.5.0 or
   0.5.1 wrote, and 0.5.1 then refuses the branch with `NewerFormat`. 0.5.0 does
   not make that check on its own disk, so never open a moved store with it.
@@ -107,12 +109,13 @@ stores and syncs them as data. The examples build on one another; the
 #### Moving a store over
 
 1. **On 0.5, sync every device until none has anything left to send or to
-   fetch,** before the first one moves. After that nobody writes on 0.5. A device that moves without
+   fetch.** Do this before the first one moves.
+2. **From then on, nobody writes on 0.5.** A device that moves without
    what another one wrote can undo it: a reference, a comment or a rule that
    somebody changed or removed there
    ([#2657](https://github.com/dialog-db/dialog-db/issues/2657)). The migration
    now keeps most such edits, and not all of them.
-2. **On this release, ask each branch when it is opened and after every pull,**
+3. **On this release, ask each branch when it is opened and after every pull,**
    and never remember the answer. Until a branch is migrated it reads and pulls,
    and a commit is refused with `CommitError::NeedsMigration`.
 
@@ -125,13 +128,13 @@ stores and syncs them as data. The examples build on one another; the
    This pulls, migrates and pushes, and the branch goes forward only once the
    remote took it. If it fails, call it again. It needs the remote, and the right
    to write there: a device without either waits, and goes on reading.
-3. **If your app stores rules of its own,** use this in place of step 2: pull,
+4. **If your app stores rules of its own,** use this in place of step 3: pull,
    begin with `branch.migration().to_push()`, retract your old rules and install
    the new ones in its `batch`, and end with `batch.migrate().push(&branch)`. If
    the push is refused, pull and begin again.
-4. **If the branch has no remote,** `branch.migrate().perform(&env)` is enough.
+5. **If the branch has no remote,** `branch.migrate().perform(&env)` is enough.
    Don't use it where devices share the branch.
-5. **Read what it returns.** `Migrated::rules` names the rules it could not
+6. **Read what it returns.** `Migrated::rules` names the rules it could not
    convert, `layers` those left in durable layers, and `set_aside` those that did
    not run for some fact.
 
@@ -145,11 +148,6 @@ What can still go wrong in a move:
 - **Devices that each ran `migrate()` without `sync` and met later** can undo an
   edit made shortly after
   ([#2676](https://github.com/dialog-db/dialog-db/issues/2676)).
-- **In Tonk, a device on an older build puts its own library back** over the one
-  a newer build installed, for everybody in the space. Nothing a person wrote is
-  lost, but a page that needs the newer library is not drawn meanwhile. Update
-  every device
-  ([#2722](https://github.com/dialog-db/dialog-db/issues/2722)).
 
 #### Known issues
 
@@ -181,9 +179,7 @@ A read can answer wrongly:
 |---|---|
 | A collection read as whole numbers, `{?k ?v}` over all entities, leaves out an entry that holds a fraction ([#2114](https://github.com/dialog-db/dialog-db/issues/2114), [#2362](https://github.com/dialog-db/dialog-db/issues/2362)) | Name the entity or the key, or read it as `float` |
 | A fraction read as a whole number is found as a fact's own value (2.5 reads as 2) and not as a member of a record ([#1742](https://github.com/dialog-db/dialog-db/issues/1742)). In a collection it depends on the other conditions ([#1768](https://github.com/dialog-db/dialog-db/issues/1768)) | Read it as `float` |
-| Asking for a whole number that two stored fractions match gives the same row twice ([#1388](https://github.com/dialog-db/dialog-db/issues/1388)) | Don't count such rows |
 | A record whose optional member holds a value of another type than its concept says is left out, though a fact's own value of another type counts as missing ([#1732](https://github.com/dialog-db/dialog-db/issues/1732)). A rule that names the member and doesn't use it can still conclude from such a record ([#2447](https://github.com/dialog-db/dialog-db/issues/2447)) | Read the record through a concept that says `any` for the member |
-| `(?x = ?y)` where nothing else gives either variable is passed over, most often a misspelt name ([#1820](https://github.com/dialog-db/dialog-db/issues/1820)) | Check the names |
 | `(unless (?g = {:m ?h ... _}))` leaves out a record without `:m` where `?h` is missing ([#1933](https://github.com/dialog-db/dialog-db/issues/1933)) | Test the fact itself: `(unless (?p :app/record {:m _ ... _}))` |
 | A rule that reads an entry as an option of `_`, `(_ :app/map* {:d (option ?m)})`, is accepted, and then every read of what it concludes fails, also where a peer wrote the rule ([#2248](https://github.com/dialog-db/dialog-db/issues/2248)) | Name the entity in another condition |
 | A page draws two cards that are alike twice, if they come from another view and hold a list ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)) | Show in the card what tells them apart |
@@ -194,7 +190,11 @@ Only a program that uses the Rust API meets these:
   rule concluded ([#1356](https://github.com/dialog-db/dialog-db/issues/1356)).
 - A rule built in Rust or read from JSON, whose head says `float:` and whose body
   reads a `natural:`, concludes a whole number and not a float
-  ([#2162](https://github.com/dialog-db/dialog-db/issues/2162)).
+  ([#2162](https://github.com/dialog-db/dialog-db/issues/2162)). One that reads a
+  `number:` or a `decimal:` under a head of `natural:` or `integer:` leaves a
+  fraction out ([#2005](https://github.com/dialog-db/dialog-db/issues/2005)).
+- A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
+  stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
 ### A key that says it is no text is refused
 
