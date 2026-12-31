@@ -21,7 +21,7 @@
 
 use super::induce::{
     Firing, Induction, Reads, Replacing, RuleEnv, Run, Writes, arrivals, awaits_migration, induce,
-    read_triggers, unmigrated,
+    read_triggers, unmigrated, withdrew,
 };
 use super::retractions::{Asked, Retractions};
 use super::succession;
@@ -45,7 +45,7 @@ use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
-    Alone, Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
+    Alone, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
@@ -88,6 +88,7 @@ use dialog_corpus::{
     Statement, Update as _, Value,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
+use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, Operator, OperatorExt as _};
 use dialog_effects::blob::Import as BlobImport;
@@ -103,7 +104,7 @@ use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join4};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
@@ -287,6 +288,7 @@ impl TransactionBatch {
             stacked: false,
             state: None,
             asleep: &[],
+            withdrew: &[],
             declarations: &declarations,
             sent: &nothing,
             restates: true,
@@ -1493,6 +1495,7 @@ impl TransactionCommit<&Branch> {
         };
         let root = base.as_ref().map(|head| head.tree.clone());
         let written = written_layers(stack.as_ref(), &self.changes);
+        let earlier = Outstanding::default();
         let minting: Untyped<'_, _> = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
@@ -1503,7 +1506,7 @@ impl TransactionCommit<&Branch> {
             None,
             stack.as_ref(),
             Vec::new(),
-            &[],
+            &earlier,
             self.tell,
             names,
             true,
@@ -1693,7 +1696,6 @@ impl TransactionCommit<TransactionBatch> {
         };
         let amending = amend.is_some();
         let staged = take(&mut batch.durables);
-        let asleep = batch.owing.asleep();
         let written = written_layers(self.stack.as_ref(), &self.changes);
         // The rules of a migration run once, over what arrived before it, when
         // every link is in.
@@ -1724,7 +1726,7 @@ impl TransactionCommit<TransactionBatch> {
             amend,
             self.stack.as_ref(),
             staged,
-            &asleep,
+            &batch.owing,
             self.tell,
             None,
             true,
@@ -1748,6 +1750,7 @@ impl TransactionCommit<TransactionBatch> {
             migrating.aside = run.aside.into_inner();
         }
         batch.durables = durables;
+        batch.owing.withdrew = owing.withdrew;
         batch.owing.installed.extend(owing.installed);
         batch.owing.withdraw(owing.withdrawn);
         batch.owing.woke |= owing.woke;
@@ -2307,6 +2310,34 @@ pub(in crate::repository::branch) fn refuse_unwritable_value(
     Err(dialog_corpus::DialogCorpusError::InvalidValue(reason).into())
 }
 
+/// The rules whose bodies a link writes, each with the layer it writes them
+/// into, those of `changes` the primary, and whether it leaves one there or
+/// takes the last of what it names away.
+fn rules_written(
+    changes: &Changes,
+    ticks: &[Vec<(Entity, Changes)>],
+) -> Vec<(Entity, Entity, bool)> {
+    let source = source_attr();
+    let mut rules: BTreeMap<(Entity, Entity), Vec<&Value>> = BTreeMap::new();
+    let primary = memory_layer();
+    let layered = ticks.iter().flatten();
+    let layered = layered.map(|(layer, written)| (layer, written));
+    for (layer, written) in once((&primary, changes)).chain(layered) {
+        for (rule, the, change) in written.iter() {
+            if *the != source {
+                continue;
+            }
+            let bodies = rules.entry((layer.clone(), rule.clone())).or_default();
+            bodies.retain(|body| *body != change.value());
+            bodies.extend(change.asserted());
+        }
+    }
+    let rules = rules.into_iter();
+    rules
+        .map(|((layer, rule), bodies)| (layer, rule, !bodies.is_empty()))
+        .collect()
+}
+
 /// Mint one staged link on `view`, the line at the revision the link
 /// builds on: run commit-time induction over the batch, then [`Mint`]
 /// the settled changes on the line `line` names, carrying the trigger
@@ -2321,7 +2352,7 @@ pub(in crate::repository::branch) fn refuse_unwritable_value(
 /// writes first, then each induction round's that wrote a layer. The
 /// tree never holds a fact placed on a memory layer.
 ///
-/// The rules of the layers `asleep` do not run: an earlier link of the chain
+/// The rules that were left behind in `earlier` do not run: an earlier link of the chain
 /// found that they have yet to run over what came before it.
 ///
 /// Asked to `tell`, it puts there what it found of the facts the link's own
@@ -2341,7 +2372,7 @@ pub(super) async fn mint_link<Env>(
     amend: Option<Amended>,
     stack: Option<&StackContext>,
     staged: Vec<Stood>,
-    asleep: &[Asleep],
+    earlier: &Outstanding,
     tell: Option<Retractions>,
     names: Option<&dyn NameHead>,
     unlooked: bool,
@@ -2686,6 +2717,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
+    let asleep = earlier.asleep();
     // Beside the first induction it is asked whether the writes change
     // anything at all. Where they do not, that one is dropped, and the next
     // reacts to nothing of them, as where it had settled them itself.
@@ -2709,7 +2741,8 @@ where
                     durables: stack.map_or(&[], |stack| &stack.durables),
                     stacked: stack.is_some(),
                     state: stack.map(|stack| &*stack.state),
-                    asleep,
+                    asleep: &asleep,
+                    withdrew: &[],
                     declarations: written.declarations(),
                     sent: &dispatched,
                     restates: written.restates(),
@@ -2846,6 +2879,31 @@ where
     // The link's own writes into layers are its first tick.
     if !shares.is_empty() {
         ticks.insert(0, shares);
+    }
+    // Rules that wait run over what came meanwhile, and by then nothing tells
+    // that this replica took one back itself.
+    if view.branch().is_none() {
+        owing.withdrew.clone_from(&earlier.withdrew);
+    }
+    if owing.waits() || earlier.waits() {
+        let writes = rules_written(&changes, &ticks);
+        if !writes.is_empty() {
+            let durables = stack.map(|stack| &stack.durables[..]).unwrap_or_default();
+            let held = |layer: &Entity| match *layer == memory_layer() {
+                true => view.revision().map(|head| head.tree.clone()),
+                false => {
+                    let mut durables = durables.iter();
+                    let durable = durables.find(|durable| durable.layer == *layer)?;
+                    Some(durable.revision.as_ref()?.tree.clone())
+                }
+            };
+            let archive = ArchiveScope::new(view.subject());
+            beside(
+                Box::pin(withdrew(&mut owing, &writes, held, &archive, erased(env))),
+                &mut ahead,
+            )
+            .await;
+        }
     }
     // The durable layers' pointers are the stack's to write, as machinery,
     // past the refusal of a `dialog.` relation the link's own writes and

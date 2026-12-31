@@ -914,6 +914,14 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
+        let at_level_0 = self.keeps_level
+            && base_revision.is_none_or(|base| matches!(base.format.level(), Ok(0)));
+        // A release that reads level 0 alone reads what is written there.
+        let within = |scope| match scope {
+            WriteScope::Machinery if at_level_0 => WriteScope::MachineryAtLevel0,
+            scope => scope,
+        };
+        let scope = within(self.scope);
         let replaced = match &mut self.amend {
             Some(amended) => take(&mut amended.replaced),
             None => Replaced::default(),
@@ -936,7 +944,7 @@ where
             stamp,
             replaced,
             changes,
-            self.scope,
+            scope,
             dialog_corpus::tree::Told {
                 retracted: self.told,
                 unchanged: deferring.then_some(&mut unchanged),
@@ -959,7 +967,7 @@ where
                     &store,
                     stamp,
                     stream::iter(landing),
-                    self.scope,
+                    scope,
                     dialog_corpus::tree::Told {
                         recorded: Some(&mut recorded),
                         ..Default::default()
@@ -979,7 +987,7 @@ where
                 &store,
                 stamp,
                 stream::iter(self.machinery),
-                WriteScope::Machinery,
+                within(WriteScope::Machinery),
             ))
             .await?;
         }
@@ -1122,8 +1130,7 @@ where
                 .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
-        if self.keeps_level && base_revision.is_none_or(|base| matches!(base.format.level(), Ok(0)))
-        {
+        if at_level_0 {
             revision.format = Fields::at_level(0);
         } else if source.migrates() {
             revision.format = revision
