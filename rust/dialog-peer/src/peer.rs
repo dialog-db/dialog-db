@@ -74,7 +74,7 @@ mod upgrade;
 pub use builder::{
     Allowance, BranchPeerExt, OpenFuture, PeerBuilder, PeerError, PeerKey, Unset, With,
 };
-pub use mode::{Local, Mode, Session};
+pub use mode::{Acting, Built, Local, Mode, Session};
 pub use runtime::Runtime;
 pub use secret::{
     Add, Conceal, Delegate, ForgetSecret, HandOver, HeldHandOver, HeldReference, HeldRevoke,
@@ -318,6 +318,11 @@ pub(crate) struct Inner {
     /// built from a key alone has no peer to ask, and a peer acting as
     /// itself opens its own.
     sites: Option<Arc<dyn secret::SiteSecrets>>,
+    /// Whether this handle is handed keys: the peer's own, and those of
+    /// the repositories it holds. Told by the mode it was built in, and kept
+    /// here because a handle made from it ([`Peer::acting`]) is in a type
+    /// that no longer says.
+    holds_keys: bool,
     /// The peer this handle acts for, whose records of spaces it reads and
     /// writes: itself when it holds its key; the peer it was built from
     /// when it is a session of one; and the home, standing in for the peer
@@ -518,6 +523,42 @@ impl<S: Clone, M: Mode> Peer<S, M> {
 }
 
 impl<S: Clone, M: Mode> Peer<S, M> {
+    /// This peer as an environment for effects: the same key, grants,
+    /// storage, caches and connections, in a type that is the same for a
+    /// peer and for a session of one.
+    ///
+    /// Everything generic over its environment is compiled again for each
+    /// type it is performed through. A program that performs through both
+    /// performs through this instead, and is smaller for it.
+    ///
+    /// Every effect is answered, or refused, as the handle this was made
+    /// from answers it: what is withheld from a session is withheld here too.
+    ///
+    /// ```no_run
+    /// # async fn example(peer: &dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace>) -> anyhow::Result<()> {
+    /// let notes = peer.repository("notes").branch("main").open().perform(&peer.acting()).await?;
+    /// # let _ = notes;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn acting(&self) -> Peer<S, Acting> {
+        Peer {
+            authority: self.authority.clone(),
+            storage: self.storage.clone(),
+            inner: self.inner.clone(),
+            reach: self.reach.clone(),
+            mode: PhantomData,
+        }
+    }
+
+    /// Whether this handle is handed keys: a session, and what is made from
+    /// one, is not.
+    pub(crate) fn holds_keys(&self) -> bool {
+        self.inner.holds_keys
+    }
+}
+
+impl<S: Clone, M: Mode> Peer<S, M> {
     /// The storage this peer's spaces are mounted in, for the peer's own
     /// providers to read and write through; a session's handle reaches it
     /// here too, since what it does with it is governed by its grants.
@@ -658,6 +699,7 @@ mod tests {
     use dialog_credentials::{Credential, SignerCredential};
     use dialog_effects::credential as credential_fx;
     use dialog_effects::storage::Location;
+    use dialog_query::the;
     use dialog_repository::schema::Replica;
     use dialog_repository::{
         OpenReplicaBranchError, Repository, RepositoryAtExt as _, RepositoryExt as _, secrets,
@@ -1435,6 +1477,32 @@ mod tests {
             matches!(repository.credential(), Credential::Verifier(_)),
             "the session was handed the repository's key"
         );
+        Ok(())
+    }
+
+    /// What is written through [`Peer::acting`] is written by the peer: the
+    /// same key and origin, and the peer reads it without opening anything
+    /// again.
+    #[dialog_common::test]
+    async fn it_acts_as_the_peer_it_was_made_from() -> Result<()> {
+        let peer = open_peer(test_storage().await, Location::temp(unique_name("acting"))).await?;
+        let acting = peer.acting();
+        assert_eq!(acting.did(), peer.did());
+        assert_eq!(acting.home(), peer.home());
+
+        let branch = peer.state();
+        let named = "acting:it".parse::<Entity>()?;
+        branch
+            .transaction()
+            .assert(the!("acting/name").of(named).is("Alice".to_string()))
+            .commit()
+            .publish()
+            .perform(&acting)
+            .await?;
+        let written = branch.revision();
+        branch.refresh(&peer).await?;
+        assert_eq!(branch.revision(), written);
+        assert!(written.is_some());
         Ok(())
     }
 }

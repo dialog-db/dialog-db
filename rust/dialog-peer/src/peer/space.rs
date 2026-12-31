@@ -31,11 +31,11 @@ fn failed(error: impl Display) -> storage_fx::StorageError {
     storage_fx::StorageError::Storage(error.to_string())
 }
 
-/// The credential of a loaded space as a handle in mode `M` is given it:
-/// whole to one that holds keys, and without its signing key otherwise.
-fn handed<M: Mode>(credential: Credential) -> Credential {
+/// The credential of a loaded space as a handle is given it: whole to one
+/// that `holds_keys`, and without its signing key otherwise.
+fn handed(credential: Credential, holds_keys: bool) -> Credential {
     match credential.signer() {
-        Some(signer) if !M::HOLDS_KEYS => Credential::from(signer.verifier()),
+        Some(signer) if !holds_keys => Credential::from(signer.verifier()),
         _ => credential,
     }
 }
@@ -71,7 +71,7 @@ where
         let name = &space_fx::Space::of(&input).name;
         if let Some((repository, location)) = self.recorded_space(name).await? {
             let credential = self.load_recorded(name, repository, location).await?;
-            return Ok(handed::<M>(credential));
+            return Ok(handed(credential, self.holds_keys()));
         }
 
         // The home is the one space a peer is built over: it is mounted
@@ -81,7 +81,7 @@ where
             && repository == *self.home()
             && let Some(credential) = self.storage.identity(&repository).await
         {
-            return Ok(handed::<M>(credential));
+            return Ok(handed(credential, self.holds_keys()));
         }
 
         // Any other repository named by its DID is found by the
@@ -93,7 +93,7 @@ where
             && let Some((name, location)) = self.located(&repository).await?
         {
             let credential = self.load_recorded(&name, repository, location).await?;
-            return Ok(handed::<M>(credential));
+            return Ok(handed(credential, self.holds_keys()));
         }
 
         let location = storage_fx::Location::new(self.directory().clone(), name);
@@ -101,7 +101,7 @@ where
         // Best-effort: the repository is where it is either way, and a
         // name left unrecorded is found here again the next time.
         let _ = self.record_space(&credential.did(), name, &location).await;
-        Ok(handed::<M>(credential))
+        Ok(handed(credential, self.holds_keys()))
     }
 }
 
@@ -531,7 +531,9 @@ mod tests {
     use dialog_effects::storage::{self as storage_fx, Directory, Location, LocationExt as _};
     use dialog_identity::OpenCredential;
     use dialog_repository::secrets::{self, PERSONA};
-    use dialog_repository::{BranchReference, Repository, RepositoryExt as _, spaces};
+    use dialog_repository::{
+        BranchReference, LoadRepositoryError, Repository, RepositoryExt as _, spaces,
+    };
     use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
     use dialog_ucan::{Parameters, Scope, Ucan, UcanDelegation};
     use dialog_ucan_core::command::Command as UcanCommand;
@@ -659,6 +661,18 @@ mod tests {
         assert!(
             refused.is_err(),
             "a session with no storage authority mounted a space"
+        );
+        // Nor does it get further through a handle that does not say it is
+        // a session, and nothing it asked for is left mounted.
+        let acting = peer
+            .space(name.clone())
+            .load()
+            .perform(&scoped.acting())
+            .await;
+        assert!(
+            matches!(acting, Err(LoadRepositoryError::Storage(_))),
+            "{:?}",
+            acting.err()
         );
 
         let trusted = peer

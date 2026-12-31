@@ -32,7 +32,7 @@
 //! does not want proving to pay download latency materializes the branch
 //! up front with `Branch::download`.
 
-use super::{Grant, Local, Mode, Peer, PeerSpace};
+use super::{Acting, Grant, Mode, Peer, PeerSpace};
 use dialog_capability::access::{
     Access, Authorize, AuthorizeError, Certificate as _, Export, Proof as _, Protocol, Prove,
     Retain, Scope as _, TimeRange,
@@ -137,16 +137,16 @@ impl<T> LocalEnv for T where
 /// would otherwise open. Before the reach is installed (during build)
 /// and offline, the forks degrade to reporting content unavailable, and
 /// the walk skips what it cannot read.
-struct AccessEnv<S: Clone, M: Mode = Local> {
-    operator: Peer<S, M>,
+struct AccessEnv<S: Clone> {
+    operator: Peer<S, Acting>,
 }
 
 macro_rules! delegate_local {
     ($($effect:ty),+ $(,)?) => {$(
-        impl<S, M: Mode> Provider<$effect> for AccessEnv<S, M>
+        impl<S> Provider<$effect> for AccessEnv<S>
         where
             S: Clone,
-            Peer<S, M>: Provider<$effect>,
+            Peer<S, Acting>: Provider<$effect>,
         {
             fn execute(
                 &self,
@@ -163,7 +163,7 @@ delegate_local!(
 );
 
 #[dialog_capability::provider]
-impl<S, M: Mode> Provider<Fork<RemoteSite, Get>> for AccessEnv<S, M>
+impl<S> Provider<Fork<RemoteSite, Get>> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Self: ConditionalSync,
@@ -189,7 +189,7 @@ where
 // recursion-bounding clone answers `None` where a full route would
 // fetch, so its work is not interchangeable with an ordinary read's.
 #[dialog_capability::provider]
-impl<S, M: Mode> Provider<dialog_repository::Hydrate> for AccessEnv<S, M>
+impl<S> Provider<dialog_repository::Hydrate> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Self: Provider<Get>
@@ -212,7 +212,7 @@ where
 // the routes the operator's branches registered: the walk reads what any
 // read of the operator would, without joining its shared flight.
 #[dialog_capability::provider]
-impl<S, M: Mode> Provider<ArchiveLoad> for AccessEnv<S, M>
+impl<S> Provider<ArchiveLoad> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Self: Provider<Get> + Provider<dialog_repository::Hydrate> + ConditionalSync,
@@ -228,7 +228,7 @@ where
 // The walk's node reads are the operator's storage's, hydrated through
 // the walk's own hydration above, and kept in the caches it holds; a node
 // those hold is answered at once.
-impl<S, M: Mode> Provider<nodes::Read<CorpusNode>> for AccessEnv<S, M>
+impl<S> Provider<nodes::Read<CorpusNode>> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Storage<S>: Provider<nodes::Read<CorpusNode>> + ConditionalSync,
@@ -242,7 +242,7 @@ where
     }
 }
 
-impl<S, M: Mode> Provider<nodes::Preload<CorpusNode>> for AccessEnv<S, M>
+impl<S> Provider<nodes::Preload<CorpusNode>> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Storage<S>: Provider<nodes::Read<CorpusNode>> + ConditionalSync,
@@ -253,7 +253,7 @@ where
     }
 }
 
-impl<S, M: Mode> Provider<nodes::Write<CorpusNode>> for AccessEnv<S, M>
+impl<S> Provider<nodes::Write<CorpusNode>> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Storage<S>: Provider<nodes::Write<CorpusNode>> + ConditionalSync,
@@ -268,7 +268,7 @@ where
 }
 
 #[dialog_capability::provider]
-impl<S, M: Mode> Provider<BlobLoad> for AccessEnv<S, M>
+impl<S> Provider<BlobLoad> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Self:
@@ -280,7 +280,7 @@ where
 }
 
 /// The walk keeps what the operator keeps: its caches and its routes.
-impl<S: Clone, M: Mode> dialog_common::Holds for AccessEnv<S, M> {
+impl<S: Clone> dialog_common::Holds for AccessEnv<S> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
         self.operator.held(key)
     }
@@ -295,7 +295,7 @@ impl<S: Clone, M: Mode> dialog_common::Holds for AccessEnv<S, M> {
 }
 
 #[dialog_capability::provider]
-impl<S, M: Mode> Provider<Fork<RemoteSite, Resolve>> for AccessEnv<S, M>
+impl<S> Provider<Fork<RemoteSite, Resolve>> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Self: ConditionalSync,
@@ -312,7 +312,7 @@ where
 }
 
 #[dialog_capability::provider]
-impl<S, M: Mode> Provider<Fork<RemoteSite, BlobRead>> for AccessEnv<S, M>
+impl<S> Provider<Fork<RemoteSite, BlobRead>> for AccessEnv<S>
 where
     S: Clone + ConditionalSend + ConditionalSync + 'static,
     Self: ConditionalSync,
@@ -464,6 +464,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     async fn refresh(&self)
     where
         Self: LocalEnv,
+        Peer<S, Acting>: LocalEnv,
         S: ConditionalSend
             + ConditionalSync
             + Provider<nodes::Read<CorpusNode>>
@@ -481,6 +482,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     async fn resolve(&self, claim: Prove<Ucan>) -> Result<UcanProof, AuthorizeError>
     where
         Self: LocalEnv,
+        Peer<S, Acting>: LocalEnv,
         S: ConditionalSend
             + ConditionalSync
             + Provider<nodes::Read<CorpusNode>>
@@ -523,6 +525,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     async fn prove_as_operator(&self, claim: &Prove<Ucan>) -> Result<UcanProof, AuthorizeError>
     where
         Self: LocalEnv,
+        Peer<S, Acting>: LocalEnv,
         S: ConditionalSend
             + ConditionalSync
             + Provider<nodes::Read<CorpusNode>>
@@ -557,6 +560,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     async fn prove_by(&self, grant: Grant, claim: &Prove<Ucan>) -> Result<UcanProof, AuthorizeError>
     where
         Self: LocalEnv,
+        Peer<S, Acting>: LocalEnv,
         S: ConditionalSend
             + ConditionalSync
             + Provider<nodes::Read<CorpusNode>>
@@ -590,6 +594,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     async fn walk(&self, principal: Did, claim: &Prove<Ucan>) -> Result<UcanProof, AuthorizeError>
     where
         Self: LocalEnv,
+        Peer<S, Acting>: LocalEnv,
         S: ConditionalSend
             + ConditionalSync
             + Provider<nodes::Read<CorpusNode>>
@@ -609,7 +614,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
             return Box::pin(self.prove_by(held, claim)).await;
         }
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         Box::pin(
             self.delegations()
@@ -632,13 +637,14 @@ where
         + Provider<nodes::Preload<CorpusNode>>
         + Provider<nodes::Write<CorpusNode>>
         + 'static,
-    Self: LocalEnv + ConditionalSend,
+    Self: ConditionalSend + ConditionalSync,
+    Peer<S, Acting>: LocalEnv,
 {
     async fn execute(&self, input: Capability<Prove<Ucan>>) -> Result<UcanProof, AuthorizeError> {
         let claim = Prove::<Ucan>::of(&input);
         let mut prove = Prove::<Ucan>::new(claim.principal.clone(), claim.access.clone());
         prove.duration = claim.duration;
-        self.resolve(prove).await
+        self.acting().resolve(prove).await
     }
 }
 
@@ -652,7 +658,8 @@ where
         + Provider<nodes::Preload<CorpusNode>>
         + Provider<nodes::Write<CorpusNode>>
         + 'static,
-    Self: LocalEnv + ConditionalSend,
+    Self: ConditionalSend + ConditionalSync,
+    Peer<S, Acting>: LocalEnv,
 {
     async fn execute(&self, input: Capability<Retain<Ucan>>) -> Result<(), AuthorizeError> {
         // How many times a lost head race is retried before the failure
@@ -662,7 +669,7 @@ where
 
         let delegation = Retain::<Ucan>::of(&input).delegation.clone();
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         let branch = self.delegations();
         let mut attempt = 0;
@@ -713,10 +720,10 @@ where
 ///
 /// Read only on a refusal, so it pays a read of the certificates issued to
 /// each principal it reaches rather than keeping an index.
-async fn above<S: PeerSpace, M: Mode>(
+async fn above<S: PeerSpace>(
     branch: &Branch,
     revoked: &UcanCertificate,
-    env: &AccessEnv<S, M>,
+    env: &AccessEnv<S>,
 ) -> Result<HashSet<Did>, AuthorizeError> {
     let subject = revoked.0.subject();
     let mut entitled = HashSet::new();
@@ -755,7 +762,7 @@ impl<S: PeerSpace, M: Mode> Peer<S, M> {
         issuer: &Did,
     ) -> Result<Vec<UcanDelegation>, AuthorizeError> {
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         let branch = self.delegations();
         branch
@@ -775,7 +782,7 @@ impl<S: PeerSpace, M: Mode> Peer<S, M> {
         issuer: &Did,
     ) -> Result<Vec<UcanDelegation>, AuthorizeError> {
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         Box::pin(branch.delegations().issued_by(issuer.clone()).perform(&env)).await
     }
@@ -787,7 +794,7 @@ impl<S: PeerSpace, M: Mode> Peer<S, M> {
         audience: &Did,
     ) -> Result<Vec<UcanDelegation>, AuthorizeError> {
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         let branch = self.delegations();
         branch
@@ -859,7 +866,7 @@ impl<S: PeerSpace, M: Mode> Peer<S, M> {
         };
 
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         let branch = self.delegations();
         branch
@@ -901,7 +908,7 @@ impl<S: PeerSpace, M: Mode> Peer<S, M> {
     /// delegations.
     pub(crate) async fn retract(&self, delegation: UcanDelegation) -> Result<(), AuthorizeError> {
         let env = AccessEnv {
-            operator: self.clone(),
+            operator: self.acting(),
         };
         let branch = self.delegations();
         branch
@@ -954,7 +961,8 @@ where
         + Provider<nodes::Preload<CorpusNode>>
         + Provider<nodes::Write<CorpusNode>>
         + 'static,
-    Self: LocalEnv + ConditionalSend,
+    Self: ConditionalSend + ConditionalSync,
+    Peer<S, Acting>: LocalEnv,
 {
     async fn execute(
         &self,
@@ -1529,7 +1537,7 @@ mod tests {
         retain_grant(&operator, &elsewhere, &persona, None).await;
 
         let env = AccessEnv {
-            operator: operator.clone(),
+            operator: operator.acting(),
         };
         let branch = operator.delegations();
         branch.refresh(&env).await?;

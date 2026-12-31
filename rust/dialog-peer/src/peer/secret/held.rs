@@ -105,7 +105,7 @@ impl HeldCarry {
         self,
         peer: &Peer<S, M>,
     ) -> Result<(), CredentialError> {
-        session_writes_nothing::<M>(&peer.did())?;
+        session_writes_nothing(peer)?;
         let state = BranchReference::from(peer.state());
         if state.name() == self.from {
             return Err(CredentialError::Storage(format!(
@@ -162,7 +162,7 @@ impl HeldShare {
         self,
         peer: &Peer<S, M>,
     ) -> Result<UcanDelegation, CredentialError> {
-        session_writes_nothing::<M>(&peer.did())?;
+        session_writes_nothing(peer)?;
         let branch = opened(&BranchReference::from(peer.state()), peer).await?;
         let held = open(&branch, &self.principal, self.via.as_ref(), peer).await?;
         share(&branch, &held, &self.holder, Record::Copy, peer).await
@@ -193,7 +193,7 @@ impl HeldRevoke {
         self,
         peer: &Peer<S, M>,
     ) -> Result<(), CredentialError> {
-        session_writes_nothing::<M>(&peer.did())?;
+        session_writes_nothing(peer)?;
         let branch = opened(&BranchReference::from(peer.state()), peer).await?;
         let held = open(&branch, &self.principal, self.via.as_ref(), peer).await?;
         revoke(&branch, &held, &self.holder, peer).await
@@ -228,7 +228,7 @@ impl HeldHandOver {
         self,
         peer: &Peer<S, M>,
     ) -> Result<UcanDelegation, CredentialError> {
-        session_writes_nothing::<M>(&peer.did())?;
+        session_writes_nothing(peer)?;
         let branch = opened(&BranchReference::from(peer.state()), peer).await?;
         let held = open(&branch, &self.principal, self.via.as_ref(), peer).await?;
         hand_over(&branch, &held, &self.holder, peer).await

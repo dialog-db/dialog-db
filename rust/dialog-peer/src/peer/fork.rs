@@ -20,7 +20,7 @@
 //! A refusal whose revocation is absent or does not verify retracts
 //! nothing and is reported as it came.
 
-use super::{Mode, Peer, PeerSpace};
+use super::{Acting, Mode, Peer, PeerSpace};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::{Effect, Fork, ForkInvocation, Provider, Site, SiteFork};
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -76,7 +76,7 @@ where
     At: Site,
     // Site's own fork wrapper carries the Authorize impl that fetches
     // identity from the env and produces a ForkInvocation.
-    At::Fork<Fx>: SiteFork<Self, Site = At, Effect = Fx> + ConditionalSend,
+    At::Fork<Fx>: SiteFork<Peer<A, Acting>, Site = At, Effect = Fx> + ConditionalSend,
     Fx: Effect + 'static,
     // Needed to flatten AuthorizeError into effect error, and to read a
     // revocation refusal back out of the output
@@ -88,8 +88,27 @@ where
     // Network dispatches the authorized invocation to the site provider
     Network: Provider<ForkInvocation<At, Fx>> + ConditionalSync,
     Self: ConditionalSend + ConditionalSync,
+    Peer<A, Acting>: ConditionalSend + ConditionalSync,
 {
     async fn execute(&self, input: Fork<At, Fx>) -> Fx::Output {
+        self.acting().forked(input).await
+    }
+}
+
+impl<A: PeerSpace> Peer<A, Acting> {
+    /// Authorize `input` and dispatch it, once more through another grant
+    /// for each certificate the remote refuses as revoked.
+    async fn forked<At, Fx>(&self, input: Fork<At, Fx>) -> Fx::Output
+    where
+        At: Site,
+        At::Fork<Fx>: SiteFork<Self, Site = At, Effect = Fx> + ConditionalSend,
+        Fx: Effect + 'static,
+        Fx::Output: ForkOutput,
+        Fork<At, Fx>: Clone + ConditionalSend,
+        ForkInvocation<At, Fx>: ConditionalSend,
+        Network: Provider<ForkInvocation<At, Fx>> + ConditionalSync,
+        Self: ConditionalSend + ConditionalSync,
+    {
         let mut output = match input.clone().authorize(self).await {
             Ok(invocation) => invocation.perform(self.network()).await,
             Err(e) => return ForkOutput::from_auth_error(e),

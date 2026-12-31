@@ -21,13 +21,14 @@ pub use dialog_identity::*;
 
 mod peer;
 pub use peer::{
+    Acting, Allowance, BranchPeerExt, Built, Discovery, Local, Mode, OpenFuture, Peer, PeerBuilder,
+    PeerError, PeerKey, PeerSpace, Runtime, Session, Step, StepBound, StepFuture, Unset, Upgraded,
+    With,
+};
+pub use peer::{
     Add, Conceal, Delegate, ForgetSecret, HandOver, HeldHandOver, HeldReference, HeldRevoke,
     HeldShare, KeepSecret, OpenVault, Reveal, RevealSecret, Rotate, SecretReference, SpaceVaultExt,
     Vault, VaultReference,
-};
-pub use peer::{
-    Allowance, BranchPeerExt, Discovery, Local, Mode, OpenFuture, Peer, PeerBuilder, PeerError,
-    PeerKey, PeerSpace, Runtime, Session, Step, StepBound, StepFuture, Unset, Upgraded, With,
 };
 
 /// Test helpers: unique names, peers over volatile storage, sample data.

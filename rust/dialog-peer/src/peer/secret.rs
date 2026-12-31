@@ -73,12 +73,13 @@ use dialog_varsig::{Did, Principal as _, Signer as _, Verifier as _};
 
 /// A write a session asked for: sessions read the peer's space and write
 /// nothing to it.
-fn session_writes_nothing<M: Mode>(peer_did: &Did) -> Result<(), CredentialError> {
-    if M::HOLDS_KEYS {
+fn session_writes_nothing<S: Clone, M: Mode>(peer: &Peer<S, M>) -> Result<(), CredentialError> {
+    if peer.holds_keys() {
         Ok(())
     } else {
         Err(CredentialError::Withheld(format!(
-            "{peer_did} is a session: it writes nothing to its peer's space"
+            "{} is a session: it writes nothing to its peer's space",
+            peer.did()
         )))
     }
 }
@@ -453,7 +454,7 @@ impl OpenVault {
             via,
         } = self;
         if mode != Opening::Load {
-            session_writes_nothing::<M>(&peer.did())?;
+            session_writes_nothing(peer)?;
         }
         let opener = via.unwrap_or_else(|| peer.credential().clone());
         let branch = opened(&reference.space, peer).await?;
@@ -1312,7 +1313,7 @@ where
         input: Capability<credential::Save<SiteSecret>>,
     ) -> Result<(), CredentialError> {
         self.keeps(input.subject())?;
-        session_writes_nothing::<M>(&self.did())?;
+        session_writes_nothing(self)?;
         let site = credential::Site::of(&input).address.to_string();
         let secret = credential::Save::<SiteSecret>::of(&input)
             .credential
@@ -1344,7 +1345,7 @@ where
         self.keeps(input.subject())?;
         // A session syncs with the secret its peer opens for it, when it
         // was built from that peer. Its own key opens nothing kept here.
-        if !M::HOLDS_KEYS {
+        if !self.holds_keys() {
             return match &self.inner.sites {
                 Some(peer) => peer.site_secret(input).await,
                 None => Err(CredentialError::Withheld(format!(
@@ -1382,7 +1383,7 @@ where
         input: Capability<credential::Retract<SiteSecret>>,
     ) -> Result<(), CredentialError> {
         self.keeps(input.subject())?;
-        session_writes_nothing::<M>(&self.did())?;
+        session_writes_nothing(self)?;
         let site = credential::Site::of(&input).address.to_string();
         let state = self.state();
         state.refresh(self).await.map_err(unavailable)?;
@@ -1987,6 +1988,72 @@ mod tests {
             &[4u8, 5, 6],
             "the session reads the secret its peer opens for it"
         );
+        Ok(())
+    }
+
+    /// What acts for a peer keeps, reads and forgets the peer's site
+    /// secrets, though its type does not say that it holds the peer's key:
+    /// a sync performed through it signs its requests with them.
+    #[dialog_common::test]
+    async fn it_opens_a_site_secret_acting_for_the_peer() -> anyhow::Result<()> {
+        let peer = test_peer().await;
+        let acting = peer.acting();
+        let secrets = || peer.secrets().site("example.com");
+
+        secrets()
+            .save(Secret::from(vec![1u8, 2, 3]))
+            .perform(&acting)
+            .await?;
+        assert_eq!(
+            secrets()
+                .load::<Secret>()
+                .perform(&acting)
+                .await?
+                .as_bytes(),
+            &[1u8, 2, 3]
+        );
+        secrets().retract().perform(&acting).await?;
+        let gone = secrets().load::<Secret>().perform(&peer).await;
+        assert!(
+            matches!(gone, Err(CredentialError::NotFound(_))),
+            "{gone:?}"
+        );
+        Ok(())
+    }
+
+    /// A session is refused the same writes when what it performs through
+    /// no longer says that it is a session.
+    #[dialog_common::test]
+    async fn it_lets_what_acts_for_a_session_keep_no_site_secret() -> anyhow::Result<()> {
+        let (session, peer) = test_session_with_peer().await;
+        let secrets = || peer.secrets().site("example.com");
+        let acting = session.acting();
+
+        let saved = secrets()
+            .save(Secret::from(vec![7u8]))
+            .perform(&acting)
+            .await;
+        assert!(
+            matches!(saved, Err(CredentialError::Withheld(_))),
+            "{saved:?}"
+        );
+        let missing = secrets().load::<Secret>().perform(&peer).await;
+        assert!(
+            matches!(missing, Err(CredentialError::NotFound(_))),
+            "the refused save left a secret behind: {missing:?}"
+        );
+
+        secrets()
+            .save(Secret::from(vec![4u8]))
+            .perform(&peer)
+            .await?;
+        let retracted = secrets().retract().perform(&acting).await;
+        assert!(
+            matches!(retracted, Err(CredentialError::Withheld(_))),
+            "{retracted:?}"
+        );
+        let read = secrets().load::<Secret>().perform(&acting).await?;
+        assert_eq!(read.as_bytes(), &[4u8]);
         Ok(())
     }
 }

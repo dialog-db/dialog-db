@@ -27,7 +27,7 @@ use parking_lot::Mutex;
 use super::secret::SiteSecrets;
 use super::upgrade::Step;
 use super::{
-    Discovery, Grant, Inner, Local, Mode, Peer, PeerSpace, Runtime, Session, default_discovery,
+    Built, Discovery, Grant, Inner, Local, Peer, PeerSpace, Runtime, Session, default_discovery,
 };
 
 /// A peer built from the branch that holds its state: the same builder
@@ -642,7 +642,7 @@ impl<S: Clone> Holds for Opening<'_, S> {
     }
 }
 
-impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
+impl<S: PeerSpace, M: Built> PeerBuilder<PeerKey, Storage<S>, M> {
     /// Register `step`, run when the peer opens if its version is above
     /// the one the peer's records are at. See
     /// [`upgrade`](super::upgrade). A session runs no step.
@@ -881,6 +881,7 @@ impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
                 holdings,
                 connections: Mutex::default(),
                 sites: self.sites,
+                holds_keys: M::HOLDS_KEYS,
                 holder,
                 profile: self.profile,
             },
@@ -929,7 +930,7 @@ pub type OpenFuture<S, M = Local> =
 #[cfg(target_arch = "wasm32")]
 pub type OpenFuture<S, M = Local> = Pin<Box<dyn Future<Output = Result<Peer<S, M>, PeerError>>>>;
 
-impl<S: PeerSpace, M: Mode> IntoFuture for PeerBuilder<PeerKey, Storage<S>, M> {
+impl<S: PeerSpace, M: Built> IntoFuture for PeerBuilder<PeerKey, Storage<S>, M> {
     type Output = Result<Peer<S, M>, PeerError>;
     type IntoFuture = OpenFuture<S, M>;
 
