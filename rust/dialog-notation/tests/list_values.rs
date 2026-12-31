@@ -5,7 +5,8 @@
 
 use anyhow::Result;
 use dialog_corpus::Composite;
-use dialog_notation::{Error, Syntax};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step, Syntax};
 use dialog_query::{AttributeStatement, Cardinality, Entity, Value, the};
 use dialog_repository::CommitError;
 
@@ -104,7 +105,7 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     Ok(())
 }
 
-/// What the `list` aggregate gives is a tuple, which is written back, and
+/// What a list of rows gives is a tuple, which is written back, and
 /// matched, as the answer says it, whatever its first item is.
 #[dialog_common::test]
 async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
@@ -118,7 +119,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(concept :t/g :the xyz.t/g :as any) (concept :t/k :the xyz.t/k :as any) \
                  (concept :t/p :the xyz.t/p :as any) (concept :o/u :the xyz.o/u :as any) \
-                 (rule (deduce (?g :o/u (list ?v :by ?k))) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (rule (deduce (?g :o/u [... {?k ?v}])) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
@@ -142,6 +143,164 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(&format!("(select (?x :t/p {folded}))"))
             .await?;
         assert_eq!(rows, vec![format!("(x:back :t/p {folded})")], "{said:?}");
+    }
+    Ok(())
+}
+
+/// The claims of a list whose entries say an item, a position and a tag.
+const ENTRIES: &str = "(concept :l/entry :the xyz.l/entry :as entity) \
+     (concept :e/item :the xyz.e/item :as entity) (concept :e/at :the xyz.e/at :as natural) \
+     (concept :i/title :the xyz.i/title :as text) (concept :i/tag :the xyz.i/tag :as text) \
+     (concept :l/titles :the xyz.l/titles :as any)";
+
+/// Two titles at position 1, one of them of two items; one title at 2 and at 3.
+/// An item is found through each of its tags.
+const HELD: &str = r#"(assert (l:1 :l/entry* e:1)) (assert (l:1 :l/entry* e:2))
+    (assert (l:1 :l/entry* e:3)) (assert (l:1 :l/entry* e:4)) (assert (l:1 :l/entry* e:5))
+    (assert (e:1 :e/item i:a :e/at 2)) (assert (e:2 :e/item i:b :e/at 1))
+    (assert (e:3 :e/item i:a :e/at 3)) (assert (e:4 :e/item i:c :e/at 1))
+    (assert (e:5 :e/item i:d :e/at 1))
+    (assert (i:a :i/title "a")) (assert (i:b :i/title "b"))
+    (assert (i:c :i/title "c")) (assert (i:d :i/title "b"))
+    (assert (i:a :i/tag* "x")) (assert (i:a :i/tag* "y")) (assert (i:b :i/tag* "x"))
+    (assert (i:c :i/tag* "x")) (assert (i:d :i/tag* "x"))"#;
+
+/// The rule that concludes `value` of a list over its entries, beside `named`.
+fn of_entries(value: &str, named: &str) -> String {
+    format!(
+        "(rule (deduce (?l :l/titles {value})) (?l :l/entry* ?e) (?e :e/item ?i) (?e :e/at ?at) \
+         (?i :i/title ?t) (?i :i/tag* _) {named})"
+    )
+}
+
+/// A list a rule names is the finished set of its pairs, in order: a pair found
+/// through two matches is in it once, one title at two positions twice, and of
+/// two at one position both, in the order of their values. A spread of the same
+/// rows holds each entry's.
+#[dialog_common::test]
+async fn it_lists_each_pair_once_in_its_order() -> Result<()> {
+    for (value, named, listed) in [
+        (
+            "?xs",
+            "(?xs = (list {:of ?t :order ?at}))",
+            r#"["b" "c" "a" "a"]"#,
+        ),
+        (
+            "{:all ?xs}",
+            "(?xs = (list {:of ?t :order ?at}))",
+            r#"{:all ["b" "c" "a" "a"]}"#,
+        ),
+        (
+            "[0 ... ?xs]",
+            "(?xs = (list {:of ?t :order ?at}))",
+            r#"[0 "b" "c" "a" "a"]"#,
+        ),
+        (
+            "?xs",
+            "(?xs = (list {:of ?i :order [?at ?t]}))",
+            "[i:b i:d i:c i:a i:a]",
+        ),
+        (
+            "?xs",
+            "(?xs = (list {:of {:t ?t} :order ?t}))",
+            r#"[{:t "a"} {:t "b"} {:t "c"}]"#,
+        ),
+        ("[... {?at ?t}]", "", r#"["b" "c" "b" "a" "a"]"#),
+        ("?n", "(?n = (count ?i))", "4"),
+        (
+            "{:n ?n :all ?all}",
+            "(?n = (count ?t)) (?all = (distinct ?t))",
+            r#"{:all #{"a" "b" "c"} :n 3}"#,
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let rule = of_entries(value, named);
+        notebook.submit(&format!("{ENTRIES} {rule}")).await?;
+        notebook.submit(HELD).await?;
+        let (rows, said) = notebook.submit("(select (?l :l/titles _))").await?;
+        assert_eq!(
+            rows,
+            [format!("(l:1 :l/titles {listed})")],
+            "{rule}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A fold a rule names is stored as the one its head says, where a head can say
+/// it, and a list of the entities its rows are read of as the spread of them.
+#[dialog_common::test]
+fn it_stores_a_fold_named_as_the_one_in_place() -> Result<()> {
+    let stored = |rule: &str| -> Result<Vec<Value>> {
+        let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));
+        let said: Vec<_> = checked.refusals().map(|it| it.message.clone()).collect();
+        assert!(said.is_empty(), "{rule}: {said:?}");
+        let records = checked.steps().iter().flat_map(|step| match step {
+            Step::Deduce(rule) => vec![rule.stored()],
+            Step::Shaped(shaped) => shaped.stored.iter().map(|rule| rule.stored()).collect(),
+            _ => Vec::new(),
+        });
+        Ok(records.collect())
+    };
+    let listed = "(?xs = (list {:of ?e :order ?at}))";
+    for (named, in_place) in [
+        (
+            of_entries("?n", "(?n = (count ?i))"),
+            of_entries("(count ?i)", ""),
+        ),
+        (
+            of_entries("{:n ?n}", "(?n = (count ?i))"),
+            of_entries("{:n (count ?i)}", ""),
+        ),
+        (
+            of_entries("{:n ?n}", "(?n = (distinct ?i))"),
+            of_entries("{:n (distinct ?i)}", ""),
+        ),
+        (
+            of_entries("{:n ?xs}", listed),
+            of_entries("{:n [... {?at ?e}]}", ""),
+        ),
+    ] {
+        let named = stored(&named)?;
+        assert_eq!(named.len(), 1);
+        assert_eq!(named, stored(&in_place)?);
+    }
+    Ok(())
+}
+
+/// A list stands in no head, one without an order is none, and no premise reads
+/// what a fold gives.
+#[dialog_common::test]
+fn it_refuses_a_list_out_of_its_place() -> Result<()> {
+    let named = "(?xs = (list {:of ?t :order ?at}))";
+    for (value, beside, says) in [
+        ("(list ?t :by ?at)", "", named),
+        ("{:all (list ?t :by ?at)}", "", named),
+        ("[... (distinct (list ?t :by ?at))]", "", named),
+        ("(list {:of ?t :order ?at})", "", named),
+        ("(list ?t)", "", named),
+        ("?xs", "(?xs = (list ?t :by ?at))", named),
+        ("?xs", "(?xs = (list {:of ?t}))", named),
+        ("?xs", "(?xs = (list {:of ?t :order 1}))", "is no list"),
+        ("?xs", "(?xs = (list {:of ?t :order []}))", "is no list"),
+        (
+            "?n",
+            "(?xs = (list {:of ?t :order ?at})) (?xs length ?n)",
+            "only the head takes it",
+        ),
+        (
+            "?xs",
+            "(?xs = (count ?t)) (unless (?xs > 3))",
+            "only the head takes it",
+        ),
+    ] {
+        let rule = of_entries(value, beside);
+        let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));
+        let said: Vec<_> = checked.refusals().map(|it| it.message.clone()).collect();
+        assert!(
+            matches!(said.as_slice(), [said] if said.contains(says)),
+            "{value} {beside}: {said:?}"
+        );
     }
     Ok(())
 }

@@ -401,6 +401,11 @@ fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
     Ok(format!("{}/{word}", hashed(&framed)))
 }
 
+/// The relation of the fold by `word` that `framed` says.
+pub(crate) fn named_by(framed: &dialog_corpus::Value, word: &str) -> String {
+    format!("{}/{word}", hashed(framed))
+}
+
 /// The domain of a fold's relation, named by a hash of `framed`, what
 /// the fold reads: `dialog.n.f.<hash>`.
 fn hashed(framed: &dialog_corpus::Value) -> String {

@@ -74,7 +74,6 @@ use crate::supplied::stored::{stored_form, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::view::shape::is_view;
-use crate::view::synced::shape_attr;
 use crate::written::Segment;
 
 /// [`check`] of `text` against `store`: a name it uses and does not claim
@@ -468,14 +467,9 @@ pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> 
         Step::Transient(concept) => stored(&|changes| Transient(concept.clone()).assert(changes)),
         Step::Shaped(shaped) => {
             let rules = shaped.stored.iter();
-            let mut rules: Vec<_> = rules
+            return rules
                 .filter_map(|rule| stored(&|changes| rule.rule.clone().assert(changes)))
                 .collect();
-            // The form a page draws it by, which stands beside the author's.
-            if let (Some((_, facts)), Some(source)) = (rules.last_mut(), &shaped.source) {
-                facts.push((shape_attr(), source.clone()));
-            }
-            return rules;
         }
         _ => None,
     };

@@ -231,6 +231,24 @@ impl DeductiveRule {
         self
     }
 
+    /// This rule with the rules that work out what it gathers.
+    pub(crate) fn in_steps(mut self, steps: Vec<DeductiveRule>) -> Self {
+        if !steps.is_empty() {
+            Arc::make_mut(&mut self.analysis).steps = steps;
+        }
+        self
+    }
+
+    /// The rules that work out what this one gathers, each after those it
+    /// reads. A branch that holds this rule runs them, and stores none: they
+    /// are what its definition says.
+    pub fn steps(&self) -> &[DeductiveRule] {
+        match self.origin() {
+            Some(origin) => origin.rule.steps(),
+            None => &self.analysis.steps,
+        }
+    }
+
     /// The definition this rule is stored as, with the entity that names it.
     /// `None` for a rule the engine writes for itself, but a concept's own,
     /// whose definition is taken on first ask.

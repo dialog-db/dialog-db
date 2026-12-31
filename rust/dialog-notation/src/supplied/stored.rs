@@ -66,7 +66,7 @@ use futures_util::future::{try_join, try_join_all};
 use crate::analyze::Analyzer;
 use crate::check::check;
 use crate::claimed;
-use crate::compile::{Step, compiled_with};
+use crate::compile::Step;
 use crate::pattern::rest_of;
 use crate::pattern::{bounded, replaced};
 use crate::phase::claim::{Claim, Type, bare, untyped};
@@ -77,12 +77,12 @@ use crate::phase::{
     self, Core, Kind, apply, is_data, keyword, member, option, wrapped, written_type,
 };
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPED};
+use crate::supplied::ungathered::ungathered;
 use crate::supplied::{asked, html, parts};
 use crate::syntax::{Parameters, Syntax};
 use crate::syntax_rules;
 use crate::view::policy::{Policies, Policy, UI};
 use crate::view::{Attribute, Namespace};
-use crate::view::{shape, synced};
 use crate::{Error, data, primitive};
 
 mod fit;
@@ -102,9 +102,8 @@ impl SyntaxStored for Definitions {
     ) -> Selected<'s> {
         Box::pin(async move {
             let wanted = like.map(Wanted::read).transpose()?;
-            let known =
-                || async { try_join(facts.select(claims()?), facts.select(views()?)).await };
-            let (bodies, (claims, views)) = match of {
+            let known = || async { facts.select(claims()?).await };
+            let (bodies, claims) = match of {
                 None => try_join(in_force(None, facts), known()).await?,
                 Some(of) if claimed::is_claim(of) => (Vec::new(), known().await?),
                 Some(of) => {
@@ -116,9 +115,8 @@ impl SyntaxStored for Definitions {
                     (bodies, known().await?)
                 }
             };
-            let claims = (Claims::of(claims))
-                .map_err(|error| EvaluationError::Store(error.to_string()))?
-                .with_views(&views);
+            let claims =
+                (Claims::of(claims)).map_err(|error| EvaluationError::Store(error.to_string()))?;
             let mut rows = Vec::new();
             let mut read = BTreeSet::new();
             for body in bodies {
@@ -167,13 +165,6 @@ fn claims() -> Result<Selector<Constrained>, EvaluationError> {
     let the: Relation = CLAIM_VALUE
         .parse()
         .map_err(|error| EvaluationError::Store(format!("{CLAIM_VALUE}: {error}")))?;
-    Ok(Selector::new().the(the))
-}
-
-/// The facts that say how a view was written.
-fn views() -> Result<Selector<Constrained>, EvaluationError> {
-    let the: Relation = (synced::SHAPE.parse())
-        .map_err(|error| EvaluationError::Store(format!("{}: {error}", synced::SHAPE)))?;
     Ok(Selector::new().the(the))
 }
 
@@ -248,16 +239,6 @@ fn given(of: &Entity, form: &Syntax, found: Vec<Value>) -> Vec<Output> {
     found.into_iter().map(row).collect()
 }
 
-/// The form of a view as its author wrote it. As it is stored, a list in it, a
-/// count and a handler are marked for what they are.
-fn authored(form: &Syntax) -> Result<Syntax, Error> {
-    let text = shape::as_written(form).to_string();
-    match crate::read(&text)?.as_slice() {
-        [read] => Syntax::try_from(read),
-        _ => Err(Error::Refused(format!("{text} is not one form"))),
-    }
-}
-
 /// What `form` reads as where the value it is given as is printed, which has
 /// one spelling for each number.
 fn text(form: &Syntax) -> Option<String> {
@@ -313,10 +294,6 @@ struct Claims {
     lines: Vec<Syntax>,
     /// What reads as no claim, by its entity, as a refusal.
     others: BTreeMap<Entity, Syntax>,
-    /// What each name means by them where the views are known too.
-    drawn: Analyzer,
-    /// Each view as its author wrote it, by the entity of its rule.
-    views: BTreeMap<Entity, Definition>,
 }
 
 impl Claims {
@@ -346,7 +323,9 @@ impl Claims {
             }
         }
         others.retain(|this, _| !stored.keys().any(|(_, read)| read == this));
-        let mut analyzer = Analyzer::new()?;
+        // What is stored was judged where it was written.
+        let policies = Policies::new().with(UI, Unjudged);
+        let mut analyzer = Analyzer::new()?.with_policies(policies);
         let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_name: BTreeMap<&str, Vec<Claim>> = BTreeMap::new();
         for ((name, _), claim) in &stored {
@@ -360,8 +339,6 @@ impl Claims {
             analyzer.relations_mut().supply(name, claims);
         }
         Ok(Claims {
-            drawn: (analyzer.clone()).with_policies(Policies::new().with(UI, Unjudged)),
-            views: BTreeMap::new(),
             analyzer,
             names,
             lines: stored.values().filter_map(line).collect(),
@@ -370,37 +347,6 @@ impl Claims {
                 .map(|((_, this), claim)| (this, claim))
                 .collect(),
         })
-    }
-
-    /// These, with the views that `facts` say how to write. A view is stored as
-    /// rules that work it out, and what its author wrote is beside them. It counts
-    /// only where it comes to the rule it is beside, so a peer's word for a view is
-    /// not taken. One that shows another comes to its rule once that one is known.
-    fn with_views(mut self, facts: &[Stored]) -> Claims {
-        let mut left: Vec<(&Entity, Syntax)> = facts
-            .iter()
-            .filter_map(|fact| Some((&fact.of, synced::read(&fact.is).ok()?.0)))
-            .collect();
-        loop {
-            let before = left.len();
-            left.retain(|(of, form)| {
-                let steps = compiled_with(form, self.drawn.shapes()).unwrap_or_default();
-                let view = steps.into_iter().find_map(|step| match step {
-                    Step::Shaped(view) if view.rule()?.this() == **of => Some(view),
-                    _ => None,
-                });
-                let written = authored(form).map(|form| Definition::read(&form));
-                let (Some(view), Ok(Ok(written))) = (view, written) else {
-                    return true;
-                };
-                self.drawn.keep_shape(&view);
-                self.views.insert((*of).clone(), written);
-                false
-            });
-            if left.len() == before {
-                return self;
-            }
-        }
     }
 
     /// Each claim as a document writes it, by each name it has. One that does
@@ -431,17 +377,13 @@ impl Claims {
                 // is no definition of an author's.
                 Ok(_) if gathers(body) => return Ok(Vec::new()),
                 Ok(form) => {
+                    let form = ungathered(&form).unwrap_or(form);
                     let Ok(shown) = Definition::read(&form) else {
                         let form = unsaved(Some(form));
                         let found = Wanted::found(wanted, &form, &[], self)?;
                         return Ok(given(of, &form, found));
                     };
-                    let view = self.views.get(of).cloned();
-                    let mut spelled: Vec<Definition> = view
-                        .into_iter()
-                        .flat_map(|view| spellings(tidy(view)))
-                        .collect();
-                    spelled.extend(spellings(tidy(shown)));
+                    let spelled = spellings(tidy(shown));
                     let mut rules: Vec<Rule> = (spelled.iter())
                         .map(|shown| self.rule(shown, Types::Claimed))
                         .collect();
@@ -477,10 +419,7 @@ impl Claims {
         let written = (spelled.iter())
             .flat_map(|shown| [(shown, Types::Claimed), (shown, Types::Written)])
             .filter_map(|(shown, types)| self.rule(shown, types).form());
-        let viewed = |form: Syntax| match self.views.contains_key(of) {
-            true => [html::view(&form), Some(form)],
-            false => [None, Some(form)],
-        };
+        let viewed = |form: Syntax| [html::view(&form), Some(form)];
         (written.chain(spelled.iter().map(Definition::form)))
             .flat_map(viewed)
             .flatten()
@@ -575,17 +514,14 @@ impl Claims {
         let Some(text) = text(form) else {
             return false;
         };
-        let by = |analyzer: &Analyzer| {
-            let checked = check(analyzer, &text);
-            checked.refusals().next().is_none()
-                && match checked.steps() {
-                    [Step::Deduce(rule)] => rule.this() == *of,
-                    [Step::Induce(rule)] => rule.this() == *of,
-                    [Step::Shaped(view)] => view.rule().is_some_and(|rule| rule.this() == *of),
-                    _ => false,
-                }
-        };
-        by(&self.analyzer) || (self.views.contains_key(of) && by(&self.drawn))
+        let checked = check(&self.analyzer, &text);
+        checked.refusals().next().is_none()
+            && match checked.steps() {
+                [Step::Deduce(rule)] => rule.this() == *of,
+                [Step::Induce(rule)] => rule.this() == *of,
+                [Step::Shaped(view)] => view.rule().is_some_and(|rule| rule.this() == *of),
+                _ => false,
+            }
     }
 
     /// [`saves`](Self::saves), of a macro.
@@ -806,7 +742,7 @@ pub(crate) fn stored_form(of: &Entity, body: &Value) -> Result<Syntax, Error> {
 
 /// `form`, a member of a definition as it is stored, applying a word by the
 /// notation's name for it: `claim-one` of `dialog/claim-one`.
-fn bare_word(form: &Syntax) -> Syntax {
+pub(super) fn bare_word(form: &Syntax) -> Syntax {
     let mut form = form.clone();
     if let Syntax::Application(_, operand) = &mut form
         && let Some(Syntax::Reference(name)) = operand.items.first_mut()

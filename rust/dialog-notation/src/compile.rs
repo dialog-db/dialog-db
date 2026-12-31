@@ -2136,13 +2136,12 @@ pub(crate) fn rule_of(
                 )));
             }
             if apply != "count"
-                && apply != crate::primitive::LIST
                 && apply != crate::primitive::DISTINCT
                 && !matches!(apply.as_str(), "max" | "min")
             {
                 return Err(Error::Unsupported(format!(
                     "{} folds by {apply}: a deduction folds by `count`, `distinct`, `max` \
-                     or `min`, or by `list` ordered by a position",
+                     or `min`",
                     field.attribute
                 )));
             }

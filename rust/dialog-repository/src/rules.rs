@@ -85,6 +85,7 @@ use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{Entity, Fact, Key, Relation, Selector, Statement, Update, Value};
+use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::definition::syntax::SyntaxRule;
@@ -593,6 +594,11 @@ pub struct RuleCache {
     /// Whether a read here asked for every rule's body ahead, in the index
     /// by attribute (see [`bodies_of`](Self::bodies_of)).
     bodies_ahead: AtomicBool,
+    /// The rules that work out what the rules read here gather, by the
+    /// relation each concludes ([`DeductiveRule::steps`]). The relation is
+    /// named by what the step says, so one is what every rule reading it
+    /// gathers, and it is kept as long as the rule sets reading it are.
+    steps: RwLock<HashMap<String, DeductiveRule>>,
     /// How many assembled rule sets were served, so a test can tell a
     /// reuse from a rebuild.
     #[cfg(test)]
@@ -1408,6 +1414,30 @@ pub(crate) struct Selecting {
 }
 
 impl RuleCache {
+    /// Keep `steps`, those of a rule about to read what they conclude.
+    pub(crate) fn keep_steps(&self, steps: &[DeductiveRule]) {
+        let concluded = |step: &DeductiveRule| {
+            let conclusion = step.conclusion();
+            let mut fields = conclusion.with().iter();
+            fields.find_map(|(_, field)| match field.the() {
+                The::Relation(relation) => Some(relation.to_string()),
+                The::Collection { .. } => None,
+            })
+        };
+        for step in steps {
+            if let Some(relation) = concluded(step)
+                && !self.steps.read().contains_key(&relation)
+            {
+                self.steps.write().insert(relation, step.clone());
+            }
+        }
+    }
+
+    /// The step concluding `relation`.
+    pub(crate) fn step(&self, relation: &str) -> Option<DeductiveRule> {
+        self.steps.read().get(relation).cloned()
+    }
+
     /// Note that a read asked for every rule's body ahead, and that
     /// something listened.
     pub(crate) fn asked_for_bodies(&self) {
@@ -2082,6 +2112,7 @@ impl RuleCache {
             return Ok(error::Hydrated::Deductive(body));
         }
         if let Some(body) = self.content.inductive.get_cached(&key) {
+            self.keep_steps(body.steps());
             return Ok(error::Hydrated::Inductive(body));
         }
         if let Some(body) = self.content.syntax.get_cached(&key) {
@@ -2096,6 +2127,7 @@ impl RuleCache {
                 self.content.bodies.insert(key, body.clone());
             }
             Ok(error::Hydrated::Inductive(body)) => {
+                self.keep_steps(body.steps());
                 self.content.inductive.insert(key, body.clone());
             }
             Ok(error::Hydrated::Syntax(body)) => {

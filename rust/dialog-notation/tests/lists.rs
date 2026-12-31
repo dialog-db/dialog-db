@@ -652,7 +652,7 @@ const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
                             [:button "Done"]])}
-         :assert #{(?list :list/rows (list ?row :by ?position))}})
+         :assert #{(?list :list/rows [... {?position ?row}])}})
 (concept :list/view :the app.list/view :as {:html any})
 (view/html (?list :list/view ?view)
   (?list :list/name ?name)

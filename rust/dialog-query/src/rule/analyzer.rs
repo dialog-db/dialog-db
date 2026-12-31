@@ -42,6 +42,7 @@ use crate::proposition::Proposition;
 use crate::query::about_head;
 use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
+use crate::rule::DeductiveRule;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label, Trigger};
@@ -241,6 +242,9 @@ pub struct AnalyzedRule {
     /// writer compiles or one read from where it is stored. `None` for a rule
     /// the engine writes for itself.
     pub definition: Option<Arc<NamedDefinition>>,
+    /// The rules that work out what this one gathers, each after those it
+    /// reads: its definition says them, and nothing stores one apart.
+    pub steps: Vec<DeductiveRule>,
     /// The rule's head as a set of writes, over the working spelling's
     /// variables: what it asserts and retracts. `None` for a folding
     /// rule, whose head is `conclusion` and its folds.
@@ -407,6 +411,7 @@ impl AnalyzedRule {
             authored: None,
             canonical: None,
             definition: None,
+            steps: Vec::new(),
             writes: None,
             shaped: true,
             unheld: None,
@@ -1228,6 +1233,7 @@ fn analyze_operands(
         authored: None,
         canonical: None,
         definition: None,
+        steps: Vec::new(),
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         unheld,

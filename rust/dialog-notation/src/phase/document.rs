@@ -1408,6 +1408,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if !defines || refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
+        match super::list::named(tree) {
+            Ok(Some(named)) => *tree = named,
+            Ok(None) => {}
+            Err(error) => {
+                refused.push((at, (Vec::new(), error)));
+                continue;
+            }
+        }
         match crate::view::shape::spread::collapsed(tree) {
             Ok(read) => *tree = read,
             Err(error) => refused.push((at, (Vec::new(), error.into()))),

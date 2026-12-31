@@ -4,8 +4,9 @@ use super::named::KEY as VERSION_KEY;
 use super::settle::names_a_variable;
 use super::word::{self, word};
 use super::{
-    Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
-    Member, Names, Part, Pick, Premise, ReadError, RecordMember, Shape, Term, The, Write, Written,
+    Collected, Collection, Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce,
+    Items, Kind, Layer, Member, Names, Part, Pick, Premise, ReadError, RecordMember, Shape, Term,
+    The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
@@ -249,6 +250,9 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
         }
         Some([left, Value::Symbol(name), right]) => {
             let name = name.as_str();
+            if let Some(into) = word::collection(name) {
+                return collected(value, left, into, right);
+            }
             if let Some(is) = word::comparison(name) {
                 return Ok(Premise::Constraint(Constraint {
                     left: shape(left)?,
@@ -271,6 +275,73 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                 name: name.to_string(),
                 output: shape(right)?,
             }))
+        }
+        _ => expected(Part::Premise, value),
+    }
+}
+
+const GATHER: &str = "a gather";
+
+/// `({:of … :per … :order … :once … :when …} dialog/list ?0)`, which `value` is.
+fn collected(
+    value: &Value,
+    body: &Value,
+    into: Collection,
+    gives: &Value,
+) -> Result<Premise, ReadError> {
+    let [of, per, order, once, when] = fields(
+        GATHER,
+        Part::Premise,
+        body,
+        ["of", "per", "order", "once", "when"],
+    )?;
+    let ordered = matches!(into, Collection::List | Collection::First);
+    if ordered != order.is_some() || (once.is_some() && into != Collection::List) {
+        return expected(Part::Premise, value);
+    }
+    let gives = collected_term(gives)?;
+    let when = members(&present(GATHER, "when", when)?)?;
+    if when.is_empty() {
+        return Err(ReadError::Empty {
+            form: GATHER,
+            key: "when",
+        });
+    }
+    let named = |held: Option<Value>| match held {
+        Some(held) => variables(&held),
+        None => Ok(Vec::new()),
+    };
+    let once = match once {
+        Some(once) => match variables(&once)? {
+            once if once.is_empty() => return expected(Part::Premise, value),
+            once => once,
+        },
+        None => Vec::new(),
+    };
+    Ok(Premise::Collected(Box::new(Collected {
+        of: shape(&present(GATHER, "of", of)?)?,
+        per: variables(&present(GATHER, "per", per)?)?,
+        order: named(order)?,
+        once,
+        when,
+        into,
+        gives,
+    })))
+}
+
+/// A variable of no type.
+fn collected_term(value: &Value) -> Result<Term, ReadError> {
+    match term(value)? {
+        held @ Term::Variable { kind: None, .. } => Ok(held),
+        _ => expected(Part::Fold, value),
+    }
+}
+
+/// The variables of the tuple `value`.
+fn variables(value: &Value) -> Result<Vec<Term>, ReadError> {
+    match value {
+        Value::Composite(held) if held.is_tuple() => {
+            held.items().map(|item| collected_term(&item)).collect()
         }
         _ => expected(Part::Premise, value),
     }

@@ -47,7 +47,7 @@ use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
 use crate::compile::Defined;
 use crate::phase::primitive::Fact;
-use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
+use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE, list_in_place};
 use crate::syntax::{Parameters, Syntax};
 
 mod placed;
@@ -108,6 +108,9 @@ pub struct Part {
     pub holes: Vec<String>,
     /// The premises it reads itself: none of a part above or below it.
     pub premises: Vec<Syntax>,
+    /// Whether its rows are the pairs of a list a rule names, each once
+    /// ([`crate::phase::list`]).
+    pub listed: bool,
     /// What the row above gathers of its rows, where it does: such a
     /// part's rows are a level and stand nowhere, and the row above holds
     /// their set or their count as one hole ([`spread::Gather::hole`]).
@@ -151,9 +154,6 @@ pub struct Shaped {
     /// What [`stored`](Self::stored) was made of: its value and premises as
     /// written, a read of another shape a read, and the fact it concludes.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
-    /// What it is written as beside its author's rule, for another program
-    /// to draw it by ([`super::synced`]).
-    pub source: Option<Value>,
     /// The rule of the shape this one supersedes, taken back where this one
     /// is stored: one program keeps one shape of a relation.
     pub replaced: Option<Box<DeductiveRule>>,
@@ -196,6 +196,9 @@ pub enum ShapeError {
         /// Whether a rule of its own concludes it.
         concluded: bool,
     },
+    /// A list where a value stands: a rule names it in a premise.
+    #[error("{0}")]
+    Listed(String),
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
     /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
@@ -495,9 +498,9 @@ fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
             "conclude it by a rule of its own, `(rule (deduce (?s :my/{word} {fold})) …)`, and show \
              what is read of `:my/{word}`"
         ),
-        false => "a rule of its own folds by `(count ?x)`, `(distinct ?x)`, `(max ?x)`, `(min \
-                  ?x)` or, in an order, `(list ?x :by ?at)`, and by no other fold: conclude one \
-                  of these, and show what is read of it"
+        false => "a rule of its own folds by `(count ?x)`, `(distinct ?x)`, `(max ?x)` or \
+                  `(min ?x)`, and by no other fold: conclude one of these, and show what is read \
+                  of it"
             .into(),
     }
 }
@@ -508,6 +511,7 @@ impl ShapeError {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
+            ShapeError::Listed(why) => ShapeError::Listed(say(&why)),
             ShapeError::Folded {
                 fold,
                 word,
@@ -2032,6 +2036,7 @@ impl Reading {
                     identity: Vec::new(),
                     holes: Vec::new(),
                     premises: Vec::new(),
+                    listed: spread::listed(tree).is_some(),
                     gather: spread::Gather::of(tree),
                 });
                 self.written.push(tree.clone());
@@ -2184,17 +2189,13 @@ impl Shaped {
             _ => String::new(),
         };
         if let Some((fold, word)) = folded(value) {
-            // A rule folds by these, and lists in the order it is given.
-            let concluded = match word {
-                "count" | "max" | "min" | DISTINCT => true,
-                LIST => matches!(fold, Syntax::Application(_, operand)
-                    if operand.items.len() + operand.terms.len() > 1),
-                _ => false,
-            };
+            if word == LIST {
+                return Err(ShapeError::Listed(list_in_place(fold)));
+            }
             return Err(ShapeError::Folded {
                 fold: fold.to_string(),
                 word: word.into(),
-                concluded,
+                concluded: matches!(word, "count" | "max" | "min" | DISTINCT),
             });
         }
         let mut reading = Reading {
@@ -2207,6 +2208,7 @@ impl Shaped {
                 identity: Vec::new(),
                 holes: Vec::new(),
                 premises: Vec::new(),
+                listed: false,
                 gather: None,
             }],
             written: vec![value.clone()],
@@ -2291,7 +2293,6 @@ impl Shaped {
             laid: Vec::new(),
             stored: Vec::new(),
             stored_of: None,
-            source: None,
             replaced: None,
             reads: BTreeSet::new(),
             held: false,
@@ -3888,7 +3889,7 @@ pub(crate) fn undetermined(
 
 /// The variables of `tree` outside any application but a form after a
 /// backtick, which is a value built of them: an aggregate,
-/// `(count ?todo)`, `(list ?title :by ?k)`, gathers its variables into
+/// `(count ?todo)`, `(max ?title :by ?k)`, gathers its variables into
 /// one value a subject.
 fn bare(tree: &Syntax, into: &mut Vec<String>) {
     match tree {
@@ -4435,6 +4436,13 @@ fn told(
         // Two of these may change places only as two of those do.
         before.extend(introduced.iter().cloned());
         let hidden = placed(hidden.cloned(), &before, &line_reads, &whole);
+        // A list a rule names is the set of its pairs, whatever else its
+        // premises tell apart ([`crate::phase::list`]).
+        let listed = spread::listed(&written[at]);
+        let (introduced, hidden) = match listed {
+            Some(_) => (Vec::new(), Vec::new()),
+            None => (introduced, hidden),
+        };
         for entities in [true, false] {
             let order = parts[at].holes.iter().chain(&introduced);
             for name in order.chain(&hidden) {
@@ -4486,6 +4494,18 @@ fn told(
             .collect();
         parts[at].identity = identity;
         parts[at].order = order;
+        if let Some(listed) = listed {
+            parts[at].identity.retain(|name| !listed.contains(name));
+            parts[at].least = Vec::new();
+            parts[at].order = listed;
+            // The position they make was for the order alone.
+            if let Some(key) = key.filter(|key| !parts[at].order.contains(key)) {
+                parts[at].premises.retain(|held| {
+                    !matches!(held, Syntax::Application(left, _)
+                        if matches!(&**left, Syntax::Variable(name) if *name == key))
+                });
+            }
+        }
     }
     Ok(())
 }

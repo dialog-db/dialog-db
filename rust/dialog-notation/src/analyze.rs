@@ -156,7 +156,24 @@ impl State {
                 }
                 let mut primitive = primitive.clone();
                 if let Some(folds) = phased.folds.get(&at) {
-                    primitive.splice(0..0, folds.iter().cloned());
+                    // A select's are laid beside it. A rule is one record, and
+                    // what its premises fold is in it.
+                    let whole = !phased.laid.contains(&at)
+                        && primitive.iter().all(crate::phase::compile::is_rule);
+                    if whole {
+                        let with = |form: &Syntax| crate::phase::compile::with_folds(form, folds);
+                        match primitive.iter().map(with).collect() {
+                            Ok(made) => primitive = made,
+                            Err(error) => {
+                                let way = vec![Segment::Item(at)];
+                                let said = Diagnostic::refused(Some(tree.clone()), way, error);
+                                refused.insert(at, vec![said]);
+                                continue;
+                            }
+                        }
+                    } else {
+                        primitive.splice(0..0, folds.iter().cloned());
+                    }
                 }
                 done.insert(at, primitive);
                 continue;

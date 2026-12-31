@@ -78,6 +78,7 @@ use crate::constraint::Constraint;
 use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
+use crate::notation::is_gathered;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Selected, Shaped};
@@ -91,7 +92,7 @@ use std::cell::Cell;
 use std::cell::{LazyCell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Display, Formatter};
-use std::iter;
+use std::iter::{self, once};
 use std::mem::take;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -3536,7 +3537,12 @@ impl ProgramAnalysis {
             naming.list.push((need, None));
         }
         let needed = settle(naming.list, concluded);
-        for premise in rule.analysis().premises() {
+        // What the rule gathers is read by it.
+        let gathered = rule.steps().iter();
+        let premises = once(rule)
+            .chain(gathered)
+            .flat_map(|rule| rule.analysis().premises());
+        for premise in premises {
             let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
             match read {
                 Proposition::Concept(query) => naming.concept(&query.predicate),
@@ -3552,6 +3558,14 @@ impl ProgramAnalysis {
                 Proposition::Formula(_) | Proposition::Constraint(_) | Proposition::Resolver(_) => {
                 }
             }
+        }
+        if !rule.steps().is_empty() {
+            // No rule is filed under the relation of a step.
+            let mut at = 0;
+            list.retain(|(name, _)| {
+                at += 1;
+                at <= needed || !is_gathered(name)
+            });
         }
         settle(list, needed);
         RuleNames {

@@ -93,7 +93,7 @@ const FOLDED: &str = "(concept :list/item :the app.list.item :as {text entity})
 (concept :list/titles :the app.list/titles :as any)
 (concept :list/size :the app.list/size :as natural)
 (deduce {:when   #{(?list :list/item {?position ?todo}) (?todo :todo/title ?title)}
-         :assert #{(?list :list/titles (list ?title :by ?position))
+         :assert #{(?list :list/titles [... {?position ?title}])
                    (?list :list/size (count ?todo))}})";
 
 /// A record read with no `...`, a typed member among them, which is

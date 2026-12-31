@@ -22,13 +22,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dialog_corpus::tree::{APPROVED_WITH, is_answered};
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Entity, Relation, Value};
+use dialog_query::definition::{Definition as Defines, Lowered};
 use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
-use crate::compile::Written;
-use crate::compile::{ENGINE_FORMULAS, Step};
+use crate::compile::{Defined, ENGINE_FORMULAS, Step, Written};
 use crate::primitive::{self, Keyed};
 use crate::syntax::{self, Parameters, Syntax};
 use crate::view::shape::{self, ShapeError};
@@ -115,7 +115,15 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
     singular(definition)?;
     dialog_owned(definition)?;
     let label = label(definition)?;
-    let steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    let mut steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    let folds = folds(definition)?;
+    for step in &mut steps {
+        match step {
+            Step::Deduce(rule) => gathering(rule, &folds)?,
+            Step::Induce(rule) => gathering(rule, &folds)?,
+            _ => {}
+        }
+    }
     for step in &steps {
         match step {
             // One that no definition says is the lowering's own, and no branch
@@ -134,6 +142,87 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
         }
     }
     Ok(steps)
+}
+
+/// The key a rule's form holds the rules of the folds its premises read under
+/// ([`super::fold`]): a rule is stored whole, and what its premises fold is
+/// part of it.
+pub(crate) const FOLDS: &str = "folds";
+
+/// Whether `form` is a rule, `deduce` or `induce`.
+pub(crate) fn is_rule(form: &Syntax) -> bool {
+    matches!(form.applies(), Some("deduce" | "induce"))
+}
+
+/// `form`, a rule, with the rules `folds` of what its premises fold in it.
+pub(crate) fn with_folds(form: &Syntax, folds: &[Syntax]) -> Result<Syntax, Error> {
+    let mut definition = Definition::read(form).map_err(|(_, error)| error)?;
+    let folds = Syntax::Tuple(folds.to_vec());
+    definition.keys.push((FOLDS.into(), folds));
+    Ok(definition.form())
+}
+
+/// The rules `definition` holds of what its premises fold, by the relation
+/// each premise reads one by.
+fn folds(definition: &Definition) -> Result<BTreeMap<Relation, Defines>, Error> {
+    let Some(Syntax::Tuple(forms)) = definition.key(FOLDS) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut folds = BTreeMap::new();
+    for form in forms {
+        let fold = Definition::read(form).map_err(|(_, error)| error)?;
+        if let [
+            Fact {
+                the: The::Attribute(the),
+                ..
+            },
+        ] = fold.assert.as_slice()
+            && let Ok(the) = the.parse()
+        {
+            folds.insert(the, defined(&fold)?);
+        }
+    }
+    Ok(folds)
+}
+
+/// A rule the engine runs, made of its definition.
+pub(crate) trait Whole: Sized {
+    fn of(definition: &Defines) -> Result<Self, Error>;
+}
+
+impl Whole for DeductiveRule {
+    fn of(definition: &Defines) -> Result<Self, Error> {
+        match definition.lower() {
+            Ok(Lowered::Deduce(rule)) => Ok(*rule),
+            Ok(Lowered::Induce(_)) => Err(Error::Refused("it writes, and deduces nothing".into())),
+            Err(error) => Err(Error::Refused(error.to_string())),
+        }
+    }
+}
+
+impl Whole for InductiveRule {
+    fn of(definition: &Defines) -> Result<Self, Error> {
+        match definition.lower() {
+            Ok(Lowered::Induce(rule)) => Ok(*rule),
+            Ok(Lowered::Deduce(_)) => Err(Error::Refused("it deduces, and writes nothing".into())),
+            Err(error) => Err(Error::Refused(error.to_string())),
+        }
+    }
+}
+
+/// `rule` with what its premises read of `folds` gathered by itself.
+fn gathering<R: Whole>(
+    rule: &mut Defined<R>,
+    folds: &BTreeMap<Relation, Defines>,
+) -> Result<(), Error> {
+    if !folds.is_empty()
+        && let Some(written) = rule.definition.take()
+    {
+        let whole = written.gathering(folds);
+        rule.rule = R::of(&whole)?;
+        rule.definition = Some(whole);
+    }
+    Ok(())
 }
 
 /// Refuse the rule `entity` where `read`, what the body a branch would store
@@ -453,6 +542,10 @@ fn shaped(
     let Some((mut shaped, calls)) = laid else {
         return Ok(None);
     };
+    let folds = folds(definition)?;
+    // A page reads what its premises fold of rules laid while it is watched.
+    let laid = folds.values().map(<DeductiveRule as Whole>::of);
+    shaped.laid = laid.collect::<Result<_, _>>()?;
     match kept {
         Some(kept) => {
             shaped.stored = kept.stored.clone();
@@ -481,10 +574,13 @@ fn shaped(
                 deduced.collect()
             } else if calls || crate::view::shape::marked(whole) {
                 let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
-                crate::view::stored::rules(&laid, fact)?
+                vec![crate::view::stored::rule(&laid, fact)?]
             } else {
-                crate::view::stored::rules(&shaped, fact)?
+                vec![crate::view::stored::rule(&shaped, fact)?]
             };
+            for rule in &mut shaped.stored {
+                gathering(rule, &folds)?;
+            }
             shaped.stored_of = Some(Arc::new(stored_of));
         }
     }

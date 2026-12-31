@@ -134,6 +134,9 @@ impl RuleRegistry {
     /// through recursion) are checked by
     /// [`validate`](Self::validate) and at query time, never here.
     pub fn register(&mut self, rule: DeductiveRule) -> Result<(), EvaluationError> {
+        for step in rule.steps() {
+            self.register(step.clone())?;
+        }
         let heads = rule
             .heads()
             .map_err(|error| EvaluationError::Store(error.to_string()))?;

@@ -780,11 +780,6 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                         transaction = transaction.assert(rule.rule.clone());
                     }
                 }
-                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source)
-                    && !stored_already(&rule.this())
-                {
-                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
-                }
                 transaction
             }
             // Read through the transaction, so a rule installed by a form

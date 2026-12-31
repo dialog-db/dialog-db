@@ -140,10 +140,9 @@ pub const DISTINCT: &str = "distinct";
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
 
-/// The fold that lists what it folds in the order of the positions read
-/// beside it, `(list ?t :by ?position)`, the one fold that takes a
-/// `by:`. It is a fold only where a term stands, and no word of the
-/// notation's own: `list` names a domain as well, `:list/item`.
+/// The fold that lists what it folds in an order, which a rule names in a
+/// premise, `(?titles = (list {:of ?t :order ?at}))`; and what a stored rule
+/// gathers ordered rows by, `({…} dialog/list ?rows)`.
 pub const LIST: &str = "list";
 
 /// A term: what stands where a value does.
@@ -393,19 +392,21 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
             let apply = node.applies().unwrap_or_default();
+            if apply == LIST {
+                return Err(Error::Refused(list_in_place(node)));
+            }
             let (items, fits) = fitted(node, &operand.items);
             let read = match (items, by_of(items)) {
                 (_, Some((of, by))) if operand.terms.is_empty() && ORDERED.contains(&apply) => {
                     Some((of, Some(by)))
                 }
-                ([of], _) if operand.terms.is_empty() && apply != LIST => Some((of, None)),
+                ([of], _) if operand.terms.is_empty() => Some((of, None)),
                 _ => None,
             };
             let Some((of, by)) = read else {
                 return Err(Error::Refused(format!(
-                    "{node} folds one thing: `(count ?t)`, or one thing by another: `(list ?t :by \
-                     ?position)` in that order, `(max ?t :by ?rank)` and `(min ?t :by ?rank)` \
-                     the one of the greatest or the least"
+                    "{node} folds one thing: `(count ?t)`, or picks one by another: `(max ?t :by \
+                     ?rank)` and `(min ?t :by ?rank)`, the one of the greatest or the least"
                 )));
             };
             Term::Fold {
@@ -432,7 +433,41 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
 pub(crate) const FITS: &str = "as";
 
 /// The folds that go by something, `:by`.
-const ORDERED: [&str; 3] = [LIST, "max", "min"];
+const ORDERED: [&str; 2] = ["max", "min"];
+
+/// `node`, a list, as a rule names one: `(list {:of ?x :order ?at})`.
+pub(crate) fn as_list(node: &Syntax) -> String {
+    let items = node.operand().map_or(&[][..], |operand| &operand.items);
+    let map = match items {
+        [Syntax::Map(parts)] => Some(parts),
+        _ => None,
+    };
+    let part = |word: &str| {
+        let parts = map.into_iter().flatten();
+        let mut held = parts.filter(|(key, _)| key.as_label() == Some(word));
+        held.next().map(|(_, held)| held)
+    };
+    let (of, order) = match (by_of(items), items) {
+        (Some((of, order)), _) => (Some(of), Some(order)),
+        (None, [of]) if map.is_none() => (Some(of), None),
+        _ => (part("of"), part("order")),
+    };
+    let said = |held: Option<&Syntax>, else_: &str| held.map_or(else_.into(), Syntax::to_string);
+    format!(
+        "(list {{:of {} :order {}}})",
+        said(of, "?x"),
+        said(order, "?at")
+    )
+}
+
+/// Why `node`, a list where a value stands, is refused.
+pub(crate) fn list_in_place(node: &Syntax) -> String {
+    format!(
+        "{node} stands in no head: name the list in a premise of the rule, `(?xs = {})`, and \
+         write `?xs` in its place",
+        as_list(node)
+    )
+}
 
 /// `items`, of the fold `node`, without what its value has to be, and that,
 /// where it is a pick that says it ([`FITS`]).
@@ -486,8 +521,8 @@ fn by_of(items: &[Syntax]) -> Option<(&Syntax, &Syntax)> {
     }
 }
 
-/// What the fold `node` is of and what it goes by, where it says both: `(list
-/// ?t :by ?position)`, `(max ?t :by ?rank)` or `(min ?t :by ?rank)`.
+/// What the fold `node` is of and what it goes by, where it says both: `(max ?t
+/// :by ?rank)` or `(min ?t :by ?rank)`.
 pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let operand = node
         .operand()

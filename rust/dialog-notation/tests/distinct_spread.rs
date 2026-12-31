@@ -514,8 +514,6 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
         ("min", "(min ?g)", true),
         ("max", "(max ?g)", true),
         ("distinct", "(distinct ?g)", true),
-        ("list", "(list ?g :by ?k)", true),
-        ("list", "(list ?g)", false),
         ("sum", "(sum ?g)", false),
         ("avg", "(avg ?g)", false),
     ] {

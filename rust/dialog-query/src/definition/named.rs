@@ -170,6 +170,21 @@ pub(crate) fn definition_of(value: &Value) -> Option<Definition> {
 }
 
 impl NamedDefinition {
+    /// `definition` as it stands, its variables numbered already, under the
+    /// entity that names it so. For what is never stored: one that says the
+    /// same with other numbers has another entity.
+    pub(super) fn as_numbered(definition: Definition) -> Result<Self, CanonicalError> {
+        let mut parts = definition.draft()?;
+        stamp(&mut parts, definition.version());
+        let value = parts.value()?;
+        let entity = entity("deduce", definition.version(), &value)?;
+        Ok(NamedDefinition {
+            entity,
+            value,
+            definition,
+        })
+    }
+
     /// The definition stored as `value` under `entity`, or why there is none.
     /// Both may come from anyone.
     ///

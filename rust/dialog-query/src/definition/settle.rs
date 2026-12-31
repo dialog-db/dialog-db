@@ -9,8 +9,8 @@ use super::once::once;
 use super::tie::untied;
 use super::write::{member, member_of_set, shape};
 use super::{
-    Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member, Pick,
-    Premise, Shape, Term, The, Write, WriteError, Written,
+    Collected, Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer,
+    Member, Pick, Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Draft, Value};
 use std::collections::BTreeSet;
@@ -62,6 +62,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
                 ordered(input);
                 ordered(output);
             }
+            Premise::Collected(held) => settle_collected(held)?,
             Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
         }
         settle_premise(premise)?;
@@ -98,6 +99,40 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         super::names::settle(&mut rule.names, &rule.assert);
     }
     Ok(definition)
+}
+
+/// Says each part of `held` in one way: its value and its premises, each once
+/// and in one order.
+fn settle_collected(held: &mut Collected) -> Result<(), WriteError> {
+    ordered(&mut held.of);
+    settle(&mut held.of);
+    for premise in held.when.iter_mut().flat_map(Member::premises_mut) {
+        match premise {
+            Premise::Fact(Fact { is, .. }) => ordered(is),
+            Premise::Constraint(Constraint { left, right, .. }) => {
+                ordered(left);
+                ordered(right);
+            }
+            Premise::Formula(formula) => {
+                ordered(&mut formula.input);
+                ordered(&mut formula.output);
+            }
+            Premise::Collected(inner) => settle_collected(inner)?,
+            Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
+        }
+        settle_premise(premise)?;
+    }
+    gathered(&mut held.when)?;
+    let mut keyed = Vec::with_capacity(held.when.len());
+    for one in held.when.drain(..) {
+        let written = member(&one)?;
+        let said = *written.clone().value()?.reference().as_bytes();
+        keyed.push(((blanked(&written)?, said), one));
+    }
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.dedup_by_key(|(key, _)| *key);
+    held.when.extend(keyed.into_iter().map(|(_, one)| one));
+    Ok(())
 }
 
 /// Puts the facts under one `unless` in one order, each once: that of what they
@@ -197,6 +232,49 @@ pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term, bool)
                 each(name, false);
             }
             each(of, false);
+        }
+        Premise::Collected(held) => {
+            let Collected {
+                of,
+                per,
+                order,
+                once,
+                when,
+                gives,
+                ..
+            } = &mut **held;
+            // What a gather names stays named: only its premises have a place
+            // for `_`.
+            each(gives, true);
+            per.iter_mut()
+                .chain(order)
+                .chain(once)
+                .for_each(|term| each(term, true));
+            terms_of(of, true, each);
+            for premise in when.iter_mut().flat_map(Member::premises_mut) {
+                if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+                    premise
+                    && let Layer::Variable(name) = layer
+                {
+                    let mut term = Term::Variable {
+                        name: name.clone(),
+                        kind: None,
+                    };
+                    each(&mut term, true);
+                    *layer = match term {
+                        Term::Variable { name, .. } => Layer::Variable(name),
+                        _ => Layer::Unsaid,
+                    };
+                }
+                terms(premise, each);
+                if let Premise::Gathered(Gathered {
+                    is: Fold::Count(of) | Fold::Distinct(of),
+                    ..
+                }) = premise
+                {
+                    each(of, true);
+                }
+            }
         }
     }
 }
@@ -338,7 +416,8 @@ fn settle_premise(premise: &mut Premise) -> Result<(), WriteError> {
                 }
             }
         }
-        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Collected(_) | Premise::Node { .. } => {
+        }
     }
     Ok(())
 }

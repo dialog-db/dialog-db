@@ -48,7 +48,7 @@ use super::{fact_parts, formula_parts, is_data, member, option, wrapped, written
 use crate::Error;
 use crate::pattern::collected::CollectedError;
 use crate::pattern::rest_of;
-use crate::primitive::{LIST, listed};
+use crate::primitive::listed;
 use crate::syntax::{Syntax, unwritten};
 use crate::view::shape::spread::{Gather, is_rows, said};
 
@@ -649,7 +649,7 @@ impl<'a> Folded<'a> {
         }
         let word = tree.applies()?;
         let picks = matches!(word, "max" | "min");
-        if !picks && !matches!(word, "count" | "distinct" | LIST) {
+        if !picks && !matches!(word, "count" | "distinct") {
             return None;
         }
         let (of, by) = match listed(tree) {

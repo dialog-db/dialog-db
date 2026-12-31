@@ -941,33 +941,33 @@ The maintainer, 2026-12-27: "We definitely need all rules we can express
 storing and syncing. That includes views" (#2041). Built
 (`view/stored.rs`, `view/synced.rs`):
 
-- **Its value is stored as rules.** Each level under the root, a count, a
-  set or a spread of rows, is a fold of its own, concluded under a name
-  made from the rule itself (`dialog.n.f.<hash>/list`), and the author's
-  rule reads those and says its value. A replica that never read the form
-  answers it, a live query of it is updated by what changed, and any rule
-  may read it to filter by.
-- **The entity of a shaped rule is that of its author's rule**: `@name`,
-  `retract` and a second definition act on it as on any other. The names
-  of the levels are hashes of what they are, so the entity holds the
-  whole shape. The levels stay stored when it is retracted, as a premise's
-  fold does: two rules may read one.
-- **Its form is stored beside it**, `dialog.meta/shape`, since the rules do
-  not say which part of the value is a row of which spread. A program with
-  a page's policy that selects a view it did not define reads the form,
-  compiles it and keeps the shape: it is drawn, and changed, by the levels
-  of §1, as it is by the program that wrote it.
+- **It is stored as one rule** (the maintainer, 2026-12-31: "We should never
+  split rules"). Each level under the root, a count, a set or a list of rows, is
+  a condition of that rule which gathers: a query of its own, `({:of ROW :per
+  [?group] :order [?at ?item] :when #{…}} dialog/list ?rows)`, whose result the
+  head says. The engine works each out in a step it makes when it reads the
+  rule, `dialog.n.g.<hash>/list`; nothing of a step is stored, and two rules
+  that gather the same share one. A replica that never read the form answers the
+  value, a live query of it is updated by what changed, and any rule may read it
+  to filter by.
+- **The entity of a shaped rule is that of its record**: `@name`, `retract` and
+  a second definition act on it as on any other, and retracting it leaves
+  nothing behind.
+- **Its form is read from the rule** (`supplied/ungathered.rs`), since a gather
+  says which part of the value is a row of which list. A program with a page's
+  policy that selects a view it did not define writes the rule as an author
+  does, compiles that and keeps the shape: it is drawn, and changed, by the
+  levels of §1, as it is by the program that wrote it.
 - **Nothing a peer wrote is trusted for what it says of itself.** The form
-  counts only where it compiles to the very rule it is written beside, and
-  its markup is held to the policy of the page that asks. A form that fails
-  either is said so in a warning, and the value is answered whole.
-- **How a shape becomes rules is a stored format**, from 0.6 on: a change to
-  it leaves every view stored before undrawn, though answered. A release that
-  needs another way keeps this one beside it, and says which made a view by a
-  version written with its form. A form with none is of this way, and one of
-  a later version is answered whole with a warning that says so (#1346).
+  counts only where it compiles to the very rule it was read from, and its
+  markup is held to the policy of the page that asks. One that fails either is
+  said so in a warning, and the value is answered whole.
+- **How a shape becomes a rule is a stored format**, from 0.6 on: a change to it
+  leaves every view stored before undrawn, though answered. A release that needs
+  another way keeps this one beside it, and says which made a view in the rule's
+  version.
 - **A list or a record is read as any relation is**, on the device of its
-  author too (#2314). A select of one asks the rules it is stored as, so a
+  author too (#2314). A select of one asks the rule it is stored as, so a
   value asserted under its name, or another rule of it, is held against it by the
   order every read elects by, and `*` gives each. The author's select was once
   the fold of the shape alone, and gave the list where every other device gave the

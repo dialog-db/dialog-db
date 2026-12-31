@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use super::collected::{Steps, gathers};
 use super::error::shown;
 use super::settle::terms_of;
 use super::write::{spelled_premise, spelled_shape};
@@ -320,6 +321,15 @@ pub enum LowerError {
         /// The premise, or the shape, that says it.
         found: String,
     },
+    /// A gather among what must not hold.
+    #[error(
+        "{0} gathers in an `unless`: gather it outside, and say in the `unless` what the result \
+         must not be"
+    )]
+    GatherInUnless(String),
+    /// A step of a rule that gathers has no name.
+    #[error("what a rule gathers cannot be worked out by a rule of its own: {0}")]
+    Step(String),
     /// The name of a relation the engine does not take.
     #[error("{relation} names no relation: {reason}")]
     Relation {
@@ -428,8 +438,13 @@ impl Deduce {
         }
         no_syntax(&self.when, &[&self.assert])?;
         let mut rule = self.clone();
+        let mut steps = Steps::of(&self.when, &[&self.assert]);
+        if gathers(&self.when) {
+            rule.when = steps.read(&self.when)?;
+        }
+        let steps = lowered(steps)?;
         viewed(&mut rule.when, &mut [&mut rule.assert])?;
-        rule.lower_viewed()
+        Ok(rule.lower_viewed()?.in_steps(steps))
     }
 
     fn lower_viewed(&self) -> Result<DeductiveRule, LowerError> {
@@ -464,8 +479,13 @@ impl Induce {
     fn lower(&self) -> Result<InductiveRule, LowerError> {
         no_syntax(&self.when, &[&self.assert, &self.retract])?;
         let mut rule = self.clone();
+        let mut steps = Steps::of(&self.when, &[&self.assert, &self.retract]);
+        if gathers(&self.when) {
+            rule.when = steps.read(&self.when)?;
+        }
+        let steps = lowered(steps)?;
         viewed(&mut rule.when, &mut [&mut rule.assert, &mut rule.retract])?;
-        rule.lower_viewed()
+        Ok(rule.lower_viewed()?.in_steps(steps))
     }
 
     fn lower_viewed(&self) -> Result<InductiveRule, LowerError> {
@@ -496,6 +516,18 @@ impl Induce {
         }
         .compile_undefined()?)
     }
+}
+
+/// Each of `steps` as the engine runs it.
+fn lowered(steps: Steps) -> Result<Vec<DeductiveRule>, LowerError> {
+    let steps = steps
+        .steps
+        .into_iter()
+        .map(|step| match step.named.lower()? {
+            Lowered::Deduce(rule) => Ok(*rule),
+            Lowered::Induce(_) => Err(LowerError::NoWrite),
+        });
+    steps.collect()
 }
 
 /// Says each number with a type, `(integer 4)`, as a variable of the type and,
@@ -565,7 +597,10 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
                     present(&mut formula.input, negated, &mut view);
                     present(&mut formula.output, negated, &mut view);
                 }
-                Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
+                Premise::Typed(_)
+                | Premise::Gathered(_)
+                | Premise::Collected(_)
+                | Premise::Node { .. } => {}
             }
         }
     }
@@ -715,6 +750,12 @@ fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
 /// Refuses what a rule about syntax alone says, wherever it stands: a reading
 /// of every value at once, the kind of a node, and a shape of a form's parts.
 fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerError> {
+    // A gather says premises of its own.
+    for premise in members.iter().flat_map(Member::premises) {
+        if let Premise::Collected(held) = premise {
+            no_syntax(&held.when, &[])?;
+        }
+    }
     let mut found = BTreeSet::new();
     let mut see = |shape: &Shape| {
         found.extend(of_syntax(shape).map(|what| (what, spelled_shape(shape))));
@@ -732,6 +773,7 @@ fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerErro
                 see(&formula.output);
             }
             Premise::Typed(_) => {}
+            Premise::Collected(held) => see(&held.of),
             Premise::Gathered(_) => {
                 premises.insert((OfSyntax::Gathered, spelled_premise(premise)));
             }
@@ -998,6 +1040,8 @@ impl Body {
             }) => Ok(typed(EngineTerm::var(named(name)), kind_of(kind)?)),
             Premise::Typed(term) => misplaced(Place::Typed, term),
             Premise::Gathered(_) => of_syntax_alone(OfSyntax::Gathered, spelled_premise(premise)),
+            // Read from its step before this.
+            Premise::Collected(_) => Err(LowerError::GatherInUnless(spelled_premise(premise))),
             Premise::Node { .. } => of_syntax_alone(OfSyntax::Node, spelled_premise(premise)),
         }
     }
@@ -2445,11 +2489,16 @@ impl Premise {
                 visit(&gathered.of);
                 gathered.is.terms().into_iter().for_each(visit);
             }
+            // Its other variables are its own.
+            Premise::Collected(held) => {
+                held.per.iter().for_each(&mut *visit);
+                visit(&held.gives);
+            }
         }
     }
 
     /// Adds the names of its variables to `into`.
-    fn name(&self, into: &mut BTreeSet<String>) {
+    pub(super) fn name(&self, into: &mut BTreeSet<String>) {
         if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) = self
         {
             layer.name(into);
@@ -2459,7 +2508,7 @@ impl Premise {
 }
 
 impl Write {
-    fn name(&self, into: &mut BTreeSet<String>) {
+    pub(super) fn name(&self, into: &mut BTreeSet<String>) {
         self.layer.name(into);
         self.the.name(into);
         self.of.name(into);
@@ -2520,7 +2569,7 @@ impl Shape {
         }
     }
 
-    fn name(&self, into: &mut BTreeSet<String>) {
+    pub(super) fn name(&self, into: &mut BTreeSet<String>) {
         self.terms(&mut |term| term.name(into));
     }
 }
