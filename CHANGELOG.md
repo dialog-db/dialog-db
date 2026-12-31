@@ -3354,6 +3354,11 @@ What this changes for you:
   says a type of numbers, since it finds what is stored by it.
 - An `induce` with no command fires on the value a retraction uncovers, and typed
   reads on a cycle of rules are accepted.
+- A concept with a field over one relation finds what a rule concludes under that
+  name in a keyed collection, where no rule in force concludes the relation itself:
+  in a rule, in an effect and read by itself, as a premise that names the attribute
+  did. A cycle of rules through such a read is judged as one through the collection
+  (part of #1082).
 
 Why: a rule was named by the bytes one release encoded it to, so each change of the
 engine's form changed every name, and a tool that shows a rule had to guess the text
