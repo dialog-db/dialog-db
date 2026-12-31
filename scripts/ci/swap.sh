@@ -3,8 +3,9 @@
 #
 # The two largest test programs of the workspace are compiled at the same
 # time and want more memory together than the runner has: the compiler was
-# killed, or the whole runner was lost (#1488). A few GB of swap carry the
-# minutes in which they overlap.
+# killed, or the whole runner was lost (#1488, #2590). Swap carries the
+# minutes in which they overlap: 3 GB of the runner's own and this file.
+# With 8 GB here a browser job used all of it and its compiler was killed.
 #
 #   swap.sh start    add the swap file as soon as the disk has room for it,
 #                    in the background, and keep the highest use
@@ -14,7 +15,7 @@
 set -uo pipefail
 
 file="${SWAP_FILE:-/swapfile-tests}"
-size="${SWAP_MB:-8192}"
+size="${SWAP_MB:-12288}"
 # What is left free beside the file.
 spare="${SWAP_SPARE_MB:-4096}"
 # How long to wait for room, in seconds. The disk is still being cleaned in
