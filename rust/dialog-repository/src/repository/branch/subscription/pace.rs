@@ -153,6 +153,25 @@ const TRY_AGAIN: usize = 16;
 const LEAST: usize = 32;
 
 impl Costs {
+    /// What makes the next poll of `kept` entities begin with `way`, for a
+    /// test, and stop it after `most` rows. The other way may then read
+    /// twice as many.
+    #[cfg(test)]
+    pub(super) fn beginning_with(way: Way, most: usize, kept: usize) -> Self {
+        let own = most / 2;
+        let (join, whole) = match way {
+            Way::Join => (own, usize::MAX),
+            Way::Whole => (usize::MAX, own),
+        };
+        Costs {
+            whole,
+            join: Some(join),
+            kept,
+            alike: 0,
+            patience: usize::MAX,
+        }
+    }
+
     /// The way to begin with, and the rows it may read, where rows are kept
     /// for `kept` entities and each is derived from `facts` facts at least.
     ///

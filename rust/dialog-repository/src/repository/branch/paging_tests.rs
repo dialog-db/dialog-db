@@ -29,9 +29,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::{Entity, Statement as _, Value};
-use dialog_peer::helpers::test_session_with_peer;
+use dialog_credentials::Credential;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::attribute::AttributeStatement;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -39,11 +42,17 @@ use dialog_query::{
     Cardinality, ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule,
     Parameters, Term,
 };
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
 use serde_json::{Value as Json, json};
 
-use crate::helpers::test_repo;
-use crate::{Branch, Delta, LayerDeclaration, LayerType, Subscription, session_layer};
+use crate::helpers::{connect, test_repo};
+use crate::{
+    Branch, Delta, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
+    Subscription, session_layer,
+};
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -1602,6 +1611,316 @@ async fn it_answers_as_a_fresh_read_through_a_random_walk_over_three_layers() ->
     let layers = [None, Some("memory:notes".parse()?), Some(session_layer())];
     for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
         wander(seed, &layers).await?;
+    }
+    Ok(())
+}
+
+/// The branch of a peer that writes, and one of another that pulls from it
+/// what it reads, by way of a remote.
+struct Peers {
+    writer: (Branch, Operator),
+    reader: (Branch, Operator),
+}
+
+impl Peers {
+    /// Two peers of one repository, the reader with nothing pulled yet.
+    async fn meet(seed: u64) -> Result<Self> {
+        let keys = Seed::new(seed);
+        let (author, profile) = test_session_with_peer().await;
+        let repo = profile
+            .space(unique_name("list"))
+            .create()
+            .with_credential(keys.signer("space").await?)
+            .perform(&author)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("paging"));
+        let site = FileSystem::open(&location).await?;
+        repo.did()
+            .credential()
+            .key("self")
+            .save(Credential::Signer(repo.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect("origin", address.clone(), repo.did(), &author).await?;
+        let served = remote.branch("main").open().perform(&author).await?;
+        let written = repo.branch("main").open().perform(&author).await?;
+        written.set_upstream(served).perform(&author).await?;
+
+        let (session, reader) = test_session_with_peer().await;
+        let grant = repo
+            .access()
+            .claim(&repo)
+            .delegate(reader.did())
+            .perform(&author)
+            .await?;
+        reader.access().save(grant).perform(&session).await?;
+        let replica = reader
+            .space(unique_name("replica"))
+            .create()
+            .with_credential(keys.signer("replica").await?)
+            .perform(&session)
+            .await?;
+        let origin = connect("origin", address, repo.did(), &session).await?;
+        let tracked = origin.branch("main").open().perform(&session).await?;
+        let read = replica.branch("main").open().perform(&session).await?;
+        read.set_upstream(tracked).perform(&session).await?;
+        Ok(Self {
+            writer: (written, author),
+            reader: (read, session),
+        })
+    }
+
+    /// Hand the reader all that the writer committed.
+    async fn sync(&self) -> Result<()> {
+        let ((written, author), (read, session)) = (&self.writer, &self.reader);
+        written.push().perform(author).await?.context("pushed")?;
+        read.pull(Download::MinimalRanges).perform(session).await?;
+        read.refresh(session).await?;
+        Ok(())
+    }
+}
+
+/// A random walk of a window as [`wander`]'s, where another peer writes each
+/// step and the live query's replica pulls it. A pull brings one commit or
+/// several. The peer moves the window near and far and back to where it was,
+/// posts, changes and retracts bodies and entries inside the window, outside
+/// it and where the window was before, and moves the window in one commit
+/// with a change of a row it left, of one it comes to, or with a post. After
+/// each poll the kept rows are a fresh read's.
+///
+/// They are compared as a set, and in order only where the window moved: a
+/// row that a change made again comes after those it did not touch, until the
+/// next move ([`it_keeps_a_fresh_read_s_order_after_each_move`]).
+///
+/// A change of every row is answered by the join, by the whole evaluation
+/// after the join was stopped, and by the whole evaluation after it was
+/// stopped itself. That the join answers after the whole evaluation was
+/// stopped is not reached: on this list it reads more than twice as much.
+/// The turns are tested by their numbers alone, in `subscription/pace.rs`
+/// (`it_reads_a_few_times_the_cheaper_way_at_most`).
+async fn follow(seed: u64, layers: &[Option<Entity>]) -> Result<()> {
+    const WIDE: u64 = 12;
+    let peers = Peers::meet(seed).await?;
+    let (written, author) = &peers.writer;
+    let (read, session) = &peers.reader;
+    let list = List {
+        shape: Shape::Keyed,
+        model: MODEL.to_string(),
+        size: 120,
+        order: Order::Written,
+    };
+    list.write(written, author).await?;
+    list.bound(written, author, 20, 20 + WIDE).await?;
+    let mut transaction = written.transaction();
+    for rule in list.rules(Held::Fact, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    for layer in layers.iter().flatten() {
+        transaction = transaction.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    transaction.commit().publish().perform(author).await?;
+    peers.sync().await?;
+    let writes = written.stack().perform(author).await?;
+    let reads = read.stack().perform(session).await?;
+    let mut kept = reads.subscription(list.query()?);
+    kept.poll(session).await?;
+    assert_eq!(kept.results().len(), WIDE as usize, "the first window");
+
+    let mut random = Xorshift(seed);
+    let (mut posted, mut lower, mut before) = (list.size, 20, 60);
+    let mut seen = BTreeSet::new();
+    let mut brought = Vec::new();
+    let mut polled = lower;
+    let mut ways = BTreeSet::new();
+    for step in 0..80 {
+        let model = &list.model;
+        let window = List::window()?;
+        let bounds = |at: u64| -> Result<Vec<AttributeStatement>> {
+            [("lower", at), ("upper", at + WIDE)]
+                .into_iter()
+                .map(|(side, at)| fact(format!("{model}.window/{side}"), &window, list.key(at)))
+                .collect()
+        };
+        let entry = |at: u64| -> Result<AttributeStatement> {
+            Ok(AttributeStatement {
+                the: format!("{}/{}", list.entries(), entry_key(at)).parse()?,
+                of: List::entity()?,
+                is: Value::Entity(format!("message:{at}").parse()?),
+                cardinality: Some(Cardinality::Many),
+            })
+        };
+        let body = |at: u64, is: String| {
+            let this: Entity = format!("message:{at}").parse()?;
+            fact(format!("{model}/body"), &this, Value::String(is))
+        };
+        // A row of the window, of the one before it, or any.
+        let place = |random: &mut Xorshift, lower: u64, before: u64| {
+            let within = random.below(WIDE);
+            match random.below(3) {
+                0 => lower + within,
+                1 => before + within,
+                _ => random.below(posted),
+            }
+        };
+        let near = lower + random.below(9);
+        let far = random.below(posted);
+        let row = place(&mut random, lower, before);
+        let mut moved = None;
+        let mut asserted = Vec::new();
+        let mut retracted = Vec::new();
+        let what = match random.below(10) {
+            0 => {
+                moved = Some(near);
+                "near"
+            }
+            1 => {
+                moved = Some(far);
+                "far"
+            }
+            2 => {
+                moved = Some(before);
+                "back"
+            }
+            3 => {
+                asserted.push(entry(posted)?);
+                asserted.push(body(posted, format!("post {step}"))?);
+                posted += 1;
+                "post"
+            }
+            4 => {
+                asserted.push(body(row, format!("edit {step}"))?);
+                "edit"
+            }
+            5 => {
+                retracted.push(body(row, format!("message {row}"))?);
+                "no body"
+            }
+            6 => {
+                retracted.push(entry(row)?);
+                "no entry"
+            }
+            7 => {
+                moved = Some(before);
+                let left = lower + random.below(WIDE);
+                asserted.push(body(left, format!("left {step}"))?);
+                "back, and an edit where it was"
+            }
+            8 => {
+                moved = Some(near);
+                let shown = near + random.below(WIDE);
+                asserted.push(body(shown, format!("shown {step}"))?);
+                retracted.push(entry(near + random.below(WIDE))?);
+                "near, with an edit and an entry gone"
+            }
+            _ => {
+                moved = Some((posted + 1).saturating_sub(WIDE));
+                asserted.push(entry(posted)?);
+                asserted.push(body(posted, format!("post {step}"))?);
+                posted += 1;
+                "to the end, with a post"
+            }
+        };
+        if let Some(to) = moved {
+            asserted.extend(bounds(to)?);
+            before = lower;
+            lower = to;
+        }
+        brought.push(what);
+        let layer = layers[random.below(layers.len() as u64) as usize].clone();
+        let mut transaction = writes.transaction();
+        for statement in asserted {
+            transaction = match layer.clone() {
+                Some(layer) => transaction.assert(statement.at(layer)),
+                None => transaction.assert(statement),
+            };
+        }
+        for statement in retracted {
+            transaction = match layer.clone() {
+                Some(layer) => transaction.retract(statement.at(layer)),
+                None => transaction.retract(statement),
+            };
+        }
+        transaction.commit().publish().perform(author).await?;
+        // Now and then the next pull brings this step with the one after it.
+        if random.below(4) == 0 {
+            continue;
+        }
+        peers.sync().await?;
+        // How a change of every row is answered decides what is read, never
+        // the rows: each way is made to go first, and to give way.
+        let (maintained, evaluated) = (kept.maintenances(), kept.recomputes());
+        let first = match random.below(4) {
+            0 => "the cheaper",
+            1 => {
+                kept.answer_first(false, usize::MAX);
+                "the join"
+            }
+            2 => {
+                kept.answer_first(false, 0);
+                "the join, stopped"
+            }
+            _ => {
+                kept.answer_first(true, 0);
+                "the whole, stopped"
+            }
+        };
+        kept.poll(session).await?;
+        let mut fresh = reads.subscription(list.query()?);
+        fresh.poll(session).await?;
+        assert_eq!(
+            said(kept.results()),
+            said(fresh.results()),
+            "seed {seed}, step {step}: {brought:?}, the last in {layer:?}"
+        );
+        if polled != lower {
+            if kept.maintenances() > maintained {
+                ways.insert((first, "the join"));
+            }
+            if kept.recomputes() > evaluated {
+                ways.insert((first, "the whole"));
+            }
+            assert_eq!(
+                listed(kept.results()),
+                listed(fresh.results()),
+                "seed {seed}, step {step}: the order after {brought:?}"
+            );
+        }
+        polled = lower;
+        for what in brought.drain(..) {
+            seen.insert((what, !fresh.results().is_empty()));
+        }
+    }
+    for way in [
+        ("the join", "the join"),
+        ("the join, stopped", "the whole"),
+        ("the whole, stopped", "the whole"),
+    ] {
+        assert!(ways.contains(&way), "seed {seed}: {way:?} of {ways:?}");
+    }
+    let shown = seen.iter().filter(|(_, rows)| *rows).count();
+    assert!(
+        shown >= 9,
+        "seed {seed}: most kinds of step show rows: {seen:?}"
+    );
+    Ok(())
+}
+
+/// See [`follow`]: over the primary alone.
+#[dialog_common::test]
+async fn it_answers_as_a_fresh_read_after_each_pull_of_a_peer_s_moves_and_edits() -> Result<()> {
+    for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
+        follow(seed, &[None]).await?;
+    }
+    Ok(())
+}
+
+/// See [`follow`]: the peer writes into the primary and a durable layer.
+#[dialog_common::test]
+async fn it_answers_as_a_fresh_read_after_each_pull_over_two_layers() -> Result<()> {
+    let layers = [None, Some("memory:notes".parse()?)];
+    for seed in [0x9e37_79b9, 0x7f4a_7c15, 0x51ab_c0de] {
+        follow(seed, &layers).await?;
     }
     Ok(())
 }

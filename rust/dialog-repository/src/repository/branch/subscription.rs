@@ -339,6 +339,10 @@ impl Demand {
     }
 
     /// What counts the rows this cover's reads give, when they are counted.
+    ///
+    /// A scan the meter counts gives nothing more once the limit is reached,
+    /// and wakes nobody. It is for work driven by [`Meter::run`], which drops
+    /// it then; awaited any other way it would never end.
     pub(crate) fn meter(&self) -> Option<&Arc<Meter>> {
         self.meter.as_ref()
     }
@@ -1437,6 +1441,15 @@ where
     /// whole query.
     pub fn maintenances(&self) -> usize {
         self.maintenances
+    }
+
+    /// Answer the next change that touches every row by the join first, or
+    /// with `whole` by the whole evaluation, and turn to the other where it
+    /// reads more than `most` rows.
+    #[cfg(test)]
+    pub(crate) fn answer_first(&mut self, whole: bool, most: usize) {
+        let way = if whole { Way::Whole } else { Way::Join };
+        self.costs = Costs::beginning_with(way, most, self.results.entities());
     }
 
     /// How many kept rows the comparisons of re-derived entities and
