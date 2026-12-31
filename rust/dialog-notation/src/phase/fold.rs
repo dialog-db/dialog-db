@@ -1250,11 +1250,6 @@ impl Folding {
         premises.push(author(parsed(&format!(
             "({{:source ?h :fallback {fallback}}} coalesce ?o)"
         ))?));
-        // A definition is stored, and the fold's rule beside it may be
-        // taken away by a peer: the rule compiled from it needs the
-        // fold's relation derived (`crate::compile`'s `folds_read`), so
-        // a branch holding no rule deriving it sets the definition
-        // aside and reports it, never answering `0` for every subject.
         Ok(premises)
     }
 }

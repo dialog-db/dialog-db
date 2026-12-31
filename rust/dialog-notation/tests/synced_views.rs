@@ -1879,10 +1879,10 @@ fn rule_of(checked: &Checked, relation: &str) -> Result<DeductiveRule> {
 /// it, or what is no rule. The list is drawn though it was stored later, and the
 /// item as the peer's rule or the author's says.
 #[dialog_common::test]
-async fn it_draws_a_list_whatever_a_peers_view_of_its_item_says_it_reads() -> Result<()> {
-    for ((item, item_the), (list, list_the)) in [
-        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
-        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+async fn it_draws_a_list_whatever_a_peer_stores_of_its_item() -> Result<()> {
+    for ((item, item_the), list) in [
+        ((":a/part", "app.a/part"), ":z/whole"),
+        ((":z/whole", "app.z/whole"), ":a/part"),
     ] {
         for what in ["bytes", "no bytes", "a number", "a rule", "another's rule"] {
             let (env, peer) = test_session_with_peer().await;

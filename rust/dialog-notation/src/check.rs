@@ -444,9 +444,7 @@ impl Checked {
                 self.steps
                     .iter()
                     .zip(&self.step_forms)
-                    .filter(|(step, form)| {
-                        from.contains(&self.written.form_of(**form)) && !folds(step)
-                    })
+                    .filter(|(_, form)| from.contains(&self.written.form_of(**form)))
                     .filter_map(|(step, _)| installs(step))
                     .all(|other| taken.contains_key(&other))
             };
@@ -1044,12 +1042,6 @@ struct Retracted {
     /// before it stands for: a form is read whole or not at all, and what
     /// uses the rules left would be held to the one retracted.
     refused: BTreeMap<usize, Error>,
-}
-
-/// Whether `step` installs a rule a fold is derived by, which is stored
-/// beside the form that reads it and is no definition of the form's.
-fn folds(step: &Step) -> bool {
-    concluded(step).starts_with(&format!("{}.", crate::phase::fold::FOLDED))
 }
 
 /// The relation the rule `step` installs concludes, as Dialog-DB names it.
