@@ -61,6 +61,15 @@ pub(crate) fn stored(entity: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
     Some(rule)
 }
 
+/// Whether `bytes` were read as the rule stored under `entity`, which is still
+/// kept: a view drawn from a branch has its rule read before its form is
+/// compiled, and what its form comes to need not be read a second time.
+pub(crate) fn was_read(entity: &Entity, bytes: &[u8]) -> bool {
+    open(&RULES)
+        .find(|(held, rule)| held == bytes && rule.stored_as(entity))
+        .is_some()
+}
+
 /// The shapes that `form`, written beside `rule`, compiles to under `shapes`
 /// and is stored as `rule` by: none where it is another rule.
 pub(crate) fn compiled(
@@ -203,7 +212,7 @@ mod tests {
 
     use dialog_corpus::Entity;
 
-    use super::{Entry, FORMS_HELD, Kept, MOST, stored, weight};
+    use super::{Entry, FORMS_HELD, Kept, MOST, stored, was_read, weight};
     use crate::phase::compile::Shapes;
     use crate::view::shape::{Shaped, shapes_reached};
     use crate::{Analyzer, Error, Step, Syntax};
@@ -401,6 +410,24 @@ mod tests {
             assert!(stored(&list.this(), &bytes).is_none());
             assert!(stored(&card.this(), b"no rule").is_none());
         }
+        Ok(())
+    }
+
+    /// What a form comes to is read back from its bytes unless those were read
+    /// already, as the rule of that entity: never for bytes nobody read, as a
+    /// commit's are, nor for bytes that hold no rule.
+    #[test]
+    fn it_takes_only_bytes_it_read_for_read() -> Result<(), Error> {
+        let (_, shapes) = forms("[:em ?ct]")?;
+        let rule = |of: &str| shapes[of].rule().expect("a rule").clone();
+        let (card, list) = (rule("app.card/view"), rule("app.list/view"));
+        let bytes = card.encode();
+        assert!(!was_read(&card.this(), &bytes));
+        assert!(stored(&card.this(), &bytes).is_some());
+        assert!(was_read(&card.this(), &bytes));
+        assert!(!was_read(&list.this(), &bytes));
+        assert!(stored(&card.this(), b"no rule").is_none());
+        assert!(!was_read(&card.this(), b"no rule"));
         Ok(())
     }
 
