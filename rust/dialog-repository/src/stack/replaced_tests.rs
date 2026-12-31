@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::{Branch, CommitError, LayerDeclaration, LayerType, Retractions, Stack, memory_layer};
+use std::slice::from_ref;
 
 /// The layers a write goes into: the primary, a durable layer and a session's.
 const LAYERS: [&str; 3] = ["memory:", "memory:notes", "session:a"];
@@ -221,7 +222,7 @@ async fn of_its_kind<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) 
     for is in [4i128, 5] {
         assert_eq!(
             commit(&stack, operator, number(Value::from(is))).await?,
-            std::slice::from_ref(&stored),
+            from_ref(&stored),
             "{is} is written"
         );
     }
