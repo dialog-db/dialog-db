@@ -911,3 +911,80 @@ async fn it_keeps_an_edit_of_what_the_application_carries() -> Result<()> {
     }
     Ok(())
 }
+
+/// A migration in which the application withdraws the rule that is stored at
+/// `rule` by itself, and installs `by` for it in the same commit, and says so.
+/// It asks to migrate as often as it is told to.
+async fn substitutes(
+    store: &Store,
+    branch: &Branch,
+    (rule, by): (&Entity, &[InductiveRule]),
+) -> Result<()> {
+    let session = &store.session;
+    let begun = branch.migration().perform(session).await?;
+    let Migration {
+        mut batch, rules, ..
+    } = begun.expect("a head");
+    if let Some(stored) = rules.into_iter().find(|stored| stored.entity() == rule) {
+        let mut transaction = batch.transaction().retract(stored);
+        for by in by {
+            transaction = transaction.assert(by.clone());
+        }
+        batch = transaction.commit().perform(session).await?;
+    }
+    for by in by {
+        batch = batch.replaces(rule.clone(), by.this());
+    }
+    batch.migrate().perform(session).await?;
+    branch.refresh(session).await?;
+    Ok(())
+}
+
+/// A rule that the application replaces with one of its own is judged as one the
+/// migration converts: where a person had removed it, nothing that another
+/// device installed for it stays, whether the two migrated apart or not. Where
+/// nobody had, all of it stays, though each device's migration withdrew the
+/// earlier one.
+#[dialog_common::test]
+async fn it_brings_back_no_rule_the_application_replaced() -> Result<()> {
+    let by = library()?;
+    let expected: BTreeSet<Entity> = by.iter().map(InductiveRule::this).collect();
+    for (way, more) in MEETINGS {
+        for (removed, apart) in [(true, false), (true, true), (false, false), (false, true)] {
+            let two = Two::open(more).await?;
+            let (store, a, b) = (&two.store, &two.a, &two.b);
+            let rule: Entity = two.rule.parse()?;
+            if removed {
+                two.removes(b).await?;
+            }
+            substitutes(store, a, (&rule, &by)).await?;
+            if apart {
+                substitutes(store, b, (&rule, &by)).await?;
+            }
+            let turns = match way {
+                Way::IsPulled => [(a, b), (b, a), (a, b), (b, a)],
+                _ => [(b, a), (a, b), (b, a), (a, b)],
+            };
+            for (to, from) in turns {
+                store.pull(to, from).await?;
+                substitutes(store, to, (&rule, &by)).await?;
+            }
+            let case = format!("{way:?}, {more}, removed {removed}, apart {apart}");
+            assert_eq!(a.revision(), b.revision(), "{case}: they are level");
+            for branch in [a, b] {
+                let stored = store.stored(branch).await?;
+                let ours: BTreeSet<Entity> = stored.into_iter().collect();
+                let ours: BTreeSet<Entity> = ours.intersection(&expected).cloned().collect();
+                match removed {
+                    true => assert_eq!(ours, BTreeSet::new(), "{case}"),
+                    false => assert_eq!(ours, expected, "{case}"),
+                }
+                for by in &expected {
+                    let indexed = store.indexes(branch, by).await?;
+                    assert_eq!(indexed.is_empty(), removed, "{case}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

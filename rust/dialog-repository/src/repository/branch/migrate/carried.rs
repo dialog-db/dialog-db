@@ -638,12 +638,14 @@ pub(in crate::repository::branch) struct Strays {
 /// Find what is said of rules that a migration moved, here or on another
 /// device, and was written or taken back where that one did not know of it.
 /// `arrived` is what came since the rules here last ran, at `mark`, `records`
-/// the history of that, and `merged` the writer this device is, where it merged that with what it had written.
+/// the history of that, and `merged` the writer this device is, where it merged
+/// that with what it had written. `replaces` are the rules that the application
+/// replaces by itself, and what by.
 pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
     view: &Snapshot,
     mark: Option<&Revision>,
     (arrived, records): (&[Instruction], &[Came]),
-    merged: Option<Origin>,
+    (merged, replaces): (Option<Origin>, &BTreeSet<(Entity, Entity)>),
     env: &Env,
 ) -> Result<Strays, CommitError> {
     let Some(mark) = mark else {
@@ -682,14 +684,20 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
         if claim.the != source_attr() {
             continue;
         }
+        let took = (*version, claim.cause.versions().to_vec());
+        for (_, to) in replaces.iter().filter(|(rule, _)| *rule == claim.of) {
+            bodies_taken
+                .entry(to.clone())
+                .or_default()
+                .push(took.clone());
+        }
         let Claim { the, of, is, .. } = claim.clone();
         if let Some(body) = moves(&Fact { the, of, is }) {
-            let took = (*version, claim.cause.versions().to_vec());
             bodies_taken.entry(body.to.clone()).or_default().push(took);
             moved.push(body);
         }
     }
-    if moved.is_empty() {
+    if moved.is_empty() && replaces.is_empty() {
         return Ok(Strays::default());
     }
     let mut names: Vec<(Entity, Entity)> = Vec::new();
@@ -710,6 +718,11 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
     names.extend(alone.map(|(from, to)| (from.clone(), to.clone())));
     names.sort();
     names.dedup();
+    // What the application replaces is judged alike. It says itself what it
+    // carries of such a rule, so no name is taken from here.
+    for (rule, by) in replaces {
+        bodies.entry(by.clone()).or_default().insert(rule.clone());
+    }
 
     let before = Snapshot::new(view.subject(), mark.clone())?;
     let returned = async {
@@ -724,7 +737,7 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
                 return Ok(None);
             };
             let (new, taken) = (came.contains(rule), bodies_taken.get(rule));
-            let returned = returned(known, (rule, earlier), (new, taken), env).await?;
+            let returned = returned(known, (rule, earlier, replaces), (new, taken), env).await?;
             Ok::<_, CommitError>(returned.then(|| rule.clone()))
         });
         let returned = try_join_all(returned).await?;
@@ -920,13 +933,14 @@ struct Known<'a> {
     mark: &'a Revision,
 }
 
-/// Whether `rule`, which a migration made of the bodies at `earlier`, was
+/// Whether `rule`, which a migration made of the bodies at `earlier`, or an
+/// application installed for them by `replaces`, was
 /// removed where that one did not know of it: a side had seen those bodies, and
 /// held neither them nor the rule. `new` is whether the rule came, and `taken`
 /// what came took of those bodies.
 async fn returned<Env: MigrateEnv>(
     Known { view, before, mark }: Known<'_>,
-    (rule, earlier): (&Entity, &BTreeSet<Entity>),
+    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &BTreeSet<(Entity, Entity)>),
     (new, taken): (bool, Option<&Taken>),
     env: &Env,
 ) -> Result<bool, CommitError> {
@@ -945,6 +959,9 @@ async fn returned<Env: MigrateEnv>(
     let was: Held = was.into_iter().flatten().collect();
     for (_, versions) in &now {
         let made = |(_, of): &Cell, body: &Value| {
+            if replaces.contains(&(of.clone(), rule.clone())) {
+                return true;
+            }
             let (the, of, is) = (source_attr(), of.clone(), body.clone());
             moves(&Fact { the, of, is }).is_some_and(|moved| moved.to == *rule)
         };

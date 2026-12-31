@@ -874,7 +874,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             Some(held) => {
                 let mark = held.mark.as_ref();
                 let came = (&held.arrived[..], &held.records[..]);
-                strays(&branch, mark, came, held.merged, env).await
+                strays(&branch, mark, came, (held.merged, &held.replaces), env).await
             }
             None => Ok(Strays::default()),
         }
