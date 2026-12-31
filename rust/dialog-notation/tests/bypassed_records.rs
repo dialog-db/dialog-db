@@ -120,6 +120,23 @@ async fn it_shows_no_text_that_leaves_a_field_out() -> Result<()> {
     Ok(())
 }
 
+/// Of several rules that put the record together, the one that holds all of it
+/// is spoken of, whichever was told first.
+#[dialog_common::test]
+async fn it_speaks_of_the_same_rule_in_either_order() -> Result<()> {
+    let titled =
+        "(rule (deduce (?this :app/task {:done true :title ?title})) (?this :task/title ?title))";
+    for rules in [[TASK, titled], [titled, TASK]] {
+        let (_, said) = holding(&rules).await?.submit(STORE).await?;
+        let said = told(&said);
+        assert!(
+            said.len() == 1 && said[0].contains(r#":task/title "Milk" :task/done false"#),
+            "{rules:?}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A record no rule puts together, one a rule makes of another record or of
 /// another subject, and one in another layer or taken back.
 #[dialog_common::test]

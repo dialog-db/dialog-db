@@ -74,6 +74,22 @@ impl Stored {
         })
     }
 
+    /// The fields of the record it is, if it is one.
+    fn entries(&self) -> &[(Syntax, Syntax)] {
+        match &self.is {
+            Syntax::Map(entries) => entries,
+            _ => &[],
+        }
+    }
+
+    /// Whether each field of the record it is, is one of `parts`.
+    fn held_by(&self, parts: &[Part]) -> bool {
+        self.entries().iter().all(|(key, _)| {
+            let mut labels = parts.iter().filter_map(|part| part.label.as_deref());
+            labels.any(|label| self::label(key) == Some(label))
+        })
+    }
+
     /// What is said of it beside a rule that puts the record together out of
     /// `parts`.
     fn whole(&self, parts: &[Part]) -> String {
@@ -85,15 +101,12 @@ impl Stored {
                 false => format!("`{}`", part.name),
             })
             .collect();
-        let entries = match &self.is {
-            Syntax::Map(entries) => entries.as_slice(),
-            _ => &[],
-        };
         let fields: Vec<String> = parts
             .iter()
             .filter_map(|part| {
                 let label = part.label.as_deref()?;
-                let (_, is) = entries
+                let (_, is) = self
+                    .entries()
                     .iter()
                     .find(|(key, _)| self::label(key) == Some(label))?;
                 Some(format!(":{} {is}", part.name))
@@ -101,7 +114,7 @@ impl Stored {
             .collect();
         // No text says how to save what is known by its attribute alone, or a
         // field the rule works out or gives itself.
-        let said = !fields.is_empty() && fields.len() == entries.len();
+        let said = !fields.is_empty() && self.held_by(parts);
         let instead = match said && parts.iter().all(|part| part.known) {
             true => format!(": `(assert ({of} {}))`", fields.join(" ")),
             false => ", each by its own name".to_string(),
@@ -250,15 +263,27 @@ fn rival<'f>(facts: &BTreeMap<&str, Vec<&'f Fact>>, the: &str, fact: &Fact) -> O
     facts.find(|other| meet(&other.of, &fact.of)).copied()
 }
 
-/// The one of `rivals`, by the attribute each is of, that `fact`, `stored` by
-/// name, stands beside: a record the rule puts together is stood beside by
-/// another record alone.
-fn beaten<'f, 'r>(
-    rivals: &'f BTreeMap<&str, Vec<Rival<'r>>>,
+/// What is said of `stored` beside those of `rivals`, by the attribute each is
+/// of, that it stands beside: a record a rule puts together is stood beside by
+/// another record alone. Of several, the same one is spoken of whatever order
+/// they were told in: a count, then one whose fields hold all of the record.
+fn beaten(
+    rivals: &BTreeMap<&str, Vec<Rival<'_>>>,
     stored: &Stored,
-) -> Option<&'f Rival<'r>> {
-    let mut rivals = rivals.get(stored.the.as_str())?.iter();
-    rivals.find(|rival| stands_beside(stored, rival))
+    analyzer: &Analyzer,
+) -> Option<String> {
+    let rivals = rivals.get(stored.the.as_str())?.iter();
+    let said = rivals
+        .filter(|rival| stands_beside(stored, rival))
+        .map(|rival| {
+            let after = match rival {
+                Rival::Counts(_) => 0,
+                Rival::Builds(_, parts) if stored.held_by(parts) => 1,
+                Rival::Builds(..) => 2,
+            };
+            (after, stored.against(rival, Some(analyzer)))
+        });
+    Some(said.min()?.1)
 }
 
 fn stands_beside(stored: &Stored, rival: &Rival<'_>) -> bool {
@@ -467,8 +492,8 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
             let Some(stored) = Stored::of(*at, fact, analyzer) else {
                 continue;
             };
-            match beaten(&concluding, &stored) {
-                Some(rule) => found.push((*at, stored.against(rule, Some(analyzer)))),
+            match beaten(&concluding, &stored, analyzer) {
+                Some(said) => found.push((*at, said)),
                 None => unknown.push(stored),
             }
         }
