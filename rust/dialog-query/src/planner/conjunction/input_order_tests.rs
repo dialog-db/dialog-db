@@ -481,7 +481,7 @@ async fn it_merges_the_greatest_beside_many_entities_and_looks_up_a_few() -> Res
                 let seed = Match::new();
                 let plan = Planner::from(premises).plan(&seed.environment())?;
                 assert_eq!(plan.merge_variable().as_deref(), Some("this"));
-                let chosen = plan.scans_balanced_for(&seed, &source).await;
+                let chosen = plan.scans_balanced_for(&seed, &source).await?;
                 assert_eq!(chosen, merges, "{picked} beside {beside}");
                 let rows = Selection::try_vec(plan.evaluate(seed.seed(), &source)).await?;
                 assert_answers(&rows, things.clone(), 1);

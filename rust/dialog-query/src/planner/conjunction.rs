@@ -592,7 +592,13 @@ impl Conjunction {
         let merged = self
             .merge_variable()
             .is_some_and(|variable| row.value_of(&variable).is_none());
-        if merged && self.scans_balanced_for(row, env).await.unwrap_or(false) {
+        // Begun with the narrowest read, it is that one the loop drives from.
+        let merged = merged
+            && self
+                .scans_balanced_by(row, env, Driver::Narrowest)
+                .await
+                .unwrap_or(false);
+        if merged {
             return true;
         }
         for step in self.steps.iter().filter(|step| step.reads()) {
@@ -863,6 +869,20 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
+        self.scans_balanced_by(base, env, Driver::First).await
+    }
+
+    /// [`scans_balanced_for`](Self::scans_balanced_for), weighed against a
+    /// loop that drives from `by`.
+    async fn scans_balanced_by<'a, Env>(
+        &self,
+        base: &Match,
+        env: &'a Env,
+        by: Driver,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selectors: Vec<_> = self
             .steps
             .iter()
@@ -1004,7 +1024,7 @@ impl Conjunction {
         let size_of = |at: Option<usize>| at.map_or(u64::MAX, |at| sizes[at]);
         let widest = sizes.iter().copied().max().unwrap_or(0);
         let balanced_by = |driven: u64| widest <= driven.saturating_mul(MERGE_COST_BALANCE as u64);
-        let driver = match self.first_scan() {
+        let driver = match self.first_scan().filter(|_| by == Driver::First) {
             Some(_) if balanced_by(size_of(Some(0))) != balanced_by(size_of(narrowest)) => {
                 let derived = match derived {
                     Some(derived) => derived,
@@ -1941,6 +1961,15 @@ fn reads_numbers(query: &DynamicAttributeQuery, variable: &str) -> bool {
             let read = kind.primitive_part();
             read.intersect(Primitive::NUMBERS).is_some()
         })
+}
+
+/// The scan a loop would drive from, which a merge is weighed against.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Driver {
+    /// The first of the plan.
+    First,
+    /// The one that finds fewest, which another plan may begin with.
+    Narrowest,
 }
 
 /// How a conjunction is read for a run of rows ([`Conjunction::decide`]).

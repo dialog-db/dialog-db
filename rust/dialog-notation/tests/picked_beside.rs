@@ -28,9 +28,9 @@ const KINDS: usize = 11;
 const CLAIMS: &str = "
 (concept :o/n :the app.o/n :as natural)
 (concept :o/other :the app.o/other :as natural)
-(concept :o/m* :the app.o/m :as any)
+(concept :o/m :the app.o/m :as any)
 (concept :o/seed :the app.o/seed :as natural)
-(concept :o/drawn* :the app.o/drawn :as natural)
+(concept :o/drawn :the app.o/drawn :as natural)
 (rule (deduce (?c :o/drawn* ?v)) (?c :o/seed ?v))
 ";
 

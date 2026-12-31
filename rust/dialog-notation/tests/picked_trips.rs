@@ -29,7 +29,7 @@ const ENTITIES: usize = 1_500;
 
 const CLAIMS: &str = "
 (concept :p/n :the app.p/n :as natural)
-(concept :p/m* :the app.p/m :as natural)
+(concept :p/m :the app.p/m :as natural)
 ";
 
 /// The round trips each of `selects` waits for one after another, each on a
