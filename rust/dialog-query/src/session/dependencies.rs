@@ -1030,6 +1030,10 @@ struct Testing {
     /// A read of it does where a rule of the cycle makes another value of
     /// what it reads ([`Polarity::Passing`]).
     passes: bool,
+    /// A read of it does where the way round the cycle makes a value deeper:
+    /// it reads one value through a concept, and decides on none
+    /// ([`judged`]).
+    elects: bool,
     /// It makes another value of something it reads ([`makes_another`]).
     makes: bool,
 }
@@ -1056,9 +1060,15 @@ impl Testing {
         if self.folds {
             return;
         }
-        if let Premise::Assert(Proposition::Attribute(read)) = premise {
-            self.opaque |= read.unrewritten_collection_read().is_some();
-            self.passes |= read.cardinality() == Cardinality::One && !tests;
+        match premise {
+            Premise::Assert(Proposition::Attribute(read)) => {
+                self.opaque |= read.unrewritten_collection_read().is_some();
+                self.passes |= read.cardinality() == Cardinality::One && !tests;
+            }
+            Premise::Assert(Proposition::Concept(query)) => {
+                self.elects |= reads_one(&query.predicate) && !tests;
+            }
+            _ => {}
         }
     }
 }
@@ -1153,10 +1163,13 @@ impl RuleNames {
         };
         let opaque = names.into_iter().any(collected);
         let (mut passes, mut makes) = (false, false);
+        let (mut elects, mut builds) = (false, false);
         rules.into_iter().any(|rule| {
             passes |= rule.testing.passes;
             makes |= rule.testing.makes;
-            rule.tests(&on) || opaque && rule.testing.opaque || passes && makes
+            elects |= rule.testing.elects;
+            builds |= rule.builds;
+            rule.tests(&on) || opaque && rule.testing.opaque || passes && makes || elects && builds
         })
     }
 

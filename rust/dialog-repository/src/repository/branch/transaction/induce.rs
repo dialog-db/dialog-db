@@ -137,7 +137,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, is_body, on_attr, reads_attr, source_attr, source_bodies,
-    sources_of, stored_source_selector, transient_attr,
+    source_selector, sources_of, stored_source_selector, transient_attr,
 };
 use crate::stack::durable::{
     Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
@@ -3515,7 +3515,9 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let bodies = stored_source_selector(entity);
+        // By the entity: a new effect has no rows there, and the commit reads
+        // that block to write it. Among all the bodies it is one more to wait for.
+        let bodies = source_selector(entity);
         let claims = committed(&self.view, bodies, env).await?;
         Ok(source_bodies(sources_of(entity, claims)))
     }

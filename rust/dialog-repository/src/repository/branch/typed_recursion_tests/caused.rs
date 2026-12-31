@@ -640,7 +640,13 @@ async fn ordering_scenario<S: PeerSpace>(
     let from_w = copy(order, "y/u", Some("text:"), "y/w", Some("text:"))?;
     assert_eq!(
         order_free(&repo, operator, "both", &[&closing, &from_w, &i2, &t]).await?,
-        vec![vec![0, 1, 2, 3], vec![0, 2, 3]]
+        vec![
+            vec![0, 1],
+            vec![0, 1, 2],
+            vec![0, 1, 2, 3],
+            vec![0, 1, 3],
+            vec![0, 2, 3]
+        ]
     );
     Ok(())
 }

@@ -1848,6 +1848,10 @@ fn refuse_body(
         // read from the source map the commit writes beside the rule, where it
         // writes one.
         CommitError::InvalidRule { rule, reason } => {
+            let reason = match reason {
+                RuleError::Older { .. } => unstorable(body).unwrap_or(reason),
+                reason => reason,
+            };
             let map =
                 (reason.stored_variable()).and_then(|name| written_in(written, &rule, body, name));
             let reason = match map {
@@ -1899,10 +1903,7 @@ fn read_body(rule: &Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated,
     }
     let hydrated = (cache.stored(rule, body)).map_err(|reason| CommitError::InvalidRule {
         rule: rule.clone(),
-        reason: match reason {
-            RuleError::Older { .. } => unstorable(body).unwrap_or(reason),
-            reason => reason,
-        },
+        reason,
     })?;
     match unknown_layer(&hydrated) {
         Some(layer) => Err(CommitError::UnknownLayer {
