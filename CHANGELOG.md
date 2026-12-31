@@ -68,7 +68,7 @@ Why: a form that was refused could be sent again only by typing it all again.
 
 A rule that follows a link to things of one kind, and goes on from there, read
 every thing of the kind again for each row it had found. With 1,000 things that
-took over a second, and with 6,000 most of a minute.
+took over a second in an unoptimised build, and now takes some hundredths of one.
 
 What this changes for you:
 

@@ -10,13 +10,17 @@
 //! than a little it keeps what is the same. It keeps it so that the blocks it
 //! reads are those the plan would read:
 //!
-//! - Where the plan goes from the things the first read finds to what ties
-//!   each to the row, both are joined once, for every row, and kept by the
-//!   entity that ties them ([`Way::Tied`]). A row takes its own out of that,
-//!   and only what the plan reads after them is read for it.
-//! - Where the plan merges its reads, it finds what is tied to the row by the
-//!   row. What the first read finds is kept alone, and what the others find is
-//!   looked for in it ([`Way::Among`]).
+//! - Where the first read finds the subject of the tie, as in `?z :g/has ?y`,
+//!   the plan looks under each thing it found. Both are joined once, for every
+//!   row, and kept by the entity that ties them ([`Way::Tied`]). A row takes its
+//!   own out of that, and only what the plan reads after them is read for it.
+//! - Where the row holds the subject, as in `?y :g/up ?z`, the plan looks under
+//!   the row's. What the first read finds is kept alone, the tie is read by the
+//!   row, and what it finds is looked for in that ([`Way::Among`]). Joined once
+//!   it would be read by the value, which are other blocks, and more of them
+//!   where many things link to few.
+//! - Where the plan merges its reads it reads the row's too, and the second way
+//!   is taken for all but the first.
 //!
 //! The first may find more than the rows ask for: a thing of the kind may link
 //! to thousands, and one row asks for one. So it may find no more than the work
@@ -113,8 +117,10 @@ enum Way {
     /// of the premises that are left, if any are.
     Tied(Rows, Option<Conjunction>),
     /// By the first plan, then out of the kept rows of the entity it finds for
-    /// the variable.
-    Among(Conjunction, Term<Any>, Rows),
+    /// the variable, then through the plan of what is left, if anything is.
+    /// Where the first finds more than so many rows for one, that one goes as
+    /// it is planned.
+    Among(Conjunction, Term<Any>, Rows, Option<Conjunction>, usize),
 }
 
 /// Rows by an entity each holds.
@@ -143,6 +149,39 @@ fn finds_what_holds(premise: &Premise) -> bool {
         }
         _ => false,
     }
+}
+
+/// The variable `premise` holds for the thing it reads of.
+fn subject(premise: &Premise) -> Option<String> {
+    let name = |term: &Term<Any>| term.name().map(str::to_string);
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => query.of().name().map(str::to_string),
+        Premise::Assert(Proposition::Concept(query)) => query.terms.get("this").and_then(name),
+        _ => None,
+    }
+}
+
+/// The rows of `plan` for `partial`, or `None` where they are more than `most`.
+async fn up_to<'a, Env>(
+    plan: &Conjunction,
+    partial: Match,
+    most: usize,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Option<Vec<Match>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let plan = plan.clone().as_planned();
+    let mut rows = pin!(plan.evaluate_within(partial.seed(), env, descent.clone()));
+    let mut found = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        if found.len() == most {
+            return Ok(None);
+        }
+        found.push(row);
+    }
+    Ok(Some(found))
 }
 
 /// What came of the attempt to keep the rows of a stage.
@@ -239,11 +278,21 @@ impl Reused {
                     (Some(joined), None) => joined,
                     (None, _) => run(plan, vec![partial]).await?,
                 },
-                Way::Among(first, by, kept) => {
-                    let found = run(first, vec![partial]).await?;
-                    // Each that is kept holds an entity, and goes with no other.
-                    let joined = found.iter().filter_map(|row| combined(row, by, kept));
-                    joined.flatten().collect()
+                Way::Among(first, by, kept, rest, most) => {
+                    let seed = partial.clone();
+                    match Box::pin(up_to(first, seed, *most, env, descent)).await? {
+                        Some(found) => {
+                            // Each that is kept holds an entity, and goes with
+                            // no other.
+                            let joined = found.iter().filter_map(|row| combined(row, by, kept));
+                            let joined = joined.flatten().collect();
+                            match rest {
+                                Some(rest) => run(rest, joined).await?,
+                                None => joined,
+                            }
+                        }
+                        None => run(plan, vec![partial]).await?,
+                    }
                 }
                 Way::Planned | Way::AsPlanned => {
                     self.asked += 1;
@@ -272,49 +321,99 @@ impl Reused {
         if self.asked < ASKED {
             return Ok(());
         }
-        let finds = match self.finds {
-            Some(finds) => finds,
+        let read = match self.finds {
+            Some(read) => read,
             None => {
-                let finds = self.count(split, room, env, descent).await?;
-                *self.finds.insert(finds)
+                let read = self.count(split, room, env, descent).await?;
+                *self.finds.insert(read)
             }
         };
-        let done = self.asked.saturating_mul(finds);
+        let done = self.asked.saturating_mul(read);
         if done < self.again {
             return Ok(());
         }
-        let nothing = Environment::new();
         if let Some(variable) = plan.merges(partial, env).await {
             // The others merge as they did, without the first.
-            let (same, others) = self.premises.split_at(self.tie);
-            let first = plan_stage(split, others.to_vec(), &self.scope)?;
-            let same = plan_stage(split, same.to_vec(), &nothing)?;
-            let by = Term::var(variable);
-            let found = self.keep(&same, &by, None, room, env, descent);
-            self.way = match found.await? {
-                Some(Found::Rows(rows, _)) => Way::Among(first, by, rows),
-                _ => Way::AsPlanned,
-            };
+            let others = self.premises[self.tie..].to_vec();
+            let first = plan_stage(split, others, &self.scope)?;
+            let (by, most) = (Term::var(variable), usize::MAX);
+            self.way =
+                Box::pin(self.among(split, first, by, None, most, room, env, descent)).await?;
             return Ok(());
         }
+        let nothing = Environment::new();
         let tied = plan_stage(split, self.premises[..=self.tie].to_vec(), &nothing)?;
-        // Begun with another read it may read what the plan does not.
-        let begins = tied.steps.first().map(|step| step.as_premise());
-        let begins = begins.as_ref() == Some(&self.premises[0]);
-        if !begins || !tied.is_stored(&self.premises[0], env).await {
+        if !tied.is_stored(&self.premises[0], env).await {
             self.way = Way::AsPlanned;
             return Ok(());
         }
-        let found = self.keep(&tied, &self.by, Some(done), room, env, descent);
-        self.way = match found.await? {
-            Some(Found::Rows(rows, binds)) => Way::Tied(rows, self.rest(split, &binds)?),
-            Some(Found::MoreThanDone) => {
-                self.again = done.saturating_mul(2);
-                Way::Planned
+        let (kept, tie) = (&self.premises[..self.tie], &self.premises[self.tie]);
+        let finds = |name: &str| {
+            kept.iter()
+                .any(|it| Needs::of(it).names().any(|own| own == name))
+        };
+        let subject = subject(tie);
+        if subject.as_deref().is_some_and(finds) {
+            // Begun with another read it may read what the plan does not.
+            let begins = tied.steps.first().map(|step| step.as_premise());
+            if begins.as_ref() != Some(&self.premises[0]) {
+                self.way = Way::AsPlanned;
+                return Ok(());
             }
-            None => Way::AsPlanned,
+            let found = self.keep(&tied, &self.by, Some(done), room, env, descent);
+            self.way = match Box::pin(found).await? {
+                Some(Found::Rows(rows, binds)) => Way::Tied(rows, self.rest(split, &binds)?),
+                Some(Found::MoreThanDone) => {
+                    self.again = done.saturating_mul(2);
+                    Way::Planned
+                }
+                None => Way::AsPlanned,
+            };
+            return Ok(());
+        }
+        // Rows are paired by what they hold, and a read goes by what a value
+        // equals: they are paired by one entity alone.
+        let needs = Needs::of(tie);
+        let mut shared: Vec<&str> = needs.names().filter(|name| finds(name)).collect();
+        shared.dedup();
+        self.way = match shared[..] {
+            [one] if subject.as_deref() == self.by.name() => {
+                let by = Term::var(one);
+                let first = plan_stage(split, vec![tie.clone()], &self.scope)?;
+                let rest = self.rest(split, &tied.binds)?;
+                let among = self.among(split, first, by, rest, read, room, env, descent);
+                Box::pin(among).await?
+            }
+            _ => Way::AsPlanned,
         };
         Ok(())
+    }
+
+    /// [`Way::Among`] what the premises before `tie` find, by what they hold
+    /// for `by`.
+    #[allow(clippy::too_many_arguments)]
+    async fn among<'a, Env>(
+        &self,
+        split: &SplitRule,
+        first: Conjunction,
+        by: Term<Any>,
+        rest: Option<Conjunction>,
+        most: usize,
+        room: &Room,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Way, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let same = self.premises[..self.tie].to_vec();
+        let same = plan_stage(split, same, &Environment::new())?;
+        Ok(
+            match self.keep(&same, &by, None, room, env, descent).await? {
+                Some(Found::Rows(rows, _)) => Way::Among(first, by, rows, rest, most),
+                _ => Way::AsPlanned,
+            },
+        )
     }
 
     /// The plan of what the stage reads after the premise at `tie`, once
