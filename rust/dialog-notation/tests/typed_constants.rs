@@ -233,15 +233,16 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
     Ok(())
 }
 
-/// A constant has a type, so over a claim of `any` it asks for the value
-/// elected among those of its type, as `(text ?v) (?v = "t")` does: a text
-/// and a keyword do not compete, and two keywords do.
+/// A constant over a claim of `any` asks whether it is the value elected
+/// among all of them, of whatever type, written in the read or tied to its
+/// variable: of a text and a keyword two replicas wrote, one is found, as of
+/// two keywords.
 #[dialog_common::test]
-async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Result<()> {
+async fn it_compares_a_constant_with_the_value_elected_among_all() -> Result<()> {
     for (ours, theirs, found) in [
-        ("\"t\"", ":done", 2),
-        (":done", "\"t\"", 2),
-        ("true", "\"t\"", 2),
+        ("\"t\"", ":done", 1),
+        (":done", "\"t\"", 1),
+        ("true", "\"t\"", 1),
         (":done", ":draft", 1),
         ("\"t\"", "\"u\"", 1),
     ] {

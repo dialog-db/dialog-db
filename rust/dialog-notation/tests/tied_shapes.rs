@@ -1,6 +1,10 @@
 //! A value within a map or a tuple is read as the value alone is (#1753):
 //! each program here is asked of a value, of a record that holds it and of a
-//! tuple that holds it, and the three answer alike, under `unless` too.
+//! tuple that holds it, and the three answer alike, under `unless` too. A
+//! program that writes the value out is the exception: a value written out
+//! alone is compared with the newest value of whatever type, and a map or a
+//! tuple that holds it elects among the values of its shape, so there the
+//! record and the tuple answer alike and the value alone is not compared.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -113,6 +117,18 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
             unreachable!("three")
         };
         for (at, (_, rows)) in plain.iter().enumerate() {
+            let body = |program: &str| program.split_once(": ").map(|(_, body)| body.to_string());
+            let written = body(&records[at].0).is_some_and(|body| body.contains("\"done\""));
+            if written {
+                if records[at].1 != tuples[at].1 {
+                    let (program, found) = &records[at];
+                    wrong.push(format!(
+                        "{program}: {found}, and {} of a tuple",
+                        tuples[at].1
+                    ));
+                }
+                continue;
+            }
             for (program, found) in [&records[at], &tuples[at]] {
                 if rows != found {
                     wrong.push(format!("{program}: {found}, and {rows} of the value"));

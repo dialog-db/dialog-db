@@ -1070,7 +1070,8 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
                 attribute: "xyz.todo/state".into(),
                 of: Syntax::Variable("t".into()),
                 is: dialog_notation::parse(":open")?.remove(0),
-                kind: Some(dialog_notation::parse(":entity")?.remove(0)),
+                // A value written out types no read.
+                kind: None,
                 cardinality: Some("one".into()),
                 optional: false,
                 layer: Some("memory".into()),
@@ -1078,7 +1079,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
                 description: None,
                 parameter_name: None,
                 descriptor: Some(serde_json::from_value(
-                    json!({"the": "xyz.todo/state", "as": "entity:", "in": "memory:"}),
+                    json!({"the": "xyz.todo/state", "in": "memory:"}),
                 )?),
             },
         ],

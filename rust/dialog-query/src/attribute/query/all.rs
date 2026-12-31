@@ -1619,9 +1619,12 @@ pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
 /// term: a variable's type, and none for a value written out. A value
 /// written out is compared with the value the cell holds, the last of
 /// whatever type, so a `5` is not found where a text was written after it.
-/// A variable reads the last value of its type.
+/// A variable reads the last value of its type. A map, a tuple, a list or a
+/// set written out is a pattern with no variable, and elects among the
+/// values of its shape as one with a variable does ([`read_kind`], #1753).
 pub(crate) fn elect_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
+        Term::Constant(Value::Composite(_)) => read_kind(is),
         Term::Constant(_) => None,
         term => term.kind(),
     }

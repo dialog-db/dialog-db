@@ -249,7 +249,9 @@ async fn it_elects_by_the_type_of_a_member_on_the_filesystem() -> Result<()> {
 }
 
 /// The type of a member counts as the type of a plain value does: each of
-/// these forms answers of `{:m value}` what it answers of `value`. `R` is
+/// these forms that reads by a type answers of `{:m value}` what it answers
+/// of `value`. One that writes the value out is asked of both and compared
+/// in neither: `written_constants.rs` says what it answers of a plain value. `R` is
 /// the relation read, and `<…>` the value, plain or a member. Read are the
 /// relation itself, relations whose one definition reads it, and one that a
 /// rule also concludes from itself.
@@ -344,9 +346,17 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                 }
                 answers.push(said_of);
             }
+            // A value written out, or tied to the variable, is compared with
+            // the last value where it is the plain value, and elects among
+            // the records whose member is of its type where it is a member.
+            let written = |read: &str| {
+                ["\"done\"", "\"other\"", ":done)", ":done}"]
+                    .iter()
+                    .any(|constant| read.contains(constant))
+            };
             for ((_, plain), (read, member)) in answers[0].iter().zip(&answers[1]) {
                 assert!(!plain.contains("refused"), "{read}: {plain}");
-                if plain != member {
+                if plain != member && !written(read) {
                     unlike.push(format!(
                         "derived {derived}, {won_both} wins, {read}: {member:?}, not {plain:?}"
                     ));

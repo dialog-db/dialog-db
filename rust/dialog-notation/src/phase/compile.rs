@@ -1091,8 +1091,9 @@ fn engine_fact(fact: &Fact, any: impl Fn(&str) -> Syntax, written: bool) -> Resu
     // A value written out types no read: it is compared with the value the
     // relation holds, the last of whatever type, so a `5` is not found
     // where a text was written after it. A number under a claim of a number
-    // type stands typed by it ([`super::typed_number`]), as a variable does.
-    let bare = |is: &Syntax| matches!(is, Syntax::Constant(_));
+    // type stands typed by it ([`super::typed_number`]), as a variable does,
+    // and a map, a tuple, a list or a set is a pattern of its shape.
+    let bare = |is: &Syntax| matches!(is, Syntax::Constant(value) if !matches!(value, Value::Composite(_)));
     let kind = match bare(option(&fact.is).unwrap_or(&fact.is)) && !written {
         true => None,
         false => kind,

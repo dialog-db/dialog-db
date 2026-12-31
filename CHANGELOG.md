@@ -223,6 +223,13 @@ What this changes for you:
   value written in the variable's place, so it follows the constant. A number
   tied to a variable, `(?v = 5)`, types the variable as before, and the read
   gives the last number.
+- A map, a tuple, a list or a set written out, `(?t :x/card {:state :draft})`,
+  is a pattern and elects among the values of its shape, as before. An entry
+  of a keyed collection is a value of its own, so a constant read at a key
+  is compared with the last value at that key.
+- `Line::kind` of a declared concept is `None` for a line that reads a value
+  written out, and its descriptor carries no `as`. Both said the constant's
+  own type before.
 - `(retract (?i :item/size 5))` takes nothing where another value is the last
   one, as the read finds nothing there. `(retract (?i :item/size* 5))` takes
   the `5`.

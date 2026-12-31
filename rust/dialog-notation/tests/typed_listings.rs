@@ -1104,32 +1104,29 @@ async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
 }
 
 /// A type within `unless` leaves the reads outside it as they are, also
-/// where `=` ties its variable to a constant: a value written out is asked
-/// of its own type's candidates there, and the type is asked within. The
-/// subject holds a text beside the entity, and the text is elected.
+/// where `=` ties its variable to a constant: a value written out is
+/// compared with the newest value there, and the type is asked within. The
+/// subject holds a text beneath the entity, and the entity is elected.
 #[dialog_common::test]
 async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
     let mut notebook = open(&[
         "(concept :c/entry :the xyz.c.entry :as {text any})",
         "(concept :c/v :the xyz.c/v :as any)",
         "(concept :c/no :the xyz.c/no :as any)",
-        "(assert (t:1 :c/v :a))",
         "(assert (t:1 :c/v \"a\"))",
-        "(assert (t:1 :c/entry {\"k\" :a}))",
+        "(assert (t:1 :c/v :a))",
         "(assert (t:1 :c/entry {\"k\" \"a\"}))",
+        "(assert (t:1 :c/entry {\"k\" :a}))",
         "(assert (t:1 :c/one :b))",
-        "(assert (t:2 :c/v :a))",
         "(assert (t:2 :c/v \"a\"))",
-        "(assert (t:2 :c/entry {\"k\" :a}))",
+        "(assert (t:2 :c/v :a))",
         "(assert (t:2 :c/entry {\"k\" \"a\"}))",
+        "(assert (t:2 :c/entry {\"k\" :a}))",
         "(assert (t:2 :c/one :a))",
     ])
     .await?;
     let elected = notebook.submit("(select (?t :c/v ?v))").await?.0;
-    assert!(
-        elected.iter().all(|row| row.contains("\"a\"")),
-        "{elected:?}"
-    );
+    assert!(elected.iter().all(|row| row.contains(":a")), "{elected:?}");
     let mut wrong = Vec::new();
     let mut at = 0;
     for read in ["(?t :c/v ?v)", "(?t :c/entry {\"k\" ?v})"] {
