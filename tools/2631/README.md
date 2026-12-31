@@ -36,3 +36,8 @@ Since the look at c758a6bb1 it has `r9` to `r13`:
 schedules on the seeds of `REVIEW_SEEDS=from..to`, with values spelled apart and alike, the remote whole and
 behind. `REVIEW_HASH=1` names the settled value by its hash alone, to see that they notice. Set `TMPDIR` to a
 folder of its own and delete that after: each store stays there, about 2 MB, and 400 seeds take many GB.
+
+`on-1dfb9884d.patch`, on 1dfb9884d590c209c073623af163012e47d6e089 (joined with #2681 and #2707): `REVIEW_OLD=1` mixes
+migrations into the schedules: one device pushes heads as an earlier release mints them, and the others migrate when that
+makes it due, also with a note open. `REVIEW_NOGUARD=1` leaves out the refusal in `PushMigration::end`. About one seed in
+27 stops in the program's own look at the remote ("THE PROBE"): it signed a head that another device had written.

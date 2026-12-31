@@ -1,0 +1,218 @@
+diff --git a/rust/dialog-repository/src/repository/branch/migrate.rs b/rust/dialog-repository/src/repository/branch/migrate.rs
+index 62bb2903db..7b784e7d0b 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate.rs
+@@ -1241,6 +1241,7 @@ impl PushMigration<'_> {
+         match settling::settle(branch, Settling::Refuses, env).await {
+             Ok(_) => {}
+             // How it says that a note is open.
++            Err(PullError::Publish(PublishError::VersionMismatch { .. })) if std::env::var_os("REVIEW_NOGUARD").is_some() => {}
+             Err(PullError::Publish(PublishError::VersionMismatch { .. })) => {
+                 let branch = branch.name().to_string();
+                 return Err(PushError::UnsettledMigration { branch }.into());
+diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs
+index 8f3376e71f..d671c2d52a 100644
+--- a/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs
++++ b/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs
+@@ -29,6 +29,8 @@ enum Step {
+     Beside(usize),
+     /// The branch pushes to the other one of its device.
+     Hand(usize),
++    /// The branch migrates: a pull and a push too where it has a remote.
++    Move(usize),
+ }
+ 
+ impl Step {
+@@ -42,6 +44,7 @@ impl Step {
+             | Self::Push(at)
+             | Self::Give(at)
+             | Self::Beside(at)
++            | Self::Move(at)
+             | Self::Hand(at) => Some(at),
+         }
+     }
+@@ -58,9 +61,13 @@ impl Step {
+             | Self::Push(at)
+             | Self::Give(at)
+             | Self::Beside(at)
++            | Self::Move(at)
+             | Self::TakeOut(at, _) => away && at < 2,
+             Self::Save(at, _) | Self::Much(at) => {
+                 let said = format!("{error:#}");
++                if away && at < 2 && matches!(error.downcast_ref::<CommitError>(), Some(CommitError::NeedsMigration(_))) {
++                    return true;
++                }
+                 let walks = said.contains("watermark diff");
+                 away && at < 2 && walks && said.contains("is not in the local archive")
+             }
+@@ -71,6 +78,33 @@ impl Step {
+ 
+ const KEYS: usize = 3;
+ 
++use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
++static MOVES: AtomicUsize = AtomicUsize::new(0);
++static OPEN: AtomicUsize = AtomicUsize::new(0);
++
++/// `REVIEW_OLD=1`: the second device pushes as an earlier release does.
++fn old() -> bool { std::env::var_os("REVIEW_OLD").is_some() }
++
++/// `REVIEW_SEEDS=from..to`
++#[dialog_common::test]
++async fn review_random() -> Result<()> {
++    let seeds = std::env::var("REVIEW_SEEDS").unwrap_or("0..2".into());
++    let (from, to) = seeds.split_once("..").expect("from..to");
++    for (remote, spelled) in [(Remote::Whole, Spelled::Apart), (Remote::Whole, Spelled::Alike), (Remote::Behind, Spelled::Apart)] {
++        if old() && remote == Remote::Behind { continue }
++        let (mut wrong, mut noted) = (0, 0);
++        for seed in from.parse::<u64>()?..to.parse()? {
++            match compare(seed, remote, spelled).await {
++                Ok(more) => noted += more,
++                Err(error) => { wrong += 1; println!("RW {remote:?} {spelled:?} {seed} {}", format!("{error:#}").replace(&"0".repeat(190), "~")); }
++            }
++        }
++        println!("RW {seeds} {remote:?} {spelled:?}: {wrong} wrong, {noted} noted, {} migrations, {} with a note open", MOVES.swap(0, SeqCst), OPEN.swap(0, SeqCst));
++    }
++    Ok(())
++}
++
++
+ /// The fact that a key of the schedule stands for.
+ type Told = (String, Value);
+ 
+@@ -126,6 +160,14 @@ fn schedule(rng: &mut Numbers) -> Vec<Step> {
+             _ => rng.below(2),
+         };
+         let key = rng.below(KEYS);
++        if old() {
++            match rng.below(6) {
++                0 | 1 => schedule.extend([Step::Save(2, rng.below(KEYS)), Step::Push(2)]),
++                2 => schedule.extend([Step::Away(false), Step::Move(0), Step::Away(true)]),
++                3 => schedule.extend([Step::TakeOut(2, rng.below(KEYS)), Step::Push(2)]),
++                _ => {}
++            }
++        }
+         schedule.push(match rng.below(20) {
+             0..3 => Step::Away(rng.below(10) < 7),
+             3..8 => Step::Save(branch, key),
+@@ -195,6 +237,46 @@ impl World {
+         Ok(())
+     }
+ 
++    /// A push after which the remote's head is as an earlier release mints one.
++    async fn gives_as_old(&self, at: usize) -> Result<()> {
++        self.give(at).await?;
++        let (branch, env, remote) = (&self.branches[at], &self.envs[at], &self.remotes[at]);
++        let mut head = branch.revision().context("a head")?;
++        if remote.fetch().perform(env).await?.as_ref() != Some(&head) {
++            return Ok(());
++        }
++        head.format = Fields::at_level(0);
++        head.signature = Attest::new(head.payload()).perform(env).await?;
++        let there = remote.repository().connection(env);
++        remote.upstream().publish(head).perform(&there).await?;
++        Ok(())
++    }
++
++    /// Whether what a move pulls makes it due.
++    async fn remote_is_old(&self) -> Result<bool> {
++        let head = self.remotes[2].fetch().perform(&self.envs[2]).await?;
++        Ok(self.due(0).await? || head.is_some_and(|head| !matches!(head.format.level(), Ok(level) if level > 0)))
++    }
++
++    async fn due(&self, at: usize) -> Result<bool> {
++        Ok(self.branches[at].needs_migration(&self.envs[at]).await?)
++    }
++
++    async fn moves(&self, at: usize) -> Result<()> {
++        let (branch, env) = (&self.branches[at], &self.envs[at]);
++        if at % 2 == 0 {
++            // The branch beside it is an upstream too, and may have moved on.
++            match branch.migrate().sync(Download::MinimalRanges).perform(env).await {
++                Ok(_) | Err(SyncError::Push(PushError::Partial { .. })) => {}
++                Err(error) => return Err(error.into()),
++            }
++        } else if self.due(at).await? {
++            branch.migrate().perform(env).await?;
++        }
++        branch.refresh(env).await?;
++        Ok(())
++    }
++
+     async fn take(&self, step: Step, facts: &[Told]) -> Result<()> {
+         match step {
+             Step::Away(away) => self.envs[0].offline(away),
+@@ -211,7 +293,9 @@ impl World {
+             Step::Much(at) => write_much(&self.branches[at], &self.envs[at]).await?,
+             Step::Pull(at) => self.pull(at).await?,
+             Step::Push(_) => bail!("a pull and a push, taken apart"),
++            Step::Give(2) if old() => self.gives_as_old(2).await?,
+             Step::Give(at) => self.give(at).await?,
++            Step::Move(at) => self.moves(at).await?,
+             Step::Beside(at) => {
+                 pull(&self.branches[at], &self.branches[at ^ 1], &self.envs[at]).await?;
+             }
+@@ -236,6 +320,7 @@ impl World {
+         for _ in 0..3 {
+             for at in 0..4 {
+                 self.pull(at).await?;
++                if self.due(at).await? { self.moves(at).await?; }
+                 self.give(at).await?;
+                 self.refresh().await?;
+             }
+@@ -274,7 +359,26 @@ async fn compare(seed: u64, remote: Remote, spelled: Spelled) -> Result<usize> {
+         Step::Push(at) => vec![Step::Pull(at), Step::Give(at)],
+         step => vec![step],
+     });
+-    for step in steps {
++    let mut steps: std::collections::VecDeque<Step> = steps.collect();
++    let (mut moves, mut open) = (0, 0);
++    let mut tried = false;
++    while let Some(step) = steps.pop_front() {
++        // A migration that is due comes first, tried once before each step.
++        if !tried
++            && !matches!(step, Step::Move(_) | Step::Away(_))
++            && let Some(at) = step.at()
++            && world.due(at).await?
++        {
++            steps.push_front(step);
++            steps.push_front(Step::Move(at));
++            tried = true;
++            continue;
++        }
++        tried = matches!(step, Step::Move(_));
++        if tried && !away && world.remote_is_old().await.context("THE PROBE")? {
++            moves += 1;
++            open += usize::from(!world.branches[0].unlooked().noted(&world.envs[0]).await?.is_empty());
++        }
+         let asked = world.envs[0].asked();
+         let before = world.branches[0].unlooked().noted(&world.envs[0]).await?;
+         if let Step::Away(now) = step {
+@@ -305,17 +409,17 @@ async fn compare(seed: u64, remote: Remote, spelled: Spelled) -> Result<usize> {
+     }
+     let aside = world.branches[0].unlooked().aside().len();
+     world.envs[0].heal();
+-    let found = world.settled(&facts).await?;
++    let found = world.settled(&facts).await.context("SETTLED")?;
+     let left = world.branches[0].unlooked().noted(&world.envs[0]).await?;
+ 
+     let ideal = World::new(&facts).await?;
+     for step in &taken {
+         if !matches!(step, Step::Away(_)) {
+-            ideal.take(*step, &facts).await?;
++            ideal.take(*step, &facts).await.context("IDEAL")?;
+             ideal.refresh().await?;
+         }
+     }
+-    let wanted = ideal.settled(&facts).await?;
++    let wanted = ideal.settled(&facts).await.context("IDEAL SETTLED")?;
+     ensure!(
+         found == wanted,
+         "seed {seed}: {found:?}, and with the remote there {wanted:?}, after {taken:?} over {facts:?}"
+@@ -325,6 +429,7 @@ async fn compare(seed: u64, remote: Remote, spelled: Spelled) -> Result<usize> {
+         left.is_empty() && cell.aside().is_empty(),
+         "seed {seed}: {left:?} is left open, or something aside"
+     );
++    if std::env::var_os("REVIEW_SEEDS").is_some() { MOVES.fetch_add(moves, SeqCst); OPEN.fetch_add(open, SeqCst); }
+     Ok(match remote {
+         Remote::Whole => noted,
+         Remote::Behind => aside,
