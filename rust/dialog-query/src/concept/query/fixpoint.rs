@@ -5325,8 +5325,8 @@ mod tests {
         ] {
             for known in link {
                 for as_fact in [true, false] {
-                    let few = read_of_the_known(48, link, again, known, as_fact).await?;
-                    let twice = read_of_the_known(96, link, again, known, as_fact).await?;
+                    let few = read_of_the_known([48, 0], link, again, known, as_fact).await?;
+                    let twice = read_of_the_known([96, 0], link, again, known, as_fact).await?;
                     if twice.0 > 2 * few.0 || twice.1 > 2 * few.1 {
                         slower.push((link, known, as_fact, few, twice));
                     }
@@ -5337,11 +5337,34 @@ mod tests {
         Ok(())
     }
 
+    /// A few rows read what they are tied to, however many more there are of the
+    /// kind their rule names (#2734).
+    #[dialog_common::test]
+    async fn it_reads_for_a_few_rows_nothing_they_are_not_tied_to() -> anyhow::Result<()> {
+        for (link, again) in [
+            (["this", "p"], ["p", "ancestor"]),
+            (["p", "ancestor"], ["this", "p"]),
+        ] {
+            for known in link {
+                for as_fact in [true, false] {
+                    let few = read_of_the_known([3, 50], link, again, known, as_fact).await?;
+                    let many = read_of_the_known([3, 400], link, again, known, as_fact).await?;
+                    assert_eq!(
+                        few, many,
+                        "selects and facts: {link:?}, {known}, as a fact: {as_fact}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The selects and the facts it takes to derive the ancestors over
-    /// `families` chains of three, all of one kind, by a step that reads a
-    /// `link`, that `known` is of the kind, and the ancestors `again`.
+    /// `families` chains of three, all of one kind, and `others` of the kind that
+    /// link to nothing, by a step that reads a `link`, that `known` is of the
+    /// kind, and the ancestors `again`.
     async fn read_of_the_known(
-        families: usize,
+        [families, others]: [usize; 2],
         link: [&str; 2],
         again: [&str; 2],
         known: &str,
@@ -5363,6 +5386,10 @@ mod tests {
                 let parent = person(family, at - 1);
                 seed = seed.assert(the!("family/parent").of(person(family, at)).is(parent));
             }
+        }
+        for other in 0..others {
+            let kind = "known".to_string();
+            seed = seed.assert(the!("family/kind").of(person(families, other)).is(kind));
         }
         seed.commit().publish().perform(&operator).await?;
 

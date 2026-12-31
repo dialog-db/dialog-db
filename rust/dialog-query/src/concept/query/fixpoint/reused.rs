@@ -17,6 +17,18 @@
 //!   finds is kept alone, the tie is read by the row, and what it finds is
 //!   looked for in that ([`Way::Among`]).
 //!
+//! Until there are rows enough for that, a row is read from its own end where the
+//! replica holds what that takes ([`Near`]): the tie first, and then the others
+//! by what it found. A few rows take what they are tied to, however much there is
+//! of the kind.
+//!
+//! The plan would have read all of the kind for such a row, and a rule after this
+//! one may count on finding it here. So it is only done where that is at hand too:
+//! the first row that finds it is not is joined as planned, which brings it. And
+//! where a row lacks some of what its own end takes, what is the same for each is
+//! kept at once if it is at hand: a row read out of what is kept waits for less
+//! than one read as planned.
+//!
 //! What is read so may lie in blocks the plan would not read: all that links to
 //! a thing, where the plan asks for one link. A replica that lacks them would
 //! wait for each. So nothing is read that is not at hand ([`EachAtHand`]), and
@@ -58,6 +70,14 @@ const ASKED: usize = 1;
 /// How much a stage does again, in rows times what that read finds, before it
 /// keeps any of it. It is some milliseconds.
 const AGAIN: usize = 512;
+
+/// What it takes to join a row from its own end, in rows of the read that is the
+/// same for each: it is asked what is at hand, and read in steps.
+const NEAR: usize = 8;
+
+/// The most rows a step of that may find for one row. One that finds more, as a
+/// thing that all others link to, is joined as planned.
+const FEW: usize = 64;
 
 /// What the stages of one evaluation may keep between them: rows, and bytes of
 /// text and composites. A peer writes the rules, and there may be many.
@@ -108,6 +128,52 @@ pub(super) struct Reused {
     asked: usize,
     ask: usize,
     way: Way,
+    near: Nearby,
+}
+
+/// Where a stage stands with joining a row from its own end.
+#[derive(Default)]
+struct Nearby {
+    /// Its plans, once a row was there to join. `None` within where it is never
+    /// joined so.
+    plans: Option<Option<Near>>,
+    /// Whether what the plan reads first, the same for each row, was found to be
+    /// at hand.
+    begun: bool,
+    /// How many rows were joined so.
+    rows: usize,
+    /// How much was done so, in rows of the read that is the same for each, and
+    /// how much is to be before it is asked what can be kept.
+    done: usize,
+    ask: usize,
+    /// How many rows to let pass before it is tried again, and how many there
+    /// were last: what a row lacks the next is likely to lack.
+    pass: usize,
+    passed: usize,
+    /// Whether the last row it was tried for lacked some of what it takes.
+    lacks: bool,
+}
+
+impl Nearby {
+    /// Lets rows pass before it is tried again, twice as many as the last time.
+    fn pass_over(&mut self) {
+        self.passed = (self.passed * 2).max(1);
+        self.pass = self.passed;
+    }
+
+    /// The plan of what is left to read for a row that was joined so.
+    fn rest(&self) -> Option<&Conjunction> {
+        self.plans.as_ref()?.as_ref()?.rest.as_ref()
+    }
+}
+
+/// The reads of a stage in the order that begins with what the row holds.
+struct Near {
+    /// The premise that ties the row, and the ones that are the same for each,
+    /// each after one that shares a variable with it.
+    steps: Vec<Conjunction>,
+    /// The plan of the premises that are left, if any are.
+    rest: Option<Conjunction>,
 }
 
 /// How a stage joins its next row.
@@ -289,6 +355,10 @@ impl Reused {
             asked: 0,
             ask: ASKED,
             way: Way::Planned,
+            near: Nearby {
+                ask: AGAIN,
+                ..Nearby::default()
+            },
         })
     }
 
@@ -309,15 +379,28 @@ impl Reused {
         let mut next = Vec::new();
         for partial in partials {
             if matches!(self.way, Way::Planned) {
-                let choice = self.choose(split, plan, room, env, descent);
+                let choice = self.choose(split, plan, false, room, env, descent);
                 if let Some(way) = Box::pin(choice).await? {
                     self.way = way;
+                }
+            }
+            let mut near = None;
+            if matches!(self.way, Way::Planned) {
+                near = Box::pin(self.near(split, plan, &partial, env, descent)).await?;
+                if near.is_none() && self.near.lacks {
+                    let choice = self.choose(split, plan, true, room, env, descent);
+                    if let Some(way) = Box::pin(choice).await? {
+                        self.way = way;
+                    }
                 }
             }
             // Each is on the heap: a stage may read a recursion that reads another,
             // and what is polled for one is on the stack under the next.
             let run = |plan, partials| Box::pin(evaluate_stage(plan, partials, env, descent));
-            let joined = Box::pin(self.reuse(plan, &partial, env, descent)).await?;
+            let joined = match near {
+                Some(rows) => Some((rows, self.near.rest())),
+                None => Box::pin(self.reuse(plan, &partial, env, descent)).await?,
+            };
             let planned = joined.is_none();
             let rows = match joined {
                 Some((joined, Some(rest))) => run(rest, joined).await?,
@@ -377,12 +460,111 @@ impl Reused {
         Ok(Some((joined, rest.as_ref())))
     }
 
+    /// `partial` joined from its own end, with what is left to read for it still to
+    /// read ([`Nearby::rest`]). `None` where the replica lacks some of what that
+    /// takes, or where one of the reads finds more than a few.
+    async fn near<'a, Env>(
+        &mut self,
+        split: &SplitRule,
+        plan: &Conjunction,
+        partial: &Match,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Option<Vec<Match>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if self.near.pass > 0 {
+            self.near.pass -= 1;
+            return Ok(None);
+        }
+        if self.near.plans.is_none() {
+            self.near.plans = Some(self.nearby(split)?);
+        }
+        let Some(Some(Near { steps, .. })) = &self.near.plans else {
+            return Ok(None);
+        };
+        if !self.near.begun {
+            // What the plan would have brought is looked for by the rules after
+            // this one. So it is brought, once, by a row joined as planned.
+            let first = plan_stage(split, vec![self.premises[0].clone()], &Environment::new())?;
+            let seed = Match::eager();
+            let held = at_hand(&first.as_planned(), iter::once(&seed), env).await;
+            if held == Some(false) {
+                self.near.pass_over();
+                return Ok(None);
+            }
+            self.near.begun = true;
+        }
+        let mut rows = vec![partial.clone()];
+        let mut work = NEAR;
+        for step in steps {
+            let held = at_hand(step, rows.iter(), env).await;
+            self.near.lacks = held == Some(false);
+            let found = match held {
+                Some(true) => up_to(step, rows, FEW, env, descent).await?,
+                Some(false) => None,
+                // A rule derives it, for this row as for each.
+                None => {
+                    self.near.plans = Some(None);
+                    return Ok(None);
+                }
+            };
+            let Some(found) = found else {
+                self.near.pass_over();
+                return Ok(None);
+            };
+            work += found.len();
+            rows = found;
+            if rows.is_empty() {
+                break;
+            }
+        }
+        self.near.passed = 0;
+        self.near.rows += 1;
+        self.near.done = self.near.done.saturating_add(work);
+        // As where it is kept.
+        if !rows.is_empty() && self.near.rest().is_some() && plan.merges(partial, env).await {
+            return Ok(None);
+        }
+        Ok(Some(rows))
+    }
+
+    /// The plans that join a row from its own end. `None` where what is left after
+    /// them would merge its reads.
+    fn nearby(&self, split: &SplitRule) -> Result<Option<Near>, EvaluationError> {
+        let mut left: Vec<&Premise> = self.premises[..self.tie].iter().collect();
+        let mut next = Some(&self.premises[self.tie]);
+        let mut scope = self.scope.clone();
+        let mut binds = Environment::new();
+        let mut steps = Vec::new();
+        while let Some(premise) = next {
+            let plan = plan_stage(split, vec![premise.clone()], &scope)?.as_planned();
+            scope.absorb(&plan.binds);
+            binds.absorb(&plan.binds);
+            steps.push(plan);
+            let tied = left
+                .iter()
+                .position(|it| Needs::of(it).joins().any(|name| binds.contains(name)));
+            next = tied.map(|at| left.remove(at));
+        }
+        if !left.is_empty() {
+            return Ok(None);
+        }
+        let rest = self.rest(split, &binds)?;
+        let merges = rest.as_ref().is_some_and(Conjunction::may_merge);
+        Ok((!merges).then_some(Near { steps, rest }))
+    }
+
     /// How the rows from here on are joined, once the stage has done enough
-    /// again to tell and what tells it is at hand.
+    /// again to tell and what tells it is at hand. A row that `lacks` what it takes
+    /// to join it from its own end does not wait for that much: as planned it may
+    /// have blocks to wait for that one read out of what is kept does without.
     async fn choose<'a, Env>(
         &mut self,
         split: &SplitRule,
         plan: &Conjunction,
+        lacks: bool,
         room: &Room,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -390,11 +572,19 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
-        if self.asked < self.ask {
+        // The rows joined from their own end count as those that were planned.
+        let (asked, floor) = match lacks {
+            true => (self.asked + self.near.rows, AGAIN),
+            false => (self.asked, 0),
+        };
+        // None is passed over yet at the row that was tried and found to lack it.
+        let tried = lacks && self.near.pass == self.near.passed;
+        if asked < self.ask && self.near.done < self.near.ask && !tried {
             return Ok(None);
         }
         // Tried again once there are twice the rows.
-        self.ask = self.asked.saturating_mul(2);
+        self.ask = asked.saturating_mul(2).max(ASKED);
+        self.near.ask = self.near.done.saturating_mul(2).max(AGAIN);
         let nothing = Environment::new();
         let one = |at: usize, scope: &Environment| {
             plan_stage(split, vec![self.premises[at].clone()], scope).map(Conjunction::as_planned)
@@ -404,16 +594,29 @@ impl Reused {
         let seed = Match::eager();
         let held = at_hand(&first, iter::once(&seed), env).await;
         match held {
-            Some(false) => return Ok(None),
+            Some(false) => {
+                if lacks {
+                    // This row brings it, joined as planned.
+                    self.ask = asked + 1;
+                }
+                return Ok(None);
+            }
             None if plan.may_merge() => return Ok(Some(Way::AsPlanned)),
             _ => {}
         }
+        // The rows joined as planned have read all of it. Where there were none
+        // it is read for this alone, and no further than what was done by then.
         let left = room.left().rows;
-        let Some(mut rows) = up_to(&first, vec![seed], left, env, descent).await? else {
-            return Ok(Some(Way::AsPlanned));
+        let most = match self.asked {
+            0 if !lacks => self.near.done.min(left),
+            _ => left,
+        };
+        let Some(mut rows) = up_to(&first, vec![seed], most, env, descent).await? else {
+            return Ok((most == left).then_some(Way::AsPlanned));
         };
         let finds = rows.len();
-        let done = self.asked.saturating_mul(finds);
+        let done = asked.saturating_mul(finds).max(floor);
+        let done = done.saturating_add(self.near.done);
         if done < AGAIN {
             // As soon as it is that much.
             self.ask = AGAIN.div_ceil(finds.max(1)).max(self.ask);

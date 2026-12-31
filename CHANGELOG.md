@@ -48,6 +48,29 @@ several forms touch after a tag, each gives the call one argument.
 **Why:** A library can give its users a short spelling for a value or a
 template without installing a reader on every device.
 
+### A recursion that goes on from a few rows reads what those are tied to
+
+[#2739](https://github.com/dialog-db/dialog-db/pull/2739), for [#2734](https://github.com/dialog-db/dialog-db/issues/2734).
+
+A rule that follows a link to things of one kind read every thing of the kind for
+each row until there were many rows. Now it begins with the row and reads what
+that is linked to, wherever the replica holds what this takes.
+
+What this changes for you:
+
+- With 12,000 things, 1,000 of them of the kind, such a read from three rows takes
+  under a millisecond in an unoptimised build, where it took up to some 30. Its
+  answers are the same.
+- It takes no more round trips and fetches no more. What the replica does not
+  hold is read as before, so a page is fast from the second time it is opened. Two
+  kinds of rule stay slower until the replica holds more: one whose row links to
+  things of any kind
+  ([#2737](https://github.com/dialog-db/dialog-db/issues/2737)), and one that
+  reads facts where things of any kind link to the row.
+
+Why: a few rows is what a page asks for at a click, and what there is of a kind
+says nothing of how much they are linked to.
+
 ### A recursion reads what has a written value once, not for every row
 
 [#2703](https://github.com/dialog-db/dialog-db/pull/2703), for [#2630](https://github.com/dialog-db/dialog-db/issues/2630).
@@ -64,8 +87,7 @@ What this changes for you:
   hold yet it reads for each row, as before, so the first read of a new replica
   may take as long as it did.
 - A live query over such a rule is as much faster when it starts. A change that
-  reaches a few rows still reads the things of the kind once or more: some
-  15 ms with 1,200 of them.
+  reaches a few rows takes what those are tied to (#2739).
 - What is read once is held until the read ends, up to a limit that all rules
   of the read share. Past it a rule goes on as it did, slower and with the same
   answers. A rule that makes values, one whose link is a number, and one whose
