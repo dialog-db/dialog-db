@@ -643,7 +643,7 @@ where
     let Some(readings) = Readings::from(vec![root], Some(&key), after).await? else {
         return Ok(None);
     };
-    let (whole, facts) = readings.whole(&changes, after).await?;
+    let (whole, facts) = readings.whole(None, &changes, after).await?;
     if whole.contains(&key) && weigh(facts[&key]) {
         return Ok(None);
     }
@@ -691,7 +691,7 @@ where
     let Some(readings) = Readings::from(targets, None, after).await? else {
         return Ok(None);
     };
-    let (whole, facts) = readings.whole(&changes, after).await?;
+    let (whole, facts) = readings.whole(Some(body), &changes, after).await?;
     if touches_all(body, &derived, &changes, &readings.written(), &whole)
         && weigh(least_facts(body.premises(), &facts))
     {
@@ -1017,16 +1017,26 @@ impl Readings {
     /// derived from, by the rule that takes fewest of those its rows come
     /// by.
     ///
-    /// It joins nothing, and where no change is to a cell some rule names
-    /// it reads nothing either.
+    /// It joins nothing, and where no change is to a cell named by some rule,
+    /// or by the body `asked` over these concepts, it says nothing: then no
+    /// derivation of any is touched for all of its rows.
     async fn whole<'a, Env>(
         &self,
+        asked: Option<Body<'_>>,
         changes: &[Change<'_>],
         env: &'a Env,
     ) -> Result<(HashSet<TargetKey>, HashMap<TargetKey, usize>), EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let named = |body: Body<'_>| {
+            let mut premises = body.premises().iter();
+            premises.any(|premise| reads_changed_cell(premise, changes))
+        };
+        let mut rules = self.rules.values().flat_map(|(rules, _)| rules);
+        if !asked.is_some_and(named) && !rules.any(|(rule, _)| named(Body::of(rule))) {
+            return Ok(Default::default());
+        }
         let written = self.written();
         let mut whole = HashSet::new();
         let mut facts = HashMap::new();

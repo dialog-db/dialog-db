@@ -344,7 +344,7 @@ impl Demand {
     /// and wakes nobody. It is for work driven by [`Meter::run`], which drops
     /// it then; awaited any other way it would never end.
     pub(crate) fn meter(&self) -> Option<&Arc<Meter>> {
-        self.meter.as_ref()
+        self.meter.as_ref().filter(|meter| meter.counts())
     }
 
     /// An empty cover whose reads `meter` counts.
@@ -1762,6 +1762,7 @@ where
         // the rows.
         let fixpoint = Continuation::new(self.fixpoint.clone());
         let start = self.meter.read();
+        self.meter.watch();
         match most {
             Some(most) => self.meter.stop_after(most),
             None => self.meter.free(),
@@ -1841,6 +1842,7 @@ where
         let kept = self.results.entities();
         let start = meter.read();
         meter.free();
+        meter.watch();
         // Told by the discovery, once it finds that every row is touched.
         let costs = Mutex::new(self.costs.clone());
         let begun = OnceLock::new();
@@ -2358,7 +2360,12 @@ where
         // What was read before is fetched with it, for a window that comes
         // back there. A change there is not one of this read.
         let passed = self.passed.watched();
-        let cover = [&*all, &*passed];
+        let both = [&*all, &*passed];
+        let cover = if passed.is_empty() {
+            &both[..1]
+        } else {
+            &both[..]
+        };
 
         // Read exactly as a select does: a pull replicates tree nodes
         // along changed paths but never spilled value blocks, so the first
@@ -2381,7 +2388,7 @@ where
         let previous = index_at(pinned);
         let next = index_at(target);
 
-        let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
+        let changes = previous.differentiate_covered(&next, cover, &storage, &storage);
         let mut changes = Box::pin(changes);
         let mut subjects = BTreeSet::new();
         let mut asserted = Vec::new();
@@ -2401,7 +2408,7 @@ where
             if decided.contains(entry.key.as_ref()) {
                 return Ok(Touched::Decided);
             }
-            if !all.contains(entry.key.as_ref()) {
+            if cover.len() > 1 && !all.contains(entry.key.as_ref()) {
                 continue;
             }
             // An entry arriving with a datum became readable; an
@@ -2706,6 +2713,12 @@ where
             } else {
                 subjects.clone()
             };
+
+            // The rows are found. Where they are not all the rows kept, no
+            // other way to answer is weighed against what is read from here.
+            if !self.counting {
+                self.meter.rest();
+            }
 
             // Each touched entity is re-derived by its own goal-directed
             // evaluation, recording into the existing cover (the

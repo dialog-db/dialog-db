@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use futures_util::future::poll_fn;
@@ -25,6 +25,11 @@ pub(crate) struct Meter {
     rows: Arc<AtomicUsize>,
     /// The count at which every scan stops. The highest number is none.
     stop: AtomicUsize,
+    /// Whether a scan that begins now is counted.
+    counts: AtomicBool,
+    /// Whether a limit was set since the scans were last counted afresh, so
+    /// that what they read is weighed against another way to answer.
+    weighed: AtomicBool,
 }
 
 impl Meter {
@@ -33,6 +38,8 @@ impl Meter {
         Meter {
             rows,
             stop: AtomicUsize::new(usize::MAX),
+            counts: AtomicBool::new(true),
+            weighed: AtomicBool::new(false),
         }
     }
 
@@ -45,11 +52,30 @@ impl Meter {
     pub(super) fn stop_after(&self, more: usize) {
         let at = self.read().saturating_add(more);
         self.stop.store(at, Ordering::Relaxed);
+        self.weighed.store(true, Ordering::Relaxed);
     }
 
     /// Lift the limit.
     pub(super) fn free(&self) {
         self.stop.store(usize::MAX, Ordering::Relaxed);
+    }
+
+    /// Count every scan from here on, until [`rest`](Self::rest).
+    pub(super) fn watch(&self) {
+        self.counts.store(true, Ordering::Relaxed);
+        self.weighed.store(false, Ordering::Relaxed);
+    }
+
+    /// Count no scan that begins from here on, unless a limit was set since
+    /// [`watch`](Self::watch): then what is read is weighed.
+    pub(super) fn rest(&self) {
+        let weighed = self.weighed.load(Ordering::Relaxed);
+        self.counts.store(weighed, Ordering::Relaxed);
+    }
+
+    /// Whether a scan that begins now is counted.
+    pub(crate) fn counts(&self) -> bool {
+        self.counts.load(Ordering::Relaxed)
     }
 
     fn is_spent(&self) -> bool {
