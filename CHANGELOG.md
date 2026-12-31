@@ -12950,8 +12950,10 @@ What this changes for you:
 
 - Such a fact is gone after the commit. Before, it was still answered once the
   rule concluded it no longer. 0.5.1 did this right.
-- What a commit says last holds: taking a fact back and then writing it still
-  keeps it.
+- Within one layer, what a commit says last holds: taking a fact back and then
+  writing it still keeps it.
+- What a commit takes back in `session:` is hidden there also where the same
+  commit writes it into another layer, as in 0.5.1.
 
 Why: a retraction must never be lost, whatever rules conclude.
 

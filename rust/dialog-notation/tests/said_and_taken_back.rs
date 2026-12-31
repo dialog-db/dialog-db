@@ -36,9 +36,13 @@ type Env = Peer<VolatileSpace, Session>;
 /// The primary, a durable layer, and the session's.
 const LAYERS: [&str; 3] = ["memory:", "memory:notes", "session:"];
 
-/// The values a case writes, by the letter it names each with.
+/// The values a case writes, by the letter it names each with: a page, or the
+/// number 4.
 fn value(name: char) -> Result<Value> {
-    Ok(Value::Entity(format!("page:{name}").parse()?))
+    Ok(match name {
+        '4' => Value::UnsignedInt(4),
+        _ => Value::Entity(format!("page:{name}").parse()?),
+    })
 }
 
 fn page() -> Result<Entity> {
@@ -199,12 +203,14 @@ async fn led(stack: &Stack, session: &Env) -> Result<String> {
 
 /// What a layer held before, what one commit writes into it, and what is left:
 /// under cardinality many, and under one.
-const CASES: [(&str, &str, &str, &str); 12] = [
+const CASES: [(&str, &str, &str, &str); 13] = [
     ("", "-a", "", ""),
     ("", "+a -a", "", ""),
     ("", "+a -a +a -a", "", ""),
     ("", "+b +a -a", "b", ""),
     ("", "+a -a +b", "b", "b"),
+    // A number takes no page's place, under one either.
+    ("", "+a +4 -a", "", ""),
     ("+c", "+a -a", "c", ""),
     ("+a", "-a", "", ""),
     ("+a", "+a -a", "", ""),
@@ -260,6 +266,35 @@ async fn it_hides_nothing_that_is_written_later() -> Result<()> {
             let later = writes("+a", Cardinality::Many, "memory:")?;
             commit(&stack, &session, later).await?;
             assert_eq!(led(&stack, &session).await?, "a", "{steps} in {layer}");
+        }
+    }
+    Ok(())
+}
+
+/// A session layer hides what it takes back of the layers beneath, also what the
+/// same commit writes there, in either order: writes into two layers have none
+/// among themselves. Taken back from any other layer, the fact stays where it
+/// was written.
+#[dialog_common::test]
+async fn it_hides_in_the_session_what_the_commit_writes_beneath() -> Result<()> {
+    for said in LAYERS {
+        for taken in LAYERS.into_iter().filter(|layer| *layer != said) {
+            for ruled in [true, false] {
+                for (first, second) in
+                    [(("+a", said), ("-a", taken)), (("-a", taken), ("+a", said))]
+                {
+                    let case = format!("{first:?}, {second:?}, {ruled}");
+                    let many = Cardinality::Many;
+                    let rules = if ruled { rule(many)? } else { Changes::new() };
+                    let (session, _branch, stack) = opened(rules).await?;
+                    let mut changes = writes(first.0, many, first.1)?;
+                    writes(second.0, many, second.1)?.assert(&mut changes);
+                    commit(&stack, &session, changes).await?;
+                    close(&stack, &session).await?;
+                    let left = if taken == "session:" { "" } else { "a" };
+                    assert_eq!(led(&stack, &session).await?, left, "{case}");
+                }
+            }
         }
     }
     Ok(())
