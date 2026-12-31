@@ -62,6 +62,12 @@ pub use message::SealedSecret;
 /// that names its own contexts, takes the label as bytes with
 /// [`Context::from_bytes`]. The bytes bind exactly as the bytes of a constant
 /// label do, so a secret sealed under a constant opens under the same bytes.
+///
+/// That holds for the labels dialog seals and derives under itself too. Whoever
+/// names one of those reaches the keys dialog uses for that identity, and no
+/// constructor refuses it. A host that does not want that keeps such labels
+/// apart, by a prefix of its own on every label it is given, say, or uses an
+/// identity dialog does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Context<'a>(&'a [u8]);
 
@@ -75,6 +81,10 @@ impl Context<'static> {
 
 impl<'a> Context<'a> {
     /// Create a context from the bytes of a label.
+    ///
+    /// Any label is taken but one that could stand for another. One of
+    /// dialog's own is taken as well, and reaches the keys dialog uses for that
+    /// identity: see [`Context`] for what a host does about it.
     ///
     /// # Errors
     ///
