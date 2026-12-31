@@ -108,3 +108,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 [[test]]
 name = "zz_rec"
 path = "tests/zz_rec.rs"
+
+[[test]]
+name = "zz_lim"
+path = "tests/zz_lim.rs"

@@ -1,0 +1,102 @@
+//! Scratch: the limits.
+#![cfg(not(target_arch = "wasm32"))]
+use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
+use dialog_peer::helpers::{test_session_with_peer, unique_name};
+use dialog_query::concept::query::{ConceptQuery, ZB_OFF};
+use dialog_query::query::Output as _;
+use dialog_query::rule::DeduceDescriptor;
+use dialog_query::{Parameters, Term};
+use dialog_repository::RepositoryExt as _;
+use serde_json::{Value as Json, json};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+fn at(name: &str, or: usize) -> usize { std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or) }
+fn var(name: &str) -> Json { json!({ "?": { "name": name } }) }
+fn thing(at: usize) -> String { format!("t:{at}") }
+fn rel(the: &str, of: &str, is: Json) -> Json { json!({ "assert": { "the": { "symbol:": the }, "cardinality": "many" }, "where": { "of": var(of), "is": is } }) }
+fn with(of: &str, note: &str) -> Json { json!({ "assert": { "with": { "k": { "the": "g/kind", "as": "text:", "cardinality": "many" }, "n": { "the": "g/note", "as": "text:", "cardinality": "many" } } }, "where": { "this": var(of), "k": "open", "n": var(note) } }) }
+fn rule(head: &str, when: Vec<Json>) -> Json { json!({ "deduce": [{ "attribute": { "the": head, "as": "entity:", "cardinality": "many" }, "of": var("a"), "is": var("z") }], "when": when }) }
+fn hwm() -> usize { std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap().split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024 }
+fn rss() -> usize { std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmRSS")).unwrap().split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024 }
+
+#[tokio::test]
+async fn zz_lim() -> Result<()> {
+    let (size, rows, note, shape) = (at("ZSIZE", 2000), at("ZROWS", 50), at("ZNOTE", 100), at("ZSHAPE", 0));
+    let chain = at("ZCHAIN", 1);
+    let mut rules = Vec::new(); let mut top = "d/p".to_string();
+    match shape {
+        // A concept with a long text in it; the kind holds the link.
+        0 => { rules.push(rule("d/p", vec![rel("g/up", "a", var("z"))])); rules.push(rule("d/p", vec![with("a", "n"), rel("g/up", "a", var("y")), rel("d/p", "y", var("z"))])); }
+        // The row holds the link.
+        1 => { rules.push(rule("d/p", vec![rel("g/up", "a", var("z"))])); rules.push(rule("d/p", vec![rel("d/p", "a", var("y")), rel("g/up", "y", var("z")), with("z", "n")])); }
+        // Relations apart.
+        2 => { rules.push(rule("d/p", vec![rel("g/up", "a", var("z"))])); rules.push(rule("d/p", vec![rel("d/p", "a", var("y")), rel("g/up", "y", var("z")), rel("g/kind", "z", json!("open")), rel("g/note", "z", var("n"))])); }
+        // Recursions one over the other.
+        3 | 4 => for n in 0..chain {
+            let own = format!("d/p{n}"); let under = if n == 0 { "g/up".to_string() } else { format!("d/p{}", n - 1) };
+            rules.push(rule(&own, vec![rel(&under, "a", var("z"))]));
+            if shape == 3 { rules.push(rule(&own, vec![rel(&own, "a", var("y")), rel("g/up", "y", var("z")), rel("g/kind", "z", json!("open"))])); }
+            else { rules.push(rule(&own, vec![rel("g/kind", "a", json!("open")), rel("g/up", "a", var("y")), rel(&own, "y", var("z")), rel(&under, "y", var("w"))])); }
+            top = own;
+        },
+        // One cycle of many rules.
+        _ => { for n in 0..chain { let own = format!("d/p{n}"); let next = format!("d/p{}", (n + 1) % chain);
+            rules.push(rule(&own, vec![rel("g/up", "a", var("z"))])); rules.push(rule(&own, vec![rel(&next, "a", var("y")), rel("g/up", "y", var("z")), rel("g/kind", "z", json!("open"))])); } top = "d/p0".into(); }
+    }
+    let (session, peer) = test_session_with_peer().await;
+    let repo = peer.space(unique_name("lim")).open().perform(&session).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let mut changes = Changes::new();
+    for rule in &rules { serde_json::from_value::<DeduceDescriptor>(rule.clone())?.compile()?.assert(&mut changes); }
+    for one in 0..size {
+        let t = |s: String| Value::String(s);
+        changes.associate("g/kind".parse()?, thing(one).parse()?, t("open".into()), Cardinality::Many);
+        if note > 0 { changes.associate("g/note".parse()?, thing(one).parse()?, t(format!("{one:0>note$}")), Cardinality::Many); }
+        if one > 0 && one <= rows { changes.associate("g/up".parse()?, thing(one).parse()?, Value::Entity(thing(one / 2).parse()?), Cardinality::Many); }
+    }
+    branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+    let off = std::env::var("ZOFFS").is_ok(); ZB_OFF.store(off, Ordering::SeqCst);
+    let query = || -> Result<ConceptQuery> { let mut terms = Parameters::new(); terms.insert("this".into(), Term::var("this")); terms.insert("v".into(), Term::var("v"));
+        Ok(ConceptQuery { predicate: serde_json::from_value(json!({ "with": { "v": { "the": top, "as": "entity:", "cardinality": "many" } } }))?, terms }) };
+    std::fs::write("/proc/self/clear_refs", "5").ok();
+    let (before, began) = (rss(), Instant::now());
+    let found = branch.query().select(query()?).perform(&session).try_vec().await;
+    let said = match &found { Ok(rows) => rows.len().to_string(), Err(error) => format!("{error}").chars().take(80).collect() };
+    println!("ZL shape {shape} size {size} rows {rows} note {note} chain {chain} {} | answer {said} {} ms, before {before} MB, peak {} MB", if off { "off" } else { "on" }, began.elapsed().as_millis(), hwm());
+    Ok(())
+}
+
+#[tokio::test]
+async fn zz_live() -> Result<()> {
+    for (size, kinds) in [(12000usize, 1000usize), (12000, 300), (3000, 600), (20000, 60), (6000, 1200)] { for (way, name) in ["kind holds", "row holds"].iter().enumerate() { for links in [1usize, 3] {
+        let (session, peer) = test_session_with_peer().await;
+        let repo = peer.space(unique_name("live")).open().perform(&session).await?;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let link = if way == 0 { rel("g/link", "z", var("y")) } else { rel("g/link", "y", var("z")) };
+        let rules = [rule("d/p", vec![rel("g/up", "a", var("z"))]), rule("d/p", vec![rel("d/p", "a", var("y")), link, rel("g/kind", "z", json!("open"))])];
+        let mut changes = Changes::new();
+        for rule in &rules { serde_json::from_value::<DeduceDescriptor>(rule.clone())?.compile()?.assert(&mut changes); }
+        let mut seed = 77u64; let mut below = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n as u64) as usize };
+        let e = |one: usize| -> Result<Value> { Ok(Value::Entity(thing(one).parse()?)) };
+        for one in 0..size { for _ in 0..links { changes.associate("g/link".parse()?, thing(one).parse()?, e(below(size))?, Cardinality::Many); } }
+        for one in 0..kinds { changes.associate("g/kind".parse()?, thing(one * (size / kinds)).parse()?, Value::String("open".into()), Cardinality::Many); }
+        for one in 0..20 { changes.associate("g/up".parse()?, thing(below(size) + one * 0).parse()?, e(below(size))?, Cardinality::Many); }
+        branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+        let mut terms = Parameters::new(); terms.insert("this".into(), Term::var("this")); terms.insert("v".into(), Term::var("v"));
+        let query = ConceptQuery { predicate: serde_json::from_value(json!({ "with": { "v": { "the": "d/p", "as": "entity:", "cardinality": "many" } } }))?, terms };
+        let mut lives = [branch.subscribe(query.clone()), branch.subscribe(query)];
+        for live in &mut lives { live.poll(&session).await?; }
+        let mut took = [Vec::new(), Vec::new()]; let mut told = 0;
+        for turn in 0..16 {
+            let mut changes = Changes::new(); changes.associate("g/up".parse()?, format!("n:{turn}").parse()?, e(below(size))?, Cardinality::Many);
+            branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+            for step in 0..2 { let which = (turn + step) % 2; ZB_OFF.store(which == 0, Ordering::SeqCst); let began = Instant::now(); let delta = lives[which].poll(&session).await?; took[which].push(began.elapsed().as_micros()); told += delta.map_or(0, |it| it.asserted.len()); }
+        }
+        let show = |mut it: Vec<u128>| { it.sort(); format!("median {:.1} worst {:.1} ms", it[it.len() / 2] as f64 / 1000.0, it[it.len() - 1] as f64 / 1000.0) };
+        let [off, on] = took;
+        println!("ZV {size}/{kinds} {name} links {links} | rows a save {:.1} | off {} | on {}", told as f64 / 32.0, show(off), show(on));
+    } } }
+    Ok(())
+}
