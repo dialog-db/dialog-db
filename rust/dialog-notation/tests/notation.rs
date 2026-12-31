@@ -612,12 +612,10 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         "{tagged:?} {todos:?}"
     );
 
-    notebook
-        .submit(
-            r#"(assert (todo:9 :todo/add! {:list list:home :text "first"}))
-               (assert (todo:9 :todo/add! {:list list:home :text "second"}))"#,
-        )
-        .await?;
+    for text in ["first", "second"] {
+        let sent = format!(r#"(assert (todo:9 :todo/add! {{:list list:home :text "{text}"}}))"#);
+        notebook.submit(&sent).await?;
+    }
     assert_eq!(
         report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
         [r#"(todo:9 :todo/text "second")"#]

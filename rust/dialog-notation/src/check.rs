@@ -1065,9 +1065,14 @@ fn either(name: &str, trees: &[Syntax], origin: usize) -> Diagnostic {
     )
 }
 
-/// The name one value kept under `attribute` is written by.
+/// The name one value kept under `attribute` is written by. One of a keyed
+/// collection is under the collection's domain and its key, and is written by
+/// the name of the collection.
 fn plain(attribute: &str, analyzer: &Analyzer) -> String {
-    let claims = analyzer.relations().kept_under(attribute);
+    let mut claims = analyzer.relations().kept_under(attribute);
+    if let (true, Some((domain, _))) = (claims.is_empty(), attribute.split_once('/')) {
+        claims = analyzer.relations().kept_under(domain);
+    }
     let plain = claims.iter().find(|claim| !claim.starred());
     format!(":{}", plain.map_or(attribute, |claim| &claim.name))
 }
