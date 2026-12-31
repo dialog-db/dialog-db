@@ -546,6 +546,14 @@ fn shaped(
     // A page reads what its premises fold of rules laid while it is watched.
     let laid = folds.values().map(<DeductiveRule as Whole>::of);
     shaped.laid = laid.collect::<Result<_, _>>()?;
+    // So does one that places another, whose premises are among its own.
+    for rule in read.iter().filter_map(|name| shapes.get(name)) {
+        for laid in &rule.laid {
+            if !shaped.laid.iter().any(|held| held.this() == laid.this()) {
+                shaped.laid.push(laid.clone());
+            }
+        }
+    }
     match kept {
         Some(kept) => {
             shaped.stored = kept.stored.clone();

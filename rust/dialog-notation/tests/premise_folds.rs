@@ -475,6 +475,49 @@ async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result
     Ok(())
 }
 
+/// A page that places a view whose premise counts shows what the view does
+/// alone, however deep it is placed, on the replica that wrote both and on one
+/// that pulled them.
+#[dialog_common::test]
+async fn it_counts_in_a_view_that_another_places() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    let views = "(concept :p/card :the app.p/card :as {:html any})
+(concept :p/hall :the app.p/hall :as {:html any})
+(concept :p/house :the app.p/house :as {:html any})
+(view/html (?b :p/card [:p ?m \" \" ?n]) (?b :board/name ?m) (?b :board/score* (count ?n)))
+(view/html (p:1 :p/hall [:div ... (distinct ?c)]) (?b :p/card {:html ?c}))
+(view/html (p:2 :p/house [:main ?h]) (p:1 :p/hall {:html ?h}))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    here.write(views).await?;
+    let hall = "[:div [:p \"Away\" \" \" 0] [:p \"Home\" \" \" 2] [:p \"Solo\" \" \" 1]]";
+    let shown = [
+        (
+            "(select (p:1 :p/hall ?v))",
+            format!("(p:1 :p/hall {{:html {hall}}})"),
+        ),
+        (
+            "(select (p:2 :p/house ?v))",
+            format!("(p:2 :p/house {{:html [:main {hall}]}})"),
+        ),
+    ];
+    for (select, wanted) in &shown {
+        assert_eq!(here.rows(select).await?, [wanted.as_str()], "written here");
+    }
+    let mut there = Replica::new(operator.clone(), there)?;
+    there.pull(&here).await?;
+    there
+        .write("(concept :p/hall :the app.p/hall :as {:html any}) (concept :p/house :the app.p/house :as {:html any})")
+        .await?;
+    for (select, wanted) in &shown {
+        assert_eq!(there.rows(select).await?, [wanted.as_str()], "pulled");
+    }
+    Ok(())
+}
+
 /// A rule that counts holds its count: it is stored as the one rule, so a peer
 /// that takes it away takes the count with it and leaves nothing behind, in a
 /// standing select too, and one that stores it again brings both back.

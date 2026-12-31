@@ -6,7 +6,7 @@
 use anyhow::Result;
 use dialog_corpus::Composite;
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error, Step, Syntax};
+use dialog_notation::{Analyzer, Error, Syntax};
 use dialog_query::{AttributeStatement, Cardinality, Entity, Value, the};
 use dialog_repository::CommitError;
 

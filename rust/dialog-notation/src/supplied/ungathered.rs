@@ -74,9 +74,8 @@ impl Gather {
         }
         let shown = &self.shows;
         if self.when.iter().any(|form| at_key(form, first)) {
-            return Some(first).filter(|_| {
-                !matches!(shown.as_slice(), [only] if only == first) || self.by.len() > 1
-            });
+            let itself = matches!(shown.as_slice(), [only] if only == first);
+            return (!itself || self.by.len() > 1).then_some(first);
         }
         let place = |name: &String| {
             let place = shown.iter().position(|shown| shown == name)?;
@@ -84,7 +83,7 @@ impl Gather {
         };
         let places: Option<Vec<_>> = self.by.iter().map(place).collect();
         let as_shown = places.is_some_and(|places| places.is_sorted());
-        Some(first).filter(|_| !as_shown)
+        (!as_shown).then_some(first)
     }
 
     /// Whether its rows go by nothing but what they show, as those of a part
@@ -399,7 +398,6 @@ struct Writing {
     said: Vec<Syntax>,
     /// The premises that name a list.
     named: Vec<Syntax>,
-    to: To,
 }
 
 /// `(?v = VALUE)`, a variable that is a list or a record.
@@ -527,7 +525,6 @@ impl Writing {
             optional: BTreeSet::new(),
             said: Vec::new(),
             named: Vec::new(),
-            to,
         };
         if page {
             writing.members();

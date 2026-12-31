@@ -919,6 +919,7 @@ What this changes for you:
 - A spread shows an item once for each key it stands at. One that stood under two
   keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
   `["a" "b" "b"]`.
+  In a page, an item whose key changes is moved, not drawn anew.
 - Where a rule that others gather from can't be used, the rule that reads it is set
   aside whole, and answers nothing. It answered an empty list.
 

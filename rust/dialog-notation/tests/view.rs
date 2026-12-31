@@ -1289,13 +1289,13 @@ async fn it_lays_out_every_view_of_the_sketches() -> Result<()> {
     assert_eq!(
         said,
         [
-            "xyz.example.notebook.view/ui: :notebook-save by [n], :span by [b[call1]] in \
-             [k[call1]], :div by [r]",
+            "xyz.example.notebook.view/ui: :notebook-save by [n], :span by [b[call1] \
+             k[call1]] in [k[call1]], :div by [r]",
             "xyz.example.notebook.view/directory: :div by [], :a by [n]",
             "xyz.example.notebook.view/index-page: :tonk-notebook-index by [site], :a by \
              [n[call1]]",
-            "xyz.example.notebook.view/page: :div by [site], :span by [b[call1]] in [k[call1]], \
-             :div by [r]",
+            "xyz.example.notebook.view/page: :div by [site], :span by [b[call1] k[call1]] in \
+             [k[call1]], :div by [r]",
             "xyz.tonk.table.view/ui: :tonk-table by [t], :div by [s], :div by [c], :div by [k], \
              :div by [r]",
             "xyz.tonk.table.view/directory: :div by [], :tonk-table by [t], :div by [s[call1]], \
