@@ -315,6 +315,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -392,6 +393,7 @@ impl Reused {
             if matches!(self.way, Way::Planned) {
                 let choice = self.choose(split, plan, ahead, room, env, descent);
                 if let Some(way) = Box::pin(choice).await? {
+                    if matches!(way, Way::Tied(..) | Way::Among(_)) { crate::concept::query::ZB_NEARS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
                     self.way = way;
                 }
             }
