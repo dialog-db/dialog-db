@@ -1878,7 +1878,7 @@ Why: which remote holds a block does not depend on which handle asks for it, and
 
 ### Breaking: a `max` or `min` of a number goes only into a concept of its type
 
-PRLINK, for [#2758](https://github.com/dialog-db/dialog-db/issues/2758).
+[#2759](https://github.com/dialog-db/dialog-db/pull/2759), for [#2758](https://github.com/dialog-db/dialog-db/issues/2758).
 
 `(rule (deduce (?c :out/i (max ?n))) (?c :c/f ?n))` was accepted where `:c/f` holds decimals and `:out/i` is an `integer`, and it concluded 2 of 2.9 and -3 of -2.9. It is refused now with the message that the same rule without `max` gets.
 
