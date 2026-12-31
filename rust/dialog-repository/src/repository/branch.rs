@@ -299,6 +299,8 @@ mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
 #[cfg(test)]
+mod recursion_round_tests;
+#[cfg(test)]
 mod registry_level_tests;
 #[cfg(test)]
 mod repeated_term_tests;
