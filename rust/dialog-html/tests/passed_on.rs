@@ -263,20 +263,41 @@ async fn it_takes_an_unchanged_view_that_a_peer_made_a_ring_of() -> Result<()> {
 }
 
 /// Rules of one relation add up: a rule of a list may read the page that
-/// reads the list, where another gives the list too.
+/// reads the list, where another gives the list too, and passes no view on by
+/// it. It reads every page and the page every list, `*`: where either decides
+/// on the one that won, the two close a cycle, and the commit refuses it.
 #[dialog_common::test]
 async fn it_takes_a_rule_of_a_list_that_reads_its_page() -> Result<()> {
-    let notebook = Notebook::open().await?;
-    for document in [
-        TITLE,
-        "(concept :l/b :the app.l/b :as any)",
-        "(rule (deduce (?t :l/b [?x])) (?t :t/title ?x))",
-        "(view/html (?t :v/a [:p ?x]) (?t :l/b [?x]))",
-        "(rule (deduce (?t :l/b [?x])) (?t :t/title ?x) (?t :v/a {:html _}))",
+    let back = "(rule (deduce (?t :l/b [?x])) (?t :t/title ?x) (?t :v/a* {:html _}))";
+    let page = "(view/html (?t :v/a [:p ?x]) (?t :t/title ?x) (?t :l/b* [?x]))";
+    let closes = |rule: &str| rule.replace('*', "");
+    for (page, back, taken) in [
+        (page.to_string(), back.to_string(), true),
+        (closes(page), back.to_string(), false),
+        (page.to_string(), closes(back), false),
+        (closes(page), closes(back), false),
     ] {
-        write(&notebook, document).await?;
+        let notebook = Notebook::open().await?;
+        for document in [
+            TITLE,
+            "(concept :l/b :the app.l/b :as any)
+             (concept :v/a :the app.v/a :as {:html any})",
+            "(rule (deduce (?t :l/b [?x])) (?t :t/title ?x))",
+            page.as_str(),
+        ] {
+            write(&notebook, document).await?;
+        }
+        let before = notebook.branch.revision();
+        match write(&notebook, &back).await {
+            Ok(()) => assert!(taken, "{page} {back}"),
+            Err(refused) => {
+                let said = format!("{refused:#}");
+                assert!(!taken && said.contains("closes-cycle: "), "{said}");
+                assert_eq!(notebook.branch.revision(), before, "{said}");
+            }
+        }
+        assert_eq!(draw(&notebook, "v/a").await?, "<p>one</p>");
     }
-    assert_eq!(draw(&notebook, "v/a").await?, "<p>one</p>");
     Ok(())
 }
 

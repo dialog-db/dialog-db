@@ -14,6 +14,214 @@ says how to cut a release.
 
 ## Unreleased
 
+### 0.6.0-rc.1 in short
+
+**This candidate is for trying out. Don't move a space you keep to it.** Below
+are what is new, how a store is moved, and what is known to be wrong. Every
+change by itself follows after this section.
+
+#### What is new
+
+Dialog has a notation: you write concepts, rules and views as text, and Dialog
+stores and syncs them as data. The examples build on one another; the
+[guide](https://dialog.foundation/guide/) tells the whole story.
+
+- **Facts and questions** ([concepts](https://dialog.foundation/guide/model.html),
+  [queries](https://dialog.foundation/guide/queries.html)). A concept names a
+  relation and says what it holds.
+
+  ```clj
+  (concept :grocery/name :the demo.grocery/name :as text)
+  (concept :grocery/done :the demo.grocery/done :as boolean)
+  (assert (item:1 :grocery/name "Milk" :grocery/done false))
+  (select (?item :grocery/name ?name :grocery/done false))
+  ```
+
+- **Rules that deduce** ([definitions](https://dialog.foundation/guide/definitions.html)).
+  What such a rule concludes holds as long as its conditions do, and is not
+  stored.
+
+  ```clj
+  (concept :grocery/item :the demo.grocery/item :as {:name text :done boolean})
+  (rule (deduce (?item :grocery/item {:name ?name :done ?done}))
+    (?item :grocery/name ?name :grocery/done ?done))
+  ```
+
+- **Rules that write, also called effects**
+  ([commands](https://dialog.foundation/guide/commands.html)). This one answers
+  the command `(:grocery/toggle! {:item item:1})`.
+
+  ```clj
+  (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+  (rule (_ :grocery/toggle! {:item ?item})
+    (?item :grocery/done ?done)
+    (?done boolean-not ?flipped)
+    (assert (?item :grocery/done ?flipped)))
+  ```
+
+- **Views** ([views](https://dialog.foundation/guide/view.html)). A view is a
+  rule that concludes markup, and an open page follows the facts.
+
+  ```clj
+  (view/html (?item :grocery/row [:li ?name])
+    (?item :grocery/item {:name ?name}))
+  ```
+
+- **Macros** ([metaprogramming](https://dialog.foundation/guide/metaprogramming.html)).
+  A rule can say what a form of your own means. With this one,
+  `(app/toggle :grocery/toggle-weekly! :grocery/weekly)` is a second toggle.
+
+  ```clj
+  (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                             (?item ?flag ?value)
+                                             (?value boolean-not ?flipped)
+                                             (assert (?item ?flag ?flipped)))))
+    (?form :syntax-form `(app/toggle ?command ?flag)))
+  ```
+
+- **Layers** ([layers](https://dialog.foundation/guide/layers.html)). A fact in
+  `:session` stays on this device until the app closes, and only a question that
+  names the layer finds it.
+
+  ```clj
+  (concept :grocery/here :the demo.grocery/here :as entity)
+  (assert (app:grocery :grocery/here shop:bakery :in :session))
+  (select (app:grocery :grocery/here ?shop :in :session))
+  ```
+
+#### What this candidate is for
+
+- **Rules you store with it do not last.** The next candidate changes how a
+  stored rule is named and written
+  ([#1630](https://github.com/dialog-db/dialog-db/issues/1630)). It will set
+  aside the rules this one stored, views included, and not move them: you write
+  them again. Dialog does not keep the text you wrote and can't print a rule back
+  ([#1512](https://github.com/dialog-db/dialog-db/issues/1512)), so keep the text
+  yourself. Facts are not touched by that.
+- **The notation is not final.** Some spellings change before 0.6.0, so expect to
+  edit the text you wrote.
+- **There is no way back to 0.5.** This candidate migrates a store that 0.5.0 or
+  0.5.1 wrote, and 0.5.1 then refuses the branch with `NewerFormat`. 0.5.0 does
+  not make that check on its own disk, so never open a moved store with it.
+- **Try it with a new peer and new spaces.** Making a space, saving a delegation
+  or adding a contact with this candidate is enough for 0.5.1 to open no space
+  of that peer any more
+  ([#2445](https://github.com/dialog-db/dialog-db/issues/2445)).
+
+#### Moving a store over
+
+1. **On 0.5, sync every device until none has anything left to send or to
+   fetch.** Do this before the first one moves.
+2. **From then on, nobody writes on 0.5.** A device that moves without
+   what another one wrote can undo it: a reference, a comment or a rule that
+   somebody changed or removed there
+   ([#2657](https://github.com/dialog-db/dialog-db/issues/2657)). The migration
+   now keeps most such edits, and not all of them.
+3. **On this release, ask each branch when it is opened and after every pull,**
+   and never remember the answer. Until a branch is migrated it reads and pulls,
+   and a commit is refused with `CommitError::NeedsMigration`.
+
+   ```rust
+   if branch.needs_migration(&env).await? {
+       branch.migrate().sync(Download::QueriedRanges).perform(&env).await?;
+   }
+   ```
+
+   This pulls, migrates and pushes, and the branch goes forward only once the
+   remote took it. If it fails, call it again. It needs the remote, and the right
+   to write there: a device without either waits, and goes on reading.
+4. **If your app stores rules of its own,** use this in place of step 3: pull,
+   begin with `branch.migration().to_push()`, retract your old rules and install
+   the new ones in its `batch`, and end with `batch.migrate().push(&branch)`. If
+   the push is refused, pull and begin again.
+5. **If the branch has no remote,** `branch.migrate().perform(&env)` is enough.
+   Don't use it where devices share the branch.
+6. **Read what it returns.** `Migrated::rules` names the rules it could not
+   convert, `layers` those left in durable layers, and `set_aside` those that did
+   not run for some fact.
+
+What can still go wrong in a move:
+
+- **A rule's value can win over one stored by hand later,** if the rule reads a
+  fact that names a concept, a view or a command. The move writes that fact
+  anew, so what the rule concludes counts as newer. The value stored by hand is
+  still there; store it again
+  ([#2669](https://github.com/dialog-db/dialog-db/issues/2669)).
+- **Devices that each ran `migrate()` without `sync` and met later** can undo an
+  edit made shortly after
+  ([#2676](https://github.com/dialog-db/dialog-db/issues/2676)).
+
+#### Known issues
+
+Dialog names a rule that it set aside: read `dialog.rule/quarantined`, and
+`dialog.rule/set-aside` with `:in :session`, which also names a rule that was
+left out for one fact.
+
+What is stored can be lost, come out short, or be wrong:
+
+| What happens | What to do instead |
+|---|---|
+| An effect that wakes itself, such as one that collects all that lies under a folder, is cut off when more than 15 links in a row arrive in one save. The save succeeds, the list is short, and after the app is opened again nothing says so ([#1923](https://github.com/dialog-db/dialog-db/issues/1923)) | Conclude the list with `deduce` |
+| Two rules answer one command, one takes a value out and the other puts it in a new place, whose key it reads from a stored fact. If the collection can't hold that key, the value is taken out and put nowhere ([#2561](https://github.com/dialog-db/dialog-db/issues/2561)) | Write both as one rule |
+| An effect written as `(induce …)` with no `:on` writes over an edit that a pull brings together with the fact it reads ([#2380](https://github.com/dialog-db/dialog-db/issues/2380)) | Write it as `(rule …)` |
+| An effect that 0.5 stored, with no `unless`, writes again, once, what somebody took back on a device that moved earlier ([#2295](https://github.com/dialog-db/dialog-db/issues/2295)) | Move all devices before anybody takes back what it wrote |
+| `(retract (e:1 :app/size* 4))` through a concept of `integer` also takes away a stored 4.3 ([#1510](https://github.com/dialog-db/dialog-db/issues/1510)) | Retract through a concept of `any` |
+| Several commits staged as one chain write into a channel, and an effect stores the revision that a later one reads of it (`dialog.layer/revision`). It stores one the channel never stands at, and nothing says so ([#1263](https://github.com/dialog-db/dialog-db/issues/1263)) | Publish each commit by itself |
+
+A rule from 0.5 can stop answering after the move; the facts stay:
+
+| What happens | What to do instead |
+|---|---|
+| A rule in a durable layer (`memory:<name>`) is not moved ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)) | Install it again in that layer |
+| A rule that reads a keyed collection under `max`, `min`, `top` or a list of values is not converted ([#2504](https://github.com/dialog-db/dialog-db/pull/2504)) | Write it again, with `(max ?v)` or `(min ?v)` in its head |
+| Of several rules that write a keyed collection and read it in a loop, another one may be set aside than on 0.5.1 ([#2635](https://github.com/dialog-db/dialog-db/issues/2635)) | Uninstall another rule of the loop and install it again |
+
+A read can answer wrongly:
+
+| What happens | What to do instead |
+|---|---|
+| A collection read as whole numbers, `{?k ?v}` over all entities, leaves out an entry that holds a fraction ([#2114](https://github.com/dialog-db/dialog-db/issues/2114), [#2362](https://github.com/dialog-db/dialog-db/issues/2362)) | Name the entity or the key, or read it as `float` |
+| A fraction read as a whole number is found as a fact's own value (2.5 reads as 2) and not as a member of a record ([#1742](https://github.com/dialog-db/dialog-db/issues/1742)). In a collection it depends on the other conditions ([#1768](https://github.com/dialog-db/dialog-db/issues/1768)) | Read it as `float` |
+| A record whose optional member holds a value of another type than its concept says is left out, though a fact's own value of another type counts as missing ([#1732](https://github.com/dialog-db/dialog-db/issues/1732)). A rule that names the member and doesn't use it can still conclude from such a record ([#2447](https://github.com/dialog-db/dialog-db/issues/2447)) | Read the record through a concept that says `any` for the member |
+| `(unless (?g = {:m ?h ... _}))` leaves out a record without `:m` where `?h` is missing ([#1933](https://github.com/dialog-db/dialog-db/issues/1933)) | Test the fact itself: `(unless (?p :app/record {:m _ ... _}))` |
+| A rule that reads an entry as an option of `_`, `(_ :app/map* {:d (option ?m)})`, is accepted, and then every read of what it concludes fails, also where a peer wrote the rule ([#2248](https://github.com/dialog-db/dialog-db/issues/2248)) | Name the entity in another condition |
+| A page draws two cards that are alike twice, if they come from another view and hold a list ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)) | Show in the card what tells them apart |
+
+Only a program that uses the Rust API meets these:
+
+- A question asked in a transaction that retracts a rule still answers what the
+  rule concluded ([#1356](https://github.com/dialog-db/dialog-db/issues/1356)).
+- A rule built in Rust or read from JSON, whose head says `float:` and whose body
+  reads a `natural:`, concludes a whole number and not a float
+  ([#2162](https://github.com/dialog-db/dialog-db/issues/2162)). One that reads a
+  `number:` or a `decimal:` under a head of `natural:` or `integer:` leaves a
+  fraction out ([#2005](https://github.com/dialog-db/dialog-db/issues/2005)).
+- A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
+  stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
+
+### A key that says it is no text is refused
+
+[#2720](https://github.com/dialog-db/dialog-db/pull/2720).
+
+A read of a keyed collection may take a variable for the key. A key is a
+text, and a rule whose key variable said it was an entity panicked as it was
+compiled or read (#2712).
+
+What this changes for you:
+
+- Reading such a rule or effect from JSON is an error that names the
+  collection.
+- One that another replica stored is set aside, and `dialog.rule/invalid`
+  says why. A replica that held one panicked each time it read the relation
+  the rule derives.
+
+Why: no value that a peer writes may stop a replica.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and there is nothing to run. A key with no type, or
+  one that may be a text, compiles to the same bytes as before.
+
 ### An optimized build of the notation opens no file
 
 [#2677](https://github.com/dialog-db/dialog-db/pull/2677).
@@ -6732,6 +6940,30 @@ replica.
 
 - Nothing stored or synced changes.
 
+### A live query that watches very many ranges adds one quickly
+
+[#2629](https://github.com/dialog-db/dialog-db/pull/2629).
+
+A live query keeps the ranges it read, to know which changes concern it. Since
+0.5 they lay in one sorted list, and adding a range moved all that came after
+it. A query that looks up very many things, out of order, spent nearly all its
+time on that. Past 256 ranges the list is now kept in runs of at most 256, and
+adding a range moves those of its run alone.
+
+What this changes for you:
+
+- The first answer of a live query over two recursive rules and 1,000 things came
+  after 26 s in an unreleased build of 0.6, and comes after about 2.4 s, native
+  and optimized. No release had the slow list.
+- One that watches few ranges takes about what it took, and no answer changes.
+
+Why: what a live query costs should follow from what it reads, not from how much
+it already watches.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and no signature does.
+
 ### A set pattern parts a set
 
 A pattern may be a set of patterns (`dialog-query`, `Pattern::Set`,
@@ -6845,9 +7077,9 @@ What this changes for you:
   ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
 - A match over `RuleError` needs an arm for `Unkept`. So does one over
   `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
-- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
-  set aside, as one with `unless`, `option` or a fold is
-  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+- `claim/one` in a rule of a cycle never failed a read. The rule is refused as
+  one with `unless`, `option` or a fold is
+  ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)).
 
 Why: what is accepted has to run, and a rule nobody can read should be refused
 while its author can still change it.
@@ -7280,6 +7512,52 @@ What this changes for you:
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
 
+### An edit that was not sent before another device migrated is kept
+
+[#2681](https://github.com/dialog-db/dialog-db/pull/2681), for [#2657](https://github.com/dialog-db/dialog-db/issues/2657).
+
+The migration of a branch 0.5.0 wrote gives a concept or a rule a new name,
+and writes each fact that names one anew. That write was newer than an edit
+made before on a device that had not sent it, so a view that somebody had
+pointed elsewhere went back, and one that was taken away returned. The name
+and the comment of a rule that somebody had changed there were left at the
+entity the rule had before, where nobody reads them. Now a reference the
+migration wrote counts for the one it was written from, and the edit stands. So
+it is for a rule itself: one that was removed on 0.5.0, and that another device
+migrated before it knew, stays removed.
+
+What this changes for you:
+
+- Nothing to call where Dialog carries the reference. The device that has both,
+  the edit and what the other migrated, puts it right in its own migration. That
+  is one that pulls what another migrated and migrates then, or one that had
+  migrated and is told to again by `needs_migration`, since what it pulled came
+  from a device still on 0.5.0.
+- Such an edit is read by the name the thing has now, though it was made by the
+  earlier one. What names a rule by its earlier entity and was written on this
+  release stays as it was written. What names a concept so is still renamed by
+  the next migration that runs, whoever wrote it.
+- Two devices that each migrated before they met are not told to migrate again,
+  and there an edit can still be outvoted: pull before you migrate, and push
+  after ([#2676](https://github.com/dialog-db/dialog-db/issues/2676)).
+- Say the same `TransactionBatch::rename(old, new)` on every device: an edit of
+  what only another device renamed is not found.
+- `TransactionBatch::carries(from, to)` (new) is for an application that writes
+  a reference, or what is said of a thing, under its new name by itself. It
+  writes nothing, and says which facts were carried. Say it in each migration on
+  every device, also where nothing is left under `from`, and take the old fact
+  back and write the new one in one commit. A name may be carried to several,
+  and a pair said twice counts once. A wrong pair does no harm to a fact that
+  was not carried: only a commit that took a fact of `from` back and wrote the
+  same of `to` counts as carrying.
+- A rule removed on one device while the other renamed it is gone. The migration
+  lists it in `RulesUpgraded::uninstalled`.
+- Of two edits made before either device migrated the later one is read, as on
+  0.5.0. The device writes it again where it is, so it is newer than an edit
+  a third device sends after that.
+
+Why: a person chose the one and nobody chose the other.
+
 ### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
 
 [#2156](https://github.com/dialog-db/dialog-db/pull/2156), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
@@ -7366,6 +7644,8 @@ What this changes for you:
   device does not hold gains the same: it waited for them one by one.
 - `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
   0.5.0 answered them in every layer, this release in that one.
+- An edit that a person made on another device, and that was not sent before
+  this one migrated, stands: see the entry above.
 
 Why: a device is updated once, and everything that let old and new rules live
 side by side was paid for by every commit and every pull after it.
@@ -8497,6 +8777,43 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
+### A branch is migrated and pushed as one step
+
+[#2707](https://github.com/dialog-db/dialog-db/pull/2707).
+`Branch::migrate().sync(download)` pulls, migrates the branch and pushes what
+the migration wrote. The branch goes forward only once its upstream took that.
+Where another device pushed first, the migration is dropped and made again over
+what that device pushed, so two devices that migrate at once do not each keep a
+copy of what the migration renames.
+
+```rust
+if branch.needs_migration(&env).await? {
+    branch.migrate().sync(Download::MinimalRanges).perform(&env).await?;
+}
+```
+
+What this changes for you:
+
+- An application whose devices sync a branch calls this in place of a pull,
+  `Branch::migrate` and a push. `Branch::migrate` alone does what it did.
+- An application that adds writes of its own begins the migration with
+  `Branch::migration().to_push()` and ends it with
+  `batch.migrate().push(&branch)`. Its writes land with the rest or not at all.
+  Where the push is refused, pull and begin again.
+- The call needs the upstream. A device without a connection stays as it is: it
+  reads, and its commits are refused with `CommitError::NeedsMigration` until it
+  is migrated. Hold what a person writes meanwhile, and make it again after.
+- Stopped at any point, the call can be made again. The branch is as it was, or
+  migrated and pushed.
+- One who may only read cannot migrate a space. Their branch stays in the earlier
+  form, which reads, until somebody who may write has migrated it.
+- A device that pulls a migrated head and has nothing of its own to migrate no
+  longer writes an empty commit.
+
+Why: a migration writes each fact that names a rule or a concept anew. Two
+devices that each did that held two copies, and an edit made to one was undone
+by the other's when they met (#2676).
+
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
 [#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
@@ -9470,6 +9787,66 @@ What this changes for you:
 Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
+
+### Breaking: a commit that closes a cycle through an absence test is refused
+
+[#1961](https://github.com/dialog-db/dialog-db/pull/1961), for [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+
+Rules may form a loop in which one of them depends on what the loop does not
+conclude: `p` unless `q`, and `q` from `p`. No read answers such a loop in
+full, so each one left a rule of it out. The commit that saved the loop was
+accepted all the same, and its author was told only by a read. It is now
+refused, as a loop that puts a value deeper each time round already was.
+
+What this changes for you:
+
+- The commit fails with `CommitError::InvalidRule` and the new
+  `RuleError::Closes`, which names the relations of the loop and the test, and
+  writes nothing. The code is `closes-cycle`. Of rules saved apart, the one
+  that closes the loop is refused.
+- The message says what to write: `:t/depth*`, holding several values, for a
+  value computed on the way, such as a depth from the parent's; the value read
+  into a variable and concluded, where the loop only hands it on; and under
+  `unless`, a relation that the loop does not conclude.
+- A rule that tests under `unless` for what it concludes itself is refused by
+  itself, with the new `RuleError::TestsItself` (`tests-itself`), whatever else
+  the branch holds. The relation it is named for goes in a rule of its own.
+- `ApplyError::place` in `dialog-notation` says where in the document the rule
+  is that a commit refuses, of these and of any other `InvalidRule`.
+- An `unless` is such a test, and so are a read of a field if it is there, a
+  fold or a pick such as `max`, and a read that decides on the one value of a
+  relation, which asks which value won. The last is easy to miss, as no
+  `unless` is written: where `:t/done` holds one value,
+  `(deduce (?t :t/over* true) (?t :t/done true))` and
+  `(deduce (?t :t/done true) (?t :t/over* true))` are such a loop. With
+  `:t/done*` they are not, and are saved. A rule that decides on the value of
+  the very cell it concludes rewrites it and is saved, as
+  [#2121](https://github.com/dialog-db/dialog-db/pull/2121) has it.
+- A loop that also puts a value deeper each time round is refused as that, and
+  one a rule asks what its rows do not keep as `RuleError::Unkept`
+  ([#1786](https://github.com/dialog-db/dialog-db/pull/1786)). `Closes` is told
+  where neither holds.
+- What was saved and left out before is refused, also where the loop would
+  have an answer that the analysis does not see: a rule that wraps the one
+  value of a relation beside one that takes it out again. A branch that holds
+  one already keeps it, set aside.
+- A rule can be refused for one saved long before it, where neither is wrong
+  alone. The message names the relations of the loop, so the other is found by
+  them.
+- A loop the branch holds already, from a peer or from an older release,
+  refuses no commit: neither one of unrelated facts and rules, nor one that
+  saves a rule of it again, nor the one that takes it out. A rule of it is set
+  aside and reported under `dialog.rule/quarantined`, as before.
+
+Why: what a commit accepts has to run. A rule its author is told nothing of
+and that never answers does not.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten. A replica that
+  holds such a loop opens and answers as it did.
+- An older release still accepts a commit that closes one. Here it arrives as
+  a peer's does, and a rule of it is set aside.
 
 ### Breaking: an `=` holds where both of its values are missing
 
@@ -12195,8 +12572,8 @@ What this changes for you:
 - A read of two relations one rule concludes no longer gives a row from the
   part of that rule that is set aside. A read of `d/a` alone gave no such value,
   and a read of `d/a` with `d/b` did, where nothing was stored under either.
-- Such a rule can still be written, and answers nothing. The commit will refuse
-  it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+- A commit writing such a rule is refused, with
+  [#1961](https://github.com/dialog-db/dialog-db/pull/1961).
 - `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
   `Result` of one: a body that does not compile under the concept read is no
   shortcut, and no error. `Exact` has a new field, `source`, the identities its
@@ -13248,8 +13625,13 @@ the new rule made it.
 What this changes for you:
 
 - With `best.y` derived from `best.x` unless `r/c`, and `r/c` from `best.z`,
-  saving a rule that derives any entry of `best` from `r/c` sets that rule
-  aside. The rule for `best.y` stays and answers. It was set aside before.
+  a rule that derives any entry of `best` from `r/c` took the rule for `best.y`
+  out of force. That one stays and answers, and the new one stands beside it,
+  with [#2636](https://github.com/dialog-db/dialog-db/pull/2636).
+- A rule that does close a loop with them, as one that derives `best.z` from
+  `best.y`, is refused where it is saved
+  ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)), and set aside
+  where a peer wrote it.
 - The same goes for rules that read the greatest or least value of an entry,
   and for rules that type a relation of their cycle twice.
 - Rules of one commit have no order between them. Which of them goes follows
@@ -25948,6 +26330,11 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
+  has another form. A space that is migrated already is left as it is.
+- **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
+  nothing a device keeps for itself, has another form, and nothing is
+  rewritten. What the migration puts right it writes as it writes the rest.
 - A rule with one fact of several relations under `unless`
   ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
   the spelling, so no released replica holds one, and nothing is rewritten. A
@@ -26342,6 +26729,883 @@ and names the rule.
   in its own cycle stays installed and is evaluated again once the cycle
   it closed is gone. Replicas on releases either side of this one can
   answer a query over such a cycle differently.
+
+## 0.5.1 (2026-12-28)
+
+### Read this before you upgrade
+
+**Upgrade every replica of a space.** 0.5.0 can lose facts when replicas sync,
+and can bring back facts that were retracted. A replica still on 0.5.0 goes on
+doing so, and passes the result on to the replicas that pull from it, upgraded
+or not. 0.5.0 and 0.5.1 read each other's folders and sync with each other, so
+you can upgrade one at a time. An app that updates itself has nothing to run
+first: 0.5.1 opens a folder 0.5.0 wrote as it is. One exception: if the folder
+was moved or copied, open it with 0.5.1 before 0.5.0 opens it there, since
+0.5.0 gives its spaces a new identity.
+
+**The upgrade repairs nothing.** A fact already lost does not come back, also
+not by pulling from a replica that still has it: assert it again. A fact that
+came back stays until it is retracted again.
+
+#### Nothing is lost any more when
+
+- replicas sync after a fact was written again, retracted, or replaced on one
+  of them;
+- you retract one of several values that one commit wrote;
+- your program saves a dictionary's entry that a rule also gives a value (a
+  save an effect makes can still be left out);
+- a backup is used on a second machine beside the original: the sync of the
+  second is refused, with what to do, where it dropped commits.
+
+#### An app opens where it did not
+
+- Two first starts at the same moment make one key and one home.
+- A peer's folder that was moved, copied or restored elsewhere opens with its
+  spaces.
+
+#### One bad rule or record no longer stops the rest
+
+- A rule this release cannot use, one with a field that is always absent, and
+  one that tests for what it concludes itself are set aside. Everything else
+  answers.
+- A rule that doubles its own text without end fails its own read and no
+  longer ends the process. A rule that joins a text to itself some thirty
+  times in its body still can, as in 0.5.0 (#1375).
+- A delegation that cannot be read is skipped, and a refusal comes quickly
+  however many there are.
+
+#### Answers that were wrong or missing
+
+- `starts-with` finds every match.
+- Writing the number an attribute already has changes nothing, whether it was
+  written as `1` or `1.0`.
+- A read after a write that was reported landed finds it, also when several
+  callers write at once.
+- An export with long bytes in it can be read back whole.
+
+#### Also
+
+- A signing key on disk can no longer be read by other users of the machine,
+  except where its directory is shared. **If you run dialog as a service** and
+  root made its key, the service gets "Permission denied" once root has opened
+  the key with this release: give the file to the service's user (`chown`).
+- In a browser, large values left unread no longer stop the sync.
+- A space that has moved to 0.6 is refused with `NewerFormat` on pull and on
+  push. The device goes on reading and writing what it has, and its edits
+  reach the others once it is upgraded. An app has to handle that error to ask
+  its user to update.
+
+#### What to look out for
+
+- **Do not rely on a durable layer of your own before 0.6.** On 0.5, one that
+  two or more replicas write into can lose facts for good when one takes
+  changes with a plain pull, when a sync gives up or fails halfway (#2207), or
+  when a commit into it lands while a sync runs (#2284): the committed fact or
+  earlier ones, also those another replica wrote. The last is much rarer than
+  with 0.5.0: 31 of 2,500 random runs of three replicas, where it was 401 of
+  the same 2,500.
+- When one commit wrote two values of an attribute, and a later write replaces
+  one of them, a merge can still take out both (#1419). Written in two
+  commits, both are safe.
+- A live query over a rule that reads a relation under `max:` or `min:` and
+  joins another premise by that value can keep a row of the former greatest or
+  least value, until something else about it changes. A fresh read is right
+  (#2214).
+- An effect that runs again on another replica when a fact is pulled can still
+  undo an edit of what it wrote (#2164). The cure is in 0.6.
+- A branch that a program opened twice before its remote was connected cannot
+  read what a later pull brought until it is opened again or the program
+  restarts; nothing is lost (#2269). Tonk does not do this on an ordinary
+  path.
+- A third peer that takes the commits of two copies of one folder from two
+  different remotes can still take the one's for the other's (#1832).
+- Somebody who may write to your space can falsely claim to have seen commits
+  of yours. Your pull is then refused until the claim is taken back.
+
+#### What changes for a program that only reads and writes facts
+
+Four entries of the changelog say Breaking. Such a program can notice two:
+
+- **#1810**, if its folder is moved or copied, or a space's files are gone.
+  Opening a recorded space whose files are nowhere answers
+  `StorageError::Missing`; before, it could make an empty space under that
+  name. A copy of a folder opens the spaces in the copy, where it opened the
+  original's.
+- **#1832**, if two copies of one folder both write and sync: a pull that
+  dropped commits before is refused with `WriterRacedItself`.
+
+It does not notice #1681, unless it makes spaces or keys with `create` in
+several processes at once (`AlreadyExists`) or has a storage provider of its
+own, nor #1843, unless it stores rules.
+
+#### If you build on the Rust crates
+
+- `Revision` has a new field, `format`: add `format: Fields::default()`, or
+  use `Revision::new`. `Revision::advance` and `Revision::merge` return a
+  `Result`.
+- An exhaustive `match` needs new arms: `StorageError::Missing`, and those of
+  `HistoryError`, `DialogCorpusError` and `ResolveError`.
+- Where you take `StorageError::NotFound` to mean "not on this device", take
+  `StorageError::Missing` too.
+- A storage provider of your own has to answer the new effect
+  `credential::Create`, whose error is `CreateError`.
+- `DeductiveRule::covering` returns an `Option`.
+- `dialog_repository::Cache::apply` is no longer public (#1387). `Cache`, and
+  `dialog_query`'s `Exact`, each have a new public field.
+
+### A delegation this replica cannot read costs itself and no other
+
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
+
+A peer, or a newer release, can store a fact on a delegation that this replica
+cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
+DID. `Delegations::prove` stopped at the first one it met, though another grant
+proved the claim. It also followed every way through the delegations, so that 64
+sound ones could hold up a refusal for half a minute.
+
+What this changes for you:
+
+- `prove` skips such a delegation as a whole and goes on. With no other grant it
+  answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
+- `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
+  certificate behind one.
+- `prove` reads the `dialog.ucan/*` facts of a delegation and nothing else on its
+  entity, and fetches no value too large for its key. Such a value costs no round
+  trip, whether a remote holds it or not.
+- `prove` expands each audience once, the shortest chains first. The verdict is
+  the same. Where several chains prove a claim, the one it returns can be
+  another than before, and with it the time the proof holds for.
+- `prove` looks up all grantors that are as many links away together. A cold
+  proof with up to 16 grantors takes about the round trips of its links alone:
+  with eight grantors and chains of four links 14, where it took 44. It asks for
+  more at once: at most 16 audiences and the facts of 16 delegations, then 16
+  envelopes.
+- A store that does not answer for the tree is an error, as before.
+
+Why: what one peer writes may not take the grants of a holder away, or the time to
+prove them.
+
+### A read after a write that landed finds it, also when writers race
+
+[#1673](https://github.com/dialog-db/dialog-db/pull/1673), for [#1387](https://github.com/dialog-db/dialog-db/issues/1387).
+
+A cell, a
+branch's head among them, keeps what its store last answered. The store can
+answer the requests callers make at the same time in another order than it
+applied them, and the last answer was kept: that of an older write could
+put an older head back over a newer one.
+
+What this changes for you:
+
+- A branch or a stack that callers write through at the same time stands
+  at the newest head they published. Until its next write or refresh it
+  could stand at an older one, and a read then missed a write that had
+  reported it landed. Nothing was lost from the store.
+- A durable layer of the stack, and the revision of the primary that
+  `session:` records, follow the newest head in the same way.
+
+Why: a write that reports it landed is there for the next read.
+
+### A browser's requests to an access service go on while large blobs lie unread
+
+[#1555](https://github.com/dialog-db/dialog-db/pull/1555), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
+
+In a browser, over HTTP/1.1, six blobs of about 2.5 MB or more opened from an
+access service and not read stopped every other request to it: a cell read or
+published and a block stored each failed after 30 seconds, for as long as the
+blobs lay unread. The body of a read is read on now whether or not anybody
+waits for it, as a read from S3 is.
+
+What this changes for you:
+
+- A push, a publish or a read beside blobs left open is answered.
+- The bodies are held in memory until they are read. 16 MB may lie unread, or
+  sixteen reads have no answer yet, over all S3 and access-service reads of a
+  thread, before another read is sent only once its reader waits for it.
+- Natively nothing changes.
+
+Why: a reader that is away must not stop the ones that are there.
+
+### A signing key on disk is not readable by other users of the machine
+
+[#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
+
+On Linux and macOS a signing key and a site secret were written with the
+permissions the process's umask leaves, which with the usual one lets every
+user of the machine read them. They are now made for their owner alone, and
+one that everyone may read is narrowed when it is opened.
+
+What this changes for you:
+
+- Another user can no longer read a key or a site secret, unless they are in a
+  group that may write to a directory above it: a directory shared on purpose
+  keeps working. The file is given to that group where it is of another.
+- A file everyone may read is left so below a directory everyone may write to,
+  and below directories of two groups, since it cannot be told who shares it. A
+  shared directory without the setgid bit, used under umask 002, is such a
+  case.
+- A program that opens these files as another user needs to share a directory
+  so, or to be given the right by hand. One case is a key that root made when
+  something was installed, for a service that runs as a user of its own: once
+  root has opened it with this release the service gets "Permission denied",
+  until it owns the file (`chown`). A file that everyone may not read keeps the
+  permissions it has.
+- Whoever could read a key before may have it still. On a machine others use,
+  consider making a new one.
+
+Why: a key is who its holder is, and nobody chose to share it.
+
+#### Compatibility and migration
+
+- What the files hold is unchanged, and an earlier release opens them as the
+  same user. A key it left readable by everyone is narrowed the first time its
+  owner opens it with this one; there is nothing to run.
+
+### A rule that doubles its own text without end fails its read, not the process
+
+For [#1375](https://github.com/dialog-db/dialog-db/issues/1375).
+
+A rule that joins the text it concludes to itself doubles it in each round. A
+read of what it concludes took all the memory there was, and the process ended.
+One such rule from a peer was enough. The read now ends with an error,
+`FixpointDivergence`, as that of a rule that counts without end does, and reads
+of everything else answer.
+
+What this changes for you:
+
+- What the rules of one recursion make with `text/concatenate` is held to
+  32 MiB for each read (`MAX_TEXT`). Text a rule only passes on is not
+  counted. A read that made more than that and ended before now fails.
+- A read of what such a rule concludes fails until the rule is retracted.
+- Only a rule that reads the text it concludes is held. A read can still
+  take all the memory there is, and end the process, where one rule joins a
+  text to itself some thirty times in its body, or where each rule of a chain
+  doubles the text of the one before it. Both are as in 0.5.0.
+
+Why: a rule a peer wrote must not stop a working replica.
+
+### Breaking: a rule that tests for what it concludes stops no read
+
+[#1868](https://github.com/dialog-db/dialog-db/pull/1868), for [#1843](https://github.com/dialog-db/dialog-db/issues/1843).
+
+A rule that concludes `d/a` unless `{d/a, s/b}` holds tests for what it
+concludes itself. It was accepted, and from then on every read of `d/a`, and
+every read of `dialog.rule/quarantined`, failed with "negates its own
+conclusion". One such rule from a peer was enough. It is now set aside and
+reported like any other rule on a cycle, and the rest answers.
+
+What this changes for you:
+
+- Reads of a relation such a rule concludes answer what is stored and what the
+  other rules conclude. The rule is listed under `dialog.rule/quarantined`.
+- A rule that concludes `d/a` and `d/b` and tests for `d/a` alone goes on
+  concluding `d/b`. Before, reads of both failed.
+- A read of two relations one rule concludes no longer gives a row from the
+  part of that rule that is set aside. A read of `d/a` alone gave no such value,
+  and a read of `d/a` with `d/b` did, where nothing was stored under either.
+- Such a rule can still be written, and answers nothing. The commit will refuse
+  it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+- `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
+  `Result` of one: a body that does not compile under the concept read is no
+  shortcut, and no error. `Exact` has a new field, `source`, the rules it
+  stands for.
+
+Why: a rule a peer wrote must not stop a working replica from reading.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A replica that holds such a rule reads again
+  once it is upgraded, with nothing to run. Release 0.5.0 fails the same reads
+  while it holds the rule; retracting the rule cures it there.
+
+### Bytes of any length go through text and CSV
+
+For [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+
+Bytes are written as text in base58. What was written could be read back up to
+132 bytes only: a longer value in a CSV file, the body of a rule among them,
+was refused as `InvalidBase58Length`, and an import went on without it.
+
+What this changes for you:
+
+- `CsvImporter` and `Value::from_str` read bytes and records of any length. The
+  text is the same as before, so a file written by an earlier release is read
+  whole.
+- `Branch::import` leaves out the revisions an export holds (`dialog.db/revision`):
+  the copy has a history of its own. They stayed out before because they could
+  not be read. A `CsvImporter` used by itself now gives them.
+- Writing and reading a value of 1 MB takes about a second each. Writing one
+  took minutes.
+- `dialog_corpus::base58btc` is what reads and writes them.
+
+Why: an export is a backup, and it held what no import could read.
+
+### A dictionary's entry written again over a rule's value is kept
+
+[#2198](https://github.com/dialog-db/dialog-db/pull/2198), for [#1285](https://github.com/dialog-db/dialog-db/issues/1285).
+
+A program saved a value to an entry of a dictionary or a list, a rule then
+concluded a newer value for the same entry, and the program saved its first
+value once more. The commit reported success and wrote nothing, so a read went
+on answering the rule's value. The commit now looks for the rules that
+conclude the whole collection, and writes the value again where one of them
+stands over it.
+
+What this changes for you:
+
+- What you save to an entry is what a read answers next, as for any other
+  attribute.
+- A rule that cannot be evaluated, one that never ends for instance, does not
+  block a save of an entry it concludes.
+- A save made by an inductive rule is as before: it can still be left out
+  where the store holds the same value beneath a newer one.
+
+Why: a rule over a collection is filed under the collection, and the commit
+asked only under the entry's own name.
+
+### Breaking: a pull between two copies of one folder is refused at any edition
+
+Takes the first part of [#1847](https://github.com/dialog-db/dialog-db/pull/1847), for [#1832](https://github.com/dialog-db/dialog-db/issues/1832).
+
+Two copies of one peer's folder, a backup restored on a second machine and its
+original, say, write with one key, so they give commits of their own the same
+versions. A pull between them was refused only where both stood at one version.
+Otherwise each took the other's commits for its own, and the commits of the
+copy that had fewer were lost on both and on the remote, while every pull and
+push answered that it had succeeded. A pull now compares the commits both claim
+to have, and refuses when they are not the same.
+
+What this changes for you:
+
+- A pull that would have lost commits this way answers
+  `PullError::WriterRacedItself`, and changes nothing. Its two heads may be of
+  different versions now, and `theirs` may be the head of another writer that
+  merged the other copy's commits.
+- To go on, use one of the two copies, and start the other as a new peer. Read
+  what the other wrote since they parted, and write that again.
+- A backup that has written nothing since it was made is no second writer: it
+  pulls and goes on.
+- A pull or push that is not refused takes no round trip more.
+- Somebody who may write to the space can falsely claim to have seen commits of
+  yours, and your pull is then refused until that claim is taken back. On 0.5.0
+  such a claim is not refused, and can drop commits you have not pushed.
+- Not covered: a third peer that takes the commits of the two copies from two
+  different remotes. As before, it can take the one's for the other's.
+
+Why: a pull that cannot keep what both sides wrote has to say so.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A copy that still runs 0.5.0 goes on losing
+  commits as before, so upgrade both. Commits lost already do not come back.
+
+### Breaking: a peer whose directory was moved or copied opens its own spaces
+
+[#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
+
+A peer records each of its spaces with the full path it is stored at. It now
+looks for a recorded space in its own base directory first, takes it from there
+when it is the repository recorded, and looks in the recorded place otherwise.
+
+What this changes for you:
+
+- A peer whose directory was moved, or restored elsewhere, opens its spaces
+  with the identity and the facts they had. They were not found.
+- A copy of a peer's directory opens the spaces in the copy. It opened those of
+  the original while that was there, and wrote into them.
+- A copy's space that lacks its key file, as a backup that skips keys leaves
+  it, is refused, `StorageError::Missing`, and so is anything else under that
+  name in the base directory that names no repository. It was taken for absent,
+  and the original opened in its stead.
+- A copy and its original have one key, so they are one replica. Where both
+  write and sync, the pull or push of the second is refused,
+  `WriterRacedItself` or `NonFastForward`, and what each wrote stays where it
+  is ([#1832](https://github.com/dialog-db/dialog-db/issues/1832)). To work on in
+  two places, make a second replica that syncs with the first.
+- `open` on a name creates a space only when nothing is known of the name. When
+  the repository recorded under it is nowhere, it answers the new
+  `StorageError::Missing`, and when its identity does not read, the error of
+  that. It created an empty space under the name where it could. The error says
+  where the space is recorded: look there first, and where something else stands
+  in the base directory under its name, move that away. To replace a space that
+  is lost, call `create`, which gives its name to a new one.
+- Code that takes `StorageError::NotFound` from loading a space by its name or
+  its DID to mean "not on this device" has to take `Missing` as well: a space
+  this peer has a record of, and whose storage was deleted, now answers that.
+  The compiler points it out only where a `match` names every variant. Loading
+  from a `Location` answers `NotFound` as before.
+
+Why: a space's identity is what its remotes and its grants are bound to. A new
+one in its place answers from the device and never syncs with the others again.
+
+#### Compatibility and migration
+
+- Nothing stored changes its form, and there is nothing to run. The record of a
+  space found in the base directory is written anew with the path it has there.
+- 0.5.0 gives each space of a moved directory a new identity when it opens it.
+  Such a replica is not repaired: open a moved directory with this release
+  first.
+
+### Breaking: two first starts at once end with one key and one home
+
+[#1726](https://github.com/dialog-db/dialog-db/pull/1726), for [#1681](https://github.com/dialog-db/dialog-db/issues/1681).
+
+Two processes, or two tabs, that opened an app for the first time at the same
+moment each made a key under one name, and the later one replaced the
+earlier. The home space was made the same way, so it could end up belonging
+to the key that was lost, and the app never opened again. A create now looks
+and saves in one step that fails where something is kept: a hard link on the
+filesystem, one transaction in IndexedDB, one lock in memory. The start that
+comes second goes on with the key and the space of the first.
+
+In a browser, one of two tabs that opened an app for the first time together
+could also fail to open, with "VersionError: The requested version (2) is less
+than the existing version (3)", until it was loaded again. Both open now.
+
+What this changes for you:
+
+- `OpenCredential::open`, a peer's first start and `Repository::open` that run
+  in several processes or tabs at once never make two identities. An open of
+  a repository can still be refused, as before, while another process writes
+  the same branch; opening it again works.
+- A `create` of a key or a space answers `AlreadyExists` where another
+  process was quicker. `storage::Create` also answers it for a space on disk
+  that this process had not loaded; before, it silently replaced the space's
+  identity. Where that identity cannot be read, the error says why.
+- There is a new effect, `credential::Create<Credential>`, with an error of
+  its own, `credential::CreateError`. A storage provider of your own has to
+  implement the effect to serve as a space. `CredentialError` has the variants
+  it had, so a `match` over all of them goes on compiling.
+- A file that is being written has a random name beside its target until it is
+  whole, `<name>.<16 hex digits>.tmp`, where it was named by process id. On a
+  filesystem without hard links a directory of keys also holds an empty
+  `.create.lock`, which may stay.
+
+Why: a load followed by a save that replaces leaves a gap between the two,
+and a first start is when two processes most easily meet in it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes its shape, and there is nothing to run.
+  Both releases read what the other writes.
+- A tab of 0.5 and a tab of this release can be open on one app together,
+  whichever opened first: both are one peer and read what the other writes.
+- Only a first start of 0.5 at the same moment as a first start of this
+  release can still replace the key this one made, since 0.5 saves as it
+  always did. An app that was opened before is not at risk.
+- An app that already fails to open with "is …, not the home …" is not
+  repaired: the key its home belongs to is gone, and what only that home
+  holds can no longer be written to as its peer. Move the directory aside, or
+  delete its databases in a browser, and start anew.
+
+### A value prefix holding a zero byte finds the strings beginning with it
+
+[#999](https://github.com/dialog-db/dialog-db/pull/999).
+
+A selector or query
+constraining a string value by a prefix that holds a zero byte, such as
+`A\0`, now returns the strings beginning with it. It used to return none
+of them, and to return a string the prefix extends: over `A`, `A\0` and
+`A\0b`, the prefix `A\0` found only `A`, and `A\0b` found nothing.
+
+What this changes for you:
+
+- `is_starting_with` with a prefix holding `\0` returns the strings that
+  begin with it, and no others. A prefix without a zero byte returns what
+  it did.
+- Nothing stored changes, and no signature moves.
+
+Why: a key holds a string with each zero byte escaped as `00 FF`, and the
+scan bounded its range and matched each entry with the prefix's raw
+bytes. The raw `A 00` sorts below the stored `A 00 FF`, so the strings
+beginning with `A\0` lay above the range's upper edge, and `A 00` is the
+whole encoding of `A`, so `A` matched.
+
+### A value prefix on a named attribute finds every match
+
+[#995](https://github.com/dialog-db/dialog-db/pull/995).
+
+A selector that names an attribute and constrains the value by a string
+prefix, such as `person/name` beginning with `Al`, now returns every value of
+that attribute with the prefix. It used to miss the value equal to the
+prefix and every value whose next byte sorts below the attribute's first: over
+`Al`, `Alice` and `Alzbeta` it returned only `Alzbeta`.
+
+What this changes for you:
+
+- A query or a `Selector` with `the` set and `is_starting_with` returns
+  rows it used to drop. A prefix with no attribute named was not affected.
+- Nothing stored changes, and no signature moves.
+
+Why: the scan's lower edge wrote the attribute after the prefix, which is
+an unterminated fragment of the value, so the edge sorted above values it
+should have included and the scan began past them.
+
+### A pull does not bring back a fact that was retracted elsewhere
+
+[#1033](https://github.com/dialog-db/dialog-db/pull/1033).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. The scan of a tree that is
+being edited skipped those buffers. A pull that merges two long divergences
+looks for the facts a retraction takes out with that scan, in the tree it is
+putting together. A fact whose write still waited there was not found, and it
+stood again on the replica that pulled, although the retraction had arrived.
+
+What this changes for you:
+
+- A pull takes out every fact that a retraction it brings covers.
+- `TransientTree::stream_range` returns what `get` and
+  `PersistentTree::stream_range` return. It also finds keys stored below the
+  leftmost separator of a tree, as `HitchhikerTree::stream_range` now does.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still brings such a
+  fact back when it pulls.
+- A fact that is already back stays: retract it again.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+
+### Retracting one value leaves the other values its commit wrote
+
+[#1455](https://github.com/dialog-db/dialog-db/pull/1455), for
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still loses the
+  other value, and passes the loss on to replicas that are upgraded.
+- Replacing a value is not covered. When one commit wrote two values of an
+  attribute that both stand and a cardinality one write then replaces one of
+  them, a merge can still take out both. The record of a replacement does not
+  say which value it replaced. Written in two commits, both are safe.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
+- `BufferedBatch::amend_carrying` is `amend_reusing` told what the batches that
+  wrote the version replaced, from the new `BufferedBatch::take_replaced`. Use
+  it to amend a commit whose replacements may not last. A transaction does this
+  for its `amend()`.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for a hundred: they are settled together,
+  up to 256 at once.
+- A value already lost does not come back: assert it again.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten: the
+  retraction a commit now adds is one like any other, which 0.5.0 reads. The
+  retractions already stored are read the new way too.
+- A commit of 0.5.0 that replaced a value and took the new one out again has no
+  such retraction. When one earlier commit had written both values, the
+  replaced one can come back: retract it again.
+
+### Writing the number an attribute already answers with changes nothing, whatever other number stands beside it
+
+[#1444](https://github.com/dialog-db/dialog-db/pull/1444), for
+[#1426](https://github.com/dialog-db/dialog-db/issues/1426).
+
+An attribute that keeps its last value can hold several claims at once, such
+as a `4` and a `4.3` two replicas wrote. A read answers with one of them, and
+writing the value it answers with is meant to do nothing. The write looked
+for any claim that reads as the written number instead. With `4` as the
+answer it could pick the `4.3`, which a reader of whole numbers sees as 4
+too. It then retired the `4`, wrote it again, and gave it the version of the
+`4.3`.
+
+What this changes for you:
+
+- Such a write commits nothing in the primary and in durable layers.
+- A write that does change the attribute no longer copies the version of
+  another number that reads as the written one. Two values that share a
+  version can be taken for each other when replicas merge, and one of them
+  lost. Upgrade every replica of a space.
+
+Why: what a write replaces has to be the claim a read answers with.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten. A
+  number that was given another's version before keeps it until it is replaced
+  or retracted.
+
+### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
+
+[#1442](https://github.com/dialog-db/dialog-db/pull/1442), for
+[#1431](https://github.com/dialog-db/dialog-db/issues/1431).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. A young branch therefore
+stores one entry, the first fact it ever wrote, and holds the rest in the
+buffer. A pull that took over a retraction of that first fact deleted the
+entry, and the buffer above it was dropped with it: facts nobody had
+retracted, the replica's own among them, and their history. It took a pull
+between two sides that had each made eight commits or more since they last
+met, by the side that had made more.
+
+What this changes for you:
+
+- A deletion inside the tree moves the writes buffered over what it empties
+  to where they still belong, so a pull loses none of them.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still loses facts
+  when it pulls, also when it pulls from an upgraded one, and a replica that
+  then pulls from it takes the loss over, upgraded or not.
+- Facts already lost do not come back, nor by pulling a replica that still
+  has them: the damaged replica counts them as seen. Assert them again.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  0.5.0 reads what this release writes, and there is nothing to run.
+
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value, where an attribute keeps all its
+values, is one entry that holds both writes. A merge took an entry the other
+side had changed as one it had removed, and passed on only the writes the
+receiver had not seen. A write both sides held was dropped that way, and a
+later merge could drop the fact, on every replica and for good. Two replicas
+and one remote were enough. Saving a record writes its many-valued fields
+again, changed or not, and installing a rule again writes all of its facts,
+so either could be lost whole. The value of an attribute that keeps the last
+one was lost the same way when two replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of a
+fact, each covering some of its writes, the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- **Upgrade every replica of a space.** A replica on 0.5.0 can still lose a
+  fact, or bring a retracted one back, when it pulls, and the replicas that
+  then pull from it take that over, upgraded or not.
+- Facts already lost do not come back: assert them again. A retracted fact
+  that stayed is there until it is retracted again.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  0.5.0 reads what this release writes, and there is nothing to run.
+
+### In a browser, a read of a large object goes on when nobody waits for it
+
+[#1405](https://github.com/dialog-db/dialog-db/pull/1405), for
+[#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+- Nothing a replica stores or syncs changes.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
+
+### A select of an attribute that names one variable twice answers where the two agree
+
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), ported to 0.5,
+which fixes [#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+
+A select of an attribute whose terms name one variable twice, such as
+`AttributeQuery` over `p/b` with the subject and the value both `this`,
+failed on the first fact whose terms differ. One such fact, a peer's
+included, failed the whole select. Now it is no row.
+
+What this changes for you:
+
+- Such a select answers the rows whose terms agree, where it failed with
+  `EvaluationError::Assignment`. This holds for either cardinality.
+- Under cardinality one the value elected is the one compared: a subject
+  whose agreeing value was superseded answers nothing.
+- A concept read that names one variable twice, in a select, a stored rule or
+  an effect, already answered so, and is unchanged.
+
+Why: data must not break a working replica.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and nothing has to be run on upgrade.
+
+### A rule concluding a field that is always absent stops no read
+
+For [#1888](https://github.com/dialog-db/dialog-db/issues/1888).
+
+A rule may conclude an optional field that its body leaves absent in every row,
+as one read as a natural and as a boolean where either may be missing. The rule
+compiled and was stored, and then every read of a relation it concludes failed,
+on each replica that pulled it.
+
+What this changes for you:
+
+- Such a rule concludes its other fields, and nothing for that one. Every other
+  rule and fact of the relation answers.
+- No rule is refused that was taken.
+
+### A stored rule this release cannot use stops no read
+
+For [#1924](https://github.com/dialog-db/dialog-db/issues/1924).
+
+A rule a peer or another release stored, whose body does not decode or does not
+compile here, failed every read of the relations it concludes, live and after the
+store was opened again.
+
+What this changes for you:
+
+- Such a rule concludes nothing. Every other rule and fact answers, and the log
+  says which rule was ignored and why.
+- `Branch::upgrade_rules` lists it under `undecodable`, as before.
+- A rule with a blank where a constraint needs a value, `?a > _`, is refused as it
+  compiles, with `TypeError::BlankRequirement`. It compiled before, and then
+  failed every read ([#1903](https://github.com/dialog-db/dialog-db/issues/1903)).
+
+Why: no rule another replica stored may stop a read.
+
+### A sync keeps a layer that is written while it merges it
+
+[#2016](https://github.com/dialog-db/dialog-db/issues/2016).
+
+`Stack::sync` merges a `memory:<name>` layer that two replicas wrote, and points
+the primary at the merge. A commit into that layer that landed between the two
+left the primary with the revision of one and the tree of the other. The whole
+layer then read as empty, on this replica and on every one that synced after it.
+Now the sync writes the merged pointer only on the head it was made for, and
+merges the layer again where a commit moved it.
+
+What this changes for you:
+
+- Nothing to change: no signature moved.
+- A sync overtaken by commits more than `MAX_RERUNS` times in a row fails with
+  `SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch))`.
+- On 0.5, a durable layer of your own that two replicas write into can lose
+  facts for good when one takes changes with a plain pull, or when a sync gives
+  up or fails halfway. Do not rely on one before 0.6
+  ([#2207](https://github.com/dialog-db/dialog-db/issues/2207)).
+- Where two or more replicas write into one layer, a commit into it that
+  lands while a sync runs can still, seldom, lose facts: the committed one or
+  earlier ones, also those another replica wrote
+  ([#2284](https://github.com/dialog-db/dialog-db/issues/2284)).
+- A layer that already reads as empty for this is not repaired.
+
+Why: a commit that lands while a sync merges must not leave the whole layer
+empty.
+
+### A head states its format level, and a head at a level this release does not read is refused by its level
+
+A branch head (`Revision`) carries format fields, `Revision::format`:
+`code, length, value` integers, as a search-tree node's manifest
+carries its tree's settings. The one field is the format level, a
+number a reader compares against the highest level it reads. A release
+refuses a head at a higher level, or one carrying an odd field code it
+does not know, wherever it takes a head minted elsewhere: a pull
+(adopting, fast-forwarding or merging), observing a remote, and
+creating a branch at a revision. A push onto a remote verifies the
+remote's head through the same check (`Revision::verify`) before it
+acts on it. A branch whose head in local storage is at such a level, as
+a newer release writing the same storage leaves it, is refused when it
+is opened or refreshed, a commit does not build on such a head however
+its handle came to hold it, and a race merge that re-reads the head
+refuses it the same way: `Revision::readable`, the format check without
+the signature, which `verify` also runs.
+This release mints and reads level 0, which is what 0.5.0 wrote, so
+every head it mints carries no fields and is byte for byte what 0.5.0
+minted. A later release that writes what this one would misread mints a
+higher level, and this release then stops at its heads with a reason
+instead of reading them in part.
+
+What this changes for you:
+
+- New: `Revision::format` (`Fields`, empty for every head this release
+  mints), `Fields::level`, `READS_UP_TO` and `MINTS` (both 0). Building a
+  `Revision` by struct literal needs the new field; `Revision::new`,
+  `advance` and `merge` set it.
+- Changed: `Revision::advance` and `Revision::merge` return
+  `Result<Revision, HistoryError>`. Minting over a head this release does
+  not read (on either side of a merge) is refused with the error reading
+  it gives, instead of minting as if the head carried no fields; a pull
+  or commit that would do so is refused with it.
+- New: `Revision::readable()`. Opening a branch (`Branch::open`),
+  `Branch::refresh`, and a commit refuse an unreadable head with
+  `ResolveError::NewerFormat { level, reads_up_to }`,
+  `ResolveError::UnknownField { code }` or `ResolveError::MalformedHead`
+  (a commit with `CommitError::Resolve(..)` carrying it), and leave the
+  head as it was.
+- New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
+  `HistoryError::UnknownField { code }`, carried as the
+  `DialogCorpusError` variants of the same names (so a pull refuses with
+  `PullError::Fact(DialogCorpusError::NewerFormat { .. })`, observing a
+  remote with `ObserveRemoteBranchError::Fact(..)`). Fields that are not
+  canonical are refused as `HistoryError::InvalidReference`. Creating a
+  branch at such a revision is refused with `BranchError::Refused`,
+  reason "the revision is in a newer format than this release reads".
+  Matching these enums exhaustively needs the new arms.
+- A head is at the level of the head it was minted on, or the level the
+  release mints if that is higher, and a merge is at the higher of its
+  two sides. An unknown even field is read past and not carried. The
+  fields are covered by the head's signature when there are any, so
+  stripping, raising or lowering the level after signing fails
+  verification.
+- A head read back from a stack layer's in-tree revision record is at
+  level 0: the record does not carry the fields.
+
+Why: a newer release that writes something this one would misread needs
+a way to stop it before it reads, without rewriting stored trees. The
+level is a number compared, not a field recognized: the search tree's
+manifest shows a known field read whatever its value is a silent
+misreading, and names that only accumulate cannot say which releases
+read them.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing this release writes differs from
+  what 0.5.0 wrote: a head at level 0 serializes and signs as 0.5.0's
+  heads do, so 0.5.0 and this release sync as before.
+- 0.5.0 reads a head carrying fields as a head with a bad signature
+  (`InvalidSignature`), since the fields are signed and 0.5.0 does not
+  know them; this release refuses it by its level.
 
 ## 0.5.0 (2026-11-19)
 
