@@ -47,6 +47,29 @@ several forms touch after a tag, each gives the call one argument.
 
 **Why:** A library can give its users a short spelling for a value or a
 template without installing a reader on every device.
+### Breaking: a peer says by its error's type that a newer release wrote its state
+
+For [#2272](https://github.com/dialog-db/dialog-db/issues/2272).
+
+`PeerError::State` held a text, so an application could not tell a state branch
+that only an update reads from a store that cannot be read.
+
+What this changes for you:
+
+- `PeerError::State` holds the `ResolveError` that opening the state branch
+  gave. `ResolveError::NewerFormat` and `ResolveError::UnknownField` say that a
+  newer release wrote it: ask for an update of the application.
+- `PeerError::NoState` (new) is a peer that was given no state branch, which
+  was a `State` too.
+- `PeerError::Open` holds the `StorageError` of mounting the home.
+- Each is the `source()` of the `PeerError`, and the texts are as before.
+
+Why: a device a newer release has moved has to say "update", and its user reads
+"corrupt" where the application cannot tell the two apart.
+
+#### Compatibility and migration
+
+- Nothing stored changes.
 
 ### Who a person is across their devices is called a persona
 
