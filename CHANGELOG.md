@@ -7245,6 +7245,52 @@ What this changes for you:
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
 
+### An edit that was not sent before another device migrated is kept
+
+[#2681](https://github.com/dialog-db/dialog-db/pull/2681), for [#2657](https://github.com/dialog-db/dialog-db/issues/2657).
+
+The migration of a branch 0.5.0 wrote gives a concept or a rule a new name,
+and writes each fact that names one anew. That write was newer than an edit
+made before on a device that had not sent it, so a view that somebody had
+pointed elsewhere went back, and one that was taken away returned. The name
+and the comment of a rule that somebody had changed there were left at the
+entity the rule had before, where nobody reads them. Now a reference the
+migration wrote counts for the one it was written from, and the edit stands. So
+it is for a rule itself: one that was removed on 0.5.0, and that another device
+migrated before it knew, stays removed.
+
+What this changes for you:
+
+- Nothing to call where Dialog carries the reference. The device that has both,
+  the edit and what the other migrated, puts it right in its own migration. That
+  is one that pulls what another migrated and migrates then, or one that had
+  migrated and is told to again by `needs_migration`, since what it pulled came
+  from a device still on 0.5.0.
+- Such an edit is read by the name the thing has now, though it was made by the
+  earlier one. What names a rule by its earlier entity and was written on this
+  release stays as it was written. What names a concept so is still renamed by
+  the next migration that runs, whoever wrote it.
+- Two devices that each migrated before they met are not told to migrate again,
+  and there an edit can still be outvoted: pull before you migrate, and push
+  after ([#2676](https://github.com/dialog-db/dialog-db/issues/2676)).
+- Say the same `TransactionBatch::rename(old, new)` on every device: an edit of
+  what only another device renamed is not found.
+- `TransactionBatch::carries(from, to)` (new) is for an application that writes
+  a reference, or what is said of a thing, under its new name by itself. It
+  writes nothing, and says which facts were carried. Say it in each migration on
+  every device, also where nothing is left under `from`, and take the old fact
+  back and write the new one in one commit. A name may be carried to several,
+  and a pair said twice counts once. A wrong pair does no harm to a fact that
+  was not carried: only a commit that took a fact of `from` back and wrote the
+  same of `to` counts as carrying.
+- A rule removed on one device while the other renamed it is gone. The migration
+  lists it in `RulesUpgraded::uninstalled`.
+- Of two edits made before either device migrated the later one is read, as on
+  0.5.0. The device writes it again where it is, so it is newer than an edit
+  a third device sends after that.
+
+Why: a person chose the one and nobody chose the other.
+
 ### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
 
 [#2156](https://github.com/dialog-db/dialog-db/pull/2156), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
@@ -7331,6 +7377,8 @@ What this changes for you:
   device does not hold gains the same: it waited for them one by one.
 - `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
   0.5.0 answered them in every layer, this release in that one.
+- An edit that a person made on another device, and that was not sent before
+  this one migrated, stands: see the entry above.
 
 Why: a device is updated once, and everything that let old and new rules live
 side by side was paid for by every commit and every pull after it.
@@ -8461,6 +8509,43 @@ What this changes for you:
 
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
+
+### A branch is migrated and pushed as one step
+
+[#2707](https://github.com/dialog-db/dialog-db/pull/2707).
+`Branch::migrate().sync(download)` pulls, migrates the branch and pushes what
+the migration wrote. The branch goes forward only once its upstream took that.
+Where another device pushed first, the migration is dropped and made again over
+what that device pushed, so two devices that migrate at once do not each keep a
+copy of what the migration renames.
+
+```rust
+if branch.needs_migration(&env).await? {
+    branch.migrate().sync(Download::MinimalRanges).perform(&env).await?;
+}
+```
+
+What this changes for you:
+
+- An application whose devices sync a branch calls this in place of a pull,
+  `Branch::migrate` and a push. `Branch::migrate` alone does what it did.
+- An application that adds writes of its own begins the migration with
+  `Branch::migration().to_push()` and ends it with
+  `batch.migrate().push(&branch)`. Its writes land with the rest or not at all.
+  Where the push is refused, pull and begin again.
+- The call needs the upstream. A device without a connection stays as it is: it
+  reads, and its commits are refused with `CommitError::NeedsMigration` until it
+  is migrated. Hold what a person writes meanwhile, and make it again after.
+- Stopped at any point, the call can be made again. The branch is as it was, or
+  migrated and pushed.
+- One who may only read cannot migrate a space. Their branch stays in the earlier
+  form, which reads, until somebody who may write has migrated it.
+- A device that pulls a migrated head and has nothing of its own to migrate no
+  longer writes an empty commit.
+
+Why: a migration writes each fact that names a rule or a concept anew. Two
+devices that each did that held two copies, and an edit made to one was undone
+by the other's when they met (#2676).
 
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
@@ -25913,6 +25998,11 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
+  has another form. A space that is migrated already is left as it is.
+- **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
+  nothing a device keeps for itself, has another form, and nothing is
+  rewritten. What the migration puts right it writes as it writes the rest.
 - A rule with one fact of several relations under `unless`
   ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
   the spelling, so no released replica holds one, and nothing is rewritten. A

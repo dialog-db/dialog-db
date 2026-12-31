@@ -47,6 +47,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
     Alone, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
+use crate::repository::branch::migrate::{came_since, has_moved};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
@@ -78,7 +79,7 @@ use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::history::{
-    CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
+    CausalityCache, Context, ContextCache, Record, RecordCache, RevisionRecord, Version,
 };
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, WriteScope};
@@ -101,7 +102,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
@@ -243,8 +244,22 @@ pub struct TransactionBatch {
 pub(crate) struct Migrating {
     /// Whether this replica's rules last ran on the release before this one.
     pub(crate) needed: bool,
+    /// Whether the head it goes on from asks for a migration by itself, and not
+    /// only the mark of where this replica's rules last ran.
+    pub(crate) behind: bool,
+    /// Whether its links are minted on a line used once, so that they can be
+    /// pushed before the branch has them.
+    pub(crate) ahead: bool,
+    /// Where they did.
+    pub(crate) mark: Option<Revision>,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
+    /// The history of that, where a migration may have to settle it.
+    pub(crate) records: Vec<(Version, Record)>,
+    /// The writer this device is, where it minted the head, over what came:
+    /// then what it wrote before may be unknown to whoever wrote that. A head
+    /// it took as it came knows all of it.
+    pub(crate) merged: Option<Origin>,
     /// The rules that came since they did and that never ran here.
     pub(crate) unrun: Replacing,
     /// The cells the links wrote.
@@ -252,6 +267,9 @@ pub(crate) struct Migrating {
     /// What a concept or an attribute was called, and is now, as the
     /// application says.
     pub(crate) renamed: Vec<(Entity, Entity)>,
+    /// What the application writes under another name by itself: the name it
+    /// had, and the one it has now.
+    pub(crate) carries: BTreeSet<(Entity, Entity)>,
     /// What the next link runs the rules over.
     pub(crate) runs: Option<(Vec<Instruction>, Replacing)>,
     /// What was set aside as they ran: each rule, and why.
@@ -260,9 +278,11 @@ pub(crate) struct Migrating {
 
 impl TransactionBatch {
     /// A migration of `branch`, with nothing in it yet: `None` where the
-    /// branch has no head. No rule runs in its links.
+    /// branch has no head. No rule runs in its links, and they are minted on
+    /// `line`, or on the branch's own.
     pub(crate) async fn migrating<Env>(
         branch: &Branch,
+        line: Option<Entity>,
         env: &Env,
     ) -> Result<Option<Self>, CommitError>
     where
@@ -295,9 +315,26 @@ impl TransactionBatch {
             .beside(branch.induction_cell(), Some(&tip), env);
         let mark = mark.await?.map(|(mark, _)| mark);
         let needed = awaits_migration(branch, mark.as_ref(), &tip);
+        let behind = awaits_migration(branch, Some(&tip), &tip);
         let authority = Identify.perform(env).await?;
-        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
-        let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
+        let (own, origin) = branch.commit_identity(authority.profile(), &authority.did());
+        // The branch's writer, whatever line the links are minted on: it made
+        // the merge a pull left.
+        let merged = (tip.origin() == origin).then_some(origin);
+        let ahead = line.is_some();
+        let line = line.unwrap_or(own);
+        // Read beside what arrived, so that nothing waits for it alone.
+        let records = async {
+            match &mark {
+                Some(mark) if merged.is_some() || has_moved(mark) => {
+                    Box::pin(came_since(&branch.subject(), mark, &tip, erased(env))).await
+                }
+                _ => Ok(Vec::new()),
+            }
+        };
+        let nothing = Changes::new();
+        let arrived = arrivals(&view, reads, &nothing, true, env);
+        let (arrived, records) = try_join(arrived, records).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the
         // process ends before the mark says so.
@@ -343,6 +380,11 @@ impl TransactionBatch {
             declared: Vec::new(),
             migrating: Some(Box::new(Migrating {
                 needed,
+                behind,
+                ahead,
+                mark,
+                records,
+                merged,
                 arrived: arrived
                     .rows
                     .into_iter()
@@ -369,6 +411,11 @@ impl TransactionBatch {
             self.chain.push((version, record.as_ref().clone()));
             self.commits.push(0);
         }
+    }
+
+    /// Whether it publishes to `branch`, through this handle or another.
+    pub(crate) fn is_of(&self, branch: &Branch) -> bool {
+        self.cell.is(&branch.revision)
     }
 
     /// Whether anything is staged.
@@ -810,6 +857,26 @@ impl BatchPublish {
     where
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
     {
+        // Boxed: a commit's own future holds this one.
+        let (tip, _) = Box::pin(self.perform_if(None, env)).await?;
+        Ok(tip)
+    }
+
+    /// Publish as [`perform`](Self::perform) does, where `first` answers that
+    /// it is to go on: it is run once everything the head needs beside it is
+    /// written, so that whoever finds the chain's tip as a head, and be it in
+    /// another replica's hands, finds what is noted for it here. Where it
+    /// answers no, the chain is given up as one whose head was not won is.
+    /// Not asked for a chain that holds nothing. The answer is the tip, and
+    /// whether the branch is there.
+    pub(crate) async fn perform_if<Env>(
+        self,
+        first: Option<Untyped<'_, bool>>,
+        env: &Env,
+    ) -> Result<(Revision, bool), CommitError>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+    {
         let TransactionBatch {
             snapshot,
             head,
@@ -968,7 +1035,7 @@ impl BatchPublish {
             if let Some(stack) = &stack {
                 schedule(stack, false, wrote);
             }
-            return Ok(tip);
+            return Ok((tip, true));
         }
 
         // The head the chain built on, by the first parent of its first
@@ -996,6 +1063,11 @@ impl BatchPublish {
             owed.note(Alone::installing(alone.installed.clone()), env),
         )
         .await?;
+        if let Some(first) = first
+            && !first.await
+        {
+            return Ok((tip, false));
+        }
         let write = shown.wait(tip.clone(), Box::new(show));
         let mut write = Some(write);
         let answer = head
@@ -1035,7 +1107,7 @@ impl BatchPublish {
         owed.note(alone, env).await?;
         advance_watermark(&induction, &tip, base, env).await?;
         landed?;
-        Ok(tip)
+        Ok((tip, true))
     }
 }
 
