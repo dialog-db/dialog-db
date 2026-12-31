@@ -47,6 +47,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
     Alone, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
+use crate::repository::branch::migrate::{came_since, has_moved};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
@@ -78,7 +79,7 @@ use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::history::{
-    CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
+    CausalityCache, Context, ContextCache, Record, RecordCache, RevisionRecord, Version,
 };
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, WriteScope};
@@ -101,7 +102,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
@@ -247,6 +248,8 @@ pub(crate) struct Migrating {
     pub(crate) mark: Option<Revision>,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
+    /// The history of that, where a migration may have to settle it.
+    pub(crate) records: Vec<(Version, Record)>,
     /// The writer this device is, where it minted the head, over what came:
     /// then what it wrote before may be unknown to whoever wrote that. A head
     /// it took as it came knows all of it.
@@ -307,7 +310,18 @@ impl TransactionBatch {
         let authority = Identify.perform(env).await?;
         let (line, origin) = branch.commit_identity(authority.profile(), &authority.did());
         let merged = (tip.origin() == origin).then_some(origin);
-        let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
+        // Read beside what arrived, so that nothing waits for it alone.
+        let records = async {
+            match &mark {
+                Some(mark) if merged.is_some() || has_moved(mark) => {
+                    Box::pin(came_since(&branch.subject(), mark, &tip, erased(env))).await
+                }
+                _ => Ok(Vec::new()),
+            }
+        };
+        let nothing = Changes::new();
+        let arrived = arrivals(&view, reads, &nothing, true, env);
+        let (arrived, records) = try_join(arrived, records).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the
         // process ends before the mark says so.
@@ -354,6 +368,7 @@ impl TransactionBatch {
             migrating: Some(Box::new(Migrating {
                 needed,
                 mark,
+                records,
                 merged,
                 arrived: arrived
                     .rows

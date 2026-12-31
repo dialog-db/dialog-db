@@ -673,10 +673,7 @@ fn called(
     floats: &EarlierReads,
 ) -> impl Iterator<Item = (Entity, Entity)> {
     let now = concept.this();
-    let earlier = [
-        concept_identity_v0(concept),
-        concept_identity_v1_of(concept, floats),
-    ];
+    let earlier = called_before(concept, floats);
     let names = earlier.into_iter().map(move |was| (was, now.clone()));
     names.filter(|(was, now)| was != now)
 }
@@ -697,6 +694,51 @@ pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
         Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
         Read::Undecodable(why) => Some(Left::Undecodable(why)),
     }
+}
+
+/// What a stored body of an earlier release is here, for a reader that writes
+/// it anew rather than moving it on a branch.
+pub(crate) struct Anew {
+    /// The entity the rule has now.
+    pub(crate) rule: Entity,
+    /// Its body, as this release writes it.
+    pub(crate) body: Value,
+    /// The concept it concludes, and what earlier releases called that, where
+    /// it was something else.
+    pub(crate) concept: Entity,
+    pub(crate) called: Vec<Entity>,
+}
+
+/// The rule [`Branch::migrate`] makes of the body `bytes` stored under
+/// `entity`, or why it leaves that. Whether a commit takes the rule is for the
+/// caller to ask: the migration writes one that concludes where no rule may,
+/// and the branch sets it aside.
+pub(crate) fn anew(entity: &Entity, bytes: &[u8]) -> Result<Anew, Left> {
+    let read = match Decoded::read(bytes) {
+        Read::Rule(rule) => rule,
+        Read::Unmapped(unmapped) => return Err(Left::Unmapped(unmapped)),
+        Read::Undecodable(why) => return Err(Left::Undecodable(why)),
+    };
+    let rule = carry(entity, read, bytes)?.rule;
+    let concept = rule.conclusion().this();
+    let called = called_before(rule.conclusion(), &EarlierReads::of_head(bytes));
+    Ok(Anew {
+        rule: rule.identity(),
+        body: Value::Bytes(rule.encode()),
+        called: (called.into_iter())
+            .filter(|earlier| *earlier != concept)
+            .collect(),
+        concept,
+    })
+}
+
+/// What earlier releases named `concept`, the conclusion of a rule whose head
+/// read `reads` there.
+fn called_before(concept: &ConceptDescriptor, reads: &EarlierReads) -> [Entity; 2] {
+    [
+        concept_identity_v0(concept),
+        concept_identity_v1_of(concept, reads),
+    ]
 }
 
 /// Rename, in place, `term`, where it names a layer as `naming` says,
@@ -831,7 +873,8 @@ pub(super) async fn convert<Env: MigrateEnv>(
         match &batch.migrating {
             Some(held) => {
                 let mark = held.mark.as_ref();
-                strays(&branch, mark, &held.arrived, held.merged, env).await
+                let came = (&held.arrived[..], &held.records[..]);
+                strays(&branch, mark, came, held.merged, env).await
             }
             None => Ok(Strays::default()),
         }
@@ -1254,7 +1297,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
 /// The entity the keyword is that `name`, a rule's `dialog.rule/name`,
 /// spells: `None` where it is no symbol, or one no keyword spells, which a
 /// peer alone wrote.
-fn keyword(name: &Value) -> Option<Value> {
+pub(crate) fn keyword(name: &Value) -> Option<Value> {
     let Value::Symbol(name) = name else {
         return None;
     };

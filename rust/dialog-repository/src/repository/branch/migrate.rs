@@ -118,7 +118,7 @@ use crate::{
 
 mod carried;
 use carried::{Held, Names, held, settle, wrote_before};
-pub(super) use carried::{Strays, strays};
+pub(super) use carried::{Strays, came_since, has_moved, strays};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -1010,9 +1010,9 @@ async fn carry_names<Env: MigrateEnv>(
     env: &Env,
 ) -> Result<TransactionBatch, CommitError> {
     let view = batch.staged_view().clone();
-    let (mark, arrived) = match &batch.migrating {
-        Some(held) => (held.mark.as_ref(), &held.arrived[..]),
-        None => (None, &[][..]),
+    let (mark, arrived, records) = match &batch.migrating {
+        Some(held) => (held.mark.as_ref(), &held.arrived[..], &held.records[..]),
+        None => (None, &[][..], &[][..]),
     };
     let mut known = Names::default();
     let moved = moved.iter().map(|(from, to)| (from, to));
@@ -1024,7 +1024,7 @@ async fn carry_names<Env: MigrateEnv>(
         known.carry(from, to);
     }
     let before = wrote_before(mark, arrived);
-    let settled = Box::pin(settle(&view, mark, arrived, &known, env));
+    let settled = Box::pin(settle(&view, mark, (arrived, records), &known, env));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
             .claims()
