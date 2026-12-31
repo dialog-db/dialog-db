@@ -28,7 +28,7 @@ fn is_resolver(item: &Syntax) -> bool {
 
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
 /// `syntax-expand`, `syntax-analyze`).
-fn asks_supplied(items: &[Syntax]) -> bool {
+pub(crate) fn asks_supplied(items: &[Syntax]) -> bool {
     items.iter().any(|item| {
         asks_stored(item)
             || formula_parts(item)
@@ -220,6 +220,10 @@ fn members(items: &[Syntax]) -> (Vec<Member>, Vec<Refusal>) {
     let mut members = Vec::new();
     let mut unread = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        // What a select says an answer is, is no premise.
+        if index == 0 && super::is_composite(item) {
+            continue;
+        }
         let at = vec![Segment::Item(index)];
         if is_fact(item) {
             match super::read::split(item, &at) {
@@ -264,7 +268,8 @@ fn lowered(
         )
             .into());
     };
-    if !is_fact(&first) && !is_resolver(&first) {
+    let answered = super::answer::head(tree).is_some();
+    if !answered && !is_fact(&first) && !is_resolver(&first) {
         // A premise that is no fact shows nothing; any other form is none, and
         // so is a pick that says what a fact does not.
         let pick = |name: &str| super::primitive::Selector::of(name).is_some();
@@ -293,7 +298,9 @@ fn lowered(
     // rule holding a supplied formula), so an undeclared single-relation
     // fact head `(?c :cell/form {:at ?n …})` projects the row from what
     // the premises bind.
-    let mut projected = if asks_supplied(&operand.items[1..])
+    let mut projected = if answered {
+        super::answer::row(tree, asks_supplied(&operand.items[1..]))
+    } else if asks_supplied(&operand.items[1..])
         && let Some((Some(subject), relation, mut value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()

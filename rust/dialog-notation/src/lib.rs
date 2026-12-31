@@ -378,6 +378,7 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
@@ -1084,6 +1085,13 @@ pub enum Error {
         }
     )]
     Unshown(String, Option<String>),
+    /// A `select` of a fact with conditions after it, the fact as written,
+    /// and the select that says what each answer is in its place.
+    #[error(
+        "a fact stands alone in a select, `(select {0})`, and shows the facts it matches. With \
+         conditions after it, say first what each answer is: `{1}`"
+    )]
+    Conditioned(String, String),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]

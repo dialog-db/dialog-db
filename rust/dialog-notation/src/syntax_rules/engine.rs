@@ -2881,12 +2881,12 @@ impl Rules {
                 .and_then(|(_, around)| phase::node_at(form, around));
             return match path {
                 [Segment::Item(0), ..] => Err(
-                    "it is the pattern the select answers by, or a part of it, where one form \
+                    "it is what the select answers, or a part of it, where one form \
                      stands"
                         .into(),
                 ),
-                [Segment::Item(_)] if phase::fold::folds_rows(form) => Err(
-                    "the select around it gathers its rows in its pattern, which would be over \
+                [Segment::Item(_)] if phase::answer::gathers(form) => Err(
+                    "the select around it gathers its rows in its head, which would be over \
                      the rows of each expansion apart"
                         .into(),
                 ),

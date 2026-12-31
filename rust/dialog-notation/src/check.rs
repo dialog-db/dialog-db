@@ -824,6 +824,7 @@ fn lay_folds(
         .zip(forms.iter())
         .any(|(step, origin)| match step {
             Step::Deduce(rule) => asking.contains(origin) || !seen.insert(rule.this()),
+            Step::Shaped(_) => asking.contains(origin),
             _ => false,
         });
     if !moves {
@@ -838,6 +839,11 @@ fn lay_folds(
             Step::Deduce(rule) if asking.contains(&origin) => {
                 entities.insert((origin, rule.this()));
                 moved.entry(origin).or_default().push(*rule);
+            }
+            // The rules a spread in a select's head is gathered by.
+            Step::Shaped(shaped) if asking.contains(&origin) => {
+                entities.extend(shaped.stored.iter().map(|rule| (origin, rule.this())));
+                moved.entry(origin).or_default().extend(shaped.stored);
             }
             // A rule two forms store is installed once.
             Step::Deduce(rule) if !installing.insert(rule.this()) => {
@@ -1157,7 +1163,10 @@ fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
         };
         let relations = written_relations(first);
         match step {
-            Step::Query(query) => query.said = relations,
+            Step::Query(query) => {
+                query.said = relations;
+                query.answer = crate::phase::answer::template(tree);
+            }
             // A subscription reports one relation, the shape it keeps.
             Step::Subscribed(subscription) => {
                 if let [(relation, _)] = relations.as_slice() {
@@ -2142,6 +2151,7 @@ mod tests {
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
             Error::Unshown(..) => "unshown",
+            Error::Conditioned(..) => "conditioned",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Modified(_) => "modified",

@@ -1,0 +1,741 @@
+//! A select that says what an answer is: `(select HEAD premise…)`, where the
+//! head is a record or a list, filled in for each answer.
+//!
+//! ```clj
+//! (select {:item ?item :tags (count ?tag)}
+//!   (?item :grocery/name _)
+//!   (?item :grocery/tag* ?tag))
+//! ; {:item item:2 :tags 1}
+//! ```
+//!
+//! It is a rule asked once and not kept, and its head is what a rule's is:
+//! the premises bind its variables, it may hold constants, and equal answers
+//! are one. The rows of the premises give a value for each variable the head
+//! holds ([`row`]), and the head is filled from those ([`filled`]).
+//!
+//! The one thing a rule says and a select does not is a subject. A rule
+//! gathers the values of its subject; a head gathers, as Datomic's `:find`
+//! does, for each combination of the variables it holds outside a gather
+//! ([`lift`]).
+//!
+//! A fact stands alone, `(select (?item :grocery/name ?name))`, and answers
+//! facts. One with premises after it is refused, showing the record to write
+//! ([`headless`]).
+
+use std::collections::BTreeSet;
+
+use dialog_corpus::Value;
+
+use crate::Error;
+use crate::syntax::{Parameters, Syntax};
+use crate::written::Segment;
+
+use super::claim::Relations;
+use super::{Refusal, apply, apply_parts, fact_parts, is_fact, keyword, option, set, wrapped};
+
+/// The words a head gathers by.
+const GATHERS: [&str; 5] = ["count", "distinct", "max", "min", crate::primitive::LIST];
+
+/// The field the rows of a select's premises are read as ([`row`]).
+const ROW_FIELD: &str = "is";
+
+/// The head of the select `tree` and its premises, where its first part is a
+/// record or a list.
+pub(crate) fn head(tree: &Syntax) -> Option<(&Syntax, &[Syntax])> {
+    if tree.applies() != Some("select") {
+        return None;
+    }
+    let (first, premises) = tree.operand()?.items.split_first()?;
+    let shaped = match first {
+        Syntax::Map(_) => !crate::select::is_set(first),
+        Syntax::Tuple(_) => true,
+        _ => false,
+    };
+    shaped.then_some((first, premises))
+}
+
+/// Whether the head of the select `tree` gathers over the rows of its
+/// premises, `(count ?t)` or a spread of rows.
+#[cfg(feature = "repository")]
+pub(crate) fn gathers(tree: &Syntax) -> bool {
+    head(tree).is_some_and(|(head, _)| !gathered(head).1.is_empty())
+}
+
+/// The refusal of the select `tree` whose first part is no head and has
+/// premises after it: it shows the record to write in its place.
+pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
+    if tree.applies() != Some("select") || head(tree).is_some() {
+        return None;
+    }
+    let operand = tree.operand()?;
+    // `(select {:name ?name})`, a form applied to a record.
+    if operand.items.is_empty() && !operand.terms.is_empty() {
+        let members = operand.terms.iter();
+        let members = members.map(|(name, value)| (keyword(name), value.clone()));
+        return Some(asks_nothing(&Syntax::Map(members.collect())));
+    }
+    let (first, rest) = operand.items.split_first()?;
+    if crate::select::is_set(first) {
+        return Some(Error::Refused(format!(
+            "a select says what one answer is, a record or a list, and {first} is a set: write \
+             `{{:name ?name}}` or `[?name]`, or gather the values of all rows, \
+             `{{:names (distinct ?name)}}`"
+        )));
+    }
+    if rest.is_empty() || !(is_fact(first) || resolves(first)) {
+        return None;
+    }
+    let premises = |all: &[Syntax]| all.iter().map(Syntax::to_string).collect::<Vec<_>>();
+    // `(?t :out/most (max ?v))` over premises that bind `?v` said what to
+    // gather, and read nothing.
+    let folded = fact_parts(first).and_then(|(subject, relation, value)| {
+        let word = GATHERS.iter().find(|word| {
+            wrapped(&value, word).is_some_and(|held| match held {
+                Syntax::Variable(name) => rest.iter().any(|premise| binds(premise, name)),
+                _ => false,
+            })
+        })?;
+        let named = relation.as_label()?.rsplit('/').next()?;
+        let named = named.trim_end_matches('*').to_string();
+        let gather = apply(word, vec![wrapped(&value, word)?.clone()]);
+        let subject = subject.filter(|subject| matches!(subject, Syntax::Variable(_)));
+        Some((subject.cloned(), named, gather))
+    });
+    let (head, premises) = match folded {
+        Some((subject, named, gather)) => {
+            let mut entries: Vec<_> = subject.into_iter().filter_map(member).collect();
+            entries.push((keyword(&named), gather));
+            (Syntax::Map(entries), premises(rest))
+        }
+        None => (shown(first, rest), premises(&operand.items)),
+    };
+    Some(Error::Conditioned(
+        first.to_string(),
+        format!("(select {head} {})", premises.join(" ")),
+    ))
+}
+
+/// The select `tree` of one fact of `_`, any entity, with a variable for it:
+/// each answer is a fact, which shows the entity it is of.
+pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
+    let fact = match tree.operand()?.items.as_slice() {
+        [fact] if tree.applies() == Some("select") && is_fact(fact) => fact,
+        _ => return None,
+    };
+    let Syntax::Application(subject, operand) = fact else {
+        return None;
+    };
+    // A count is of the entity it reads, which `_` is none of.
+    let folds = |item: &Syntax| ["count", "distinct"].contains(&item.applies().unwrap_or(""));
+    if operand.items.iter().any(folds) {
+        return None;
+    }
+    let named = Syntax::Application(Box::new(made("of")), operand.clone());
+    (**subject == Syntax::Blank).then(|| apply("select", vec![named]))
+}
+
+/// Whether `item` is a primitive resolver fact, `(_ claim-one {…})`.
+fn resolves(item: &Syntax) -> bool {
+    matches!(super::primitive::Fact::read(item), Ok(Some(_)))
+}
+
+/// The head that shows what `first`, a fact, binds: a record with a member a
+/// variable. Where it binds none, what the premises after it do.
+fn shown(first: &Syntax, rest: &[Syntax]) -> Syntax {
+    let mut names = named(first);
+    if names.is_empty() {
+        let bound = rest.iter().filter(|it| it.applies() != Some("unless"));
+        names = bound.flat_map(named).collect();
+        let mut seen = BTreeSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+    }
+    if names.is_empty() {
+        return Syntax::Map(vec![(
+            keyword("found"),
+            Syntax::Constant(Value::Boolean(true)),
+        )]);
+    }
+    let premises: Vec<&Syntax> = std::iter::once(first).chain(rest).collect();
+    let missing = super::optional::missing(&premises);
+    let said = |name: String| match missing.contains(&name) {
+        true => apply("option", vec![Syntax::Variable(name)]),
+        false => Syntax::Variable(name),
+    };
+    let values: Vec<Syntax> = names.into_iter().map(said).collect();
+    let entries: Option<Vec<_>> = values.iter().cloned().map(member).collect();
+    entries.map_or(Syntax::Tuple(values), Syntax::Map)
+}
+
+/// The member of a record that shows `value`, a variable or `(option ?x)`,
+/// under its name, where the name is one a member may have.
+fn member(value: Syntax) -> Option<(Syntax, Syntax)> {
+    let Syntax::Variable(name) = option(&value).unwrap_or(&value) else {
+        return None;
+    };
+    let plain = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    plain.then(|| (keyword(name), value.clone()))
+}
+
+/// The variables `tree` names, each once, in the order written.
+fn named(tree: &Syntax) -> Vec<String> {
+    let mut names = Vec::new();
+    tree.variables(&mut names);
+    let mut seen = BTreeSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    names
+}
+
+/// Whether `premise` names `name` where it must hold.
+fn binds(premise: &Syntax, name: &str) -> bool {
+    premise.applies() != Some("unless") && named(premise).iter().any(|held| held == name)
+}
+
+/// The parts of `tree`, what is quoted left whole.
+fn parts(tree: &Syntax) -> Vec<&Syntax> {
+    match tree {
+        _ if quotes(tree) => Vec::new(),
+        Syntax::Application(operator, operand) => std::iter::once(&**operator)
+            .chain(&operand.items)
+            .chain(operand.terms.values())
+            .collect(),
+        Syntax::Map(entries) => entries
+            .iter()
+            .flat_map(|(key, value)| [key, value])
+            .collect(),
+        Syntax::Tuple(items) => items.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn quotes(tree: &Syntax) -> bool {
+    use crate::primitive::{QUASIQUOTE, QUOTE};
+    matches!(tree.applies(), Some(QUOTE | QUASIQUOTE))
+}
+
+/// `tree` with what `change` gives in place of each part it answers for, the
+/// outermost first, and what is quoted left as it is.
+fn changed(tree: &Syntax, change: &mut dyn FnMut(&Syntax) -> Option<Syntax>) -> Syntax {
+    if let Some(made) = change(tree) {
+        return made;
+    }
+    match tree {
+        _ if quotes(tree) => tree.clone(),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(changed(operator, change)),
+            Parameters {
+                items: (operand.items.iter())
+                    .map(|item| changed(item, change))
+                    .collect(),
+                terms: (operand.terms.iter())
+                    .map(|(name, term)| (name.clone(), changed(term, change)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (changed(key, change), changed(value, change)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| changed(item, change)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// The variable that holds what the gather `at` of a head comes to.
+fn holds(at: usize) -> Syntax {
+    made(&format!("gathered-{at}"))
+}
+
+/// The word `part` gathers by, where it does: `count` of `(count ?t)`, and
+/// `spread` of a spread of rows, `... {?at ROW}`.
+fn gathers_by(part: &Syntax) -> Option<&'static str> {
+    if crate::pattern::rest_of(part).is_some() {
+        return Some(SPREAD);
+    }
+    let word = part.applies()?;
+    let held = part
+        .operand()
+        .is_some_and(|operand| !operand.items.is_empty());
+    GATHERS.into_iter().find(|known| held && *known == word)
+}
+
+/// Into `found`, the variables each gather inside `tree` is over.
+fn within(tree: &Syntax, found: &mut Vec<String>) {
+    match gathers_by(tree) {
+        Some(_) => tree.variables(found),
+        None => parts(tree).into_iter().for_each(|part| within(part, found)),
+    }
+}
+
+/// The word a spread of rows is gathered under.
+const SPREAD: &str = "spread";
+
+/// `head` with the variable each gather's value is held in in its place
+/// ([`holds`]), and the gathers, each once.
+fn gathered(head: &Syntax) -> (Syntax, Vec<(&'static str, Syntax)>) {
+    let mut gathers: Vec<(&'static str, Syntax)> = Vec::new();
+    let read = changed(head, &mut |part| {
+        let word = gathers_by(part)?;
+        let at = gathers.iter().position(|(_, held)| held == part);
+        let at = at.unwrap_or_else(|| {
+            gathers.push((word, part.clone()));
+            gathers.len() - 1
+        });
+        Some(match word {
+            SPREAD => crate::pattern::rest(holds(at)),
+            _ => holds(at),
+        })
+    });
+    (read, gathers)
+}
+
+/// `tree` with `?x` for each `(option ?x)` of `over`: the reads that hold it.
+fn present(tree: &Syntax, over: &str) -> Syntax {
+    changed(tree, &mut |part| match option(part) {
+        Some(held @ Syntax::Variable(name)) if name == over => Some(held.clone()),
+        _ => None,
+    })
+}
+
+/// `(subject :relation value)`.
+fn fact(subject: &Syntax, relation: &str, value: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(subject.clone()),
+        Parameters {
+            items: vec![keyword(relation), value],
+            ..Parameters::default()
+        },
+    )
+}
+
+/// `(deduce {:when #{premise…} :assert #{fact}})`.
+fn deduce(premises: Vec<Syntax>, fact: Syntax) -> Syntax {
+    let sides = vec![
+        (keyword("when"), set(premises)),
+        (keyword("assert"), set(vec![fact])),
+    ];
+    apply("deduce", vec![Syntax::Map(sides)])
+}
+
+/// `({:source ?source :fallback fallback} coalesce into)`.
+fn coalesced(source: Syntax, fallback: Syntax, into: Syntax) -> Syntax {
+    let given = vec![(keyword("source"), source), (keyword("fallback"), fallback)];
+    apply_parts(Syntax::Map(given), "coalesce", into)
+}
+
+/// An entity of a select's own: what its rows are of, or what stands for a
+/// value that is not there.
+fn own(name: &str) -> Syntax {
+    let named = crate::syntax::entity(&format!("select:{name}"));
+    named.map_or(Syntax::Blank, Syntax::Constant)
+}
+
+/// A select that gathers, read as one that reads what rules of its own
+/// gathered.
+#[derive(Debug)]
+pub(crate) struct Lifted {
+    /// The select, each gather of its head a variable a premise reads.
+    pub tree: Syntax,
+    /// A claim of each relation the rules conclude.
+    pub claims: Vec<Syntax>,
+    /// The rule each gather is worked out by.
+    pub rules: Vec<Syntax>,
+}
+
+impl Lifted {
+    /// The short name of a relation of the select's own, claimed: what the
+    /// gather `at` of the head is worked out in.
+    fn claimed(&mut self, word: &str, at: usize, domain: &str, short: &str) -> String {
+        let relation = format!("{short}/{word}-{at}*");
+        self.claims.push(apply(
+            "concept",
+            vec![
+                keyword(&relation),
+                keyword("the"),
+                keyword(&format!("{domain}/{word}-{at}")),
+                keyword("as"),
+                Syntax::Reference("any".into()),
+            ],
+        ));
+        relation
+    }
+}
+
+/// A variable of a select's own, which a refusal says as `_`.
+fn made(tag: &str) -> Syntax {
+    Syntax::Variable(crate::syntax::tagged("", tag))
+}
+
+/// The variable of the entity that stands for one combination of the values
+/// of `names`, tagged `tag`, and into `stands` the premises that say it. A
+/// value that may be missing is told apart by one that stands for it.
+fn stands_for(
+    tag: &str,
+    names: &[String],
+    missing: &BTreeSet<String>,
+    stands: &mut Vec<Syntax>,
+) -> Syntax {
+    let mut parts = Vec::new();
+    for (at, name) in names.iter().enumerate() {
+        let mut part = Syntax::Variable(name.clone());
+        if missing.contains(name) {
+            let known = made(&format!("{tag}-known-{at}"));
+            stands.push(coalesced(part, own("none"), known.clone()));
+            part = known;
+        }
+        parts.push((keyword(&at.to_string()), part));
+    }
+    let of = made(tag);
+    stands.push(apply_parts(Syntax::Map(parts), "entity-from", of.clone()));
+    of
+}
+
+/// The value of `name` as a row holds it, marked where it may be missing.
+fn marked(name: &str, missing: &BTreeSet<String>) -> Syntax {
+    let variable = Syntax::Variable(name.into());
+    match missing.contains(name) {
+        true => apply("option", vec![variable]),
+        false => variable,
+    }
+}
+
+/// The select `tree` with each gather of its head worked out by a rule of its
+/// own, in a relation of the domain `domain`, short name `short`; `None` where
+/// its head gathers nothing.
+///
+/// The rule is over the select's premises. Its subject stands for the values
+/// of the variables the head holds outside a gather, so it gathers for each
+/// of their combinations:
+///
+/// ```clj
+/// (deduce {:when #{premise… ({:0 ?item} entity-from ?of)}
+///          :assert #{(?of :count-0* (count ?tag))}})
+/// (select {:item ?item :tags ?gathered}
+///   premise… ({:0 ?item} entity-from ?of) (?of :count-0* ?gathered))
+/// ```
+///
+/// A combination stands only where the premises hold, so a gather over no
+/// match gives no answer. One whose variable is read by `(option ?tag)` holds
+/// where there is none, and gives `0`, `#{}` or no rows.
+pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Lifted>, Refusal> {
+    let Some((head, premises)) = head(tree) else {
+        return Ok(None);
+    };
+    let (read, gathers) = gathered(head);
+    if gathers.is_empty() {
+        return Ok(None);
+    }
+    let refuse = |error: String| -> Refusal { (vec![Segment::Item(0)], Error::Refused(error)) };
+    let missing = super::optional::missing(&premises.iter().collect::<Vec<_>>());
+    let mut groups = named(&read);
+    groups.retain(|name| !crate::syntax::unwritten(name));
+    // The entity that stands for one combination, and the premises that say
+    // it. A value that may be missing is told apart by one that stands for it.
+    let mut stands = Vec::new();
+    let subject = match groups.is_empty() {
+        true => own("answer"),
+        false => stands_for("gathered", &groups, &missing, &mut stands),
+    };
+    let mut lifted = Lifted {
+        tree: Syntax::Blank,
+        claims: Vec::new(),
+        rules: Vec::new(),
+    };
+    let mut reads = premises.to_vec();
+    reads.extend(stands.iter().cloned());
+    for (at, (word, part)) in gathers.iter().enumerate() {
+        let over = part.operand().and_then(|operand| operand.items.first());
+        let over = match over {
+            Some(Syntax::Variable(over)) => Some(over.as_str()),
+            _ => None,
+        };
+        let optional = over.filter(|over| missing.contains(*over));
+        let relation = lifted.claimed(word, at, domain, short);
+        // The greatest and the least are elected where they are read, among
+        // the values, each a fact.
+        let elects =
+            matches!(*word, "max" | "min") && over.is_some() && wrapped(part, word).is_some();
+        let value = match (elects, over) {
+            (true, Some(over)) => Syntax::Variable(over.into()),
+            _ if *word == SPREAD => Syntax::Tuple(vec![part.clone()]),
+            _ => part.clone(),
+        };
+        let mut body = premises.to_vec();
+        if let Some(over) = optional {
+            body = body.iter().map(|premise| present(premise, over)).collect();
+        }
+        body.extend(stands.iter().cloned());
+        if *word == SPREAD && !groups.is_empty() {
+            // The levels a spread is kept by are of an entity its rule reads,
+            // so the rows of each combination are facts of it first.
+            let rows = lifted.claimed("rows", at, domain, short);
+            let group = lifted.claimed("group", at, domain, short);
+            let there = Syntax::Constant(Value::Boolean(true));
+            let there = fact(&subject, &group, there);
+            lifted.rules.push(deduce(body.clone(), there.clone()));
+            // Each row is a thing of its own, so two that show the same are
+            // two in the list.
+            let bound = premises.iter().filter(|it| it.applies() != Some("unless"));
+            let mut bound: Vec<String> = bound.flat_map(named).collect();
+            let mut seen = BTreeSet::new();
+            bound.retain(|name| seen.insert(name.clone()));
+            // What a row gathers itself, `... {?at [:li ?i (count ?t)]}`, is
+            // of the row: no value of it makes another.
+            let mut inside = Vec::new();
+            let row = part.operand().and_then(|operand| operand.items.first());
+            row.into_iter().for_each(|row| within(row, &mut inside));
+            let (inside, bound): (Vec<String>, Vec<String>) =
+                bound.into_iter().partition(|name| inside.contains(name));
+            let row = stands_for("row", &bound, &missing, &mut body);
+            let holds = lifted.claimed("row", at, domain, short);
+            let members = bound.iter().enumerate();
+            let members = members.map(|(at, name)| {
+                let member = keyword(&super::ask::row_field(at));
+                (member, marked(name, &missing))
+            });
+            let mut held = vec![
+                fact(&subject, &rows, row.clone()),
+                fact(&row, &holds, Syntax::Map(members.collect())),
+            ];
+            for (each, name) in inside.iter().enumerate() {
+                let relation = lifted.claimed(&format!("row-{each}"), at, domain, short);
+                held.push(fact(&row, &relation, marked(name, &missing)));
+            }
+            for fact in &held {
+                lifted.rules.push(deduce(body.clone(), fact.clone()));
+            }
+            body = [vec![there], held].concat();
+        }
+        lifted
+            .rules
+            .push(deduce(body, fact(&subject, &relation, value)));
+        let held = holds(at);
+        let read = |value| fact(&subject, &relation, value);
+        if optional.is_none() {
+            reads.push(read(match elects {
+                true => apply(word, vec![held]),
+                false => held,
+            }));
+            continue;
+        }
+        let none = match *word {
+            "count" => Syntax::Constant(
+                crate::syntax::number("0").map_err(|error| (vec![Segment::Item(0)], error))?,
+            ),
+            "distinct" => {
+                // The empty set is built by an equality.
+                let none = made(&format!("none-{at}"));
+                let empty = apply_parts(none.clone(), "=", crate::select::empty_set());
+                reads.push(empty);
+                none
+            }
+            _ => {
+                let over = over.unwrap_or_default();
+                return Err(refuse(format!(
+                    "{part} is of ?{over}, which may have no value, and nothing is the {word} of \
+                     none: read ?{over} without `(option …)`"
+                )));
+            }
+        };
+        let found = made(&format!("found-{at}"));
+        reads.push(read(apply("option", vec![found.clone()])));
+        reads.push(coalesced(found, none, held));
+    }
+    lifted.tree = apply("select", [vec![read], reads].concat());
+    Ok(Some(lifted))
+}
+
+/// The refusal of the select `tree` for what is wrong with its head by
+/// itself, or beside its premises, which do not name what it says.
+pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
+    let (head, premises) = head(tree)?;
+    let refuse = |error: Error| Some((vec![Segment::Item(0)], error));
+    let refused = |error: String| refuse(Error::Refused(error));
+    if premises.is_empty() {
+        return refuse(asks_nothing(head));
+    }
+    if blank(head) {
+        return refused(format!(
+            "{head} says what an answer is, and `_` is no value: write a variable a condition \
+             binds, or leave it out"
+        ));
+    }
+    let (read, _) = gathered(head);
+    if let Some(part) = computed(&read) {
+        return refused(format!(
+            "{head} holds {part}, which is no value: bind what it gives to a variable in a \
+             condition, and write that"
+        ));
+    }
+    let mut each = named(head).into_iter();
+    if let Some(name) = each.find(|name| !premises.iter().any(|premise| binds(premise, name))) {
+        return refused(format!(
+            "{head} says ?{name}, which no condition of the select binds"
+        ));
+    }
+    let held: Vec<&Syntax> = premises.iter().collect();
+    let mut unmarked = super::optional::unmarked_head(head, &held, relations).into_iter();
+    unmarked.next().and_then(refuse)
+}
+
+/// The refusal of a select of `head` and no premise.
+fn asks_nothing(head: &Syntax) -> Error {
+    Error::Refused(format!(
+        "`(select {head})` says what an answer is and no condition: write the conditions after \
+         it, as in `(select {{:name ?name}} (?item :grocery/name ?name))`"
+    ))
+}
+
+/// Whether `tree`, a head, holds a `_` where a value stands.
+fn blank(tree: &Syntax) -> bool {
+    *tree == Syntax::Blank
+        || !crate::select::is_empty_set(tree) && parts(tree).into_iter().any(blank)
+}
+
+/// The first part of `read`, a head with its gathers taken out, that is
+/// neither a value nor a variable.
+fn computed(read: &Syntax) -> Option<&Syntax> {
+    let held = crate::pattern::rest_of(read).or(option(read));
+    match held {
+        Some(Syntax::Variable(_)) => None,
+        Some(_) => Some(read),
+        None if matches!(read, Syntax::Application(..))
+            && read.applies() != Some(crate::primitive::QUOTE) =>
+        {
+            Some(read)
+        }
+        None => parts(read).into_iter().find_map(computed),
+    }
+}
+
+/// The variables the head of the select `tree`, one that gathers nothing,
+/// holds, in the order its row holds them.
+fn columns(head: &Syntax) -> Vec<String> {
+    named(head)
+}
+
+/// What the rows of the select `tree` are read as: a relation of the
+/// notation's own, of one record with a member for each variable of its head,
+/// `{:r0 ?item :r1 (option ?note)}`. Each is one value, so no two rows are
+/// read back crossed, and equal rows are one. Where `apart`, as a query
+/// asked with no rule takes them, each variable is a field instead.
+///
+/// `None` where `tree` has no head.
+pub(crate) fn row(tree: &Syntax, apart: bool) -> Option<Syntax> {
+    let (head, premises) = head(tree)?;
+    let missing = super::optional::missing(&premises.iter().collect::<Vec<_>>());
+    let fields = columns(head)
+        .into_iter()
+        .enumerate()
+        .map(|(at, name)| (super::ask::row_field(at), marked(&name, &missing)));
+    // A row holds one value that is always there.
+    let there = || (HOLDS.to_string(), Syntax::Constant(Value::Boolean(true)));
+    let fields: Vec<(String, Syntax)> = fields.chain(std::iter::once(there())).collect();
+    let terms = match apart {
+        true => fields.into_iter().collect(),
+        false => {
+            let members = fields
+                .into_iter()
+                .map(|(name, held)| (keyword(&name), held));
+            [(ROW_FIELD.to_string(), Syntax::Map(members.collect()))].into()
+        }
+    };
+    Some(Syntax::Application(
+        Box::new(Syntax::Reference(crate::select::ROW.into())),
+        Parameters {
+            items: vec![own("answer")],
+            terms,
+        },
+    ))
+}
+
+/// The member of a row that says it holds, whatever else may be missing.
+const HOLDS: &str = "holds";
+
+/// The head of the select `tree`, each gather the variable its value is held
+/// in, to be filled from a row of it ([`filled`]).
+pub(crate) fn template(tree: &Syntax) -> Option<Syntax> {
+    head(tree).map(|(head, _)| gathered(head).0)
+}
+
+/// `head`, a [`template`], filled from a row of its select, `value` giving
+/// what the row says under a label.
+pub(crate) fn filled(
+    head: &Syntax,
+    value: &dyn Fn(&str) -> Result<Option<Syntax>, Error>,
+) -> Result<Syntax, Error> {
+    let record = value(ROW_FIELD)?;
+    let mut held = std::collections::BTreeMap::new();
+    for (at, name) in columns(head).into_iter().enumerate() {
+        let label = super::ask::row_field(at);
+        let found = match &record {
+            Some(Syntax::Map(members)) => {
+                let mut members = members.iter();
+                let member = members.find(|(key, _)| super::member(key) == Some(&label));
+                member.map(|(_, value)| value.clone())
+            }
+            _ => value(&label)?,
+        };
+        held.extend(found.map(|found| (name, found)));
+    }
+    let nothing = || Error::Refused(format!("a match fills nothing of {head}"));
+    fill(head, &held).ok_or_else(nothing)
+}
+
+/// `head` with the value of each variable `held` has in its place, and each
+/// member or item whose variable it has none for left out.
+fn fill(head: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Option<Syntax> {
+    match option(head).unwrap_or(head) {
+        Syntax::Variable(name) => held.get(name).cloned(),
+        empty if crate::select::is_empty_set(empty) => Some(empty.clone()),
+        Syntax::Map(entries) => {
+            let mut filled: Vec<(Syntax, Syntax)> = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let Some(entry) = fill(key, held).zip(fill(value, held)) else {
+                    continue;
+                };
+                // A set holds a member once.
+                if !filled.contains(&entry) {
+                    filled.push(entry);
+                }
+            }
+            Some(Syntax::Map(filled))
+        }
+        Syntax::Tuple(items) => {
+            let mut filled = Vec::with_capacity(items.len());
+            for item in items {
+                match crate::pattern::rest_of(item) {
+                    Some(run) => {
+                        if let Some(Syntax::Tuple(run)) = fill(run, held) {
+                            filled.extend(run);
+                        }
+                    }
+                    None => filled.extend(fill(item, held)),
+                }
+            }
+            Some(Syntax::Tuple(filled))
+        }
+        other => Some(other.clone()),
+    }
+}
+
+/// The refusal of the select `tree` whose head gathers over what a formula of
+/// the notation's own gives, whose code no rule may hold.
+pub(crate) fn unruled(tree: &Syntax) -> Option<Refusal> {
+    let (head, premises) = head(tree)?;
+    let (_, gathers) = gathered(head);
+    let (_, part) = gathers
+        .first()
+        .filter(|_| super::ask::asks_supplied(premises))?;
+    let error = Error::Unsupported(format!(
+        "{part} gathers what a formula of the notation's own gives, which no rule holds: select \
+         the rows, and gather them where they are read"
+    ));
+    Some((vec![Segment::Item(0)], error))
+}
