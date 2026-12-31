@@ -6,11 +6,14 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use anyhow::Result;
+use dialog_corpus::tree::CLAIM_VALUE;
+use dialog_corpus::{Fact, Selector};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, stage};
 use dialog_peer::{Peer, Session};
-use dialog_repository::{Migrated, Migration, RepositoryExt as _};
+use dialog_repository::{Download, Migrated, Migration, RepositoryExt as _};
 use dialog_storage::provider::storage::NativeSpace;
+use futures_util::TryStreamExt as _;
 
 #[path = "../../dialog-repository/src/repository/branch/migrate_once_tests/replica.rs"]
 mod replica;
@@ -30,9 +33,14 @@ type Native = Notebook<Peer<NativeSpace, Session>>;
 
 /// `main` of `replica`, not migrated yet.
 async fn main_of(replica: &Replica) -> Result<Native> {
+    branch_of(replica, "main").await
+}
+
+/// The branch `name` of `replica`, not migrated yet.
+async fn branch_of(replica: &Replica, name: &str) -> Result<Native> {
     let session = replica.session.clone();
     let repo = replica.peer.space(SPACE).open().perform(&session).await?;
-    let branch = repo.branch("main").open().perform(&session).await?;
+    let branch = repo.branch(name).open().perform(&session).await?;
     Notebook::on(session, branch)
 }
 
@@ -190,5 +198,72 @@ async fn it_reports_a_rule_brought_in_notation_that_has_no_end() -> Result<()> {
     main.reopen(&[&library])?;
     let labels = answers(&mut main, "(select (?who :out/label ?label))").await?;
     assert_eq!(labels, [r#"(user:ann :out/label "Edited")"#]);
+    Ok(())
+}
+
+/// What `device` stores of claims, and then of the bodies of rules, a row for
+/// each time a fact is there.
+async fn defined(device: &Native) -> Result<[Vec<String>; 2]> {
+    let rows = async |the: &str| {
+        let asked = Selector::new().the(the.parse()?);
+        let rows = device.branch.claims().select(asked).to_owned();
+        let rows = rows.perform(&device.operator).await?;
+        let rows: Vec<Fact> = rows.try_collect().await?;
+        let mut rows: Vec<String> = rows
+            .iter()
+            .map(|fact| format!("{} {:?}", fact.of, fact.is))
+            .collect();
+        rows.sort();
+        anyhow::Ok(rows)
+    };
+    Ok([rows(CLAIM_VALUE).await?, rows("dialog.rule/source").await?])
+}
+
+/// Two devices that hold a space of 0.5.0 convert its definitions apart, and
+/// then sync. Each claim and each rule is there once, as on a device that did it
+/// alone, since what is stored is named by what it says. Both answer alike, and
+/// the rule fires once for what is written after, on either.
+#[dialog_common::test]
+async fn it_defines_once_what_two_devices_convert_apart() -> Result<()> {
+    let library = format!(
+        "{CLAIMS} (rule (?who :user/name ?name) (unless (?who :out/label _)) @name :app/label
+                        (assert (?who :out/label ?name)))"
+    );
+    let control = Replica::open(DEVICES).await?;
+    let mut alone = main_of(&control).await?;
+    replace(&mut alone, &library).await?;
+    let alone = defined(&alone).await?;
+    // A claim is stored under its name and under its relation.
+    assert_eq!(alone.each_ref().map(Vec::len), [4, 1], "{alone:?}");
+
+    for names in [["main", "other"], ["other", "main"]] {
+        let replica = Replica::open(DEVICES).await?;
+        let mut one = branch_of(&replica, names[0]).await?;
+        let mut two = branch_of(&replica, names[1]).await?;
+        for device in [&mut one, &mut two] {
+            replace(device, &library).await?;
+            device.reopen(&[&library])?;
+        }
+        for (into, from) in [(&two, &one), (&one, &two)] {
+            let pull = into.branch.pull(Download::MinimalRanges);
+            pull.from(&from.branch).perform(&into.operator).await?;
+            into.branch.refresh(&into.operator).await?;
+        }
+        for device in [&mut one, &mut two] {
+            assert_eq!(defined(device).await?, alone, "{names:?}");
+            device
+                .submit(r#"(assert (user:cat :user/name "Cat"))"#)
+                .await?;
+            assert_eq!(
+                answers(device, "(select (?who :out/label ?label))").await?,
+                [
+                    r#"(user:ann :out/label "Edited")"#,
+                    r#"(user:bob :out/label "Bob")"#,
+                    r#"(user:cat :out/label "Cat")"#,
+                ],
+                "{names:?}"
+            );
+        }
+    }
     Ok(())
 }
