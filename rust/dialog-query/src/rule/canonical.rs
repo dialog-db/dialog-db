@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
+use std::ptr;
 use std::slice::from_ref;
 use std::sync::{Arc, OnceLock};
 
@@ -99,6 +100,11 @@ pub(crate) struct Canonical {
     pub reduce: Vec<(String, ReduceSpec)>,
     /// The canonical spelling, which the identity hashes.
     pub spelled: CanonicalSpelling,
+    /// The locals the working spelling renames, each to its name there, where
+    /// its premises are the given ones with these renamed and nothing else
+    /// changed. `None` where one was turned, dropped or had a variable made a
+    /// blank.
+    pub renames: Option<Rename>,
 }
 
 /// A rule in its canonical spelling.
@@ -426,6 +432,7 @@ pub(crate) fn canonicalize(
     reduce: &[(String, ReduceSpec)],
 ) -> Result<Canonical, TypeError> {
     reserved(conclusion)?;
+    let given = premises;
     let premises = &*self::oriented(premises, true)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
@@ -634,7 +641,9 @@ pub(crate) fn canonicalize(
         .filter(|(from, _)| !heads.contains(from))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(respelled.as_deref().unwrap_or(read), &working)?;
+    let spelled = respelled.as_deref().unwrap_or(read);
+    let as_given = ptr::eq(spelled, given);
+    let premises = rename_premises(spelled, &working)?;
     let reduce = rule
         .reduce
         .iter()
@@ -656,6 +665,7 @@ pub(crate) fn canonicalize(
         premises,
         reduce,
         spelled: identity.into(),
+        renames: as_given.then_some(working),
     })
 }
 
@@ -789,6 +799,7 @@ fn respell(
     let this = subject.as_deref() == Some("this");
     let oriented = self::oriented(premises, this)?;
     let settled = settled(&in_head, &oriented)?;
+    let as_given = settled.is_none() && matches!(oriented, Cow::Borrowed(_));
     // The rule runs these premises, the ones its identity reads and its
     // body stores, so what runs cannot differ from what is stored.
     let premises = settled.as_deref().unwrap_or(&oriented);
@@ -807,7 +818,7 @@ fn respell(
         .map(|name| (name.clone(), HOLE.to_string()))
         .collect();
 
-    let given = premises;
+    let spelled = premises;
     let mut unnamed: Vec<Premise> = Vec::with_capacity(premises.len());
     // Left empty, as in `canonicalize`, unless a premise has fields or
     // slots only their variables tell apart.
@@ -933,13 +944,14 @@ fn respell(
         .filter(|(from, _)| !in_head.contains(from.as_str()))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(given, &working)?;
+    let premises = rename_premises(spelled, &working)?;
     Ok((
         encoded,
         Canonical {
             premises,
             reduce: Vec::new(),
             spelled: identity.into(),
+            renames: as_given.then_some(working),
         },
     ))
 }
@@ -3676,29 +3688,37 @@ mod tests {
     /// resolution and never stores, is not planned as a stored spelling,
     /// while the same body compiled by a writer is: the plan that refuses
     /// a body a reader could not load runs where a body is stored, not on
-    /// the read path.
+    /// the read path. A spelling that only renames the body is what was
+    /// planned as it was written, and is not planned again for either, so
+    /// the test has it changed otherwise (`with_unplannable_spelling`).
     #[dialog_common::test]
     fn a_covering_rule_built_for_a_read_is_not_planned_as_a_rule_to_store() {
         use crate::concept::descriptor::ConceptDescriptor;
-        use crate::rule::stored_plans;
+        use crate::rule::{stored_plans, with_unplannable_spelling};
 
+        let before = stored_plans();
         let source = rule(vec![knows("x", "friend"), knows("this", "x")]);
+        assert!(source.analysis().authored.is_some(), "it is respelled");
+        assert_eq!(
+            stored_plans(),
+            before,
+            "a renamed body is not planned again"
+        );
+
         let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": {
             "friend": { "the": "social/friend", "as": "entity:" },
             "seen": { "the": "social/seen", "as": "entity:" }
         }}))
         .expect("concept parses");
-
-        let before = stored_plans();
-        let covering = source
-            .covering(&concept)
+        let covering = with_unplannable_spelling(|| source.covering(&concept))
             .expect("the rule covers the concept's friend field");
         assert_eq!(stored_plans(), before, "a covering rule is not planned");
 
-        covering
-            .descriptor()
-            .compile()
-            .expect("the covering body compiles as a writer's rule");
+        let written = with_unplannable_spelling(|| covering.descriptor().compile());
+        assert!(
+            matches!(&written, Err(TypeError::RequiredBindings { .. })),
+            "{written:?}"
+        );
         assert_eq!(
             stored_plans(),
             before + 1,

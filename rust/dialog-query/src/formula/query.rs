@@ -25,7 +25,7 @@ use dialog_common::{ConditionalSend, Holds};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Cost per parameter for formula evaluation
 pub const PARAM_COST: usize = 10;
@@ -88,6 +88,15 @@ macro_rules! define_formulas {
             /// `notation/read`, which no rule may hold, is not in it.
             pub fn registered() -> Vec<(&'static str, Schema)> {
                 vec![ $( ($name, <$ty>::cells().into()), )* ]
+            }
+
+            /// The schema of the formula a rule can hold that is called
+            /// `name`, as [`registered`](Self::registered) lists it, which is
+            /// made once.
+            pub(crate) fn registered_as(name: &str) -> Option<&'static Schema> {
+                static SCHEMAS: LazyLock<HashMap<&'static str, Schema>> =
+                    LazyLock::new(|| FormulaQuery::registered().into_iter().collect());
+                SCHEMAS.get(name)
             }
 
             /// The formula `name` of `terms`: `None` where a rule can hold
