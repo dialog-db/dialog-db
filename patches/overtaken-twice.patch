@@ -1,0 +1,198 @@
+From 3608bd07e6751fe95c6227c712cbd6974fbdd9ae Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 22:20:23 +0000
+Subject: [PATCH] fix(reactor): a move that is overtaken twice ends
+
+An edit that was never sent and two moves or saves of other devices made the
+branch wait for a lock its own move held, until the worker started again: the
+page stood at "Upgrading this space", and a reload did not help.
+
+The pull a move makes no longer asks whether the branch may be synced. The move
+has asked that, and holds the lock the question takes.
+
+Refs dialog-db/dialog-db#2749
+---
+ rust/dialog-reactor/src/branch/reference.rs |  3 +-
+ rust/dialog-reactor/src/pull.rs             | 16 +++-
+ rust/dialog-reactor/tests/moves.rs          | 81 ++++++++++++++++++---
+ 3 files changed, 88 insertions(+), 12 deletions(-)
+
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index 22fc6959..45f2da60 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -380,8 +380,7 @@ impl<'a> BranchReference<'a> {
+             let mut served = shared;
+             if shared {
+                 let pulled = async {
+-                    self.may_sync(env).await?;
+-                    let mut pull = self.pull(Download::QueriedRanges);
++                    let mut pull = self.pull(Download::QueriedRanges).of_the_move();
+                     if moving::ask_upstream(branch, env).await? {
+                         pull = pull.assuming_upstream();
+                     }
+diff --git a/rust/dialog-reactor/src/pull.rs b/rust/dialog-reactor/src/pull.rs
+index dee96d83..611b8b09 100644
+--- a/rust/dialog-reactor/src/pull.rs
++++ b/rust/dialog-reactor/src/pull.rs
+@@ -22,6 +22,8 @@ pub struct Pull<'a> {
+     download: Download,
+     /// Whether to ask a remote upstream where it stands before merging.
+     confirm_upstream: bool,
++    /// Whether the branch's move makes this pull.
++    moves: bool,
+ }
+ 
+ impl<'a> Pull<'a> {
+@@ -42,9 +44,19 @@ impl<'a> Pull<'a> {
+             branch,
+             download,
+             confirm_upstream: true,
++            moves: false,
+         }
+     }
+ 
++    /// The pull of the branch's own move
++    /// ([`BranchReference::migrate_once`]), which may be made: it has asked
++    /// that, and holds the lock that [`BranchReference::may_sync`] takes for a
++    /// branch that another device's move was merged into.
++    pub(crate) fn of_the_move(mut self) -> Self {
++        self.moves = true;
++        self
++    }
++
+     /// Merge the head last recorded for each remote upstream instead of
+     /// asking it where it stands, for a caller that learns of heads as
+     /// they move. See [`dialog_repository::Pull::assuming_upstream`]:
+@@ -93,7 +105,9 @@ impl<'a> Pull<'a> {
+             self.download
+         };
+ 
+-        self.branch.may_sync(env).await?;
++        if !self.moves {
++            self.branch.may_sync(env).await?;
++        }
+         let cached = self.branch.acquire(env).await?;
+ 
+         // The tree we're at before the pull. Compared against the post-commit
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 67aa78d3..4aeb1c19 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -5,7 +5,7 @@
+ //! over IndexedDB.
+ #![cfg(not(target_arch = "wasm32"))]
+ 
+-use std::collections::{BTreeMap, BTreeSet};
++use std::collections::{BTreeMap, BTreeSet, VecDeque};
+ use std::path::Path;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicU8, Ordering};
+@@ -472,26 +472,32 @@ async fn it_pulls_before_it_moves() -> Result<()> {
+     Ok(())
+ }
+ 
+-/// The libraries, with something that happens while a move reads the first of
+-/// them: after its pull, and before it is sent.
+-struct Meanwhile(tokio::sync::Mutex<Option<BoxFuture<'static, ()>>>);
++/// The libraries, with something that happens while a move reads the main one
++/// of them: after its pull, and before it is sent. One thing at each try.
++struct Meanwhile(tokio::sync::Mutex<VecDeque<BoxFuture<'static, ()>>>);
+ 
+ impl Meanwhile {
+     fn new(happens: impl Future<Output = ()> + Send + 'static) -> Arc<Self> {
+-        Arc::new(Self(tokio::sync::Mutex::new(Some(happens.boxed()))))
++        Self::each([happens.boxed()])
++    }
++
++    fn each(happens: impl IntoIterator<Item = BoxFuture<'static, ()>>) -> Arc<Self> {
++        Arc::new(Self(tokio::sync::Mutex::new(happens.into_iter().collect())))
+     }
+ 
+     async fn is_over(&self) -> bool {
+-        self.0.lock().await.is_none()
++        self.0.lock().await.is_empty()
+     }
+ }
+ 
+ #[async_trait::async_trait]
+ impl Libraries for Meanwhile {
+     async fn text(&self, source: &str) -> Result<String, String> {
+-        let happens = self.0.lock().await.take();
+-        if let Some(happens) = happens {
+-            happens.await;
++        if source == installs::SPACE {
++            let happens = self.0.lock().await.pop_front();
++            if let Some(happens) = happens {
++                happens.await;
++            }
+         }
+         Converting(Bundled).text(source).await
+     }
+@@ -532,6 +538,63 @@ async fn it_takes_the_move_of_a_device_that_was_first() -> Result<()> {
+     Ok(())
+ }
+ 
++/// Another device is first with its move, and is first again with an edit when
++/// this one tries once more. This one holds an edit it never sent, so by then
++/// its branch is a merge: one that has been moved, by what it holds, and is
++/// still to be moved here. It goes round again, and has all three.
++#[tokio::test]
++async fn it_moves_where_another_device_is_first_twice() -> Result<()> {
++    let names = "xyz.pets.pet/name";
++    let garden = Arc::new(Garden::open().await?);
++    let server = UcanServer::start(1 << 24).await?;
++    let before = garden.branch(BEFORE).await?;
++    let sent = garden.facts(&before, names).await?;
++    let mine = garden.serve("main", &server.endpoint).await?;
++    // The released tonk wrote the last pet, which no other device has.
++    let unsent = garden.facts(&mine, names).await?;
++    assert!(!unsent.is_subset(&sent), "{unsent:?}");
++    let other = garden.branch("other").await?;
++    let before = before.revision().context("a head")?;
++    other.reset(before).perform(&garden.session).await?;
++
++    let first = garden.clone();
++    let moves = async move {
++        let reactor = first.reactor().await.expect("a reactor");
++        let opened = reactor.repository("garden").branch("other");
++        let moved = opened.migrate_once(&first.session).await;
++        assert!(moved.expect("it moves").is_some());
++        let other = first.serve("other", &server.endpoint).await;
++        let other = other.expect("it is served");
++        let pushed = other.push().perform(&first.session).await;
++        pushed.expect("its move is sent");
++    };
++    let again = garden.clone();
++    let edits = async move {
++        let reactor = again.reactor().await.expect("a reactor");
++        let opened = || reactor.repository("garden").branch("other");
++        let edit = text(names, "id:theirs", "Theirs").expect("a fact");
++        let edit = opened().transaction().assert(edit).commit();
++        edit.perform(&again.session).await.expect("it is saved");
++        let pushed = opened().push().perform(&again.session).await;
++        pushed.expect("its edit is sent");
++    };
++    let meanwhile = Meanwhile::each([moves.boxed(), edits.boxed()]);
++
++    let reactor = garden.reactor_with(meanwhile.clone()).await?;
++    let opened = reactor.repository("garden").branch("main");
++    let moved = opened.migrate_once(&garden.session);
++    let moved = tokio::time::timeout(std::time::Duration::from_secs(60), moved);
++    moved.await.context("the move ends")??;
++    assert!(meanwhile.is_over().await);
++
++    let mine = garden.branch("main").await?;
++    assert!(!mine.needs_migration(&garden.session).await?);
++    let mut all = unsent;
++    all.insert(("id:theirs".to_owned(), "Theirs".to_owned()));
++    assert_eq!(garden.facts(&mine, names).await?, all);
++    Ok(())
++}
++
+ /// What stands before a server and lets nobody through while it is closed, or
+ /// answers that the device's access was revoked, or that the account behind
+ /// the space was never confirmed.
+-- 
+2.43.0
+
