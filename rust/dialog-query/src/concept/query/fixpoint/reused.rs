@@ -348,11 +348,6 @@ impl Reused {
             Way::Tied(_, rest) => rest,
             Way::Among(among) => &among.rest,
         };
-        // What is left is read under what the row found, which a merge does not
-        // look at.
-        if rest.is_some() && plan.merges(partial, env).await {
-            return Ok(None);
-        }
         let joined = match &self.way {
             Way::Tied(kept, _) => combined(partial, &self.by, kept),
             Way::Among(among) => {
@@ -370,7 +365,16 @@ impl Reused {
             }
             _ => None,
         };
-        Ok(joined.map(|joined| (joined, rest.as_ref())))
+        let Some(joined) = joined else {
+            return Ok(None);
+        };
+        // What is left is read under what the row found, which a merge does not
+        // look at. A row that found nothing has nothing left to read, and is not
+        // asked about: to tell whether its reads merge takes reads of its own.
+        if !joined.is_empty() && rest.is_some() && plan.merges(partial, env).await {
+            return Ok(None);
+        }
+        Ok(Some((joined, rest.as_ref())))
     }
 
     /// How the rows from here on are joined, once the stage has done enough
