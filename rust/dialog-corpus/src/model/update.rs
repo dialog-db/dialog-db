@@ -127,8 +127,9 @@ impl Change {
     /// two retractions in a row the second takes the value the first left
     /// last. Two rules of a round read one cell, so each is named by itself.
     ///
-    /// Only the values of the change's own stratum count, as of a write
-    /// ([`Value::stratum`]).
+    /// Of a write only the values of its own stratum count
+    /// ([`Value::stratum`]); a retraction counts what a read of its value
+    /// is compared with ([`HeldValues::read`]).
     pub fn named(self, held: &mut HeldValues) -> Vec<Change> {
         match &self {
             Change::RetractThrough(is, cardinality, lens) => {
@@ -237,11 +238,13 @@ impl HeldValues {
     /// the ones `lens` sees where the attribute declares a type that reads
     /// `is` in its own way, and otherwise the last of all, of whatever
     /// type. So a retraction of a `5` takes nothing where a text was
-    /// written after it, as a read of the `5` finds nothing there.
+    /// written after it, as a read of the `5` finds nothing there. A map, a
+    /// tuple, a list or a set written out is a pattern, and is compared with
+    /// the last of its own stratum, as a read of it elects among its shape.
     fn read(&self, is: &Value, lens: Option<ValueDataType>) -> Option<&Value> {
-        match lens {
-            Some(_) => self.last(is, lens),
-            None => self.values().next_back(),
+        match (lens, is) {
+            (Some(_), _) | (None, Value::Composite(_)) => self.last(is, lens),
+            (None, _) => self.values().next_back(),
         }
     }
 

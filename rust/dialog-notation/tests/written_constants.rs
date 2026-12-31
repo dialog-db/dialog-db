@@ -507,3 +507,29 @@ async fn it_retracts_a_written_constant_only_where_a_read_finds_it() -> Result<(
     }
     Ok(())
 }
+
+/// A retraction of a map written out takes it where a read of the map finds
+/// it: a map is a pattern and elects among the values of its shape, so a
+/// text written after it does not stand in its way.
+#[dialog_common::test]
+async fn it_retracts_a_map_written_out_where_a_read_finds_it() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    for line in [
+        CLAIMS,
+        "(assert (t:1 :c/v {:state :draft}))",
+        "(assert (t:1 :c/v \"note\"))",
+    ] {
+        notebook.submit(line).await?;
+    }
+    let found = notebook
+        .submit("(select (?t :c/v {:state :draft}))")
+        .await?
+        .0;
+    assert_eq!(found.len(), 1, "{found:?}");
+    notebook
+        .submit("(retract (t:1 :c/v {:state :draft}))")
+        .await?;
+    let rows = notebook.submit("(select (t:1 :c/v* ?v))").await?.0;
+    assert_eq!(rows, vec!["(t:1 :c/v* \"note\")".to_string()]);
+    Ok(())
+}

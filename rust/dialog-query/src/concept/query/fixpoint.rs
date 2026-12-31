@@ -61,7 +61,7 @@ use super::rules::{Installed, RuleSource, newer_source};
 use super::turn::Turn;
 use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
-use crate::attribute::query::all::read_kind;
+use crate::attribute::query::all::elect_kind;
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -1898,8 +1898,8 @@ struct Member {
 /// How a component reads the stored facts of `concept`, asked for `terms`:
 /// the layers it reads and, of a relation, whether it elects one value of a
 /// cell and the type it reads through, the one the concept declares or else
-/// that of the caller's term. What another type holds is a fact of another
-/// attribute, and takes no part in an election.
+/// that the caller's term elects among ([`elect_kind`]): a value written out
+/// is compared with the last of all, so it names no type.
 fn read_of(concept: &ConceptDescriptor, terms: Option<&Parameters>) -> LayersRead {
     let layers = LayersRead::of(concept, None);
     let Some((name, field)) = concept.attribute_field() else {
@@ -1909,7 +1909,7 @@ fn read_of(concept: &ConceptDescriptor, terms: Option<&Parameters>) -> LayersRea
         Some(declared) => Some(Kind::from(declared)),
         None => terms
             .and_then(|terms| terms.get(name))
-            .and_then(read_kind)
+            .and_then(elect_kind)
             .map(|kind| kind.stored())
             .filter(|kind| !reads_any(kind)),
     };

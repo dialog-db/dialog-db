@@ -207,8 +207,9 @@ fn less(mut terms: Parameters, fields: &[(String, Term<Any>)]) -> Parameters {
     terms
 }
 
-/// The type the caller's value term reads through, as a stored scan's does
-/// ([`read_kind`]): a variable's, a blank's included, or a constant's. An
+/// The type the caller's value term elects among ([`elect_kind`]): a
+/// variable's, a blank's included, the shape of a map, tuple, list or set
+/// written out, and none for any other value written out. An
 /// attribute's type is part of which attribute it is, so to a term of a type
 /// a value of another type is a fact of another attribute: it takes no part
 /// in an election and does not make the entity one that has a value. `None`

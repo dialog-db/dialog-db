@@ -201,6 +201,8 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: a value written in a read is compared with the last value of all
 
+[#2765](https://github.com/dialog-db/dialog-db/pull/2765).
+
 A read of a one-valued relation with a value written in its place,
 `(?i :item/size 5)`, elected among the values of the constant's own type and
 compared the winner. Where `:item/size` held `5` and then the text `"large"`,
@@ -232,7 +234,10 @@ What this changes for you:
   own type before.
 - `(retract (?i :item/size 5))` takes nothing where another value is the last
   one, as the read finds nothing there. `(retract (?i :item/size* 5))` takes
-  the `5`.
+  the `5`. A retraction of a map, a tuple, a list or a set written out takes
+  it where it is the last of its own type, as its read finds it. Under a
+  typed relation that holds a newer value of another type, a retraction of
+  the typed value takes nothing, as its read finds nothing.
 
 Why: a constant asks whether the relation's value is that value. A value of
 another type written later is the relation's value, and a variable with no
