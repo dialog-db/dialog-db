@@ -9,7 +9,8 @@
 use crate::Term;
 use crate::attribute::The;
 use crate::constraint::Constraint;
-use crate::pattern::{MapPattern, Pattern};
+use crate::corpus::Value;
+use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
@@ -30,9 +31,10 @@ impl DeductiveRule {
         let records = writes.filter(|write| {
             let premises = || self.analysis().premises();
             let record = match &write.is {
-                Pattern::Map(record) => Some(record),
-                Pattern::Term(is) => premises().find_map(|premise| bound(is, premise)),
-                _ => None,
+                Pattern::Term(is) if is.name().is_some() => {
+                    premises().find_map(|premise| bound(is, premise))
+                }
+                is => fields(is),
             };
             record.is_some_and(|record| {
                 premises().any(|premise| puts_together(write, record, premise))
@@ -42,21 +44,36 @@ impl DeductiveRule {
     }
 }
 
-/// The record `premise` says that `is` is, `(?is = {:title ?title})`.
-fn bound<'r>(is: &Term<Any>, premise: &'r Premise) -> Option<&'r MapPattern> {
+/// The fields of the record `is` is, if it is one. A record written out holds no
+/// variable, so of one that is there only that it holds nothing matters.
+fn fields(is: &Pattern) -> Option<&[(Value, Pattern)]> {
+    match is {
+        Pattern::Map(record) => Some(record.entries()),
+        Pattern::Term(Term::Constant(Value::Composite(record)))
+            if record.is_map() && record.is_empty() =>
+        {
+            Some(&[])
+        }
+        _ => None,
+    }
+}
+
+/// The fields of the record `premise` says that `is` is,
+/// `(?is = {:title ?title})`.
+fn bound<'r>(is: &Term<Any>, premise: &'r Premise) -> Option<&'r [(Value, Pattern)]> {
     let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise else {
         return None;
     };
     let of = |side: &Pattern| matches!(side, Pattern::Term(side) if side.name().is_some() && side.name() == is.name());
     match (&equality.this, &equality.is) {
-        (side, Pattern::Map(record)) | (Pattern::Map(record), side) if of(side) => Some(record),
+        (side, record) | (record, side) if of(side) => fields(record),
         _ => None,
     }
 }
 
 /// Whether `premise` reads a fact of the subject of `write` that is in `record`,
 /// what it writes, or that a record of nothing says is there.
-fn puts_together(write: &Write, record: &MapPattern, premise: &Premise) -> bool {
+fn puts_together(write: &Write, record: &[(Value, Pattern)], premise: &Premise) -> bool {
     let elsewhere = write.attribute.layer().is_some()
         && (write.attribute.constant_layer()).is_none_or(|layer| layer.as_str() != MEMORY);
     if elsewhere || write.fold.is_some() || write.key.is_some() {
@@ -64,8 +81,8 @@ fn puts_together(write: &Write, record: &MapPattern, premise: &Premise) -> bool 
     }
     let same = |of: Option<&str>| of.is_some() && of == write.of.name();
     let holds = |read: &Term<Any>| {
-        record.entries().is_empty()
-            || record.entries().iter().any(|(_, field)| {
+        record.is_empty()
+            || record.iter().any(|(_, field)| {
                 matches!(field, Pattern::Term(field)
                     if field.name().is_some() && field.name() == read.name())
             })
