@@ -10,6 +10,11 @@ the key here. A tree holds, for a key, the versions live at it.
 
 A blind write replaces what is at its key, as an op does that reaches the leaf.
 The ideal beside it keeps what was there, as for two writes made apart.
+
+What it counts is an upper bound. Here a pull always merges their tree into ours.
+The engine also merges our changes into *their* tree where our side wrote less, and
+such a merge isn't modelled, so a course counted wrong here may end right there. A
+wrong one is a case to look at in the engine, not yet a fault of it.
 """
 import random, sys, collections, copy
 
