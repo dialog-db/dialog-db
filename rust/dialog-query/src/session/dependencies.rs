@@ -3689,6 +3689,10 @@ impl ProgramAnalysis {
             Premise::Assert(Proposition::Attribute(read))
             | Premise::Unless(Negation(Proposition::Attribute(read))) => !read.written_only(),
             Premise::Assert(Proposition::OptionalAttribute(read)) => !read.query().written_only(),
+            Premise::Assert(Proposition::Concept(read))
+            | Premise::Unless(Negation(Proposition::Concept(read))) => {
+                matches!(read_key(read), By::Relation)
+            }
             _ => false,
         })
     }

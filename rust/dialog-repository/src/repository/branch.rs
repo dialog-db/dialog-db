@@ -204,6 +204,8 @@ mod endless_rule_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
+mod entry_rewrite_tests;
+#[cfg(test)]
 mod equality_sides_tests;
 #[cfg(test)]
 mod first_entry_rule_tests;
