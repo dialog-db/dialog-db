@@ -752,3 +752,147 @@ async fn it_agrees_with_the_device_that_wrote_the_space() -> Result<()> {
     device.holds("app.out/r3", &["three"]).await?;
     Ok(())
 }
+
+/// How a device that migrated meets what another brings.
+#[derive(Debug, Clone, Copy)]
+struct Meet {
+    /// What this one changed since and had not sent.
+    the: &'static str,
+    /// Whether the other brings a migration, and not only what it wrote after
+    /// one that both have.
+    migrates: bool,
+    /// The other changed one in this many of the cells as well, or none.
+    many: Option<usize>,
+    /// The most the pull waits.
+    most: usize,
+}
+
+/// Where the last is, what the migration wrote again has to be read, and is
+/// weighed: a pull of the same took 2 before it was. In the others nothing
+/// is waited for that was not before.
+const MEETS: [Meet; 7] = [
+    met("plain/note", true, None, 2),
+    met(LABEL, true, None, 2),
+    met(TEXT, true, None, 2),
+    met(TEXT, false, None, 2),
+    met("plain/note", true, Some(3), 2),
+    met(TEXT, false, Some(3), 2),
+    met(TEXT, true, Some(3), 5),
+];
+
+const fn met(the: &'static str, migrates: bool, many: Option<usize>, most: usize) -> Meet {
+    Meet {
+        the,
+        migrates,
+        many,
+        most,
+    }
+}
+
+/// Migrate `device`, giving what is [`NAMED`] its new name, and push that.
+async fn renames_and_pushes(device: &Joined) -> Result<()> {
+    let (branch, env) = (&device.branch, &device.env);
+    branch.pull(Download::MinimalRanges).perform(env).await?;
+    branch.refresh(env).await?;
+    let begun = branch.migration().to_push().perform(env).await?;
+    let batch = begun.expect("a head").batch;
+    let batch = batch.rename(NAMED.0.parse()?, NAMED.1.parse()?);
+    batch.migrate().push(branch).perform(env).await?;
+    branch.refresh(env).await?;
+    Ok(())
+}
+
+/// Two devices that share a space with `cells` where they are to `meet`: the one
+/// that pulls, and the other, which has pushed.
+async fn meeting(packed: &[u8], cells: usize, meet: Meet) -> Result<(Joined, Joined)> {
+    let other = labelled(packed, cells).await?;
+    let device = Joined::again_as(other.shared.path(), 88).await?;
+    let mark = other.branch.induction_cell();
+    mark.resolve().perform(&other.env).await?;
+    let mark = mark.content().expect("a mark");
+    ran_at(&device.branch, mark, &device.env).await?;
+    let one = Cardinality::One;
+    let mut older = Changes::new();
+    older.associate(LABEL.parse()?, cell(1)?, text("older"), one);
+    arrive(&other.branch, &other.env, older).await?;
+    other.branch.refresh(&other.env).await?;
+    // The device is ahead of that label, so that a migration writes it again.
+    for at in 0..5 {
+        let mut note = Changes::new();
+        let is = text(&format!("{at}"));
+        note.associate("plain/note".parse()?, "id:ahead".parse()?, is, one);
+        arrive(&device.branch, &device.env, note).await?;
+        device.branch.refresh(&device.env).await?;
+    }
+    renames_and_pushes(&device).await?;
+    if !meet.migrates {
+        renames_and_pushes(&other).await?;
+        let (branch, env) = (&device.branch, &device.env);
+        branch.pull(Download::MinimalRanges).perform(env).await?;
+        branch.refresh(env).await?;
+    }
+    let mut changes = Changes::new();
+    changes.associate(meet.the.parse()?, cell(1)?, text("mine"), one);
+    let saved = device.branch.transaction().assert(changes).commit();
+    saved.publish().perform(&device.env).await?;
+    device.branch.refresh(&device.env).await?;
+    if meet.migrates {
+        renames_and_pushes(&other).await?;
+    }
+    other.writes("plain/note", "theirs").await?;
+    if let Some(many) = meet.many {
+        let mut changes = Changes::new();
+        for at in (0..cells).step_by(many) {
+            let of = cell(at)?;
+            assert_ne!(at, 1);
+            changes.associate(TEXT.parse()?, of.clone(), text(&format!("more {at}")), one);
+            changes.associate(
+                LABEL.parse()?,
+                of.clone(),
+                text(&format!("label {at}")),
+                one,
+            );
+            changes.associate(VIEW.0.parse()?, of, entity("page:else"), one);
+        }
+        let saved = other.branch.transaction().assert(changes).commit();
+        saved.publish().perform(&other.env).await?;
+        other.branch.refresh(&other.env).await?;
+    }
+    other.branch.push().perform(&other.env).await?;
+    Ok((device, other))
+}
+
+/// What `device` reads as the label of the cell both changed.
+async fn label(device: &Joined) -> Result<Vec<String>> {
+    let out = json!({ "the": LABEL, "as": "text:", "cardinality": "one" });
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::<Any>::constant(cell(1)?));
+    terms.insert("out".into(), Term::var("out"));
+    let predicate = serde_json::from_value(json!({ "with": { "out": out } }))?;
+    let rows = device.branch.select(ConceptQuery { predicate, terms });
+    let rows = rows.perform(&device.env).try_vec().await?;
+    rows.iter().map(|row| Ok(row.get("out")?)).collect()
+}
+
+/// A pull that meets another device's migration waits longer only where that has
+/// to be weighed and more came than the migration, and then reads the later.
+#[dialog_common::test]
+async fn it_waits_to_weigh_a_migration_only_where_it_has_to() -> Result<()> {
+    let (_, packed) = SHARED[0];
+    for meet in MEETS {
+        for order in [Order::Together, Order::LastFirstAlone] {
+            let (device, _other) = meeting(packed, 300, meet).await?;
+            let (branch, env) = (&device.branch, &device.env);
+            env.reset();
+            let pull = async { branch.pull(Download::MinimalRanges).perform(env).await };
+            let (pulled, waits) = env.rounds(order, pull).await;
+            assert!(pulled?.is_some(), "{meet:?}");
+            assert!(waits.len() <= meet.most, "{meet:?}, {order:?}: {waits:?}");
+            branch.refresh(env).await?;
+            if [LABEL, TEXT].contains(&meet.the) {
+                assert_eq!(label(&device).await?, ["mine"], "{meet:?}, {order:?}");
+            }
+        }
+    }
+    Ok(())
+}
