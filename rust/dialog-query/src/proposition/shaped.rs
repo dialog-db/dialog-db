@@ -118,6 +118,17 @@ pub struct Cells {
     shapes: Vec<(String, Pattern)>,
 }
 
+/// The premise binding `key` to the name of `attribute`, an entry of a keyed
+/// collection. Refuses a key whose type holds no text. [`Read::check`] asks
+/// it of every key it accepts, so [`Read::lower`] can make it.
+fn key_of(attribute: &Term<Relation>, key: &Term<Any>) -> Result<Premise, TypeError> {
+    let mut terms = Parameters::new();
+    terms.insert("of".to_string(), Term::<Any>::from(attribute));
+    terms.insert("domain".to_string(), Term::blank());
+    terms.insert("name".to_string(), key.clone());
+    Ok(AttributeParts::apply(terms)?.into())
+}
+
 impl Read {
     /// The read as the engine runs it when nothing in it is shaped: a
     /// relation and a value that is a term.
@@ -185,6 +196,10 @@ impl Read {
             }
             (Selected::Collection(The::Relation(the)), Some(_)) => {
                 return Err(format!("{the} is a relation, and names no key"));
+            }
+            (Selected::Collection(the), Some(key @ Term::Variable { name: Some(_), .. })) => {
+                key_of(&Term::var("attribute"), key)
+                    .map_err(|error| format!("the key of an entry of {the} is a text: {error}"))?;
             }
             _ => {}
         }
@@ -294,13 +309,9 @@ impl Read {
                     None => variable,
                 };
                 if let Some(key @ Term::Variable { name: Some(_), .. }) = key {
-                    let mut terms = Parameters::new();
-                    terms.insert("of".to_string(), Term::<Any>::from(&variable));
-                    terms.insert("domain".to_string(), Term::blank());
-                    terms.insert("name".to_string(), key.clone());
                     parts = Some(
-                        AttributeParts::apply(terms)
-                            .expect("attribute-parts operands are well-formed by construction"),
+                        key_of(&variable, key)
+                            .expect("a key that is no text is refused where the read is made"),
                     );
                 }
                 variable
@@ -315,7 +326,7 @@ impl Read {
         };
         into.push(Premise::Assert(self.run(the, is)));
         if let Some(parts) = parts {
-            into.push(parts.into());
+            into.push(parts);
         }
         if let Some(shape) = shape {
             into.push(Premise::from(Constraint::Equality(Equality::between(

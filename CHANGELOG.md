@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A key that says it is no text is refused
+
+[#2720](https://github.com/dialog-db/dialog-db/pull/2720).
+
+A read of a keyed collection may take a variable for the key. A key is a
+text, and a rule whose key variable said it was an entity panicked as it was
+compiled or read (#2712).
+
+What this changes for you:
+
+- Reading such a rule or effect from JSON is an error that names the
+  collection.
+- One that another replica stored is set aside, and `dialog.rule/invalid`
+  says why. A replica that held one panicked each time it read the relation
+  the rule derives.
+
+Why: no value that a peer writes may stop a replica.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and there is nothing to run. A key with no type, or
+  one that may be a text, compiles to the same bytes as before.
+
 ### An optimized build of the notation opens no file
 
 [#2677](https://github.com/dialog-db/dialog-db/pull/2677).
