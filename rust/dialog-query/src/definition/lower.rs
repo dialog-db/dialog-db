@@ -18,6 +18,7 @@
 //! A definition is lowered where it is checked. One that lowers is a rule that
 //! plans, and one that does not is refused here, with the reason.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
@@ -1042,15 +1043,10 @@ impl Body {
         }
         let resolver = resolver(name);
         let schema = match &resolver {
-            Some(resolver) => resolver.schema(),
-            None => {
-                let registered = FormulaQuery::registered().into_iter();
-                registered
-                    .filter(|(known, _)| *known == name)
-                    .map(|(_, schema)| schema)
-                    .next()
-                    .ok_or_else(|| LowerError::UnknownFormula(said()))?
-            }
+            Some(resolver) => Cow::Owned(resolver.schema()),
+            None => FormulaQuery::registered_as(name)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| LowerError::UnknownFormula(said()))?,
         };
         let known = || schema.iter().map(|(cell, _)| cell.as_str());
         let inputs: Vec<&str> = schema
