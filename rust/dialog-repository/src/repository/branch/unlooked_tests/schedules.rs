@@ -24,7 +24,7 @@ enum Step {
     /// The branch pulls from the remote and pushes to it.
     Push(usize),
     /// The branch pushes to the remote.
-    Send(usize),
+    Give(usize),
     /// The branch pulls from the other one of its device.
     Beside(usize),
     /// The branch pushes to the other one of its device.
@@ -40,7 +40,7 @@ impl Step {
             Self::Much(at)
             | Self::Pull(at)
             | Self::Push(at)
-            | Self::Send(at)
+            | Self::Give(at)
             | Self::Beside(at)
             | Self::Hand(at) => Some(at),
         }
@@ -56,7 +56,7 @@ impl Step {
             Self::Hand(_) => true,
             Self::Pull(at)
             | Self::Push(at)
-            | Self::Send(at)
+            | Self::Give(at)
             | Self::Beside(at)
             | Self::TakeOut(at, _) => away && at < 2,
             Self::Save(at, _) | Self::Much(at) => {
@@ -159,7 +159,7 @@ impl World {
         Ok(())
     }
 
-    async fn send(&self, at: usize) -> Result<()> {
+    async fn give(&self, at: usize) -> Result<()> {
         let push = self.branches[at].push().to(self.remotes[at].clone());
         push.perform(&self.envs[at]).await?;
         Ok(())
@@ -180,7 +180,7 @@ impl World {
             Step::Much(at) => write_much(&self.branches[at], &self.envs[at]).await?,
             Step::Pull(at) => self.pull(at).await?,
             Step::Push(_) => bail!("a pull and a push, taken apart"),
-            Step::Send(at) => self.send(at).await?,
+            Step::Give(at) => self.give(at).await?,
             Step::Beside(at) => {
                 pull(&self.branches[at], &self.branches[at ^ 1], &self.envs[at]).await?;
             }
@@ -205,7 +205,7 @@ impl World {
         for _ in 0..3 {
             for at in 0..4 {
                 self.pull(at).await?;
-                self.send(at).await?;
+                self.give(at).await?;
                 self.refresh().await?;
             }
         }
@@ -241,7 +241,7 @@ async fn compare(seed: u64, remote: Remote) -> Result<usize> {
     let (mut taken, mut noted, mut away) = (Vec::new(), 0, false);
     let mut lacking = BTreeSet::new();
     let steps = schedule.into_iter().flat_map(|step| match step {
-        Step::Push(at) => vec![Step::Pull(at), Step::Send(at)],
+        Step::Push(at) => vec![Step::Pull(at), Step::Give(at)],
         step => vec![step],
     });
     for step in steps {
