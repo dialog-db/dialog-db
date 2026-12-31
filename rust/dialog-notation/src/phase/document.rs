@@ -1035,13 +1035,16 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
-/// The first `(?xs = (distinct ?x))` of the rule `tree`, or with a list,
-/// refused: what is on the right of `=` is of the one match the condition is
+/// The first `(?xs = (list ?x))` of the rule `tree`, or with a set of more
+/// than a variable's values, refused: what is on the right of `=` is of the one match the condition is
 /// asked of, and these are of many.
 fn equals_many(tree: &Syntax) -> Option<Refusal> {
     use crate::primitive::{DISTINCT, LIST, list_in_place};
     let mut open = vec![(Path::new(), tree)];
     while let Some((path, node)) = open.pop() {
+        if super::fold::names_a_gather(node).is_some() {
+            continue;
+        }
         if let Some((left, "=", right)) = super::formula_parts(node) {
             let why = [left, right].into_iter().find_map(|side| {
                 let word = side.applies()?;

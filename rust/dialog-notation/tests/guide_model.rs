@@ -68,6 +68,7 @@ const LEFT: &str = r#"
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 
@@ -318,7 +319,7 @@ async fn it_derives_a_line_of_the_list_while_its_conditions_hold() -> Result<()>
 }
 
 /// Rules that read rules: a shop's count is of the items left there, a shop
-/// with none has no count, and one new item moves it.
+/// with none has 0, and one new item moves it.
 #[dialog_common::test]
 async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
     let mut notebook = shops().await?;
@@ -329,7 +330,10 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
     let left = "(select (?shop :shop/name ?name :shop/left ?left))";
     assert_eq!(
         run(&mut notebook, left).await?,
-        [r#"(shop:bakery :shop/name "Bakery" :shop/left 1)"#]
+        [
+            r#"(shop:bakery :shop/name "Bakery" :shop/left 1)"#,
+            r#"(shop:market :shop/name "Market" :shop/left 0)"#
+        ]
     );
     run(
         &mut notebook,
@@ -338,7 +342,10 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
     .await?;
     assert_eq!(
         run(&mut notebook, left).await?,
-        [r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#]
+        [
+            r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#,
+            r#"(shop:market :shop/name "Market" :shop/left 0)"#
+        ]
     );
     // A number typed where the rule counts: stored, with a warning.
     let typed = "(assert (shop:bakery :shop/left 9))";
@@ -360,7 +367,12 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
     ] {
         run(&mut notebook, then).await?;
         let expected = format!(r#"(shop:bakery :shop/name "Bakery" :shop/left {count})"#);
-        assert_eq!(run(&mut notebook, left).await?, [expected], "{then}");
+        let market = r#"(shop:market :shop/name "Market" :shop/left 0)"#;
+        assert_eq!(
+            run(&mut notebook, left).await?,
+            [expected.as_str(), market],
+            "{then}"
+        );
     }
     Ok(())
 }

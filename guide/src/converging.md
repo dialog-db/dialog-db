@@ -132,6 +132,7 @@ Counting is the case to keep away from `assert`. A rule that reads a number, add
 (concept :shop/size :the demo.shop/size :as natural)
 
 (rule (deduce (?shop :shop/size (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ```
 

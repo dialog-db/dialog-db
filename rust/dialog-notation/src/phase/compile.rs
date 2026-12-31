@@ -31,7 +31,7 @@ use crate::Error;
 use crate::compile::{Defined, ENGINE_FORMULAS, Step, Written};
 use crate::primitive::{self, Keyed};
 use crate::syntax::{self, Parameters, Syntax};
-use crate::view::shape::{self, ShapeError};
+use crate::view::shape::{self, ShapeError, spread};
 
 use super::core::Kind;
 use super::defined::defined;
@@ -82,7 +82,10 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
         .when
         .iter()
         .map(Premise::form)
-        .chain(definition.assert.iter().map(Fact::form))
+        .chain(definition.assert.iter().map(Fact::form).filter(|head| {
+            // What only counts is a condition of its own ([`grouped`]).
+            spread::collapsed(head).is_ok_and(|head| lists(&head))
+        }))
         .find_map(|form| spread_in(&form))
     {
         return Err(Error::Unsupported(format!(
@@ -90,7 +93,7 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
              repeats is written in the rule's head, `(rule (?l :app/list {{:html [:ul ... \
              {{?at [:li ?title]}}]}}) …)`, and kept as the shape of that value. A `view` puts its \
              markup there as it is expanded",
-            crate::view::shape::spread::said(&repeat)
+            spread::said(&repeat)
         )));
     }
     let steps = ordinary(definition)?;
@@ -115,7 +118,26 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
     singular(definition)?;
     dialog_owned(definition)?;
     let label = label(definition)?;
-    let mut steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    let grouped = grouped(definition)?;
+    let mut sent = sent(definition)?;
+    if grouped.is_some() {
+        // A value that is no count, but holds one, says a fact no engine rule
+        // concludes: what it holds stands in the place of the count here, and
+        // the rule is the one that gathers.
+        for fact in &mut sent.assert {
+            if spread::Gather::node(&fact.is).is_none() {
+                fact.is = ungathered(&fact.is);
+            }
+        }
+    }
+    let mut steps = rules(&sent, description.as_deref(), label)?;
+    let mut deduced = steps.iter_mut().filter_map(|step| match step {
+        Step::Deduce(rule) => Some(rule),
+        _ => None,
+    });
+    if let (Some(rule), None, Some(grouped)) = (deduced.next(), deduced.next(), grouped) {
+        **rule = grouped;
+    }
     let folds = folds(definition)?;
     for step in &mut steps {
         match step {
@@ -142,6 +164,186 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
         }
     }
     Ok(steps)
+}
+
+/// The rule `definition` is, a deduction whose facts count, `(count ?x)`, or
+/// gather a set, `(distinct ?x)`: each is a query of its own over the premises
+/// that lead to `?x`, one value for each value of what the facts name beside,
+/// and 0 or the empty set where it finds nothing. `None` where none does.
+///
+/// A fact that picks the greatest or the least, `(max ?p)`, is there of what
+/// has one alone. Where what is counted leads to `?p` as well, so is each of
+/// them, and the engine folds the two as one.
+fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Error> {
+    // A fold a premise reads is asked of what other premises find.
+    let is_fold = |fact: &Fact| {
+        matches!(&fact.the, The::Attribute(the) if super::fold::is_folded(the)
+            || super::fold::is_head_folded(the))
+    };
+    if definition.kind != Kind::Deduce || definition.assert.iter().any(is_fold) {
+        return Ok(None);
+    }
+    let mut heads = Heads::default();
+    let mut facts = definition.assert.clone();
+    for fact in &mut facts {
+        fact.is = heads.apart(&fact.is);
+        for tree in [&fact.of, &fact.layer] {
+            tree.variables(&mut heads.group);
+        }
+        if let The::Entry { key, .. } = &fact.the {
+            key.variables(&mut heads.group);
+        }
+    }
+    if heads.counted.is_empty() {
+        return Ok(None);
+    }
+    let premises = engine_premises(definition)?;
+    let mut whole = premises.clone();
+    whole.extend(definition.assert.iter().map(|fact| fact.is.clone()));
+    let group: BTreeSet<String> = heads.group.drain(..).collect();
+    let group = crate::view::shape::placed(group, &[], &premises, &whole);
+    let group: Vec<Syntax> = group.into_iter().map(Syntax::Variable).collect();
+    let entries = heads.counted.iter().map(|(name, gather)| {
+        let name = Syntax::Constant(Value::String(name.clone()));
+        (name, gather.clone())
+    });
+    let value = Syntax::Map(entries.collect());
+    let subject = match group.as_slice() {
+        [one] => one.clone(),
+        _ => Syntax::Tuple(group),
+    };
+    let explained = |refused| crate::view::shape::explained(refused, &value, &premises);
+    let (shown, read, needed) = crate::view::shape::elided(
+        &subject,
+        &value,
+        premises.clone(),
+        crate::view::shape::For::Rules,
+    )
+    .map_err(explained)?;
+    let beside = shape::Beside {
+        needed,
+        ..Default::default()
+    };
+    let shaped =
+        shape::Shaped::new("app/counted", &subject, &shown, read, &beside).map_err(explained)?;
+    let counted = crate::view::stored::gathers(&shaped)?;
+    let mut read = Vec::new();
+    counted
+        .when
+        .iter()
+        .for_each(|form| form.variables(&mut read));
+    if heads.picked.iter().any(|name| !read.contains(name)) {
+        return Ok(None);
+    }
+    let names = heads.counted.into_iter().map(|(name, _)| name);
+    let gives = names.zip(counted.gives).collect();
+    for fact in &mut facts {
+        fact.is = crate::pattern::replaced(&fact.is, &gives);
+    }
+    let taken = counted.taken;
+    let made = super::defined::gathering(&counted.when, counted.within, &facts, taken)?;
+    crate::view::stored::deduced(made).map(Some)
+}
+
+/// `value` with what each count and set in it is of in its place.
+fn ungathered(value: &Syntax) -> Syntax {
+    if let Some(Syntax::Application(_, held)) = spread::Gather::node(value) {
+        return held.items[0].clone();
+    }
+    match value {
+        Syntax::Map(entries) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, held)| (key.clone(), ungathered(held)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ungathered).collect()),
+        other => other.clone(),
+    }
+}
+
+/// What the facts of a rule say of what its premises find.
+#[derive(Default)]
+struct Heads {
+    /// Each count and set they hold, once, beside the variable that stands in
+    /// its place.
+    counted: Vec<(String, Syntax)>,
+    /// The variables they name beside those.
+    group: Vec<String>,
+    /// The variables of what they pick by, `?p` of `(max ?p)`, or add up.
+    picked: Vec<String>,
+}
+
+impl Heads {
+    /// `value` with a variable in the place of each count and set.
+    fn apart(&mut self, value: &Syntax) -> Syntax {
+        if let Some(gather) = spread::Gather::node(value) {
+            let known = self.counted.iter().find(|(_, held)| *held == gather);
+            let name = match known {
+                Some((name, _)) => name.clone(),
+                None => {
+                    let name = syntax::tagged("counted", &self.counted.len().to_string());
+                    self.counted.push((name.clone(), gather));
+                    name
+                }
+            };
+            return Syntax::Variable(name);
+        }
+        if value
+            .applies()
+            .is_some_and(|word| primitive::FOLDS.contains(&word))
+        {
+            value.variables(&mut self.picked);
+            return value.clone();
+        }
+        match value {
+            Syntax::Application(operator, operand) if !super::is_data(value) => {
+                Syntax::Application(
+                    operator.clone(),
+                    Parameters {
+                        items: operand.items.iter().map(|item| self.apart(item)).collect(),
+                        terms: operand
+                            .terms
+                            .iter()
+                            .map(|(name, term)| (name.clone(), self.apart(term)))
+                            .collect(),
+                    },
+                )
+            }
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(|item| self.apart(item)).collect())
+            }
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, held)| (key.clone(), self.apart(held)))
+                    .collect(),
+            ),
+            other => {
+                other.variables(&mut self.group);
+                other.clone()
+            }
+        }
+    }
+}
+
+/// The premises of `definition`, each as the engine reads one.
+fn engine_premises(definition: &Definition) -> Result<Vec<Syntax>, Error> {
+    let mut keys = Keys::default();
+    let mut premises = Vec::new();
+    for premise in &definition.when {
+        premises.push(match premise {
+            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            other => engine_premise(other)?,
+        });
+    }
+    for premise in &definition.unless {
+        let read = match premise {
+            Premise::Fact(fact) => engine_absent(fact)?,
+            other => engine_premise(other)?,
+        };
+        premises.push(super::apply("unless", vec![read]));
+    }
+    Ok(premises)
 }
 
 /// The key a rule's form holds the rules of the folds its premises read under
@@ -414,10 +616,12 @@ fn shaped(
         return Ok(None);
     };
     // A starred head holds many values a subject, each a match: with no
-    // repeat inside it, its value is the record each match derives, read
-    // as any starred concept's is, and no shape is kept for it.
-    let value = crate::view::shape::spread::collapsed(&fact.is)?;
-    if fact.selector != Selector::One && repeated(&value).is_none() {
+    // list inside it, its value is the record each match derives, read
+    // as any starred concept's is, and no shape is kept for it. One that
+    // counts holds a record for each value of what stands beside
+    // ([`grouped`]).
+    let value = spread::collapsed(&fact.is)?;
+    if fact.selector != Selector::One && !lists(&value) {
         return Ok(None);
     }
     // A form after a backtick is built and taken apart by the engine: a
@@ -478,11 +682,11 @@ fn shaped(
     crate::view::shape::unmarked(&whole, &premises)?;
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
-    let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
-        let (shown, reads, mut needed) =
+    let of = |value: &Syntax, premises: Vec<Syntax>, to: For, mut beside: shape::Beside| {
+        let (shown, reads, needed) =
             crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
-        needed.extend(placed);
-        crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
+        beside.needed.extend(needed);
+        crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &beside)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
     };
     // A check compiles a form several times over, and a session checks one it
@@ -581,7 +785,7 @@ fn shaped(
                 });
                 deduced.collect()
             } else if calls || crate::view::shape::marked(whole) {
-                let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
+                let laid = of(whole, reads.clone(), For::Rules, shape::Beside::default())?;
                 vec![crate::view::stored::rule(&laid, fact)?]
             } else {
                 vec![crate::view::stored::rule(&shaped, fact)?]
@@ -604,15 +808,37 @@ fn shaped(
 /// whether `tree` was read so or not; a tree whose spreads cannot be
 /// read has its refusal said where its value is shaped.
 fn spread_in(tree: &Syntax) -> Option<Syntax> {
-    crate::view::shape::spread::collapsed(tree)
+    spread::collapsed(tree)
         .ok()
         .and_then(|tree| repeated(&tree))
+}
+
+/// Whether `tree` holds rows, not only a count or a set.
+fn lists(tree: &Syntax) -> bool {
+    if spread::is_rows(tree) && spread::Gather::of(tree).is_none() {
+        return true;
+    }
+    match tree {
+        Syntax::Application(operator, operand) => {
+            lists(operator)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(lists)
+        }
+        Syntax::Tuple(items) => items.iter().any(lists),
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| lists(key) || lists(value)),
+        _ => false,
+    }
 }
 
 /// The first spread of rows in `tree`, as the check reads one.
 fn repeated(tree: &Syntax) -> Option<Syntax> {
     match tree {
-        _ if crate::view::shape::spread::is_rows(tree) => Some(tree.clone()),
+        _ if spread::is_rows(tree) => Some(tree.clone()),
         Syntax::Application(operator, operand) => repeated(operator)
             .or_else(|| operand.items.iter().find_map(repeated))
             .or_else(|| operand.terms.values().find_map(repeated)),

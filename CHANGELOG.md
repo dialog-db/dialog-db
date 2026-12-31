@@ -920,6 +920,20 @@ What this changes for you:
   keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
   `["a" "b" "b"]`.
   In a page, an item whose key changes is moved, not drawn anew.
+- `(count ?x)` in a head is `0`, and `(distinct ?x)` is `#{}`, where nothing is
+  found, alone, in a record and in a page. Something other than what is counted
+  has to say what it is counted for:
+
+  ```clj
+  (rule (deduce (?shop :shop/left (count ?item)))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop))
+  ```
+
+  Without `(?shop :shop/name _)` the rule is refused, as `gathers-unbound`, and
+  the message shows such a condition. It answered for the shops with an item, and
+  gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
+  nothing, as before.
 - Where a rule that others gather from can't be used, the rule that reads it is set
   aside whole, and answers nothing. It answered an empty list.
 

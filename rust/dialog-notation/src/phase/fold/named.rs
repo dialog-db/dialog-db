@@ -1,0 +1,618 @@
+//! A count or a set a premise names: `(?n = (count ?t))` binds `?n` to how
+//! many `?t` the other premises find, and `(?s = (distinct ?t))` to the set
+//! of them, for each value of what the head names beside it.
+//!
+//! What leads only to `?t` may find nothing, and then `?n` is `0` and `?s`
+//! `#{}` ([`crate::view::shape::branches`]).
+//!
+//! Where no other premise reads `?n`, the rule is the one that says `(count
+//! ?t)` in its head. Where one does, `(?n > 3)`, the count is a fold of its
+//! own, as a read's is ([`super::folding`]).
+
+use std::collections::BTreeSet;
+
+use super::{Folding, Lifted, no_number, placed, renamed};
+use crate::Error;
+use crate::phase::claim::Relations;
+use crate::phase::{fact_parts, formula_parts, wrapped};
+use crate::syntax::{Parameters, Syntax};
+use crate::view::shape::ShapeError;
+use crate::view::shape::branches::{Branches, Names, Premises};
+use crate::view::shape::spread::Gather;
+
+/// A premise that names what is gathered.
+pub(crate) struct Named {
+    /// The variable it names it by.
+    pub name: String,
+    /// `count` or `distinct`.
+    pub word: &'static str,
+    /// What is gathered.
+    pub of: String,
+}
+
+/// What `premise` names, `(?n = (count ?t))`, either way round.
+pub(crate) fn names_a_gather(premise: &Syntax) -> Option<Named> {
+    let (left, "=", right) = formula_parts(premise).or_else(|| turned(premise))? else {
+        return None;
+    };
+    let (Syntax::Variable(name), gather) = (match left {
+        Syntax::Variable(_) => (left, right),
+        _ => (right, left),
+    }) else {
+        return None;
+    };
+    let word = Gather::of(&Gather::written(gather)?)?.word();
+    let Some(Syntax::Variable(of)) = wrapped(gather, word) else {
+        return None;
+    };
+    Some(Named {
+        name: name.clone(),
+        word,
+        of: of.clone(),
+    })
+}
+
+/// `((count ?t) = ?n)`: an equality whose first side is applied.
+fn turned(premise: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
+    let Syntax::Application(left, operand) = premise else {
+        return None;
+    };
+    match (operand.items.as_slice(), operand.terms.is_empty()) {
+        ([Syntax::Reference(name), right], true) if name == "=" => Some((left, "=", right)),
+        _ => None,
+    }
+}
+
+/// The premises of a form once what they name is lifted.
+pub(super) struct Told {
+    /// The heads, each with a count in the place of the name of one that no
+    /// premise reads.
+    pub heads: Vec<Syntax>,
+    /// The premises, each with the place of the one it was written as.
+    pub premises: Vec<(usize, Syntax)>,
+}
+
+/// `premises`, of a form that concludes `heads`, without those that name what
+/// they gather. `writes` says that the form is no deduction, so its heads
+/// gather nothing.
+pub(super) fn told(
+    heads: &[Syntax],
+    written: &[&Syntax],
+    writes: bool,
+    relations: &Relations,
+    lifted: &mut Lifted,
+) -> Result<Option<Told>, (usize, Error)> {
+    let all: Vec<(usize, Named)> = (written.iter().enumerate())
+        .filter_map(|(at, premise)| Some((at, names_a_gather(premise)?)))
+        .collect();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    for (index, (at, one)) in all.iter().enumerate() {
+        if let Some((first, _)) = all[..index]
+            .iter()
+            .find(|(_, other)| other.name == one.name)
+        {
+            let (first, again) = (written[*first].to_string(), written[*at].to_string());
+            return Err((*at, Error::Twofold(first, again)));
+        }
+    }
+    let read = |name: &str| {
+        let mut others = written
+            .iter()
+            .filter(|premise| names_a_gather(premise).is_none());
+        others.any(|premise| super::names(premise).iter().any(|held| held == name))
+    };
+    let (shown, asked): (Vec<_>, Vec<_>) = all.iter().partition(|(_, one)| {
+        !writes && !read(&one.name) && heads.iter().all(|head| shows(head, &one.name))
+    });
+    let mut heads = heads.to_vec();
+    for (_, one) in &shown {
+        let gather = applied(one.word, Syntax::Variable(one.of.clone()));
+        for head in &mut heads {
+            *head = placed_in(head, &one.name, &gather);
+        }
+    }
+    let gathers: BTreeSet<&String> = all.iter().map(|(_, one)| &one.name).collect();
+    // What says something of a count is none of what is counted.
+    let names: Vec<Vec<String>> = written
+        .iter()
+        .map(|premise| super::names(premise))
+        .collect();
+    let beside = |at: &usize| names[*at].iter().any(|name| gathers.contains(name));
+    let of: Premises = (0..written.len()).filter(|at| !beside(at)).collect();
+    let binds: Vec<bool> = written.iter().map(|premise| binds(premise)).collect();
+    let mut root = Names::new();
+    let mut gathered: Vec<Names> = Vec::new();
+    for head in &heads {
+        plain(head, false, written, &mut root, &mut gathered);
+    }
+    let bound: Names = of.iter().flat_map(|at| names[*at].clone()).collect();
+    root.retain(|name| bound.contains(name));
+    let mut shows: Vec<Names> = Vec::new();
+    for (at, one) in &asked {
+        if root.contains(&one.of) {
+            return Err((
+                *at,
+                Error::Unsupported(format!(
+                    "{} gathers ?{of}, and the head names ?{of} beside it, so there is one ?{of} \
+                     for each: name it in one of the two",
+                    written[*at],
+                    of = one.of
+                )),
+            ));
+        }
+        shows.push(Names::from([one.of.clone()]));
+    }
+    shows.append(&mut gathered);
+    let branches = Branches {
+        read: &names,
+        binds: &binds,
+    };
+    let (moved, reads) = branches.apart(&of, &of, &root, &shows);
+    let holds: Premises = of.difference(&moved).copied().collect();
+    let kept: Premises = reads[asked.len()..].iter().flatten().copied().collect();
+    let mut premises: Vec<(usize, Syntax)> = Vec::new();
+    for (at, premise) in written.iter().enumerate() {
+        let gone = moved.contains(&at) && !kept.contains(&at);
+        if !gone && names_a_gather(premise).is_none() {
+            premises.push((at, (*premise).clone()));
+        }
+    }
+    for ((at, one), read) in asked.iter().zip(&reads) {
+        let made = Asked {
+            one,
+            written,
+            names: &names,
+            binds: &binds,
+            root: &root,
+            holds: &holds,
+        }
+        .fold(&branches, read, relations, lifted)
+        .map_err(|error| (*at, error))?;
+        premises.extend(made.into_iter().map(|premise| (*at, premise)));
+    }
+    premises.sort_by_key(|(at, _)| *at);
+    Ok(Some(Told { heads, premises }))
+}
+
+/// A count other premises read.
+struct Asked<'a> {
+    one: &'a Named,
+    written: &'a [&'a Syntax],
+    names: &'a [Vec<String>],
+    binds: &'a [bool],
+    root: &'a Names,
+    /// The premises that have to hold.
+    holds: &'a Premises,
+}
+
+impl Asked<'_> {
+    /// The premises that read the count, which gathers what `read` finds.
+    fn fold(
+        &self,
+        branches: &Branches<'_>,
+        read: &Premises,
+        relations: &Relations,
+        lifted: &mut Lifted,
+    ) -> Result<Vec<Syntax>, Error> {
+        let Named { name, word, of } = self.one;
+        // Those that hang on what is gathered. What names nothing but the
+        // group says which groups there are, and that holds beside.
+        let mut hung = Premises::new();
+        for at in read.iter().filter(|at| self.names[**at].contains(of)) {
+            hung.extend(branches.piece(*at, read, self.root).0);
+        }
+        if !hung
+            .iter()
+            .any(|at| self.binds[*at] && self.names[*at].contains(of))
+        {
+            return Err(Error::Refused(format!(
+                "({}) gathers ?{of}, and no other premise finds a ?{of}",
+                shown(name, word, of)
+            )));
+        }
+        let hidden: Names = (hung.iter().flat_map(|at| &self.names[*at]))
+            .filter(|name| !self.root.contains(*name))
+            .cloned()
+            .collect();
+        for (at, premise) in self.written.iter().enumerate() {
+            let names_it = |held: &&String| hidden.contains(*held);
+            if !self.names[at].contains(name) || names_a_gather(premise).is_some() {
+                continue;
+            }
+            if let Some(held) = self.names[at].iter().find(names_it) {
+                return Err(Error::Refused(format!(
+                    "{premise} says ?{name}, which is of all ?{of} at once, beside ?{held}, which \
+                     leads to one of them: say it of what is gathered in a rule of its own"
+                )));
+            }
+        }
+        let of_group = |held: &&String| self.root.contains(*held);
+        let group: Names = (hung.iter().flat_map(|at| &self.names[*at]))
+            .filter(of_group)
+            .cloned()
+            .collect();
+        let group = self.least(group);
+        let mut group = group.iter();
+        let (Some(subject), None) = (group.next(), group.next()) else {
+            return Err(Error::Unsupported(format!(
+                "a premise reads ?{name}, which is one for each value of several variables, or \
+                 for none: conclude it by a rule of its own, `(rule (deduce (?x :app/{word} \
+                 ({word} ?{of}))) …)`, and read what that concludes"
+            )));
+        };
+        let gives = |at: &&usize| self.binds[**at] && self.names[**at].contains(subject);
+        if !self.holds.iter().any(|at| gives(&at)) {
+            let first = hung.iter().find(gives).expect("the group is of these");
+            let others = self.names[*first].iter().filter(|held| *held != subject);
+            let blank = others.map(|held| (held.clone(), Syntax::Blank)).collect();
+            return Err(ShapeError::Unrooted {
+                free: subject.clone(),
+                line: crate::pattern::replaced(self.written[*first], &blank).to_string(),
+            }
+            .into());
+        }
+        if let [only] = Vec::from_iter(&hung).as_slice()
+            && let read = self.written[**only]
+            && matches!(fact_parts(read), Some((Some(Syntax::Variable(held)), ..)) if held == subject)
+            && let Some(read) = of_one_read(read, self.one, &said(word))
+        {
+            return Ok(vec![read]);
+        }
+        if *word == "count"
+            && let Some((read, kind)) = no_number(name, &self.saying(), relations)
+        {
+            return Err(Error::Refused(format!(
+                "?{name} is a count, a natural, and {read} gives it as {kind}: no count is of \
+                 type {kind}"
+            )));
+        }
+        let folded = |tree: &Syntax| renamed(renamed(tree.clone(), subject, "s"), of, "v");
+        let mut when: Vec<Syntax> = hung.iter().map(|at| folded(self.written[*at])).collect();
+        when.sort_by_cached_key(Syntax::to_string);
+        when.dedup();
+        let said = when
+            .iter()
+            .map(|premise| crate::data::text(premise.to_string()));
+        let framed = crate::data::tuple(
+            [crate::data::text("gather"), crate::data::text(*word)]
+                .into_iter()
+                .chain(said),
+        )?;
+        let attribute = super::named_by(&framed, word);
+        let short = super::short(&attribute);
+        let kind = if *word == "count" { "natural" } else { "any" };
+        let claim = super::parsed(&format!("(concept :{short} :the {attribute} :as {kind})"))?;
+        if !lifted.claims.contains(&claim) {
+            let when = when
+                .into_iter()
+                .map(|premise| (Syntax::Reference(String::new()), premise));
+            let head = super::parsed(&format!("(?s :{short} ({word} ?v))"))?;
+            let head = Syntax::Map(vec![(Syntax::Reference(String::new()), head)]);
+            lifted.claims.push(claim);
+            lifted.rules.push(Syntax::Application(
+                Box::new(Syntax::Reference("deduce".into())),
+                Parameters {
+                    items: vec![Syntax::Map(vec![
+                        (crate::phase::keyword("when"), Syntax::Map(when.collect())),
+                        (crate::phase::keyword("assert"), head),
+                    ])],
+                    terms: Default::default(),
+                },
+            ));
+        }
+        Folding {
+            subject: Syntax::Variable(subject.clone()),
+            out: name.clone(),
+            word,
+            folded: short,
+            grouped: true,
+        }
+        .group(name, "")
+    }
+
+    /// The premises that read the count.
+    fn saying(&self) -> Vec<&Syntax> {
+        let says = |at: &usize| self.names[*at].contains(&self.one.name);
+        let read = (0..self.written.len())
+            .filter(says)
+            .map(|at| self.written[at]);
+        read.filter(|premise| names_a_gather(premise).is_none())
+            .collect()
+    }
+
+    /// `group` without what the rest of it has one value of.
+    fn least(&self, group: Names) -> Names {
+        let subjects: Names = (self.written.iter())
+            .filter_map(|premise| match fact_parts(premise)? {
+                (Some(Syntax::Variable(subject)), ..) => Some(subject.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut least = group.clone();
+        let (entities, values): (Vec<&String>, Vec<&String>) =
+            group.iter().partition(|name| subjects.contains(*name));
+        for name in values.into_iter().chain(entities) {
+            let mut others = least.clone();
+            others.remove(name);
+            if self.determined(others.clone()).contains(name) {
+                least = others;
+            }
+        }
+        least
+    }
+
+    /// What `known` have one value of, and they themselves.
+    fn determined(&self, mut known: Names) -> Names {
+        loop {
+            let before = known.len();
+            for premise in self.written {
+                let Some((Some(subject), relation, value)) = fact_parts(premise) else {
+                    continue;
+                };
+                let single = relation.as_label().is_some_and(|name| !name.ends_with('*'))
+                    && !matches!(value, Syntax::Map(_));
+                let of_known = super::names(subject)
+                    .iter()
+                    .all(|name| known.contains(name));
+                if single && of_known && crate::phase::applied_layer(premise).is_none() {
+                    known.extend(super::names(&value));
+                }
+            }
+            if known.len() == before {
+                return known;
+            }
+        }
+    }
+}
+
+/// `read`, `(?l :list/item* ?t)`, folded by `word`, `(?l :list/item* (word
+/// ?n))`, where what `one` gathers is its whole value.
+fn of_one_read(read: &Syntax, one: &Named, word: &str) -> Option<Syntax> {
+    let (Some(_), _, value) = fact_parts(read)? else {
+        return None;
+    };
+    let whole = |value: &Syntax| matches!(value, Syntax::Variable(held) if *held == one.of);
+    let whole = match &value {
+        Syntax::Map(entries) if entries.len() == 1 => {
+            matches!(entries[0].0, Syntax::Blank | Syntax::Constant(_)) && whole(&entries[0].1)
+        }
+        other => whole(other),
+    };
+    let gather = applied(word, Syntax::Variable(one.name.clone()));
+    whole.then(|| placed(read.clone(), &one.of, &gather))
+}
+
+fn shown(name: &str, word: &str, of: &str) -> String {
+    format!("?{name} = ({word} ?{of})")
+}
+
+/// The word a read says a fold by, which no author writes: `(?l :list/item*
+/// (syntax.form/count ?n))`.
+pub(crate) fn said(word: &str) -> String {
+    format!("{READ}{word}")
+}
+
+/// What [`said`] puts before a word.
+pub(super) const READ: &str = "syntax.form/";
+
+fn applied(word: &str, held: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(Syntax::Reference(word.to_string())),
+        Parameters {
+            items: vec![held],
+            terms: Default::default(),
+        },
+    )
+}
+
+/// `rule`, a rule about syntax as its author writes it, with each count or set
+/// it names, `(?f :app/part* ?p) (?ps = (distinct ?p))`, said in the read that
+/// finds what is gathered, `(?f :app/part* (distinct ?ps))`. That is how such a
+/// rule is stored, and no author writes it.
+pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
+    if let Syntax::Said(form, said) = rule {
+        return Ok(Syntax::Said(Box::new(as_stored(form)?), said.clone()));
+    }
+    let Some(operand) = rule.operand() else {
+        return Ok(rule.clone());
+    };
+    let mut operand = operand.clone();
+    let of_map = super::when(&operand).is_some();
+    let mut premises: Vec<Syntax> = match super::when(&operand) {
+        Some(when) => super::members(when),
+        None => operand.items.clone(),
+    };
+    for premise in &premises {
+        let negated = match (premise.applies(), premise.operand()) {
+            (Some("unless"), Some(negated)) => negated.items.as_slice(),
+            _ => std::slice::from_ref(premise),
+        };
+        if let Some(error) = negated.iter().find_map(super::unnamed_gather) {
+            return Err(error);
+        }
+    }
+    let gathers: Vec<(Syntax, Named)> = (premises.iter())
+        .filter_map(|premise| Some((premise.clone(), names_a_gather(premise)?)))
+        .collect();
+    if gathers.is_empty() {
+        return Ok(rule.clone());
+    }
+    for (written, one) in &gathers {
+        premises.retain(|premise| premise != written);
+        let finds = |premise: &Syntax| {
+            premise.applies() != Some("deduce")
+                && super::names(premise).iter().any(|name| *name == one.of)
+        };
+        let found: Vec<usize> = (0..premises.len())
+            .filter(|at| finds(&premises[*at]))
+            .collect();
+        let read = match found.as_slice() {
+            [only] => of_one_read(&premises[*only], one, one.word),
+            _ => None,
+        };
+        let (Some(read), [only]) = (read, found.as_slice()) else {
+            return Err(Error::Unsupported(format!(
+                "{written} gathers ?{of} of more than one read: in a rule about syntax, what is \
+                 gathered is the value of one read, `(?form :app/part* ?{of})`, and no other \
+                 premise says anything of it; conclude the ones that are meant by a rule of \
+                 their own",
+                of = one.of
+            )));
+        };
+        premises[*only] = read;
+    }
+    match of_map {
+        true => {
+            let when = premises
+                .into_iter()
+                .map(|premise| (Syntax::Reference(String::new()), premise));
+            if let Some(held) = super::when_mut(&mut operand) {
+                *held = Syntax::Map(when.collect());
+            }
+        }
+        false => operand.items = premises,
+    }
+    let Syntax::Application(operator, _) = rule else {
+        return Ok(rule.clone());
+    };
+    Ok(Syntax::Application(operator.clone(), operand))
+}
+
+/// `premises`, of a rule about syntax as it is stored, as its author writes
+/// them ([`as_stored`]).
+pub(crate) fn as_authored(premises: Vec<Syntax>) -> Vec<Syntax> {
+    let mut taken: Vec<String> = premises.iter().flat_map(super::names).collect();
+    let mut written = Vec::new();
+    for premise in premises {
+        let Some((read, each, term)) = super::apart(&premise, &taken) else {
+            written.push(premise);
+            continue;
+        };
+        taken.push(each);
+        written.extend([read, term]);
+    }
+    written
+}
+
+/// `rule`, a rule about syntax lowered to one over data, with what a read
+/// gathers said by the word no author writes ([`said`]).
+pub(crate) fn as_lowered(rule: Syntax) -> Syntax {
+    let Syntax::Application(operator, mut operand) = rule else {
+        return rule;
+    };
+    for premise in &mut operand.items {
+        for word in ["count", "distinct"] {
+            let gathers = fact_parts(premise)
+                .filter(|(_, _, value)| wrapped(value, word).is_some())
+                .map(|(_, _, value)| value);
+            if let Some(value) = gathers
+                && let Some(held) = wrapped(&value, word)
+            {
+                let told = applied(&said(word), held.clone());
+                *premise = super::replaced_in(premise, &value, &told);
+            }
+        }
+    }
+    Syntax::Application(operator, operand)
+}
+
+/// Whether `premise` gives what it names a value.
+fn binds(premise: &Syntax) -> bool {
+    premise.applies() != Some("unless")
+        && !formula_parts(premise).is_some_and(|(_, name, _)| super::comparison(name))
+}
+
+/// Whether every `name` in `head` stands where a value is shown, so that what
+/// is gathered can be said in its place.
+fn shows(head: &Syntax, name: &str) -> bool {
+    let mentions = |tree: &Syntax| super::names(tree).iter().any(|held| held == name);
+    if !mentions(head) {
+        return true;
+    }
+    if let Some(rows) = crate::pattern::rest_of(head) {
+        return shows(rows, name);
+    }
+    if let Some((subject, relation, value)) = fact_parts(head) {
+        return !subject.is_some_and(mentions) && !mentions(relation) && shows(&value, name);
+    }
+    match head {
+        Syntax::Variable(_) => true,
+        Syntax::Tuple(items) => items.iter().all(|item| shows(item, name)),
+        Syntax::Map(entries) => {
+            (entries.iter()).all(|(key, value)| !mentions(key) && shows(value, name))
+        }
+        // The rows of a spread, and the fact of a conclusion.
+        Syntax::Application(_, operand) => {
+            matches!(head.applies(), Some("distinct" | "deduce" | "assert"))
+                && !operand
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, Syntax::Variable(_)))
+                && operand.items.iter().all(|item| shows(item, name))
+                && !operand.terms.values().any(mentions)
+        }
+        _ => false,
+    }
+}
+
+/// `head` with `gather` in each place it shows `name`.
+fn placed_in(head: &Syntax, name: &str, gather: &Syntax) -> Syntax {
+    let replaced = std::iter::once((name.to_string(), gather.clone())).collect();
+    crate::pattern::replaced(head, &replaced)
+}
+
+/// Into `into`, what `tree`, a head, names plainly, and into `gathered` what
+/// each count, set, greatest and least of it is made of. What a row of a page
+/// shows is of something, `(?t :todo/title ?title)`: the row is of `?t` too.
+fn plain(
+    tree: &Syntax,
+    row: bool,
+    premises: &[&Syntax],
+    into: &mut Names,
+    gathered: &mut Vec<Names>,
+) {
+    let folds = |word: &str| crate::primitive::FOLDS.contains(&word);
+    if Gather::written(tree).is_some() || tree.applies().is_some_and(folds) {
+        gathered.push(super::names(tree).into_iter().collect());
+        return;
+    }
+    if let Some(rows) = crate::pattern::rest_of(tree) {
+        return plain(rows, true, premises, into, gathered);
+    }
+    match tree {
+        Syntax::Variable(name) => {
+            into.insert(name.clone());
+            if row {
+                into.extend(holders(name, premises));
+            }
+        }
+        Syntax::Application(operator, operand) => {
+            plain(operator, row, premises, into, gathered);
+            let parts = operand.items.iter().chain(operand.terms.values());
+            parts.for_each(|part| plain(part, row, premises, into, gathered));
+        }
+        Syntax::Tuple(items) => {
+            (items.iter()).for_each(|item| plain(item, row, premises, into, gathered));
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+            plain(key, row, premises, into, gathered);
+            plain(value, row, premises, into, gathered);
+        }),
+        _ => {}
+    }
+}
+
+/// What `name` is read of, one value each.
+fn holders(name: &str, premises: &[&Syntax]) -> Names {
+    let holder = |premise: &&Syntax| {
+        let (Some(Syntax::Variable(subject)), relation, value) = fact_parts(premise)? else {
+            return None;
+        };
+        let one = !relation.as_label()?.ends_with('*');
+        let holds = matches!(&value, Syntax::Variable(held) if held == name);
+        (one && holds).then(|| subject.clone())
+    };
+    premises.iter().filter_map(holder).collect()
+}

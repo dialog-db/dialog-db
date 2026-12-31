@@ -739,7 +739,7 @@ impl Own {
         let mut theirs = theirs;
         for (at, tree) in from.iter().zip(&mut theirs) {
             if about.contains(at) {
-                match one_spelling(tree) {
+                match crate::phase::fold::as_stored(tree).and_then(|tree| one_spelling(&tree)) {
                     Ok(rule) => *tree = rule,
                     Err(error) => own.refused.push(refusal(*at, error)),
                 }

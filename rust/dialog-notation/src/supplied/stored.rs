@@ -413,9 +413,15 @@ impl Claims {
         let told = syntax_rules::told([&rule])?
             .pop()
             .ok_or_else(|| misplaced(of))?;
-        let core = Core::read(&told)
+        let mut core = Core::read(&told)
             .map_err(|(_, error)| error)?
             .ok_or_else(|| misplaced(of))?;
+        let when = core.when.iter().map(|member| member.form.clone()).collect();
+        let when = crate::phase::fold::as_authored(when).into_iter();
+        core.when = when
+            .map(|form| phase::Member::at(form, Vec::new()))
+            .collect();
+        let told = core.form();
         let rule = self.macro_rule(&core);
         let form = (rule.form().into_iter().chain([told.clone()]))
             .find(|form| self.saves_macro(form, of))

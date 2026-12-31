@@ -65,33 +65,84 @@ const FIRST: &str = "first";
 /// The rule `shaped` is stored as: `head` is the fact it concludes, its value
 /// left to the shape.
 pub(crate) fn rule(shaped: &Shaped, head: &Fact) -> Result<Defined<DeductiveRule>, Error> {
-    let mut split = Split {
-        shaped,
-        whole: shaped
-            .premises
-            .iter()
-            .chain([&shaped.value])
-            .cloned()
-            .collect(),
-        taken: BTreeSet::new(),
-        told: shaped
-            .parts
-            .iter()
-            .flat_map(|part| part.identity.iter().chain(&part.order))
-            .cloned()
-            .collect(),
-        named: BTreeMap::new(),
+    Split::of(shaped)?.root(head)
+}
+
+/// What a rule reads that counts, or gathers a set of, what its premises
+/// find ([`gathers`]).
+pub(crate) struct Counted {
+    /// Its premises, but for those of what it gathers.
+    pub(crate) when: Vec<Syntax>,
+    /// The gathers, as a definition says them.
+    pub(crate) within: Vec<Value>,
+    /// What each entry of the value gives, in their order.
+    pub(crate) gives: Vec<Syntax>,
+    /// The names no variable made for the rule has.
+    pub(crate) taken: BTreeSet<String>,
+}
+
+/// What `shaped` gathers, a record whose entries are gathers alone.
+pub(crate) fn gathers(shaped: &Shaped) -> Result<Counted, Error> {
+    let mut split = Split::of(shaped)?;
+    let part = &shaped.parts[0];
+    let mut body = Body::of(0, part.premises.clone());
+    shape::settled(&mut body.premises, &split.whole, &split.told);
+    let gives = match split.value(&part.row, &mut body)? {
+        Syntax::Map(entries) => entries.into_iter().map(|(_, gives)| gives).collect(),
+        one => vec![one],
     };
-    let mut written = Vec::new();
-    for premise in split.whole.iter().chain([&shaped.subject]) {
-        premise.variables(&mut written);
+    Ok(Counted {
+        when: body.premises,
+        within: body.gathers,
+        gives,
+        taken: split.taken,
+    })
+}
+
+/// `definition`, a deduction, as the rule a branch is to hold.
+pub(crate) fn deduced(
+    definition: dialog_query::definition::Definition,
+) -> Result<Defined<DeductiveRule>, Error> {
+    match definition.lower() {
+        Ok(Lowered::Deduce(rule)) => readable(Defined {
+            rule: *rule,
+            definition: Some(definition),
+        }),
+        Ok(Lowered::Induce(_)) => Err(Error::Refused("the rule deduces nothing".into())),
+        Err(error) => Err(Error::Refused(error.to_string())),
     }
-    split.taken.extend(written);
-    // A level reads the ones inside it, which stand after it.
-    for part in (1..shaped.parts.len()).rev() {
-        split.level(part)?;
+}
+
+impl<'s> Split<'s> {
+    fn of(shaped: &'s Shaped) -> Result<Self, Error> {
+        let mut split = Split {
+            shaped,
+            whole: shaped
+                .premises
+                .iter()
+                .chain([&shaped.value])
+                .cloned()
+                .collect(),
+            taken: BTreeSet::new(),
+            told: shaped
+                .parts
+                .iter()
+                .flat_map(|part| part.identity.iter().chain(&part.order))
+                .cloned()
+                .collect(),
+            named: BTreeMap::new(),
+        };
+        let mut written = Vec::new();
+        for premise in split.whole.iter().chain([&shaped.subject]) {
+            premise.variables(&mut written);
+        }
+        split.taken.extend(written);
+        // A level reads the ones inside it, which stand after it.
+        for part in (1..shaped.parts.len()).rev() {
+            split.level(part)?;
+        }
+        Ok(split)
     }
-    split.root(head)
 }
 
 /// A level of rows, as the level above reads it.
@@ -326,17 +377,7 @@ impl Split<'_> {
             is,
             ..head.clone()
         };
-        let definition = gathering(&body.premises, body.gathers, &head, taken)?;
-        match definition.lower() {
-            Ok(Lowered::Deduce(rule)) => readable(Defined {
-                rule: *rule,
-                definition: Some(definition),
-            }),
-            Ok(Lowered::Induce(_)) => {
-                Err(Error::Refused(format!("{} is not deduced", head.form())))
-            }
-            Err(error) => Err(Error::Refused(error.to_string())),
-        }
+        deduced(gathering(&body.premises, body.gathers, &[head], taken)?)
     }
 
     /// The premise of `body` that gathers the rows of `part` by `word`, and

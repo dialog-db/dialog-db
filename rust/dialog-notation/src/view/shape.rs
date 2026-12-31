@@ -50,11 +50,13 @@ use crate::phase::primitive::Fact;
 use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE, list_in_place};
 use crate::syntax::{Parameters, Syntax};
 
+pub(crate) mod branches;
 mod placed;
 mod said;
 mod seen;
 mod ways;
-pub(super) use placed::placed;
+use branches::Branches;
+pub(crate) use placed::placed;
 use ways::Ways;
 pub(crate) mod spread;
 
@@ -114,6 +116,18 @@ pub struct Part {
     pub gather: Option<spread::Gather>,
 }
 
+/// What is known of a value beside its premises.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Beside {
+    /// The variables whose optional read was made required for what shows
+    /// them ([`elided`]).
+    pub needed: BTreeSet<String>,
+    /// The variables that are the subjects of the rules put in ([`called`]):
+    /// the value of each stands where it was read, so it names its subject
+    /// though the subject is not shown.
+    pub placed: BTreeSet<String>,
+}
+
 /// A rule's value whose shape is structured, laid out as levels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaped {
@@ -131,11 +145,11 @@ pub struct Shaped {
     pub premises: Vec<Syntax>,
     /// The variables of the reads that say which of its marked elements are
     /// drawn, and nothing of the rows they stand in ([`elided`]).
-    needed: BTreeSet<String>,
+    beside: Beside,
     /// The parts, the root first.
     pub parts: Vec<Part>,
     /// One layer per part, the conditions of its level's query.
-    layers: Vec<Layer>,
+    pub(crate) layers: Vec<Layer>,
     /// The chains, each the parts down one line, as the mount takes
     /// them.
     chains: Vec<(Chain, Vec<usize>)>,
@@ -331,13 +345,15 @@ pub enum ShapeError {
     /// premise of it or of a row above it binds.
     #[error("the value shows ?{0}, which no premise of its row or of a row above it binds")]
     Unbound(String),
-    /// A subject that only the repeats read.
+    /// Something the value names beside what it gathers, the first, that only
+    /// what is gathered leads to. A count of nothing is `0`, so what it is of
+    /// has to be said apart. The second is a condition that does.
     #[error(
-        "the value is one of each ?{0}, which it reads only inside the repeat: a value is there \
-         for each ?{0} its premises outside the repeats read, with its rows or with none, so read \
-         it outside the repeat too, `(?{0} :domain/name _)`"
+        "what is counted or listed may be nothing, and only that says which ?{free} there are: \
+         say it by a condition of its own, `{line}` for those with one at least, or another \
+         that names ?{free} for all of them"
     )]
-    Unrooted(String),
+    Unrooted { free: String, line: String },
     /// A call whose pattern is not the shape of the callee's value, or
     /// whose subject is not the callee's.
     #[error(
@@ -531,6 +547,10 @@ impl ShapeError {
                 shown: say(&shown),
                 instead,
             },
+            ShapeError::Unrooted { free, line } => ShapeError::Unrooted {
+                free,
+                line: say(&line),
+            },
             ShapeError::Crossed { premise } => ShapeError::Crossed {
                 premise: say(&premise),
             },
@@ -584,7 +604,6 @@ impl ShapeError {
             | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
             | ShapeError::UndeterminedEntry(_)
-            | ShapeError::Unrooted(_)
             | ShapeError::Redefined { .. }
             | ShapeError::InNoLayer { .. }) => other,
         }
@@ -2154,7 +2173,7 @@ impl Shaped {
             && self.subject == other.subject
             && self.value == other.value
             && self.premises == other.premises
-            && self.needed == other.needed
+            && self.beside == other.beside
             && self.parts == other.parts
     }
 
@@ -2205,7 +2224,7 @@ impl Shaped {
         subject: &Syntax,
         value: &Syntax,
         premises: Vec<Syntax>,
-        needed: &BTreeSet<String>,
+        beside: &Beside,
     ) -> Result<Self, ShapeError> {
         let entity = match subject {
             Syntax::Variable(name) => name.clone(),
@@ -2242,7 +2261,7 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row, &|_| None, &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises, needed)?;
+        assign(&mut parts, &reading.written, subject, &premises, beside)?;
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];
@@ -2294,17 +2313,6 @@ impl Shaped {
         {
             return Err(ShapeError::Unbound(hole.clone()));
         }
-        // A value of each subject is there with no rows too, so what the
-        // subject is is read outside the repeats. Where nothing reads that, a
-        // value is of each subject that has rows; a page is drawn from its
-        // root, and has to have one.
-        if is_view(value)
-            && !entity.is_empty()
-            && layers[0].conditions.is_empty()
-            && parts.len() > 1
-        {
-            return Err(ShapeError::Unrooted(entity));
-        }
         let mut chains = Vec::new();
         lay(name, &parts, vec![0], None, &mut chains);
         Ok(Self {
@@ -2313,7 +2321,7 @@ impl Shaped {
             subject: subject.clone(),
             value: value.clone(),
             premises,
-            needed: needed.clone(),
+            beside: beside.clone(),
             parts,
             layers,
             chains,
@@ -3304,8 +3312,8 @@ impl Subscription {
 }
 
 /// A value and its premises with each call put in, and the variables only
-/// the marked elements of what was put in need ([`Shaped::needed`]).
-type Called = (Syntax, Vec<Syntax>, BTreeSet<String>);
+/// the marked elements of what was put in need, and the subjects of that.
+type Called = (Syntax, Vec<Syntax>, Beside);
 
 /// `value` and `premises` with each call put in, where the value holds a
 /// repeat, is a view's ([`is_view`]) or calls a rule of `shapes`; `None`
@@ -3347,7 +3355,7 @@ pub(crate) fn called(
     };
     let mut value = value.clone();
     let mut kept = Vec::new();
-    let mut needed = BTreeSet::new();
+    let mut beside = Beside::default();
     let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
@@ -3497,13 +3505,13 @@ pub(crate) fn called(
             }
         }
         value = filled(&value, &bound);
-        needed.extend(
-            callee
-                .needed
-                .iter()
-                .filter_map(|name| renamed.get(name))
-                .flat_map(names),
-        );
+        let theirs = |held: &BTreeSet<String>| -> Vec<String> {
+            let named = held.iter().filter_map(|name| renamed.get(name));
+            named.flat_map(names).collect()
+        };
+        beside.needed.extend(theirs(&callee.beside.needed));
+        beside.placed.extend(theirs(&callee.beside.placed));
+        beside.placed.extend(names(subject));
         // A field the callee gathers, `{:tags (distinct ?t)}`, that the
         // read does not ask is no condition on its subject: it holds
         // zero rows or more. Its premises stay out, or the caller would
@@ -3526,7 +3534,7 @@ pub(crate) fn called(
         return Ok(None);
     }
     let kept: Vec<Syntax> = kept.iter().map(|premise| filled(premise, &plain)).collect();
-    Ok(Some((value, kept, needed)))
+    Ok(Some((value, kept, beside)))
 }
 
 /// The first member of `held`, a record, that is one value, which a
@@ -4066,21 +4074,21 @@ fn is_each(premise: &Syntax, variable: &str) -> bool {
 /// One value tells no row apart, though an element shows it: that of a field of
 /// many that may be missing. The element is drawn once for each, `[:li ?t [:em
 /// ?note]]` of a thing with two notes being one row with two (the maintainer,
-/// 2026-12-03). Nor does what is known by such a value alone. `needed` are those
-/// whose read [`elided`] made required.
+/// 2026-12-03). Nor does what is known by such a value alone. Those whose
+/// read [`elided`] made required are among what is known `beside`.
 fn assign(
     parts: &mut [Part],
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
-    needed: &BTreeSet<String>,
+    beside: &Beside,
 ) -> Result<(), ShapeError> {
     let (again, premises): (Vec<Syntax>, Vec<Syntax>) = premises
         .iter()
         .cloned()
         .partition(|premise| names(premise).iter().any(|name| first(name).is_some()));
     if again.is_empty() && !written.iter().any(spread::is_element) {
-        return told(parts, written, subject, &premises, needed);
+        return told(parts, written, subject, &premises, beside);
     }
     let as_written = |name: &String| first(name).unwrap_or_else(|| name.clone());
     let missing: BTreeSet<String> = again
@@ -4091,7 +4099,7 @@ fn assign(
     let subject_names: BTreeSet<String> = names(subject).into_iter().collect();
     let settled = determined(&subject_names, &premises);
     // What an element shows alone, though it stands in a row.
-    let mut alone = needed.clone();
+    let mut alone = beside.needed.clone();
     alone.extend(missing.iter().filter_map(|name| {
         let shown = crate::syntax::tagged(name, SHOWN);
         // A part that is no element is one of the row it stands in.
@@ -4174,7 +4182,7 @@ fn assign(
         });
     }
     let as_rows: Vec<Syntax> = rows.iter().map(|at| written[*at].clone()).collect();
-    told(&mut read, &as_rows, subject, &premises, needed)?;
+    told(&mut read, &as_rows, subject, &premises, beside)?;
     for (at, read) in rows.iter().zip(read) {
         // A row that shows the value read again is told by that.
         let holes = parts[*at].holes.clone();
@@ -4234,7 +4242,7 @@ fn told(
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
-    required: &BTreeSet<String>,
+    beside: &Beside,
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
@@ -4272,7 +4280,16 @@ fn told(
         })
         .collect();
     let mut given =
-        Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
+        Ways::new(premises, &read, &beside.needed).give(parts, &shown, &writes, &subject_names);
+    rooted(
+        parts,
+        written,
+        premises,
+        &read,
+        &beside.placed,
+        &subject_names,
+        &mut given,
+    )?;
     // A set, `... (distinct ROW)`, holds each row once, whatever holds what
     // the row shows: that decides which premises the part reads, and tells
     // no two of its rows apart. A row that another rule's value is put in with
@@ -4521,6 +4538,76 @@ fn told(
             .collect();
         parts[at].identity = identity;
         parts[at].order = order;
+    }
+    Ok(())
+}
+
+/// Leave each part of `given` what has to hold for a row of it to be there,
+/// and give the rest to what it gathers and lists ([`branches`]). A value
+/// whose own premises do not say what it is of is refused
+/// ([`ShapeError::Unrooted`]).
+fn rooted(
+    parts: &[Part],
+    written: &[Syntax],
+    premises: &[Syntax],
+    read: &[Vec<String>],
+    placed: &BTreeSet<String>,
+    subject: &[String],
+    given: &mut [ways::Reads],
+) -> Result<(), ShapeError> {
+    let is_branch = |part: usize| part > 0 && !spread::is_element(&written[part]);
+    if !(1..parts.len()).any(is_branch) {
+        return Ok(());
+    }
+    let binds: Vec<bool> = premises
+        .iter()
+        .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
+        .collect();
+    let mut asks: Vec<BTreeSet<usize>> = given.iter().map(|reads| reads.premises.clone()).collect();
+    let mut named: Vec<BTreeSet<String>> = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        let mut names = given[at].tells.clone();
+        names.extend(part.holes.iter().cloned());
+        if at == 0 {
+            names.extend(subject.iter().cloned());
+        }
+        named.push(names);
+    }
+    // What a rule put in is of is named where it is first read.
+    for name in placed {
+        let reads = |at: &usize| {
+            asks[*at]
+                .iter()
+                .any(|premise| read[*premise].contains(name))
+        };
+        if let Some(at) = (0..parts.len()).find(reads) {
+            named[at].insert(name.clone());
+        }
+    }
+    let branches = Branches {
+        read,
+        binds: &binds,
+    };
+    branches.give_out(parts, &named, &is_branch, &mut asks);
+    let bound: BTreeSet<&String> = asks[0]
+        .iter()
+        .filter(|premise| binds[**premise])
+        .flat_map(|premise| &read[*premise])
+        .collect();
+    let mut plain = subject.iter().chain(&parts[0].holes);
+    if let Some(free) = plain.find(|name| !bound.contains(name))
+        && let Some(reads) = (0..premises.len()).find(|at| binds[*at] && read[*at].contains(free))
+    {
+        let others = read[reads].iter().filter(|name| *name != free);
+        let blank = others.map(|name| (name.clone(), Syntax::Blank)).collect();
+        let said = crate::pattern::replaced(&premises[reads], &blank);
+        return Err(ShapeError::Unrooted {
+            free: free.clone(),
+            line: spoken(&said),
+        });
+    }
+    for (reads, premises) in given.iter_mut().zip(asks) {
+        reads.premises = premises;
     }
     Ok(())
 }
@@ -5053,7 +5140,7 @@ mod tests {
             &Syntax::Variable("b".into()),
             &spread::collapsed(&one(value))?,
             premises.iter().map(|premise| one(premise)).collect(),
-            &BTreeSet::new(),
+            &Beside::default(),
         )
     }
 

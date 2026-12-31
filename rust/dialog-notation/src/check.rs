@@ -1361,10 +1361,17 @@ fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> 
     let kept = relations.kept_under(attribute.trim_start_matches(':'));
     let name = kept
         .iter()
-        .find(|claim| written.contains(&format!(":{} ", claim.name)))
+        .find(|claim| {
+            let says = |star| written.contains(&format!(":{}{star} ", claim.name));
+            says("") || says("*")
+        })
         .or(kept.first());
     match name {
-        Some(claim) => format!("{subject} :{} {rest}", claim.name),
+        Some(claim) => {
+            let several = written.contains(&format!(":{}* ", claim.name));
+            let star = if several { "*" } else { "" };
+            format!("{subject} :{}{star} {rest}", claim.name)
+        }
         None => premise.to_string(),
     }
 }

@@ -95,6 +95,7 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
 /// its templates write ([`misnamed`]).
 pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     let relations = claimed_by(claims);
+    let rule = &phase::fold::as_stored(rule)?;
     match misnamed(rule, &relations) {
         Some(error) => Err(error),
         None => stored_by(rule, claims, &relations),

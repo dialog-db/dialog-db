@@ -162,7 +162,8 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         return None;
     }
     let parts = &parts;
-    let mut writing = Writing::of(when, gathers, parts, to, page || beside);
+    let writes = form.applies() == Some("induce");
+    let mut writing = Writing::of(when, gathers, parts, to, page || beside, writes);
     let mut written: Vec<(Syntax, Syntax)> = parts
         .iter()
         .filter(|(key, _)| member(key) != Some("when"))
@@ -332,13 +333,6 @@ fn variables(tree: &Syntax) -> BTreeSet<String> {
     found.into_iter().collect()
 }
 
-/// How often `tree` names the variable `name`.
-fn times(tree: &Syntax, name: &str) -> usize {
-    let mut found = Vec::new();
-    tree.variables(&mut found);
-    found.iter().filter(|found| *found == name).count()
-}
-
 /// `({:of … :per … :when …} WORD ?gives)`, its parts.
 fn read(form: &Syntax) -> Option<Gather> {
     let Syntax::Application(body, operand) = form else {
@@ -453,12 +447,14 @@ fn every(gathers: Vec<Gather>, into: &mut Vec<Gather>) {
 impl Writing {
     /// `page` says that it is a page, the one value that takes a part that may
     /// be missing, `(option [:li ?n])`: elsewhere the same is a list of one.
+    /// `writes` says that the rule writes what it concludes.
     fn of(
         root: Vec<Syntax>,
         held: Vec<Gather>,
         parts: &[(Syntax, Syntax)],
         to: To,
         page: bool,
+        writes: bool,
     ) -> Self {
         let mut gathers = Vec::new();
         every(held, &mut gathers);
@@ -485,25 +481,23 @@ impl Writing {
             .flat_map(variables)
             .collect();
         given.retain(|name, _| !read.contains(name));
-        // Neither is a fold that is what the rule concludes, whole.
-        let concluded: Vec<Syntax> = parts
+        // A write is made once a match, so what a rule writes of a count is read
+        // in a condition.
+        let concluded: BTreeSet<String> = parts
             .iter()
             .filter(|(key, _)| matches!(member(key), Some("assert" | "retract")))
             .filter_map(|(_, held)| members(held))
             .flatten()
-            .filter_map(|fact| value_of(fact).cloned())
+            .filter_map(value_of)
+            .flat_map(variables)
             .collect();
         let mut folds = Vec::new();
         for (at, gather) in gathers.iter().enumerate() {
-            let whole = Syntax::Variable(gather.gives.clone());
-            // Nor is one that stands in several places.
-            let held = concluded.iter().map(|value| times(value, &gather.gives));
-            let premise = read.contains(&gather.gives)
-                || concluded.contains(&whole)
-                || held.sum::<usize>() > 1;
+            let written = writes && concluded.contains(&gather.gives);
+            let premise = read.contains(&gather.gives) || written;
             let said = match (premise, to) {
                 (false, _) => None,
-                (true, To::Show) => folded(gather).map(|fold| vec![fold]),
+                (true, To::Show) => folded(gather),
                 (true, To::Compile) => fold_of(gather, &all).map(|(rule, read)| {
                     folds.push(rule);
                     read
@@ -1003,19 +997,17 @@ fn plain(value: &Syntax) -> &Syntax {
     written_type(value).map_or(value, |(_, value)| value)
 }
 
-/// A count or a set of the values of one fact, as the condition that reads it,
-/// `(?b :board/score* (count ?n))`.
-fn folded(gather: &Gather) -> Option<Syntax> {
-    let ([condition], []) = (gather.when.as_slice(), gather.within.as_slice()) else {
-        return None;
-    };
-    if !COUNTED.contains(&gather.word.as_str()) || *plain(value_of(condition)?) != gather.is {
+/// A count or a set that a condition reads, as an author names it: what it is
+/// made of, and `(?n = (count ?t))`.
+fn folded(gather: &Gather) -> Option<Vec<Syntax>> {
+    let names = matches!(gather.is, Syntax::Variable(_)) && gather.within.is_empty();
+    if !names || !COUNTED.contains(&gather.word.as_str()) {
         return None;
     }
-    let mut fold = condition.clone();
-    let gives = Syntax::Variable(gather.gives.clone());
-    replace(&mut fold, "is", apply(&gather.word, vec![gives]));
-    Some(fold)
+    let made = apply(&gather.word, vec![gather.is.clone()]);
+    let mut said = gather.when.clone();
+    said.push(infix(Syntax::Variable(gather.gives.clone()), "=", made));
+    Some(said)
 }
 
 /// The rule that folds what `gather` does, and the conditions that read it.

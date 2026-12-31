@@ -108,11 +108,11 @@ impl Gathering<'_> {
     }
 }
 
-/// The deduction of `head` from `when` and the gathers `within`.
+/// The deduction of `heads` from `when` and the gathers `within`.
 pub(crate) fn gathering(
     when: &[Syntax],
     within: Vec<Value>,
-    head: &Fact,
+    heads: &[Fact],
     taken: BTreeSet<String>,
 ) -> Result<Definition, Error> {
     let mut made = Making {
@@ -121,7 +121,8 @@ pub(crate) fn gathering(
     };
     let (when, unless) = super::read_back::premises(when)?;
     let mut when = made.members(&when, &unless)?;
-    let assert = set(vec![made.write(head, true)?])?;
+    let writes = heads.iter().map(|head| made.write(head, true));
+    let assert = set(writes.collect::<Result<_, _>>()?)?;
     when.append(&mut made.beside);
     when.extend(within);
     let value = list([

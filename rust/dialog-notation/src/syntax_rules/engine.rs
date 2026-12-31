@@ -253,6 +253,7 @@ impl Laid {
 /// `rule`, a lowered rule, which is held head first, as the text of the
 /// `deduce` of a map it is.
 fn written(rule: &Syntax) -> String {
+    let rule = &phase::fold::as_lowered(rule.clone());
     match rule
         .operand()
         .and_then(|operand| operand.items.split_first())

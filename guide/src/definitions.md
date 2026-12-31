@@ -239,7 +239,7 @@ A rule can gather what it finds into one value. `(count ?item)` in a head is how
   (?item :grocery/added ?at))
 ```
 
-The gathering is done for each `?shop`, as the head has no other variable. The time orders the names and is not in the tuple. Two names added at one time are both there, and a name added at two times is there twice. The rule is kept as one, whatever it gathers: you list it, change it and uninstall it by its one name.
+The gathering is done for each `?shop`, as the head has no other variable. A `count` or a `distinct` that finds nothing is `0` or `#{}`, so another condition has to say which shops are meant, `(?shop :shop/name _)`, and a rule without one is refused. `(max ?x)` and `(min ?x)` find no greatest or least of nothing, and conclude nothing then. The time orders the names and is not in the tuple. Two names added at one time are both there, and a name added at two times is there twice. The rule is kept as one, whatever it gathers: you list it, change it and uninstall it by its one name.
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:
 

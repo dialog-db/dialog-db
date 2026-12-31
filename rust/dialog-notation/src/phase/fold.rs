@@ -24,6 +24,11 @@
 //! rule over its read alone. A definition is stored as one rule, in which the
 //! fold is a condition that gathers.
 
+mod named;
+
+use named::said as said_as;
+pub(crate) use named::{as_authored, as_lowered, as_stored, names_a_gather};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
@@ -246,17 +251,100 @@ fn redomained(tree: Syntax, from: &str, to: &str) -> Syntax {
 /// The aggregator a read's term applies and the variable it binds:
 /// `(count ?n)` is `count` and `n`.
 fn aggregator(term: &Syntax) -> Option<(&'static str, &Syntax)> {
-    AGGREGATORS
-        .iter()
-        .find_map(|(word, _)| wrapped(term, word).map(|inner| (*word, inner)))
+    AGGREGATORS.iter().find_map(|(word, _)| {
+        let said = || wrapped(term, &said_as(word));
+        let inner = wrapped(term, word).or_else(said)?;
+        Some((*word, inner))
+    })
+}
+
+/// The refusal of `premise`, a read an author folds in its term, with what
+/// says the same.
+fn unnamed_gather(premise: &Syntax) -> Option<Error> {
+    if !folds(premise) {
+        return None;
+    }
+    let (_, _, value) = fact_parts(premise)?;
+    let term = match &value {
+        Syntax::Map(entries) if entries.len() == 1 => &entries[0].1,
+        other => other,
+    };
+    let (word, held) = aggregator(term)?;
+    if wrapped(term, word).is_none() {
+        return None;
+    }
+    let Some((read, _, named)) = apart(premise, &names(premise)) else {
+        return Some(Error::Refused(format!(
+            "{premise} folds into {held}: name what is gathered, `(?n = ({word} ?each))`"
+        )));
+    };
+    Some(Error::Unsupported(format!(
+        "{premise} says `{word}` in what it reads: read each, and name what they come to, `{read} \
+         {named}`"
+    )))
+}
+
+/// `premise`, a read an author's word folds in its term, `(?l :list/item*
+/// (count ?n))`, as a read of each, the name of that, none of `taken`, and the
+/// premise that names what they come to, `(?n = (count ?each))`.
+fn apart(premise: &Syntax, taken: &[String]) -> Option<(Syntax, String, Syntax)> {
+    let (_, _, value) = fact_parts(premise)?;
+    let term = match &value {
+        Syntax::Map(entries) if entries.len() == 1 => &entries[0].1,
+        other => other,
+    };
+    let (word, Syntax::Variable(out)) = aggregator(term)? else {
+        return None;
+    };
+    let mut names =
+        std::iter::once("each".to_string()).chain((2..).map(|count| format!("each{count}")));
+    let each = names.find(|name| !taken.contains(name))?;
+    let of = Syntax::Variable(each.clone());
+    let read = replaced_in(premise, term, &of);
+    let gather = replaced_in(term, &Syntax::Variable(out.clone()), &of);
+    let gather = match wrapped(term, word) {
+        Some(_) => gather,
+        None => return None,
+    };
+    let named = Syntax::Application(
+        Box::new(Syntax::Variable(out.clone())),
+        crate::syntax::Parameters {
+            items: vec![Syntax::Reference("=".into()), gather],
+            terms: Default::default(),
+        },
+    );
+    Some((read, each, named))
+}
+
+/// `tree` with `by` where `part` stands in it.
+fn replaced_in(tree: &Syntax, part: &Syntax, by: &Syntax) -> Syntax {
+    if tree == part {
+        return by.clone();
+    }
+    match tree {
+        Syntax::Application(operator, operand) => {
+            let mut operand = operand.clone();
+            for item in &mut operand.items {
+                *item = replaced_in(item, part, by);
+            }
+            Syntax::Application(operator.clone(), operand)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), replaced_in(value, part, by)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Whether `tree` folds in a read's term anywhere among `premises`.
 fn folds(premise: &Syntax) -> bool {
-    fact_parts(premise).is_some_and(|(_, _, value)| match &value {
-        Syntax::Map(entries) if entries.len() == 1 => aggregator(&entries[0].1).is_some(),
-        other => aggregator(other).is_some(),
-    })
+    super::formula_parts(premise).is_none()
+        && fact_parts(premise).is_some_and(|(_, _, value)| match &value {
+            Syntax::Map(entries) if entries.len() == 1 => aggregator(&entries[0].1).is_some(),
+            other => aggregator(other).is_some(),
+        })
 }
 
 /// Where the premises of `tree` are: the items from an index on, or the
@@ -266,12 +354,38 @@ fn folds(premise: &Syntax) -> bool {
 enum Premises {
     Items(usize),
     When,
+    /// Those of a rule that writes, `(rule premise… (assert FACT))`: every
+    /// part but what it writes and what is said of it, `:on R`.
+    Before,
+}
+
+/// The parts of a rule that writes: its premises, each with its place, and the
+/// others.
+type Parted<'a> = (Vec<(usize, &'a Syntax)>, Vec<&'a Syntax>);
+
+fn before_writes(items: &[Syntax]) -> Parted<'_> {
+    let (mut premises, mut others) = (Vec::new(), Vec::new());
+    let mut items = items.iter().enumerate();
+    while let Some((at, item)) = items.next() {
+        match item.applies() {
+            _ if item.as_label().is_some() => {
+                others.push(item);
+                others.extend(items.next().map(|(_, held)| held));
+            }
+            Some("assert" | "retract") => others.push(item),
+            _ => premises.push((at, item)),
+        }
+    }
+    (premises, others)
 }
 
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
     match tree.applies()? {
         "select" => Some(Premises::Items(0)),
+        super::document::EFFECT if operand.items.first().is_some_and(super::is_fact) => {
+            Some(Premises::Before)
+        }
         WHILE | "deduce" | "induce"
             if matches!(operand.items.first(), Some(Syntax::Map(_)))
                 || operand.terms.contains_key("when") =>
@@ -459,6 +573,10 @@ fn written_premises<'a>(
     let operand = tree.operand()?;
     let written: Vec<&Syntax> = match at {
         Premises::Items(from) => operand.items.iter().skip(from).collect(),
+        Premises::Before => {
+            let (premises, _) = before_writes(&operand.items);
+            premises.into_iter().map(|(_, premise)| premise).collect()
+        }
         Premises::When => {
             let Some(Syntax::Map(members)) = when(operand) else {
                 return None;
@@ -475,7 +593,18 @@ fn written_premises<'a>(
     };
     written
         .iter()
-        .any(|premise| folds(premise) || unless_folding(premise).is_some())
+        .any(|premise| {
+            folds(premise)
+                || unless_folding(premise).is_some()
+                || names_a_gather(premise).is_some()
+                || (premise.applies() == Some("unless"))
+                    && premise.operand().is_some_and(|operand| {
+                        operand
+                            .items
+                            .iter()
+                            .any(|held| names_a_gather(held).is_some())
+                    })
+        })
         .then_some((at, written))
 }
 
@@ -1089,17 +1218,19 @@ pub(crate) fn lift(
     let Some((held, written)) = written_premises(tree, display) else {
         return Ok(None);
     };
-    let operand = tree.operand().cloned().unwrap_or_default();
+    let mut operand = tree.operand().cloned().unwrap_or_default();
     let base = Path::new();
-    let from = match held {
-        Premises::Items(from) => from,
-        Premises::When => 0,
+    let places: Vec<usize> = match held {
+        Premises::Items(from) => (from..from + written.len()).collect(),
+        Premises::Before => {
+            let (premises, _) = before_writes(&operand.items);
+            premises.iter().map(|(at, _)| *at).collect()
+        }
+        Premises::When => Vec::new(),
     };
     let place = |index: usize| -> Path {
         let mut path = base.clone();
-        if let Premises::Items(_) = held {
-            path.push(Segment::Item(from + index));
-        }
+        path.extend(places.get(index).map(|at| Segment::Item(*at)));
         path
     };
     let mut lifted = Lifted {
@@ -1109,16 +1240,49 @@ pub(crate) fn lift(
         answers: Vec::new(),
         transient: false,
     };
+    let is_select = matches!(held, Premises::Items(0));
+    for (index, premise) in written.iter().enumerate() {
+        let refused = match (premise.applies(), premise.operand()) {
+            (Some("unless"), Some(negated)) => negated.items.iter().find_map(|held| {
+                let named = names_a_gather(held).map(|_| {
+                    Error::Unsupported(format!(
+                        "{premise} gathers under `unless`: name what is gathered in a premise, and \
+                         say what it is not under `unless`"
+                    ))
+                });
+                named.or_else(|| unnamed_gather(held))
+            }),
+            // What a select reports first it reads as it is written.
+            _ if is_select && index == 0 => None,
+            _ => unnamed_gather(premise),
+        };
+        if let Some(error) = refused {
+            return Err((place(index), error));
+        }
+    }
+    let heads = heads_of(held, &operand);
+    let writes =
+        matches!(held, Premises::Items(0) | Premises::Before) || tree.applies() == Some("induce");
+    let told = named::told(&heads, &written, writes, relations, &mut lifted)
+        .map_err(|(index, error)| (place(index), error))?;
+    let written: Vec<(usize, Syntax)> = match told {
+        Some(told) => {
+            put_heads(held, &mut operand, told.heads);
+            told.premises
+        }
+        None => written.into_iter().cloned().enumerate().collect(),
+    };
     let mut premises: Vec<Syntax> = Vec::new();
     // Each variable a fold binds, with the read that binds it.
     let mut binding: Vec<(String, Syntax)> = Vec::new();
-    for (index, &premise) in written.iter().enumerate() {
+    for (at, (index, premise)) in written.iter().enumerate() {
+        let index = *index;
         let refuse = |error: Error| -> Refusal { (place(index), error) };
         let others: Vec<&Syntax> = written
             .iter()
             .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, premise)| *premise)
+            .filter(|(other, _)| *other != at)
+            .map(|(_, (_, premise))| premise)
             .collect();
         // A fold inside `unless`, `(unless (?b :board/score* (count
         // ?l)))`: each member of `unless` is a negation of its own, so
@@ -1175,11 +1339,20 @@ pub(crate) fn lift(
             premises.extend(folding.group(&folding.out, "").map_err(refuse)?);
         }
     }
-    let mut operand = operand;
     match held {
         Premises::Items(from) => {
             operand.items.truncate(from);
             operand.items.extend(premises);
+        }
+        Premises::Before => {
+            // It opens with a fact, which says that it writes.
+            let opens = |premise: &Syntax| super::is_fact(premise) && !folds(premise);
+            if let Some(first) = premises.iter().position(opens) {
+                premises[..=first].rotate_right(1);
+            }
+            let (_, others) = before_writes(&operand.items);
+            let others: Vec<Syntax> = others.into_iter().cloned().collect();
+            operand.items = premises.into_iter().chain(others).collect();
         }
         Premises::When => {
             if let Some(when) = when_mut(&mut operand) {
@@ -1197,6 +1370,81 @@ pub(crate) fn lift(
     };
     lifted.tree = Syntax::Application(operator.clone(), operand);
     Ok(Some(lifted))
+}
+
+/// The heads of the form `operand` is of, whose premises are `held`: what it
+/// concludes, one, or the sets of a form written as a map.
+fn heads_of(held: Premises, operand: &crate::syntax::Parameters) -> Vec<Syntax> {
+    match held {
+        // A select's first fact is what it asks for.
+        Premises::Items(from) => operand.items.iter().take(from.max(1)).cloned().collect(),
+        Premises::Before => before_writes(&operand.items)
+            .1
+            .into_iter()
+            .cloned()
+            .collect(),
+        Premises::When => {
+            let written = operand.items.first().and_then(|first| match first {
+                Syntax::Map(entries) => Some(entries),
+                _ => None,
+            });
+            let of_map = (written.into_iter().flatten())
+                .filter(|(key, _)| is_head(key.as_label()))
+                .flat_map(|(_, held)| members(held));
+            let of_terms = (operand.terms.iter())
+                .filter(|(key, _)| is_head(Some(key)))
+                .flat_map(|(_, held)| members(held));
+            of_map.chain(of_terms).collect()
+        }
+    }
+}
+
+fn is_head(key: Option<&str>) -> bool {
+    matches!(key, Some("assert" | "retract"))
+}
+
+/// The members of a set, or the one thing `held` is.
+fn members(held: &Syntax) -> Vec<Syntax> {
+    match held {
+        Syntax::Map(entries) => entries.iter().map(|(_, member)| member.clone()).collect(),
+        other => vec![other.clone()],
+    }
+}
+
+/// Put `heads` where [`heads_of`] took them.
+fn put_heads(held: Premises, operand: &mut crate::syntax::Parameters, heads: Vec<Syntax>) {
+    let mut heads = heads.into_iter();
+    match held {
+        // A select's is a premise too.
+        Premises::Items(0) | Premises::Before => {}
+        Premises::Items(from) => {
+            let written = operand.items.iter_mut().take(from);
+            written.zip(heads).for_each(|(item, head)| *item = head);
+        }
+        Premises::When => {
+            let mut put = |held: &mut Syntax| {
+                let members: Vec<&mut Syntax> = match held {
+                    Syntax::Map(entries) => entries.iter_mut().map(|(_, member)| member).collect(),
+                    other => vec![other],
+                };
+                members
+                    .into_iter()
+                    .zip(&mut heads)
+                    .for_each(|(member, head)| *member = head);
+            };
+            if let Some(Syntax::Map(entries)) = operand.items.first_mut() {
+                let heads = entries
+                    .iter_mut()
+                    .filter(|(key, _)| is_head(key.as_label()));
+                heads.for_each(|(_, held)| put(held));
+            }
+            let terms = operand
+                .terms
+                .iter_mut()
+                .filter(|(key, _)| is_head(Some(key)));
+            terms.for_each(|(_, held)| put(held));
+        }
+    }
 }
 
 /// What one folding read comes to: its subject, the variable its
