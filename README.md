@@ -22,8 +22,14 @@ an access service, two builds of the app, made-up spaces.
 | `issue05.mjs` | 0.5 | joins Board by its link: what 0.5 draws there, also after 0.6 has held it |
 | `photo05.mjs`, `photo06.mjs` | 0.5, 0.6 | a page that draws its picture: one uploaded on 0.5, a second after the conversion |
 | `beside.mjs` | both, with `node serveboth.mjs dist05 dist06 8080` | 0.5 goes on writing a space that 0.6 holds unconverted; then the button is pressed. The two releases answer at one address, chosen for each browser by its user agent |
+| `upgrade.mjs trial\|release` | both, as above | a browser that used 0.5 at this address finds 0.6 there (#2644) |
+| `signin/trial.mjs BASE ACCESS` | both, with a trial build of 0.6 | an account made with 0.5 signs in at the trial, reloads, signs out, and is used by 0.5 again; prints what the trial sent to the server. `SR` is a folder for the browsers' profiles, `ACCESS_LOG` the service's output (#2644) |
+| `signin/space6.mjs BASE B` | 0.6 | the browser that signed out there makes a space |
 | `left.mjs` | 0.6 | what the conversion of Album left as it was |
 
 A converted space stays converted on the service: run `mvA.mjs` or
 `photo05.mjs` again for fresh ones. `mv.json` and `ph.json` hold the keys to
 the spaces, so they are not kept here.
+
+`signin/person.mjs`, `inbox.mjs` and `dev.mjs` are those of `wip/2389-pages`
+(`scripts/signin`), with the device's name in the user agent.
