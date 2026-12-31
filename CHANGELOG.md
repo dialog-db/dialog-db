@@ -392,7 +392,7 @@ what somebody else says.
 
 ### A rule that an application replaces in a migration stays removed where somebody had removed it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2747](https://github.com/dialog-db/dialog-db/issues/2747).
+[#2772](https://github.com/dialog-db/dialog-db/pull/2772), for [#2747](https://github.com/dialog-db/dialog-db/issues/2747).
 
 A rule that was removed on 0.5.0, and that another device migrated before it knew,
 stays removed. That held for the rules Dialog converts by itself. Where an
