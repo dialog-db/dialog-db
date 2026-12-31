@@ -407,10 +407,10 @@ What this changes for you:
 - Such a pull makes one commit more, on top of the merge. A second sync writes
   nothing.
 - Such a pull may wait for the remote longer: 4 times instead of 2 in a space
-  with 300 such values, and up to 3 times more in a larger one. That is where the
-  other device also changed many things and this one had changed something that a
-  rule reads, or a reference, and had not sent it. Any other pull waits as often
-  as before.
+  with 300 such values, and up to 5 or 6 in place of 3 in one with 1,000. That is
+  where the other device also changed many things and this one had changed
+  something that a rule reads, or a reference, and had not sent it. Any other pull
+  waits as often as before.
 - This holds where devices migrate with `migrate().sync(..)`, or push what
   `migration().to_push()` began. A plain `migrate()` on a branch that devices
   share is not recognized, and can still undo such a change.
