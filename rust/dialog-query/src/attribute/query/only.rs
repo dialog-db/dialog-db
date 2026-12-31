@@ -788,7 +788,13 @@ impl AttributeQueryOnly {
     /// its secondary lookups itself, but only among the candidates of one
     /// row, and a value each row gives has few of them.
     pub(crate) fn probe(&self, base: &Match) -> Option<Selector<Constrained>> {
-        let query = &self.query;
+        Self::probe_electing(&self.query, base)
+    }
+
+    /// [`probe`](Self::probe) of a read that elects among what `query` scans.
+    /// `query`'s own probe is another one: it asks for the value a row binds,
+    /// and an election reads every value of the cell.
+    fn probe_electing(query: &AttributeQueryAll, base: &Match) -> Option<Selector<Constrained>> {
         if query.absent_blocked(base) {
             return None;
         }
@@ -832,7 +838,9 @@ impl AttributeQueryOnly {
         // a cold replica replicates them concurrently instead of paying
         // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
+            Self::probe_electing(&hinted, base)
+        });
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
