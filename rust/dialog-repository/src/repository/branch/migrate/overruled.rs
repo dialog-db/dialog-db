@@ -88,8 +88,9 @@ impl Ages {
 
     /// The age `fact` is read at, where `claims` are the ages of what it stands
     /// by: the newest of them, each at the age it is read at. A person may have
-    /// written what a migration wrote too.
-    fn of(&self, fact: &Fact, claims: &[Age]) -> Option<Age> {
+    /// written what a migration wrote too, and one migration may have written
+    /// again what another had: that is as new as the claim the first stands for.
+    pub(super) fn of(&self, fact: &Fact, claims: &[Age]) -> Option<Age> {
         let held = self.0.get(&(fact.the.clone(), fact.of.clone()));
         let held = held.into_iter().flatten();
         let held: Vec<&Aged> = held.filter(|held| held.is == fact.is).collect();
@@ -97,8 +98,14 @@ impl Ages {
             return Some(own.since);
         }
         let each = claims.iter().map(|claim| {
-            let aged = held.iter().find(|held| held.at == Some(*claim));
-            aged.map_or(*claim, |aged| aged.since)
+            let mut age = *claim;
+            // What a claim stands for is older than it, so this ends.
+            while let Some(aged) = held.iter().find(|held| held.at == Some(age))
+                && aged.since < age
+            {
+                age = aged.since;
+            }
+            age
         });
         each.max()
     }
@@ -163,7 +170,7 @@ pub(super) struct Moves<'a> {
 type Stored = BTreeMap<Relation, Vec<(Fact, Vec<Age>)>>;
 
 /// How new each of the claims `versions` is.
-fn ages_of<'a>(versions: impl IntoIterator<Item = &'a Version>) -> Vec<Age> {
+pub(super) fn ages_of<'a>(versions: impl IntoIterator<Item = &'a Version>) -> Vec<Age> {
     let versions = versions.into_iter();
     versions
         .filter_map(|version| standing(from_ref(version)))

@@ -51,7 +51,7 @@ use dialog_search_tree::{Change, Prefetch};
 use futures_util::future::{join, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
-use super::overruled::Age;
+use super::overruled::{Age, Ages, ages_of};
 use super::{MigrateEnv, holds_many};
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::Branch;
@@ -142,7 +142,8 @@ impl Names {
 /// Settle the facts that a migration carried, here or on another device, and
 /// the edits that met them in `view`: `arrived` is what came since the rules
 /// here last ran, at `mark`, `records` the history of that, and `names` what
-/// was called otherwise. `own` is the writer this device is, where it merged
+/// was called otherwise. `ages` is how new each claim is that such a migration
+/// wrote. `own` is the writer this device is, where it merged
 /// what came, and `unsent` what whoever wrote that had not seen.
 ///
 /// Reads nothing but `arrived` where no carried fact came whose earlier form
@@ -150,7 +151,7 @@ impl Names {
 pub(super) async fn settle<Env: MigrateEnv>(
     view: &Snapshot,
     (mark, own, unsent): (Option<&Revision>, Option<Origin>, Option<&[Unsent]>),
-    (arrived, records, Carried { again, .. }): (&[Instruction], &[Came], &Carried),
+    (arrived, records, (Carried { again, .. }, ages)): (&[Instruction], &[Came], (&Carried, &Ages)),
     names: &Names,
     env: &Env,
 ) -> Result<Settled, CommitError> {
@@ -212,15 +213,7 @@ pub(super) async fn settle<Env: MigrateEnv>(
             }
             let since = match &from {
                 Some(from) => standing(from),
-                // One that a person saved as well stands by their claim too: it
-                // is as new as the newest, each at the age it stands for.
-                None => {
-                    let ages = versions.iter().map(from_ref).map(|by| {
-                        let over = written_over(again.get(&cell), value, by);
-                        standing(over.as_deref().unwrap_or(by))
-                    });
-                    ages.max().flatten()
-                }
+                None => ages.of(&fact(value), &ages_of(versions)),
             };
             stay.push((value, standing(versions), since));
         }

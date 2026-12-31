@@ -171,16 +171,13 @@ async fn it_reads_a_value_that_a_person_saved_anew_elsewhere() -> Result<()> {
 /// A value that was taken back or changed does not return where the process ended
 /// right after that save, so that no rule had run up to it. Nor does what the
 /// rule reads. Of a value that the migration wrote again so much is known where
-/// its device pulls that, and not where it is pulled, as for any such edit.
+/// the device pulls that, and not where a migrated one pulls the edit, as for
+/// any other.
 #[dialog_common::test]
 async fn it_brings_back_no_value_of_a_save_the_rules_did_not_run_up_to() -> Result<()> {
     let of = "id:later";
-    for (way, more) in MEETINGS {
-        let pulled = matches!(way, Way::IsPulled);
-        for the in [TEXT, VIEW.0, LABEL]
-            .into_iter()
-            .take(3 - usize::from(pulled))
-        {
+    for more in [0, 3] {
+        for the in [TEXT, VIEW.0, LABEL] {
             for changes in [false, true] {
                 let two = overruled(more, None).await?;
                 let mark = two.mark(&two.b).await?;
@@ -198,14 +195,91 @@ async fn it_brings_back_no_value_of_a_save_the_rules_did_not_run_up_to() -> Resu
                 let read = shown(&two, &two.b).await?;
                 two.lags(&two.b, mark).await?;
                 two.store.migrate(&two.a).await?;
-                two.meet(way).await?;
+                two.meet(Way::Pulls).await?;
                 for branch in [&two.a, &two.b] {
-                    let case = format!("{way:?}, {more}: {the}, {changes}");
+                    let case = format!("{more}: {the}, {changes}");
                     assert_eq!(two.store.values(branch, the, of).await?, holds, "{case}");
                     assert_eq!(shown(&two, branch).await?, read, "{case}");
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// A value that two people had saved is as new as the later of the two, and not
+/// as the claim that a migration wrote for one: what a third typed after both is
+/// read.
+#[dialog_common::test]
+async fn it_dates_a_value_that_two_people_saved_by_the_later() -> Result<()> {
+    let two = overruled(0, None).await?;
+    let (store, of) = (&two.store, "id:later");
+    let c = &store.branch("third").await?;
+    store.pull(c, &two.b).await?;
+    ran(store, c, &two.wrote).await?;
+    for branch in [&two.a, c] {
+        two.takes(branch, LABEL, of, text("hand")).await?;
+        two.says(branch, LABEL, of, text("hand")).await?;
+    }
+    // What this one writes again is later than all the others wrote.
+    notes(&two, &two.a, 6).await?;
+    store.migrate(&two.a).await?;
+    notes(&two, &two.b, 4).await?;
+    two.says(&two.b, LABEL, of, text("theirs")).await?;
+    let read = rows(&[("id:earlier", "the rule's"), (of, "theirs")]);
+    let turns = [(&two.b, &two.a), (c, &two.b), (&two.a, c), (&two.b, c)];
+    for (to, from) in turns {
+        syncs(store, to, from).await?;
+    }
+    for branch in [&two.a, &two.b, c] {
+        assert_eq!(shown(&two, branch).await?, read);
+    }
+    Ok(())
+}
+
+/// Save `many` notes that no rule reads, so that what `branch` saves next is later.
+async fn notes(two: &Two, branch: &Branch, many: usize) -> Result<()> {
+    for turn in 0..many {
+        let note = text(&format!("note {turn}"));
+        two.says(branch, "plain/note", "id:later", note).await?;
+    }
+    Ok(())
+}
+
+/// Pull, and migrate where that asks for it, as an application does.
+async fn syncs(store: &Store, to: &Branch, from: &Branch) -> Result<()> {
+    store.pull(to, from).await?;
+    if to.needs_migration(&store.session).await? {
+        store.migrate(to).await?;
+    }
+    Ok(())
+}
+
+/// One device may write again what another had written again: that is as new as
+/// what the person typed first, and what a third typed after it is read.
+#[dialog_common::test]
+async fn it_dates_a_copy_of_a_copy_by_what_a_person_typed() -> Result<()> {
+    let two = overruled(0, None).await?;
+    let (store, of) = (&two.store, "id:later");
+    let c = &store.branch("third").await?;
+    store.pull(c, &two.b).await?;
+    ran(store, c, &two.wrote).await?;
+    // This one saves the view anew, so its migration writes it anew too.
+    two.takes(&two.b, VIEW.0, of, two.was.clone()).await?;
+    two.says(&two.b, VIEW.0, of, two.was.clone()).await?;
+    notes(&two, &two.a, 3).await?;
+    two.says(&two.a, LABEL, of, text("typed")).await?;
+    notes(&two, &two.a, 4).await?;
+    store.migrate(&two.a).await?;
+    notes(&two, c, 5).await?;
+    two.says(c, LABEL, of, text("typed later")).await?;
+    let turns = [(&two.b, &two.a), (c, &two.b), (&two.a, c), (&two.b, c)];
+    for (to, from) in turns {
+        syncs(store, to, from).await?;
+    }
+    let read = rows(&[("id:earlier", "the rule's"), (of, "typed later")]);
+    for branch in [&two.a, &two.b, c] {
+        assert_eq!(shown(&two, branch).await?, read);
     }
     Ok(())
 }

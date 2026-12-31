@@ -152,7 +152,7 @@ pub(super) use carried::{Came, Strays, Unsent, came_since, has_moved, strays, un
 use carried::{Held, Names, carried_from, carried_in, held, settle, wrote_before};
 mod overruled;
 pub(super) use overruled::Ages;
-use overruled::{Age, Moves, overrule, told};
+use overruled::{Age, Moves, ages_of, overrule, told};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -1293,10 +1293,16 @@ async fn carry_names<Env: MigrateEnv>(
     }
     let before = wrote_before(mark, arrived);
     let came = carried_in(records, &known);
+    // How new each claim is that another device's migration wrote. Whatever asks
+    // how new a value is asks this.
+    let mut ages = Ages::default();
+    for came in &came.dated {
+        ages.stands(came);
+    }
     let settled = Box::pin(settle(
         &view,
         (mark, own, unsent),
-        (arrived, records, &came),
+        (arrived, records, (&came, &ages)),
         &known,
         env,
     ));
@@ -1356,7 +1362,7 @@ async fn carry_names<Env: MigrateEnv>(
         // One that is to be read is read by the name it has now.
         let again = settled.again.iter().find(|(again, _)| *again == fact);
         let own = held.iter().find(|(is, _)| *is == fact.is);
-        let own = own.and_then(|(_, versions)| standing(versions));
+        let own = own.and_then(|(_, versions)| ages.of(&fact, &ages_of(versions)));
         let since = again.map_or(own, |(_, since)| *since);
         let stands = again.is_some() || stands(&view, &fact, held, env).await?;
         Ok::<_, CommitError>(stands.then_some((fact, to, since)))
@@ -1366,10 +1372,6 @@ async fn carry_names<Env: MigrateEnv>(
     let (standing, dated) = try_join(try_join_all(standing), try_join_all(dated)).await?;
     drop(before);
     // What an application carried, or this does, by the age it stands for.
-    let mut ages = Ages::default();
-    for came in &came.dated {
-        ages.stands(came);
-    }
     for (fact, age) in dated.into_iter().flatten() {
         ages.date(&fact, age);
     }

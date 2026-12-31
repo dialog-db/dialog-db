@@ -473,6 +473,8 @@ What this changes for you:
   first migration may wait for the remote once more, and with 30 or 3,000 no more
   often. A device that pulls some hundred changes of a third person to what a rule
   reads may wait twice more.
+- A value that two people had saved, or that one migration wrote again after
+  another, is as new as what the people saved, and not as the migration.
 - What a person took back on 0.5.0 stays so where the app ended right after that
   save: a rule, a reference to a concept, and a value stored over a rule's
   ([#2794](https://github.com/dialog-db/dialog-db/issues/2794)).
