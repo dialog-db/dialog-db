@@ -167,6 +167,11 @@ pub enum RuleError {
         relation: Entity,
         /// The relations of the cycle, sorted.
         cycle: Vec<Entity>,
+        /// The rules held that move the value round with it, sorted: the
+        /// cycle may go through one the author no longer has the text of,
+        /// such as an earlier version of a view. None where the rules
+        /// written close it among themselves.
+        by: Vec<Entity>,
     },
     /// The rule compiles, and a read went round a cycle through it and
     /// the other rules the branch holds that the program analysis did
@@ -475,14 +480,16 @@ impl RuleError {
         })
     }
 
-    /// Why `rule`, written, is refused: it closes `deepening`.
-    pub(crate) fn deepens(rule: &DeductiveRule, deepening: Deepening) -> Self {
+    /// Why `rule`, written, is refused: it closes `deepening`, with `by`,
+    /// the rules held that are part of it.
+    pub(crate) fn deepens(rule: &DeductiveRule, deepening: Deepening, by: Vec<Entity>) -> Self {
         let cycle: Vec<Entity> = deepening.cycle.into_iter().collect();
         let concept = Self::concluded_on(rule, &cycle);
         RuleError::Deepens {
             relation: cycle.first().unwrap_or(&concept).clone(),
             concept,
             cycle,
+            by,
         }
     }
 
@@ -807,6 +814,7 @@ impl Display for RuleError {
                 concept,
                 relation,
                 cycle,
+                by,
             } => {
                 let named = |concept: &Entity| {
                     let name = concept.to_string();
@@ -821,9 +829,19 @@ impl Display for RuleError {
                 for concept in cycle {
                     write!(f, " {}", named(concept))?;
                 }
+                f.write_str(", and no read answers such a cycle in full: ")?;
+                if !by.is_empty() {
+                    f.write_str(
+                        "it goes through a rule stored here, which may be an earlier version of \
+                         one you have changed. Uninstall it if it is no longer wanted,",
+                    )?;
+                    for held in by {
+                        write!(f, " (uninstall {held})")?;
+                    }
+                    f.write_str(", or ")?;
+                }
                 f.write_str(
-                    ", and no read answers such a cycle in full: conclude it under another name, or \
-                     read it from a relation of another name",
+                    "conclude it under another name, or read it from a relation of another name",
                 )
             }
             RuleError::ReadsItself { concept, cycle } => {

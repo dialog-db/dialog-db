@@ -4858,7 +4858,10 @@ impl QueryEnv<'_> {
             deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)))
         });
         let caused = caused.await?;
-        Ok(caused.map(|(rule, found)| (rule.this(), RuleError::deepens(rule, found))))
+        Ok(caused.map(|(rule, found)| {
+            let by = whole.held_of(&found.rules, written);
+            (rule.this(), RuleError::deepens(rule, found, by))
+        }))
     }
 
     /// The rule of `written` over which a rule that asks of a relation on its
@@ -8136,6 +8139,19 @@ impl Program {
                 .map(|(entity, _, bundle)| (entity, bundle)),
             &self.derived,
         )
+    }
+
+    /// The entities the branch holds `rules` under, sorted, without those
+    /// `written`.
+    fn held_of(&self, rules: &BTreeSet<Entity>, written: &Written) -> Vec<Entity> {
+        let written: HashSet<Entity> = written.0.iter().map(DeductiveRule::this).collect();
+        let held: BTreeSet<Entity> = self
+            .installed()
+            .filter(|(rule, ..)| rules.contains(rule))
+            .flat_map(|(rule, _, bundle)| bundle.held_as(&rule))
+            .filter(|rule| !written.contains(rule))
+            .collect();
+        held.into_iter().collect()
     }
 
     /// The rules left out of the cycles typed twice, of those that pass
