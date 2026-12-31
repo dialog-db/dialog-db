@@ -1777,8 +1777,8 @@ What this changes for you:
 
 - **Blobs held in part** (#2671). Nothing that syncs changes, and nothing stored
   is rewritten. A store writes `{digest}.outboard` beside each new blob over
-  16 KiB (64 bytes for each 16 KiB), and `{digest}.partial`,
-  `{digest}.partial.outboard` and `{digest}.held` for one it holds in part. A blob
+  16 KiB (64 bytes for each 16 KiB), and `{digest}.{part}.partial`,
+  `{digest}.{part}.partial.outboard` and `{digest}.held` for one it holds in part. A blob
   stored before gets its outboard at its first verified read. An older release
   ignores these files: it reads every whole blob, and doesn't find one held in
   part. An older server ignores `encoding` and answers raw bytes, which do not
