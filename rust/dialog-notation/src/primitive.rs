@@ -382,14 +382,15 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         ),
         Syntax::Constant(Value::Boolean(truth)) => Term::Symbol(truth.to_string()),
         Syntax::Constant(Value::Entity(entity)) => Term::Entity(entity.as_str().to_string()),
-        Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
         // Bytes are what a compiled view tells a missing value by, inside a
         // `coalesce`: a document has no way to write them.
         Syntax::Map(_)
         | Syntax::Tuple(_)
-        | Syntax::Constant(Value::Composite(_) | Value::Bytes(_)) => Term::Struct(node.clone()),
+        | Syntax::Constant(Value::Composite(_) | Value::Bytes(_) | Value::Symbol(_)) => {
+            Term::Struct(node.clone())
+        }
         // `'(todo ?t)`: the form as data, a value with no variable of the
         // rule's in it.
         // `` `(todo ?t) ``: the same, with the values of its variables in it.

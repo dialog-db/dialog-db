@@ -3224,7 +3224,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
             "(concept :form/head :the xyz.form/head :as any)
              (concept :form/op :the xyz.form/op :as any)
              (concept :form/var :the xyz.form/var :as any)
-             (assert (form:1 :form/head /todo :form/op /+ :form/var /?x))",
+             (assert (form:1 :form/head '/todo :form/op '+ :form/var '?x))",
         )
         .await?;
     assert_eq!(
@@ -3236,7 +3236,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
              (select (?f :form/read {:head ?h :var ?v :op ?o}))"
         )
         .await?,
-        vec!["(form:1 :form/read {:head /todo :op /+ :var /?x})"]
+        vec!["(form:1 :form/read {:head 'todo :op '+ :var '?x})"]
     );
 
     let claim = notebook

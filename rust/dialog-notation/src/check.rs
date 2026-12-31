@@ -2119,6 +2119,8 @@ mod tests {
             Error::UnknownFormula(..) => "unknown-formula",
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
+            Error::Unquoted(_) => "unquoted",
+            Error::Uncoloned(_) => "uncoloned",
             Error::Unfolded(..) => "unfolded",
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
