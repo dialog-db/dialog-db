@@ -1305,6 +1305,33 @@ impl Optional {
     }
 }
 
+/// Takes out of `premises`, those of one level, each read that may find nothing
+/// where the level needs the same read to find something and nothing of `whole`,
+/// the rule's premises and its value, nor of `told`, what tells its rows apart,
+/// names what it finds: `(?i :item/note (option ?note))` beside the
+/// `(?i :item/note ?shown)` of a row that is left out where there is no note.
+pub(super) fn settled(premises: &mut Vec<Syntax>, whole: &[Syntax], told: &BTreeSet<String>) {
+    let spare = |premise: &Syntax| {
+        let reads = Optional::of(premise);
+        let [read] = reads.as_slice() else {
+            return false;
+        };
+        let alone = |tree: &&Syntax| names(tree).contains(&read.variable);
+        read.member.is_none()
+            && !told.contains(&read.variable)
+            && whole.iter().filter(alone).count() == 1
+            && premises.iter().any(|other| {
+                names(other).into_iter().any(|name| {
+                    let named = BTreeMap::from([(read.variable.clone(), Syntax::Variable(name))]);
+                    read.required(premise, &named) == *other
+                })
+            })
+    };
+    let spare: Vec<bool> = premises.iter().map(spare).collect();
+    let mut spare = spare.into_iter();
+    premises.retain(|_| !spare.next().unwrap_or_default());
+}
+
 /// `term`, a field read optional, read as required: `(:optional …)` taken
 /// off, under the layer the read names where it names one. `None` for any
 /// other term.

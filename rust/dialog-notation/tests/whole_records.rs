@@ -20,6 +20,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
 (concept :list/name :the app.list/name :as text)
+(concept :list/size :the app.list/size :as natural)
 (concept :list/item :the app.list/item :as entity)
 (concept :list/slot :the app.list.slot :as {text entity})
 (concept :item/title :the app.item/title :as text)
@@ -37,6 +38,7 @@ const CLAIMS: &str = r#"
 const FACTS: &str = r#"
 (assert (l:1 :list/name "One")) (assert (l:2 :list/name "None"))
 (assert (l:1 :list/item* i:1)) (assert (l:1 :list/item* i:2)) (assert (l:1 :list/item* i:3))
+(assert (l:1 :list/size 3)) (assert (l:2 :list/size 1))
 (assert (l:1 :list/slot {"a" i:2})) (assert (l:1 :list/slot {"b" i:1}))
 (assert (i:1 :item/title "b" :item/at 2 :item/note "n"))
 (assert (i:2 :item/title "a" :item/at 1))
@@ -163,6 +165,20 @@ fn cases() -> Vec<(String, &'static str)> {
                  (?l :list/item* (count ?n)) (unless (?n > 5)))"
             ),
             r#""One""#,
+        ),
+        // What a condition counts, read by another condition.
+        (
+            "(rule (deduce (?l :out/any ?n)) (?l :list/size ?n) (?l :list/item* (count ?n)))"
+                .into(),
+            "3",
+        ),
+        // A list of one, which is no part that may be missing but in a page.
+        (
+            format!(
+                "(rule (deduce (?l :out/n {{:n [... (distinct {{:name ?name}})]}})) \
+                 (?l :list/size _) {NAME})"
+            ),
+            r#"{:n [{:name "One"}]}"#,
         ),
         // Pages.
         (

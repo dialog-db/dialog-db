@@ -175,9 +175,11 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
     let mut parts = parts.clone();
     let mut when = when;
     let mut handles = false;
+    let mut beside = false;
     // A page that reads nothing is a condition, `(?v = {:html …})`.
     for form in &mut when {
         if tied(form).is_some_and(|(_, value)| is_view(&value)) {
+            beside = true;
             *form = unquoted(form, &mut handles);
         }
     }
@@ -197,7 +199,7 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         return None;
     }
     let parts = &parts;
-    let mut writing = Writing::of(when, gathers, parts, to);
+    let mut writing = Writing::of(when, gathers, parts, to, page || beside);
     let mut written: Vec<(Syntax, Syntax)> = parts
         .iter()
         .filter(|(key, _)| member(key) != Some("when"))
@@ -489,7 +491,15 @@ fn every(gathers: Vec<Gather>, into: &mut Vec<Gather>) {
 }
 
 impl Writing {
-    fn of(root: Vec<Syntax>, mut held: Vec<Gather>, parts: &[(Syntax, Syntax)], to: To) -> Self {
+    /// `page` says that it is a page, the one value that takes a part that may
+    /// be missing, `(option [:li ?n])`: elsewhere the same is a list of one.
+    fn of(
+        root: Vec<Syntax>,
+        mut held: Vec<Gather>,
+        parts: &[(Syntax, Syntax)],
+        to: To,
+        page: bool,
+    ) -> Self {
         let beside: BTreeSet<String> = root.iter().flat_map(variables).collect();
         for gather in &mut held {
             gather.alone = !gather.of.iter().all(|name| beside.contains(name));
@@ -561,8 +571,10 @@ impl Writing {
             named: Vec::new(),
             to,
         };
-        writing.members();
-        writing.optionals();
+        if page {
+            writing.members();
+            writing.optionals();
+        }
         for at in 0..writing.gathers.len() {
             let mut shows = Vec::new();
             writing.shows(&writing.gathers[at].is, &mut shows);

@@ -74,6 +74,12 @@ pub(crate) fn rule(shaped: &Shaped, head: &Fact) -> Result<Defined<DeductiveRule
             .cloned()
             .collect(),
         taken: BTreeSet::new(),
+        told: shaped
+            .parts
+            .iter()
+            .flat_map(|part| part.identity.iter().chain(&part.order))
+            .cloned()
+            .collect(),
         named: BTreeMap::new(),
     };
     let mut written = Vec::new();
@@ -111,6 +117,8 @@ struct Split<'s> {
     whole: Vec<Syntax>,
     /// The names no variable made here has.
     taken: BTreeSet<String>,
+    /// What tells the rows of a level apart, and what they stand in the order of.
+    told: BTreeSet<String>,
     named: BTreeMap<usize, Level>,
 }
 
@@ -250,6 +258,7 @@ impl Split<'_> {
                 body.premises.push(premise.clone());
             }
         }
+        shape::settled(&mut body.premises, &self.whole, &self.told);
         // A member an entry holds at two keys is one row, where it first
         // stands: what tells it apart is said beside it.
         let firsts = level.gather.is_none()
@@ -305,6 +314,7 @@ impl Split<'_> {
     fn root(&mut self, head: &Fact) -> Result<Defined<DeductiveRule>, Error> {
         let part = &self.shaped.parts[0];
         let mut body = Body::of(0, part.premises.clone());
+        shape::settled(&mut body.premises, &self.whole, &self.told);
         let is = self.value(&part.row, &mut body)?;
         // What is concluded of no entity in particular is of one the
         // relation gives: a read by `_` finds it, as it does any other.
