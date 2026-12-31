@@ -68,10 +68,30 @@ pub(super) fn rule_into(head: &str, kind: &str, when: &[Json]) -> Result<Deducti
     descriptor.compile()
 }
 
-/// Two operands, each read in a type or written out, and what is made of
-/// them: joined with a read, left out by it, and concluded.
 #[dialog_common::test]
-async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
+async fn it_compares_a_sum_by_value() -> anyhow::Result<()> {
+    compare_by_value("math/sum", "with", |a, b| a + b).await
+}
+
+#[dialog_common::test]
+async fn it_compares_a_difference_by_value() -> anyhow::Result<()> {
+    compare_by_value("math/difference", "subtract", |a, b| a - b).await
+}
+
+#[dialog_common::test]
+async fn it_compares_a_product_by_value() -> anyhow::Result<()> {
+    compare_by_value("math/product", "times", |a, b| a * b).await
+}
+
+/// Two operands, each read in a type or written out, and what the formula
+/// `name` makes of them: joined with a read, left out by it, and concluded.
+/// One test a formula, since all three in one take the 180 seconds that the
+/// browser job gives a test.
+async fn compare_by_value(
+    name: &str,
+    beside: &str,
+    compute: fn(f64, f64) -> f64,
+) -> anyhow::Result<()> {
     let mut values = Vec::new();
     for a in [0.0, 1.0, 2.0, 2.5, -3.0, 300.0] {
         for b in [1.0, -2.0, 1.5] {
@@ -85,134 +105,126 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
         .map(|[a, b, o]| vec![("a", stored(*a)), ("b", stored(*b)), ("o", stored(*o))])
         .collect();
     let (statements, _) = things(&things_held)?;
-    type Compute = fn(f64, f64) -> f64;
-    let operations: [(&str, &str, Compute); 3] = [
-        ("math/sum", "with", |a, b| a + b),
-        ("math/difference", "subtract", |a, b| a - b),
-        ("math/product", "times", |a, b| a * b),
-    ];
     let mut wrong = Vec::new();
     let (mut accepted, mut refused) = (0, 0);
     over!(statements, answer, {
-        for (name, beside, compute) in operations {
-            for a in ["uint", "int", "float", "natural8", "2", "-4", "1.5"] {
-                for b in ["uint", "int", "float", "natural8", "2", "-2", "1.5"] {
-                    for goes in [
-                        Goes::Joined("uint", "any"),
-                        Goes::Joined("int", "any"),
-                        Goes::Joined("float", "any"),
-                        Goes::Joined("natural8", "any"),
-                        Goes::Joined("any", "any"),
-                        Goes::Joined("float", "integer8"),
-                        Goes::Joined("any", "integer8"),
-                        Goes::Joined("natural8", "natural8"),
-                        Goes::Unless("uint", "any"),
-                        Goes::Unless("int", "any"),
-                        Goes::Unless("float", "any"),
-                        Goes::Unless("natural8", "any"),
-                        Goes::Unless("any", "any"),
-                        Goes::Unless("float", "integer8"),
-                        Goes::Unless("any", "integer8"),
-                        Goes::Unless("natural8", "natural8"),
-                        Goes::Into("any"),
-                        Goes::Into("natural8"),
-                        // The type of the claim says nothing of what meets.
-                        Goes::Joined("any", "uint"),
-                        Goes::Joined("any", "int"),
-                        Goes::Joined("any", "float"),
-                        Goes::Joined("float", "uint"),
-                        Goes::Joined("natural8", "integer8"),
-                        Goes::Unless("any", "uint"),
-                        Goes::Unless("any", "int"),
-                        Goes::Unless("any", "float"),
-                        Goes::Unless("float", "uint"),
-                        Goes::Unless("natural8", "integer8"),
-                        Goes::Into("uint"),
-                        Goes::Into("int"),
-                        Goes::Into("float"),
-                        Goes::Operand("any", "uint"),
-                        Goes::Operand("any", "natural8"),
-                        Goes::Operand("float", "integer8"),
-                    ] {
-                        if matches!(goes, Goes::Operand(..)) && a.parse::<f64>().is_ok() {
+        for a in ["uint", "int", "float", "natural8", "2", "-4", "1.5"] {
+            for b in ["uint", "int", "float", "natural8", "2", "-2", "1.5"] {
+                for goes in [
+                    Goes::Joined("uint", "any"),
+                    Goes::Joined("int", "any"),
+                    Goes::Joined("float", "any"),
+                    Goes::Joined("natural8", "any"),
+                    Goes::Joined("any", "any"),
+                    Goes::Joined("float", "integer8"),
+                    Goes::Joined("any", "integer8"),
+                    Goes::Joined("natural8", "natural8"),
+                    Goes::Unless("uint", "any"),
+                    Goes::Unless("int", "any"),
+                    Goes::Unless("float", "any"),
+                    Goes::Unless("natural8", "any"),
+                    Goes::Unless("any", "any"),
+                    Goes::Unless("float", "integer8"),
+                    Goes::Unless("any", "integer8"),
+                    Goes::Unless("natural8", "natural8"),
+                    Goes::Into("any"),
+                    Goes::Into("natural8"),
+                    // The type of the claim says nothing of what meets.
+                    Goes::Joined("any", "uint"),
+                    Goes::Joined("any", "int"),
+                    Goes::Joined("any", "float"),
+                    Goes::Joined("float", "uint"),
+                    Goes::Joined("natural8", "integer8"),
+                    Goes::Unless("any", "uint"),
+                    Goes::Unless("any", "int"),
+                    Goes::Unless("any", "float"),
+                    Goes::Unless("float", "uint"),
+                    Goes::Unless("natural8", "integer8"),
+                    Goes::Into("uint"),
+                    Goes::Into("int"),
+                    Goes::Into("float"),
+                    Goes::Operand("any", "uint"),
+                    Goes::Operand("any", "natural8"),
+                    Goes::Operand("float", "integer8"),
+                ] {
+                    if matches!(goes, Goes::Operand(..)) && a.parse::<f64>().is_ok() {
+                        continue;
+                    }
+                    let mut when = Vec::new();
+                    let mut operand = |name: &str, kind: &str| match kind.parse::<f64>() {
+                        Ok(number) if number.fract() == 0.0 => json!(number as i64),
+                        Ok(number) => json!(number),
+                        Err(_) => {
+                            when.push(read(name, kind));
+                            var(name)
+                        }
+                    };
+                    let (of, with) = (operand("a", a), operand("b", b));
+                    let mut cells = json!({ "of": of, "is": var("r") });
+                    cells[beside] = with;
+                    let made = formula(name, cells);
+                    let (head, kind) = match goes {
+                        Goes::Joined(o, into) => {
+                            when.extend([read_as("o", "r", o), made]);
+                            ("r", into)
+                        }
+                        Goes::Unless(o, into) => {
+                            when.extend([read_as("o", "r", o), json!({ "unless": made })]);
+                            ("r", into)
+                        }
+                        Goes::Operand(o, into) => {
+                            when.extend([read_as("o", "r", o), made]);
+                            ("a", into)
+                        }
+                        Goes::Into(kind) => {
+                            when.push(made);
+                            ("r", kind)
+                        }
+                    };
+                    let mut expected = Rows::new();
+                    for (i, [x, y, o]) in values.iter().enumerate() {
+                        let given = |kind: &str, number: f64| match kind.parse::<f64>() {
+                            Ok(number) => Some(number),
+                            Err(_) => seen(kind, number),
+                        };
+                        let Some((x, y)) = given(a, *x).zip(given(b, *y)) else {
                             continue;
-                        }
-                        let mut when = Vec::new();
-                        let mut operand = |name: &str, kind: &str| match kind.parse::<f64>() {
-                            Ok(number) if number.fract() == 0.0 => json!(number as i64),
-                            Ok(number) => json!(number),
-                            Err(_) => {
-                                when.push(read(name, kind));
-                                var(name)
-                            }
                         };
-                        let (of, with) = (operand("a", a), operand("b", b));
-                        let mut cells = json!({ "of": of, "is": var("r") });
-                        cells[beside] = with;
-                        let made = formula(name, cells);
-                        let (head, kind) = match goes {
-                            Goes::Joined(o, into) => {
-                                when.extend([read_as("o", "r", o), made]);
-                                ("r", into)
-                            }
-                            Goes::Unless(o, into) => {
-                                when.extend([read_as("o", "r", o), json!({ "unless": made })]);
-                                ("r", into)
-                            }
-                            Goes::Operand(o, into) => {
-                                when.extend([read_as("o", "r", o), made]);
-                                ("a", into)
-                            }
-                            Goes::Into(kind) => {
-                                when.push(made);
-                                ("r", kind)
-                            }
+                        let made = compute(x, y);
+                        let out = match goes {
+                            Goes::Joined(kind, into) => seen(kind, *o)
+                                .filter(|o| *o == made)
+                                .and_then(|o| seen(into, o)),
+                            Goes::Unless(kind, into) => seen(kind, *o)
+                                .filter(|o| *o != made)
+                                .and_then(|o| seen(into, o)),
+                            Goes::Operand(kind, into) => seen(kind, *o)
+                                .filter(|o| *o == made)
+                                .and_then(|_| seen(into, x)),
+                            Goes::Into(kind) => seen(kind, made),
                         };
-                        let mut expected = Rows::new();
-                        for (i, [x, y, o]) in values.iter().enumerate() {
-                            let given = |kind: &str, number: f64| match kind.parse::<f64>() {
-                                Ok(number) => Some(number),
-                                Err(_) => seen(kind, number),
+                        expected.extend(out.map(|out| row(i, &Held::Number(out))));
+                    }
+                    let mut backwards = when.clone();
+                    backwards.reverse();
+                    for when in [when, backwards] {
+                        let Ok(rule) = rule_into(head, kind, &when) else {
+                            refused += 1;
+                            continue;
+                        };
+                        accepted += 1;
+                        let found = answer(rule).await?;
+                        if found != expected {
+                            let missing = expected.difference(&found).next();
+                            let extra = found.difference(&expected).next();
+                            let of = |row: Option<&(usize, String)>| {
+                                row.map(|(i, out)| (values[*i], out.clone()))
                             };
-                            let Some((x, y)) = given(a, *x).zip(given(b, *y)) else {
-                                continue;
-                            };
-                            let made = compute(x, y);
-                            let out = match goes {
-                                Goes::Joined(kind, into) => seen(kind, *o)
-                                    .filter(|o| *o == made)
-                                    .and_then(|o| seen(into, o)),
-                                Goes::Unless(kind, into) => seen(kind, *o)
-                                    .filter(|o| *o != made)
-                                    .and_then(|o| seen(into, o)),
-                                Goes::Operand(kind, into) => seen(kind, *o)
-                                    .filter(|o| *o == made)
-                                    .and_then(|_| seen(into, x)),
-                                Goes::Into(kind) => seen(kind, made),
-                            };
-                            expected.extend(out.map(|out| row(i, &Held::Number(out))));
-                        }
-                        let mut backwards = when.clone();
-                        backwards.reverse();
-                        for when in [when, backwards] {
-                            let Ok(rule) = rule_into(head, kind, &when) else {
-                                refused += 1;
-                                continue;
-                            };
-                            accepted += 1;
-                            let found = answer(rule).await?;
-                            if found != expected {
-                                let missing = expected.difference(&found).next();
-                                let extra = found.difference(&expected).next();
-                                let of = |row: Option<&(usize, String)>| {
-                                    row.map(|(i, out)| (values[*i], out.clone()))
-                                };
-                                wrong.push(format!(
-                                    "{name} {a} {b} {goes:?}: missing {:?}, extra {:?}",
-                                    of(missing),
-                                    of(extra)
-                                ));
-                            }
+                            wrong.push(format!(
+                                "{name} {a} {b} {goes:?}: missing {:?}, extra {:?}",
+                                of(missing),
+                                of(extra)
+                            ));
                         }
                     }
                 }
