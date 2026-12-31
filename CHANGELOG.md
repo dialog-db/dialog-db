@@ -62,6 +62,29 @@ What this changes for you:
 
 Why: a form that was refused could be sent again only by typing it all again.
 
+### A recursion reads what has a written value once, not for every row
+
+[#2703](https://github.com/dialog-db/dialog-db/pull/2703), for [#2630](https://github.com/dialog-db/dialog-db/issues/2630).
+
+A rule that follows a link to things of one kind, and goes on from there, read
+every thing of the kind again for each row it had found. With 1,000 things that
+took over a second, and with 6,000 most of a minute.
+
+What this changes for you:
+
+- Such a read takes time in line with what it finds. Its answers are the same,
+  and it takes no more round trips; where it asked for the same blocks in many
+  small steps it takes fewer.
+- A live query over such a rule is as much faster when it starts. A change that
+  reaches a few rows still reads the things of the kind once or more: some
+  15 ms with 1,200 of them.
+- What is read once is held until the read ends, up to a limit that all rules
+  of the read share. Past it a rule goes on as it did, slower and with the same
+  answers. A rule that makes values, one whose link is a number, and one whose
+  link another rule derives read as before.
+
+Why: the value says nothing of the row, so what has it is the same for each.
+
 ### Breaking: a head that claims to have seen commits nobody made hides none
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
