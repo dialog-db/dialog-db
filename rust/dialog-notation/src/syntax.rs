@@ -1568,7 +1568,8 @@ impl Syntax {
                     }
                     _ => Form::Symbol(entity.as_str().to_string()),
                 },
-                Value::Symbol(_) => Form::Symbol(data::spelled(value).unwrap_or_default()),
+                // A symbol is written with its quote, as it is answered.
+                Value::Symbol(_) => crate::compile::written(value).form(),
                 // A map or a tuple is written as the tree it is answered
                 // as, which reads back as that tree. A list has no written
                 // form, and is shown as bytes are.

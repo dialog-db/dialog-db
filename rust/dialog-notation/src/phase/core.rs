@@ -534,6 +534,16 @@ fn is_command(tree: &Syntax) -> bool {
             if relation.as_label().is_some_and(|name| name.ends_with('!')))
 }
 
+/// The refusal of `fact`, written to be stored, where it names no entity and
+/// does not say where it goes, by a `!` or an `:in`.
+pub(crate) fn unplaced(fact: &Syntax) -> Option<Error> {
+    let Syntax::Application(relation, _) = fact else {
+        return None;
+    };
+    let unsaid = subjectless(fact) && !is_command(fact) && super::applied_layer(fact).is_none();
+    unsaid.then(|| Error::PlaceUnsaid(fact.to_string(), relation.to_string()))
+}
+
 /// Whether a variable or `_` stands anywhere in `tree`.
 fn open(tree: &Syntax) -> bool {
     match tree {
@@ -562,7 +572,8 @@ fn open(tree: &Syntax) -> bool {
 ///   back nothing, and what retracts when a fact comes to hold is an
 ///   effect;
 /// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
-/// - a fact on its own that is no command, [`Error::Bare`].
+/// - a fact on its own that is no command, [`Error::Bare`], or
+///   [`Error::PlaceUnsaid`] where it names no entity.
 ///
 /// Asked of a form a rule about syntax writes as much as of one written,
 /// so no template brings a retired form back.
@@ -570,6 +581,9 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
     let bare = is_fact(form)
         || members(form).is_some_and(|facts| !facts.is_empty() && facts.into_iter().all(is_fact));
     if bare {
+        if let Some(error) = unplaced(form) {
+            return Some(error);
+        }
         return (!is_command(form)).then(|| Error::Bare(form.to_string(), open(form)));
     }
     let word = form.applies()?;

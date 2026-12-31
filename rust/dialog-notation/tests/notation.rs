@@ -612,12 +612,10 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         "{tagged:?} {todos:?}"
     );
 
-    notebook
-        .submit(
-            r#"(assert (todo:9 :todo/add! {:list list:home :text "first"}))
-               (assert (todo:9 :todo/add! {:list list:home :text "second"}))"#,
-        )
-        .await?;
+    for text in ["first", "second"] {
+        let sent = format!(r#"(assert (todo:9 :todo/add! {{:list list:home :text "{text}"}}))"#);
+        notebook.submit(&sent).await?;
+    }
     assert_eq!(
         report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
         [r#"(todo:9 :todo/text "second")"#]
@@ -2490,7 +2488,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
              (rule (deduce (?t :todo/moving* {{:to ?to :from ?from}}))
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
-             (induce {{:when   #{{(?t :todo/moving* {{:to ?to}})}}
+             (induce {{:when   #{{(?t :todo/moving {{:to ?to}})}}
                       :assert #{{(?t :todo/list ?to)}}}})
              (induce {{:when    #{{(?t :todo/moving* {{:from ?from}})}}
                       :retract #{{(?t :todo/list ?from)}}}})
@@ -3224,7 +3222,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
             "(concept :form/head :the xyz.form/head :as any)
              (concept :form/op :the xyz.form/op :as any)
              (concept :form/var :the xyz.form/var :as any)
-             (assert (form:1 :form/head /todo :form/op /+ :form/var /?x))",
+             (assert (form:1 :form/head '/todo :form/op '+ :form/var '?x))",
         )
         .await?;
     assert_eq!(
@@ -3236,7 +3234,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
              (select (?f :form/read {:head ?h :var ?v :op ?o}))"
         )
         .await?,
-        vec!["(form:1 :form/read {:head /todo :op /+ :var /?x})"]
+        vec!["(form:1 :form/read {:head 'todo :op '+ :var '?x})"]
     );
 
     let claim = notebook

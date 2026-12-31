@@ -9,7 +9,8 @@
 #
 #   swap.sh start    add the swap file as soon as the disk has room for it,
 #                    in the background, and keep the highest use
-#   swap.sh report   print what became of it, and the highest use
+#   swap.sh report   print what became of it, the highest use, and the use of
+#                    each minute with the largest processes at its worst moment
 #
 # It never fails the job: without room in time, the job goes on without swap.
 set -uo pipefail
@@ -50,14 +51,51 @@ add() {
   fi
 }
 
+# The five processes that hold the most, in memory and swap together, each
+# with its megabytes. A compiler is named by the crate it compiles.
+largest() {
+  # Through `cat`: a process may end before its file is read, and an awk that
+  # is given the files stops at one that is gone.
+  cat /proc/[0-9]*/status 2> /dev/null | awk '
+    /^Name:/ { name = $2 }
+    /^Pid:/ { pid = $2; names[pid] = name }
+    /^VmRSS:/ || /^VmSwap:/ { held[pid] += $2 }
+    END {
+      for (pid in held)
+        if (held[pid] > 200000) print int(held[pid] / 1024), names[pid], pid
+    }' | sort -rn | head -n 5 |
+    while read -r held name pid; do
+      if [ "$name" = rustc ]; then
+        name=$(cat "/proc/$pid/cmdline" 2> /dev/null | tr '\0' '\n' | awk '
+          previous == "--crate-name" { crate = $0 }
+          $0 == "--test" { test = " (test)" }
+          { previous = $0 }
+          END { print "rustc " crate test }')
+      fi
+      printf ' %s %s,' "$name" "$held"
+    done
+}
+
 watch() {
-  local swap=0 memory=0 now
+  local swap=0 memory=0 now used both worst=-1 line="" minute="" at
   while true; do
     now=$(($(meminfo SwapTotal) - $(meminfo SwapFree)))
     if [ "$now" -gt "$swap" ]; then swap=$now; fi
-    now=$(($(meminfo MemTotal) - $(meminfo MemAvailable)))
-    if [ "$now" -gt "$memory" ]; then memory=$now; fi
+    used=$(($(meminfo MemTotal) - $(meminfo MemAvailable)))
+    if [ "$used" -gt "$memory" ]; then memory=$used; fi
     echo "Highest use: $swap MB of swap, $memory MB of memory." > "$log.peak"
+    at=$(date -u +%H:%M)
+    if [ "$at" != "$minute" ]; then
+      if [ -n "$line" ]; then echo "$line" >> "$log.minutes"; fi
+      minute=$at worst=-1
+    fi
+    both=$((now + used))
+    if [ "$both" -gt "$worst" ]; then
+      worst=$both
+      line="$at memory $used swap $now:$(largest)"
+      # The minute that is still running: the one a failed step ends in.
+      echo "$line" > "$log.now"
+    fi
     sleep 5
   done
 }
@@ -76,6 +114,8 @@ case "${1:-}" in
     ;;
   report)
     cat "$log" "$log.peak"
+    echo "Each minute (UTC) at its worst moment, in MB, with the largest processes:"
+    cat "$log.minutes" "$log.now"
     swapon --show
     df -h /
     echo "Memory: $(meminfo MemTotal) MB."

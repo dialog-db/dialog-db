@@ -329,6 +329,7 @@ impl Shape {
         if let Some(Ok(value)) = as_written(pattern).map(Syntax::value) {
             return Pattern::Term(Term::Constant(value));
         }
+        let pattern = crate::phase::quoted_option(pattern).unwrap_or(pattern);
         match pattern {
             Syntax::Variable(name) => Pattern::Term(Term::var(name.as_str())),
             Syntax::Blank => Pattern::Term(Term::blank()),
@@ -401,7 +402,17 @@ impl Shape {
     fn sequence(&mut self, items: &[Syntax]) -> Pattern {
         let rests = items.iter().filter(|item| rest_of(item).is_some()).count();
         if rests == 0 {
-            return Pattern::tuple(items.iter().map(|item| self.of(item)).collect::<Vec<_>>());
+            // The last part may be left out, which the engine says of a
+            // variable alone.
+            let (written, last) = match super::optional_last(items) {
+                Some((before, held)) => match self.may_be_absent(held) {
+                    Some(last) => (before, Some(last)),
+                    None => return self.untold(),
+                },
+                None => (items, None),
+            };
+            let written: Vec<Pattern> = written.iter().map(|item| self.of(item)).collect();
+            return Pattern::tuple(written.into_iter().chain(last));
         }
         let at = items
             .iter()
@@ -421,6 +432,19 @@ impl Shape {
         Pattern::List(ListPattern::tuple(before).with_each(each).with_after(after))
     }
 
+    /// What may be absent and is `held` where it is not. `None` where that is
+    /// more than a variable, which no pattern of the engine says.
+    fn may_be_absent(&mut self, held: &Syntax) -> Option<Pattern> {
+        match held {
+            Syntax::Variable(name) => Some(optional(name)),
+            Syntax::Blank => {
+                self.blanks += 1;
+                Some(optional(&format!("\u{0}{}", self.blanks)))
+            }
+            _ => None,
+        }
+    }
+
     /// The fields of a call, or the entries of a map: each key
     /// with what it holds, where `(option ?x)` is a member that may be
     /// absent. `None` where a part that may be absent is more than a
@@ -429,12 +453,7 @@ impl Shape {
         let mut entries = Vec::with_capacity(named.len());
         for (key, value) in named {
             let value = match crate::phase::under_key(value) {
-                (true, Syntax::Variable(name)) => optional(name),
-                (true, Syntax::Blank) => {
-                    self.blanks += 1;
-                    optional(&format!("\u{0}{}", self.blanks))
-                }
-                (true, _) => return None,
+                (true, held) => self.may_be_absent(held)?,
                 (false, held) => self.of(held),
             };
             entries.push((key, value));

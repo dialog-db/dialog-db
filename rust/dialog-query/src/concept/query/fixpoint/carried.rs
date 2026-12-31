@@ -80,7 +80,7 @@ impl Column {
 
 impl Carried {
     /// What is kept of `total`, the rows of the recursion through `members`.
-    pub(super) fn of(members: &HashMap<Entity, Member>, total: &Rows) -> Self {
+    pub(super) fn of(members: &BTreeMap<Entity, Member>, total: &Rows) -> Self {
         let mut carried = Carried::default();
         for (concept, member) in members {
             let columns = member

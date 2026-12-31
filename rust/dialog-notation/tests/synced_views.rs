@@ -18,7 +18,7 @@ use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{HtmlMount, StringHost};
-use dialog_notation::apply::Writer;
+use dialog_notation::apply::{ApplyError, Writer};
 use dialog_notation::live::{Live, Reader};
 use dialog_notation::view::Namespace;
 use dialog_notation::view::followed::{Followed, Shown};
@@ -37,7 +37,8 @@ use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{Counting, Order, arrive, fail_recursion, levels};
 use dialog_repository::{
-    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
+    Branch, CommitError, ConnectedReplica, Download, Repository, RepositoryExt as _, RuleError,
+    SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -1424,6 +1425,73 @@ async fn it_keeps_a_view_in_its_place_when_it_is_stored_again() -> Result<()> {
     Ok(())
 }
 
+/// A view that another session replaced is still a rule of the space, and one
+/// read as data still answers by it. So a view that closes a circle with it is
+/// refused, though no text its author has holds a circle: the refusal says
+/// which rule closes it and how to take it out, and the same document is
+/// accepted with that `uninstall` in it.
+#[dialog_common::test]
+async fn it_names_a_replaced_view_that_closes_a_circle() -> Result<()> {
+    const DECLARED: &str = "(concept :list/head :the app.list/head :as {:html any})";
+    const HEAD: &str = "(view/html (?l :list/head [:p ?n]) (?l :list/name ?n))";
+    const AROUND: &str = "(view/html (?l :list/view [:div ?h]) (?l :list/head {:html ?h}))";
+    const PLAIN: &str = "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n))";
+    const TURNED: &str = "(view/html (?l :list/head [:div ?h]) (?l :list/view {:html ?h}))";
+    const ASKED: &str = "(select (l:1 :list/head {:html ?html}))";
+    let drawn = [r#"(l:1 :list/head {:html [:div [:p "Groceries"]]})"#];
+
+    async fn session<'a, E: Writer>(branch: &'a Branch, env: &'a E) -> Result<Program<'a, E>> {
+        let mut program = Program::open(branch, env).await?;
+        program.write(DECLARED).await?;
+        Ok(program)
+    }
+
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    Program::open(&branch, &env).await?.write(FACTS).await?;
+    let mut replaced = None;
+    for text in [HEAD, AROUND, PLAIN] {
+        let written = session(&branch, &env).await?.write(text).await?;
+        if text == AROUND {
+            replaced = written.steps().iter().find_map(|step| match step {
+                Step::Shaped(shaped) => Some(shaped.rule()?.this()),
+                _ => None,
+            });
+        }
+    }
+    let replaced = replaced.context("the view is a rule")?;
+
+    let before = branch.revision();
+    let mut last = session(&branch, &env).await?;
+    let checked = last.check(TURNED).await?;
+    let refused = apply(&mut last.analyzer, &branch, &checked, &env).await;
+    let Err(ApplyError::Commit(CommitError::InvalidRule { reason, .. })) = &refused else {
+        bail!("refused as a rule: {refused:?}");
+    };
+    assert!(
+        matches!(reason, RuleError::Deepens { by, .. } if *by == [replaced.clone()]),
+        "{reason:?}"
+    );
+    let uninstall = format!("(uninstall {replaced})");
+    assert!(reason.to_string().contains(&uninstall), "{reason}");
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    let mut last = session(&branch, &env).await?;
+    last.write(&format!("{uninstall}\n{TURNED}")).await?;
+    let new = session(&branch, &env).await?;
+    assert_eq!(new.ask(ASKED).await?.0, drawn);
+
+    // Written in one session, each takes out the one it replaces.
+    let alone = repo.branch("alone").open().perform(&env).await?;
+    let mut one = session(&alone, &env).await?;
+    for text in [FACTS, HEAD, AROUND, PLAIN, TURNED] {
+        one.write(text).await?;
+    }
+    assert_eq!(session(&alone, &env).await?.ask(ASKED).await?.0, drawn);
+    Ok(())
+}
+
 /// Two devices that stored the same two views in opposite orders while apart
 /// draw the same one once each holds what the other wrote, whichever pulled
 /// first: a view is dated by the claims of it a replica holds, and they hold
@@ -1707,7 +1775,7 @@ async fn it_takes_a_view_back_with_its_form() -> Result<()> {
 }
 
 /// An uninstalled view is drawn by no program, wherever its document writes the
-/// view that takes its place or the view itself.
+/// view that takes its place; one the document writes itself is drawn.
 #[dialog_common::test]
 async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
     const ONE: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
@@ -1728,8 +1796,8 @@ async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
         (format!("(uninstall {one}) {TWO}"), heading("h2")),
         (format!("{TWO} (uninstall {one})"), heading("h2")),
         (format!("(uninstall {one}) {ONE}"), heading("h1")),
-        (format!("{ONE} (uninstall {one})"), vec![]),
-        (format!("{TWO} (uninstall {two})"), vec![]),
+        (format!("{ONE} (uninstall {one})"), heading("h1")),
+        (format!("{TWO} (uninstall {two})"), heading("h2")),
     ]
     .into_iter()
     .enumerate()
