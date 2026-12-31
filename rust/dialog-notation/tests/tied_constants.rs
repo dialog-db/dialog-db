@@ -126,7 +126,7 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
                 notebook.submit(CLAIMS).await?;
                 for line in [
                     format!("(rule {head} @name :app/e {tie} (assert (?t :out/head* true)))"),
-                    format!("(assert (t:1 :c/v {constant})) (assert (t:1 :c/v {beside}))"),
+                    format!("(assert (t:1 :c/v* {constant})) (assert (t:1 :c/v* {beside}))"),
                 ] {
                     notebook.submit(&line).await?;
                 }

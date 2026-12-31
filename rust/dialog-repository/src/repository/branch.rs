@@ -305,6 +305,8 @@ mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
 #[cfg(test)]
+mod recursion_round_tests;
+#[cfg(test)]
 mod registry_level_tests;
 #[cfg(test)]
 mod repeated_term_tests;
@@ -314,8 +316,6 @@ mod report_tests;
 mod reserved_names_tests;
 #[cfg(test)]
 mod retract_cell_tests;
-#[cfg(test)]
-mod reused_read_tests;
 #[cfg(test)]
 mod review_port_a_2_tests;
 #[cfg(test)]

@@ -12,7 +12,9 @@
 //! Its head holds the markup itself, `[:ul …]`, or a variable a premise
 //! binds to it, as here; the macro puts it under the key its driver
 //! recognises, `{:html …}`, which a select reads, `(select (cfg:list
-//! :todo/list {:html ?h}))`. A head written with a record is refused as
+//! :todo/list {:html ?h}))`. A premise may bind it by reading another
+//! view, `(cfg:list :todo/all ?html)`, whose markup is then this one's.
+//! A head written with a record is refused as
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
@@ -42,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax, WHILE};
+use crate::view::shape::ShapeError;
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -97,6 +100,9 @@ impl Macro for Html {
     }
 
     fn refusals(&self, form: &Syntax, relations: &Relations) -> Vec<Refusal> {
+        if let Some(refusal) = passes_none_on(form, relations) {
+            return vec![refusal];
+        }
         let view = spread(form)
             .and_then(|spread| keyed(&spread))
             .and_then(|read| Ok((inline(&read).map_err(unkeyed)?, read)));
@@ -118,9 +124,10 @@ impl Macro for Html {
 /// :todo/page {:html ?h}))`. A head written with a record, `{:html …}`,
 /// with or without other fields, is refused as a value that is no markup
 /// is, showing the direct form, and so is a head that is no fact. A
-/// variable no premise binds to markup, bound by nothing, to a value or
-/// another variable, or only under `unless`, is refused,
-/// [`Error::Unmarked`]: the view would draw nothing.
+/// variable a premise reads as another view's markup, `(?p :app/list ?h)`,
+/// passes that view on. A variable no premise binds to markup, bound by
+/// nothing, to a value or another variable, or only under `unless`, is
+/// refused, [`Error::Unmarked`]: the view would draw nothing.
 fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
     let direct = "a view's head holds its markup itself, `(view/html (?p :todo/page [:main …]) \
                   premise…)`, or a variable a premise binds to it, `(view/html (?p :todo/page \
@@ -155,9 +162,12 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
     if let Some(refused) = crate::view::shape::outermost(value) {
         return Err((at_value, refused.into()));
     }
+    // The read of the view this one passes on, where it does.
+    let mut passed = None;
     match value {
         Syntax::Tuple(_) => {}
         Syntax::Variable(variable) => {
+            let mut bound = false;
             // The markup a premise binds the variable to: one `=` among
             // the premises, after the attributes written after the head.
             let mut from = 1;
@@ -166,6 +176,11 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
             }
             let premises = operand.items.get(from..).unwrap_or_default();
             if let Ok(None) = super::expand::word::conclude::bound_at(variable, premises) {
+                passed = passed_on(variable, premises).map(|(at, read)| (from + at, read));
+            } else {
+                bound = true;
+            }
+            if !bound && passed.is_none() {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -183,6 +198,9 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
         }
     }
     let mut items = operand.items.clone();
+    if let Some((at, read)) = passed {
+        items[at] = read;
+    }
     items[0] = Syntax::Application(
         subject.clone(),
         Parameters {
@@ -200,6 +218,85 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
             terms: operand.terms.clone(),
         },
     ))
+}
+
+/// The one of `premises` that reads the view whose markup `variable` is,
+/// `(?s :hub/view ?v)`, by its index, as it reads the markup itself, `(?s
+/// :hub/view {:html ?v})`, however it is written; `None` where another
+/// premise names the variable too, since a page draws one view's markup.
+fn passed_on(variable: &str, premises: &[Syntax]) -> Option<(usize, Syntax)> {
+    let mut named = Vec::new();
+    premises
+        .iter()
+        .for_each(|premise| premise.variables(&mut named));
+    if named.iter().filter(|name| *name == variable).count() > 1 {
+        return None;
+    }
+    premises.iter().enumerate().find_map(|(at, premise)| {
+        let (Some(subject), relation, value) = fact_parts(premise)? else {
+            return None;
+        };
+        relation.as_label().filter(|name| !name.ends_with('*'))?;
+        match &value {
+            Syntax::Variable(name) if name == variable => {}
+            value if html_of(value) == Some(variable) => return Some((at, premise.clone())),
+            _ => return None,
+        }
+        let mut read = premise.operand()?.clone();
+        *read.items.get_mut(1)? = Syntax::Map(vec![(Syntax::Reference("html".into()), value)]);
+        let read = Syntax::Application(Box::new(subject.clone()), read);
+        Some((at, read))
+    })
+}
+
+/// The refusal of `view` where it passes on ([`passed_on`]) what a page
+/// doesn't draw: what no rule concludes as markup, the value of a relation of
+/// another type or one that facts alone hold, and a view that comes, through
+/// any others, to read this one, [`ShapeError::Recursive`], as neither would
+/// have markup.
+fn passes_none_on(view: &Syntax, relations: &Relations) -> Option<Refusal> {
+    let operand = view.operand()?;
+    let head = operand.items.first()?;
+    let (_, own, Syntax::Variable(variable)) = fact_parts(head)? else {
+        return None;
+    };
+    let premises = &operand.items[1..];
+    if !matches!(
+        super::expand::word::conclude::bound_at(&variable, premises),
+        Ok(None)
+    ) {
+        return None;
+    }
+    let (at, read) = passed_on(&variable, premises)?;
+    let (_, relation, _) = fact_parts(&read)?;
+    let claims = relations.claims(relation.as_label()?);
+    let markup = |claim: &Claim| {
+        let held = match claim.value() {
+            Type::Any => true,
+            Type::Record(members) => members.iter().any(|(member, _)| member == "html"),
+            _ => false,
+        };
+        held && relations.derived_write(&claim.the, &read).is_some()
+    };
+    let owned = relations.claims(own.as_label()?);
+    if owned.iter().any(|own| {
+        claims
+            .iter()
+            .any(|read| relations.reads(&read.the, &own.the))
+    }) {
+        let refused = ShapeError::Recursive {
+            premise: premises[at].to_string(),
+            relation: own.to_string(),
+        };
+        return Some((vec![Segment::Item(at + 1)], refused.into()));
+    }
+    // A name no claim declares is refused as that.
+    (!claims.is_empty() && !claims.iter().any(markup)).then(|| {
+        (
+            vec![Segment::Item(0), Segment::Item(1)],
+            Error::Unmarked(head.to_string(), variable),
+        )
+    })
 }
 
 /// `refusal` of a view [`keyed`], said at the view as written: the way
@@ -620,6 +717,7 @@ impl Bound {
                 Syntax::Constant(Value::Entity(_)) => "entity",
                 Syntax::Tuple(_) => "a list",
                 Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                _ if super::is_symbol(value) => "symbol",
                 // `(natural 1)`.
                 _ if let Some((word, _)) = super::typed_number(value) => word,
                 _ => "a record",

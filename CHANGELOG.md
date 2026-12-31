@@ -98,6 +98,8 @@ stores and syncs them as data. The examples build on one another; the
   them again. Dialog does not keep the text you wrote and can't print a rule back
   ([#1512](https://github.com/dialog-db/dialog-db/issues/1512)), so keep the text
   yourself. Facts are not touched by that.
+- **The notation is not final.** Some spellings change before 0.6.0, so expect to
+  edit the text you wrote.
 - **There is no way back to 0.5.** This candidate migrates a store that 0.5.0 or
   0.5.1 wrote, and 0.5.1 then refuses the branch with `NewerFormat`. 0.5.0 does
   not make that check on its own disk, so never open a moved store with it.
@@ -197,6 +199,57 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### Breaking: a macro's pattern says `(option ?x)` of a last part that may be missing
+
+[#2750](https://github.com/dialog-db/dialog-db/pull/2750), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+A rule about syntax takes a form with or without its last part:
+
+```clj
+; takes (app/item item:milk "Milk") and (app/item item:milk "Milk" "oat")
+(rule (deduce (?form :syntax-expansion* `(assert (?item :grocery/name ?name :grocery/note (option ?note)))))
+  (?form :syntax-form `(app/item ?item ?name (option ?note))))
+```
+
+What this changes for you:
+
+- `(option ?x)` last in a call or in a list, `[?a (option ?b)]`, at any depth,
+  means what it means under a key and in a stored list. Before, a form without
+  the part was not taken, and one with it wrote `(option "oat")` where `"oat"`
+  was meant. A saved rule that didn't use the part stopped taking any form.
+- What the rule concludes marks the variable too, as with a key. A plain `?note`
+  there is refused with `CollectedError::MayBeNothing`, and one written where
+  nothing can be left out with `CollectedError::NothingLeftOut`.
+- The mark on any other part is refused with the new `CollectedError::NotLast`:
+  before another part, beside `...`, in a set, or straight after `...`.
+- `'(option ?x)` in a pattern is a form that says `(option …)` itself, wherever
+  it stands. Under a key it was that already; elsewhere it took the form with
+  its quote.
+
+Why: `(option ?x)` means one thing wherever it stands.
+
+### Breaking: `option` around a constant is refused
+
+[#2755](https://github.com/dialog-db/dialog-db/pull/2755), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+`option` marks a variable that may be missing. A constant can't be missing, so a
+text that says `(option "ad")` is refused, and told to write `"ad"`.
+
+What this changes for you:
+
+- It is refused with the new `Error::MarksConstant` wherever a text reads or
+  writes a fact: in a condition, under `unless`, in what a rule deduces, asserts,
+  retracts or sends, in a list and in a record, and in what a macro of the text
+  writes. Before, a head, a condition and an `assert` took it, and a list and a
+  record refused it as not supported yet.
+- A macro still says `(option ?note)` of its own variable, and a use that gives
+  `"oat"` for it writes `"oat"`. That now works in a list and in a record too,
+  where it was refused.
+- `(option _)` stays as it is, and so does `(option 1)` in a form that is data,
+  in a macro's pattern and in the markup of a view.
+
+Why: the mark said nothing there, and one place took it where another refused it.
+
 ### A key that says it is no text is refused
 
 [#2720](https://github.com/dialog-db/dialog-db/pull/2720).
@@ -253,31 +306,6 @@ several forms touch after a tag, each gives the call one argument.
 
 **Why:** A library can give its users a short spelling for a value or a
 template without installing a reader on every device.
-
-### A recursion reads what has a written value once, not for every row
-
-[#2703](https://github.com/dialog-db/dialog-db/pull/2703), for [#2630](https://github.com/dialog-db/dialog-db/issues/2630).
-
-A rule that follows a link to things of one kind, and goes on from there, read
-every thing of the kind again for each row it had found. With 1,000 things that
-took over a second in an unoptimised build, and now takes some hundredths of one.
-
-What this changes for you:
-
-- Such a read takes time in line with what it finds, over what the replica
-  holds. Its answers are the same.
-- It takes no more round trips, and sometimes fewer. What the replica does not
-  hold yet it reads for each row, as before, so the first read of a new replica
-  may take as long as it did.
-- A live query over such a rule is as much faster when it starts. A change that
-  reaches a few rows still reads the things of the kind once or more: some
-  15 ms with 1,200 of them.
-- What is read once is held until the read ends, up to a limit that all rules
-  of the read share. Past it a rule goes on as it did, slower and with the same
-  answers. A rule that makes values, one whose link is a number, and one whose
-  link another rule derives read as before.
-
-Why: the value says nothing of the row, so what has it is the same for each.
 
 ### Breaking: a peer says by its error's type that a newer release wrote its state
 
@@ -852,21 +880,15 @@ What this changes for you:
 
 Why: no everyday step should take more round trips than in 0.5.1.
 
-### A command invoked again after another one is the one that holds
+### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
 
-Of several commands to one entity in a submission the last holds. That was
-not so where the entity is the one a command derives from its payload: "a",
-then "b", then "a" again left "b", since the second "a" was taken for a
-repeat of the first and dropped.
-
 What this changes for you:
 
-- `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
-  `(:n/say! "a")` derives, leaves "a", whichever way the one between writes
-  the attribute. `(:n/say! "a")` written again, or as its `assert`, with no
-  other command to its entity between is still one invocation and one step.
+- `(:n/say! "a")` written again, or as its `assert`, is one invocation and one
+  step. Another command to the entity it derives, in the same text, is refused:
+  see "the forms of one text have no order" below.
 - `(retract (?t :n/say! "x"))` and `(retract (:n/say! "x"))` are refused with
   `Error::Unsupported`, as the retract is with its entity written out: what
   retracting a command means is not decided. They were `Error::Refused` and
@@ -879,8 +901,7 @@ What this changes for you:
 
 Nothing stored or synced changes its form.
 
-Why: a repeat was told by its form alone, whatever came between, so the
-answer was the one before last with nothing said.
+Why: what a text says twice it says once.
 
 ### A new message in a long list no longer reads the whole list
 
@@ -952,6 +973,229 @@ into its place. A row was lost and nothing said so.
   Rows that hold no list keep their entity.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
+
+### Breaking: a `deduce` concludes a relation a concept declares, never an attribute's name in full
+
+[#2762](https://github.com/dialog-db/dialog-db/pull/2762).
+
+`(rule (deduce (?p :app.shop/total ?n)) …)`, with the attribute's name in full
+and no concept for it, was taken. A session that had not read that rule could
+not use what it concluded: it refused `:app.shop/total` as a relation no concept
+declares, as every other place does. The rule is now refused where it is
+written, and the error says the concept to declare.
+
+What this changes for you:
+
+- An attribute's name in full in the head of a rule is `Error::ClaimlessConcept`,
+  whether a concept declares the attribute or not. Declare one and conclude the
+  name it gives:
+
+  ```clojure
+  (concept :shop/total :the app.shop/total :as natural)
+  (rule (deduce (?p :shop/total ?n)) …)
+  ```
+
+- Written as a map, `(deduce {:when … :assert #{…}})`, it is refused as before,
+  `Error::Undeclared`.
+- What a rule concludes is typed by the concept written for it, so a member it
+  says may be missing is read by `(option ?x)`.
+- `(uninstall rule:…)` of the last rule of a concept leaves the concept: a read
+  of it finds nothing, where a read of the name in full was refused.
+- A view may still be written under a name in full, and so may a relation a macro
+  declares in what it expands to.
+- `Relations::concept` is removed. Nothing declares a claim for a rule's head.
+
+Why: a name in full is refused wherever else a fact is written or read, and an
+app that opened again could not read what such a rule concluded (agreed by the
+maintainer, 2026-12-31).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A stored rule that
+  concludes a relation no concept declares is held and answers as before. It
+  prints as `(deduce {:when … :assert #{(_ claim-one {:the :app.shop/total …})}})`,
+  which is taken as the same rule, and by the concept's name once you declare one.
+- A stored macro whose template writes a name in full in the head of a `deduce` is
+  still held, and each use of it is refused. Declare the concept and write the macro
+  again with the name it gives.
+- The same rule submitted again through a concept can be another stored rule,
+  since the type the concept gives a member the rule picks with `max` or `min` is
+  part of it. Both conclude the same facts. Uninstall the old one to keep one.
+
+### Breaking: a symbol as a value has a quote, and a bare name is refused
+
+[#2745](https://github.com/dialog-db/dialog-db/pull/2745).
+
+`foo/bar` refers to something: a relation, a formula or a constraint. Where a
+value stood it was read as a symbol, so a forgotten colon, `(assert (list:1
+:shop/store shop/corner))`, was accepted under a relation of entities, and no
+read of an entity found it. A symbol is now written `'foo/bar` or
+`` `foo/bar ``, and the bare name is an error.
+
+What this changes for you:
+
+- A bare name where a value stands is refused, `Error::Unquoted`, whatever type
+  the relation takes: in a write, a read, a rule's head and premises, a
+  comparison, and inside a record, a tuple or a set. Write `'foo/bar`.
+- Where the claim says an entity or a keyword stands, it is
+  `Error::Uncoloned`, which says `:foo/bar`.
+- `'foo/bar` and `` `foo/bar `` are accepted under a relation `:as symbol`,
+  which refused them, and are refused under every other type but `any`.
+- An answer and a drawn value say a symbol with its quote, `(list:1
+  :shop/sorted-by 'demo.grocery/quantity)`, also inside a record, a tuple or a
+  set. It reads back as the same value. A symbol of no domain is shown as
+  `'todo`, where it was `/todo`.
+- A name stays bare where it refers, after `:the`, as a type, as a formula or
+  as a macro, and inside a form after a quote or a backtick.
+- A macro whose template writes a bare name as a value is still stored and
+  read, and its use is refused with that name. Where a template hands on a name
+  it is given, write `'?y` in the template; a quote at the use as well makes a
+  quote inside a quote.
+
+Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
+2026-12-31).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A symbol is the same
+  value, and a stored rule that holds one runs as it did. A rule is the same rule
+  written with the quote, but for a bare name as the `:fallback` of a `coalesce`:
+  with the quote that is a second stored rule, which answers alike. Uninstall the
+  first to keep one.
+- A symbol stored under a relation of entities by a forgotten colon is still
+  there, and still no read of an entity finds it. `(retract (list:1
+  :shop/store 'shop/corner))` takes it back.
+
+### Breaking: a rule writes a name with no star with one value
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+A name with no star says one value and a name with one says every value. A
+`deduce` was held to that and a rule that writes was not:
+
+```clj
+(rule (_ :c/go! {:p ?p})
+  (?p :p/tag* ?t)
+  (assert (?p :o/t ?t)))        ; stored every tag, and a read showed one
+```
+
+What this changes for you:
+
+- Such a rule is refused with `Error::SeveralWritten`, which names the star to
+  write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
+  condition gives it, directly, by a formula or by what it finds, and where the
+  command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
+  or a pick, `(?p :p/tag* (max ?t))`, is one.
+- Two constants of one entity under a plain name are refused with
+  `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
+  or in one. They were refused by the engine, in its own terms.
+- A command sent to an entity is held to the same, `(assert (?p :c/told! {:t ?t}))`:
+  of several to one entity the last alone holds. `:c/told*!` sends each.
+- What is read without a star is taken for one, also of any entity,
+  `(_ :grocery/user ?who :in :session)`, and of one found by its value.
+- A stored macro keeps the rule it writes as it was typed. One that writes such a
+  rule is refused where it is used, with the same message, until it is written
+  again.
+
+Why: the values beyond the last were left in people's data, and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A rule of this shape
+  that a replica holds, from an older build or a peer, stays in force and writes
+  what it did. It is refused only when its text is applied again.
+
+### Breaking: an `assert` that names no entity says where its fact goes
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+`(assert (:todo/add {:title "a"}))`, a command with its `!` forgotten, was stored
+for good, of an entity made of what it says, and no rule heard it.
+
+What this changes for you:
+
+- It is refused with `Error::PlaceUnsaid`, at the top level, in a rule and where a
+  macro is used, and so is `(:todo/add {:title "a"})` on its own. Write
+  `:todo/add!`, say the layer with `:in`, any layer, or write the entity.
+- `(assert (:todo/add {:title "a"} :in :memory))` stores what it did.
+- A `deduce` with no entity is as it was: it stores nothing.
+
+Why: the mistake is easy to make and nothing showed it.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A stored rule that writes
+  such a fact stays in force and writes what it did. It is refused only when its text
+  is applied again.
+
+### Breaking: the forms of one text have no order
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+The parts of a rule never had an order. The forms of a text did, for facts and for
+`uninstall`: of two values the later won, and a `retract` took back what was asserted
+above it and not what was asserted below. Now a text is taken as a rule is. What it
+retracts goes first, found as it was before the text, and what it asserts, defines
+and sends stands.
+
+What this changes for you:
+
+- `(assert F) (retract F)` leaves F, as `(retract F) (assert F)` did, and `apply`
+  gives a warning at the `retract`. To store a fact and take it back, send two texts.
+- `(retract (p:1 :p/tag* _))` takes what was there before the text, and never what
+  the text asserts, so it may stand beside an `assert` in one form too.
+- A retraction under a name with no star takes the last value there was before the
+  text. Two of them, `(retract (p:1 :p/tag "a")) (retract (p:1 :p/tag "b"))`, took the
+  one before it too in one order and not in the other. Now one goes, as in a rule.
+- `(retract (_ :p/tag _))` takes the last value of each entity. Where an entity holds
+  several it could take ones before the last as well, by the order they were read in.
+- Two values of one entity under a name with no star are refused with
+  `Error::TwoWritten`, wherever in the text the two are. So are two commands that say
+  different things to one entity. The same value twice is one, a name with a star
+  keeps each, and commands that name no entity, `(:todo/add! {:title "a"})`, are
+  each sent.
+- A value under a plain name and another under the same name with its star get the
+  warning a rule that writes both gets, and read alike in either order.
+- A definition a text writes and uninstalls stands, in either order, with a warning at
+  the `uninstall`. A use of it anywhere in the text is taken. `Error::RetractedPart`
+  is gone, as an `uninstall` of one of several rules a form came to leaves them all.
+- A concept taken back in the text that declares the one in its place gives way
+  wherever the line that takes it back stands.
+- `Step::Write` is a retraction by pattern alone, and its field `retract` is gone. An
+  embedder that applies steps itself stages every retraction, and reads every
+  pattern, before anything the text writes.
+- Texts sent one after another have an order as before, and so do the calls on a
+  transaction in Rust.
+
+Why: a reader of a text should not have to know that its rules are read in no order
+and its facts from top to bottom.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A text an app applies at
+  each start has to be read once for a value it says twice.
+
+### A retraction of a part of a record says which record is there
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+A read of a record is open, `{:a "x"}` finds `{:a "x" :n 1}`, and a retraction is
+of the whole record. So `(retract (p:1 :p/any {:a "x"}))` took nothing, and the
+report said no more than that.
+
+What this changes for you:
+
+- `apply` gives a warning at the form that shows the record that holds more. It is
+  said of a relation written with no star, whose values the commit reads anyway.
+  Through a starred name the commit looks for the one fact, and nothing is said.
+- `Retraction` has a new field, `beside`: what the relation held of the entity where
+  the commit read it and the fact was not there. A `Retraction` built by hand has to
+  give it.
+
+Why: what matches is as it was. A retraction that took more than it names would lose
+data, and one that takes nothing should say why.
+
+Nothing stored changes, and no commit reads more than before.
 
 ### A page's script keeps what it set on an element until the data says otherwise
 
@@ -1046,6 +1290,33 @@ What this changes for you:
 
 Why: the rewrite took for an attribute only what names a relation, and passed
 over what names a collection.
+
+### A view refused over a stored rule says which one, and how to take it out
+
+[#2738](https://github.com/dialog-db/dialog-db/pull/2738), for [#2732](https://github.com/dialog-db/dialog-db/issues/2732).
+
+A view written by a new session doesn't take out the version it replaces: both
+are rules of the space, a page draws the later one, and a read of the relation
+as data is still answered by both. So a later view could be refused for closing
+a circle with a version whose text nobody has open any more, and the refusal
+named only the relations.
+
+What this changes for you:
+
+- `RuleError::Deepens` has a new field `by`, the stored rules the circle goes
+  through beside the one refused. It is empty where the rules written close it
+  among themselves. A match that names every field of the variant needs the new
+  one.
+- The message says that such a rule may be an earlier version of one you have
+  changed, and gives the `(uninstall rule:…)` that takes it out. The same
+  document with that line in it is accepted.
+- What is accepted and what is refused is unchanged.
+
+Why: an author can only act on a refusal that names what is in the way. The old
+version isn't taken out for them, since another app may have written it and may
+still answer by it.
+
+Nothing stored or synced changes, and nothing is rewritten.
 
 ### A rule may conclude or write one value that may be missing
 
@@ -1687,6 +1958,41 @@ and two releases side by side would disagree. Types there come later.
 
 - Nothing is rewritten. A stored rule with such a type runs on without asking it.
 
+### A view passes another view's markup on as its own
+
+[#2735](https://github.com/dialog-db/dialog-db/pull/2735), for [#2545](https://github.com/dialog-db/dialog-db/issues/2545).
+
+```clj
+(view/html (?tab :hub/account ?view)
+  (?tab :tab/path "account")
+  (?tab :hub/view ?view))
+```
+
+`:hub/view` is another view, and `:hub/account` is now its markup wherever the
+other conditions hold. This was refused with `Error::Unmarked`, and the markup
+had to be placed in an element, `(?view = [:main ?hub])`.
+
+What this changes for you:
+
+- `(?tab :hub/view ?view)` and `(?tab :hub/view {:html ?view})` both read the
+  view that is passed on.
+- What no rule concludes as markup is still refused there, with
+  `Error::Unmarked`, whose message now names this way too, and so is a
+  variable that two views are read into: a view passes on exactly one.
+- A view that comes, through the views it reads, to read itself is refused
+  where it is written, with `ShapeError::Recursive`, also where the others are
+  stored already: none of them would have markup. Where two replicas close such
+  a ring between them, both views stay accepted, and one is drawn as it was
+  before.
+
+Why: one page at several addresses is one view and a page for each, and the
+element around it was there only to satisfy the check.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no encoding is new: the view is stored as a rule
+that reads `{:html ?view}` and deduces the same.
+
 ### Breaking: a list of rows inside a list stays a list
 
 [#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
@@ -1909,6 +2215,32 @@ Compatibility and migration: nothing stored changes, and no lock file is added.
 
 Why: a lost key can be lost data.
 
+### The rules of a recursion are read side by side, and in one order
+
+[#2753](https://github.com/dialog-db/dialog-db/pull/2753)
+
+A recursion is worked out in rounds, and every rule of a round reads what the
+round before it found. The rules were still read one after another, so a
+replica that holds little waited for each of them in turn. Where several
+relations feed one another it took them in an order that changed from run to
+run. The rules of a round are now read side by side.
+
+What this changes for you:
+
+- A first read of a recursion with several rules, and a save whose effect reads
+  one, take fewer round trips. They fetch the same blocks and find the same
+  rows.
+- How many trips such a read takes no longer goes by the order a hash table
+  gives.
+- The rules that are read side by side share one limit on the rows and the text
+  they hold. A round that goes over it is worked out one rule after another, as
+  before, so no program is refused for it.
+- Rules that make values are read one after another as before. So are rules that
+  read what another rule derives, beside the others.
+
+Why: the same read took 16 trips on one run and 39 on the next, by nothing but
+the order in which two relations came out of a hash table.
+
 ### An `unless` over many rows asks for nothing the replica holds
 
 [#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
@@ -2044,6 +2376,21 @@ Why: which remote holds a block does not depend on which handle asks for it, and
 
 - Nothing stored or sent changes. 0.5.0 has the fault: open the branch again there once the remote is connected, or start again.
 
+### Breaking: a `max` or `min` of a number goes only into a concept of its type
+
+[#2759](https://github.com/dialog-db/dialog-db/pull/2759), for [#2758](https://github.com/dialog-db/dialog-db/issues/2758).
+
+`(rule (deduce (?c :out/i (max ?n))) (?c :c/f ?n))` was accepted where `:c/f` holds decimals and `:out/i` is an `integer`, and it concluded 2 of 2.9 and -3 of -2.9. It is refused now with the message that the same rule without `max` gets.
+
+What this changes for you:
+
+- A rule that picks a `float` for an `integer` or a `natural`, an `integer` for a `natural` or a `float`, or an unsized number for a sized type is refused with `Error::Mistyped`, in a record and in a keyed collection too. Declare the concept with the type of what is picked, or round it first, `(?m math-round ?n)`, and pick `?n`.
+- An `integer` picked for a `natural` used to be concluded where it was not negative. That rule is refused too, as it is without `max`.
+- A number read as `any` is taken as before.
+- Nothing stored changes, and no fact was lost: the 2.9 is stored as it was. A rule of this kind that a space holds already stays and goes on concluding what it did. Save it again with the right type.
+
+Why: a rule must not conclude a number that none of its facts says, and `max` is no reason to check less.
+
 ### Breaking: a rule whose `max` or `min` picks nothing its concept takes is refused
 
 [#2511](https://github.com/dialog-db/dialog-db/pull/2511), for [#2460](https://github.com/dialog-db/dialog-db/issues/2460).
@@ -2063,7 +2410,7 @@ What this changes for you:
   it was refused. Into a `:key` of `keyword` it is refused, with a pick or
   without: declare the field `text`.
 - What may fit is taken as before: a value of `any`, an entity into a `keyword`
-  or a listing, a number into another type of number.
+  or a listing.
 - Nothing stored changes. Such a rule that a space holds already, or gets from a
   peer, stays and still concludes nothing.
 - A document that holds such a rule is refused as a whole, so an app that
@@ -5130,9 +5477,9 @@ What this changes for you:
   chosen among those stored. To see everything stored, read the relation through a
   concept of `any`.
 - A record with more members than the concept names is still a match.
-- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
-  judged by no concept, as before. What it concludes of another type no longer
-  reaches a reader of the concept.
+- A rule that concludes through another concept of the same attribute,
+  `(deduce (?s :s/any …))`, is judged by that one, as before. What it concludes of
+  another type no longer reaches a reader of the concept.
 - A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
   as a member of any other type does. Only the members a pattern names are held to
   their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
@@ -13170,6 +13517,31 @@ one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
 
+### A fact that one commit writes into a layer and takes back is not left there
+
+[#2752](https://github.com/dialog-db/dialog-db/pull/2752).
+
+Taking back a fact that only a rule concludes does nothing, since there is
+nothing stored to take. That was judged by what was stored before the commit.
+Where the commit itself had just written the fact into `session:` or a stored
+layer, what took it back was dropped and the fact stayed.
+
+What this changes for you:
+
+- Such a fact is gone after the commit. Before, it was still answered once the
+  rule concluded it no longer. 0.5.1 did this right.
+- Within one layer, what a commit says last holds: taking a fact back and then
+  writing it still keeps it.
+- What a commit takes back in `session:` is hidden there also where the same
+  commit writes it into another layer, as in 0.5.1.
+
+Why: a retraction must never be lost, whatever rules conclude.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact that an earlier build of 0.6 left in a stored
+  layer stays until it is retracted again.
+
 ### Writing the number a cell already answers with changes nothing, whatever other number stands beside it
 
 [#1426](https://github.com/dialog-db/dialog-db/issues/1426).
@@ -16406,6 +16778,31 @@ What this changes for you:
   stored are not taken out: rules fire on writes made from now on.
 
 Why: a rule that loses rows with no error is a wrong answer nothing reports.
+
+### A read of several fields by a number goes on fetching while one field waits
+
+[#2763](https://github.com/dialog-db/dialog-db/pull/2763).
+
+A concept asked for by a number reads its fields side by side and joins their
+rows. Once one field had its next row, it stood still until the others had
+theirs. A block it had begun to look for on the device was then not asked of the
+remote until they had, though nothing in it depends on them.
+
+What this changes for you:
+
+- Such a read no longer waits a round trip more now and then on a device that
+  holds none of the database, most often on a busy one. Over 1,000 things it took
+  6 trips where it takes 5, in 38 of 1,280 reads on a loaded machine and in none
+  of 2,560 now.
+- While one field waits, more rows of the other are read: as many as you have
+  taken so far, and 256 at most. The rows, and their order, are the same.
+
+Why: how long a read waits for the network should not depend on how fast the
+device answers beside it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and no API does.
 
 ### A browser's requests to an access service go on while large blobs lie unread
 
@@ -26615,6 +27012,25 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **`(option …)` around a constant** (#2755). Nothing is rewritten, and no rule
+  gets another identity. A stored rule or macro that holds one loads and answers
+  as before: there it means the constant. Only writing it again is refused.
+- **A macro whose pattern says `(option …)` of a part** (#2750). Nothing is
+  rewritten, and no rule gets another identity. A stored macro that says it of
+  the last part of a call or a list, and marks the variable in what it writes,
+  now takes forms without that part too. These are set aside with a warning at
+  each use of their word, and have to be written again:
+  - one that marks the last part and writes the variable plainly,
+    `(app/field ?p (option ?t))` for `(assert (?p :app/got ?t))`: write
+    `(option ?t)` there too;
+  - one that marks another part than the last: write `'(option ?x)` where the
+    form itself was meant;
+  - one that marks as the last part a record or a list that holds a mark
+    itself, `(option {:k (option ?k)})`, or marks a part inside one that `...`
+    repeats, `... [?r (option _)]`: neither is supported yet.
+
+  No release has stored a macro, so only spaces used with a pre-release
+  can hold one.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
   has another form. A space that is migrated already is left as it is.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and

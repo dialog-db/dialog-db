@@ -600,9 +600,9 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
 {
     let claims = claims(TODO)?;
     for text in [
-        r#"(assert (:todo/title "x"))"#,
+        r#"(assert (:todo/title "x" :in :memory))"#,
         r#"(induce {:when   #{(?l :list/name "Home")}
-                    :assert #{(:todo/title "x")}})"#,
+                    :assert #{(:todo/title "x" :in :memory)}})"#,
     ] {
         let refused = refusals(&claims, text)?;
         assert!(refused.is_empty(), "{text}: {refused:?}");
@@ -628,7 +628,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
     notebook.submit(&accepted(true)?).await?;
     let before = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
     notebook
-        .submit(r#"(assert (:todo/title "Derived"))"#)
+        .submit(r#"(assert (:todo/title "Derived" :in :memory))"#)
         .await?;
     let derived = rows(
         &mut notebook,
@@ -1196,10 +1196,9 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
 /// of one command with different payloads in one turn are two
 /// invocations, each its own entity derived from the relation and its
 /// payload, and a rule reading the command receives both; two identical
-/// sends are one invocation. A send under a subject written out, two
-/// payloads of one subject in one document, is a relation of one value
-/// a subject as any unstarred one: the later payload is what the
-/// subject holds, and the rule receives that one.
+/// sends are one invocation. A send under a subject written out is a
+/// relation of one value a subject as any unstarred one: two payloads of one
+/// subject in one document are refused.
 #[dialog_common::test]
 async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -1233,12 +1232,18 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
     let heard = rows(&mut notebook, r#"(select (?task :demo/heard* "c"))"#).await?;
     assert_eq!(heard.len(), 1, "two identical sends are one: {heard:?}");
 
-    notebook
-        .submit(r#"(assert (task:1 :demo/ping! {:n "x"})) (assert (task:1 :demo/ping! {:n "y"}))"#)
-        .await?;
-    assert_eq!(
-        rows(&mut notebook, "(select (task:1 :demo/heard* ?n))").await?,
-        [r#"(task:1 :demo/heard* "y")"#]
+    let two = r#"(assert (task:1 :demo/ping! {:n "x"})) (assert (task:1 :demo/ping! {:n "y"}))"#;
+    let refused = notebook.submit(two).await.expect_err("two of one subject");
+    assert!(
+        matches!(refused.downcast_ref::<Error>(), Some(Error::TwoWritten(of, ..)) if of == ":demo/ping!"),
+        "{refused:?}"
+    );
+    let read = "(select (task:1 :demo/heard* ?n))";
+    assert!(rows(&mut notebook, read).await?.is_empty());
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("write :demo/ping*! in both, and in the rules that hear it, to keep both"),
+        "{said}"
     );
     Ok(())
 }
@@ -1323,7 +1328,7 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
 }
 
 /// A fact or a premise written with no subject is of any claim, not
-/// only a command's: `(assert (:note/text "x"))` writes the fact of the
+/// only a command's: `(assert (:note/text "x" :in :memory))` writes the fact of the
 /// entity its relation and its value derive, as a send's is, and read,
 /// `(:note/text ?t)` reads it of any subject, `(_ :note/text ?t)`.
 #[dialog_common::test]
@@ -1339,7 +1344,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let (_, said) = notebook.submit(claims).await?;
     assert!(said.is_empty(), "{said:?}");
     notebook
-        .submit(r#"(assert (:note/text "x")) (assert (:note/card {:title "a"}))"#)
+        .submit(r#"(assert (:note/text "x" :in :memory)) (assert (:note/card {:title "a"} :in :memory))"#)
         .await?;
     let derived = rows(&mut notebook, "(select (?e :note/derived ?d))").await?;
     let [row] = derived.as_slice() else {
@@ -1367,7 +1372,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
         )
         .await?;
     notebook
-        .submit(r#"(assert (:note/card {:title "b"}))"#)
+        .submit(r#"(assert (:note/card {:title "b"} :in :memory))"#)
         .await?;
     let mut seen = rows(&mut notebook, "(select (s:1 :note/seen* ?t))").await?;
     seen.sort();

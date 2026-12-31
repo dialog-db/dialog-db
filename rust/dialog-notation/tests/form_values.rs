@@ -189,11 +189,11 @@ async fn it_takes_a_form_apart() -> Result<()> {
         ("(select (?x :t/who _))", vec!["(x:1 :t/who person:ada)"]),
         (
             "(select (?x :t/word _))",
-            vec!["(x:1 :t/word app/greet)", "(x:2 :t/word app/leave)"],
+            vec!["(x:1 :t/word 'app/greet)", "(x:2 :t/word 'app/leave)"],
         ),
         (
-            "(select (?x :t/word app/leave))",
-            vec!["(x:2 :t/word app/leave)"],
+            "(select (?x :t/word 'app/leave))",
+            vec!["(x:2 :t/word 'app/leave)"],
         ),
         (
             "(select (?x :t/rest _))",
@@ -616,14 +616,14 @@ async fn it_shows_a_form_in_a_page() -> Result<()> {
 /// A name of no domain is one symbol, with its slash or without.
 #[dialog_common::test]
 async fn it_reads_a_symbol_of_no_domain_as_one() -> Result<()> {
-    let mut notebook = open(&["(assert (x:1 :t/form [1 /todo]))"]).await?;
+    let mut notebook = open(&["(assert (x:1 :t/form [1 '/todo]))"]).await?;
     for select in [
-        "(select (?x :t/form [1 /todo]))",
+        "(select (?x :t/form [1 '/todo]))",
         "(select (?x :t/form `[1 /todo]))",
         "(select (?x :t/form '[1 todo]))",
     ] {
         let rows = answers(&mut notebook, select).await?;
-        assert_eq!(rows, ["(x:1 :t/form [1 /todo])"], "{select}");
+        assert_eq!(rows, ["(x:1 :t/form [1 'todo])"], "{select}");
     }
     Ok(())
 }

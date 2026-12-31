@@ -4936,7 +4936,10 @@ impl QueryEnv<'_> {
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
         Ok(rule.map(|rule| {
             let reason = match found {
-                Closed::Deepens(deepening) => RuleError::deepens(rule, deepening),
+                Closed::Deepens(deepening) => {
+                    let by = whole.held_of(&deepening.rules, written);
+                    RuleError::deepens(rule, deepening, by)
+                }
                 Closed::Asks(aside) => RuleError::unkept(rule, &aside),
                 Closed::Tests(cycle, tested) => RuleError::closes(rule, cycle, tested),
             };
@@ -8337,6 +8340,19 @@ impl Program {
                 .map(|(entity, _, bundle)| (entity, bundle)),
             &self.derived,
         )
+    }
+
+    /// The entities the branch holds `rules` under, sorted, without those
+    /// `written`.
+    fn held_of(&self, rules: &BTreeSet<Entity>, written: &Written) -> Vec<Entity> {
+        let written: HashSet<Entity> = written.0.iter().map(DeductiveRule::this).collect();
+        let held: BTreeSet<Entity> = self
+            .installed()
+            .filter(|(rule, ..)| rules.contains(rule))
+            .flat_map(|(rule, _, bundle)| bundle.held_as(&rule))
+            .filter(|rule| !written.contains(rule))
+            .collect();
+        held.into_iter().collect()
     }
 
     /// The rules left out of the cycles typed twice, of those that pass

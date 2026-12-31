@@ -627,7 +627,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         .iter()
         .filter_map(|step| match step {
             Step::Unrule(of) => Some(of.clone()),
-            // One that a later form of the document takes the place of.
+            // One that a form of the document takes the place of.
             Step::Shaped(shaped) => Some(shaped.replaced.as_ref()?.this()),
             _ => None,
         })

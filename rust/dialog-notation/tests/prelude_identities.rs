@@ -3,7 +3,9 @@
 //! fact with no subject came to be read by the core rather than by rules
 //! about syntax (#1232). A rule is stored under its identity, so one that
 //! moved would leave a replica holding two rules where its author wrote
-//! one: each is what it was.
+//! one: each is what it was. The two that keep the greatest and the least
+//! were recorded again when a concluded relation came to need a concept:
+//! the type the concept gives the member is part of the rule.
 //!
 //! Every shape is written several ways, its premises in another order
 //! and its variables by other names, and every way is one rule.
@@ -195,7 +197,7 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept named in full",
-        &["(rule (deduce (?t :xyz.n/full {:x ?x})) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
+        &["(concept :n/full :the xyz.n/full :as {:x any}) (rule (deduce (?t :n/full {:x ?x})) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:BSRM2hZtGJogZgwkzCexvwzH6K9jZf4XqVAnx4QkMboe"],
     ),
     (
@@ -206,13 +208,13 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept of the greatest",
-        &["(rule (deduce (?t :xyz.n/best {:x ?x :rank (max ?r)}))
+        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (max ?r)}))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:7nuGezFiNFuCudrv8RacffjUa6X3zQBjEN5kXGPuyprb"],
     ),
     (
         "a concept of the least",
-        &["(rule (deduce (?t :xyz.n/best {:x ?x :rank (min ?r)}))
+        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (min ?r)}))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:2KWoaBkEZYH4AQrevaQ5X3FhxKZd1oPU64dRX4oK9hjv"],
     ),

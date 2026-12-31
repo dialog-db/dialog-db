@@ -52,6 +52,7 @@ const CLAIMS: &str = "(concept :c/b :the xyz.c/b :as text)
     (concept :k/any :the xyz.k/any :as {:v any})
     (concept :k/last :the xyz.k/last :as {:at any :item any})
     (concept :k/all :the xyz.k/all :as {:k text :all any})
+    (concept :q/new :the xyz.q/new :as any)
     (concept :out/v :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
@@ -656,8 +657,8 @@ const SEVERAL: &[(&str, &[&str])] = &[
     (
         "one of them a relation in full",
         &[
-            "(rule (deduce (?t :c/s ?b)) (deduce (?t :xyz.q/new ?b)) (?t :c/b ?b))",
-            "(rule (deduce (?t :c/s ?b :xyz.q/new ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b)) (deduce (?t :q/new ?b)) (?t :c/b ?b))",
+            "(rule (deduce (?t :c/s ?b :q/new ?b)) (?t :c/b ?b))",
         ],
     ),
     (

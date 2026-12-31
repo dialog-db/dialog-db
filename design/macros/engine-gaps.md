@@ -2012,6 +2012,9 @@ lowered.
    holds that list under a key is matched by writing it quoted,
    `{:a '(option x)}` (`phase::under_key`). So a form that holds the quoted
    list itself, `'(option x)`, is not matched by writing it.
+   Since 2026-12-31 the same holds of the last part of a call and of a list
+   (`pattern::optional_last`), and a quoted `'(option x)` is that form wherever
+   it stands in a pattern. The mark on another part is refused (`NotLast`).
 9. Gone with the sized float types (#1731). Was: `(float32 0.1)` as a part
    without `...` is refused as `VariablePart`.
 10. F11 of the review: a rule's reference now includes `deduced` of a

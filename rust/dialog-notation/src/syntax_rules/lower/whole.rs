@@ -37,7 +37,7 @@
 //! means something else.
 
 use super::*;
-use crate::pattern::as_written;
+use crate::pattern::{as_written, optional_last};
 
 /// The relation the word a form applies is kept under, as text.
 pub const OPERATOR: &str = "syntax-form/operator";
@@ -719,7 +719,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
     // One a premise names has to be there, and so has its key.
     let mut rule = rule.clone();
     for member in &mut rule.when {
-        if form_premise(&member.form).is_some() {
+        if form_premise(&member.form).is_some() || taken_apart(&member.form).is_some() {
             member.form = required(&member.form, &nothing);
         }
     }
@@ -750,9 +750,10 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             shared.insert(name.clone());
         }
     }
-    // Each key that may be left out: the premise it is in, the key and
-    // what its pattern names.
-    let mut optional: Vec<(usize, String, Optional)> = Vec::new();
+    // Each key that may be left out, and the last part where that may be:
+    // the premise it is in, the key, none for the last part, and what its
+    // pattern names.
+    let mut optional: Vec<(usize, Option<String>, Optional)> = Vec::new();
     for (at, member) in rule.when.iter().enumerate() {
         let Some((_, value)) = form_premise(&member.form) else {
             continue;
@@ -760,6 +761,11 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
         let Some(Syntax::Application(_, operand)) = held(value) else {
             continue;
         };
+        if let Some((_, inner)) = optional_last(&operand.items)
+            && !said_whole(inner, &nothing, &shared)
+        {
+            optional.push((at, None, Optional::of(inner)));
+        }
         let Some(entries) = struct_call(operand) else {
             continue;
         };
@@ -770,13 +776,14 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             if let (true, inner) = phase::under_key(pattern)
                 && !said_whole(inner, &nothing, &shared)
             {
-                optional.push((at, key.to_string(), Optional::of(inner)));
+                optional.push((at, Some(key.to_string()), Optional::of(inner)));
             }
         }
     }
     if optional.len() > OPTIONAL {
         return Err(unsupported(format!(
-            "a rule whose patterns say more than {OPTIONAL} keys a form may leave out ({} here)",
+            "a rule whose patterns say more than {OPTIONAL} keys or last parts a form may leave out \
+             ({} here)",
             optional.len()
         )));
     }
@@ -826,15 +833,25 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                             *pattern = inner;
                         }
                     };
-                    if let [Syntax::Map(entries)] = operand.items.as_mut_slice() {
-                        entries
+                    match (key, operand.items.as_mut_slice()) {
+                        (Some(key), [Syntax::Map(entries)]) => entries
                             .iter_mut()
                             .filter(|(name, _)| field_name(name) == Some(key))
-                            .for_each(|(_, pattern)| unwrap(pattern));
+                            .for_each(|(_, pattern)| unwrap(pattern)),
+                        (None, [.., last]) => unwrap(last),
+                        _ => {}
                     }
                 }
                 continue;
             }
+            let Some(key) = key else {
+                // The last part is taken out of the pattern, which takes a
+                // form of that many parts and no more.
+                if let Some(operand) = under(&mut core, *at) {
+                    operand.items.pop();
+                }
+                continue;
+            };
             let (subject, _) = form_premise(&rule.when[*at].form).expect("a form premise");
             absent.push((subject.clone(), key.clone()));
             // The key is taken out of the pattern.
@@ -957,6 +974,29 @@ fn said_whole(pattern: &Syntax, nothing: &BTreeSet<String>, shared: &BTreeSet<St
             pattern.mentioned(&mut named);
             empty_of(pattern).is_some() && !named.iter().any(|name| shared.contains(name))
         }
+    }
+}
+
+/// Whether something in `node`, a pattern, is written `(option …)`, the mark
+/// or the form by a quote: neither is the constant it looks like.
+fn marks_within(node: &Syntax) -> bool {
+    let marked = |part: &Syntax| {
+        phase::option(part).is_some() || phase::quoted_option(part).is_some() || marks_within(part)
+    };
+    match node {
+        Syntax::Application(operator, operand) => {
+            marks_within(operator)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(marked)
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| marked(key) || marked(value)),
+        Syntax::Tuple(items) => items.iter().any(marked),
+        _ => false,
     }
 }
 
@@ -1764,6 +1804,37 @@ impl Lowering {
 
     /// The pattern over a list of nodes `parts` say, in order.
     fn parts(&mut self, parts: Vec<&Syntax>, _of: &Syntax) -> Result<Syntax, Error> {
+        // The last part may be left out: the list ends before it.
+        if let Some((last, before)) = parts.split_last()
+            && let Some(held) = phase::option(last)
+            && before.iter().all(|part| rest_of(part).is_none())
+        {
+            let mut items = Vec::new();
+            for part in before {
+                items.push(self.pattern(part)?);
+            }
+            return match held {
+                // The engine's list may end before a variable that may be
+                // absent.
+                Syntax::Blank if self.depth == 0 => {
+                    items.push(phase::apply("option", vec![self.fresh("last")]));
+                    Ok(list(items, None))
+                }
+                _ if self.depth == 0 => {
+                    // What is after the others, one part at the most.
+                    let rest = self.fresh("last");
+                    let one = phase::apply("option", vec![self.fresh("last")]);
+                    self.added
+                        .push(phase::apply_parts(rest.clone(), "=", list(vec![one], None)));
+                    self.one_or_none(rest.clone(), last, held)?;
+                    Ok(list(items, Some(rest)))
+                }
+                _ => Err(unsupported(format!(
+                    "{last}, the last part of a call or of a list, inside a pattern each part \
+                     matches"
+                ))),
+            };
+        }
         let Run {
             before,
             rest,
@@ -1802,7 +1873,9 @@ impl Lowering {
         if let Some(written) = as_written(node) {
             return Ok(quote(written));
         }
-        if fixed(node, false) {
+        // `'(option x)` is that form, and no mark.
+        let node = phase::quoted_option(node).unwrap_or(node);
+        if fixed(node, false) && !marks_within(node) {
             return Ok(quote(node));
         }
         match node {
@@ -2238,7 +2311,7 @@ impl Lowering {
                         "=",
                         list(Vec::new(), Some(entry(held.clone()))),
                     ));
-                    self.one_or_none(held, key, pattern)?;
+                    self.one_or_none(held, value, pattern)?;
                 }
             }
         }
@@ -2294,10 +2367,10 @@ impl Lowering {
         Ok(entries)
     }
 
-    /// The premises that say what `pattern`, written `(option pattern)`
-    /// under `key` of a map, is of `held`, the list of what the key holds or
-    /// of nothing.
-    fn one_or_none(&mut self, held: Syntax, key: &Syntax, pattern: &Syntax) -> Result<(), Error> {
+    /// The premises that say what `pattern`, written as `mark`, `(option
+    /// pattern)`, under a key of a map or as the last part of a list, is of
+    /// `held`, the list of what stands there or of nothing.
+    fn one_or_none(&mut self, held: Syntax, mark: &Syntax, pattern: &Syntax) -> Result<(), Error> {
         match pattern {
             Syntax::Blank => return Ok(()),
             Syntax::Variable(name) if self.nothing.contains(name) => {
@@ -2327,7 +2400,8 @@ impl Lowering {
             }
         }
         Err(unsupported(format!(
-            "(option {pattern}) under the key {key} of a map (a key a form may leave out)"
+            "{mark} inside a part of a form (a key, or a last part, that may be left out there \
+             is a variable that nothing else reads)"
         )))
     }
 

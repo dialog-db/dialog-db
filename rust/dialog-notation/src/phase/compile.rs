@@ -212,22 +212,15 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// an entry of a keyed collection has its key beside them, and is
 /// [`ShapeError::UndeterminedEntry`]. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
-/// an aggregate in the head says which. An `induce`'s head is not asked
-/// this: it writes, once a match, and two writes of one cell in one
-/// commit are settled by that commit's election, the same on every
-/// replica.
+/// an aggregate in the head says which. An `induce`'s head is asked less
+/// ([`several`]), and only where its text is checked: one that is stored
+/// writes, once a match, and two writes of one cell in one commit are
+/// settled by that commit's election, the same on every replica.
 fn singular(definition: &Definition) -> Result<(), Error> {
     if definition.kind != Kind::Deduce {
         return Ok(());
     }
-    let mut keys = Keys::default();
-    let mut premises = Vec::new();
-    for premise in &definition.when {
-        premises.push(match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
-            other => engine_premise(other)?,
-        });
-    }
+    let premises = read(definition)?;
     for fact in &definition.assert {
         if fact.selector != Selector::One {
             continue;
@@ -249,6 +242,74 @@ fn singular(definition: &Definition) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// The premises of `definition` as the engine reads them.
+fn read(definition: &Definition) -> Result<Vec<Syntax>, Error> {
+    let mut keys = Keys::default();
+    (definition.when.iter())
+        .map(|premise| match premise {
+            Premise::Fact(fact) => engine_read(&keys.apart(fact)),
+            other => engine_premise(other),
+        })
+        .collect()
+}
+
+/// The facts a rule asserts under a name with no star, which says one value,
+/// and gives several values of each time it is fired, by their place in
+/// `:assert`.
+#[derive(Debug, Default)]
+pub(crate) struct Several {
+    /// A variable that a starred read gives several values of
+    /// ([`shape::starred`]).
+    pub(crate) starred: Vec<(usize, String)>,
+    /// A fact that says another constant than one before it does.
+    pub(crate) constants: Vec<(usize, usize)>,
+}
+
+/// What `definition` asserts several values of under a name for one. A
+/// deduction's variables are judged where it is compiled ([`singular`]), and
+/// more strictly.
+///
+/// What a command brings is given with the subject: each command is one, and
+/// the rule fires for each.
+pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
+    let mut several = Several::default();
+    let mut asserted: Vec<(usize, &Fact)> = Vec::new();
+    for (at, fact) in definition.assert.iter().enumerate() {
+        if fact.selector != Selector::One {
+            continue;
+        }
+        let other = asserted.iter().find(|(_, other)| {
+            (&other.the, &other.of, &other.layer) == (&fact.the, &fact.of, &fact.layer)
+                && matches!((&other.is, &fact.is), (Syntax::Constant(one), Syntax::Constant(two)) if one != two)
+        });
+        several
+            .constants
+            .extend(other.map(|(other, _)| (*other, at)));
+        asserted.push((at, fact));
+    }
+    if definition.kind != Kind::Induce || asserted.is_empty() {
+        return Ok(several);
+    }
+    let premises = read(definition)?;
+    let commands: Vec<&Syntax> = (definition.when.iter())
+        .filter_map(|premise| match premise {
+            Premise::Fact(fact) if super::resolve::is_channel(&fact.layer) => Some(fact),
+            _ => None,
+        })
+        .flat_map(|fact| [&fact.of, &fact.is])
+        .collect();
+    for (at, fact) in asserted {
+        let mut given = commands.clone();
+        given.extend([&fact.of, &fact.layer]);
+        if let The::Entry { key, .. } = &fact.the {
+            given.push(key);
+        }
+        let hole = shape::starred(&given, &fact.is, &premises);
+        several.starred.extend(hole.map(|hole| (at, hole)));
+    }
+    Ok(several)
 }
 
 /// The steps the primitive form `form` compiles to, its `description:`

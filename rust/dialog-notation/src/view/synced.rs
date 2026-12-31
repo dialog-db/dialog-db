@@ -144,7 +144,7 @@ mod from_branch {
     use crate::syntax::Syntax;
     use crate::view::answering::Answering;
     use crate::view::kept;
-    use crate::view::shape::selected;
+    use crate::view::shape::{reached, selected};
     use crate::{Analyzer, Checked, Diagnostic, Error, Segment, Step};
 
     /// The most views read for one document: each a view reads is asked for
@@ -162,6 +162,8 @@ mod from_branch {
         pub(crate) analyzer: Option<Analyzer>,
         /// A warning on each form that asks for a view that is not drawn.
         pub(crate) said: Vec<Diagnostic>,
+        /// The rules it holds of the relations found.
+        pub(crate) held: BTreeSet<Entity>,
         /// The relations it looked for, found or not.
         pub(crate) asked: Vec<String>,
     }
@@ -501,6 +503,7 @@ mod from_branch {
             return Ok(Some(Known {
                 analyzer: None,
                 said: Vec::new(),
+                held: BTreeSet::new(),
                 asked: asked_for,
             }));
         }
@@ -512,9 +515,15 @@ mod from_branch {
                 Some(Diagnostic::warned(None, vec![Segment::Item(at)], message))
             })
             .collect();
+        let none = BTreeMap::new();
+        let reads = with.shapes().iter();
+        let reads = reads.map(|(of, shaped)| (of.clone(), reached(shaped.stored_reads(), &none)));
+        let reads = reads.collect();
+        with.relations_mut().draw(reads);
         Ok(Some(Known {
             analyzer: Some(with),
             said,
+            held: found.into_values().flat_map(|held| held.rules).collect(),
             asked: asked_for,
         }))
     }
