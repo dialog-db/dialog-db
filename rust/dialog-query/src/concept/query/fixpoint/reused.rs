@@ -61,6 +61,8 @@ use std::sync::{Arc, Mutex};
 /// How many rows a stage joins as it is planned before it asks how many the
 /// read that is the same for each finds.
 const ASKED: usize = 1;
+fn tuned(name: &str, or: usize) -> usize { std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or) }
+static ZHANDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How much a stage does again, in rows times what that read finds, before it
 /// keeps any of it. It is some milliseconds.
@@ -89,7 +91,7 @@ impl Default for Room {
     fn default() -> Self {
         let Limit { joined, weight, .. } = Limit::kept();
         Room(Arc::new(Mutex::new(Left {
-            rows: joined,
+            rows: tuned("ZROOM", joined),
             weight,
         })))
     }
@@ -239,6 +241,7 @@ where
     Env: crate::Scope<'a>,
 {
     let ranges = plan.stored_ranges(rows, env).await?;
+    let hands = tuned("ZHAND", 0); if hands > 0 && ZHANDS.fetch_add(7919, std::sync::atomic::Ordering::Relaxed) % 100 >= hands { return Some(false); }
     Some(Provider::<EachAtHand>::execute(env, ranges).await)
 }
 
@@ -291,6 +294,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -460,6 +464,7 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
+        if crate::concept::query::ZB_FAR.load(std::sync::atomic::Ordering::SeqCst) { return Ok(None); }
         if self.near.pass > 0 {
             self.near.pass -= 1;
             return Ok(None);
@@ -497,6 +502,7 @@ impl Reused {
         }
         self.near.passed = 0;
         self.near.rows += 1;
+        crate::concept::query::ZB_NEARS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.near.done = self.near.done.saturating_add(work);
         // As where it is kept.
         if !rows.is_empty() && self.near.rest().is_some() && plan.merges(partial, env).await {
@@ -592,7 +598,7 @@ impl Reused {
         let finds = rows.len();
         let done = asked.saturating_mul(finds).max(floor);
         let done = done.saturating_add(self.near.done);
-        if done < AGAIN {
+        if done < tuned("ZAGAIN", AGAIN) {
             // As soon as it is that much.
             self.ask = AGAIN.div_ceil(finds.max(1)).max(self.ask);
             return Ok(None);
