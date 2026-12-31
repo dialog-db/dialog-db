@@ -1,0 +1,85 @@
+diff --git a/rust/dialog-reactor/src/lib.rs b/rust/dialog-reactor/src/lib.rs
+index 2dd9cba8..9194bceb 100644
+--- a/rust/dialog-reactor/src/lib.rs
++++ b/rust/dialog-reactor/src/lib.rs
+@@ -58,7 +58,7 @@ pub use env::{
+     SelectProvider, SettleProvider,
+ };
+ pub use error::ReactorError;
+-pub use moving::{Libraries, MoveProvider};
++pub use moving::{Libraries, MoveProvider, TRIAL_SKIPS};
+ pub use tonk_migration::Report;
+ // `PendingSubscription` is declared in this module; re-exported here for
+ // symmetry with the other public reactor types.
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index 88c663dd..4ebc5471 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -88,13 +88,19 @@ impl Libraries for NoLibraries {
+ pub trait MoveProvider: SelectProvider + CommitProvider + PullProvider {}
+ impl<T: SelectProvider + CommitProvider + PullProvider> MoveProvider for T {}
+ 
++/// Trial: ask nothing about what an earlier release wrote.
++pub static TRIAL_SKIPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
+ /// Whether `branch` holds anything an earlier release wrote that this one
+ /// reads otherwise.
+ pub(crate) async fn is_due<Env: MoveProvider>(
+     branch: &Branch,
+     env: &Env,
+ ) -> Result<bool, ReactorError> {
+-    needed(branch, env).await.map_err(failed)
++    if TRIAL_SKIPS.load(std::sync::atomic::Ordering::Relaxed) {
++        return Ok(false);
++    }
++    Box::pin(needed(branch, env)).await.map_err(failed)
+ }
+ 
+ /// Whether `branch` is one of this release that something of an earlier one
+@@ -137,6 +143,9 @@ pub(crate) fn relocate<'a, Env: MoveProvider>(
+     libraries: &'a dyn Libraries,
+     env: &'a Env,
+ ) -> Moving<'a> {
++    if TRIAL_SKIPS.load(std::sync::atomic::Ordering::Relaxed) {
++        return Box::pin(async { Ok(None) });
++    }
+     Box::pin(run(branch, libraries, env))
+ }
+ 
+diff --git a/rust/tonk-worker/src/lib.rs b/rust/tonk-worker/src/lib.rs
+index e8840fb0..e324fc24 100644
+--- a/rust/tonk-worker/src/lib.rs
++++ b/rust/tonk-worker/src/lib.rs
+@@ -205,3 +205,32 @@ pub mod helpers;
+ pub(crate) fn reactor_for(profile: dialog_credentials::SignerCredential) -> Reactor {
+     Reactor::new(profile).with_libraries(std::sync::Arc::new(router::library::Shipped))
+ }
++
++/// Trial: the compiled views of this worker, as bytes.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn trial_dump() -> Vec<u8> {
++    dialog_notation::view::kept::dump()
++}
++
++/// Trial: take over compiled views, and how many there were.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn trial_load(bytes: &[u8]) -> usize {
++    dialog_notation::view::kept::load(bytes)
++}
++
++/// Trial: how many views were found kept, and how many compiled.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn trial_counts() -> Vec<usize> {
++    let of = &dialog_notation::view::kept::COUNTS;
++    of.iter().map(|one| one.load(std::sync::atomic::Ordering::Relaxed)).collect()
++}
++
++/// Trial: ask nothing about what an earlier release wrote.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn trial_skip(skip: bool) {
++    dialog_reactor::TRIAL_SKIPS.store(skip, std::sync::atomic::Ordering::Relaxed);
++}
