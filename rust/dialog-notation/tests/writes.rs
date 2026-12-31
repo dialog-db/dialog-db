@@ -992,7 +992,8 @@ async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
 
 /// A write of what a record's member reads is warned of by the definitions
 /// known then, whichever document each was in and however long the chain
-/// from the one that gained a type.
+/// from the one that gained a type. What is written is the value of the
+/// rule stored later of the two that conclude it.
 #[dialog_common::test]
 async fn it_warns_of_a_write_by_the_definitions_known_in_any_document_order() -> Result<()> {
     let natural = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))";
@@ -1014,9 +1015,18 @@ async fn it_warns_of_a_write_by_the_definitions_known_in_any_document_order() ->
                 .await
                 .map_err(|error| error.context(format!("{documents:?}")))?;
         }
+        // The two rules of `:app.k/w` conclude from facts of one commit, so
+        // the one stored later gives the value (#2149): the text where its
+        // rule is the later, and the number, which is no text to write,
+        // where the other is.
+        let place = |rule: &str| documents.iter().position(|document| *document == rule);
+        let expected: Vec<&str> = match place(text) > place(natural) {
+            true => vec![r#"(c:1 :out/text* "t")"#],
+            false => Vec::new(),
+        };
         assert_eq!(
             notebook.submit("(select (?t :out/text* ?v))").await?.0,
-            vec![r#"(c:1 :out/text* "t")"#],
+            expected,
             "{documents:?}"
         );
     }

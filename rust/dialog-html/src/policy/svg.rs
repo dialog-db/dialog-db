@@ -176,7 +176,7 @@ const CUTS: [&str; 2] = ["clip-path", "mask"];
 /// The functions a value of [`REFERENCES`] may hold beside `url(#…)`: those
 /// that make a color, and a name the page's style sheet gives. No other is
 /// taken, since `image-set(…)` and `src(…)` load as `url(…)` does.
-const FUNCTIONS: [&str; 14] = [
+pub(super) const FUNCTIONS: [&str; 14] = [
     "rgb",
     "rgba",
     "hsl",

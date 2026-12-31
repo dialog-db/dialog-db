@@ -813,11 +813,38 @@ impl Asking<'_> {
                 )
                     .into());
             }
-            let inner = self.premises(&operand.items, 0, &at, Side::Unless)?;
+            // Each premise is one more that must not hold, a fact of several
+            // relations one: its relations do not hold together.
+            let mut inner = Vec::new();
+            let mut refused = Vec::new();
+            for (index, item) in operand.items.iter().enumerate() {
+                match self.absent(item, super::joined(&at, [Segment::Item(index)])) {
+                    Ok(read) => inner.push(read),
+                    Err(refusals) => refused.extend(refusals),
+                }
+            }
+            Refusals::gathered(refused)?;
             Ok(vec![apply("unless", inner)])
         } else {
             Err((at, Error::Unknown(item.to_string())).into())
         }
+    }
+
+    /// `item`, a premise of `unless` written at `at`, as the one read the
+    /// analyzer negates.
+    fn absent(&self, item: &Syntax, at: Path) -> Result<Syntax, Refusals> {
+        let reads = self.premise(item, at.clone(), Side::Unless)?;
+        if is_fact(item) {
+            let members = super::read::split(item, &at)?;
+            let premises = members
+                .iter()
+                .map(|member| {
+                    super::resolve::premise(member, self.relations).map(|(premise, _)| premise)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            super::resolve::held_together(&members, &premises)?;
+        }
+        super::compile::one_read(reads).map_err(|error| (at, error).into())
     }
 
     /// Where `first`, a select's first part, is a fact of several
@@ -965,7 +992,7 @@ impl Asking<'_> {
             })?;
         match side {
             Side::Holds => super::compile::engine_read(&self.keys.borrow_mut().apart(&fact)),
-            Side::Unless => super::compile::engine_absent(&fact),
+            Side::Unless => super::compile::written_absent(&fact),
         }
         .map_err(|error| (member.written(&[]), error))
     }

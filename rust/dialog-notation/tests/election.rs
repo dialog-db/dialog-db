@@ -2000,7 +2000,9 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
 /// value a subject in every read, where every premise reads every layer.
 /// One commit writes both values, so they stand level, and one rule cites
 /// a second fact of that commit, in this layer or another durable one: the
-/// tie is broken by the value alone, and not by which came first. A fact of
+/// tie is broken by the rules, and not by the values: the two are stored
+/// in one commit, so the one whose entity sorts later gives every subject
+/// its value (#2149). A fact of
 /// the session stands newer than any commit, so the rule that cites one
 /// there is the newer and wins. The order of the rules and the names of
 /// their variables change nothing, asked once and kept current.
@@ -2058,7 +2060,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
     answers.dedup();
     assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
     let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
-    assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    assert!(
+        (of('N'), of('A')) == (8, 0) || (of('N'), of('A')) == (0, 8),
+        "one rule wins every tie: {answers:?}"
+    );
     beside_session.dedup();
     assert_eq!(beside_session.len(), 1, "{beside_session:?}");
     let newer = |row: &String| row.contains('N');

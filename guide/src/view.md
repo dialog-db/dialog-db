@@ -41,7 +41,7 @@ It has the shape of the rules in the data model: a fact, and the conditions unde
 
 The row is a derived fact about the flour. Its value is a record with the markup under `:html`, which is where `view/html` puts it. No page exists yet, and nothing has been drawn. This is data, and any question or rule can read it.
 
-`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view may draw too: `[:svg …]` holds the shapes, text and gradients of SVG, and is refused if anything in it runs, animates or loads. An `:id` there belongs to the whole page, so a row that refers to its own gradient by `url(#…)` writes the row into the name, `:id ["sky-" ?x]`. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
+`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view may draw too: `[:svg …]` holds the shapes, text and gradients of SVG, and is refused if anything in it runs, animates or loads. An `:id` there belongs to the whole page, so a row that refers to its own gradient by `url(#…)` writes the row into the name, `:id ["sky-" ?x]`. A style whose values come from facts is a record, `{:style {:--col-w [?wide "px"]}}`: each value stays with its own property, and one that could load something, such as `url(…)`, is left out where it is drawn. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
 
 ## A handler is a fact
 
@@ -237,6 +237,7 @@ So far the app is one page. The next chapter gives it several, each with an addr
 |---|---|
 | `(view/html (?e :name MARKUP) condition…)` | A rule whose fact holds markup, checked as HTML, under `:html` |
 | `[:tag {attributes} inside…]` | An element. The record of attributes may be left out |
+| `{:style {:PROPERTY value…}}` | A style whose values may come from facts, `[?wide "px"]` among them |
 | `... (distinct ?x)` in markup | Every `?x` the conditions give, each once, one after another |
 | `(option FORM)` in markup | Left out where a plain variable in it has no value |
 | `(?e :name {:html ?x})` as a condition | The markup of another view |

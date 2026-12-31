@@ -705,6 +705,11 @@ impl ReadSettlement {
                 // carry its size.
                 let (rules, beside) = Box::pin(try_join(rules, beside)).await?;
                 concluded = rules;
+                // Within a layer the other layers' rows are not read, so
+                // which candidate a rule alone offers is not known.
+                if within.is_none() {
+                    concluded.tell_apart(&beside, &cell.live);
+                }
                 concluded.candidates.extend(cell.beside(beside));
             }
             if fresh {
@@ -832,6 +837,7 @@ pub(crate) async fn resolve_against(
             };
             let (rules, beside) = try_join(rules, claims_of(view, &the, &of)).await?;
             concluded = rules;
+            concluded.tell_apart(&beside, &cell.live);
             concluded.candidates.extend(cell.beside(beside));
         }
         if let Some(raised) = concluded.raised.first() {
@@ -883,6 +889,10 @@ struct Candidate {
     value: Value,
     standing: Option<Standing>,
     claim: bool,
+    /// A rule concludes it and no layer holds its value: where it stands
+    /// equal with a stored row a read returns the row (#2149). Not said of a
+    /// candidate whose source is not known, which ties by its value.
+    derived: bool,
 }
 
 impl Candidate {
@@ -989,6 +999,7 @@ async fn claims_in(
             standing: Some(Standing::new(row.standing())),
             value: fact.is,
             claim,
+            derived: false,
         });
     }
     Ok(claims)
@@ -1332,6 +1343,19 @@ struct Concluded {
     raised: Vec<Raised>,
 }
 
+impl Concluded {
+    /// Says of each candidate whether a rule alone offers it: its value is
+    /// none that `stored`, the rows every layer holds of the cell, or `live`,
+    /// the cell's own, holds. A read of the relation returns stored rows and
+    /// concluded ones alike, and does not say which is which.
+    fn tell_apart(&mut self, stored: &[Candidate], live: &[Candidate]) {
+        for candidate in &mut self.candidates {
+            let mut held = stored.iter().chain(live);
+            candidate.derived = !held.any(|row| row.value.same_number(&candidate.value));
+        }
+    }
+}
+
 /// What rules deriving a cell raised: an error of theirs or of the data they
 /// read, not of the store.
 #[derive(Clone)]
@@ -1518,6 +1542,7 @@ async fn candidates_of(
                     .standing_of(ConceptDescriptor::VALUE)
                     .or_else(|| row.standing()),
                 claim: false,
+                derived: false,
             }),
             _ => None,
         })
@@ -1658,7 +1683,8 @@ impl Cell {
     /// ([`Cardinality::stands`]). A value that a read gives, but by no claim of
     /// the cell, is one the commit writes anew.
     fn stand(&self, writes: &[Change], concluded: &Concluded) -> bool {
-        let claims = contending(self.live.iter().chain(&concluded.candidates));
+        let pool = self.pool(concluded, None);
+        let claims = contending(pool.iter().copied());
         let mut elects = writes.iter().filter(|write| write.elects());
         concluded.raised.is_empty()
             && (elects.any(|write| !self.reads(write, concluded))
@@ -1668,7 +1694,7 @@ impl Cell {
     /// Whether a read of the kind of value `change` writes, over what
     /// `concluded` offers beside, gives that value by a claim of the cell.
     fn reads(&self, change: &Change, concluded: &Concluded) -> bool {
-        let pool = self.live.iter().chain(&concluded.candidates);
+        let pool = self.pool(concluded, change.lens()).into_iter();
         concluded.raised.is_empty() && settle_beside(pool, change).is_some_and(|read| read.claim)
     }
 
@@ -1708,14 +1734,40 @@ impl Cell {
         settle_among(self.live.iter().filter(|claim| claim.claim), change)
     }
 
+    /// The cell's own claims and what `concluded` offers beside them, as a
+    /// read through `lens` elects among them: what is stored stands over what
+    /// a rule alone concludes where the two stand equal (#2149), so such a
+    /// candidate is left out. A read through a number type elects among the
+    /// values the type sees: a stored row it does not see leaves a candidate
+    /// it does see standing.
+    fn pool<'a>(
+        &'a self,
+        concluded: &'a Concluded,
+        lens: Option<ValueDataType>,
+    ) -> Vec<&'a Candidate> {
+        let pool: Vec<&Candidate> = self.live.iter().chain(&concluded.candidates).collect();
+        let sees = |value: &Value| lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some());
+        let yields = |candidate: &Candidate| {
+            candidate.derived
+                && pool.iter().any(|row| {
+                    !row.derived
+                        && row.standing == candidate.standing
+                        && row.value.stratum() == candidate.value.stratum()
+                        && (sees(&row.value) || !sees(&candidate.value))
+                })
+        };
+        let kept = pool.iter().copied().filter(|candidate| !yields(candidate));
+        kept.collect()
+    }
+
     /// What a read of the cell through the type `change` is written through
     /// returns, over its own claims and what `concluded` offers beside them.
     fn returned(&self, change: &Change, concluded: &Concluded) -> Returned {
         if !concluded.raised.is_empty() {
             return Returned::Unknown;
         }
-        let pool = self.live.iter().chain(&concluded.candidates);
-        match settle_among(pool, change) {
+        let pool = self.pool(concluded, change.lens());
+        match settle_among(pool.into_iter(), change) {
             Some(read) if read.claim => Returned::Claim,
             Some(_) => Returned::Beside,
             None => Returned::Other,
@@ -1774,6 +1826,7 @@ impl Cell {
             standing: Some(Standing::new(Some((edition, [0; 32])))),
             value: value.clone(),
             claim: true,
+            derived: false,
         };
         match change {
             Change::Assert(value, Cardinality::Many) => {
@@ -2017,6 +2070,7 @@ mod tests {
                 [0; 32],
             )))),
             claim: true,
+            derived: false,
         }
     }
 
@@ -2049,6 +2103,50 @@ mod tests {
                 dialog_corpus::Cardinality::Many
             )]
         );
+        Ok(())
+    }
+
+    /// A stored number and a rule's number that stand equal: a read returns
+    /// the stored one, so writing through an integer type the number it reads
+    /// as is no change, whichever value's hash is the greater. Settled by
+    /// the hash, the write would replace the stored 4.3 by 4 where the
+    /// rule's number wins. A candidate whose source is not known still ties
+    /// by its value.
+    #[dialog_common::test]
+    fn it_keeps_a_stored_number_that_ties_with_a_rules() -> Result<()> {
+        use dialog_corpus::ValueDataType;
+
+        let standing = Some(super::Standing::new(Some((Edition::from(1u64), [0; 32]))));
+        let stored = Value::Float(4.3);
+        let write = Change::AssertThrough(Value::SignedInt(4), ValueDataType::SignedInt);
+        let settle = |number: i128, derived: bool| {
+            let mut cell = super::Cell::over(vec![super::Candidate {
+                value: stored.clone(),
+                standing: standing.clone(),
+                claim: true,
+                derived: false,
+            }]);
+            let concluded = super::Concluded {
+                candidates: vec![super::Candidate {
+                    value: Value::SignedInt(number),
+                    standing: standing.clone(),
+                    claim: false,
+                    derived,
+                }],
+                raised: Vec::new(),
+            };
+            cell.write(&write, &concluded, Edition::from(7u64))
+        };
+        let mut greater = 0;
+        for number in 9..60 {
+            if Value::SignedInt(number).tiebreak() < stored.tiebreak() {
+                continue;
+            }
+            greater += 1;
+            assert_eq!(settle(number, true), vec![], "a rule's {number}");
+            assert_ne!(settle(number, false), vec![], "a stored {number}");
+        }
+        assert!(greater > 0, "a number whose hash is the greater");
         Ok(())
     }
 
@@ -2273,10 +2371,19 @@ mod tests {
             }]
         }))?;
         let rule: DeductiveRule = descriptor.compile()?;
+        // The bonus is stored after the salary, so what the rule derives
+        // from it is the newer and a read resolves to it. Of the two in one
+        // commit the stored salary would be read (#2149).
         branch
             .transaction()
             .assert(&rule)
             .assert(salary(&alice, 100))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch
+            .transaction()
             .assert(dialog_query::the!("org/bonus").of(alice.clone()).is(500u32))
             .commit()
             .publish()
@@ -2316,6 +2423,80 @@ mod tests {
             stored(&branch, &operator, &alice).await?,
             vec![150],
             "the write succeeds the stored claim the read now elects"
+        );
+        Ok(())
+    }
+
+    /// A stored claim and a derived candidate that stand equal: a read
+    /// returns the stored one, whichever value's hash is the greater
+    /// (#2149), and a write succeeds it.
+    #[dialog_common::test]
+    async fn it_reads_a_stored_claim_over_a_derived_candidate_that_ties_with_it() -> Result<()> {
+        use std::cmp::Ordering;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "salary": { "the": "org/salary", "as": "natural:" }
+            }},
+            "when": [{
+                "assert": { "with": {
+                    "bonus": { "the": "org/bonus", "as": "natural:" }
+                }},
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "bonus": { "?": { "name": "salary" } }
+                }
+            }]
+        }))?;
+        let rule: DeductiveRule = descriptor.compile()?;
+        branch
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let hash = |number: u32| Value::UnsignedInt(number.into()).tiebreak();
+        let mut greater = 0;
+        let mut lesser = 0;
+        for bonus in 500u32..540 {
+            match hash(bonus).cmp(&hash(100)) {
+                Ordering::Greater if greater < 2 => greater += 1,
+                Ordering::Less if lesser < 2 => lesser += 1,
+                _ => continue,
+            }
+            let alice = Entity::new()?;
+            branch
+                .transaction()
+                .assert(salary(&alice, 100))
+                .assert(dialog_query::the!("org/bonus").of(alice.clone()).is(bonus))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            assert_eq!(
+                read_last(&branch, &operator, &alice).await?,
+                vec![100],
+                "the stored claim stands over the candidate {bonus} of the same commit"
+            );
+            branch
+                .transaction()
+                .assert(salary(&alice, 200))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            assert_eq!(stored(&branch, &operator, &alice).await?, vec![200]);
+            assert_eq!(read_last(&branch, &operator, &alice).await?, vec![200]);
+        }
+        assert_eq!(
+            (greater, lesser),
+            (2, 2),
+            "candidates on both sides of the stored value's hash"
         );
         Ok(())
     }
@@ -2911,10 +3092,10 @@ mod tests {
 
     /// A rule installed in the transaction that writes counts: what it
     /// derives stands at the commit, newer than the value stored, so
-    /// writing that value again is a change. Both then stand at the commit
-    /// and the tie falls to the values, whichever of the two is the one
-    /// written. A settlement over the line alone would find nothing to
-    /// write, and the derived one would be read either way.
+    /// writing that value again is a change. Both then stand at the commit,
+    /// and of the two the stored one is read (#2149), whichever value is
+    /// the greater. A settlement over the line alone would find nothing to
+    /// write, and the derived one would be read.
     #[dialog_common::test]
     async fn it_sees_a_rule_the_same_transaction_installs() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
@@ -2964,7 +3145,7 @@ mod tests {
             );
             read.push(read_last(&branch, &operator, &alice).await?);
         }
-        assert_eq!(read[0], read[1], "the write is not lost");
+        assert_eq!(read, [vec![100], vec![50]], "the write is not lost");
         Ok(())
     }
 
