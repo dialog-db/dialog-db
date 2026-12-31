@@ -135,6 +135,7 @@ use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::push::Pushed;
+use crate::repository::branch::registry::RegistryEnv;
 use crate::repository::branch::transaction::{Replacing, awaits_migration};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
@@ -148,8 +149,10 @@ use crate::{
 };
 
 mod carried;
+mod met;
 pub(super) use carried::{Came, Strays, Unsent, came_since, has_moved, strays, unsent};
 use carried::{Held, Names, carried_from, carried_in, held, settle, wrote_before};
+pub(super) use met::{Lines, met, migrates_on, weigh};
 mod overruled;
 pub(super) use overruled::Ages;
 use overruled::{Age, Moves, overrule, told};
@@ -748,7 +751,7 @@ impl BeginMigration<'_> {
         let head = branch.revision();
         let operator = Identify.perform(env).await?;
         // Random, as a snapshot's is: no two that are given up may share one.
-        let line = self.ahead.then(Entity::new).transpose()?;
+        let line = self.ahead.then(met::line).transpose()?;
         let origin = match &line {
             Some(line) => origin_of(line, &operator.did()),
             None => {
@@ -1289,7 +1292,7 @@ async fn carry_names<Env: MigrateEnv>(
         known.carry(from, to);
     }
     let before = wrote_before(mark, arrived);
-    let came = carried_in(records, &known);
+    let came = carried_in(records, &known, &BTreeSet::new());
     let settled = Box::pin(settle(&view, mark, (arrived, records, &came), &known, env));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
@@ -1453,7 +1456,7 @@ async fn stands<Env: MigrateEnv>(
 }
 
 /// Whether `the` is declared to hold many values.
-async fn holds_many<Env: MigrateEnv>(
+async fn holds_many<Env: RegistryEnv>(
     view: &Snapshot,
     the: &Relation,
     env: &Env,

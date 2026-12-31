@@ -298,3 +298,178 @@ async fn it_reads_the_later_where_the_application_carries() -> Result<()> {
     }
     Ok(())
 }
+
+/// The two and what they sync through, each of them migrated with
+/// [`sync`](crate::Migrate::sync): `first` before the other.
+struct Synced {
+    two: Two,
+    hub: Branch,
+    a_first: bool,
+}
+
+impl Synced {
+    async fn open(more: usize, a_first: bool) -> Result<Self> {
+        let two = overruled(more, None).await?;
+        let hub = two.store.branch("hub").await?;
+        two.store.pull(&hub, &two.a).await?;
+        for branch in [&two.a, &two.b] {
+            let upstream = branch.set_upstream(&hub);
+            upstream.perform(&two.store.session).await?;
+        }
+        Ok(Self { two, hub, a_first })
+    }
+
+    /// The one that migrates first, and the other.
+    fn devices(&self) -> [&Branch; 2] {
+        let two = [&self.two.a, &self.two.b];
+        [
+            two[usize::from(!self.a_first)],
+            two[usize::from(self.a_first)],
+        ]
+    }
+
+    /// Pulls and pushes `branch`, and migrates it where that is due.
+    async fn syncs(&self, branch: &Branch) -> Result<()> {
+        let session = &self.two.store.session;
+        self.hub.refresh(session).await?;
+        let sync = branch.migrate().sync(Download::MinimalRanges);
+        sync.perform(session).await?;
+        branch.refresh(session).await?;
+        self.hub.refresh(session).await?;
+        Ok(())
+    }
+
+    /// Writes `is` on `branch`, which has migrated, as a person does.
+    async fn writes(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
+        let mut changes = Changes::new();
+        changes.associate(the.parse()?, of.parse()?, is, Cardinality::One);
+        let saved = branch.transaction().assert(changes).commit().publish();
+        saved.perform(&self.two.store.session).await?;
+        Ok(())
+    }
+
+    /// Takes `is` back on `branch`, which has migrated.
+    async fn takes(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
+        let mut changes = Changes::new();
+        changes.dissociate(the.parse()?, of.parse()?, is);
+        let saved = branch.transaction().assert(changes).commit().publish();
+        saved.perform(&self.two.store.session).await?;
+        Ok(())
+    }
+
+    /// Syncs until both are level, and says that a sync after that writes
+    /// nothing.
+    async fn level(&self) -> Result<()> {
+        let [first, other] = self.devices();
+        for branch in [first, other] {
+            self.syncs(branch).await?;
+        }
+        let head = first.revision();
+        for branch in [first, other, first] {
+            assert_eq!(branch.revision(), head, "they are level");
+            self.syncs(branch).await?;
+            assert_eq!(branch.revision(), head, "a second sync writes nothing");
+        }
+        Ok(())
+    }
+}
+
+/// One device had migrated, and since then changed what the rule reads, or typed
+/// a label of its own. The other had an older label, not sent, that its
+/// migration wrote again. The later change is read, whichever migrated first.
+#[dialog_common::test]
+async fn it_reads_a_change_after_a_migration_over_an_older_value() -> Result<()> {
+    let of = "id:later";
+    for (a_first, more) in [(true, 0), (true, 3), (false, 0), (false, 3)] {
+        for (the, is, read) in [
+            (VIEW.0, entity("mine:a"), "the rule's"),
+            (TEXT, text("changed"), "changed"),
+            (LABEL, text("typed"), "typed"),
+        ] {
+            let synced = Synced::open(more, a_first).await?;
+            let two = &synced.two;
+            let [first, other] = synced.devices();
+            two.says(other, LABEL, of, text("older")).await?;
+            synced.syncs(first).await?;
+            synced.writes(first, the, of, is).await?;
+            let read = rows(&[("id:earlier", "the rule's"), (of, read)]);
+            assert_eq!(shown(two, first).await?, read, "before, {the}");
+            synced.syncs(other).await?;
+            synced.level().await?;
+            for branch in [first, other] {
+                assert_eq!(shown(two, branch).await?, read, "{the}, {a_first}, {more}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The same for a view that the other had chosen before: its migration carried
+/// it to the name it has now, and that is newer for this alone.
+#[dialog_common::test]
+async fn it_reads_a_change_after_a_migration_over_an_older_reference() -> Result<()> {
+    let of = "id:later";
+    for the in [VIEW.0, LABEL] {
+        let synced = Synced::open(0, true).await?;
+        let two = &synced.two;
+        let [first, other] = synced.devices();
+        two.says(other, VIEW.0, of, entity("mine:b")).await?;
+        two.says(other, VIEW.0, of, two.was.clone()).await?;
+        synced.syncs(first).await?;
+        let is = match the {
+            LABEL => text("typed"),
+            _ => entity("mine:a"),
+        };
+        synced.writes(first, the, of, is.clone()).await?;
+        synced.syncs(other).await?;
+        synced.level().await?;
+        for branch in [first, other] {
+            match the {
+                LABEL => {
+                    let read = rows(&[("id:earlier", "the rule's"), (of, "typed")]);
+                    assert_eq!(shown(two, branch).await?, read);
+                }
+                _ => assert_eq!(two.store.read_one(branch, the, of).await?, [is.clone()]),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A label that was stored after the change is the later, and is read; and one
+/// that this device took back after it had migrated stays away.
+#[dialog_common::test]
+async fn it_reads_a_value_stored_after_a_change_that_followed_a_migration() -> Result<()> {
+    let of = "id:later";
+    let synced = Synced::open(0, true).await?;
+    let two = &synced.two;
+    let [first, other] = synced.devices();
+    synced.syncs(first).await?;
+    synced.writes(first, TEXT, of, text("changed")).await?;
+    // As new as a commit is by how many it follows.
+    for at in 0..40 {
+        two.says(other, "plain/note", "id:note", text(&format!("{at}")))
+            .await?;
+    }
+    two.says(other, LABEL, of, text("newest")).await?;
+    synced.syncs(other).await?;
+    synced.level().await?;
+    let read = rows(&[("id:earlier", "the rule's"), (of, "newest")]);
+    for branch in [first, other] {
+        assert_eq!(shown(two, branch).await?, read);
+    }
+
+    let synced = Synced::open(0, true).await?;
+    let two = &synced.two;
+    let [first, other] = synced.devices();
+    two.says(other, TEXT, "id:else", text("elsewhere")).await?;
+    synced.syncs(first).await?;
+    synced.takes(first, LABEL, of, text("hand")).await?;
+    synced.syncs(other).await?;
+    synced.level().await?;
+    let read = rows(&[("id:earlier", "the rule's"), (of, "the rule's")]);
+    for branch in [first, other] {
+        assert_eq!(shown(two, branch).await?, read);
+    }
+    Ok(())
+}

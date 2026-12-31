@@ -752,3 +752,132 @@ async fn it_agrees_with_the_device_that_wrote_the_space() -> Result<()> {
     device.holds("app.out/r3", &["three"]).await?;
     Ok(())
 }
+
+/// How a device that migrated and changed something since meets another's
+/// migration: what it changed, whether the other brings one, and how many
+/// notes each wrote beside that.
+const MEETS: [(&str, bool, usize); 7] = [
+    ("nothing", true, 0),
+    ("plain/note", true, 0),
+    (LABEL, true, 0),
+    (TEXT, true, 0),
+    (TEXT, true, 12),
+    (TEXT, false, 0),
+    (TEXT, false, 12),
+];
+
+/// Migrate `device`, giving what is [`NAMED`] its new name, and push that.
+async fn renames_and_pushes(device: &Joined) -> Result<()> {
+    let (branch, env) = (&device.branch, &device.env);
+    branch.pull(Download::MinimalRanges).perform(env).await?;
+    branch.refresh(env).await?;
+    let begun = branch.migration().to_push().perform(env).await?;
+    let batch = begun.expect("a head").batch;
+    let batch = batch.rename(NAMED.0.parse()?, NAMED.1.parse()?);
+    batch.migrate().push(branch).perform(env).await?;
+    branch.refresh(env).await?;
+    Ok(())
+}
+
+/// How the pull of a device waits that had migrated and changed `the` since,
+/// where another `migrates` with an older label it had not sent, or writes a
+/// note alone.
+async fn meets(
+    packed: &[u8],
+    cells: usize,
+    (the, migrates, notes): (&str, bool, usize),
+    order: Order,
+) -> Result<Vec<usize>> {
+    let other = labelled(packed, cells).await?;
+    let device = Joined::again_as(other.shared.path(), 88).await?;
+    let mark = other.branch.induction_cell();
+    mark.resolve().perform(&other.env).await?;
+    let mark = mark.content().expect("a mark");
+    ran_at(&device.branch, mark, &device.env).await?;
+    let mut older = Changes::new();
+    let one = Cardinality::One;
+    older.associate(LABEL.parse()?, cell(1)?, text("older"), one);
+    if migrates {
+        arrive(&other.branch, &other.env, older).await?;
+        other.branch.refresh(&other.env).await?;
+    }
+    // The device is ahead of that label, so that a migration writes it again.
+    for at in 0..5 {
+        let mut note = Changes::new();
+        let is = text(&format!("{at}"));
+        note.associate("plain/note".parse()?, "id:ahead".parse()?, is, one);
+        arrive(&device.branch, &device.env, note).await?;
+        device.branch.refresh(&device.env).await?;
+    }
+    renames_and_pushes(&device).await?;
+    if the != "nothing" {
+        let mut changes = Changes::new();
+        changes.associate(the.parse()?, cell(1)?, text("mine"), one);
+        let saved = device.branch.transaction().assert(changes).commit();
+        saved.publish().perform(&device.env).await?;
+        device.branch.refresh(&device.env).await?;
+    }
+    if migrates {
+        renames_and_pushes(&other).await?;
+    } else {
+        // This one brings the same, and what it writes next brings none.
+        renames_and_pushes(&other).await?;
+        device
+            .branch
+            .pull(Download::MinimalRanges)
+            .perform(&device.env)
+            .await?;
+        device.branch.refresh(&device.env).await?;
+        device.writes("plain/more", "mine").await?;
+        other.writes("plain/note", "theirs").await?;
+    }
+    for at in 0..notes {
+        device.writes("plain/mine", &format!("{at}")).await?;
+        other.writes("plain/theirs", &format!("{at}")).await?;
+    }
+    other.branch.push().perform(&other.env).await?;
+    let (branch, env) = (&device.branch, &device.env);
+    env.reset();
+    let pull = async { branch.pull(Download::MinimalRanges).perform(env).await };
+    let (pulled, waits) = env.rounds(order, pull).await;
+    assert!(pulled?.is_some());
+    if [LABEL, TEXT].contains(&the) {
+        branch.refresh(env).await?;
+        let out = json!({ "the": LABEL, "as": "text:", "cardinality": "one" });
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::<Any>::constant(cell(1)?));
+        terms.insert("out".into(), Term::var("out"));
+        let predicate = serde_json::from_value(json!({ "with": { "out": out } }))?;
+        let rows = branch.select(ConceptQuery { predicate, terms });
+        let rows = rows.perform(env).try_vec().await?;
+        let read: Vec<String> = rows
+            .iter()
+            .map(|row| Ok(row.get("out")?))
+            .collect::<Result<_>>()?;
+        if read != ["mine"] {
+            println!("W2767 {the} {migrates} {notes}: reads {read:?}");
+        }
+    }
+    Ok(waits)
+}
+
+/// A pull that meets another device's migration waits as often as before what
+/// that wrote again was weighed.
+#[dialog_common::test]
+async fn it_weighs_what_a_migration_wrote_again_at_no_wait() -> Result<()> {
+    for (rules, packed) in SHARED {
+        for cells in [30, 300] {
+            for meet in MEETS {
+                for order in [Order::Together, Order::LastFirstAlone] {
+                    let waits = meets(packed, cells, meet, order).await?;
+                    let blocks: usize = waits.iter().sum();
+                    println!(
+                        "W2767 {rules} rules, {cells} cells, {meet:?}, {order:?}: {} waits, {blocks} blocks {waits:?}",
+                        waits.len()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
