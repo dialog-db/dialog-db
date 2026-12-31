@@ -2100,6 +2100,32 @@ Compatibility and migration: nothing stored changes, and no lock file is added.
 
 Why: a lost key can be lost data.
 
+### The rules of a recursion are read side by side, and in one order
+
+[#2753](https://github.com/dialog-db/dialog-db/pull/2753)
+
+A recursion is worked out in rounds, and every rule of a round reads what the
+round before it found. The rules were still read one after another, so a
+replica that holds little waited for each of them in turn. Where several
+relations feed one another it took them in an order that changed from run to
+run. The rules of a round are now read side by side.
+
+What this changes for you:
+
+- A first read of a recursion with several rules, and a save whose effect reads
+  one, take fewer round trips. They fetch the same blocks and find the same
+  rows.
+- How many trips such a read takes no longer goes by the order a hash table
+  gives.
+- The rules that are read side by side share one limit on the rows and the text
+  they hold. A round that goes over it is worked out one rule after another, as
+  before, so no program is refused for it.
+- Rules that make values are read one after another as before. So are rules that
+  read what another rule derives, beside the others.
+
+Why: the same read took 16 trips on one run and 39 on the next, by nothing but
+the order in which two relations came out of a hash table.
+
 ### An `unless` over many rows asks for nothing the replica holds
 
 [#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
