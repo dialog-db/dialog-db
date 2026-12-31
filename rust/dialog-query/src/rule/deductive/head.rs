@@ -753,7 +753,8 @@ mod tests {
         }
 
         // A rule of one write: a value it folds is of the head's own, whatever
-        // is folded.
+        // is folded, and so is its entity, one the author names too: a rule
+        // that folds binds it to a variable in its body.
         let folded = |of: Json, is: Json, fold: Json| {
             let mut write = write(b.clone(), of, is);
             write["fold"] = fold;
@@ -763,19 +764,12 @@ mod tests {
             json!({ "apply": "count" }),
             json!({ "apply": "list", "by": var("w") }),
         );
-        let mut folded_entry = folded(var("e"), var("k"), count.clone());
-        folded_entry["attribute"]["the"] = json!({ "domain": "out.d", "keyed": "dictionary" });
-        folded_entry["key"] = var("k");
         for (one, renamed) in [
             (first.clone(), true),
             (folded(var("e"), var("v"), count.clone()), true),
             (folded(var("e"), var("e"), count.clone()), true),
             (folded(var("e"), var("v"), listed), true),
-            (folded_entry, true),
-            (
-                folded(json!({ "entity:": "doc:1" }), var("v"), count),
-                false,
-            ),
+            (folded(json!({ "entity:": "doc:1" }), var("v"), count), true),
             (write(b.clone(), var("e"), var("e")), false),
             (write(b.clone(), var("e"), json!(1)), false),
         ] {
