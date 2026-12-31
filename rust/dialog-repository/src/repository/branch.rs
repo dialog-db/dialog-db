@@ -259,6 +259,8 @@ mod lookup_by_value_tests;
 mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
+#[cfg(test)]
+mod many_touched_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod migrate_once_tests;
 #[cfg(test)]

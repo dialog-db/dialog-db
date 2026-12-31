@@ -2720,52 +2720,45 @@ where
                 self.meter.rest();
             }
 
-            // Each touched entity is re-derived by its own goal-directed
-            // evaluation, recording into the existing cover (the
+            // The touched entities are re-derived by goal-directed
+            // evaluations, recording into the existing cover (the
             // standing demand only grows between recomputes), and each
             // row is put back in the open query's shape so it reads
             // exactly like a recomputed one. The evaluations are
-            // independent (each reads its own entity's facts, and the
+            // independent (each reads its own entities' facts, and the
             // cover they record is a union), so they run together, a
-            // window at a time: on a cold replica each is a point read
-            // of its entity's leaf, and run one after another they cost
+            // window at a time: on a cold replica each entity is a point
+            // read of its leaf, and run one after another they cost
             // a round trip per entity. Every fallible step finishes
             // before the retained results change, so a failure leaves
             // them as they were and the next poll re-derives the same
             // entities into the same delta.
-            let mut scoped = Vec::new();
-            for entity in &entities {
-                match self.query.restrict(entity) {
-                    Restriction::Scoped(query) => scoped.push((entity, query)),
-                    Restriction::Unaffected => {}
-                    Restriction::Unsupported => return Ok(None),
-                }
-            }
-            let demand = self.demand.clone();
-            let this = &*self;
-            // Each says what it leaves out apart, so that which thing it is of
-            // is known.
-            let reports: Vec<Report> = scoped.iter().map(|_| Report::default()).collect();
-            let mut evaluations = Vec::with_capacity(scoped.len());
-            for ((_, query), report) in scoped.iter().zip(&reports) {
-                let fixpoint = Continuation::new(self.fixpoint.clone());
-                evaluations.push(this.evaluate(env, reading, &demand, query, report, fixpoint));
-            }
-            let derived: Vec<(Vec<Q::Conclusion>, Missing)> = stream::iter(evaluations)
-                .buffered(self.window)
-                .try_collect()
-                .await?;
-            let mut rederived = Vec::with_capacity(derived.len());
+            let mut rederived = Vec::with_capacity(entities.len());
             let mut found = Vec::new();
-            for ((entity, _), (rows, missing)) in scoped.iter().zip(derived) {
-                if !missing.is_empty() || !self.missing.is_empty() {
-                    found.push(((*entity).clone(), missing));
+            match self.rederive_together(env, reading, &entities).await? {
+                Some(rows) => rederived.extend(entities.iter().zip(rows)),
+                None => {
+                    let mut scoped = Vec::new();
+                    for entity in &entities {
+                        match self.query.restrict(entity) {
+                            Restriction::Scoped(query) => scoped.push((entity, query)),
+                            Restriction::Unaffected => {}
+                            Restriction::Unsupported => return Ok(None),
+                        }
+                    }
+                    let queries: Vec<Q> = scoped.iter().map(|(_, query)| query.clone()).collect();
+                    let derived = self.evaluate_each(env, reading, &queries).await?;
+                    for ((entity, _), (rows, missing, report)) in scoped.iter().zip(derived) {
+                        report
+                            .entries()
+                            .into_iter()
+                            .for_each(|entry| self.report.record(entry));
+                        if !missing.is_empty() || !self.missing.is_empty() {
+                            found.push(((*entity).clone(), missing));
+                        }
+                        rederived.push((*entity, rows));
+                    }
                 }
-                let rows = rows
-                    .into_iter()
-                    .map(|row| self.query.adopt(row))
-                    .collect::<Result<Vec<_>, _>>()?;
-                rederived.push((*entity, rows));
             }
 
             // What is said of a thing the search left out is looked at in
@@ -2776,9 +2769,6 @@ where
                 {
                     found.push((thing.clone(), missing));
                 }
-            }
-            for entry in reports.iter().flat_map(Report::entries) {
-                self.report.record(entry);
             }
             for (thing, missing) in found {
                 self.missing.forget(&thing, &direct);
@@ -2800,6 +2790,90 @@ where
                 asserted,
                 retracted,
             }))
+        })
+    }
+
+    /// The rows of each of `entities`, in their order, derived by a query for
+    /// many of them at once: one evaluation for each place in the window, so
+    /// that a change of hundreds of entities doesn't cost hundreds of
+    /// evaluations and no more of them wait one after the other than did.
+    ///
+    /// `None` where they are to be derived one by one: the window has a place
+    /// for each, the query can't be asked for many, or a row is missing for a
+    /// value past a limit, which is said of the thing it is of.
+    fn rederive_together<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        reading: &'a Reading<'a>,
+        entities: &'a BTreeSet<Entity>,
+    ) -> EvaluationFuture<'a, Option<Vec<Vec<Q::Conclusion>>>>
+    where
+        Env: crate::OpenStackEnv,
+    {
+        Box::pin(async move {
+            if entities.len() <= self.window || !self.missing.is_empty() {
+                return Ok(None);
+            }
+            let entities: Vec<Entity> = entities.iter().cloned().collect();
+            let shares = entities.chunks(entities.len().div_ceil(self.window));
+            let queries = shares
+                .clone()
+                .map(|share| self.query.restrict_to_each(share));
+            let Some(queries) = queries.collect::<Option<Vec<Q>>>() else {
+                return Ok(None);
+            };
+            let derived = self.evaluate_each(env, reading, &queries).await?;
+            if derived.iter().any(|(_, missing, _)| !missing.is_empty()) {
+                return Ok(None);
+            }
+            let mut rederived = Vec::with_capacity(entities.len());
+            for (share, (rows, _, report)) in shares.zip(derived) {
+                report
+                    .entries()
+                    .into_iter()
+                    .for_each(|entry| self.report.record(entry));
+                let mut about: HashMap<Entity, Vec<Q::Conclusion>> = HashMap::new();
+                for row in rows {
+                    about.entry(row.this().clone()).or_default().push(row);
+                }
+                let rows = share.iter().map(|entity| about.remove(entity));
+                rederived.extend(rows.map(Option::unwrap_or_default));
+            }
+            Ok(Some(rederived))
+        })
+    }
+
+    /// The rows of each of `queries`, restrictions of this one, as this one
+    /// reads them, with the rows it misses and what it leaves out: a window
+    /// of them at a time. Each says what it leaves out apart, so that which
+    /// thing it is of is known.
+    fn evaluate_each<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        reading: &'a Reading<'a>,
+        queries: &'a [Q],
+    ) -> EvaluationFuture<'a, Vec<(Vec<Q::Conclusion>, Missing, Report)>>
+    where
+        Env: crate::OpenStackEnv,
+    {
+        Box::pin(async move {
+            let reports: Vec<Report> = queries.iter().map(|_| Report::default()).collect();
+            let demand = self.demand.clone();
+            let mut evaluations = Vec::with_capacity(queries.len());
+            for (query, report) in queries.iter().zip(&reports) {
+                let fixpoint = Continuation::new(self.fixpoint.clone());
+                evaluations.push(self.evaluate(env, reading, &demand, query, report, fixpoint));
+            }
+            let derived: Vec<(Vec<Q::Conclusion>, Missing)> = stream::iter(evaluations)
+                .buffered(self.window)
+                .try_collect()
+                .await?;
+            let mut each = Vec::with_capacity(derived.len());
+            for ((rows, missing), report) in derived.into_iter().zip(reports) {
+                let rows = rows.into_iter().map(|row| self.query.adopt(row));
+                each.push((rows.collect::<Result<_, _>>()?, missing, report));
+            }
+            Ok(each)
         })
     }
 
