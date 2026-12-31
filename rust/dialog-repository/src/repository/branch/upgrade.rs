@@ -674,6 +674,51 @@ pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
     }
 }
 
+/// What a stored body of an earlier release is here, for a reader that writes
+/// it anew rather than moving it on a branch.
+pub(crate) struct Anew {
+    /// The entity the rule has now.
+    pub(crate) rule: Entity,
+    /// Its body, as this release writes it.
+    pub(crate) body: Value,
+    /// The concept it concludes, and what earlier releases called that, where
+    /// it was something else.
+    pub(crate) concept: Entity,
+    pub(crate) called: Vec<Entity>,
+}
+
+/// The rule [`Branch::migrate`] makes of the body `bytes` stored under
+/// `entity`, or why it leaves that. Whether a commit takes the rule is for the
+/// caller to ask: the migration writes one that concludes where no rule may,
+/// and the branch sets it aside.
+pub(crate) fn anew(entity: &Entity, bytes: &[u8]) -> Result<Anew, Left> {
+    let read = match Decoded::read(bytes) {
+        Read::Rule(rule) => rule,
+        Read::Unmapped(unmapped) => return Err(Left::Unmapped(unmapped)),
+        Read::Undecodable(why) => return Err(Left::Undecodable(why)),
+    };
+    let rule = carry(entity, read, bytes)?.rule;
+    let concept = rule.conclusion().this();
+    let called = called_before(rule.conclusion(), &EarlierReads::of_head(bytes));
+    Ok(Anew {
+        rule: rule.identity(),
+        body: Value::Bytes(rule.encode()),
+        called: (called.into_iter())
+            .filter(|earlier| *earlier != concept)
+            .collect(),
+        concept,
+    })
+}
+
+/// What earlier releases named `concept`, the conclusion of a rule whose head
+/// read `reads` there.
+fn called_before(concept: &ConceptDescriptor, reads: &EarlierReads) -> [Entity; 2] {
+    [
+        concept_identity_v0(concept),
+        concept_identity_v1_of(concept, reads),
+    ]
+}
+
 /// Rename, in place, `term`, where it names a layer as `naming` says,
 /// from `control:` or `control:<name>` (or a prefix beginning with
 /// either) to its channel. Whether it did. A bound an ordering
@@ -1125,10 +1170,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // identities, moved to its current one.
     for (concept, floats) in conclusions {
         let current = concept.this();
-        for earlier in [
-            concept_identity_v0(&concept),
-            concept_identity_v1_of(&concept, &floats),
-        ] {
+        for earlier in called_before(&concept, &floats) {
             let renamed = (earlier.clone(), current.clone());
             if earlier != current && !concepts.contains(&renamed) {
                 if converted.contains(&current) {
@@ -1165,7 +1207,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
 /// The entity the keyword is that `name`, a rule's `dialog.rule/name`,
 /// spells: `None` where it is no symbol, or one no keyword spells, which a
 /// peer alone wrote.
-fn keyword(name: &Value) -> Option<Value> {
+pub(crate) fn keyword(name: &Value) -> Option<Value> {
     let Value::Symbol(name) = name else {
         return None;
     };

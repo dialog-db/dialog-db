@@ -42,6 +42,19 @@ enum Held {
     Half,
 }
 
+/// What the read leaves documents out by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Unless {
+    /// Nothing: the read is the premises before the `unless` alone.
+    Nothing,
+    /// That it was seen.
+    Seen,
+    /// One fact of two relations: that it was seen and has a language, which
+    /// every document has. It sorts between the kind and whether it was seen,
+    /// so it is held wherever both of those are.
+    Fact,
+}
+
 fn document(at: usize) -> String {
     format!("doc:{at:0>5}")
 }
@@ -59,7 +72,7 @@ fn read(the: &str, kind: &str, this: Json, value: Json) -> Result<Proposition> {
 }
 
 /// The listed documents, but those whose kind was seen where `unless`.
-fn listed(held: Held, unless: bool) -> Result<PremiseQuery> {
+fn listed(held: Held, unless: Unless) -> Result<PremiseQuery> {
     let item = read("list/item", "entity:", json!("list:1"), var("this"))?;
     let mut premises = vec![Premise::Assert(item)];
     let mut kind = json!("kind");
@@ -68,10 +81,18 @@ fn listed(held: Held, unless: bool) -> Result<PremiseQuery> {
         let own = read("doc/kind", "text:", var("this"), kind.clone())?;
         premises.push(Premise::Assert(own));
     }
-    if unless {
-        let seen = read("log/seen", "text:", var("this"), kind)?;
-        premises.push(Premise::Unless(Negation(seen)));
-    }
+    let seen = match unless {
+        Unless::Nothing => None,
+        Unless::Seen => Some(read("log/seen", "text:", var("this"), kind)?),
+        Unless::Fact => Some(serde_json::from_value(json!({
+            "assert": { "with": {
+                "seen": { "the": "log/seen", "as": "text:", "cardinality": "many" },
+                "lang": { "the": "doc/lang", "as": "text:", "cardinality": "many" }
+            } },
+            "where": { "this": var("this"), "seen": kind, "lang": { "?": {} } }
+        }))?),
+    };
+    premises.extend(seen.map(Negation).map(Premise::Unless));
     Ok(PremiseQuery::new(premises, ["this"])?)
 }
 
@@ -85,7 +106,7 @@ fn kind(at: usize) -> Result<PremiseQuery> {
 /// again, and its rows.
 async fn trips(
     (count, seen, held): (usize, Seen, Held),
-    unless: bool,
+    unless: Unless,
     budget: FetchBudget,
     order: Order,
 ) -> Result<(Vec<usize>, usize, usize)> {
@@ -97,6 +118,7 @@ async fn trips(
             let of = document(at);
             facts.push(fact("doc/body", &of, Value::String(format!("{at:0>300}")))?);
             facts.push(fact("doc/kind", &of, Value::String("kind".into()))?);
+            facts.push(fact("doc/lang", &of, Value::String("en".into()))?);
             if at % step == 0 && at / step < count {
                 let item = Value::Entity(of.parse()?);
                 facts.push(fact("list/item", "list:1", item)?);
@@ -161,15 +183,18 @@ async fn trips(
 /// can be answered in.
 async fn most(
     case: (usize, Seen, Held),
-    unless: bool,
+    unless: Unless,
     budget: FetchBudget,
 ) -> Result<(usize, usize)> {
     let (mut trips_most, mut blocks_most) = (0, 0);
     for order in Order::ALL {
         let (rounds, again, rows) = trips(case, unless, budget, order).await?;
         assert_eq!(again, 0, "{case:?} asked again fetches nothing");
-        let kept = if unless { case.0 / 2 } else { case.0 };
-        assert_eq!(rows, kept, "{case:?} unless={unless}");
+        let kept = match unless {
+            Unless::Nothing => case.0,
+            Unless::Seen | Unless::Fact => case.0 / 2,
+        };
+        assert_eq!(rows, kept, "{case:?} {unless:?}");
         trips_most = trips_most.max(rounds.len());
         blocks_most = blocks_most.max(rounds.iter().sum());
     }
@@ -177,19 +202,22 @@ async fn most(
 }
 
 /// The leaves that say each document's kind say whether it was seen, so the
-/// `unless` asks for nothing: from the number of rows on where it would read
-/// its relation once, as below it. Reading the relation once takes 1 to 2
-/// trips more.
+/// `unless` asks for nothing, one fact of two relations as well: from the
+/// number of rows on where it would read its relation once, as below it.
+/// Reading the relation once takes 1 to 2 trips more.
 #[dialog_common::test]
 async fn it_asks_an_unless_of_what_it_holds() -> Result<()> {
     for budget in [FetchBudget::ZERO, FetchBudget::default()] {
         for count in [15, 16, 40, 200] {
             let case = (count, Seen::Beside, Held::Kinds);
-            assert_eq!(
-                most(case, true, budget).await?,
-                most(case, false, budget).await?,
-                "{case:?} {budget:?}"
-            );
+            let read = most(case, Unless::Nothing, budget).await?;
+            for unless in [Unless::Seen, Unless::Fact] {
+                assert_eq!(
+                    most(case, unless, budget).await?,
+                    read,
+                    "{case:?} {unless:?} {budget:?}"
+                );
+            }
         }
     }
     Ok(())
@@ -212,7 +240,7 @@ async fn it_reads_the_relation_of_an_unless_once_where_a_row_is_not_held() -> Re
             (FetchBudget::default(), ahead),
         ] {
             let case = (count, seen, held);
-            let (taken, blocks) = most(case, true, budget).await?;
+            let (taken, blocks) = most(case, Unless::Seen, budget).await?;
             assert!(
                 taken <= allowed,
                 "{case:?} {budget:?}: {taken} trips, {blocks} blocks"

@@ -11,32 +11,78 @@ use std::collections::BTreeSet;
 
 use dialog_search_tree::helpers::{Blocks, canonical, test_subject};
 use dialog_search_tree::{Change, Entry, Manifest, Prefetch};
-use futures_util::{StreamExt as _, stream};
+use futures_util::{StreamExt as _, pin_mut, stream};
 
-use super::{covered_keys, data_scope, history_scope, screen_data, screen_history};
+use super::{
+    coverage_range, coverage_scope, covered_keys, data_scope, history_scope, screen_data,
+    screen_history, surviving, taken,
+};
 use crate::history::named::{ClaimName, Named};
 use crate::history::{Cause, Claim, Context, Edition, Origin, Record, Version};
-use crate::key::varkey::{build_key, parse_key};
+use crate::key::varkey::{ValuePayload, build_key, parse_key};
 use crate::tree::{Corpus, CorpusExt as _};
 use crate::{
     ArchiveDelta, Cardinality, Datum, EntityKey, Fact, Instruction, Key, State, Value,
     ValueDataType,
 };
 
-/// The values of the cell: three texts, and three numbers, of which a read
-/// through the type of whole numbers takes the first two for one.
-fn values() -> [Value; 6] {
-    [
-        Value::String("red".into()),
-        Value::String("blue".into()),
-        Value::String("green".into()),
-        Value::UnsignedInt(4),
-        Value::Float(4.3),
-        Value::UnsignedInt(5),
-    ]
+/// The three values a cell is given.
+#[derive(Clone, Copy, Debug)]
+enum Cell {
+    /// Three texts.
+    Texts,
+    /// Three values of three types, all of the same bytes.
+    SameBytes,
+    /// Three numbers, two of them of the same bytes.
+    Numbers,
+    /// Three numbers, of which a read through the type of whole numbers takes
+    /// the first two for one.
+    Rounded,
+}
+use Cell::*;
+
+impl Cell {
+    fn values(self) -> anyhow::Result<[Value; 3]> {
+        Ok(match self {
+            Texts => ["red", "blue", "green"].map(|text| Value::String(text.into())),
+            SameBytes => [
+                Value::String("id:a".into()),
+                Value::Entity("id:a".parse()?),
+                Value::Bytes(b"id:a".to_vec()),
+            ],
+            Numbers => [
+                Value::SignedInt(-1),
+                Value::UnsignedInt(u128::MAX),
+                Value::Float(4.0),
+            ],
+            Rounded => [
+                Value::UnsignedInt(4),
+                Value::Float(4.3),
+                Value::UnsignedInt(5),
+            ],
+        })
+    }
+
+    /// Every write to it that is tried.
+    fn writes(self) -> Vec<Write> {
+        let mut writes = EVERY.to_vec();
+        if let Rounded = self {
+            writes.extend([Through(0), Through(2)]);
+        }
+        writes
+    }
 }
 
-/// One write to the cell, of a value by its place in [`values`].
+/// How a merge reads what the other side took out.
+#[derive(Clone, Copy, Debug)]
+enum Read {
+    /// By its history records.
+    History,
+    /// By the coverage records of both, as a graft does.
+    Coverage,
+}
+
+/// One write to the cell, of a value by its place in [`Cell::values`].
 #[derive(Clone, Copy, Debug)]
 enum Write {
     Add(usize),
@@ -47,8 +93,8 @@ enum Write {
 }
 use Write::*;
 
-/// Every write of a text.
-const TEXTS: [Write; 9] = [
+/// Every write of a value as it is.
+const EVERY: [Write; 9] = [
     Add(0),
     Add(1),
     Add(2),
@@ -60,21 +106,6 @@ const TEXTS: [Write; 9] = [
     Retract(2),
 ];
 
-/// Every write of a number.
-const NUMBERS: [Write; 11] = [
-    Add(3),
-    Add(4),
-    Add(5),
-    Replace(3),
-    Replace(4),
-    Replace(5),
-    Through(3),
-    Through(5),
-    Retract(3),
-    Retract(4),
-    Retract(5),
-];
-
 /// The values that stand, each with the commits it stands at.
 type Held = BTreeSet<(usize, Version)>;
 
@@ -82,20 +113,21 @@ fn commit(origin: u8, edition: u64) -> Version {
     Version::new(Origin::from([origin; 32]), Edition::new(edition))
 }
 
-fn tag(value: usize) -> anyhow::Result<Fact> {
+fn tag(cell: Cell, value: usize) -> anyhow::Result<Fact> {
     Ok(Fact {
         the: "item/tag".parse()?,
         of: "item:1".parse()?,
-        is: values()[value].clone(),
+        is: cell.values()?[value].clone(),
     })
 }
 
-fn tag_key(value: usize) -> anyhow::Result<Key> {
-    Ok(EntityKey::from_fact(&tag(value)?, &Manifest::default()).into_key())
+fn tag_key(cell: Cell, value: usize) -> anyhow::Result<Key> {
+    Ok(EntityKey::from_fact(&tag(cell, value)?, &Manifest::default()).into_key())
 }
 
 /// `tree` with one commit of `writes` made to it.
 async fn with(
+    cell: Cell,
     tree: &Corpus,
     version: Version,
     writes: &[Write],
@@ -105,12 +137,12 @@ async fn with(
         .iter()
         .map(|write| {
             Ok(match write {
-                Add(value) => Instruction::Assert(tag(*value)?, Cardinality::Many),
-                Replace(value) => Instruction::Assert(tag(*value)?, Cardinality::One),
+                Add(value) => Instruction::Assert(tag(cell, *value)?, Cardinality::Many),
+                Replace(value) => Instruction::Assert(tag(cell, *value)?, Cardinality::One),
                 Through(value) => {
-                    Instruction::AssertThrough(tag(*value)?, ValueDataType::UnsignedInt)
+                    Instruction::AssertThrough(tag(cell, *value)?, ValueDataType::UnsignedInt)
                 }
-                Retract(value) => Instruction::Retract(tag(*value)?),
+                Retract(value) => Instruction::Retract(tag(cell, *value)?),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -122,10 +154,10 @@ async fn with(
     Ok(tree)
 }
 
-async fn held(tree: &Corpus, store: &Blocks) -> anyhow::Result<Held> {
+async fn held(cell: Cell, tree: &Corpus, store: &Blocks) -> anyhow::Result<Held> {
     let mut held = Held::new();
-    for value in 0..values().len() {
-        if let Some(State::Added(datum)) = tree.get(&tag_key(value)?, store).await? {
+    for value in 0..3 {
+        if let Some(State::Added(datum)) = tree.get(&tag_key(cell, value)?, store).await? {
             held.extend(datum.versions().map(|version| (value, *version)));
         }
     }
@@ -134,6 +166,7 @@ async fn held(tree: &Corpus, store: &Blocks) -> anyhow::Result<Held> {
 
 /// `theirs` merged into `ours`, which has seen the commits `seen`.
 async fn merged(
+    read: Read,
     base: &Corpus,
     ours: &Corpus,
     seen: &[Version],
@@ -144,17 +177,65 @@ async fn merged(
     for version in seen {
         context.record(*version);
     }
-    let (history, data) = (history_scope(), data_scope());
+    let (history, coverage, data) = (history_scope(), coverage_scope(), data_scope());
     let changes =
         |scope| base.differentiate_within_with(theirs, scope, store, store, Prefetch::Eager);
-    let screened = screen_history(changes(&history), ours.clone(), store.clone())
-        .chain(screen_data(changes(&data), context));
+    let news = screen_data(changes(&data), context);
+    let mut edit = match read {
+        Read::History => {
+            let screened = screen_history(changes(&history), ours.clone(), store.clone());
+            ours.edit().integrate(screened.chain(news), store).await?
+        }
+        Read::Coverage => {
+            let all = changes(&history).chain(news);
+            ours.edit().integrate(all, store).await?
+        }
+    };
+    if let Read::Coverage = read {
+        // As a graft repairs what it stitched, by the records of both sides.
+        let mut covered = Vec::new();
+        for side in [ours, theirs] {
+            let records =
+                base.differentiate_within_with(side, &coverage, store, store, Prefetch::Eager);
+            pin_mut!(records);
+            while let Some(record) = records.next().await {
+                let Change::Add(record) = record? else {
+                    continue;
+                };
+                let State::Added(datum) = record.value else {
+                    continue;
+                };
+                let range = coverage_range(&record.key).expect("the record's cell reads");
+                let mut named = Vec::new();
+                {
+                    let entries = edit.stream_range(range, store);
+                    pin_mut!(entries);
+                    while let Some(entry) = entries.next().await {
+                        let entry = entry?;
+                        if let State::Added(held) = entry.value
+                            && datum.names(&held)
+                        {
+                            named.push((entry.key, held));
+                        }
+                    }
+                }
+                covered.extend(taken((&record.key, &datum), named, side, store).await?);
+            }
+        }
+        for (key, left) in surviving(covered) {
+            for key in covered_keys(&key).expect("the claim's key parses") {
+                edit = match &left {
+                    None => edit.delete(&key, store).await?,
+                    Some(datum) => {
+                        let entry = State::Added(datum.clone());
+                        edit.insert(key, entry, store).await?
+                    }
+                };
+            }
+        }
+    }
     let mut delta = ArchiveDelta::zero();
-    let merged = ours
-        .edit()
-        .integrate(screened, store)
-        .await?
-        .persist(delta.nodes())?;
+    let merged = edit.persist(delta.nodes())?;
     delta.flush_into(store);
     Ok(merged)
 }
@@ -177,36 +258,40 @@ fn commits(every: &[Write], most: usize) -> Vec<Vec<Write>> {
     all.split_off(1)
 }
 
-/// Every commit of up to three writes, over a cell in which one commit wrote
+/// Every commit of up to `most` writes, over a cell in which one commit wrote
 /// several values and another may have written some of them too, merged with
 /// what another replica did meanwhile, both ways.
-async fn merges_what_was_taken_out(every: &[Write], from: usize) -> anyhow::Result<()> {
-    let (red, blue, green) = (from, from + 1, from + 2);
+async fn takes_out_what_the_commit_took_out(
+    cell: Cell,
+    read: Read,
+    most: usize,
+) -> anyhow::Result<()> {
+    let every = cell.writes();
     let (first, second) = (commit(1, 1), commit(2, 1));
     let (ours, theirs) = (commit(3, 2), commit(4, 2));
     let seen = [first, second];
     let before: [[&[Write]; 2]; 4] = [
-        [&[Add(red), Add(blue)], &[]],
-        [&[Add(red), Add(blue), Add(green)], &[]],
-        [&[Add(red), Add(blue), Add(green)], &[Add(blue)]],
-        [&[Add(red), Add(blue)], &[Add(blue), Add(green)]],
+        [&[Add(0), Add(1)], &[]],
+        [&[Add(0), Add(1), Add(2)], &[]],
+        [&[Add(0), Add(1), Add(2)], &[Add(1)]],
+        [&[Add(0), Add(1)], &[Add(1), Add(2)]],
     ];
     let mut tried = 0;
     for [one, two] in before {
         let store = Blocks::new();
-        let base = with(&Corpus::empty_in(test_subject()), first, one, &store).await?;
-        let base = with(&base, second, two, &store).await?;
-        let stood = held(&base, &store).await?;
-        for writes in commits(every, 3) {
+        let base = with(cell, &Corpus::empty_in(test_subject()), first, one, &store).await?;
+        let base = with(cell, &base, second, two, &store).await?;
+        let stood = held(cell, &base, &store).await?;
+        for writes in commits(&every, most) {
             let meanwhile: &[&[Write]] = match writes.len() {
                 3 => &[&[]],
-                _ => &[&[], &[Add(red)], &[Replace(green)], &[Retract(blue)]],
+                _ => &[&[], &[Add(0)], &[Replace(2)], &[Retract(1)]],
             };
-            let our_tree = with(&base, ours, &writes, &store).await?;
-            let we_hold = held(&our_tree, &store).await?;
+            let our_tree = with(cell, &base, ours, &writes, &store).await?;
+            let we_hold = held(cell, &our_tree, &store).await?;
             for other in meanwhile {
-                let their_tree = with(&base, theirs, other, &store).await?;
-                let they_hold = held(&their_tree, &store).await?;
+                let their_tree = with(cell, &base, theirs, other, &store).await?;
+                let they_hold = held(cell, &their_tree, &store).await?;
                 // A write stands unless a side that had seen it took it out.
                 let expected: Held = we_hold
                     .union(&they_hold)
@@ -216,11 +301,11 @@ async fn merges_what_was_taken_out(every: &[Write], from: usize) -> anyhow::Resu
                     })
                     .copied()
                     .collect();
-                let here = merged(&base, &our_tree, &seen, &their_tree, &store).await?;
-                let there = merged(&base, &their_tree, &seen, &our_tree, &store).await?;
+                let here = merged(read, &base, &our_tree, &seen, &their_tree, &store).await?;
+                let there = merged(read, &base, &their_tree, &seen, &our_tree, &store).await?;
                 let case = format!("{one:?}, {two:?}, then {writes:?} beside {other:?}");
-                assert_eq!(held(&here, &store).await?, expected, "here, {case}");
-                assert_eq!(held(&there, &store).await?, expected, "there, {case}");
+                assert_eq!(held(cell, &here, &store).await?, expected, "here, {case}");
+                assert_eq!(held(cell, &there, &store).await?, expected, "there, {case}");
                 let roots = [
                     canonical(&here, &store).await?,
                     canonical(&there, &store).await?,
@@ -230,21 +315,41 @@ async fn merges_what_was_taken_out(every: &[Write], from: usize) -> anyhow::Resu
             }
         }
     }
+    // Beside each commit of one or two writes four others are tried, beside
+    // one of three none.
     let some = every.len();
-    assert_eq!(tried, 4 * ((some + some * some) * 4 + some * some * some));
+    let of_three = if most == 3 { some.pow(3) } else { 0 };
+    assert_eq!(tried, 4 * ((some + some.pow(2)) * 4 + of_three));
     Ok(())
 }
 
 #[dialog_common::test]
 async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
-    merges_what_was_taken_out(&TEXTS, 0).await
+    takes_out_what_the_commit_took_out(Texts, Read::History, 3).await
 }
 
 /// The same of numbers, some written through their type: a write that finds
 /// its number held already by another takes out nothing, there and here.
 #[dialog_common::test]
 async fn a_merge_takes_out_the_numbers_the_commit_took_out() -> anyhow::Result<()> {
-    merges_what_was_taken_out(&NUMBERS, 3).await
+    takes_out_what_the_commit_took_out(Rounded, Read::History, 3).await
+}
+
+/// The same where a merge reads the coverage records alone, and where values
+/// of the cell have the same bytes and differ in their type.
+#[dialog_common::test]
+async fn a_merge_tells_values_of_the_same_bytes_apart() -> anyhow::Result<()> {
+    for (cell, read) in [
+        (Texts, Read::Coverage),
+        (SameBytes, Read::History),
+        (SameBytes, Read::Coverage),
+        (Numbers, Read::History),
+        (Numbers, Read::Coverage),
+        (Rounded, Read::Coverage),
+    ] {
+        takes_out_what_the_commit_took_out(cell, read, 2).await?;
+    }
+    Ok(())
 }
 
 /// A write that replaces a value and, with it, a claim this release cannot
@@ -256,14 +361,14 @@ async fn a_replacement_that_evicts_an_unread_claim_takes_out_the_two() -> anyhow
     let store = Blocks::new();
     let (first, second, ours) = (commit(1, 1), commit(2, 2), commit(3, 3));
     let empty = Corpus::empty_in(test_subject());
-    let base = with(&empty, first, &[Add(0), Add(1)], &store).await?;
+    let base = with(Texts, &empty, first, &[Add(0), Add(1)], &store).await?;
     // Bytes that are no text, spilled out of their key, and the key said to
     // be one of a text.
     let mut tree = base.clone();
     let mut delta = ArchiveDelta::zero();
     let bytes = Fact {
         is: Value::Bytes(vec![0xff; 4096]),
-        ..tag(0)?
+        ..tag(Texts, 0)?
     };
     let stored = EntityKey::from_fact(&bytes, &Manifest::default()).into_key();
     let write = Instruction::Assert(bytes, Cardinality::Many);
@@ -284,14 +389,22 @@ async fn a_replacement_that_evicts_an_unread_claim_takes_out_the_two() -> anyhow
     tree.record(&store, &mut delta, entries.into()).await?;
     delta.flush_into(&store);
     // `blue` stands at a later write too, so it is the one replaced.
-    let base = with(&tree, second, &[Add(1)], &store).await?;
+    let base = with(Texts, &tree, second, &[Add(1)], &store).await?;
 
-    let replaced = with(&base, ours, &[Replace(2)], &store).await?;
+    let replaced = with(Texts, &base, ours, &[Replace(2)], &store).await?;
     assert_eq!(replaced.get(&unread, &store).await?, None);
-    let left = held(&replaced, &store).await?;
+    let left = held(Texts, &replaced, &store).await?;
     assert_eq!(left, Held::from([(0, first), (2, ours)]));
-    let merged = merged(&base, &base, &[first, second], &replaced, &store).await?;
-    assert_eq!(held(&merged, &store).await?, left);
+    let merged = merged(
+        Read::History,
+        &base,
+        &base,
+        &[first, second],
+        &replaced,
+        &store,
+    )
+    .await?;
+    assert_eq!(held(Texts, &merged, &store).await?, left);
     assert_eq!(merged.get(&unread, &store).await?, None);
     assert_eq!(
         canonical(&merged, &store).await?,
@@ -303,7 +416,7 @@ async fn a_replacement_that_evicts_an_unread_claim_takes_out_the_two() -> anyhow
 /// The record of the assertion of `green` that names the commit which wrote
 /// the three values, with these bytes in the slot for what it takes out.
 fn replacement(slot: Option<[u8; 32]>) -> anyhow::Result<Entry<Key, State<Datum>>> {
-    let green = tag(2)?;
+    let green = tag(Texts, 2)?;
     let record = Record::Assert(Claim {
         the: green.the,
         of: green.of,
@@ -332,8 +445,8 @@ async fn a_record_that_names_no_claim_takes_out_all_at_its_versions() -> anyhow:
     let store = Blocks::new();
     let wrote = [Add(0), Add(1), Add(2)];
     let empty = Corpus::empty_in(test_subject());
-    let tree = with(&empty, commit(1, 1), &wrote, &store).await?;
-    let red = ClaimName::of(&tag_key(0)?);
+    let tree = with(Texts, &empty, commit(1, 1), &wrote, &store).await?;
+    let red = ClaimName::of(&tag_key(Texts, 0)?);
     assert!(red.is_some());
     let named = |own, other: Option<ClaimName>| {
         let beside = other.is_some();
@@ -359,12 +472,63 @@ async fn a_record_that_names_no_claim_takes_out_all_at_its_versions() -> anyhow:
             .await?
             .persist(delta.nodes())?;
         delta.flush_into(&store);
-        let values: Vec<usize> = held(&merged, &store)
+        let values: Vec<usize> = held(Texts, &merged, &store)
             .await?
             .into_iter()
             .map(|(value, _)| value)
             .collect();
         assert_eq!(values, left, "{slot:?}");
+    }
+    Ok(())
+}
+
+/// A coverage record as 0.5.0 stores it holds the hash of
+/// the value and not its type. It parses, and a retraction takes out what it
+/// did: every value of the cell with that hash, and no other.
+#[dialog_common::test]
+async fn a_coverage_record_without_a_type_is_told_by_its_hash() -> anyhow::Result<()> {
+    for (cell, left) in [(Texts, vec![1, 2]), (SameBytes, vec![])] {
+        let store = Blocks::new();
+        let (first, second) = (commit(1, 1), commit(2, 2));
+        let empty = Corpus::empty_in(test_subject());
+        let base = with(cell, &empty, first, &[Add(0), Add(1), Add(2)], &store).await?;
+        let tag = tag(cell, 0)?;
+        let record = Record::Retract(Claim {
+            the: tag.the,
+            of: tag.of,
+            is: tag.is,
+            cause: Cause::new(vec![first]),
+        });
+        let (key, entry) = record
+            .coverage_entry(&second, &Manifest::default())
+            .ok_or_else(|| anyhow::anyhow!("the record covers"))?;
+        let State::Added(datum) = entry else {
+            anyhow::bail!("a record is an added entry");
+        };
+        let mut parts = parse_key(key.as_ref()).ok_or_else(|| anyhow::anyhow!("it parses"))?;
+        let ValuePayload::Spilled { hash, .. } = &mut parts.value else {
+            anyhow::bail!("a coverage key holds a hash");
+        };
+        *hash = cell.values()?[0].to_reference().to_vec();
+        let key = Key::from(build_key(&parts));
+
+        let mut named = Vec::new();
+        for value in 0..3 {
+            let claim = tag_key(cell, value)?;
+            if let Some(State::Added(held)) = base.get(&claim, &store).await? {
+                named.push((claim, held));
+            }
+        }
+        assert_eq!(named.len(), 3);
+        let gone: Vec<Key> = taken((&key, &datum), named, &base, &store)
+            .await?
+            .into_iter()
+            .map(|covered| covered.key)
+            .collect();
+        for value in 0..3 {
+            let stays = !gone.contains(&tag_key(cell, value)?);
+            assert_eq!(stays, left.contains(&value), "{cell:?}, {value}");
+        }
     }
     Ok(())
 }
