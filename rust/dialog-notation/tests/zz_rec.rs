@@ -387,3 +387,84 @@ async fn zz_hub() -> Result<()> {
     } } } } }
     Ok(())
 }
+
+/// A random recursion begun with a few facts over a large space, as an app reads: cold trips off and on, and the same answers. Lines `ZF`.
+async fn few(seed: u64) -> Result<()> {
+    let mut rng = Rng(seed.wrapping_mul(6113) + 3);
+    let things = rng.pick(&[1500, 3000, 6000]);
+    let starts = rng.pick(&[1, 2, 4, 8, 20]);
+    // Of the kinds 0, 1 and 2 one in so many things each, the rest of none a rule names.
+    let shares = [rng.pick(&[2, 5, 12]), rng.pick(&[5, 12, 40]), rng.pick(&[5, 12, 200])];
+    let hub = rng.pick(&[0, 0, 200, 800]);
+    let mut rules = program(&mut rng);
+    for rule in rules.iter_mut().filter(|rule| rule.head != "d/n" && !rule.when.iter().any(|cond| cond.the.starts_with("d/"))) {
+        rule.when = vec![Cond { the: "g/start", of: "a", is: Is::Var("z"), concept: rule.when[0].concept }];
+    }
+    let (session, peer) = test_session_with_peer().await;
+    let repo = peer.space(dialog_peer::helpers::unique_name("few")).open().perform(&session).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let mut changes = Changes::new();
+    for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
+    for one in 0..things {
+        let of = shares.iter().position(|share| rng.below(*share) == 0).unwrap_or(9);
+        change(&mut changes, "g/kind", &(thing(one), kind(of)), true)?;
+        change(&mut changes, "g/text", &(thing(one), format!("text {one}")), true)?;
+        for the in LINKS { let to = if hub > 0 && rng.below(things) < hub { rng.below(6) } else { rng.below(things) }; change(&mut changes, the, &(thing(one), thing(to)), true)?; }
+    }
+    let begun: Vec<Pair> = (0..starts).map(|_| (thing(rng.below(things)), thing(rng.below(things)))).collect();
+    for pair in &begun { change(&mut changes, "g/start", pair, true)?; }
+    branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+    let head = branch.revision().expect("a head");
+    let later: Pair = (begun[0].0.clone(), thing(rng.below(things)));
+    let from: usize = (0..things).find(|at| thing(*at) == begun[0].0).expect("a thing");
+    let queue = Provider::<Speculation>::execute(&session, ()).await;
+    for ahead in [true, false] {
+        queue.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
+        for op in ["all", "of", "poll", "after", "save"] {
+            let mut line = Vec::new(); let mut answers = Vec::new();
+            for (nth, off) in [true, false].into_iter().enumerate() {
+                ZB_OFF.store(off, Ordering::SeqCst);
+                let name = format!("{nth}{op}{ahead}");
+                let plain = repo.branch(name.as_str()).open().perform(&session).await?;
+                plain.reset(head.clone()).perform(&session).await?;
+                if op == "save" {
+                    let seen = |the: &str| json!({ "with": { "v": { "the": the, "as": "entity:", "cardinality": "many" } } });
+                    let effect: InductiveRule = serde_json::from_value(json!({ "assert!": seen("log/seen"), "when": [{ "assert": seen("d/p"), "where": { "this": var("this"), "v": var("v") } }], "unless": [{ "assert": seen("log/seen"), "where": { "this": var("this"), "v": var("v") } }] }))?;
+                    let mut changes = Changes::new(); effect.assert(&mut changes);
+                    plain.transaction().integrate(changes).commit().publish().perform(&session).await?;
+                }
+                let env = Counting::new(session.clone()).as_remote();
+                HeldCaches::of(&session).clear();
+                let branch = repo.branch(name.as_str()).open().perform(&env).await?;
+                ways();
+                let mut one = Changes::new(); change(&mut one, "g/start", &later, true)?;
+                let trips = match op {
+                    "poll" => { let mut live = branch.subscribe(every("d/p", None, None)?); let (done, trips) = env.rounds(Order::Together, live.poll(&env)).await; answers.push(done?.map(|it| pairs(&it.asserted).into_iter().collect::<BTreeSet<_>>()).unwrap_or_default()); trips }
+                    // A live query's next answer, begun with nothing held.
+                    "after" => {
+                        let mut live = branch.subscribe(every("d/p", None, None)?); live.poll(&env).await?;
+                        branch.transaction().integrate(one).commit().publish().perform(&env).await?;
+                        HeldCaches::of(&session).clear();
+                        let (done, trips) = env.rounds(Order::Together, live.poll(&env)).await; answers.push(done?.map(|it| pairs(&it.asserted).into_iter().collect::<BTreeSet<_>>()).unwrap_or_default()); trips
+                    }
+                    "save" => { let (done, trips) = env.rounds(Order::Together, branch.transaction().integrate(one).commit().publish().perform(&env)).await; done?; trips }
+                    _ => { let source = branch.query(); let (done, trips) = env.rounds(Order::Together, source.select(every("d/p", (op == "of").then_some(from), None)?).perform(&env).try_vec()).await; answers.push(pairs(&done?).into_iter().collect()); trips }
+                };
+                line.push(format!("{} {} {:?}", trips.len(), trips.iter().sum::<usize>(), ways()));
+            }
+            ZB_OFF.store(false, Ordering::SeqCst);
+            if answers.windows(2).any(|two| two[0] != two[1]) { println!("ZF-WRONG {seed} {op}: {} and {}", answers[0].len(), answers[1].len()); }
+            println!("ZF {seed} {} {op} things={things} starts={starts} rows={} | {}", if ahead { "ahead" } else { "demand" }, answers.first().map_or(0, BTreeSet::len), line.join(" | "));
+        }
+    }
+    if std::env::var("ZSHOW").is_ok() { for rule in &rules { println!("ZF-RULE {seed} {rule:?}"); } }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_few() -> Result<()> {
+    for seed in at("ZFROM", 0)..at("ZTO", 20) {
+        match tokio::time::timeout(std::time::Duration::from_secs(90), few(seed)).await { Err(_) => { ZB_OFF.store(false, Ordering::SeqCst); println!("ZF-LONG {seed}") } Ok(Err(error)) => println!("ZF-ERR {seed} {error:#}"), Ok(Ok(())) => {} }
+    }
+    Ok(())
+}
