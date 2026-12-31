@@ -15,10 +15,10 @@
 //! conclude beside the facts. Where nothing else names it, it tells no premise
 //! from another: two that are alike but for such a layer are one.
 //!
-//! So it is with any variable that no write names. Where all that is said of one
-//! is said of another as well, what holds of the one holds with both for it, and
-//! the premises that name the other say nothing more. A fold goes over the
-//! variables its writes name, so it counts the same.
+//! So it is with two variables that name layers alone. Where all that is read in
+//! the one is read in the other as well, what holds of the one holds with both
+//! for it, and the premises that name the other say nothing more. A fold goes
+//! over the variables its writes name, so it counts the same.
 
 use super::settle::{terms, terms_of};
 use super::write::{member, shape};
@@ -385,19 +385,26 @@ impl Rule {
         }
     }
 
-    /// Leaves out the members that name a variable of which only is said what
-    /// is said of another, and gives whether there were any. Which of the two
-    /// is left makes no difference but for its name.
+    /// Leaves out the members that read in a layer only what is read in another
+    /// as well, where nothing but members of the rule names either, and gives
+    /// whether there were any. Which of the two is left makes no difference but
+    /// for its name.
     fn leaves_out_twins(&mut self) -> bool {
         let mut said: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        // Those that name something else than a layer.
+        let mut others = BTreeSet::new();
         for (at, member) in self.members.iter().enumerate() {
             let places = member.places.iter().map(|place| &self.places[*place]);
             for place in places.filter(|place| member.stands && place.named && !place.alone) {
                 if !self.uses[place.variable].written {
                     said.entry(place.variable).or_default().insert(at);
                 }
+                if !place.layer {
+                    others.insert(place.variable);
+                }
             }
         }
+        said.retain(|variable, _| !others.contains(variable));
         let mut found: HashMap<u64, Vec<usize>> = HashMap::new();
         for (variable, members) in &said {
             let sum = members.iter().fold(0u64, |sum, at| {

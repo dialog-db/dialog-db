@@ -2075,9 +2075,7 @@ fn names_of_random_rules(count: usize, held: &[&str], skip: fn(&str) -> bool) ->
 /// The names of the format do not move, over many rules, over many that hold
 /// sets and tuples in quoted lists, and over many that hold sets and maps with
 /// variables in them. A rule that deduces in a layer a variable names had none
-/// before it was accepted, and moves none of the others. One of the ten
-/// thousand has another since a rule says once what it says of two variables:
-/// it holds `(?2 < ?2)` and `(?3 < ?3)`.
+/// before it was accepted, and moves none of the others.
 #[dialog_common::test]
 fn it_gives_random_rules_the_names_it_gave() {
     let held = [
@@ -2117,7 +2115,7 @@ fn it_gives_random_rules_the_names_it_gave() {
             ),
             (
                 872,
-                "ef67fffb92d23394277ed353d497fac5c058cd556002445a2bca379b350c9efd".into()
+                "eb4679026a8fccdccef89f725fcf5ce769ccca8f78e30ef585ac5248dbed5241".into()
             ),
             (
                 842,
@@ -2138,7 +2136,7 @@ fn it_gives_random_rules_the_names_it_gave() {
             ),
             (
                 1_077,
-                "7f0eadb56d525aa11cf0bf7d9f43bce0f17eba5e21083a8b22f0cb7066f25dcd".into()
+                "ec7b606b181a013e39a1081a446c0158755561d382e39af26d75851275f9729c".into()
             ),
             (
                 978,
@@ -2185,43 +2183,24 @@ fn it_takes_a_write_given_twice_for_one() {
     assert_eq!(definition.canonical(), Ok(once));
 }
 
-/// A variable no write names of which is said only what is said of another says
-/// nothing more: a rule with both is the rule with one. That goes for a layer
-/// alone, for what a layer or an entity holds together, under `unless`, and for
-/// what is left alike once another is left out.
+/// A layer in which is read only what is read in another as well says nothing
+/// more: a rule with both is the rule with one, however many facts are read in
+/// each.
 #[dialog_common::test]
-fn it_says_once_what_it_says_of_two_variables() {
-    let read = |layer: &str, the: &str, of: &str, is: &str| {
-        format!("({layer} dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")
+fn it_says_once_what_it_reads_in_two_layers() {
+    let read = |layer: &str, the: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of ?0 :is {is}}}) ")
     };
-    let alone = |name: &str, is: &str| {
-        read("_", ":a/b", "?0", &format!("?{name}")) + &read("_", ":a/c", &format!("?{name}"), is)
-    };
-    let absent = |name: &str| {
-        read("_", ":a/b", "?0", &format!("?{name}"))
-            + &format!("(unless (_ dialog/claim-one {{:the :a/c :of ?{name} :is 7}})) ")
-    };
-    let equal = |name: &str| read("_", ":a/b", "?0", name) + &format!("(?0 dialog/= {name}) ");
+    let two = |layer: &str| read(layer, ":a/b", "7") + &read(layer, ":a/c", "?1");
     for (one, both) in [
         (
-            read("?1", ":a/b", "?0", "7"),
-            read("?1", ":a/b", "?0", "7") + &read("?2", ":a/b", "?0", "7"),
+            read("?2", ":a/b", "7"),
+            read("?2", ":a/b", "7") + &read("?3", ":a/b", "7"),
         ),
-        (
-            read("?1", ":a/b", "?0", "7") + &read("?1", ":a/c", "?0", "_"),
-            read("?1", ":a/b", "?0", "7")
-                + &read("?1", ":a/c", "?0", "_")
-                + &read("?2", ":a/c", "?0", "_")
-                + &read("?2", ":a/b", "?0", "7"),
-        ),
-        (
-            alone("1", "_"),
-            alone("1", "?4") + &alone("2", "?4") + &alone("3", "_"),
-        ),
-        (absent("1"), absent("1") + &absent("2")),
-        (equal("?1"), equal("?1") + &equal("?2")),
+        (two("?2"), two("?2") + &two("?3") + &two("?4")),
     ] {
         let [one, both] = [one, both].map(|said| {
+            let said = said + "(_ dialog/claim-one {:the :a/d :of ?1 :is 8}) ";
             let read = Definition::read(&holding(&said)).expect("a definition");
             read.canonical().expect("a canonical value")
         });
@@ -2230,21 +2209,25 @@ fn it_says_once_what_it_says_of_two_variables() {
     }
 }
 
-/// Two variables stay two where more is said of one, where a premise names both,
-/// and where a write names one of them.
+/// Two layers stay two where more is read in one, where one is named beside the
+/// facts, and where a write names one of them. So do two variables that name
+/// something else, whatever is said of them.
 #[dialog_common::test]
-fn it_keeps_two_variables_that_differ() {
-    let read = |the: &str, of: &str, is: &str| {
-        format!("(_ dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")
+fn it_keeps_two_variables_that_say_more() {
+    let read = |layer: &str, the: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of ?0 :is {is}}}) ")
     };
-    let two = |name: &str| read(":a/b", "?0", name) + &read(":a/c", name, "7");
+    let two = |layer: &str| read(layer, ":a/b", "7") + &read(layer, ":a/c", "8");
+    let named = |name: &str| {
+        read("_", ":a/b", name) + &format!("(_ dialog/claim-one {{:the :a/c :of {name} :is 7}}) ")
+    };
     for said in [
-        two("?1") + &two("?2") + &read(":a/d", "?2", "8"),
-        two("?1") + &two("?2") + "(?1 dialog/< ?2)",
-        two("?1") + &two("?2") + &read(":a/d", "?1", "?2") + &read(":a/d", "?2", "?1"),
+        two("?1") + &two("?2") + &read("?2", ":a/d", "9"),
+        two("?1") + &two("?2") + &read("_", ":a/d", "?2"),
         two("?1") + &two("?0"),
+        named("?1") + &named("?2"),
     ] {
-        let count = said.matches("(_ dialog/claim-one").count() + said.matches("dialog/<").count();
+        let count = said.matches("dialog/claim-one").count();
         let read = Definition::read(&holding(&said)).expect("a definition");
         let settled = super::settle::settled(&read).expect("a definition");
         let Definition::Deduce(rule) = settled else {

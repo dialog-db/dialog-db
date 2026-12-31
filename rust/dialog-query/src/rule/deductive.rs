@@ -184,6 +184,36 @@ impl Compile for DeductiveRule {
     }
 }
 
+/// `query`, of a concept of one relation, as the read of the keyed collection
+/// the relation is an entry of ([`The::holding`]), where `derived` holds that
+/// and not the relation.
+///
+/// Resolving the concept's rules reads the collection too, for whoever reads it
+/// ([`DeductiveRule::selecting`]). A rule reads it itself, so that one which
+/// concludes the entry reads the cell it concludes, whose values its own
+/// succeed.
+fn through_collection(
+    query: &ConceptQuery,
+    derived: &dyn Fn(&The) -> bool,
+) -> Option<ConceptQuery> {
+    let (name, field) = query.predicate.attribute_field()?;
+    if derived(field.the()) {
+        return None;
+    }
+    let (collection, key) = The::holding(&field.the().attribute()?)?;
+    if !derived(&collection) {
+        return None;
+    }
+    let mut terms = query.terms.clone();
+    terms.insert(The::key_operand(name), Term::Constant(Value::String(key)));
+    let entry = field.descriptor().clone().from_entries_of(collection);
+    let entry = ConceptFieldDescriptor::required(entry);
+    Some(ConceptQuery {
+        predicate: ConceptDescriptor::try_from(vec![(name.to_string(), entry)]).ok()?,
+        terms,
+    })
+}
+
 impl DeductiveRule {
     /// Analyze a rule from a conclusion and premises into a verified,
     /// plannable rule. Runs type inference + narrowing, validates that
@@ -515,6 +545,12 @@ impl DeductiveRule {
                 }
                 Premise::Unless(Negation(Proposition::Attribute(query))) => {
                     read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
+                }
+                Premise::Assert(Proposition::Concept(query)) => through_collection(query, derived)
+                    .map(|query| Premise::Assert(Proposition::Concept(query))),
+                Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    through_collection(query, derived)
+                        .map(|query| Premise::Unless(Negation(Proposition::Concept(query))))
                 }
                 _ => None,
             };
