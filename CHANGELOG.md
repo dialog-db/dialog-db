@@ -930,6 +930,45 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
+### Breaking: a symbol as a value has a quote, and a bare name is refused
+
+[#2745](https://github.com/dialog-db/dialog-db/pull/2745).
+
+`foo/bar` refers to something: a relation, a formula or a constraint. Where a
+value stood it was read as a symbol, so a forgotten colon, `(assert (list:1
+:shop/store shop/corner))`, was accepted under a relation of entities, and no
+read of an entity found it. A symbol is now written `'foo/bar` or
+`` `foo/bar ``, and the bare name is an error.
+
+What this changes for you:
+
+- A bare name where a value stands is refused, `Error::Unquoted`, whatever type
+  the relation takes: in a write, a read, a rule's head and premises, a
+  comparison, and inside a record, a tuple or a set. Write `'foo/bar`.
+- Where the claim says an entity or a keyword stands, it is
+  `Error::Uncoloned`, which says `:foo/bar`.
+- `'foo/bar` and `` `foo/bar `` are accepted under a relation `:as symbol`,
+  which refused them, and are refused under every other type but `any`.
+- An answer and a drawn value say a symbol with its quote, `(list:1
+  :shop/sorted-by 'demo.grocery/quantity)`, also inside a record, a tuple or a
+  set. It reads back as the same value. A symbol of no domain is shown as
+  `'todo`, where it was `/todo`.
+- A name stays bare where it refers, after `:the`, as a type, as a formula or
+  as a macro, and inside a form after a quote or a backtick.
+- A macro whose template writes a bare name as a value is still stored and
+  read, and its use is refused with that name.
+
+Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
+2026-12-31).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A symbol is the same
+  value, and a stored rule that holds one runs as it did.
+- A symbol stored under a relation of entities by a forgotten colon is still
+  there, and still no read of an entity finds it. `(retract (list:1
+  :shop/store 'shop/corner))` takes it back.
+
 ### A page's script keeps what it set on an element until the data says otherwise
 
 [#2615](https://github.com/dialog-db/dialog-db/pull/2615), for [#2614](https://github.com/dialog-db/dialog-db/issues/2614).
