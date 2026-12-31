@@ -4,7 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
+use dialog_credentials::SignerCredential;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::Session;
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_remote_fs::FsAddress;
+use dialog_repository::{Download, Repository, SiteAddress, contact};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Principal as _;
 use dialog_capability::Provider;
 use dialog_corpus::{Cardinality, Changes, Entity, FetchBudget, Speculation, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -332,6 +342,51 @@ fn _unused(_: Entity) {}
 
 fn ways() -> Vec<usize> { ZB_WAYS.iter().skip(1).map(|it| it.swap(0, Ordering::SeqCst)).collect() }
 
+/// A space served from a folder, and new replicas of it that hold its head and none of its blocks.
+type Operator = dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, Session>;
+struct Upstream { operator: Operator, repository: Repository<SignerCredential>, address: SiteAddress, at: std::sync::atomic::AtomicU64 }
+type Env = Counting<Operator>;
+impl Upstream {
+    async fn new() -> Result<Self> {
+        let seed = Seed::new(2703);
+        let (operator, profile) = seed.session_with_peer().await;
+        let repository = profile.space(unique_name("rec")).create().with_credential(seed.signer("space").await?).perform(&operator).await?;
+        let location = Location::new(Directory::Temp, unique_name("rec"));
+        let site = FileSystem::open(&location).await?;
+        repository.did().credential().key("self").save(dialog_credentials::Credential::Signer(repository.credential().clone())).perform(&site).await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let origin = contact(seed.signer("origin").await?.did());
+        origin.clone().add_address(address.clone()).name("origin").perform(&operator).await?;
+        Ok(Self { operator, repository, address, at: std::sync::atomic::AtomicU64::new(9000) })
+    }
+    /// `changes`, each a commit, as the branch `name` of the remote.
+    async fn write(&self, name: &str, changes: Vec<Changes>) -> Result<()> {
+        let branch = self.repository.branch(name).open().perform(&self.operator).await?;
+        let origin = contact(Seed::new(2703).signer("origin").await?.did());
+        let remote = origin.connect().repository(self.repository.did()).open().perform(&self.operator).await?;
+        let served = remote.branch(name).open().perform(&self.operator).await?;
+        branch.set_upstream(served).perform(&self.operator).await?;
+        for one in changes { branch.transaction().integrate(one).commit().publish().perform(&self.operator).await?; }
+        branch.push().perform(&self.operator).await?.context("push")?;
+        Ok(())
+    }
+    async fn cold(&self, name: &str, ahead: bool) -> Result<(Env, dialog_repository::Branch)> {
+        let (session, peer) = Seed::new(self.at.fetch_add(1, Ordering::SeqCst)).session_with_peer().await;
+        Provider::<Speculation>::execute(&session, ()).await.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
+        peer.access().save(self.repository.access().claim(&self.repository).delegate(peer.did()).perform(&self.operator).await?).perform(&session).await?;
+        let replica = peer.space("replica").open().perform(&session).await?;
+        let origin = contact(Seed::new(2703).signer("origin").await?.did());
+        origin.clone().add_address(self.address.clone()).name("origin").perform(&session).await?;
+        let remote = origin.connect().repository(self.repository.did()).open().perform(&session).await?;
+        let branch = replica.branch("main").open().perform(&session).await?;
+        let tracked = remote.branch(name).open().perform(&session).await?;
+        branch.set_upstream(tracked).perform(&session).await?;
+        branch.pull(Download::MinimalRanges).perform(&session).await?.context("the head")?;
+        let env = Counting::new(session); env.reset();
+        Ok((env, branch))
+    }
+}
+
 /// Few rows, and one thing of the kind that many link to. `ZN` things, `ZK` of the kind, `ZHUB` links to one of them, `ZROWS` rows to begin with.
 #[tokio::test(flavor = "multi_thread")]
 async fn zz_hub() -> Result<()> {
@@ -348,9 +403,7 @@ async fn zz_hub() -> Result<()> {
         for (name, rules) in shapes {
             if !only.is_empty() && only != name { continue }
             let mut rng = Rng(n as u64 + 11);
-            let (session, peer) = test_session_with_peer().await;
-            let repo = peer.space(dialog_peer::helpers::unique_name("rec")).open().perform(&session).await?;
-            let branch = repo.branch("main").open().perform(&session).await?;
+            let up = Upstream::new().await?;
             let mut changes = Changes::new();
             for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
             let step = n / k;
@@ -361,19 +414,12 @@ async fn zz_hub() -> Result<()> {
                 change(&mut changes, "g/link0", &(thing(one), thing(to)), true)?;
             }
             for row in 0..rows { change(&mut changes, "g/start", &(thing(rng.below(n)), thing(row * 7 + 2)), true)?; }
-            branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
-            let head = branch.revision().expect("a head");
-            let queue = Provider::<Speculation>::execute(&session, ()).await;
+            up.write("main", vec![changes]).await?;
             for ahead in [true, false] {
-                queue.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
                 let mut line = Vec::new();
                 for (nth, off) in [true, false, true, false].into_iter().enumerate() {
-                    let at = format!("{nth}-{ahead}");
-                    let plain = repo.branch(at.as_str()).open().perform(&session).await?;
-                    plain.reset(head.clone()).perform(&session).await?;
-                    let env = Counting::new(session.clone()).as_remote();
-                    HeldCaches::of(&session).clear();
-                    let branch = repo.branch(at.as_str()).open().perform(&env).await?;
+                    let _ = nth;
+                    let (env, branch) = up.cold("main", ahead).await?;
                     ways(); ZB_OFF.store(off, Ordering::SeqCst);
                     let source = branch.query();
                     let (done, trips) = env.rounds(Order::Together, source.select(every("d/p", None, None)?).perform(&env).try_vec()).await;
@@ -400,9 +446,7 @@ async fn few(seed: u64) -> Result<()> {
     for rule in rules.iter_mut().filter(|rule| rule.head != "d/n" && !rule.when.iter().any(|cond| cond.the.starts_with("d/"))) {
         rule.when = vec![Cond { the: "g/start", of: "a", is: Is::Var("z"), concept: rule.when[0].concept }];
     }
-    let (session, peer) = test_session_with_peer().await;
-    let repo = peer.space(dialog_peer::helpers::unique_name("few")).open().perform(&session).await?;
-    let branch = repo.branch("main").open().perform(&session).await?;
+    let up = Upstream::new().await?;
     let mut changes = Changes::new();
     for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
     for one in 0..things {
@@ -413,29 +457,20 @@ async fn few(seed: u64) -> Result<()> {
     }
     let begun: Vec<Pair> = (0..starts).map(|_| (thing(rng.below(things)), thing(rng.below(things)))).collect();
     for pair in &begun { change(&mut changes, "g/start", pair, true)?; }
-    branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
-    let head = branch.revision().expect("a head");
+    let seen = |the: &str| json!({ "with": { "v": { "the": the, "as": "entity:", "cardinality": "many" } } });
+    let effect: InductiveRule = serde_json::from_value(json!({ "assert!": seen("log/seen"), "when": [{ "assert": seen("d/p"), "where": { "this": var("this"), "v": var("v") } }], "unless": [{ "assert": seen("log/seen"), "where": { "this": var("this"), "v": var("v") } }] }))?;
+    let mut told = Changes::new(); effect.assert(&mut told);
+    up.write("main", vec![changes.clone()]).await?;
+    up.write("effect", vec![changes, told]).await?;
     let later: Pair = (begun[0].0.clone(), thing(rng.below(things)));
     let from: usize = (0..things).find(|at| thing(*at) == begun[0].0).expect("a thing");
-    let queue = Provider::<Speculation>::execute(&session, ()).await;
     for ahead in [true, false] {
-        queue.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
         for op in ["all", "of", "poll", "after", "save"] {
             let mut line = Vec::new(); let mut answers = Vec::new();
-            for (nth, off) in [true, false].into_iter().enumerate() {
+            for (nth, off) in (match std::env::var("ZMODES").as_deref() { Ok("aa") => vec![true; 6], Ok("bb") => vec![false; 6], _ => vec![true, false] }).into_iter().enumerate() {
                 ZB_OFF.store(off, Ordering::SeqCst);
-                let name = format!("{nth}{op}{ahead}");
-                let plain = repo.branch(name.as_str()).open().perform(&session).await?;
-                plain.reset(head.clone()).perform(&session).await?;
-                if op == "save" {
-                    let seen = |the: &str| json!({ "with": { "v": { "the": the, "as": "entity:", "cardinality": "many" } } });
-                    let effect: InductiveRule = serde_json::from_value(json!({ "assert!": seen("log/seen"), "when": [{ "assert": seen("d/p"), "where": { "this": var("this"), "v": var("v") } }], "unless": [{ "assert": seen("log/seen"), "where": { "this": var("this"), "v": var("v") } }] }))?;
-                    let mut changes = Changes::new(); effect.assert(&mut changes);
-                    plain.transaction().integrate(changes).commit().publish().perform(&session).await?;
-                }
-                let env = Counting::new(session.clone()).as_remote();
-                HeldCaches::of(&session).clear();
-                let branch = repo.branch(name.as_str()).open().perform(&env).await?;
+                let _ = nth;
+                let (env, branch) = up.cold(if op == "save" { "effect" } else { "main" }, ahead).await?;
                 ways();
                 let mut one = Changes::new(); change(&mut one, "g/start", &later, true)?;
                 let trips = match op {
@@ -444,7 +479,6 @@ async fn few(seed: u64) -> Result<()> {
                     "after" => {
                         let mut live = branch.subscribe(every("d/p", None, None)?); live.poll(&env).await?;
                         branch.transaction().integrate(one).commit().publish().perform(&env).await?;
-                        HeldCaches::of(&session).clear();
                         let (done, trips) = env.rounds(Order::Together, live.poll(&env)).await; answers.push(done?.map(|it| pairs(&it.asserted).into_iter().collect::<BTreeSet<_>>()).unwrap_or_default()); trips
                     }
                     "save" => { let (done, trips) = env.rounds(Order::Together, branch.transaction().integrate(one).commit().publish().perform(&env)).await; done?; trips }
