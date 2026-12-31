@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### An optimized build of the notation opens no file
+
+[#2677](https://github.com/dialog-db/dialog-db/pull/2677).
+
+What the tests of syntax rules write down for the differential test was in
+every build: a program with the variable `SYNTAX_RECORD` set wrote each form
+it expanded into the file that the variable names.
+
+What this changes for you:
+
+- An optimized build reads no such variable and opens no file, and nor does
+  a build for WebAssembly.
+- A component for WASI with `dialog-notation` in it no longer opens files
+  through `wasi:filesystem`. A host that offers no files, as Sapling, takes it.
+
+Why: it is a tool of our own tests. Sapling refused a guest kernel for it.
+
+### A tag calls a rule about syntax
+
+[#2607](https://github.com/dialog-db/dialog-db/pull/2607), for [#2555](https://github.com/dialog-db/dialog-db/issues/2555).
+
+A document can write `#shop/cents 315` for `(shop/cents 315)`. Where
+several forms touch after a tag, each gives the call one argument.
+
+**What this changes for you:**
+
+- Applications can give a tag a meaning by defining the corresponding
+  syntax rule. Quotes keep the call as data.
+- Older readers still need the call spelling in a document. The stored
+  rule is the same for either spelling.
+
+**Why:** A library can give its users a short spelling for a value or a
+template without installing a reader on every device.
+
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
@@ -37,6 +71,9 @@ Why: "Person across devices should be called Persona" (the maintainer,
 
 #### Compatibility and migration
 
+- **An invocation addressed to another than its subject** (#2672) is refused by a
+  peer or an access service of this release. Clients of 0.5 address the subject,
+  so they go on working, and nothing stored changes.
 - Nothing stored changes, and there is nothing to run. A peer that 0.5 set up
   acts for the same persona. Renaming the vault would have been a commit to the
   peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
@@ -723,6 +760,32 @@ Why: `(option ?x)` means one thing wherever it stands.
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
 
+### Breaking: an invocation is addressed to its subject, or refused
+
+[#2672](https://github.com/dialog-db/dialog-db/pull/2672).
+
+A peer or an access service that answers an invocation holds a replica of the
+subject and acts on that, not as itself. It performed an invocation whatever
+audience that named. Now the audience has to be the subject.
+
+What this changes for you:
+
+- Dialog's own clients notice nothing: they address the subject, and did in
+  0.5. An invocation you build yourself has to do the same, or leave the
+  audience out.
+- `Responder` of `dialog-peer-iroh` answers any other with
+  `Refusal::Unauthorized`. `verify_invocation` of `dialog-remote-ucan-s3`, and
+  with it `Access` and `UcanAuthorizer`, answers with
+  `AuthorizeError::InvalidAudience`, a 401.
+- `InvocationChain::verify` still takes any audience, as the UCAN specification
+  does. A service with commands of its own that calls it decides for itself.
+- The delegations of a chain are not affected: each names whom it was issued to.
+
+Why: "terminal audience should match subject" (the maintainer, 2026-12-30). An
+audience that names the answering peer says which way an invocation went, where
+it should say only what it asks for, and a peer it is passed on to would have
+to refuse it.
+
 ### A page that draws one of two views says that a read may answer the other
 
 [#2376](https://github.com/dialog-db/dialog-db/pull/2376), part of
@@ -747,6 +810,37 @@ Why: the difference was known and nothing told a page that draws a view it
 did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
+
+### A secret's context can be taken from bytes
+
+[#2673](https://github.com/dialog-db/dialog-db/pull/2673).
+
+`secret::Context` separates what one identity seals, or derives, for one use
+from what it does for another. Its label had to be a constant of the program.
+`Context::from_bytes` takes one that is known only when the program runs, for
+a host that lets the code it runs name its own contexts.
+
+What this changes for you:
+
+- `Context::from_bytes(&label)` gives a context that binds as a constant of
+  the same bytes does, so a secret sealed under the one opens under the other.
+- It refuses a label that holds the byte `0x00` or `0x01`, with the new
+  `SecretError::InvalidContext`. A `match` over `SecretError` needs an arm
+  for it.
+- `Context` has a lifetime, that of its bytes. A constant is still written
+  `const VAULT: Context = Context::new("…")`; elsewhere write `Context<'_>`
+  or `Context<'static>`.
+- `Context::as_str` is `Context::as_bytes`, since a label need not be text.
+
+Why: Sapling conceals and derives under labels its guests hand it. A seal
+ends its label with `0x00` and a derivation with `0x01`, so a label that
+holds either could stand for another context; it is refused where it is made,
+and not left for each host to check.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes: what was sealed or derived under a
+  constant label opens as before.
 
 ### Breaking: a list or a record a rule builds reads alike on every device
 
@@ -1632,6 +1726,40 @@ Why: a form headed by a keyword was taken for a command alone, and the names
 after the keyword were not looked up.
 
 Compatibility and migration: nothing stored changes.
+
+### An import takes the rules of a file that 0.5 wrote
+
+[#2651](https://github.com/dialog-db/dialog-db/pull/2651), for [#2623](https://github.com/dialog-db/dialog-db/issues/2623).
+
+An import left out every rule an earlier release wrote. It takes them now, each
+as the rule `Branch::migrate` makes of it.
+
+What this changes for you:
+
+- A file of a space that 0.5 wrote makes the space a migration of the original
+  makes, but for what the migration's run of the rules writes. In a file edited
+  by hand, a 0.5 rule with a body and nothing that finds the rule by it goes in
+  out of force, and `left_out` does not name it, where `migrate` puts it in force.
+- An import still runs no rule, and a file does not say what its space had yet to
+  run them over: what came from another device after the last save there. The
+  rules never write anything for that, not at the next save either, until it is
+  written again. Save something on that device before the export, and they have
+  run. What a person edited is never written over.
+- A rule goes in under the entity it has now. What the file says of the rule, its
+  name say, goes with it, and a fact that names the rule or the concept it
+  concludes names it as it is now. So does the mark of a command.
+- A rule the migration would leave, or make no rule, stays out and is the new
+  `LeftOut::Unmoved`, with why. It has to be written again. A `match` on `LeftOut`
+  needs an arm for it.
+- `LeftOut::Rule` holds `RuleError::Older` no more.
+
+Why: an export is a backup, and one made before the upgrade lost every rule.
+
+#### Compatibility and migration
+
+- Nothing stored changes, nor what an export writes, and there is nothing to run.
+- A space that already took such a file has its data without its rules. Import the
+  file into a new space.
 
 ### Breaking: a macro may make one element, and one with a typed part in it is refused
 
@@ -3052,9 +3180,8 @@ peer could have written it, and the caller learns of the rest.
 #### Compatibility and migration
 
 - Nothing stored changes, nor does what an export writes.
-- A file written by 0.5 goes in with its data. Its rules are left out, each
-  with `RuleError::Older`, since their bodies are of a format this release
-  does not read as it stands.
+- A file written by 0.5 goes in with its data, and with its rules since
+  [#2651](https://github.com/dialog-db/dialog-db/pull/2651).
 
 ### Breaking: a rule of a keyed collection is set aside only for a loop its entries are on
 

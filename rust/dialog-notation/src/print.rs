@@ -144,6 +144,18 @@ impl Printer<'_> {
         };
         let mut told = 0;
         match tree {
+            // If the call changed shape, its old tag and part positions
+            // cannot reliably delimit the new arguments. Write a plain call.
+            Syntax::Application(_, operand)
+                if let Some(note) = note
+                    && let Some(tag) =
+                        note.spelling.as_deref().and_then(|s| s.strip_prefix('#'))
+                    && (tree.applies() != Some(tag)
+                        || !said.is_empty()
+                        || note.order.len() != operand.items.len() + operand.terms.len()) =>
+            {
+                self.token(start, &tree.to_string());
+            }
             // `'x`, where it was written so: the reader's sugar for
             // `(quote x)`. A backtick before a form likewise, its sugar
             // for `(quasiquote form)`.
@@ -178,10 +190,17 @@ impl Printer<'_> {
                 path.pop();
             }
             Syntax::Application(operator, operand) => {
-                self.token(start, "(");
-                path.push(Segment::Operator);
-                self.node(operator, path, false);
-                path.pop();
+                let tag = note
+                    .and_then(|note| note.spelling.as_deref())
+                    .filter(|word| word.starts_with('#'));
+                if let Some(tag) = tag {
+                    self.token(start, tag);
+                } else {
+                    self.token(start, "(");
+                    path.push(Segment::Operator);
+                    self.node(operator, path, false);
+                    path.pop();
+                }
                 // The parts in the order written, and then any the
                 // mapping does not know, the way a printer orders them.
                 let record = note
@@ -280,7 +299,9 @@ impl Printer<'_> {
                 }
                 self.said(said, note, &mut told, None, path);
                 self.closing(closing, &mut next, None);
-                self.token(end, ")");
+                if tag.is_none() {
+                    self.token(end, ")");
+                }
             }
             Syntax::Tuple(items) => {
                 self.token(start, "[");
