@@ -54,6 +54,8 @@ use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Entity, Environment, Premise};
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -318,7 +320,10 @@ impl AnalyzedRule {
             writes: None,
             shaped: true,
             unheld: None,
-            several: None,
+            several: self.several.as_ref().map(|several| {
+                let named = several.iter().map(|of| names.get(of).unwrap_or(of).clone());
+                Box::new(named.collect())
+            }),
         }
     }
 
@@ -846,6 +851,8 @@ pub(crate) fn analyze_head(
     reduce: Vec<(String, ReduceSpec)>,
     writes: Option<&Writes>,
 ) -> Result<AnalyzedRule, AnalysisError> {
+    #[cfg(test)]
+    ANALYSES.with(|count| count.set(count.get() + 1));
     let mut operands = head_operands(&conclusion, writes);
     let several = match kind {
         RuleKind::Deductive => several_types(&premises, &operands),
@@ -1320,6 +1327,18 @@ fn analyze_operands(
         unheld,
         several: None,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bodies this thread analyzed.
+    static ANALYSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many bodies this thread analyzed.
+#[cfg(test)]
+pub(crate) fn analyses() -> usize {
+    ANALYSES.with(Cell::get)
 }
 
 #[cfg(test)]

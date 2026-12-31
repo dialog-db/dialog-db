@@ -3551,29 +3551,37 @@ mod tests {
     /// resolution and never stores, is not planned as a stored spelling,
     /// while the same body compiled by a writer is: the plan that refuses
     /// a body a reader could not load runs where a body is stored, not on
-    /// the read path.
+    /// the read path. A spelling that only renames the body is what was
+    /// planned as it was written, and is not planned again for either, so
+    /// the test has it changed otherwise (`with_unplannable_spelling`).
     #[dialog_common::test]
     fn a_covering_rule_built_for_a_read_is_not_planned_as_a_rule_to_store() {
         use crate::concept::descriptor::ConceptDescriptor;
-        use crate::rule::stored_plans;
+        use crate::rule::{stored_plans, with_unplannable_spelling};
 
+        let before = stored_plans();
         let source = rule(vec![knows("x", "friend"), knows("this", "x")]);
+        assert!(source.analysis().authored.is_some(), "it is respelled");
+        assert_eq!(
+            stored_plans(),
+            before,
+            "a renamed body is not planned again"
+        );
+
         let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": {
             "friend": { "the": "social/friend", "as": "entity:" },
             "seen": { "the": "social/seen", "as": "entity:" }
         }}))
         .expect("concept parses");
-
-        let before = stored_plans();
-        let covering = source
-            .covering(&concept)
+        let covering = with_unplannable_spelling(|| source.covering(&concept))
             .expect("the rule covers the concept's friend field");
         assert_eq!(stored_plans(), before, "a covering rule is not planned");
 
-        covering
-            .descriptor()
-            .compile()
-            .expect("the covering body compiles as a writer's rule");
+        let written = with_unplannable_spelling(|| covering.descriptor().compile());
+        assert!(
+            matches!(&written, Err(TypeError::RequiredBindings { .. })),
+            "{written:?}"
+        );
         assert_eq!(
             stored_plans(),
             before + 1,

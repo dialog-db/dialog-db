@@ -563,7 +563,7 @@ mod tests {
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
     use crate::parameters::Parameters;
-    use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
+    use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor, TypeEnv};
     use crate::the;
 
     fn attribute(the: &str, cardinality: Cardinality) -> AttributeDescriptor {
@@ -630,6 +630,84 @@ mod tests {
         let heads = today.compile()?.heads()?;
         let origin = heads[0].rule.origin().expect("split from the rule");
         assert_eq!(origin.key, Some(text));
+        Ok(())
+    }
+
+    /// Reading the stored body of a rule of one head, and making that head,
+    /// analyzes one body: the spelling the rule runs by and the head are that
+    /// body under other names. Each head is the rule that compiling its body
+    /// makes, in its identity, its premises, their types and what they depend
+    /// on.
+    #[dialog_common::test]
+    fn it_analyzes_one_body_to_read_a_rule_of_one_head() -> anyhow::Result<()> {
+        use crate::rule::analyzer::analyses;
+        use serde_json::{Value as Json, json};
+
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: &str, of: &str, is: &str| {
+            json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+                "where": { "of": var(of), "is": var(is) }
+            })
+        };
+        let write = |is: Json| {
+            json!({
+                "attribute": { "the": "out/a", "cardinality": "one" }, "of": var("e"), "is": is
+            })
+        };
+        let mut counted = write(var("v"));
+        counted["fold"] = json!({ "apply": "count" });
+        for (form, deduce) in [
+            ("a variable", write(var("v"))),
+            (
+                "a tuple",
+                write(json!({ "match": { "tuple": [var("v"), var("e")] } })),
+            ),
+            ("a fold", counted),
+        ] {
+            let written: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [deduce],
+                "when": [read("doc/a", "e", "x"), read("doc/b", "x", "v")]
+            }))?;
+            let body = written.compile()?.encode();
+
+            let before = analyses();
+            let rule = DeductiveRule::read(&body)?;
+            let head = rule.heads()?.remove(0).rule;
+            assert_eq!(analyses() - before, 1, "{form}");
+
+            let given = head.analysis().authored.as_ref();
+            let (given, folds) = given.map_or(
+                (&head.analysis().premises, &head.analysis().reduce),
+                |given| (&given.premises, &given.reduce),
+            );
+            let folds = folds
+                .iter()
+                .map(|fold| (fold.field.clone(), ReduceSpec::from(fold)))
+                .collect();
+            let compiled = compile_selective::<DeductiveRule>(
+                head.conclusion().clone(),
+                given.clone(),
+                folds,
+            )?;
+            let (made, compiled) = (head.analysis(), compiled.analysis());
+            assert_eq!(
+                head.this(),
+                DeductiveRule::from_analysis(compiled.clone()).this()
+            );
+            let shown = |premises: &[Premise]| {
+                let shown = premises.iter().map(|premise| premise.to_string());
+                shown.collect::<Vec<_>>()
+            };
+            assert_eq!(shown(&made.premises), shown(&compiled.premises), "{form}");
+            assert_eq!(made.graph, compiled.graph, "{form}");
+            let kinds = |types: &TypeEnv| {
+                let kinds = types.iter();
+                let kinds = kinds.map(|(name, kind)| (name.clone(), kind.clone()));
+                kinds.collect::<BTreeMap<_, _>>()
+            };
+            assert_eq!(kinds(&made.types), kinds(&compiled.types), "{form}");
+        }
         Ok(())
     }
 
