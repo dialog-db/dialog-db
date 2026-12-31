@@ -828,7 +828,8 @@ impl BatchPublish {
     where
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
     {
-        let (tip, _) = self.perform_if(None, env).await?;
+        // Boxed: a commit's own future holds this one.
+        let (tip, _) = Box::pin(self.perform_if(None, env)).await?;
         Ok(tip)
     }
 

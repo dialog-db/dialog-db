@@ -335,7 +335,11 @@ mod devices {
         devices.round(other).await?;
         for branch in [main, other] {
             let read = store.values(branch, "view/over", "id:view").await?;
-            assert_eq!(read, [mine.clone()], "the edit stands");
+            assert_eq!(
+                read.as_slice(),
+                std::slice::from_ref(&mine),
+                "the edit stands"
+            );
             store.holds(branch, &KEPT, "after another try").await?;
         }
         Ok(())
