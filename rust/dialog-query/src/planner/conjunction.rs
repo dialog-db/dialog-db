@@ -2057,6 +2057,21 @@ mod tests {
         Ok(())
     }
 
+    /// The body of an effect a save fires begins as it was planned, with the
+    /// row that fired it as without.
+    #[dialog_common::test]
+    fn it_plans_no_other_beginning_for_what_a_save_fires() -> anyhow::Result<()> {
+        let body = || Planner::from(reads_by_value("most", "rare").to_vec());
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("fired"), Value::from(1i64))?;
+        let mut scope = Environment::new();
+        scope.add("fired");
+        assert!(body().plan(&scope)?.others.is_some());
+        let seeded = body().plan_seeded(&scope, &row)?.expect("it can match");
+        assert!(seeded.others.is_none());
+        Ok(())
+    }
+
     /// Two attribute concept reads over one entity merge when nothing pins
     /// them, and fold when the row pins the value of one: a concept read
     /// has no range to estimate, so a pinned one must not count as

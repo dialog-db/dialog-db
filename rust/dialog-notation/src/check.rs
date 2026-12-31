@@ -1324,7 +1324,7 @@ fn compiled_under(
             ));
             shaped.replaced = kept
                 .rule()
-                .filter(|rule| !shaped.stored.contains(rule))
+                .filter(|rule| shaped.stored.iter().all(|own| own.this() != rule.this()))
                 .map(|rule| Box::new(rule.clone()));
         }
         shaped.source = crate::view::synced::source(tree, shaped);
@@ -2144,6 +2144,7 @@ mod tests {
             Error::Unshown(..) => "unshown",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
+            Error::Modified(_) => "modified",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
             Error::WritesUnmarked(_) => "writes-unmarked",

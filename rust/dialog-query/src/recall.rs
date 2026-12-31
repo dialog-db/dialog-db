@@ -23,7 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
-use crate::concept::query::exit::{Exit, Exiting};
+use crate::concept::query::exit::{Exit, Exiting, Way};
 use crate::concept::query::fixpoint::Folded;
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
@@ -205,17 +205,18 @@ impl Memo {
     }
 
     /// What `reading` read of `concept`, on a cycle of rules, by `analysis`
-    /// earlier in this query.
+    /// and `way`, earlier in this query.
     pub(crate) fn exit(
         &self,
         concept: &ConceptDescriptor,
         analysis: &Arc<ProgramAnalysis>,
+        way: &Way,
         reading: &Exiting,
     ) -> Option<Arc<Exit>> {
         let cycles = self.cycles.lock().expect("memo lock");
         cycles
             .iter()
-            .find(|exit| exit.answers(concept, analysis, reading))
+            .find(|exit| exit.answers(concept, analysis, way, reading))
             .cloned()
     }
 
@@ -358,7 +359,7 @@ impl Recall {
             .body
             .as_ref()
             .clone()
-            .evaluate_within(seed.seed(), env, descent.clone())
+            .evaluate_within(seed.seed(), env, descent.clone().unsplit())
             .try_collect()
             .await?;
         let rows = Arc::new(rows);

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use dialog_notation::{Analyzer, Checked, Step, compiler::check};
+use dialog_query::Value;
 use dialog_query::definition::{BuildError, Definition, Lowered, Unsayable};
 
 #[cfg(target_arch = "wasm32")]
@@ -189,6 +190,104 @@ fn it_takes_a_rule_of_every_premise_round() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
     // Most pairs are taken by the check, so there is something to go round.
     assert!(back > PREMISES.len() * PREMISES.len() / 4, "{back}");
+}
+
+/// `text` with each variable called otherwise, by names that sort the other way.
+fn renamed(text: &str) -> String {
+    let named = |c: char| c.is_ascii_alphanumeric();
+    let mut parts = text.split('?');
+    let mut written = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let end = part.find(|c| !named(c)).unwrap_or(part.len());
+        let (name, rest) = part.split_at(end);
+        written.push('?');
+        written.extend(name.chars().map(|c| match c {
+            'a'..='z' => char::from(b'a' + b'z' - c as u8),
+            other => other,
+        }));
+        written.push_str(rest);
+    }
+    written
+}
+
+/// The canonical value of the one rule of `checked`, none where it is refused.
+fn value(checked: &Checked) -> Option<Value> {
+    if checked.refusals().next().is_some() {
+        return None;
+    }
+    let rule = checked.steps().iter().find_map(definition)?;
+    Some(rule.ok()?.canonical().expect("a canonical value"))
+}
+
+/// What a rule is stored as says nothing of what its author called its
+/// variables, nor of the order its premises are written in: each premise in
+/// each rule, alone and beside each other one, has one canonical value however
+/// it is written (#1614).
+#[dialog_common::test]
+fn it_gives_a_rule_one_value_under_other_names_and_in_another_order() {
+    let mut analyzer = Analyzer::new().expect("an analyzer");
+    let claimed = check(&analyzer, CLAIMS);
+    assert_eq!(claimed.refusals().count(), 0, "{:?}", claimed.diagnostics());
+    analyzer.applied(&claimed);
+    let mut wrong = Vec::new();
+    let mut same = 0;
+    for rule in RULES {
+        // Where the premises every rule has begin: the others go before them.
+        let first = rule.find("(?p :c/n ?n").expect("a premise");
+        for (at, one) in PREMISES.iter().enumerate() {
+            let alone = std::iter::once((one.to_string(), one.to_string()));
+            let beside = PREMISES[..at]
+                .iter()
+                .map(|other| (format!("{one} {other}"), format!("{other} {one}")));
+            for (pair, (body, exchanged)) in alone.chain(beside).enumerate() {
+                // Every pair in the first rule, and each premise in the rest.
+                if pair > 0 && *rule != RULES[0] {
+                    break;
+                }
+                let text = rule.replace('%', &body);
+                let Some(written) = value(&check(&analyzer, &text)) else {
+                    continue;
+                };
+                let (head, rest) = rule.split_at(first);
+                let moved = format!("{head}{exchanged} {}", rest.replace('%', ""));
+                for other in [moved.clone(), renamed(&text), renamed(&moved)] {
+                    match value(&check(&analyzer, &other)) {
+                        Some(again) if again == written => same += 1,
+                        again => wrong.push(format!("{text}\n{other}\n{written:?}\n{again:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n\n"));
+    assert!(same > PREMISES.len() * PREMISES.len(), "{same}");
+}
+
+/// A fact that says no layer is of `:memory`, and one of the channel is of
+/// `:channel`, so each has the value of the rule that says so. One of any
+/// layer, `_`, is another rule.
+#[dialog_common::test]
+fn it_gives_a_layer_that_is_not_said_the_value_of_the_one_it_is() {
+    let mut analyzer = Analyzer::new().expect("an analyzer");
+    let claimed = check(&analyzer, CLAIMS);
+    analyzer.applied(&claimed);
+    let of = |premise: &str| {
+        let text = format!("(rule (?p :out/go! _) {premise} (assert (?p :out/n 1)))");
+        let checked = check(&analyzer, &text);
+        value(&checked).unwrap_or_else(|| panic!("{premise}: {:?}", checked.diagnostics()))
+    };
+    let unsaid = of("(?p :c/n ?n) (?n > 3)");
+    assert_eq!(of("(?p :c/n ?n :in :memory) (?n > 3)"), unsaid);
+    assert_ne!(of("(?p :c/n ?n :in _) (?n > 3)"), unsaid);
+    let sent = |premise: &str| {
+        let text = format!("(rule {premise} (assert (?p :out/n 1)))");
+        let checked = check(&analyzer, &text);
+        value(&checked).unwrap_or_else(|| panic!("{premise}: {:?}", checked.diagnostics()))
+    };
+    assert_eq!(
+        sent("(?p :out/go ?x :in :channel)"),
+        sent("(?p :out/go! ?x)")
+    );
 }
 
 /// The rules of the notebooks the other tests run that stand on their own.
