@@ -27,6 +27,10 @@ pub enum SecretError {
     /// written before agreement keys were stored.
     AgreementKeyUnavailable,
 
+    /// The bytes given as the label of a [`Context`](super::Context) hold one
+    /// that ends a label, `0x00` or `0x01`.
+    InvalidContext,
+
     /// The recipient's DID does not yield a usable agreement key.
     InvalidRecipient,
 
@@ -42,6 +46,9 @@ impl std::fmt::Display for SecretError {
             Self::Malformed => write!(f, "malformed sealed secret"),
             Self::AgreementKeyUnavailable => {
                 write!(f, "no agreement key available for this identity")
+            }
+            Self::InvalidContext => {
+                write!(f, "a context holds no byte 0x00 and no byte 0x01")
             }
             Self::InvalidRecipient => write!(f, "recipient has no usable agreement key"),
             Self::Crypto(e) => write!(f, "crypto operation failed: {e}"),

@@ -3762,3 +3762,25 @@ async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
     );
     Ok(())
 }
+
+#[dialog_common::test]
+async fn a_tag_inside_a_pattern_matches_only_its_call() -> Result<()> {
+    let rule = "(rule (deduce (?f :syntax-expansion* ?amount))
+        (?f :syntax-form `(shop/total #shop/cents ?amount)))";
+    assert_eq!(one(rule, "(shop/total #shop/cents 7)").await?, tree("7")?);
+    let other = "(shop/total (shop/dollars 7))";
+    assert_eq!(refusal(rule, other).await?, Error::Unknown(other.into()));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn competing_tag_expansions_warn_as_calls_do() -> Result<()> {
+    let rules = "(rule (deduce (?f :syntax-expansion* 1)) @name :shop/one
+                    (?f :syntax-form `#shop/price ?amount))
+                 (rule (deduce (?f :syntax-expansion* 2)) @name :shop/two
+                    (?f :syntax-form `(shop/price ?amount)))";
+    let tag = kept(rules, "#shop/price 7").await?;
+    assert_eq!(tag, kept(rules, "(shop/price 7)").await?);
+    assert_eq!(tag.1.len(), 1);
+    Ok(())
+}
