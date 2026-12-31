@@ -4135,6 +4135,11 @@ What this changes for you:
   ends, `(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))`
   over a chain that does. One that never ends is left out of what is read, and
   reported.
+- 0.6.0-rc.1 refuses that rule at the commit (`closes-cycle`) where it reads the
+  relation itself as one value, as a document does, and takes it where it reads the
+  field of a concept or every value (`:k/a*`). From here on it is taken however it is
+  written, as in 0.5.1. A loop through `unless`, an optional read, a fold, a pick or
+  a value compared with a constant is refused as before.
 
 Why: a stored rule reads each relation as a concept does, and a read's type says
 which rows it takes. It says nothing of what the loop concludes.

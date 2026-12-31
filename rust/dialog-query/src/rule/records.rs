@@ -90,12 +90,11 @@ fn puts_together(write: &Write, record: &[(Value, Pattern)], premise: &Premise) 
     match premise {
         Premise::Assert(Proposition::Concept(query)) => {
             query.terms.get("this") == Some(&write.of)
-                && query
-                    .predicate
-                    .with()
-                    .iter()
-                    .filter_map(|(name, _)| query.terms.get(name))
-                    .any(holds)
+                && query.predicate.with().iter().any(|(name, _)| {
+                    // One whose value nothing asks for has no term.
+                    let read = query.terms.get(name);
+                    read.map_or(record.is_empty(), holds)
+                })
         }
         Premise::Assert(Proposition::OptionalAttribute(read)) => {
             same(read.query().of().name()) && holds(read.is())

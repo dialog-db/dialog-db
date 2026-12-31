@@ -94,6 +94,8 @@ mod core_form;
 mod core_writes;
 #[path = "counts_in_layers.rs"]
 mod counts_in_layers;
+#[path = "counts_up.rs"]
+mod counts_up;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]

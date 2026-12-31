@@ -322,11 +322,11 @@ async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Resul
 async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
     let mut other = Vec::new();
     for (kinds, stored, one, many) in [
-        (0, false, 5, 5),
-        (0, true, 6, 6),
-        (1, false, 5, 6),
-        (1, true, 6, 6),
-        (2, false, 9, 12),
+        (0, false, 4, 5),
+        (0, true, 5, 5),
+        (1, false, 4, 6),
+        (1, true, 5, 5),
+        (2, false, 8, 12),
     ] {
         for (asking, expected) in [(1, one), (400, many)] {
             for order in Order::ALL {
