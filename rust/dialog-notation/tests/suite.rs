@@ -46,6 +46,8 @@ mod begun_with_the_rarer;
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "bypassed_records.rs"]
+mod bypassed_records;
 #[path = "channel_select.rs"]
 mod channel_select;
 #[path = "channel_shorthand.rs"]
@@ -354,6 +356,8 @@ mod natural_and_integer;
 mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "new_entry.rs"]
+mod new_entry;
 #[path = "node_chain.rs"]
 mod node_chain;
 #[path = "node_commands.rs"]
@@ -456,6 +460,8 @@ mod primitive_writes;
 mod query;
 #[path = "query_word.rs"]
 mod query_word;
+#[path = "quoted_symbols.rs"]
+mod quoted_symbols;
 #[path = "quotient.rs"]
 mod quotient;
 #[path = "record_reads.rs"]
@@ -578,6 +584,8 @@ mod syntax_select;
 mod syntax_set_meaning;
 #[path = "syntax_value_cost.rs"]
 mod syntax_value_cost;
+#[path = "text_suffix.rs"]
+mod text_suffix;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]
@@ -586,6 +594,8 @@ mod tied_number_types;
 mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
+#[path = "touched_rows.rs"]
+mod touched_rows;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "tree_reads.rs"]

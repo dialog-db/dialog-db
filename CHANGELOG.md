@@ -910,6 +910,31 @@ Nothing stored or synced changes its form.
 Why: a repeat was told by its form alone, whatever came between, so the
 answer was the one before last with nothing said.
 
+### A new message in a long list no longer reads the whole list
+
+[#2709](https://github.com/dialog-db/dialog-db/pull/2709), for [#2706](https://github.com/dialog-db/dialog-db/issues/2706).
+
+Asked under which key a list holds an entity, a read went through every entry
+of the list. A live query of the messages from a place that a fact holds asks
+that for each new message.
+
+What this changes for you:
+
+- Such a query reads the rows of the new message and at most a few dozen
+  entries of the list, however long the list is: 73 rows where it read 405 of
+  a list of 400.
+- The claims of the entity asked for are read beside those of the list, once 64
+  of the list's were read, and whichever ends first answers. So an entity that
+  very many lists hold costs no more than twice what it did, and 64 rows.
+- What is answered, its order, and the round trips it waits for stay as they
+  were. A replica that holds nothing yet may fetch a block more beside the
+  others.
+- It is so for a list with one entry a key. One that keeps several under a key
+  is read as before.
+
+Why: the cost of a new message grew with the list. Found by the test that Chris
+Joel wrote for the same cost on the `sapling` branch.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
@@ -956,6 +981,45 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
+### Breaking: a symbol as a value has a quote, and a bare name is refused
+
+[#2745](https://github.com/dialog-db/dialog-db/pull/2745).
+
+`foo/bar` refers to something: a relation, a formula or a constraint. Where a
+value stood it was read as a symbol, so a forgotten colon, `(assert (list:1
+:shop/store shop/corner))`, was accepted under a relation of entities, and no
+read of an entity found it. A symbol is now written `'foo/bar` or
+`` `foo/bar ``, and the bare name is an error.
+
+What this changes for you:
+
+- A bare name where a value stands is refused, `Error::Unquoted`, whatever type
+  the relation takes: in a write, a read, a rule's head and premises, a
+  comparison, and inside a record, a tuple or a set. Write `'foo/bar`.
+- Where the claim says an entity or a keyword stands, it is
+  `Error::Uncoloned`, which says `:foo/bar`.
+- `'foo/bar` and `` `foo/bar `` are accepted under a relation `:as symbol`,
+  which refused them, and are refused under every other type but `any`.
+- An answer and a drawn value say a symbol with its quote, `(list:1
+  :shop/sorted-by 'demo.grocery/quantity)`, also inside a record, a tuple or a
+  set. It reads back as the same value. A symbol of no domain is shown as
+  `'todo`, where it was `/todo`.
+- A name stays bare where it refers, after `:the`, as a type, as a formula or
+  as a macro, and inside a form after a quote or a backtick.
+- A macro whose template writes a bare name as a value is still stored and
+  read, and its use is refused with that name.
+
+Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
+2026-12-31).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A symbol is the same
+  value, and a stored rule that holds one runs as it did.
+- A symbol stored under a relation of entities by a forgotten colon is still
+  there, and still no read of an entity finds it. `(retract (list:1
+  :shop/store 'shop/corner))` takes it back.
+
 ### A page's script keeps what it set on an element until the data says otherwise
 
 [#2615](https://github.com/dialog-db/dialog-db/pull/2615), for [#2614](https://github.com/dialog-db/dialog-db/issues/2614).
@@ -978,6 +1042,42 @@ Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet t
 
 - Nothing stored or synced changes, and the wire's version stays 5. An embedder with an
   applier of its own does the same (`dialog_html::wire`, `Set`).
+
+### A record saved whole where a rule puts it together gets a warning
+
+[#2725](https://github.com/dialog-db/dialog-db/pull/2725), for [#2665](https://github.com/dialog-db/dialog-db/issues/2665).
+
+A rule makes a task out of its title and whether it is done, `(rule (deduce
+(?this :app/task {:title ?title :done ?done})) (?this :task/title ?title)
+(?this :task/done ?done))`, and somebody saves `(assert (task:1 :app/task {:title
+"Milk" :done false}))`. A read of `:app/task` finds that record. A read of
+`:task/title` finds nothing, and `(assert (task:1 :task/done true))` then changes
+nothing in the record, since the rule finds no title. Nothing said so.
+
+What this changes for you:
+
+- Such an `assert` gets a warning, on its own or in a rule. It names what the
+  rule reads of the subject, and where these fields are all it asks for, shows
+  the text that saves them instead, `(assert (task:1 :task/title "Milk"
+  :task/done false))`. The record is stored as before, and nothing is refused.
+- A rule that the program never read, a peer's or an earlier session's, is found
+  in the database when the record is stored. The warning is then among
+  `Applied::diagnostics`, and names the attributes the rule reads, not the
+  names they are read by.
+- Nothing is said of a record that a rule makes of another record or of another subject,
+  or of one in another layer than `:memory`.
+- New: `dialog.rule/bypassed`, on the entity of such a rule, whose value is each
+  subject with a record stored whole beside it. A query finds by it what a peer
+  stored, or what was stored before the rule was. Such a record is not set aside
+  and answers as before.
+- New in Rust: `DeductiveRule::records` and `rule::statement::bypassed_attr`.
+
+Compatibility and migration: nothing stored changes. Applying a document waits
+for no wave of fetches more, and no read that there was does.
+
+Why: a stored record beside a deduced one is allowed, so it is not refused. On
+0.5 a write by the concept stored its fields, and whoever writes so from habit
+has to be told that this one doesn't.
 
 ### A stored rule over a whole keyed collection is carried from 0.5.0
 
@@ -1094,6 +1194,36 @@ did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
 
+### A text's ending, and how much of it two texts share
+
+[#2683](https://github.com/dialog-db/dialog-db/pull/2683).
+
+Two formulas that Sapling had on its own branch are Dialog's: `text-suffix`
+gives the last characters of a text, and `text-common-suffix-length` how many
+characters two texts end with alike. With both, a rule can give each of many
+long keys the shortest ending that tells it from the others.
+
+What this changes for you:
+
+- `({:of ?key :length 4} text-suffix ?end)` binds `?end` to the last four
+  characters of `?key`, or to all of it where it has no more. The length is a
+  number of any type; one below zero or with a fraction gives no ending.
+- `({:of ?key :with ?other} text-common-suffix-length ?n)` binds `?n` to a
+  natural, `0` where the last characters differ.
+- Both count characters (Unicode scalar values), so neither cuts one in half.
+  `text-length` counts bytes: don't mix the two on a text that isn't ASCII.
+- In Rust they are `Suffix` and `CommonSuffixLength`, `text/suffix` and
+  `text/common-suffix-length` in the JSON form of a rule.
+
+Why: Sapling shows a person's key by its shortest ending, and nothing in it is
+Sapling's alone.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A release before this one knows neither name:
+  it sets a synced rule that uses one aside, and the rest of its rules answer
+  as before.
+
 ### A secret's context can be taken from bytes
 
 [#2673](https://github.com/dialog-db/dialog-db/pull/2673).
@@ -1186,6 +1316,62 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
 
+### Breaking: a rule is stored as one, however many facts it deduces
+
+[#2718](https://github.com/dialog-db/dialog-db/pull/2718). It takes the place of [#2565](https://github.com/dialog-db/dialog-db/pull/2565), which no release has.
+
+A rule deduces its facts when every condition of its body holds, all of them,
+and otherwise none. It was meant to be stored as the one map it means,
+`(deduce {:when #{condition…} :assert #{fact…}})`, in every spelling. It was
+not: a rule with a `deduce` for each of two facts was stored as two rules, and
+so was the map where its facts took a value as different types.
+
+What this changes for you:
+
+- These are stored as one rule, of one name, in whatever order the facts stand:
+
+  ```clj
+  (rule (deduce (?t :a/b ?v)) (deduce (?t :a/c ?w)) condition…)
+  (rule (deduce (?t :a/b ?v :a/c ?w)) condition…)
+  (deduce {:when #{condition…} :assert #{(?t :a/b ?v) (?t :a/c ?w)}})
+  ```
+
+- `(uninstall rule:…)` takes all its facts away. To take one away, uninstall the
+  rule and write it again without that fact, as any rule is changed.
+- A variable has one type in the whole rule, taken from every use of it. A value
+  read as `any` and deduced as a `natural8` and as a `natural` is read as a
+  `natural8`, so the condition doesn't hold for 300 and neither fact is deduced.
+  Two rules, one for each fact, are each of their own. A rule that writes,
+  `(assert …)` or `(retract …)`, writes each fact as before.
+- Facts that take one variable as types no value has both of, a text and a
+  number, are refused where the rule is written.
+- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
+  another fact what they give in a rule of their own.
+- `(select (?def :syntax ?form))` gives such a rule as `(rule (deduce FACT)
+  (deduce FACT) condition…)`. It gave the primitive map. A pattern may name
+  several of its facts, `` `(rule (deduce (_ :a/b _)) (deduce (_ :a/c _)) ... _) ``,
+  which was refused.
+- Two `(rule …)` with the same conditions are two rules, as before.
+
+Why: a rule split into several has no one name to find, change or uninstall it
+by. A body stored apart from its facts would share it between rules too, and
+could be taken back while a fact that needs it stays; a rule stored whole is
+there or is not.
+
+#### Compatibility and migration
+
+- A rule that deduces several facts, each in a `deduce` of its own or of types
+  that differ, has another name than an unreleased build gave its parts. Those
+  parts stay in force under their own names: saving the text again puts the one
+  rule beside them. Uninstall them to be rid of them. So has a map whose facts
+  take the number two conditions share as a narrower type than either reads it
+  as: the type is said once, in the body.
+- A rule of one fact, and one that writes, is stored as before. So is a rule of
+  0.5 that concludes a concept of several fields: `Branch::migrate` keeps it as
+  the one rule it is.
+- No new kind of rule is stored. An older release reads this one as it reads any
+  map of several facts.
+
 ### One `deduce` may conclude several relations of an entity
 
 [#2684](https://github.com/dialog-db/dialog-db/pull/2684).
@@ -1195,13 +1381,11 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 What this changes for you:
 
-- Both spellings are stored as the same rules, one for each relation, whichever is
-  written first. An `@name` is said of each, as before.
+- Both spellings are stored as the same rule, whichever relation is written
+  first.
 - A layer is said of one relation. `(deduce (?t :a/b ?v :a/c ?w :in :session))` is
   refused: write each in a `(deduce …)` of its own.
 - `(deduce FACT FACT)` stays refused, and the message shows the row.
-- A pattern of `:syntax` that holds such a row is refused, as one with several
-  `deduce`s is: each rule is stored by itself.
 - Nothing stored changes, and an older release reads what this one stores.
 
 Why: a fact names several relations wherever else it is written, in a question, a
@@ -3079,46 +3263,6 @@ What this changes for you:
 
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
-
-### Breaking: a `deduce` with several conclusions gives each its own rows
-
-[#2565](https://github.com/dialog-db/dialog-db/pull/2565), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
-
-`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
-reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
-Both conclusions were left with what the narrower type holds, so `:w/whole` had
-4 and not 300, and nothing said so.
-
-What this changes for you:
-
-- Each conclusion answers what a rule of it alone does, in either order and
-  whatever the body does with the value: compares it, joins by it or excludes it.
-  So does one beside a conclusion that writes a constant or another variable, or
-  that takes the value as one of the cases its concept lists.
-- Such a `deduce` is stored as a rule for each group of conclusions that are of
-  one body, as a `rule` with several `deduce`s is one for each. What is applied is
-  told as all of them, the comment above goes with each, and each is uninstalled
-  by its own entity.
-- Conclusions that take the value as an `integer` and as a `float`, or as a text
-  and as a number, are taken. They were refused. A conclusion that is refused
-  alone is refused beside others too, for the same reason.
-- A rule with one conclusion, one whose conclusions agree on the body, and a
-  rule that writes are as before.
-
-Why: a conclusion says what is true of a match. Another conclusion beside it is
-no reason for it to be true of fewer.
-
-#### Compatibility and migration
-
-- A `deduce` whose conclusions do not agree has other names than it had. The
-  others keep theirs. No new kind of rule is stored: each is the rule its
-  conclusions would be written alone.
-- One stored before stays in force under its own name and answers what it did.
-  Applied again from the same text, the new ones stand beside it, and together
-  they answer each conclusion's rows. Uninstall the old one to be rid of it.
-- `Branch::migrate` moves a rule stored by 0.5 as the one rule it is,
-  under the same entity on every replica. It does not read the notation, so it
-  makes no two of one.
 
 ### A page keeps what someone is typing when its host starts over
 
@@ -13897,6 +14041,93 @@ writing it out and reading it back may not change it.
   the identity of the rule without. Two replicas that upgrade the same rule
   with the two builds hold two rules, one of them needing nothing.
 
+### A change that touches every row of a live query is answered the cheaper way
+
+[#2224](https://github.com/dialog-db/dialog-db/pull/2224).
+
+Where every row a subscription holds is derived through one cell, a
+single-valued attribute of an entity its query names, a change to that cell
+touches every row. A window held as facts, which the query joins, is the
+common case. Such a change used to be joined with the rest of the query, to
+find the rows it touched, and each row was then evaluated by a query of its
+own. It can also be answered by evaluating the query once and comparing.
+Which reads less depends on the data, so a poll begins with the way it
+expects to read less, by what each read before, stops it where it reads more
+than that, and turns to the other.
+
+What this changes for you:
+
+- What a subscription answers does not change. A move of a window of 50 over
+  a keyed collection reads 208 rows where it read 1,164, and on a cold
+  replica fetches no more than a fresh read does.
+- One poll can read a few times what the cheaper way reads, while it finds
+  out which that is: most often the first such change, and now and then a
+  later one. A poll that had to fetch is not turned to the other way, so
+  finding out adds no round trip.
+- On a replica that fetches what it reads, a poll fetches what a peer changed
+  everywhere the window was before along with what changed where it is, so
+  that a window that comes back near a place, or moves on over it, does not
+  wait for it a level later. Past some ten thousand rows it was over, it
+  starts to remember anew.
+- A poll that has waited for a remote asks for what the rows it holds point
+  at together, also where it goes on with another evaluation. Each evaluation
+  counted its own waits alone, so on a replica that fetches on demand the
+  first of these was waited for before the others were asked for.
+- `Subscription::recomputes` counts a poll answered by one evaluation, and
+  `maintenances` does not. A test that asserts either across a window's move
+  sees other numbers.
+- A window whose entity is a variable of the query is maintained as before.
+- `affected_entities` and `affected_by_body` of
+  `dialog_query::concept::query::affected` take one more argument, `weigh`:
+  asked where the changes touch every row, it declines the join by answering
+  true. `|_| false` always joins, as before.
+
+Why: scrolling a list of 10,000 messages took 29 ms a step in the query
+alone, where a frame is 16.7 ms.
+
+### A rule that names the entity it is about joins only until it finds a row
+
+[#2224](https://github.com/dialog-db/dialog-db/pull/2224).
+
+Where a rule fixes its head to one entity by an equality, a change can only
+touch that entity. The rest of the rule was joined with the change in full,
+to find the same entity in every row. The join now stops at its first row,
+where all it reads is at hand. A poll that has waited for a store or a remote
+reads each join to its end, as before: what it left out, a later poll would
+wait for alone.
+
+What this changes for you:
+
+- What a subscription answers does not change, nor how it counts. A move of
+  a window that one named page shows reads its list once, where it read it
+  about five times. A change that reaches nothing the page shows costs the
+  few rows it did.
+- A poll that has to wait for what it reads costs what it did.
+- `dialog_corpus::Outlook` has one more field, `waited`: whether what asks has
+  had to fetch anything since it began. A provider of `Lookahead` sets it, or
+  takes `..Outlook::default()`.
+
+Why: each fact that changed cost as much as two reads of the whole rule,
+for an entity the rule already names.
+
+### A fold of a query over its own rows evaluates the query once
+
+[#2224](https://github.com/dialog-db/dialog-db/pull/2224).
+
+`Fold::over(query, reduce)` folds a query's rows grouped by those same rows.
+The innermost level of a view is folded so.
+
+What this changes for you:
+
+- A view is drawn, and kept, with one evaluation of its innermost query
+  where there were two. What it draws does not change.
+- `Fold::is_over_one` says that a fold is over one query.
+  `FoldSubscription::inputs` of such a fold is never polled, and its counts
+  stay at zero, so the counts of a level are lower by its own.
+
+Why: the innermost level's groups and the rows they fold are the same query,
+and a subscription kept, and asked, each of them.
+
 ### Retracting one value leaves the other values its commit wrote
 
 [#1419](https://github.com/dialog-db/dialog-db/issues/1419).
@@ -16137,6 +16368,31 @@ What this changes for you:
   stored are not taken out: rules fire on writes made from now on.
 
 Why: a rule that loses rows with no error is a wrong answer nothing reports.
+
+### A read of several fields by a number goes on fetching while one field waits
+
+[#2763](https://github.com/dialog-db/dialog-db/pull/2763).
+
+A concept asked for by a number reads its fields side by side and joins their
+rows. Once one field had its next row, it stood still until the others had
+theirs. A block it had begun to look for on the device was then not asked of the
+remote until they had, though nothing in it depends on them.
+
+What this changes for you:
+
+- Such a read no longer waits a round trip more now and then on a device that
+  holds none of the database, most often on a busy one. Over 1,000 things it took
+  6 trips where it takes 5, in 38 of 1,280 reads on a loaded machine and in none
+  of 2,560 now.
+- While one field waits, more rows of the other are read: as many as you have
+  taken so far, and 256 at most. The rows, and their order, are the same.
+
+Why: how long a read waits for the network should not depend on how fast the
+device answers beside it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and no API does.
 
 ### A browser's requests to an access service go on while large blobs lie unread
 

@@ -54,7 +54,7 @@ The third concept is of a **command**, which nothing in the concept shows. A com
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
-A rule may deduce several facts. Each has a `deduce` of its own, or one `deduce` names several relations of an entity, as any fact may. These two are the same:
+A rule may deduce several facts. When every condition holds, each of them is deduced, and otherwise none. Each has a `deduce` of its own, or one `deduce` names several relations of an entity, as any fact may. These two are the same rule:
 
 ```clojure
 (rule (deduce (?item :grocery/urgent true)) (deduce (?item :grocery/label "party"))
@@ -64,7 +64,7 @@ A rule may deduce several facts. Each has a `deduce` of its own, or one `deduce`
   (?item :grocery/tag* "party"))
 ```
 
-Dialog stores either as two rules, one for each fact.
+Dialog stores either as one rule. Uninstalling it takes both facts away. To take one away, [uninstall the rule and write it again](./adapting.md) with the other.
 
 The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
@@ -353,6 +353,9 @@ list       ::= ( value … ) | ( value … ... term )
 tuple      ::= [ value … ] | [ value … ... term ]
 term       ::= ?0 | _ | (type ?0) | (type _) | constant
             |  (type number)               ; (integer 4)
+constant   ::= "text" | number | true | false
+            |  todo:1 | :open              ; an entity
+            |  'demo.grocery/done          ; a symbol
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
             |  [ keyword … ]               ; one of these, [:done :todo]

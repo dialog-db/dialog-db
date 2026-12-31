@@ -329,28 +329,7 @@ async fn check_drawn<E: Reader>(
     by: By,
 ) -> Result<Checked, Error> {
     let taken = crate::rule::take(&mut parsed);
-    // The refusals of a rule of several conclusions, which is refused with any
-    // of them, and its forms: they are read again as if it was not written.
-    let mut said: Vec<Diagnostic> = Vec::new();
-    let mut gone: BTreeSet<usize> = BTreeSet::new();
-    let mut checked = loop {
-        let mut checked = check_taken(analyzer, from_branch, parsed.clone(), env, by).await?;
-        checked.leave_out(&gone);
-        let refused = checked.refused_forms();
-        let beside = taken.beside(&refused);
-        if by == By::Whole || beside.is_empty() {
-            break checked;
-        }
-        let of = beside.iter().map(|at| taken.form(*at)).collect();
-        let of = taken.of(&of);
-        let theirs = |said: &Diagnostic| refused_at(said).is_some_and(|at| of.contains(&at));
-        said.extend(checked.diagnostics.into_iter().filter(theirs));
-        for at in &of {
-            parsed.trees[*at] = Syntax::Blank;
-        }
-        gone.extend(of);
-    };
-    checked.diagnostics.extend(said);
+    let mut checked = check_taken(analyzer, from_branch, parsed, env, by).await?;
     checked.of_text(taken);
     Ok(checked)
 }

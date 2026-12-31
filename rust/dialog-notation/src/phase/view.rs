@@ -620,6 +620,7 @@ impl Bound {
                 Syntax::Constant(Value::Entity(_)) => "entity",
                 Syntax::Tuple(_) => "a list",
                 Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                _ if super::is_symbol(value) => "symbol",
                 // `(natural 1)`.
                 _ if let Some((word, _)) = super::typed_number(value) => word,
                 _ => "a record",
@@ -867,8 +868,8 @@ fn formula_result(
         }
         name if number_type_made(name).is_some() => word(number_type_made(name)?),
         // `text-like` gives the text it matched, not whether it did.
-        "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like" | "text-from"
-        | "position" => word("text"),
+        "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like"
+        | "text-suffix" | "text-from" | "position" => word("text"),
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
@@ -885,7 +886,7 @@ fn formula_result(
 pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
     match name {
         "math-floor" | "math-round" | "math-truncate" => Some("integer"),
-        "text-length" => Some("natural"),
+        "text-length" | "text-common-suffix-length" => Some("natural"),
         "float-parse" => Some("float"),
         _ => None,
     }

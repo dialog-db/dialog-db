@@ -419,6 +419,8 @@ impl Error {
             // The field name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
+            Error::Unquoted(name) => Error::Unquoted(name),
+            Error::Uncoloned(name) => Error::Uncoloned(name),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
             Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
@@ -1281,6 +1283,17 @@ pub enum Error {
          or a variable bound to one"
     )]
     Unpositioned(String, String),
+    /// A name where a value stands, `foo/bar`: a name refers to something, a
+    /// relation, a formula or a constraint, and is no value of its own.
+    #[error(
+        "`{0}` is a name, not a value: a symbol has a quote before it, `'{0}`, an entity a \
+         colon, `:{0}`, and text stands in quotes, `\"{0}\"`"
+    )]
+    Unquoted(String),
+    /// A name where the claim says an entity stands, `foo/bar` for
+    /// `:foo/bar`.
+    #[error("`{0}` is a name, not a value: an entity has a colon before it, `:{0}`")]
+    Uncoloned(String),
     /// A fold no field takes where a value stands: `(sum ?x)`, `(avg
     /// ?x)`, `(count-distinct ?x)`, `(list ?x)` or `(collect ?x)`, as
     /// written. A concept's field gathers `(distinct ?x)` or `(count ?x)`

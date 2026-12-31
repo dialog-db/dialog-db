@@ -413,6 +413,21 @@ pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax>
     }
 }
 
+/// Whether `tree` is a symbol as a value: a name after a quote or a backtick,
+/// `'foo/bar`, or a variable or a blank after a quote, which is itself there.
+pub(crate) fn is_symbol(tree: &Syntax) -> bool {
+    match wrapped(tree, crate::primitive::QUOTE) {
+        Some(held) => matches!(
+            held,
+            Syntax::Reference(_) | Syntax::Variable(_) | Syntax::Blank
+        ),
+        None => matches!(
+            wrapped(tree, crate::primitive::QUASIQUOTE),
+            Some(Syntax::Reference(_))
+        ),
+    }
+}
+
 /// Whether `tree` is a form as data, after a quote or a backtick: what is in
 /// it is not said of anything.
 pub(crate) fn is_data(tree: &Syntax) -> bool {

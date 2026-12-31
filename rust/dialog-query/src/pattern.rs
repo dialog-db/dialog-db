@@ -33,7 +33,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
-use crate::concept::query::growth::{largest, outgrown, weight};
+use crate::concept::query::growth::{Room, largest, outgrown, weight};
 use crate::unmade::ValueLimit;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -890,7 +890,7 @@ impl Pattern {
     /// number below. The record holds
     /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
-        self.build_within(row, &mut largest(false)).ok()
+        self.build_to(row, largest(false)).ok()
     }
 
     /// [`build`](Self::build), for a row of a rule on a cycle that makes
@@ -898,7 +898,7 @@ impl Pattern {
     /// ends the recursion. For any other row it makes no value there
     /// either, and says which limit it met.
     pub(crate) fn make(&self, row: &Match) -> Result<Made, EvaluationError> {
-        match self.build_within(row, &mut largest(row.is_bounded())) {
+        match self.build_to(row, largest(row.is_bounded())) {
             Ok(value) => Ok(Made::Value(value)),
             Err(Unmade::Outgrown(_)) if row.is_bounded() => Err(outgrown()),
             Err(Unmade::Outgrown(limit)) => Ok(Made::Outgrown(limit)),
@@ -957,8 +957,20 @@ impl Pattern {
         }
     }
 
-    /// [`build`](Self::build), of parts that weigh no more than `room`.
-    fn build_within(&self, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
+    /// [`build`](Self::build), of parts that weigh no more than `limit`.
+    ///
+    /// What a nested composite weighs is only known by writing it, so the
+    /// parts are weighed only where the buffers they are in are more than
+    /// `limit`.
+    fn build_to(&self, row: &Match, limit: usize) -> Result<Value, Unmade> {
+        match self.build_within(row, &mut Room::roughly(limit)) {
+            Err(Unmade::Outgrown(_)) => self.build_within(row, &mut Room::exactly(limit)),
+            built => built,
+        }
+    }
+
+    /// [`build`](Self::build), of parts that there is `room` for.
+    fn build_within(&self, row: &Match, room: &mut Room) -> Result<Value, Unmade> {
         // A pattern a variable of which has no value yet is no value,
         // and is asked for one each time its premise is tried: said
         // here before any part of it is put together.
@@ -1045,12 +1057,12 @@ impl Pattern {
     }
 
     /// [`Self::leaf`], taking what the value weighs from `room`.
-    fn leaf_within(term: &Term<Any>, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
+    fn leaf_within(term: &Term<Any>, row: &Match, room: &mut Room) -> Result<Value, Unmade> {
         let value = Self::leaf(term, row).ok_or(Unmade::NoValue)?;
-        *room = room
-            .checked_sub(weight(&value))
-            .ok_or(Unmade::Outgrown(ValueLimit::Size))?;
-        Ok(value)
+        match room.take(&value) {
+            true => Ok(value),
+            false => Err(Unmade::Outgrown(ValueLimit::Size)),
+        }
     }
 
     /// Whether every leaf of this pattern has a value under `row`: a
@@ -1092,9 +1104,9 @@ impl Pattern {
     }
 
     /// What this pattern is under `row`, a map or a list not yet
-    /// written: [`Self::build`] writes the whole of it once. Its parts
-    /// weigh no more than `room`.
-    fn draft(&self, row: &Match, room: &mut usize) -> Result<CompositePart, Unmade> {
+    /// written: [`Self::build`] writes the whole of it once. There is
+    /// `room` for its parts.
+    fn draft(&self, row: &Match, room: &mut Room) -> Result<CompositePart, Unmade> {
         match self {
             Pattern::Term(term) => Self::leaf_within(term, row, room).map(CompositePart::Value),
             Pattern::Map(map) => {
@@ -1173,7 +1185,7 @@ impl Pattern {
     /// pattern built once for every place of the tuples its variables
     /// hold. No value where it names no variable, one of them holds no
     /// tuple, or two hold tuples of different lengths.
-    fn repeated(&self, row: &Match, room: &mut usize) -> Result<Vec<CompositePart>, Unmade> {
+    fn repeated(&self, row: &Match, room: &mut Room) -> Result<Vec<CompositePart>, Unmade> {
         let names = self.variables();
         let mut held = Vec::with_capacity(names.len());
         for name in &names {
