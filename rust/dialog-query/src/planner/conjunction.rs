@@ -1053,11 +1053,10 @@ impl Conjunction {
     /// begun over `rows`, the first of the run. Where what is held says
     /// beforehand that it is ([`is_narrow`](Self::is_narrow)), the loop is
     /// begun in its place, and looks up for its first rows while its last are
-    /// fetched. Where an optional field stands beside several scans
-    /// ([`widens_several`](Self::widens_several)) the loop is begun at the
-    /// first row that comes, and the read goes on beside it: the loop would
-    /// have looked up for that row at once, and may be the plan chosen.
-    /// None of this is done where it is of one number and more than
+    /// fetched. So it is where an optional field stands beside several scans
+    /// ([`widens_several`](Self::widens_several)): the loop looks up for the
+    /// first row that comes, which a read of the first scan alone does not.
+    /// Neither is done where it is of one number and more than
     /// [`LOOKED_AT`] rows hold it: such a plan is merged unless the leaves of
     /// those rows are at hand, and a loop begun and dropped leaves them held,
     /// so the next read would loop and fetch the rest one row after another.
@@ -1108,7 +1107,8 @@ impl Conjunction {
                     && !self.edges_at_hand(row, env).await
                 {
                     let number = self.asks_a_number(row);
-                    let mut narrow = !number && self.is_narrow(row, env).await;
+                    let mut narrow =
+                        !number && (self.widens_several() || self.is_narrow(row, env).await);
                     if !narrow {
                         let begun = first.clone().evaluate_boxed_within(
                             row.clone().seed(),
@@ -1116,18 +1116,9 @@ impl Conjunction {
                             descent.clone(),
                         );
                         let begun = reading.insert(Box::pin(begun.take(READ_ON)));
-                        if !number && self.widens_several() {
-                            // The loop asks for what it looks up at the first
-                            // row, and the read goes on beside it.
-                            if let Some(Err(error)) = begun.next().await {
-                                return Err(error);
-                            }
-                            narrow = true;
-                        } else {
-                            let found = read_on(begun).await?;
-                            reading = None;
-                            narrow = found < READ_ON && (found <= LOOKED_AT || !number);
-                        }
+                        let found = read_on(begun).await?;
+                        reading = None;
+                        narrow = found < READ_ON && (found <= LOOKED_AT || !number);
                     }
                     if narrow {
                         let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
@@ -1160,7 +1151,6 @@ impl Conjunction {
             }
         };
         Ok(match (balanced, looping, reading) {
-            (true, Some(_), Some(reading)) => Choice::Reading(true, reading),
             // A merge reads nothing of what the loop looks up.
             (true, Some(_), _) | (true, None, None) => Choice::Merge,
             (false, Some(begun), _) if whole => Choice::Looping(begun),
