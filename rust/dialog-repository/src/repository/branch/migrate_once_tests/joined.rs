@@ -6,6 +6,7 @@ use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::{FetchBudget, Speculation};
 use dialog_credentials::{Ed25519Signer, SignerCredential};
+use dialog_effects::authority::Attest;
 use dialog_effects::storage::Location;
 use dialog_peer::helpers::Seed;
 use dialog_remote_fs::FsAddress;
@@ -449,22 +450,24 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
 
 /// The most a cold device waits for the space of each fixture where a person
 /// stored a value over what a rule concludes from a reference that has a new
-/// name: in few cells, and in many. In few it waits 3 times and 7 where it asks
-/// nothing of the rules.
-const CONCLUDES: [[usize; 2]; 2] = [[3, 6], [8, 8]];
+/// name: in few cells, and in many.
+const CONCLUDES: [[usize; 2]; 2] = [[2, 5], [7, 8]];
 
 /// A cold device that gives such a reference its new name asks what the rule
-/// concludes from it before and after. It reads that beside the rest, as far as
-/// it can know what to read.
+/// concludes from it before and after. It reads that beside the rest, and in the
+/// first migration of a space waits for none of it alone.
 #[dialog_common::test]
 async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Result<()> {
     const PAGE: (&str, &str) = ("page:old", "page:new");
+    let migrated = Joined::open(SHARED[0].1).await?;
+    migrated.branch.migrate().perform(&migrated.env).await?;
+    migrated.branch.refresh(&migrated.env).await?;
+    let now = migrated.branch.revision().expect("a head").format;
     for ((rules, packed), most) in SHARED.into_iter().zip(CONCLUDES) {
         for (cells, most) in [30, 300].into_iter().zip(most) {
             let first = Joined::open(packed).await?;
-            let ran = first.branch.revision().expect("a head");
-            first.branch.migrate().perform(&first.env).await?;
-            first.branch.refresh(&first.env).await?;
+            let (branch, env) = (&first.branch, &first.env);
+            let then = branch.revision().expect("a head").format;
             let of = |at: usize| format!("id:cell{at}").parse::<Entity>();
             let mut library = Changes::new();
             dialog_query::Statement::assert(labels()?, &mut library);
@@ -476,20 +479,28 @@ async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Resul
                 hand.associate(LABEL.parse()?, of(at)?, text("hand"), one);
             }
             for changes in [library, said, hand] {
-                arrive(&first.branch, &first.env, changes).await?;
-                first.branch.refresh(&first.env).await?;
+                arrive(branch, env, changes).await?;
+                branch.refresh(env).await?;
             }
-            first.branch.push().perform(&first.env).await?;
-            for order in Order::ALL {
+            // Only a head that says it is migrated is pushed.
+            let format = now.clone();
+            let head = branch.revision().expect("a head");
+            let mut head = Revision { format, ..head };
+            head.signature = Attest::new(head.payload()).perform(env).await?;
+            branch.reset(head.clone()).perform_unchecked(env).await?;
+            let cell = branch.induction_cell();
+            cell.resolve().perform(env).await?;
+            cell.publish(head).perform(env).await?;
+            branch.push().perform(env).await?;
+            for order in [Order::Together, Order::LastFirstAlone] {
                 let device = Joined::again_as(first.shared.path(), 77).await?;
                 let (branch, env) = (&device.branch, &device.env);
+                let format = then.clone();
                 let head = branch.revision().expect("a head");
-                let format = ran.format.clone();
                 let cell = branch.induction_cell();
                 cell.resolve().perform(env).await?;
-                cell.publish(Revision { format, ..head })
-                    .perform(env)
-                    .await?;
+                let mark = Revision { format, ..head };
+                cell.publish(mark).perform(env).await?;
                 env.reset();
                 let migrate = async {
                     let begun = branch.migration().perform(env).await?;
@@ -500,7 +511,7 @@ async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Resul
                 };
                 let (migrated, waits) = env.rounds(order, migrate).await;
                 migrated?;
-                println!("TRIP {rules} rules, {cells} cells, {order:?}: {waits:?}");
+                println!("{rules} rules, {cells} cells, {order:?}: {waits:?}");
                 assert!(
                     waits.len() <= most,
                     "{rules}, {cells}, {order:?}: {waits:?}"

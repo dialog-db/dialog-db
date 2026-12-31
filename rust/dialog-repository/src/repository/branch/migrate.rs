@@ -122,7 +122,7 @@ pub(super) use carried::{Came, Strays, came_since, has_moved, strays};
 use carried::{Held, Names, carried_from, held, settle, wrote_before};
 mod overruled;
 pub(super) use overruled::Ages;
-use overruled::{ALONE, Age, Beside, Reads, overruled};
+use overruled::{Age, Beside, Reads, overruled};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -1053,15 +1053,15 @@ async fn carry_names<Env: MigrateEnv>(
     let beside = async {
         let reads = Reads::of(&view, env).await?;
         // The other side fails where nothing is told.
-        let (named, many) = told.await.unwrap_or_default();
-        let beside = Beside::ahead(&view, &reads, named, many, env).await?;
+        let named = told.await.unwrap_or_default();
+        let beside = Beside::ahead(&view, &reads, named, env).await?;
         Ok::<_, CommitError>((reads, beside))
     };
     let cells = async {
         let named: Vec<_> = try_join_all(named).await?.into_iter().flatten().collect();
         let relations = named.iter().map(|(fact, _)| fact.the.clone());
         let relations: BTreeSet<Relation> = relations.chain(touches).collect();
-        let _ = tell.send((relations, named.len() > ALONE));
+        let _ = tell.send(relations);
         // Which cells hold them is known only now, so these reads wait for
         // those.
         let cells = named.into_iter().map(async |(fact, to)| {

@@ -39,10 +39,6 @@ use crate::repository::source::Source;
 use crate::rules::{derived_relation, derives_attr, reads_attr};
 use crate::{CommitError, Staged};
 
-/// How many things are asked about one by one. More are read all together, with
-/// every other a rule concludes the relation of.
-pub(super) const ALONE: usize = 64;
-
 /// How new a claim is.
 pub(super) type Age = (Edition, [u8; 32]);
 
@@ -147,7 +143,6 @@ impl Beside {
         view: &Snapshot,
         reads: &Reads,
         named: BTreeSet<Relation>,
-        many: bool,
         env: &Env,
     ) -> Result<Self, CommitError> {
         let mut beside = Self::default();
@@ -158,25 +153,12 @@ impl Beside {
         let source = Source::from(view.clone());
         let metadata = shared_metadata(from_ref(&source.as_view()), &operator);
         let read = QueryEnv::over(Composite::of(source), metadata, env).keeping_judged();
-        let every = async {
-            if many {
-                let concluded = concluded_from(reads, named.clone());
-                let relations = concluded.iter().filter_map(derived_relation);
-                let relations: Vec<Relation> =
-                    relations.filter_map(|the| the.parse().ok()).collect();
-                let each = relations.iter().map(|the| shown(&read, the, None));
-                try_join_all(each).await?;
-            }
-            Ok::<_, CommitError>(())
-        };
-        try_join(beside.add(view, reads, named.clone(), env), every).await?;
-        if !many {
-            let each = beside.stored.iter().map(async |(the, facts)| {
-                let of = facts.iter().map(|fact| fact.of.clone()).collect();
-                shown(&read, the, Some(&of)).await
-            });
-            try_join_all(each).await?;
-        }
+        beside.add(view, reads, named, env).await?;
+        let each = beside.stored.iter().map(async |(the, facts)| {
+            let of = facts.iter().map(|fact| fact.of.clone()).collect();
+            shown(&read, the, &of).await
+        });
+        try_join_all(each).await?;
         Ok(beside)
     }
 }
@@ -210,8 +192,7 @@ pub(super) async fn overruled<Env: MigrateEnv>(
     let (then, now) = (read().dating(Arc::new(ages)), read());
     let again = stored.into_iter().map(async |(the, facts)| {
         let of = facts.iter().map(|fact| fact.of.clone()).collect();
-        let (then, now) =
-            try_join(shown(&then, &the, Some(&of)), shown(&now, &the, Some(&of))).await?;
+        let (then, now) = try_join(shown(&then, &the, &of), shown(&now, &the, &of)).await?;
         let again = facts.into_iter().filter(|fact| {
             let gives = |read: &BTreeMap<Entity, Value>| {
                 let read = read.get(&fact.of);
@@ -279,22 +260,25 @@ async fn stored<Env: MigrateEnv>(
     Ok(stored)
 }
 
-/// What a read of `the` as one value gives of each of `of`, or of all, through
-/// `view`.
+/// What a read of `the` as one value gives of each of `of`, through `view`.
 /// Nothing where a rule raises an error: then nobody reads a value there.
+///
+/// Each is asked about by itself. What a rule reads of it then lies beside its
+/// cells, which the migration reads as well, where a read of all that the rule
+/// concludes goes through each relation in turn.
 async fn shown(
     view: &QueryEnv<'_>,
     the: &Relation,
-    of: Option<&BTreeSet<Entity>>,
+    of: &BTreeSet<Entity>,
 ) -> Result<BTreeMap<Entity, Value>, CommitError> {
     let the = The::Relation(the.clone().into());
     let attribute = AttributeDescriptor::over(the, "", Cardinality::One, None);
     let field = ConceptFieldDescriptor::required(attribute);
     let predicate = ConceptDescriptor::of_attribute(&field);
-    let read = async |this: Term<Any>| {
+    let value = ConceptDescriptor::VALUE;
+    let each = of.iter().map(async |of| {
         let mut terms = Parameters::new();
-        terms.insert("this".to_string(), this);
-        let value = ConceptDescriptor::VALUE;
+        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
         terms.insert(value.to_string(), Term::<Any>::var(value));
         let predicate = predicate.clone();
         let read = ConceptQuery { predicate, terms };
@@ -302,36 +286,18 @@ async fn shown(
             let rows = read.clone().evaluate(Match::new().seed(), view);
             Box::pin(rows.try_vec())
         });
-        match rows.await {
-            Ok(rows) => Ok(rows),
+        let rows = match rows.await {
+            Ok(rows) => rows,
             Err(error @ EvaluationError::Store(_)) => {
-                Err(CommitError::Succession(error.to_string()))
+                return Err(CommitError::Succession(error.to_string()));
             }
-            Err(_) => Ok(Vec::new()),
-        }
-    };
-    let rows = if let Some(of) = of.filter(|of| of.len() <= ALONE) {
-        let each = of.iter().map(async |of| {
-            let rows = read(Term::<Any>::constant(of.clone())).await?;
-            Ok::<_, CommitError>((Some(of.clone()), rows))
+            Err(_) => Vec::new(),
+        };
+        let is = rows.iter().find_map(|row| match row.get(value) {
+            Some(Binding::Present(is)) => Some((of.clone(), is.clone())),
+            _ => None,
         });
-        try_join_all(each).await?
-    } else {
-        vec![(None, read(Term::<Any>::var("this")).await?)]
-    };
-    let mut shown = BTreeMap::new();
-    for (this, rows) in rows {
-        for row in rows {
-            let this = this.clone().or_else(|| match row.get("this") {
-                Some(Binding::Present(Value::Entity(this))) => Some(this.clone()),
-                _ => None,
-            });
-            if let (Some(this), Some(Binding::Present(is))) =
-                (this, row.get(ConceptDescriptor::VALUE))
-            {
-                shown.insert(this, is.clone());
-            }
-        }
-    }
-    Ok(shown)
+        Ok(is)
+    });
+    Ok(try_join_all(each).await?.into_iter().flatten().collect())
 }
