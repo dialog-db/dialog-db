@@ -46,6 +46,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
+use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::repository::branch::session::{QueryEnv, QueryLayer};
 use crate::repository::source::Source;
 use crate::{Branch, Entry, LayerDeclaration, LayerType, RuleError};
@@ -409,13 +410,25 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let (repo, branch) = fixture(operator, peer).await?;
-    let mut changes = Changes::new();
+    let (mut changes, mut layered) = (Changes::new(), Changes::new());
     let z = Value::String("Z".into());
     for relation in LAID.iter().chain([&DERIVED, &NOTES]) {
         let the: dialog_corpus::Relation = relation.parse()?;
         changes.associate(the.clone(), doc(9), z.clone(), Cardinality::Many);
-        changes.associate_in(notes(), the, doc(9), z.clone(), Cardinality::Many);
+        layered.associate(the, doc(9), z.clone(), Cardinality::Many);
     }
+    // The layer is a tree the peer wrote, which a fact of the primary names.
+    layered.associate("doc/layered".parse()?, doc(9), z.clone(), Cardinality::Many);
+    let theirs = repo.branch("theirs").open().perform(operator).await?;
+    let wrote = arrive(&theirs, operator, layered).await?;
+    let one = Cardinality::One;
+    changes.associate(
+        branch_revision_attr(),
+        notes(),
+        revision_entity(&wrote),
+        one,
+    );
+    changes.associate(branch_tree_attr(), notes(), tree_value(&wrote.tree), one);
     arrive(&branch, operator, changes).await?;
     let branch = repo.branch("main").open().perform(operator).await?;
     let held = claimed(&branch, operator, Selector::new().the(LAID[0].parse()?)).await?;
@@ -501,6 +514,9 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
     let found = stacked(&branch, operator, &doc(9)).await?;
     if found.iter().any(|the| the.contains("dialog.n.")) {
         failures.push(format!("through a stack: {found:?}"));
+    }
+    if !found.iter().any(|the| the.contains("doc/layered")) {
+        failures.push(format!("the layer is not read: {found:?}"));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
