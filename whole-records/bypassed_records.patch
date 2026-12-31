@@ -1,8 +1,8 @@
 diff --git a/rust/dialog-notation/tests/bypassed_records.rs b/rust/dialog-notation/tests/bypassed_records.rs
-index 892c68750..d6673ebfd 100644
+index 622107db1..ca2f80391 100644
 --- a/rust/dialog-notation/tests/bypassed_records.rs
 +++ b/rust/dialog-notation/tests/bypassed_records.rs
-@@ -252,3 +252,133 @@ async fn it_reports_a_record_that_a_peer_stored_whole() -> Result<()> {
+@@ -270,3 +270,170 @@ async fn it_reports_a_record_that_a_peer_stored_whole() -> Result<()> {
      assert_eq!(bypassed(&mut here).await?, ["list:1"]);
      Ok(())
  }
@@ -22,8 +22,8 @@ index 892c68750..d6673ebfd 100644
 +        ("another fact needed", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?t :task/status \"open\"))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
 +        ("another fact needed, any", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?t :task/status _))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
 +        ("another subject needed", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?o :task/for ?t))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
-+        ("unless", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (not (?t :task/done true)))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
-+        ("a bound", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (> ?x \"N\"))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("unless", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (unless (?t :task/done true)))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
++        ("a bound", "(rule (deduce (?t :app/one {:title ?x})) (?t :task/title ?x) (?x > \"N\"))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
 +        ("old data moved", "(rule (deduce (?t :app/one {:title ?x})) (?t :old/title ?x))", r#"(assert (task:1 :app/one {:title "Milk"}))"#, "app/one"),
 +        ("many", "(rule (deduce (?t :app/tagged {:tag ?x})) (?t :task/tag* ?x))", r#"(assert (task:1 :app/tagged {:tag "a"}))"#, "app/tagged"),
 +        ("number", "(rule (deduce (?t :app/num {:n ?x})) (?t :task/count ?x))", r#"(assert (task:1 :app/num {:n 3}))"#, "app/num"),
@@ -134,5 +134,42 @@ index 892c68750..d6673ebfd 100644
 +            for (said, orders) in &said_all { eprintln!("ORD    {orders:?} {}", said.iter().map(|s| s.replace("None of those is stored by it: who reads one finds nothing, and one saved later may not show in the record. ", "")).collect::<Vec<_>>().join(" | ")); }
 +        }
 +    }
++    Ok(())
++}
++
++/// Every head with every one or two premises more, and every record: a text that is shown saves the same.
++#[dialog_common::test]
++async fn zz_grid() -> Result<()> {
++    let heads = ["{:title ?x}", "{:title ?x :done ?d}", "{:title ?x :kind \"k\"}", "{:title ?x :again ?x}", "{:title ?x :note (option ?n)}", "{:title ?x :note ?n}", "{:title ?x :done true}", "{:title (text ?x)}"];
++    let more = ["(?t :task/done ?d)", "(?t :task/note ?n)", "(?t :task/note (option ?n))", "(?t :task/note (option ?m))", "(?t :task/status ?x)", "(?t :task/status \"open\")", "(?t :task/status _)", "(?o :task/for ?t)", "(?x > \"A\")", "(?t :task/tag* ?g)", "(unless (?t :task/status _))", "(?t :task/done ?d :in :session)", "(?t :task/note ?n :in _)", "(?t :old/title ?z)", "(?x = \"Milk\")"];
++    let stores = ["{:title \"Milk\"}", "{:title \"Milk\" :done false}", "{:title \"Milk\" :note \"n\"}", "{:title \"Milk\" :kind \"k\"}", "{:title \"Milk\" :again \"Milk\"}", "{:title \"Milk\" :done true}", "{:title \"Milk\" :note \"n\" :done false}", "{}"];
++    let mut sets: Vec<Vec<&str>> = vec![vec![]];
++    for a in 0..more.len() { sets.push(vec![more[a]]); for b in a + 1..more.len() { sets.push(vec![more[a], more[b]]); } }
++    let read = "(select (?s :app/any ?is))";
++    let (mut rules, mut told_of, mut shown, mut same, mut silent) = (0, 0, 0, 0, 0);
++    let mut why = std::collections::BTreeMap::new();
++    for head in heads { for set in &sets {
++        let rule = format!("(rule (deduce (?t :app/any {head})) (?t :task/title ?x) {})", set.join(" "));
++        let mut a = holding(&[MORE]).await?;
++        if let Err(e) = a.submit(&rule).await { *why.entry(format!("{e:#}").chars().filter(|c| !c.is_ascii_digit()).skip(18).take(60).collect::<String>()).or_insert(0) += 1; continue; }
++        rules += 1;
++        for store in stores {
++            let text = format!("(assert (task:1 :app/any {store}))");
++            let mut a = holding(&[MORE, &rule]).await?;
++            let said = told(&a.submit(&text).await?.1);
++            if said.is_empty() { silent += 1; continue; }
++            told_of += 1;
++            let Some(at) = said[0].find("instead: `") else { continue };
++            let instead = said[0][at + 10..said[0].len() - 1].to_string();
++            shown += 1;
++            let kept = a.submit(read).await?.0;
++            let mut b = holding(&[MORE, &rule]).await?;
++            match b.submit(&instead).await {
++                Err(e) => eprintln!("GRID refused {rule} {store}: {instead}: {e:#}"),
++                Ok(_) => { let now = b.submit(read).await?.0; if now == kept { same += 1 } else { eprintln!("GRID differs {rule} {store}: {instead}: {now:?}") } }
++            }
++        }
++    } }
++    eprintln!("GRID {rules} rules, {told_of} told of, {silent} not, {shown} shown, {same} the same; rules refused {why:?}");
 +    Ok(())
 +}

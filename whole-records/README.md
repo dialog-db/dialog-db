@@ -11,3 +11,5 @@ Scratch tests of the review, not to be merged. `bypassed_records.patch` is for
   parted by a line `====`, is of the machine it was written on.
 - `zz_orders`: three rules of one relation told in each of their six orders,
   known, in one text, or only stored, and what the warning says.
+- `zz_grid`: eight heads, each with every one or two of fifteen premises more,
+  and eight records: whether a text that is shown saves the same. Two minutes.
