@@ -26351,10 +26351,19 @@ and names the rule.
   as before: there it means the constant. Only writing it again is refused.
 - **A macro whose pattern says `(option …)` of a part** (#2750). Nothing is
   rewritten, and no rule gets another identity. A stored macro that says it of
-  the last part of a call or a list now takes forms without that part too. One
-  that says it of another part is set aside with a warning at each use of its
-  word: write the pattern again, with `'(option ?x)` where the form itself was
-  meant. No release has stored a macro, so only spaces used with a pre-release
+  the last part of a call or a list, and marks the variable in what it writes,
+  now takes forms without that part too. These are set aside with a warning at
+  each use of their word, and have to be written again:
+  - one that marks the last part and writes the variable plainly,
+    `(app/field ?p (option ?t))` for `(assert (?p :app/got ?t))`: write
+    `(option ?t)` there too;
+  - one that marks another part than the last: write `'(option ?x)` where the
+    form itself was meant;
+  - one that marks a record or a list as the last part,
+    `(option {:k (option ?k)})`, or a part inside one that `...` repeats,
+    `... [?r (option _)]`: neither is supported yet.
+
+  No release has stored a macro, so only spaces used with a pre-release
   can hold one.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
   has another form. A space that is migrated already is left as it is.
