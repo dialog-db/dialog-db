@@ -17,7 +17,7 @@ use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
-use crate::{Binding, Environment, EvaluationError, Parameters, SortOrder, Term};
+use crate::{Binding, Environment, EvaluationError, Parameters, Premise, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
@@ -29,7 +29,7 @@ use dialog_corpus::{
 use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all};
 use futures_util::stream::Fuse;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, ready, stream};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
@@ -987,10 +987,11 @@ impl Conjunction {
         // Asked while the estimates are made, and waited for only where the
         // choice rests on it.
         let mut derived = known;
-        let (sizes, optional) = {
-            let estimates = pin!(future::join(
+        let (sizes, optional, derives) = {
+            let estimates = pin!(future::join3(
                 join_all(selectors.into_iter().map(&estimate)),
                 join_all(optional.into_iter().map(&estimate)),
+                self.derives_far_more(base, env),
             ));
             match derived {
                 Some(_) => estimates.await,
@@ -1007,6 +1008,9 @@ impl Conjunction {
                 },
             }
         };
+        if derives? {
+            return Ok(false);
+        }
         // A selector build failure or an unavailable estimate means
         // "range size unknown"; treat as maximally broad so an all-broad
         // join stays eligible and a genuinely selective one is never
@@ -1236,6 +1240,91 @@ impl Conjunction {
         told?;
         let derived: Vec<bool> = derived.into_iter().collect::<Result<_, _>>()?;
         Ok(derived.contains(&true))
+    }
+
+    /// Whether a relation this plan reads through a concept is derived from far
+    /// more facts than its first read finds for `row`, more than
+    /// [`MERGE_NUMBER_BALANCE`] times as many. How many rows a rule derives is
+    /// not known, but what its rules read is, at any depth.
+    ///
+    /// A merge derives the whole of each such relation, where the loop asks
+    /// for the entities the first read gives. It is asked only where a step
+    /// computes: a plan of reads alone is merged whatever they are derived
+    /// from. One of which it is not known is taken to be derived from more.
+    async fn derives_far_more<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if !self.steps.iter().any(is_computed) {
+            return Ok(false);
+        }
+        let Some(at) = self.steps.iter().position(|step| !is_computed(step)) else {
+            return Ok(false);
+        };
+        let first = &self.steps[at];
+        let others: Vec<Premise> = self.steps[at + 1..]
+            .iter()
+            .filter(|step| matches!(step, Plan::Concept(..)))
+            .map(Plan::as_premise)
+            .collect();
+        if others.is_empty() {
+            return Ok(false);
+        }
+        let relations = async |premise: Premise| {
+            let reads = reads_of_premise(&premise, env).await?;
+            let relations = reads.attributes().iter().map(|the| match the {
+                Term::Constant(Value::Symbol(the)) => Some(the.clone()),
+                _ => None,
+            });
+            Ok::<Option<BTreeSet<_>>, EvaluationError>(relations.collect())
+        };
+        let begun = async {
+            match first {
+                // One of no bound field is taken for the largest.
+                Plan::Scan(_, query) => {
+                    let selector = query.resolved_selector(row).ok();
+                    Ok((selector.into_iter().collect(), BTreeSet::new()))
+                }
+                step => relations(step.as_premise()).await.map(|known| {
+                    let known = known.unwrap_or_default();
+                    let each = known.iter().cloned();
+                    (each.map(|the| Selector::new().the(the)).collect(), known)
+                }),
+            }
+        };
+        let (begun, others) =
+            future::join(begun, join_all(others.into_iter().map(&relations))).await;
+        // Either plan reads the rules of its first read, and only one that
+        // finds something reads those of the others.
+        let (begun, read) = begun?;
+        let Ok(Some(others)) = others
+            .into_iter()
+            .collect::<Result<Option<Vec<_>>, EvaluationError>>()
+        else {
+            return Ok(true);
+        };
+        // What the first read is of itself makes no other read the larger.
+        let others: BTreeSet<_> = others.into_iter().flatten().collect();
+        let others: Vec<_> = others
+            .difference(&read)
+            .map(|the| Selector::new().the(the.clone()))
+            .collect();
+        if others.is_empty() {
+            return Ok(false);
+        }
+        let largest = async |ranges: Vec<Selector<Constrained>>| {
+            let sizes = ranges.into_iter().map(async |range| {
+                let size = Provider::<Estimate>::execute(env, range).await;
+                size.ok().flatten().unwrap_or(u64::MAX)
+            });
+            join_all(sizes).await.into_iter().max().unwrap_or(u64::MAX)
+        };
+        let (begun, others) = future::join(largest(begun), largest(others)).await;
+        Ok(others > begun.saturating_mul(MERGE_NUMBER_BALANCE as u64))
     }
 
     /// The scan the loop drives from and a merge reads first, where the first

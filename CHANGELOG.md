@@ -66,14 +66,22 @@ What this changes for you:
 - An optional field that is looked up for each row is asked for ahead, for up
   to 256 rows at once, as a plain read is. Beside what a rule derives and
   computes, 4,800 things take 3 waves where they took 19.
-- Of 9,584 random reads 6,587 wait for fewer waves and 36 for more: 32 of them
+- What a rule derives is derived whole beside a computed step, unless the rule
+  reads more than 20 times the facts the first read finds. A field that 12 of
+  4,800 things have, compared with what a rule derives of all of them, is still
+  looked up for the 12.
+- Of 9,584 random reads 6,580 wait for fewer waves and 39 for more: 35 of them
   for one more, two for two and two for three.
-- Of 1,790 random reads of rules over rules 827 wait for fewer waves and 78 for
-  more, 44 of these for one more. The longest, four reads of one database, took
-  10 or 11 waves and take 40 to 42: a relation a rule derives is still looked up
-  one row after another
+- Of 1,790 random reads of rules over rules 817 wait for fewer waves and 80 for
+  more, 52 of these for one more.
+- **Two kinds of read wait longer, and the more the larger the database is.**
+  Both look up one row after another what a rule derives
   ([#1842](https://github.com/dialog-db/dialog-db/issues/1842)), and the plan
-  taken before had fetched the blocks for it.
+  taken before had fetched the blocks for it. One reads an optional field that a
+  rule derives through another thing, `(?p :v/l ?q) (?q :v/f ?x)`: over 2,400
+  things it took 10 waves and takes 40. The other reads what a rule computes
+  twice of one thing under `unless` of a stored fact: 13 to 69 over 2,400
+  things, 23 to 134 over 4,800.
 - A rule that compares with a constant, `(?x < 4000)`, reads as before.
 - The rows are the same, and may come in another order.
 

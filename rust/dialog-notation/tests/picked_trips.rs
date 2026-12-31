@@ -4,7 +4,8 @@
 //! entities at a time, each group after the one before it.
 //!
 //! And what it waits for to read an optional field beside what a rule computes:
-//! the field was looked up one row after another.
+//! the field was looked up one row after another. And for a field that few
+//! entities have, beside a rule that reads them all.
 //!
 //! Native only: the trips are counted on the paused clock of the simulated
 //! remote, which the browser has none of. `picked_beside.rs` holds what is
@@ -27,6 +28,9 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
 
+/// How many of them hold `app.p/few`, far apart.
+const FEW: usize = 4;
+
 /// Enough entities for several groups of lookups, each of blocks of its own.
 const ENTITIES: usize = 1_500;
 
@@ -36,6 +40,9 @@ const CLAIMS: &str = "
 (concept :p/sum :the app.p/sum :as natural)
 (concept :p/both :the app.p/both :as natural)
 (concept :p/filled :the app.p/filled :as natural)
+(concept :p/few :the app.p/few :as natural)
+(concept :p/below :the app.p/below :as natural)
+(rule (deduce (?c :p/below* ?x)) (?c :p/both* ?x) (?c :p/m ?y) (?x < ?y))
 (rule (deduce (?c :p/sum* ?z)) (?c :p/n ?x) (?c :p/m ?y) ({:of ?x :with ?y} math-sum ?z))
 (rule (deduce (?c :p/both* ?x)) (?c :p/n ?x) (?c :p/m ?y))
 (rule (deduce (?c :p/filled* ?z)) (?c :p/sum* ?x) (?c :p/n (option ?y)) ({:source ?y :fallback 0} coalesce ?z))
@@ -93,6 +100,9 @@ async fn costs(selects: &[&str], ahead: bool) -> Result<Vec<(u64, usize)>> {
             Ok(())
         };
         hold("app.p/n", at as u128)?;
+        if at % (ENTITIES / FEW) == 0 {
+            hold("app.p/few", ENTITIES as u128)?;
+        }
         for value in 0..4 {
             hold("app.p/m", (at * 7 + value * 1_000) as u128)?;
         }
@@ -225,6 +235,35 @@ async fn it_reads_an_optional_field_beside_what_a_rule_computes() -> Result<()> 
             assert!(*beside <= alone + 1, "ahead {ahead}: {costs:?}");
         }
         assert!(*looked_up <= 12, "ahead {ahead}: {costs:?}");
+    }
+    Ok(())
+}
+
+/// Beside a field that few entities have, what a rule derives is asked for of
+/// these alone, and not of all it reads: the comparison of the two is no
+/// reason to derive the whole relation.
+#[tokio::test(start_paused = true)]
+async fn it_asks_a_rule_for_the_few_entities_that_hold_a_field() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for ahead in [false, true] {
+        let costs = costs(
+            &[
+                "(select (?c :p/below* ?x))",
+                "(select (?c :p/below* ?x) (?c :p/few ?y) (?x < ?y))",
+                "(select (?c :p/few ?y) (?c :p/below* ?x) (?x < ?y))",
+            ],
+            ahead,
+        )
+        .await?;
+        let [(_, all), few @ ..] = &costs[..] else {
+            unreachable!("one of each select");
+        };
+        assert!(*all > FEW);
+        for (trips, rows) in few {
+            assert!(*rows >= FEW, "ahead {ahead}: {costs:?}");
+            // One for each of them, and those to the first.
+            assert!(*trips <= FEW as u64 + 6, "ahead {ahead}: {costs:?}");
+        }
     }
     Ok(())
 }
