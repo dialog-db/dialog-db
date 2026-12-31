@@ -135,7 +135,8 @@ stores and syncs them as data. The examples build on one another; the
    the new ones in its `batch`, and end with `batch.migrate().push(&branch)`. If
    the push is refused, pull and begin again.
 5. **If the branch has no remote,** `branch.migrate().perform(&env)` is enough.
-   Don't use it where devices share the branch.
+   With a remote it is refused. If the remote has taken nothing of the branch
+   yet and no other device has it, use `branch.migrate().alone()`.
 6. **Read what it returns.** `Migrated::rules` names the rules it could not
    convert, `layers` those left in durable layers, and `set_aside` those that did
    not run for some fact.
