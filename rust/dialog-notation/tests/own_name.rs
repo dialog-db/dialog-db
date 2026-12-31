@@ -80,8 +80,8 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
 /// Through a second concept, saved before it or with it.
 #[dialog_common::test]
 async fn it_refuses_one_through_another_concept() -> Result<()> {
-    let second = "(rule (deduce (?t :concept.k/m {:v ?n})) (?t :k/n ?n))";
-    let own = "(rule (deduce (?t :k/n {:left ?n})) (?t :concept.k/m {:v ?n}))";
+    let second = "(concept :k/m :the concept.k/m :as {:v any}) (rule (deduce (?t :k/m {:v ?n})) (?t :k/n ?n))";
+    let own = "(rule (deduce (?t :k/n {:left ?n})) (?t :k/m {:v ?n}))";
     refused(&[CLAIM, second, own], "app.k/n").await?;
     let together = format!("{second}\n{own}");
     refused_concluding(&[CLAIM, &together], &["app.k/n", "concept.k/m"], "app.k/n").await
@@ -125,8 +125,9 @@ async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_one_that_wraps_its_own_member() -> Result<()> {
     let base = "(concept :k/n :the concept.k/n :as any)\n(concept :k/o :the app.k/o :as integer)\n(assert (t:1 :k/o 4))\n\
-                (rule (deduce (?t :concept.k/n {:left ?n})) (?t :k/o ?n))";
-    let own = "(rule (deduce (?t :concept.k/n {:left {:left ?n}})) (?t :concept.k/n {:left ?n}))";
+                (concept :concept-k/n :the concept.k/n :as {:left any})
+                (rule (deduce (?t :concept-k/n {:left ?n})) (?t :k/o ?n))";
+    let own = "(concept :concept-k/n :the concept.k/n :as {:left any}) (rule (deduce (?t :concept-k/n {:left {:left ?n}})) (?t :concept-k/n {:left ?n}))";
     refused(&[base, own], "concept.k/n").await
 }
 
@@ -138,18 +139,18 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
         (
             [
                 "(concept :k/c :the app.k/n :as any)\n(assert (t:1 :k/c 3))",
-                "(rule (deduce (?t :app.k/m {:left ?n})) (?t :k/c ?n))",
+                "(concept :app-k/m :the app.k/m :as {:left any}) (rule (deduce (?t :app-k/m {:left ?n})) (?t :k/c ?n))",
             ],
-            "(select (?t :app.k/m ?v))",
-            "(t:1 :app.k/m {:left 3})",
+            "(select (?t :app-k/m ?v))",
+            "(t:1 :app-k/m {:left 3})",
         ),
         (
             [
                 CLAIM,
-                "(rule (deduce (?t :app.k/c {:left ?n})) (?t :k/n ?n))",
+                "(concept :app-k/c :the app.k/c :as {:left any}) (rule (deduce (?t :app-k/c {:left ?n})) (?t :k/n ?n))",
             ],
-            "(select (?t :app.k/c ?v))",
-            "(t:1 :app.k/c {:left 3})",
+            "(select (?t :app-k/c ?v))",
+            "(t:1 :app-k/c {:left 3})",
         ),
     ] {
         let mut book = Notebook::open().await?;
