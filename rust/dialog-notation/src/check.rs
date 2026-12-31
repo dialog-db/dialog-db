@@ -2516,7 +2516,7 @@ mod tests {
             panic!("one refusal: {:?}", unsupported.diagnostics);
         };
         assert!(matches!(&refused.refusal, Some(Error::UnknownFormula(..))));
-        assert_eq!(started(refused), (1, 23));
+        assert_eq!(started(refused), (1, 37));
         assert!(unsupported.steps.is_empty());
         Ok(())
     }

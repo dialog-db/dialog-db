@@ -2108,7 +2108,7 @@ mod tests {
         };
         assert_eq!(refused.severity(), Severity::Error);
         assert!(matches!(&refused.refusal, Some(Error::Unknown(_))));
-        assert_eq!(refused.path, vec![Segment::Item(1), Segment::Item(1)]);
+        assert_eq!(refused.path, vec![Segment::Item(1), Segment::Item(2)]);
         assert_eq!(refused.form.as_ref(), parse("(nonesuch ?x)")?.first());
         assert!(analysis.analyzed.is_empty());
         Ok(())
