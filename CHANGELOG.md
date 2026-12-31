@@ -47,6 +47,7 @@ several forms touch after a tag, each gives the call one argument.
 
 **Why:** A library can give its users a short spelling for a value or a
 template without installing a reader on every device.
+
 ### Breaking: a peer says by its error's type that a newer release wrote its state
 
 For [#2272](https://github.com/dialog-db/dialog-db/issues/2272).
