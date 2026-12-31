@@ -65,7 +65,7 @@ While `#[derive(Formula)]` can define new formula types, they must be registered
 - `Sum` ("math/sum"), `Difference` ("math/difference"), `Product` ("math/product"), `Quotient` ("math/quotient"), `Modulo` ("math/modulo"), `Floor` ("math/floor"), `Round` ("math/round"), `Truncate` ("math/truncate")
 
 **Strings** (`dialog_query::formula::string`):
-- `Concatenate` ("text/concatenate"), `Length` ("text/length"), `Uppercase` ("text/upper-case"), `Lowercase` ("text/lower-case"), `Like` ("text/like")
+- `Concatenate` ("text/concatenate"), `Length` ("text/length"), `Uppercase` ("text/upper-case"), `Lowercase` ("text/lower-case"), `Like` ("text/like"), `Suffix` ("text/suffix"), `CommonSuffixLength` ("text/common-suffix-length")
 
 **Logic** (`dialog_query::formula::logic`):
 - `And` ("boolean/and"), `Or` ("boolean/or"), `Not` ("boolean/not")
