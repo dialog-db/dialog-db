@@ -110,7 +110,12 @@ pub(super) fn told(
             .find(|(_, other)| other.name == one.name)
         {
             let (first, again) = (written[*first].to_string(), written[*at].to_string());
-            return Err((*at, Error::Twofold(first, again)));
+            // Which is written first says nothing.
+            let (one, other) = match first <= again {
+                true => (first, again),
+                false => (again, first),
+            };
+            return Err((*at, Error::Twofold(one, other)));
         }
     }
     // What the head's names have one value of is no more to choose from.
@@ -361,7 +366,11 @@ impl Asked<'_> {
         )?;
         let attribute = super::named_by(&framed, word);
         let short = super::short(&attribute);
-        let kind = if *word == "count" { "natural" } else { "any" };
+        let kind = match *word {
+            "count" => "natural".to_string(),
+            _ if self.one.elects() => self.kind(&hung, relations),
+            _ => "any".to_string(),
+        };
         let claim = super::parsed(&format!("(concept :{short} :the {attribute} :as {kind})"))?;
         if !lifted.claims.contains(&claim) {
             let when = when
@@ -392,6 +401,18 @@ impl Asked<'_> {
             true => folding.group(name, ""),
             false => Ok(vec![folding.read(name)?]),
         }
+    }
+
+    /// The type of what is elected among what `hung` finds, by the claim it is
+    /// read of.
+    fn kind(&self, hung: &Premises, relations: &Relations) -> String {
+        let read = hung.iter().find_map(|at| {
+            let (_, relation, value) = fact_parts(self.written[*at])?;
+            let whole = matches!(&value, Syntax::Variable(held) if *held == self.one.of);
+            let claim = relations.claims(relation.as_label()?).first()?;
+            whole.then(|| claim.value.form().to_string())
+        });
+        read.unwrap_or_else(|| "any".into())
     }
 
     /// The one read that says it, `(?l :list/item* (word ?n))`.
@@ -506,14 +527,20 @@ fn elects_alone(heads: &[Syntax], name: &str, written: &[&Syntax]) -> bool {
     // A head elects by its whole value or by a field of it.
     let is = |held: &Syntax| matches!(held, Syntax::Variable(held) if held == name);
     let field = |value: &Syntax| match value {
-        Syntax::Map(entries) => entries.iter().any(|(_, held)| is(held)),
+        // An entry of a collection has a key that is found, and elects nothing.
+        Syntax::Map(entries) => {
+            entries.iter().any(|(_, held)| is(held))
+                && (entries.iter()).all(|(key, _)| super::names(key).is_empty())
+        }
         _ => false,
     };
     if !is(&value) && !field(&value) {
         return false;
     }
     let shown = super::names(head);
-    let of: Names = super::names(subject).into_iter().collect();
+    let layer = crate::phase::applied_layer(head);
+    let of = std::iter::once(subject).chain(layer);
+    let of: Names = of.flat_map(super::names).collect();
     let (held, _) = determined(written, name, of, &Premises::new());
     shown.iter().filter(|held| *held == name).count() == 1
         && (shown.iter()).all(|shown| shown == name || held.contains(shown))
@@ -680,6 +707,21 @@ pub(crate) fn as_lowered(rule: Syntax) -> Syntax {
         }
     }
     Syntax::Application(operator, operand)
+}
+
+/// The read `premise` of a relation a gather is worked out under, `(?p
+/// :fold-6ybk…/max ?n)`, as `(?n = (max …))`.
+pub(crate) fn told_of(premise: &Syntax) -> Option<Syntax> {
+    let (_, relation, value) = fact_parts(premise)?;
+    let word = super::folded_word(relation.as_label()?)?;
+    let made = applied(word, Syntax::Reference("…".into()));
+    Some(Syntax::Application(
+        Box::new(value),
+        Parameters {
+            items: vec![Syntax::Reference("=".into()), made],
+            terms: Default::default(),
+        },
+    ))
 }
 
 /// Whether `premise` gives what it names a value.

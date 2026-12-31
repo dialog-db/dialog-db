@@ -738,7 +738,7 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                         );
                     }
                     lines.extend([
-                        "(rule (deduce (?x :o/e* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)) (?x :k/r* ?v-each) (?v = (min ?v-each)))"
+                        "(rule (deduce (?x :o/e* ?v)) (?x :k/r* ?each) (?v = (max ?each)) (?w = (min ?each)) (?v = ?w))"
                             .into(),
                         "(rule (deduce (?x :o/max* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))".into(),
                         "(rule (deduce (?x :o/min* ?v)) (?x :k/r* ?v-each) (?v = (min ?v-each)))".into(),

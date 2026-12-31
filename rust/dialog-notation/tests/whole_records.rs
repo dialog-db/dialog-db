@@ -136,6 +136,14 @@ fn cases() -> Vec<(String, &'static str)> {
             "3",
         ),
         (
+            format!("(rule (deduce (?l :out/any ?n)) {NAME} (?l :list/item* ?i) (?i :item/at ?at) (?n = (max ?at)) (?n > 1))"),
+            "2",
+        ),
+        (
+            format!("(rule (deduce (?l :out/two {{:n ?n :m ?m}})) {ITEMS} (?n = (max ?at)) (?m = (min ?at)))"),
+            "{:m 1 :n 2}",
+        ),
+        (
             format!(
                 "(rule (deduce (?l :out/two {{:n ?n :m ?s}})) {NAME}
                  (?l :list/item* ?each) (?n = (count ?each)) (?l :list/item* ?each2) (?s = (distinct ?each2)))"

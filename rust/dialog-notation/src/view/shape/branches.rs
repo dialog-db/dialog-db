@@ -315,6 +315,10 @@ impl Branches<'_> {
             there.extend(root.iter().cloned());
             let before = holds.len();
             holds.extend(apart(&there));
+            // One that names nothing else says something of two that are there,
+            // though a gather shows one of them too.
+            let within = |at: &&usize| self.read[**at].iter().all(|name| there.contains(name));
+            holds.extend(all.iter().filter(within));
             if holds.len() == before {
                 break;
             }

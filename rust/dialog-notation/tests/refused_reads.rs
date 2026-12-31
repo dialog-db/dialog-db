@@ -189,7 +189,8 @@ fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Resul
         ],
         &[
             "(?p :w/ns* ?x-each) (?x = (max ?x-each))",
-            "(?q :w/fs* ?x-each) (?x = (min ?x-each))",
+            "(?q :w/fs* ?y-each) (?y = (min ?y-each))",
+            "(?x = ?y)",
             "(?q :w/i (option ?x))",
         ],
         &[

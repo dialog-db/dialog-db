@@ -34,7 +34,7 @@ const FACTS: &str = r#"
 /// What makes a number, into `%`.
 const MADE: [(&str, &[&str]); 3] = [
     ("count", &["(?c :c/s* ?each)", "(% = (count ?each))"]),
-    ("greatest", &["(?c :c/m* (max %))"]),
+    ("greatest", &["(?c :c/m* ?each)", "(% = (max ?each))"]),
     ("length", &["(?c :c/x ?w)", "(?w text-length %)"]),
 ];
 

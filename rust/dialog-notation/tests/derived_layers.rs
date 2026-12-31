@@ -349,14 +349,8 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             "(?x :o/reach* ?v :in _)".to_string(),
             "1-2 1-3 1-7 2-3 2-7 3-7 3-8",
         ),
-        (
-            "(?x :o/reach* ?v-each) (?v = (max ?v-each))".to_string(),
-            "1-7 2-7 3-7",
-        ),
-        (
-            "(?x :o/reach* ?v-each :in :session) (?v = (max ?v-each))".to_string(),
-            "3-8",
-        ),
+        ("(?x :o/reach* (max ?v))".to_string(), "1-7 2-7 3-7"),
+        ("(?x :o/reach* (max ?v) :in :session)".to_string(), "3-8"),
         (format!("({claim} :is ?v :deduced false}})"), "3-8"),
         (format!("({claim} :is _ :deduced ?v}})"), "3-false"),
     ];
@@ -372,9 +366,14 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             true => "boolean",
             false => "entity",
         };
+        // A rule names what a select elects in its first fact.
+        let named = match read.contains("(max ?v)") {
+            true => read.replace("(max ?v)", "?each") + " (?v = (max ?each))",
+            false => read.clone(),
+        };
         definitions += &format!(
             "(concept :o/out{at} :the app.o/out{at} :as {kind})
-             (rule (deduce (?x :o/out{at}* ?v)) {read})\n"
+             (rule (deduce (?x :o/out{at}* ?v)) {named})\n"
         );
         selects.push(format!("(select (?x :o/out{at}* ?v))"));
         asked.push((read, expected, true));

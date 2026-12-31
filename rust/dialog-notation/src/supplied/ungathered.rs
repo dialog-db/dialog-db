@@ -40,8 +40,11 @@ use super::stored::bare_word;
 /// The word of a gather that gives the one row there is.
 const FIRST: &str = "first";
 
+/// The words of a gather that gives one of what it finds.
+const ELECTS: [&str; 2] = ["max", "min"];
+
 /// The words of a gather that a condition says too.
-const COUNTED: [&str; 2] = ["count", "distinct"];
+const COUNTED: [&str; 4] = ["count", "distinct", "max", "min"];
 
 /// A gather, with the gathers its conditions hold.
 #[derive(Clone)]
@@ -106,8 +109,8 @@ impl Gather {
 /// What the form is for.
 #[derive(Clone, Copy, PartialEq)]
 enum To {
-    /// To be read by a person: a count among the conditions is said of the fact
-    /// it counts, `(?b :board/score* (count ?n))`.
+    /// To be read by a person: a count among the conditions is named beside
+    /// what it counts, `(?b :board/score* ?s) (?n = (count ?s))`.
     Show,
     /// To be compiled as it is: such a count is read of the rule that folds it,
     /// which the form holds, as the notation compiles one.
@@ -343,7 +346,8 @@ fn read(form: &Syntax) -> Option<Gather> {
     else {
         return None;
     };
-    if !["count", "distinct", LIST, FIRST].contains(&word.as_str()) {
+    let word = word.as_str();
+    if !COUNTED.contains(&word) && ![LIST, FIRST].contains(&word) {
         return None;
     }
     let part = |name: &str| {
@@ -356,7 +360,7 @@ fn read(form: &Syntax) -> Option<Gather> {
     };
     let (when, within) = split(members(part("when")?)?);
     Some(Gather {
-        word: word.clone(),
+        word: word.to_string(),
         is: part("of")?.clone(),
         of: names("per"),
         by: names("order"),
@@ -494,7 +498,9 @@ impl Writing {
         let mut folds = Vec::new();
         for (at, gather) in gathers.iter().enumerate() {
             let written = writes && concluded.contains(&gather.gives);
-            let premise = read.contains(&gather.gives) || written;
+            // In a head it would pick the whole record, `{:m (min ?a)}`.
+            let elects = ELECTS.contains(&gather.word.as_str());
+            let premise = read.contains(&gather.gives) || written || elects;
             let said = match (premise, to) {
                 (false, _) => None,
                 (true, To::Show) => folded(gather),
@@ -1049,7 +1055,9 @@ fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Syntax, Vec<Syntax>)> {
     let elsewhere = |form: &&Syntax| !gather.when.contains(form);
     let bound = all.iter().filter(elsewhere).flat_map(variables);
     let mut read = Vec::new();
-    if bound.into_iter().any(|name| name == *of) {
+    // There is no greatest and no least of nothing.
+    let elects = ELECTS.contains(&gather.word.as_str());
+    if !elects && bound.into_iter().any(|name| name == *of) {
         let made = |part: &str| Syntax::Variable(tagged(&gather.gives, part));
         read.push(fact(&the, apply("option", vec![made("held")])));
         let none = match gather.word.as_str() {

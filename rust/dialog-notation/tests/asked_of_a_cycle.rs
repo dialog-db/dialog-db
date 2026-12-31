@@ -106,16 +106,14 @@ const HOPS: [&str; 2] = ["(n:1 :o/reach* n:2)", "(n:2 :o/reach* n:3)"];
 const PATHS: [&str; 3] = [HOPS[0], "(n:1 :o/reach* n:3)", HOPS[1]];
 
 /// The members that ask of a relation, `reach` or `via`, what the rows of
-/// a cycle do not keep: one value by an order, or whether it was deduced. A cause is not spelled in the notation. `claim-one` never failed
+/// a cycle do not keep: whether it was deduced. One value by an order is a gather
+/// of the rule's own, set aside as an absence test is. A cause is not spelled in the notation. `claim-one` never failed
 /// a read: it is set aside as an absence test is, and its refusal is one with
 /// theirs (#1563).
 fn asking(relation: &str) -> Vec<String> {
-    vec![
-        format!("(?x :d/link* ?y) (?y :o/{relation}* ?v-each) (?v = (max ?v-each))"),
-        format!(
-            "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
-        ),
-    ]
+    vec![format!(
+        "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
+    )]
 }
 
 /// Each asking member is refused in the rule that closes its own cycle, and

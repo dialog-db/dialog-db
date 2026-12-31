@@ -108,8 +108,12 @@ fn rule(draw: &mut Draw) -> String {
     let (fact, of, is) = (draw.one(&FACTS), draw.one(&DERIVED), draw.one(&DERIVED));
     // One value a subject, where the relation holds one.
     let z = match head {
-        ":r/c" => "(max ?z)",
+        ":r/c" => "?each",
         _ => "?z",
+    };
+    let greatest = match head {
+        ":r/c" => " (?z = (max ?each))",
+        _ => "",
     };
     let body = match draw.below(7) {
         0 | 1 => format!("(?x :e/up* {z}{fact})"),
@@ -119,7 +123,7 @@ fn rule(draw: &mut Draw) -> String {
         5 => format!("(?x {one} {z}{of})"),
         _ => format!(r#"(?x {one} {z}{of}) (unless (?x :e/off* "off"{fact}))"#),
     };
-    format!("(rule (deduce (?x {head} ?z)) {body})")
+    format!("(rule (deduce (?x {head} ?z)) {body}{greatest})")
 }
 
 /// A rule of a recursion through two relations that may conclude in a layer,
@@ -322,7 +326,7 @@ async fn it_answers_as_a_query_asked_anew_whatever_layer_each_premise_reads() ->
             }
         }
         electing += (rules.iter())
-            .filter(|rule| rule.contains("(max ?z)"))
+            .filter(|rule| rule.contains("(max ?each)"))
             .count();
         moved += space
             .follows(&rules, &SELECTS, &mut draw, 16, false)

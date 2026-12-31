@@ -600,8 +600,8 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
             "deduce:1:6CbMAGh4uzXXSxSYQNcas4UwU8msETkKZ3qir88MmE2P",
             "deduce:1:6tReXCmEnNXLhcjJMGGznmLU9jrEPzuw6xeLDHNjQHUH",
             "deduce:1:9ihdKRTzNWUnqrsQwaiBXbY2iw3L7CCZr98NDyagsbp2",
+            "deduce:1:BLKTvnBrQwELYaRZmfiCoo2p1fxuH9XiBcNNfhWzDod5",
             "deduce:1:E7B6RbwTED4L5yd12xiVRPyTszosqYpXaKuS6AeRf32X",
-            "deduce:1:E9LDBGCTD69ZvXjZA5dvz7ezrY4nBG8nU3hhXTAQAumY",
             "deduce:1:EVSvFqd8VY84vMWyPvRttbzd53SFmcVejABJvFB5gzEN",
             // Compares with `0.1`, not with the `0.1` a single float holds.
             "deduce:1:GfcFv8FmEppd74DLjXAupffogk7PeouB6YA5s3KUrnXD",
@@ -1753,10 +1753,9 @@ async fn stores_values_of_the_type_written<E: Writer>(
     }
     notebook.submit(&claims).await?;
     let define = |read: &str| {
-        let greatest = if read.ends_with('*') {
-            "(max ?v)"
-        } else {
-            "?v"
+        let greatest = match read.ends_with('*') {
+            true => "?each) (?v = (max ?each)",
+            false => "?v",
         };
         format!(
             "(rule (deduce (?x :k/w* ?v)) (?x :c/{read} ?v))
@@ -1765,10 +1764,9 @@ async fn stores_values_of_the_type_written<E: Writer>(
     };
     // A record of the value itself.
     let direct = |read: &str| {
-        let greatest = if read.ends_with('*') {
-            "(max ?v)"
-        } else {
-            "?v"
+        let greatest = match read.ends_with('*') {
+            true => "?each) (?v = (max ?each)",
+            false => "?v",
         };
         format!(
             "(rule (deduce (?x :k/d* {{:a ?v}})) (?x :c/{read} ?v))

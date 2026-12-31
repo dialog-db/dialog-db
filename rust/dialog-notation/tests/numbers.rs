@@ -127,7 +127,12 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
             "integer",
         ),
         (natural, "(\"2.5\" float-parse ?n)", "natural", "float"),
-        (natural, "(?p :board/int (min ?n))", "natural", "integer"),
+        (
+            natural,
+            "(?p :board/int ?each) (?n = (min ?each))",
+            "natural",
+            "integer",
+        ),
         (
             natural8,
             "(?p :board/score* ?each) (?n = (count ?each))",

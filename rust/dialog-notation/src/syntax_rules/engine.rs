@@ -2869,9 +2869,8 @@ impl Rules {
     /// It is told by where the form comes to stand in the core forms `form`
     /// is, however `form` is spelled. A premise may, in a rule that gathers
     /// nothing in what it concludes: `(count ?n)` there is over every row of
-    /// the premises, and of two rules each would count its own. A premise
-    /// that gathers, `(?t :todo/tag* (count ?n))`, is over its relation
-    /// alone, whatever rule reads it.
+    /// the premises, and of two rules each would count its own. So is
+    /// one a premise names, `(?n = (count ?t))`.
     ///
     /// Of a `select` it is told by where it is written: after the pattern,
     /// or in an `unless` there.

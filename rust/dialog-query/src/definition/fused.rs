@@ -48,8 +48,8 @@ impl<'a> Folded<'a> {
                 greatest,
                 of,
                 by: None,
-                fits: None,
-            } => match greatest {
+                fits,
+            } if fits.iter().all(|fits| typed(when, of, fits)) => match greatest {
                 true => (of, Collection::Max),
                 false => (of, Collection::Min),
             },
@@ -132,6 +132,21 @@ impl Definition {
     }
 }
 
+/// Whether a fact of `when` reads `held` as `fits` types it, so that everything
+/// found for it fits.
+fn typed(when: &[Member], held: &Term, fits: &Shape) -> bool {
+    let (Term::Variable { name, .. }, Shape::Term(Term::Blank { kind: said })) = (held, fits)
+    else {
+        return false;
+    };
+    when.iter().any(|member| {
+        matches!(member, Member::Holds(Premise::Fact(Fact {
+            is: Shape::Term(Term::Variable { name: read, kind }),
+            ..
+        })) if read == name && kind == said)
+    })
+}
+
 /// Adds every name in `when` to `into`.
 fn named(when: &[Member], into: &mut BTreeSet<String>) {
     let mut when = when.to_vec();
@@ -180,7 +195,8 @@ fn gather(
             // What says the value of a group of none is gone from before it.
             at = place;
             // What it gives has no type in the gather. A count is a natural
-            // number, and any other type said of it is a condition.
+            // number, the greatest is of the type of what is gathered, and any
+            // other type said of it is a condition.
             let kind = match &gives {
                 Term::Variable { kind, .. } => kind.clone(),
                 _ => None,
@@ -205,7 +221,8 @@ fn gather(
                 }
             };
             let natural = matches!(&kind, Some(Kind::Type(word)) if word.value_type() == ValueType::UnsignedInt);
-            if kind.is_some() && (folded.into != Collection::Count || !natural) {
+            let elects = matches!(folded.into, Collection::Max | Collection::Min);
+            if kind.is_some() && !elects && (folded.into != Collection::Count || !natural) {
                 let mut typed = gives.clone();
                 if let Term::Variable { kind: said, .. } = &mut typed {
                     *said = kind;

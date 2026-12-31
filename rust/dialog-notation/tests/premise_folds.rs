@@ -1058,7 +1058,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
         ),
         (
             "(select (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
-            |error| matches!(error, Error::Unsupported(message) if message.contains("`(?n :nb/block* {?k ?each}) (?c = (count ?each))`")),
+            |error| matches!(error, Error::Refused(message) if message.contains("(count ?c) is not a term")),
         ),
         (
             "(select (_ :board/score* (count ?n)))",
@@ -1066,7 +1066,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
         ),
         (
             "(select (?b :board/name ?m) (?b :board/score* (count 2)))",
-            |error| matches!(error, Error::Refused(message) if message.contains("name what is gathered, `(?n = (count ?each))`")),
+            |error| matches!(error, Error::Refused(message) if message.contains("(count 2) is not a term")),
         ),
     ];
     for (select, expected) in cases {

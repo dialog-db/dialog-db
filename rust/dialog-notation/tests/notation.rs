@@ -1627,7 +1627,7 @@ async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> 
                 .as_ref()
                 .map_err(|error| error.downcast_ref::<Error>()),
             Err(Some(Error::Mistyped(mistyped)))
-                if mistyped.variable == "?s" && mistyped.declared == "text"
+                if mistyped.variable == "?s-each" && mistyped.declared == "text"
         ),
         "{refused:?}"
     );
@@ -1944,7 +1944,7 @@ async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
             ),
             format!(
                 "(concept :m/card :the demo.m/card :as {{:v any}})
-                     (rule (deduce (?t :m/card {{:v ?x}})) (?t :{name} (min ?x)))"
+                     (rule (deduce (?t :m/card {{:v ?x}})) (?t :{name} ?each) (?x = (min ?each)))"
             ),
             format!("(assert (x:1 :{name} \"a\"))"),
             format!("(select (?t :{name} ?x))"),

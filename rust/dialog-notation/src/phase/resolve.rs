@@ -584,6 +584,12 @@ fn written_misfits(
     for (members, retracted) in [(&core.assert, false), (&core.retract, true)] {
         for member in members {
             let one = claimed_writes(std::slice::from_ref(member), relations);
+            // Only a deduction gathers. What else does is refused for that, and
+            // no concept is a cure for it.
+            let gathers = |write: &ClaimedWrite| !gathered(&write.value, write.claim).is_empty();
+            if core.kind != Kind::Deduce && one.iter().any(gathers) {
+                continue;
+            }
             let misfit = match retracted {
                 // What is retracted is typed by no guard, so it is judged as
                 // written.
@@ -1663,12 +1669,8 @@ fn mispicked(
 /// `(distinct ?v)`, where its claim takes no number or no set: every one is
 /// dropped, so the rule would conclude nothing.
 fn misgathered(write: &str, value: &Syntax, claim: &Claim) -> Option<Error> {
-    let mut found = Vec::new();
-    typed_parts(value, &claim.value, &mut found);
-    found.into_iter().find_map(|(written, declared)| {
-        let word = crate::view::shape::spread::Gather::written(written)
-            .and_then(|gather| crate::view::shape::spread::Gather::of(&gather))?
-            .word();
+    let mut gathered = gathered(value, claim).into_iter();
+    gathered.find_map(|(written, word, declared)| {
         let (bound, given) = match word {
             "count" => (
                 "natural",
@@ -1692,6 +1694,19 @@ fn misgathered(write: &str, value: &Syntax, claim: &Claim) -> Option<Error> {
         };
         (!holds).then(|| Error::Mistyped(Box::new(misfit())))
     })
+}
+
+/// What `value` gathers, `(count ?v)`, with the word that says how and the type
+/// `claim` gives it.
+fn gathered<'a>(value: &'a Syntax, claim: &'a Claim) -> Vec<(&'a Syntax, &'static str, Type)> {
+    let mut found = Vec::new();
+    typed_parts(value, &claim.value, &mut found);
+    let each = found.into_iter().filter_map(|(written, declared)| {
+        let gather = crate::view::shape::spread::Gather::written(written)?;
+        let word = crate::view::shape::spread::Gather::of(&gather)?.word();
+        Some((written, word, declared))
+    });
+    each.collect()
 }
 
 /// The claim the fact `premise` fits, where it fits one.
@@ -5997,7 +6012,13 @@ fn meet_values(a: u8, b: u8) -> Option<u8> {
 
 /// `premise` with a `_` where its author wrote one: what a select asks for
 /// first has its blanks named, so that a row can say what they are.
+///
+/// The read of what a gather gives is `(?n = (max …))`, whose relation no
+/// author names.
 fn blanks(premise: &Syntax) -> Syntax {
+    if let Some(gather) = super::fold::told_of(premise) {
+        return gather;
+    }
     let mut names = Vec::new();
     premise.variables(&mut names);
     let named = names

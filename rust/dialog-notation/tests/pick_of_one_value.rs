@@ -1,5 +1,5 @@
-//! A premise that elects, `(max ?v)` or `(min ?v)`, of a relation whose
-//! name has no star is refused where it is written: a subject holds one
+//! A select whose first fact elects, `(max ?v)` or `(min ?v)`, of a relation
+//! whose name has no star is refused where it is written: a subject holds one
 //! value of it, so there is nothing to elect among, and the election
 //! counted a value that a concurrent write lost (#1511).
 
@@ -31,7 +31,6 @@ const CLAIMS: &str = "(concept :k/r :the mx.k/r :as integer)
 /// `?v` of `?x`.
 fn forms(premise: &str) -> Vec<String> {
     vec![
-        format!("(select {premise})"),
         format!("(rule (deduce (?x :o/m* ?v)) {premise})"),
         format!(
             "(concept :o/held :the mx.o/held :as {{:v integer}})
@@ -39,12 +38,12 @@ fn forms(premise: &str) -> Vec<String> {
         ),
         format!(
             "(concept :o/held :the mx.o/held :as {{:v any}})
-                 (rule (deduce (?x :o/held {{:v (max ?v)}})) {premise})"
+                 (rule (deduce (?x :o/held {{:v ?v}})) (?x :k/s* _) {premise})"
         ),
         format!("(rule (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
-        format!("(rule (deduce (?x :o/m* ?v)) (?x :k/s* ?v) (unless {premise}))"),
-        format!("(select (?x :k/s* ?v) (unless {premise}))"),
+        format!("(rule (deduce (?x :o/m* ?v)) {premise} (unless (?x :k/r ?v)))"),
+        format!("(select (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"),
     ]
 }
 
@@ -71,20 +70,19 @@ fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
 }
 
 #[dialog_common::test]
-fn it_refuses_a_pick_of_a_relation_of_one_value_in_every_form() -> Result<()> {
+fn it_refuses_a_pick_of_a_relation_of_one_value() -> Result<()> {
     for word in ["max", "min"] {
         for layer in ["", " :in ?layer", " :in :session", " :in _"] {
-            for document in forms(&format!("(?x :k/r ({word} ?v){layer})")) {
-                let (errors, kept) = checked(&document)?;
-                assert!(
-                    matches!(
-                        errors.as_slice(),
-                        [Error::ElectsOne(_, relation, by)] if relation == ":k/r" && by == word
-                    ),
-                    "{document}: {errors:?}"
-                );
-                assert!(!kept, "{document}");
-            }
+            let document = format!("(select (?x :k/r ({word} ?v){layer}))");
+            let (errors, kept) = checked(&document)?;
+            assert!(
+                matches!(
+                    errors.as_slice(),
+                    [Error::ElectsOne(_, relation, by)] if relation == ":k/r" && by == word
+                ),
+                "{document}: {errors:?}"
+            );
+            assert!(!kept, "{document}");
         }
     }
     Ok(())
@@ -96,8 +94,8 @@ fn it_refuses_a_pick_of_a_relation_of_one_value_in_every_form() -> Result<()> {
 fn it_takes_a_pick_that_has_several_values_in_every_form() -> Result<()> {
     for word in ["max", "min"] {
         for premise in [
-            format!("(?x :k/s* ({word} ?v))"),
-            format!("(?x :k/s* ({word} ?v) :in _)"),
+            format!("(?x :k/s* ?each) (?v = ({word} ?each))"),
+            format!("(?x :k/s* ?each :in _) (?v = ({word} ?each))"),
         ] {
             for document in forms(&premise) {
                 let (errors, kept) = checked(&document)?;

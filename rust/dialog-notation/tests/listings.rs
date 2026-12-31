@@ -1031,7 +1031,6 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
         "(?t :c/any ?v)",
         "(?t :c/r {:m ?v})",
         "(?t :c/any ?w) (?v = ?w)",
-        "(?t :c/many* ?v-each) (?v = (max ?v-each))",
     ] {
         for write in [
             "(rule (?t :c/label! ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
@@ -1064,10 +1063,6 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
                     matches!(stored.as_slice(), [row] if row.contains("x:2") && row.contains(":done")),
                     "{program}: {stored:?}"
                 );
-            }
-            // A fold's output is read by no premise beside it.
-            if read.contains("max") {
-                continue;
             }
             for beside in ["(?t :c/done ?v)", "(?v = :done)"] {
                 let program = write.replace("READ", &format!("{read} {beside}"));

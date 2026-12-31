@@ -426,7 +426,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
     for premise in [
         "(?p :post/tag* (WORD ?n))",
         "(?p :post/entry* {_ (WORD ?n)})",
-        "(unless (?p :post/tag* (WORD ?n)))",
+        "(?p :post/mark ?n) (unless (?p :post/mark* (WORD ?n)))",
     ] {
         let unknown = refused(premise, "boo")?;
         assert!(

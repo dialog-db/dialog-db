@@ -576,8 +576,8 @@ pub struct Query {
     /// The rule deriving the report, when the premises are more than
     /// one read. It is laid over the branch for this query alone.
     pub rule: Option<DeductiveRule>,
-    /// The rules of the folds the premises read in an aggregator's
-    /// place, `(?b :board/score* (count ?n))` (`crate::phase::fold`):
+    /// The rules of the folds the premises name, `(?b :board/score* ?s)
+    /// (?n = (count ?s))` (`crate::phase::fold`):
     /// laid over the branch for this query alone, as [`rule`](Self::rule)
     /// is.
     pub laid: Vec<DeductiveRule>,

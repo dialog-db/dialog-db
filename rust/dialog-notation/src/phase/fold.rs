@@ -26,7 +26,9 @@
 mod named;
 
 use named::said as said_as;
-pub(crate) use named::{as_authored, as_lowered, as_stored, binds, misspelled, names_a_gather};
+pub(crate) use named::{
+    as_authored, as_lowered, as_stored, binds, misspelled, names_a_gather, told_of,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -200,6 +202,12 @@ pub(crate) fn is_short(name: &str) -> bool {
                     "count" | "distinct" | "max" | "min"
                 )
         })
+}
+
+/// How a relation of that name gathers, `max` of `fold-<hash>/max`.
+fn folded_word(name: &str) -> Option<&str> {
+    let (_, word) = name.split_once('/').filter(|_| is_short(name))?;
+    Some(word.trim_end_matches('*'))
 }
 
 /// `tree` with `from` read as `to` in each name it holds: the domain of a
