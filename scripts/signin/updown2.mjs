@@ -1,0 +1,4 @@
+import { device, text } from './dev2.mjs'; import { rmSync, writeFileSync } from 'node:fs'; const base = 'http://localhost:8100'; const d = await device(process.argv[2]); const { page } = d; const h = async () => { const s = await page.evaluate(async () => (await (await fetch('/api/health')).json()).worker).catch(String); return `${s} | ${(await text(page)).slice(-160)}`; };
+writeFileSync(process.env.T + '/down', ''); await page.goto(base); await page.waitForTimeout(9000); console.log('down:', await h()); rmSync(process.env.T + '/down');
+for (let i = 1; i < 4; i++) { const b = page.getByRole('button', { name: /try again/i }).locator('visible=true'); if (await b.count()) { await b.first().click(); await page.waitForTimeout(12000); console.log('try again', i, await h()); } }
+for (let i = 1; i < 4; i++) { await page.reload(); await page.waitForTimeout(12000); console.log('reload', i, await h()); } await d.close();

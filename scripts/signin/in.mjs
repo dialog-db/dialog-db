@@ -1,0 +1,5 @@
+// in.mjs NAME SECS [press]: a device signs in, typing as a person does
+import { device, watch } from './dev2.mjs'; const base = 'http://localhost:8100'; const [name, secs = 40] = process.argv.slice(2); const d = await device(name); const { page } = d; const g = page.frameLocator('tonk-site > iframe');
+page.on('console', (m) => { const s = m.text(); if (/fail|error|refus|trial|earlier|convert|moved/i.test(s) && !/integrity|font|decode|OTS|library asset/.test(s)) console.log('  LOG', s.slice(0, 260)); });
+await page.goto(base); await g.locator('hub-bar:defined [data-account-trigger][href="/account"]').waitFor({ timeout: 90000 }); await g.locator('[data-account-trigger]').click();
+const f = page.locator('#tonk-register-email'); await f.waitFor({ timeout: 30000 }); await f.click(); await page.keyboard.type('e2e-both@hosted-agent.test', { delay: 40 }); const act = page.locator('#tonk-register-action:not([hidden]):not([disabled])'); await act.waitFor({ timeout: 30000 }); console.log('button:', await act.textContent(), Date.now()); await act.click(); await watch(page, `${name}-signed`, +secs); await d.close();

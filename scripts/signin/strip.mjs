@@ -1,0 +1,4 @@
+import { device } from './dev2.mjs'; const base = 'http://localhost:8100'; const [name, n = 4] = process.argv.slice(2); const d = await device(name); const { page } = d;
+for (let i = 0; i < +n; i++) { const t0 = Date.now(); await page.goto(base); let at = null; while (Date.now() - t0 < 20000 && at === null) { if (await page.locator('[data-update-sign-out]').isVisible().catch(() => false)) at = Date.now() - t0; await page.waitForTimeout(100); }
+ console.log(i, 'strip at', at, (await page.evaluate(async () => { const a = await (await fetch('/api/account')).json(); const j = await (await fetch('/api/health')).json(); return JSON.stringify({ s: a.status, h: a.accountState, w: j.worker, l: (j.log ?? []).filter((l) => /account|earlier|trial/i.test(l.message)).slice(-6).map((l) => l.message.slice(0, 200)) }); }))); }
+await d.close();

@@ -1,0 +1,8 @@
+// mk.mjs NAME SPACE [out]: makes a space by the Hub's own button, typed
+import { device, watch } from './dev2.mjs'; const base = 'http://localhost:8100'; const [name, space, out] = process.argv.slice(2); const d = await device(name); const { page } = d;
+page.on('console', (m) => { const s = m.text(); if (/fail|error|refus|trial|earlier|convert/i.test(s) && !/integrity|font|decode|OTS|library asset/.test(s)) console.log('  LOG', s.slice(0, 300)); });
+await page.goto(base); await page.waitForTimeout(7000);
+const g = page.frameLocator('tonk-site > iframe'); for (const c of ['help-body', 'help-without']) { const l = g.locator(`[aria-controls="${c}"]`).first(); if (await l.isVisible().catch(() => false)) { await l.click(); await page.waitForTimeout(600); } } let hit; for (const fr of page.frames()) { const l = fr.locator('[data-start-create], button:has-text("new space")').locator('visible=true'); if (await l.count().catch(() => 0)) { hit = l.first(); break; } }
+console.log('button', !!hit); await hit.click(); await page.waitForTimeout(1500); await page.keyboard.type(space, { delay: 40 }); await page.keyboard.press('Enter'); await watch(page, `${name}-${space}`, 14); await page.goto(base); console.log('-- home'); await watch(page, `${name}-home`, 9);
+if (out) { const b = page.locator('[data-update-sign-out]'); console.log('strip', await b.isVisible()); await b.click(); await watch(page, `${name}-out`, 14); }
+console.log((await page.evaluate(async () => { const j = await (await fetch('/api/health')).json(); return JSON.stringify({ w: j.worker, e: j.error, l: (j.log ?? []).filter((l) => /fail|error|refus|earlier|trial/i.test(l.message)).slice(-8).map((l) => l.message.slice(0, 220)) }); }))); await d.close();
