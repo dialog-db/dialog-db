@@ -2234,6 +2234,9 @@ pub struct Relations {
     /// [`derived`](Self::derived), as
     /// [`fresh_definitions`](Self::fresh_definitions) is of the definitions.
     fresh_derived: Uncompared<Vec<(usize, Derivation)>>,
+    /// What each view known by what a branch holds reads
+    /// ([`draw`](Self::draw)): what one of a document may come to read by it.
+    drawn: Uncompared<BTreeMap<String, BTreeSet<String>>>,
     /// The claims of a select's head fold the document last read
     /// declared, by name, with the fold's domain they are answered by:
     /// forgotten when the next document begins, so a session declares
@@ -2937,6 +2940,47 @@ impl Relations {
     pub(crate) fn viewed(&self, attribute: &str) -> Option<String> {
         let derived = self.derived.get(attribute)?;
         derived.view.then(|| format!(":{}", derived.name))
+    }
+
+    /// Whether what derives into `from` comes to read `to`, itself or through
+    /// what derives into the relations it reads, or `from` is `to`. A relation
+    /// is read as the document being read defines it, else as its view the
+    /// branch holds is, else as those before it do.
+    pub(crate) fn reads(&self, from: &str, to: &str) -> bool {
+        let named = |read: &String| {
+            let claims = self.claims(read.trim_start_matches(':'));
+            claims.iter().map(|claim| claim.the.clone())
+        };
+        let mut open = vec![from.to_string()];
+        let mut seen = BTreeSet::new();
+        while let Some(attribute) = open.pop() {
+            if attribute == to {
+                return true;
+            }
+            let mut fresh = (self.fresh_derived.iter())
+                .filter(|(_, derivation)| derivation.attribute == attribute)
+                .peekable();
+            if !seen.insert(attribute.clone()) {
+                continue;
+            }
+            if fresh.peek().is_some() {
+                open.extend(
+                    fresh.flat_map(|(_, derivation)| derivation.reads.iter().flat_map(named)),
+                );
+            } else if let Some(reads) = self.drawn.get(&attribute) {
+                open.extend(reads.iter().cloned());
+            } else if let Some(derived) = self.derived.get(&attribute) {
+                open.extend(derived.reads.iter().flat_map(named));
+            }
+        }
+        false
+    }
+
+    /// Know `drawn`, the views a branch holds and the relations each reads,
+    /// for the document being read.
+    #[cfg(feature = "repository")]
+    pub(crate) fn draw(&mut self, drawn: BTreeMap<String, BTreeSet<String>>) {
+        self.drawn.0 = drawn;
     }
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
