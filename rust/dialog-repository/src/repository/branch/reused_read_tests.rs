@@ -13,14 +13,15 @@ use std::slice::from_ref;
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
-use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_query::concept::query::growth::Limits;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptConclusion, ConceptQuery, Parameters, Term};
 use serde_json::{Value as Json, json};
 
-use crate::helpers::test_repo;
+use super::cold_lookup_tests::{entity, fact, replica_of};
+use crate::helpers::{Order, test_repo};
 use crate::{LayerDeclaration, LayerType};
 
 /// A premise: a relation, the variable of its subject, and its value, which is
@@ -337,6 +338,80 @@ async fn it_answers_by_the_facts_there_are_with_no_room_to_keep_what_it_read() -
     .set();
     for (name, rules) in recursions() {
         follows(name, &rules).await?;
+    }
+    Ok(())
+}
+
+/// How many things there are.
+const MANY: usize = 20_000;
+
+/// What a replica that holds none of the tree waits for, one round trip after
+/// another, to go on from `begun` of [`MANY`] things to the one of `few` of the
+/// kind that each is linked with: `from` it to that, or from that to it.
+async fn trips(from: bool, few: usize, begun: usize) -> Result<usize> {
+    let (this, link) = if from { ("y", "?z") } else { ("z", "?y") };
+    let rules: [Rule; 2] = [
+        ("way/on", vec![("thing/begun", "a", "?z")], vec![]),
+        (
+            "way/on",
+            vec![
+                ("way/on", "a", "?y"),
+                ("thing/up", this, link),
+                ("thing/kind", "z", "open"),
+            ],
+            vec![],
+        ),
+    ];
+    let mut held = Changes::new();
+    for rule in &rules {
+        stated(rule)?.compile()?.assert(&mut held);
+    }
+    let hub = |at: usize| format!("hub:{at}");
+    let mut facts = Vec::new();
+    for at in 0..MANY {
+        let (thing, hub) = (entity(at), hub(at % few));
+        let (of, is) = if from { (thing, hub) } else { (hub, thing) };
+        facts.push(fact("thing/up", &of, Value::Entity(is.parse()?))?);
+    }
+    for at in 0..begun {
+        let on = Value::Entity(entity(at * 61).parse()?);
+        facts.push(fact("thing/begun", &format!("begun:{at}"), on)?);
+    }
+    for at in 0..few {
+        facts.push(fact("thing/kind", &hub(at), Value::String("open".into()))?);
+    }
+    let facts = facts.into_iter().collect::<Changes>();
+    let (env, branch) = replica_of(&Seed::new(2630), async |upstream, operator| {
+        let written = upstream.transaction().integrate(held).integrate(facts);
+        written.commit().publish().perform(operator).await?;
+        Ok(())
+    })
+    .await?;
+    let source = branch.query();
+    let read = source.select(every()?).perform(&env).try_vec();
+    let (rows, trips) = env.rounds(Order::Together, read).await;
+    assert_eq!(rows?.len(), 2 * begun, "each begun, and what it leads to");
+    Ok(trips.len())
+}
+
+/// What is kept is read for no row in particular, and so may lie in blocks the
+/// plan does not read for any: all that lead to a thing, where a row asks for
+/// one. It is read only where the replica holds it, and a cold read waits for
+/// no more round trips than when each row was read by itself: where many link
+/// to few of the kind, and where few rows go on from there.
+#[dialog_common::test]
+async fn it_waits_for_no_block_that_the_rows_do_not_ask_for() -> Result<()> {
+    for (from, few, begun, most) in [
+        (true, 60, 300, 26),
+        (true, 1_000, 2, 0),
+        (false, 60, 300, 37),
+        (false, 1_000, 2, 0),
+    ] {
+        let trips = trips(from, few, begun).await?;
+        assert!(
+            trips <= most,
+            "{trips} for {begun} to {few}, from them: {from}"
+        );
     }
     Ok(())
 }

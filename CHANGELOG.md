@@ -73,8 +73,9 @@ took over a second in an unoptimised build, and now takes some hundredths of one
 What this changes for you:
 
 - Such a read takes time in line with what it finds. Its answers are the same,
-  and it takes no more round trips; where it asked for the same blocks in many
-  small steps it takes fewer.
+  and it takes no more round trips: a replica reads anew, for each row, what it
+  does not hold yet. Where it asked for the same blocks in many small steps it
+  takes fewer.
 - A live query over such a rule is as much faster when it starts. A change that
   reaches a few rows still reads the things of the kind once or more: some
   15 ms with 1,200 of them.
