@@ -404,7 +404,6 @@ impl DeductiveRule {
             return Ok(None);
         };
         if !self.splits_by_renaming()
-            || !analysis.shaped
             || analysis.unheld.is_some()
             || field.is_optional()
             || !field.descriptor().among().is_empty()

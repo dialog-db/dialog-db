@@ -300,6 +300,7 @@ impl AnalyzedRule {
     /// where both are this rule's with the variables renamed, all at once, as
     /// `names` says: what analyzing it anew would find. The types and the
     /// dependencies of a body say nothing of what its variables are called.
+    /// `conclusion` is the head, whose operands the variables are named by.
     pub(crate) fn respelled(
         &self,
         conclusion: ConceptDescriptor,
@@ -315,7 +316,7 @@ impl AnalyzedRule {
             authored: None,
             canonical: None,
             writes: None,
-            shaped: self.shaped,
+            shaped: true,
             unheld: None,
             several: None,
         }
