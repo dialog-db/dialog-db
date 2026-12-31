@@ -1,0 +1,42 @@
+From 9c17d7ee0d11fa805ec5985f7dfebf921eb48030 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 08:05:38 +0000
+Subject: [PATCH] test(reactor): a save names the missing block, whichever read
+ of the move meets it
+
+The move reads the branch several times, and which of its reads meets the
+missing block first is up to the shape of the tree, which differs with each
+run's keys. The first gives the store's error and the later ones the move's.
+Both say which block, and nothing treats them differently.
+---
+ rust/dialog-reactor/src/branch/reference.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index c5a9bb8e..34857dc1 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -657,14 +657,19 @@ mod tests {
+             let Err(error) = refused else {
+                 panic!("a save waits for the move");
+             };
+-            // The block that is missing, and not that a move is due.
++            // The block that is missing, and not that a move is due. Which of
++            // the move's reads meets it first, and so names it, is up to the
++            // shape of the tree.
+             assert!(
+                 matches!(
+                     error,
+                     crate::ReactorError::Commit(dialog_repository::CommitError::Fact(_))
++                        | crate::ReactorError::Upgrade { .. }
+                 ),
+                 "{error:?}"
+             );
++            let says = error.to_string();
++            assert!(says.contains("Block not found in storage"), "{says}");
+         }
+ 
+         assert_eq!(state().acquire(&peer).await?.handle().revision(), head);
+-- 
+2.43.0
+
