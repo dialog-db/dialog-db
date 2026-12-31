@@ -316,10 +316,10 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// Two replicas move one todo from its key to two different keys at
 /// once, as two people raising and lowering one layer do; once each has
 /// the other's, the todo is under two keys of the list. The subscription
-/// keeps working on both: the todo is one row, standing at its least key,
-/// the same on both replicas.
+/// keeps working on both: the todo is a row at each of its keys, the same on
+/// both replicas.
 #[dialog_common::test]
-async fn it_stands_a_member_under_two_keys_at_its_least() -> Result<()> {
+async fn it_stands_a_member_at_each_of_two_keys() -> Result<()> {
     let mut opened = Notebook::open_branches(&["here", "there"])
         .await?
         .into_iter();
@@ -354,8 +354,8 @@ async fn it_stands_a_member_under_two_keys_at_its_least() -> Result<()> {
     let (on_here, on_there) = (folded(&here).await?, folded(&there).await?);
     assert_eq!(on_here, on_there, "one value on both replicas");
     assert_eq!(
-        on_here, r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"}]}"#,
-        "Milk once, at its least key, \"a\", before Eggs at \"c\""
+        on_here, r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"} {:title "Milk"}]}"#,
+        "Milk at \"a\" and at \"d\", and Eggs at \"c\" between them"
     );
     Ok(())
 }
@@ -416,12 +416,12 @@ impl Keyed {
     }
 }
 
-/// An entity under two keys shows the least of them, in a set as in a keyed
-/// list and in a row inside another, whichever was written first and on both
+/// An entity under two keys shows the least of them in a set and in a row
+/// inside another, and a keyed list has it at each, whichever was written first and on both
 /// of two replicas that wrote one each; and the least of what is left when
 /// that one goes. In a set it was the greatest (#1561).
 #[dialog_common::test]
-async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
+async fn it_shows_the_least_key_of_a_member_under_two_in_a_set() -> Result<()> {
     let set = "... (distinct {:of ?t :key ?k})]})) (?l :list/item {?k ?t}";
     let keyed = "... {?k {:of ?t :key ?k}}]})) (?l :list/item {?k ?t}";
     let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]}))
@@ -458,7 +458,13 @@ async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
             let replica = if at < 3 { &here } else { &there };
             let shown = view.shown(replica).await?;
             assert!(shown.contains(r#":key "a""#), "{}: {shown}", view.view);
-            assert!(!shown.contains(r#":key "b""#), "{}: {shown}", view.view);
+            let twice = view.view == keyed;
+            assert_eq!(
+                shown.contains(r#":key "b""#),
+                twice,
+                "{}: {shown}",
+                view.view
+            );
         }
         here.submit(r#"(retract (list:1 :list/item {"a" todo:1}))"#)
             .await?;
@@ -470,10 +476,10 @@ async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
     Ok(())
 }
 
-/// One value stored under two keys of one collection by one writer is
-/// one row too, at its least key.
+/// One value stored under two keys of one collection by one writer is a row
+/// at each of them too.
 #[dialog_common::test]
-async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> {
+async fn it_stands_a_member_written_under_two_keys_at_each() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(LISTED).await?;
     notebook
@@ -488,7 +494,7 @@ async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> 
         .await?;
     assert_eq!(
         folded(&notebook).await?,
-        r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"}]}"#
+        r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"} {:title "Milk"}]}"#
     );
     Ok(())
 }

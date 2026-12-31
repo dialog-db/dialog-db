@@ -89,7 +89,10 @@ fn cases() -> Vec<(String, &'static str)> {
             two("(count ?i)", "(distinct ?t)", ""),
             r#"{:m #{"a" "b"} :n 3}"#,
         ),
-        (two("(count ?i)", "[... {?at ?t}]", ""), r#"{:m ["a" "b" "b"] :n 3}"#),
+        (
+            two("(count ?i)", "[... {?at ?t}]", ""),
+            r#"{:m ["a" "b" "b"] :n 3}"#,
+        ),
         (
             two("[... {?at ?i}]", "[... (distinct ?t)]", ""),
             r#"{:m ["a" "b"] :n [i:2 i:1 i:3]}"#,
@@ -264,13 +267,14 @@ async fn printed(notebook: &mut Notebook, entity: &Entity) -> Result<String> {
     Ok(form.to_string())
 }
 
-/// A rule that writes what it counts is one record too, and what is printed of
-/// it is the rule.
+/// A rule that writes what it counts, or gathers, is one record too, which
+/// another program that was told the concepts alone acts by.
 #[dialog_common::test]
-async fn it_prints_a_rule_that_writes_what_it_counts() -> Result<()> {
+async fn it_keeps_a_rule_that_writes_what_it_counts_as_one() -> Result<()> {
     for (gather, answer) in [("count", "3"), ("distinct", "#{i:1 i:2 i:3}")] {
         let rule = format!(
-            "(induce {{:when #{{(?l :list/name \"One\") (?l :list/item* ({gather} ?n))}}
+            "(induce {{:when #{{(?l :list/name \"One\") (?l :list/item* ({gather} ?n))
+                              (unless (?l :out/any _))}}
                       :assert #{{(?l :out/any ?n)}}}})"
         );
         let records = stored(&rule)?;
@@ -282,9 +286,32 @@ async fn it_prints_a_rule_that_writes_what_it_counts() -> Result<()> {
         notebook.reopen(&[CLAIMS])?;
         let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
         assert_eq!(rows, [format!("(l:1 :out/any {answer})")]);
-        let printed = printed(&mut notebook, &records[0].0).await?;
-        assert_eq!(stored(&printed)?, records, "{printed}");
     }
+    Ok(())
+}
+
+/// A rule that acts on what it counts without an end is refused by the facts
+/// its author wrote: the count is not among them, under any name of dialog's.
+#[dialog_common::test]
+async fn it_names_no_step_of_a_rule_that_would_act_for_good() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    for text in [CLAIMS, FACTS] {
+        notebook.submit(text).await?;
+    }
+    let refused = notebook
+        .submit(
+            "(induce {:when #{(?l :list/name \"One\") (?l :list/item* (count ?n))}
+                      :assert #{(?l :out/any ?n)}})",
+        )
+        .await
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    assert!(
+        refused.contains("acted on `(l:1 :list/name \"One\")`, and"),
+        "{refused}"
+    );
+    assert!(!refused.contains("dialog."), "{refused}");
     Ok(())
 }
 

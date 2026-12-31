@@ -661,14 +661,14 @@ const BOARDS: &str = r#"
 "#;
 
 /// [`BOARDS`] of `b:1` as the test means it: each row told apart by its
-/// what it shows, an item in the order of its key by the item.
+/// what it shows, an item in the order of its key by the item and the key.
 const BOARD_LEVELS: &[Level] = &[
     root("(b:1 :board/name ?bn)"),
     rows("(?l :list/board b:1) (?l :list/name ?ln)", &["ln"]),
     rows("(?c :card/list ?l) (?c :card/title ?ct)", &["ct"]),
     ordered(
         "(?c :card/items {?k ?i}) (?i :item/text ?it) (?i :item/done ?id)",
-        &["i"],
+        &["i", "k"],
         &["k"],
     ),
     rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["gt"]),
@@ -1768,7 +1768,7 @@ async fn keeps(
 }
 
 /// Rows of a keyed collection: they stand in the order of their keys,
-/// and a key changed alone moves a row and changes nothing in it.
+/// and an entry is a row of its own: one put under another key is another row.
 const KEYED: &str = r#"
 (concept :app/name :the app.app/name :as text)
 (concept :app/items :the app.app.items :as {text entity})
@@ -1784,7 +1784,7 @@ const KEYED_LEVELS: &[Level] = &[
     root("(app:main :app/name _)"),
     ordered(
         "(app:main :app/items {?k ?i}) (?i :item/title ?t)",
-        &["i"],
+        &["k"],
         &["k"],
     ),
 ];
@@ -1801,56 +1801,59 @@ const KEYED_STEPS: [(&str, &str, &str, &[&str]); 8] = [
            (assert (i:2 :item/title "b"))"#,
         r#"{:items [{:title "b"} {:title "a"}]}"#,
         &[
-            r#"(add [:items (... i:2)] {:title "b"} :after nil)"#,
-            r#"(add [:items (... i:1)] {:title "a"} :after i:2)"#,
+            r#"(add [:items (... "c")] {:title "b"} :after nil)"#,
+            r#"(add [:items (... "m")] {:title "a"} :after "c")"#,
         ],
     ),
     (
         "a row at a key before both",
         r#"(assert (app:main :app/items {"a" i:3})) (assert (i:3 :item/title "c"))"#,
         r#"{:items [{:title "c"} {:title "b"} {:title "a"}]}"#,
-        &[r#"(add [:items (... i:3)] {:title "c"} :after nil)"#],
+        &[r#"(add [:items (... "a")] {:title "c"} :after nil)"#],
     ),
     (
-        "a key changed alone: the row moves, and nothing in it is set",
+        "a key changed alone: the row at the old one goes, and one comes at the new",
         r#"(retract (app:main :app/items {"a" i:3})) (assert (app:main :app/items {"z" i:3}))"#,
         r#"{:items [{:title "b"} {:title "a"} {:title "c"}]}"#,
-        &["(move [:items (... i:3)] :after i:1)"],
+        &[
+            r#"(remove [:items (... "a")])"#,
+            r#"(add [:items (... "z")] {:title "c"} :after "m")"#,
+        ],
     ),
     (
         "a title changed alone: the row is set where it stands",
         r#"(assert (i:2 :item/title "z"))"#,
         r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
-        &[r#"(set [:items (... i:2) :title] "z")"#],
+        &[r#"(set [:items (... "c") :title] "z")"#],
     ),
     (
-        "a member put under a second key, after its first: it is one row, at its least key",
+        "a member put under a second key: it is a row at each",
         r#"(assert (app:main :app/items {"zz" i:2}))"#,
-        r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
+        r#"{:items [{:title "z"} {:title "a"} {:title "c"} {:title "z"}]}"#,
         &[],
     ),
     (
-        "its least key taken back: it moves to the other",
+        "its first key taken back: the row at the other stays",
         r#"(retract (app:main :app/items {"c" i:2}))"#,
         r#"{:items [{:title "a"} {:title "c"} {:title "z"}]}"#,
         &["(move [:items (... i:2)] :after i:3)"],
     ),
     (
-        "a member put under a key below its least: it moves there, and nothing in it is set",
+        "a member put under a key before all others: a row more, at the start",
         r#"(assert (app:main :app/items {"b" i:2}))"#,
-        r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
+        r#"{:items [{:title "z"} {:title "a"} {:title "c"} {:title "z"}]}"#,
         &["(move [:items (... i:2)] :after nil)"],
     ),
     (
         "a row's entry taken back: the row goes",
         r#"(retract (app:main :app/items {"m" i:1}))"#,
-        r#"{:items [{:title "z"} {:title "c"}]}"#,
+        r#"{:items [{:title "z"} {:title "c"} {:title "z"}]}"#,
         &["(remove [:items (... i:1)])"],
     ),
 ];
 
 #[dialog_common::test]
-async fn it_moves_a_row_whose_key_changes_alone() -> Result<()> {
+async fn it_keeps_a_row_for_each_entry_of_a_keyed_collection() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;

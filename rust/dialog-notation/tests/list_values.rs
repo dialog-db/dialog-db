@@ -183,7 +183,11 @@ async fn it_spreads_an_item_for_each_entry() -> Result<()> {
     let key = "(?key = [?at ?t])";
     for (value, beside, listed) in [
         ("[... {?at ?t}]", "", r#"["b" "c" "b" "a" "a"]"#),
-        ("{:all [... {?at ?t}]}", "", r#"{:all ["b" "c" "b" "a" "a"]}"#),
+        (
+            "{:all [... {?at ?t}]}",
+            "",
+            r#"{:all ["b" "c" "b" "a" "a"]}"#,
+        ),
         ("[0 ... {?at ?t}]", "", r#"[0 "b" "c" "b" "a" "a"]"#),
         ("[... {?at ?i}]", "", "[i:b i:c i:d i:a i:a]"),
         ("[... {?key ?i}]", key, "[i:b i:d i:c i:a i:a]"),

@@ -68,18 +68,7 @@ impl RowKey {
         for (field, value) in values {
             match &value {
                 None => bytes.push(0),
-                Some(value) => {
-                    // Each byte of the value escaped and the value
-                    // terminated, so keys order as their values do.
-                    bytes.push(1);
-                    for byte in value.identity_key() {
-                        bytes.push(byte);
-                        if byte == 0 {
-                            bytes.push(0xFF);
-                        }
-                    }
-                    bytes.extend_from_slice(&[0, 0]);
-                }
+                Some(value) => place(value, &mut bytes),
             }
             held.push((field.to_string(), value));
         }
@@ -124,6 +113,30 @@ impl Hash for RowKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.bytes.hash(state);
     }
+}
+
+/// Write where `value` stands among others to `bytes`, which order as the
+/// values do: each byte of a value escaped and the value ended, and a tuple by
+/// its parts, the first first, as the engine places the items of a list.
+fn place(value: &Value, bytes: &mut Vec<u8>) {
+    if let Value::Composite(parts) = value
+        && parts.is_tuple()
+    {
+        bytes.push(2);
+        for part in parts.items() {
+            place(&part, bytes);
+        }
+        bytes.push(0);
+        return;
+    }
+    bytes.push(1);
+    for byte in value.identity_key() {
+        bytes.push(byte);
+        if byte == 0 {
+            bytes.push(0xFF);
+        }
+    }
+    bytes.extend_from_slice(&[0, 0]);
 }
 
 /// Where a chain hangs. Its rows' first `shared` keys are the key path

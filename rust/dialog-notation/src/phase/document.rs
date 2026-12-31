@@ -1058,7 +1058,10 @@ fn equals_many(tree: &Syntax) -> Option<Refusal> {
                 return Some((path, Error::Refused(why)));
             }
         }
-        if matches!(node.applies(), Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE)) {
+        if matches!(
+            node.applies(),
+            Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE)
+        ) {
             continue;
         }
         let parts = super::expand::children(node).into_iter().rev();

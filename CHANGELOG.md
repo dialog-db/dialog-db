@@ -883,7 +883,7 @@ else.
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
 
-### Breaking: a rule that counts, gathers or lists is stored as one
+### Breaking: a rule that counts or gathers is stored as one
 
 It takes the place of the rules a count was stored as beside the rule that reads it, and of the form a view was stored with, which no release has.
 
@@ -903,20 +903,22 @@ What this changes for you:
   Another program draws a view, and changes what it drew, by its rule alone.
 - Two rules that gather the same share the work, as before, and nothing asks for
   more round trips.
-- A list is written with what it is of and what orders it:
+- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
 
   ```clj
-  (rule (deduce (?l :list/titles ?xs))
+  (rule (deduce (?l :list/titles [... {?at ?t}]))
     (?i :item/list ?l)
     (?i :item/title ?t)
-    (?i :item/position ?at)
-    (?xs = (list {:of ?t :order ?at})))
+    (?i :item/position ?at))
   ```
 
-  It holds each pair of a position and an item once, in order, and all of those at
-  one position. `:order [?at ?t]` orders by more than one. It is gathered for each
-  value of the head's other variables. `(list ?t :by ?at)` is refused, and the
-  message shows this instead. A condition that reads `?xs` is refused.
+  To order by more than one thing, let the key be a tuple of them,
+  `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
+  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
+  message shows this instead.
+- A spread shows an item once for each key it stands at. One that stood under two
+  keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
+  `["a" "b" "b"]`.
 - Where a rule that others gather from can't be used, the rule that reads it is set
   aside whole, and answers nothing. It answered an empty list.
 

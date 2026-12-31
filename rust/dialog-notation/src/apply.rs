@@ -542,15 +542,22 @@ fn unending(
     let Some(form) = form else {
         return ApplyError::Commit(CommitError::EffectHolds { effect, held });
     };
-    let facts = held.iter().map(|fact| {
-        let the = fact.the.to_string();
+    // What a step of the rule gathered is no fact its author wrote.
+    let written = held
+        .iter()
+        .map(|fact| (fact, fact.the.to_string()))
+        .filter(|(_, the)| !dialog_query::notation::is_gathered(the));
+    let facts = written.map(|(fact, the)| {
         let claims = analyzer.relations().kept_under(&the);
         let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
         let name = names.min().unwrap_or(&the);
         let is = crate::compile::written(&fact.is);
         format!("`({} :{name} {is})`", fact.of)
     });
-    let facts = facts.collect::<Vec<_>>().join(" and ");
+    let mut facts = facts.collect::<Vec<_>>().join(" and ");
+    if facts.is_empty() {
+        facts = "what it gathers".to_string();
+    }
     let path = vec![crate::Segment::Item(form)];
     let mut refused = Diagnostic::refused(None, path, Error::Unending(facts));
     refused.span = refused.place(&checked.written);
