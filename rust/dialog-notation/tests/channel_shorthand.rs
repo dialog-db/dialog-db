@@ -125,7 +125,7 @@ async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
     let checked = check(
         &analyzer,
         &format!(
-            "{PING}\n(induce {{:when #{{(?t :demo/heard* ?n)}} \
+            "{PING}\n(induce {{:when #{{(?t :demo/heard ?n)}} \
              :assert #{{(?t :demo/ping {{:n ?n}} :in channel:outbox)}}}})"
         ),
     );
@@ -356,31 +356,6 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
         .filter_map(|said| said.refusal.clone())
         .collect();
     assert!(matches!(errors.as_slice(), [Error::Sent(_)]), "{errors:?}");
-    Ok(())
-}
-
-/// A concept's relation has no `!`: a fact is deduced in no channel.
-#[dialog_common::test]
-fn it_reads_no_bang_of_a_concept() -> Result<()> {
-    let checked = check(
-        &Analyzer::new()?,
-        "(concept :demo/n :the demo.n/n :as text)
-         (rule (deduce (?t :app.demo/named {:n ?n})) (?t :demo/n ?n))
-         (concept :demo/seen :the demo.seen/seen :as text)
-         (induce {:when   #{(?t :app.demo/named! {:n ?n})}
-                  :assert #{(?t :demo/seen* ?n)}})",
-    );
-    let errors: Vec<Error> = checked
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [Error::Misnamed(..) | Error::Undeclared(_)]
-        ),
-        "{errors:?}"
-    );
     Ok(())
 }
 

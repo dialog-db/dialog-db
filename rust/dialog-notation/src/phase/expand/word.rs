@@ -76,13 +76,7 @@ fn rule(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
     let Some(read) = crate::rule::read(form).map_err(|error| refused(form, error))? else {
         return effect::expand(form, tag);
     };
-    Ok(Some(Made {
-        step: RULE,
-        forms: match super::several(&read) {
-            Some(rules) => rules.to_vec(),
-            None => vec![read],
-        },
-    }))
+    Ok(Made::one(RULE, read))
 }
 
 /// Whether `word` is one of [`WORDS`].

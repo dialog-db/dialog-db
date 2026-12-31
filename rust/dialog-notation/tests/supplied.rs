@@ -552,14 +552,13 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
 
 /// `syntax-read` and `syntax-expand` asked in one query: a text in, the
 /// forms it reads, and each form's expansion out, a row a
-/// form. A fact on its own and a `concept` written in full expand to
-/// what the expand phase gives them, the concept to the claim it
-/// declares and its `deduce`; a `select`, which no word
+/// form. A fact on its own and a rule that concludes expand to
+/// what the expand phase gives them, the rule to its `deduce`; a `select`, which no word
 /// expands, to nothing, with nothing said.
 #[dialog_common::test]
 async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
     let fact = "(assert (item:1 :grocery/done false))";
-    let concept = "(rule (deduce (?t :demo.todo/card {:title ?x})) (?t :todo/title ?x))";
+    let concept = "(rule (deduce (?t :todo/card {:title ?x})) (?t :todo/title ?x))";
     let select = "(select (?t :todo/title ?x))";
     let text = format!("{fact}\n{concept}\n{select}");
     let mut rows = asked(
@@ -577,11 +576,7 @@ async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
         items(&rows[1], "expanded"),
         expanded_by_dialogs_words(concept)?
     );
-    assert_eq!(
-        items(&rows[1], "expanded").len(),
-        2,
-        "the claim and the rule"
-    );
+    assert_eq!(items(&rows[1], "expanded").len(), 1, "the rule");
     assert!(items(&rows[2], "expanded").is_empty(), "{rows:?}");
     for row in &rows {
         assert!(items(row, "said").is_empty(), "{row:?}");

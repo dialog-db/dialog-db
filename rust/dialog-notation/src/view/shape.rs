@@ -668,6 +668,19 @@ pub fn is_view(tree: &Syntax) -> bool {
     })
 }
 
+/// Whether `tree` is the value of a view that passes another's markup on,
+/// `{:html ?view}`.
+#[cfg(feature = "repository")]
+pub(crate) fn is_passed(tree: &Syntax) -> bool {
+    let Syntax::Map(entries) = tree else {
+        return false;
+    };
+    entries.iter().any(|(key, value)| {
+        matches!(key, Syntax::Reference(name) if name == "html")
+            && matches!(value, Syntax::Variable(_))
+    })
+}
+
 /// Whether `tree` holds a repeat anywhere.
 pub fn repeats(tree: &Syntax) -> bool {
     match tree {
@@ -3936,6 +3949,79 @@ pub(super) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTree
             return fixed;
         }
     }
+}
+
+/// The first variable of `value`, which a rule writes under a name with no
+/// star, that a star among `premises` gives several values of once what is
+/// `given` is known: the subject written, and what the command that fires the
+/// rule brings.
+///
+/// It asks less than [`undetermined`] does of a head. A read of one value is
+/// taken for one row, though nothing says so where its subject is `_` or is
+/// found by its value: who is asking, `(_ :grocery/user ?who :in :session)`,
+/// and the neighbour a thing is moved past are read so, and are one. What a
+/// starred read or a source of rows gives is several, and so is what is found
+/// or worked out of it.
+pub(crate) fn starred(given: &[&Syntax], value: &Syntax, premises: &[Syntax]) -> Option<String> {
+    if folded(value).is_some() {
+        return None;
+    }
+    let mut fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
+    for premise in premises {
+        if let Some((_, Syntax::Blank, term)) = read_parts(premise)
+            && one(term, &fixed)
+        {
+            fixed.extend(names(term));
+        }
+    }
+    loop {
+        fixed = determined(&fixed, premises);
+        let mut several = BTreeSet::new();
+        loop {
+            let before = several.len();
+            for premise in premises {
+                let found = names(premise);
+                let rows = match read_parts(premise) {
+                    // What a read gathers of all its values is one.
+                    Some((_, _, term)) => {
+                        let gathers = |(fold, _)| names(fold) == names(term);
+                        !one(term, &fixed) && !folded(term).is_some_and(gathers)
+                    }
+                    None => source(premise),
+                };
+                if rows || !ranks(premise) && found.iter().any(|name| several.contains(name)) {
+                    several.extend(found.into_iter().filter(|name| !fixed.contains(name)));
+                }
+            }
+            if several.len() == before {
+                break;
+            }
+        }
+        let known: Vec<String> = (premises.iter())
+            .filter(|premise| read_parts(premise).is_some())
+            .flat_map(names)
+            .filter(|name| !fixed.contains(name) && !several.contains(name))
+            .collect();
+        if known.is_empty() {
+            return names(value).into_iter().find(|name| several.contains(name));
+        }
+        fixed.extend(known);
+    }
+}
+
+/// Whether `premise` ranks one value against another, `(?at < 10)`, which says
+/// nothing of how many there are of either.
+fn ranks(premise: &Syntax) -> bool {
+    matches!(premise.applies(), Some("<" | "<=" | ">" | ">="))
+}
+
+/// Whether `premise` reads a source of rows ([`crate::compile::cells`]).
+fn source(premise: &Syntax) -> bool {
+    let Syntax::Application(operator, _) = premise else {
+        return false;
+    };
+    let name = operator.as_label();
+    name.is_some_and(|name| crate::compile::cells(name).is_some())
 }
 
 /// The first variable of `value`, the head value of a rule of a relation

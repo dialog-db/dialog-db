@@ -12,7 +12,7 @@
 //! | `(deduce head attribute… premise…)`, `(deduce {:when #{…} :assert #{head…}})` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
 //! | `(rule (deduce (?s :rel {:f ?h})) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(rule (deduce (?s :rel {:f [:h1 …]})) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(rule (deduce (?s :rel {:rank (max ?rank) …})) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
-//! | `(rule (deduce head) attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
+//! | `(rule (deduce head) attribute… premise…)` | `(deduce {… :name relation})` | `assert` |
 //! | `(view/html head attribute… premise…)` | `(rule (deduce head) attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
 //!
 //! An attribute is a keyword and a value written right after the head,
@@ -299,8 +299,7 @@ pub struct Expansion {
     /// the step.
     pub core: Option<Core>,
     /// The claim the step declares beside the rule, where it declares
-    /// one: a `concept` of a relation written in full expands to the
-    /// claim of it and the `deduce` that derives it.
+    /// one.
     pub declares: Option<Syntax>,
     /// Whether a built-in macro took the step ([`Macro`]): its `rule` is
     /// then the macro's word. A rule about syntax a document names after
@@ -1691,9 +1690,7 @@ impl Words {
                 )),
             ));
         }
-        let core = cores.remove(0);
-        let claim = owned(&claims, &core).or_else(|| claims.last().cloned());
-        Ok(Some((core, claim)))
+        Ok(Some((cores.remove(0), claims.last().cloned())))
     }
 
     /// `form` expanded until no rule applies: each core form it stands
@@ -1808,8 +1805,7 @@ impl Words {
             .unwrap_or_default())
     }
 
-    /// The claim `form` declares as it expands, where it declares one: a
-    /// `concept` or a `view` that writes its relation in full.
+    /// The claim `form` declares as it expands, where it declares one.
     pub fn declared(&self, form: &Syntax) -> Result<Option<Syntax>, Refusal> {
         Ok(self.expanded(form)?.and_then(|(_, claim)| claim))
     }
@@ -1821,33 +1817,9 @@ impl Words {
 pub struct Expanded {
     /// The core forms, in the order the rules gave them.
     pub cores: Vec<Core>,
-    /// The claims declared beside them: the claim of a `concept` or a
-    /// `view` that writes its relation in full, and the claim of the
-    /// rows a repeating view folds.
+    /// The claims declared beside them, as the claim of the rows a
+    /// repeating view folds.
     pub claims: Vec<Syntax>,
-}
-
-/// The claim among `claims` of the relation `core` is named for, `:name
-/// :demo.grocery/item`: the claim a `concept` or a `view` written in
-/// full declares for itself.
-pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
-    let name = core.key("name").and_then(Syntax::as_label)?;
-    claims
-        .iter()
-        .find(|claim| {
-            super::claim::in_head(claim)
-                .operand()
-                .and_then(|operand| operand.items.get(1))
-                .and_then(|attributes| match attributes {
-                    Syntax::Map(entries) => entries
-                        .iter()
-                        .find(|(key, _)| super::member(key) == Some("the"))
-                        .and_then(|(_, the)| the.as_label()),
-                    _ => None,
-                })
-                == Some(name)
-        })
-        .cloned()
 }
 
 /// The refusal of `premise`, `(?x = markup)`, or `(== {:of ?x :is markup})` as

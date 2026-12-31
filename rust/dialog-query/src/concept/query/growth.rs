@@ -234,6 +234,45 @@ pub(crate) fn weight(value: &Value) -> usize {
     }
 }
 
+/// How much more a value being made may be made of.
+#[derive(Debug)]
+pub(crate) struct Room {
+    left: usize,
+    exact: bool,
+}
+
+impl Room {
+    /// Room for `limit` bytes, each part taking what it weighs. A composite
+    /// nested in another is written on its own for it.
+    pub(crate) fn exactly(limit: usize) -> Self {
+        Room {
+            left: limit,
+            exact: true,
+        }
+    }
+
+    /// Room for `limit` bytes, a composite taking the whole buffer it is in,
+    /// which is no less than it weighs. What there is room for so there is
+    /// [`exactly`](Self::exactly) too, and nothing is written to know it.
+    pub(crate) fn roughly(limit: usize) -> Self {
+        Room {
+            left: limit,
+            exact: false,
+        }
+    }
+
+    /// Give `value` its room. `false` where there is none left for it.
+    pub(crate) fn take(&mut self, value: &Value) -> bool {
+        let weight = match value {
+            Value::Composite(composite) if !self.exact => composite.buffer().0.len(),
+            value => weight(value),
+        };
+        let left = self.left.checked_sub(weight);
+        self.left = left.unwrap_or(0);
+        left.is_some()
+    }
+}
+
 /// How much one value may be made of: on a cycle, where it is `bounded`, no
 /// more than all of them together.
 pub(crate) fn largest(bounded: bool) -> usize {

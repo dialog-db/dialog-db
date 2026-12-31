@@ -96,6 +96,30 @@ async fn it_retracts_each_field_on_its_own() -> Result<()> {
     Ok(())
 }
 
+/// A pattern matches what was there before its text, so what the text writes
+/// beside it stands: in one form, and in two in either order.
+#[dialog_common::test]
+async fn it_leaves_what_its_text_writes() -> Result<()> {
+    const ALL: &str = "(retract (todo:1 :todo/tag* _))";
+    const NEW: &str = r#"(assert (todo:1 :todo/tag* "c"))"#;
+    for text in [
+        format!("{ALL} {NEW}"),
+        format!("{NEW} {ALL}"),
+        r#"(induce {:retract #{(todo:1 :todo/tag* _)} :assert #{(todo:1 :todo/tag* "c")}})"#.into(),
+    ] {
+        assert_eq!(
+            after(&text).await?,
+            [
+                r#"(todo:1 :todo/tag* "c")"#,
+                r#"(todo:1 :todo/title "t")"#,
+                r#"(todo:2 :todo/tag* "a")"#
+            ],
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
 /// A variable is no pattern: a retraction with no premise naming one
 /// still needs its value, as before, and nothing is retracted.
 #[dialog_common::test]
@@ -175,10 +199,6 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
         (
             r#"(induce {:retract #{(_ :todo/tag* "a") (todo:1 :todo/title "t")}})"#,
             "names more than one field",
-        ),
-        (
-            r#"(induce {:retract #{(todo:1 :todo/tag* _)} :assert #{(todo:1 :todo/tag* "c")}})"#,
-            "retracts by pattern and writes more",
         ),
     ] {
         // Refused at the check, where its author acts on it, not first

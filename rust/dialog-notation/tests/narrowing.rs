@@ -9,10 +9,9 @@
 //! (`dialog_query::Type::view`): a natural read as a float is that float,
 //! a fraction read as a natural or an integer is floored, and a negative is
 //! no natural. Two writes that ask types no value is of both are refused,
-//! `Error::Mistyped`, naming both; two conclusions of a `deduce` are not, and
-//! each takes the values of its own type (`each_conclusion.rs`). Before, the
-//! read was untyped: every value was sent, and the post refused, or the head
-//! stored a value of another type than its claim's.
+//! `Error::Mistyped`, naming both. Before, the read was untyped: every
+//! value was sent, and the post refused, or the head stored a value of
+//! another type than its claim's.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -246,9 +245,8 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
 /// One variable read from the `any` relation and asked to be of two types
 /// no value is of both, text and a natural, or a natural and a float, is
 /// refused at the check, `Error::Mistyped`, naming both; a natural and an
-/// integer are both asked of a natural, and accepted. An effect with two such
-/// writes is refused so, where a `deduce` gives each its own rows
-/// (`each_conclusion.rs`).
+/// integer are both asked of a natural, and accepted. So are
+/// the facts of one rule, deduced or written.
 #[dialog_common::test]
 fn it_refuses_two_demands_no_value_meets() {
     let two = |first: &str, second: &str| {
@@ -270,6 +268,12 @@ fn it_refuses_two_demands_no_value_meets() {
         ),
         (
             "(induce {:when #{(?p :got/v ?v)} :assert #{(?p :board/txt ?v) (?p :board/num ?v)}})"
+                .to_string(),
+            "",
+            "",
+        ),
+        (
+            "(rule (deduce (?p :board/txt ?v)) (deduce (?p :board/num ?v)) (?p :got/v ?v))"
                 .to_string(),
             "",
             "",

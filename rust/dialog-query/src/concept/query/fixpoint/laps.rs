@@ -22,11 +22,11 @@ use crate::constraint::Constraint;
 use crate::formula::query::FormulaQuery;
 use crate::pattern::Pattern;
 use crate::session::dependencies::components;
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{self, DefaultHasher};
 use std::hash::{Hash as _, Hasher as _};
 
 /// A rule of a member of the recursion, and which of its reads of it.
-type Reading = (Entity, usize, usize);
+type Reading = Occurrence;
 
 /// How many rows are found at places that had one before the steps are noted.
 const AGAIN: usize = 16;
@@ -300,7 +300,7 @@ pub(super) struct Laps {
 impl Laps {
     /// `None` where no rule of `members` only adds to what it reads, or not
     /// every premise finds what the rules conclude.
-    pub(super) fn of(members: &HashMap<Entity, Member>) -> Option<Self> {
+    pub(super) fn of(members: &BTreeMap<Entity, Member>) -> Option<Self> {
         let counting = counting(members);
         if counting.growing.is_empty() || !counting.finds.0.is_empty() {
             return None;
