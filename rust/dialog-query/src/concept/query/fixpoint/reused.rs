@@ -59,6 +59,9 @@ use std::sync::{Arc, Mutex};
 /// How many rows a stage joins as it is planned before it asks how many the
 /// read that is the same for each finds.
 const ASKED: usize = 1;
+fn tuned(name: &str, or: usize) -> usize { std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or) }
+fn say(what: &str) { if std::env::var("ZWAY").is_ok() { println!("ZW {what}"); } }
+static ZHANDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How much a stage does again, in rows times what that read finds, before it
 /// keeps any of it. It is some milliseconds.
@@ -87,7 +90,7 @@ impl Default for Room {
     fn default() -> Self {
         let Limit { joined, weight, .. } = Limit::kept();
         Room(Arc::new(Mutex::new(Left {
-            rows: joined,
+            rows: tuned("ZROOM", joined),
             weight,
         })))
     }
@@ -226,6 +229,8 @@ where
     Env: crate::Scope<'a>,
 {
     let ranges = plan.stored_ranges(rows, env).await?;
+    let hands = tuned("ZHAND", 0); if hands > 0 && ZHANDS.fetch_add(7919, std::sync::atomic::Ordering::Relaxed) % 100 >= hands { return Some(false); }
+    if std::env::var("ZBLIND").is_ok() { return Some(true); }
     Some(Provider::<EachAtHand>::execute(env, ranges).await)
 }
 
@@ -269,6 +274,7 @@ fn keep(rows: Vec<Match>, by: &Term<Any>, room: &Room) -> Option<Rows> {
         };
         kept.entry(entity).or_default().push(row);
     }
+    if std::env::var("ZMEM").is_ok() { let rss = || std::fs::read_to_string("/proc/self/statm").unwrap().split(' ').nth(1).unwrap().parse::<usize>().unwrap() * 4096; let before = rss(); let of = std::env::var("ZMEM").unwrap().parse::<usize>().unwrap(); let copies: Vec<Rows> = (0..of).map(|_| kept.iter().map(|(entity, rows)| (entity.clone(), rows.clone())).collect()).collect(); println!("ZW bytes a row {} of {count}, copies {}", (rss() - before) / of / count.max(1), copies.len()); }
     room.take(count, weight);
     Some(kept)
 }
@@ -278,6 +284,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if std::env::var("ZOFF").is_ok() || crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -326,10 +333,10 @@ impl Reused {
             scope: scope.clone(),
             by,
             asked: 0,
-            ask: ASKED,
+            ask: tuned("ZASKED", ASKED),
             way: Way::Planned,
             near: Nearby {
-                ask: AGAIN,
+                ask: tuned("ZAGAIN", AGAIN),
                 ..Nearby::default()
             },
         })
@@ -438,6 +445,7 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
+        if crate::concept::query::ZB_FAR.load(std::sync::atomic::Ordering::SeqCst) { return Ok(None); }
         if self.near.pass > 0 {
             self.near.pass -= 1;
             return Ok(None);
@@ -480,6 +488,7 @@ impl Reused {
         if !rows.is_empty() && rest.is_some() && plan.merges(partial, env).await {
             return Ok(None);
         }
+        crate::concept::query::ZB_NEARS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Some((rows, rest.as_ref())))
     }
 
@@ -537,8 +546,8 @@ impl Reused {
         let seed = Match::eager();
         let held = at_hand(&first, iter::once(&seed), env).await;
         match held {
-            Some(false) => return Ok(None),
-            None if plan.may_merge() => return Ok(Some(Way::AsPlanned)),
+            Some(false) => { say("not here"); return Ok(None) },
+            None if plan.may_merge() => { say("as planned"); return Ok(Some(Way::AsPlanned)) },
             _ => {}
         }
         // The rows joined as planned have read all of it. Where there were none
@@ -553,10 +562,10 @@ impl Reused {
         };
         let finds = rows.len();
         let done = self.asked.saturating_mul(finds);
-        let done = done.saturating_add(self.near.done);
-        if done < AGAIN {
+        let done = done.saturating_add(self.near.done).max(tuned("ZDONE", 0));
+        if done < tuned("ZAGAIN", AGAIN) {
             // As soon as it is that much.
-            self.ask = AGAIN.div_ceil(finds.max(1)).max(self.ask);
+            self.ask = tuned("ZAGAIN", AGAIN).div_ceil(finds.max(1)).max(self.ask);
             return Ok(None);
         }
         let most = done.min(left);
@@ -575,8 +584,8 @@ impl Reused {
         for at in 1..self.tie + usize::from(tied) {
             let next = one(at, &binds)?;
             match at_hand(&next, rows.iter(), env).await {
-                None => return Ok(Some(Way::AsPlanned)),
-                Some(false) => return Ok(None),
+                None => { say("as planned"); return Ok(Some(Way::AsPlanned)) },
+                Some(false) => { say("not here"); return Ok(None) },
                 Some(true) => {}
             }
             let Some(more) = up_to(&next, rows, most, env, descent).await? else {
@@ -588,9 +597,9 @@ impl Reused {
         if tied {
             let rest = self.rest(split, &binds)?;
             if rest.as_ref().is_some_and(Conjunction::may_merge) {
-                return Ok(Some(Way::AsPlanned));
+                { say("as planned"); return Ok(Some(Way::AsPlanned)) };
             }
-            let kept = keep(rows, &self.by, room);
+            say("tied"); let kept = keep(rows, &self.by, room);
             let way = kept.map_or(Way::AsPlanned, |kept| Way::Tied(kept, rest));
             return Ok(Some(way));
         }
@@ -601,23 +610,23 @@ impl Reused {
         let by = shared.next();
         let one_alone = shared.all(|other| Some(other) == by);
         let (Some(by), true, true) = (by, one_alone, subject == self.by.name()) else {
-            return Ok(Some(Way::AsPlanned));
+            { say("as planned"); return Ok(Some(Way::AsPlanned)) };
         };
         let by = Term::var(by);
         let tie = one(self.tie, &self.scope)?;
         binds.absorb(&tie.binds);
         let rest = self.rest(split, &binds)?;
         if rest.as_ref().is_some_and(Conjunction::may_merge) {
-            return Ok(Some(Way::AsPlanned));
+            { say("as planned"); return Ok(Some(Way::AsPlanned)) };
         }
         Ok(Some(match keep(rows, &by, room) {
-            Some(kept) => Way::Among(Box::new(Among {
+            Some(kept) => { say("among"); Way::Among(Box::new(Among {
                 tie,
                 by,
                 kept,
                 most: finds,
                 rest,
-            })),
+            })) },
             None => Way::AsPlanned,
         }))
     }
