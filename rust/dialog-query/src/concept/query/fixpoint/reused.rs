@@ -347,6 +347,7 @@ impl Reused {
 
     /// Every row the stage yields from each of `partials`, `plan` being how it
     /// is planned.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn join<'a, Env>(
         &mut self,
         split: &SplitRule,
