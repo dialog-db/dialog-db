@@ -1,0 +1,425 @@
+From 43874b1e6d045ec118a035408af910d26c4caf7a Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 22:34:01 +0000
+Subject: [PATCH] fix(import): an export of 0.5 goes only into a space made on
+ this device (dialog-db/dialog-db#2623)
+
+A space that is mounted and still to be fetched counted as new, and so did a
+branch that a whole space of 0.6 was imported into. A page that is open now
+shows what the import converted.
+---
+ rust/dialog-reactor/src/import.rs       |  8 +--
+ rust/dialog-reactor/src/installs.rs     | 51 +++++++++++----
+ rust/tonk-cli/tests/cli/transfer.rs     | 42 ++++++++++--
+ rust/tonk-schema/src/upgrade.rs         |  7 +-
+ rust/tonk-worker/src/router/query.rs    | 13 +++-
+ rust/tonk-worker/src/router/transfer.rs | 85 ++++++++++++++++++++-----
+ 6 files changed, 165 insertions(+), 41 deletions(-)
+
+diff --git a/rust/dialog-reactor/src/import.rs b/rust/dialog-reactor/src/import.rs
+index 3c484d66..366410c2 100644
+--- a/rust/dialog-reactor/src/import.rs
++++ b/rust/dialog-reactor/src/import.rs
+@@ -20,7 +20,7 @@ use super::{Libraries, installs, trial::Asked};
+ pub enum ExportRefused {
+     /// It would be converted, and nobody asked for that.
+     Held,
+-    /// Somebody wrote to the branch.
++    /// Somebody wrote to the branch, or it was not made here.
+     Occupied,
+     /// What the branch holds could not be read.
+     Unread(String),
+@@ -39,9 +39,9 @@ impl std::fmt::Display for ExportRefused {
+ impl std::error::Error for ExportRefused {}
+ 
+ /// Whether a file that an earlier release exported may be imported into
+-/// `branch`: its person asked for the conversion, and the branch is new. Ask it
+-/// before the import, which writes. After it, [`BranchReference::convert`]
+-/// converts what came.
++/// `branch`: its person asked for the conversion, and the branch is new
++/// ([`installs::is_new`]). Ask it before the import, which writes. After it,
++/// [`BranchReference::convert`] converts what came.
+ ///
+ /// # Errors
+ ///
+diff --git a/rust/dialog-reactor/src/installs.rs b/rust/dialog-reactor/src/installs.rs
+index ba84b8fc..7fb47e5b 100644
+--- a/rust/dialog-reactor/src/installs.rs
++++ b/rust/dialog-reactor/src/installs.rs
+@@ -10,13 +10,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ use std::fmt::Display;
+ 
+ use base58::{FromBase58 as _, ToBase58 as _};
+-use dialog_corpus::history::{HistorySelector, Version};
++use dialog_corpus::history::{Edition, HistorySelector, Version};
+ use dialog_corpus::{
+     Changes, Entity, Fact, Instruction, Relation, Selector, Statement as _, Value,
+ };
++use dialog_effects::authority::{Identify, OperatorExt as _};
+ use dialog_query::{Output as _, Query, Term};
+-use dialog_repository::Branch;
++use dialog_repository::{Branch, branch_of, origin_of};
+ use futures_util::{StreamExt as _, TryStreamExt as _};
++use tonk_account::MAIN_BRANCH;
+ use tonk_schema::domain::seed;
+ use tonk_schema::{SeedAvailable, SeedInstall, SeedInstalled};
+ 
+@@ -263,36 +265,61 @@ fn said(the: &Relation, of: &Entity, is: &Value) -> String {
+ /// the record of the install.
+ const SET_UP: [&str; 3] = ["xyz.tonk.repo/name", "xyz.tonk.membership/", RECORD];
+ 
+-/// Whether nobody wrote to `branch` since it was made: all it ever recorded is
+-/// the commit that brought its library, and what a space is set up with.
++/// Whether `branch` was made on this device and nobody wrote to it since: all
++/// it ever recorded is the commit that brought its library, and what a space is
++/// set up with.
+ ///
+ /// It is asked before something goes in that may stand beside nobody's data, so
+-/// what cannot be told is no. A space made of a person's own seed holds theirs,
+-/// and one whose library was brought up to date has two such commits: neither
+-/// is new.
++/// what cannot be told is no. A branch without a library is not new either: it
++/// may be another person's space that has still to be fetched, and what went in
++/// would be sent to them. Nor is one that got its library otherwise than by
++/// being made, with an import of a whole space say, nor one whose library was
++/// brought up to date.
+ pub async fn is_new<Env: SelectProvider>(branch: &Branch, env: &Env) -> Result<bool, String> {
++    let authority = Identify.perform(env).await;
++    let authority = authority.map_err(unread("who writes here"))?;
++    let line = branch_of(branch.of(), authority.profile(), branch.name());
++    let here = origin_of(&line, &authority.did());
+     let history = branch.history(env);
+     let records = history.select(HistorySelector::All);
+     tokio::pin!(records);
+     let mut library = None;
++    let mut installs = Vec::new();
+     let mut wrote = HashSet::new();
+     while let Some(record) = records.next().await {
+         let (version, record) = record.map_err(unread("what was written"))?;
++        if version.origin != here {
++            return Ok(false);
++        }
+         let claim = record.claim();
+         let the = claim.the.as_str();
+         if record.is_assertion() && claim.of.as_str() == HOME && the == "db.name/referent" {
+             library.get_or_insert(version);
+         }
+-        if let ("xyz.tonk.seed/source", Value::String(source)) = (the, &claim.is)
+-            && !is_shipped(source)
+-        {
+-            return Ok(false);
++        match (the, &claim.is) {
++            ("xyz.tonk.seed/source", Value::String(source)) if !is_shipped(source) => {
++                return Ok(false);
++            }
++            ("xyz.tonk.seed/install-version", Value::String(version)) => {
++                installs.push(version.clone());
++            }
++            _ => {}
+         }
+         if !SET_UP.iter().any(|of| the.starts_with(of)) {
+             wrote.insert(version);
+         }
+     }
+-    Ok(wrote.into_iter().all(|version| Some(version) == library))
++    let Some(library) = library else {
++        return Ok(false);
++    };
++    // The command line tool records no install. It puts the library in `main`,
++    // as the first commit there.
++    let first = library.edition == Edition::GENESIS && branch.name() == MAIN_BRANCH;
++    let made = match installs.is_empty() {
++        true => first,
++        false => installs.contains(&encode_version(&library)),
++    };
++    Ok(made && wrote.into_iter().all(|version| version == library))
+ }
+ 
+ /// Every fact the commit at `version` wrote on `branch`.
+diff --git a/rust/tonk-cli/tests/cli/transfer.rs b/rust/tonk-cli/tests/cli/transfer.rs
+index 81ca6dd1..c87cfc5f 100644
+--- a/rust/tonk-cli/tests/cli/transfer.rs
++++ b/rust/tonk-cli/tests/cli/transfer.rs
+@@ -8,6 +8,7 @@ use dialog_corpus::{Relation, Selector};
+ use dialog_reactor::ExportRefused;
+ use dialog_reactor::trial::{Build, helpers::as_of};
+ use futures_util::TryStreamExt as _;
++use tonk_cli::eval::{self, Source};
+ use tonk_cli::site::TonkSite;
+ use tonk_cli::transfer::{self, Destination, TransferError};
+ use tonk_cli::trial::converting;
+@@ -153,7 +154,9 @@ async fn it_converts_an_export_of_0_5_into_a_new_space() -> Result<()> {
+     let path = garden(&test)?;
+     let plan = converting(transfer::plan_import(&test.site, "main", &path)).await?;
+     assert!(plan.converts && plan.artifacts > 1000, "{plan:?}");
+-    let imported = converting(transfer::import(&test.site, &path)).await?;
++    // Made by one run of the tool, and filled by the next.
++    let site = TonkSite::open_with(&test.site.root, test.config.clone()).await?;
++    let imported = converting(transfer::import(&site, &path)).await?;
+     // What a migration of the space itself keeps, too.
+     let kept = transfer::left_out(&imported);
+     assert_eq!(kept.len(), 2, "{kept:#?}");
+@@ -173,9 +176,9 @@ async fn it_converts_an_export_of_0_5_into_a_new_space() -> Result<()> {
+         concludes("on:xyz.pets/bowl") && concludes("on:xyz.pets.pet/mood"),
+         "{rules:?}"
+     );
+-    let rows = test
+-        .eval_inline("(select (?pet :pet/name ?name :pet/age ?age))")
+-        .await?;
++    let asked = "(select (?pet :pet/name ?name :pet/age ?age))".to_owned();
++    let asked = Source::Inline(asked);
++    let rows = eval::run_against_site(&site, asked, eval::Options::default()).await?;
+     assert!(rows.stdout.contains("Ann"), "{}", rows.stdout);
+     Ok(())
+ }
+@@ -217,6 +220,37 @@ async fn it_takes_no_export_of_0_5_where_something_is() -> Result<()> {
+     Ok(())
+ }
+ 
++/// Nor into a branch that got no library by being made: it may be a space that
++/// has still to be fetched, or hold a whole one that was imported.
++#[dialog_common::test]
++async fn it_takes_no_export_of_0_5_where_no_space_was_made() -> Result<()> {
++    let test = TestSite::new().await?;
++    let path = garden(&test)?;
++    let whole = test.parent.join("whole.csv");
++    transfer::export(&test.site, Destination::File(whole.clone())).await?;
++    for import in [None, Some(&whole)] {
++        if let Some(whole) = import {
++            transfer::import_branch(&test.site, "back", whole).await?;
++        }
++        let head = async || -> Result<_> {
++            let back = test.site.named_branch("back").await?;
++            Ok(back.handle().revision())
++        };
++        let before = head().await?;
++        assert_eq!(before.is_some(), import.is_some());
++        let refused = converting(transfer::import_branch(&test.site, "back", &path)).await;
++        assert!(
++            matches!(
++                refused,
++                Err(TransferError::EarlierRelease(ExportRefused::Occupied))
++            ),
++            "{refused:?}"
++        );
++        assert_eq!(head().await?, before);
++    }
++    Ok(())
++}
++
+ /// A file of a space that was converted has rows of 0.5 too. It is one of this
+ /// release, and is taken as it stands.
+ #[dialog_common::test]
+diff --git a/rust/tonk-schema/src/upgrade.rs b/rust/tonk-schema/src/upgrade.rs
+index 2875fea2..74cf6902 100644
+--- a/rust/tonk-schema/src/upgrade.rs
++++ b/rust/tonk-schema/src/upgrade.rs
+@@ -82,10 +82,11 @@ Nothing was imported, and the file is unharmed. To convert it into a new space:
+   TONK_CONVERT_SPACES=1 tonk --space back import FILE";
+ 
+ /// Why an [export of 0.5](EarlierExport) goes into no space that somebody wrote
+-/// to: what it defines would stand beside what is defined there.
++/// to, or that was not made here: what it defines would stand beside what is
++/// defined there, and be sent to whoever has the space.
+ pub const EARLIER_EXPORT_OCCUPIED: &str = "\
+-an earlier tonk exported this file, and only a new space takes it: this one is in use already. \
+-Nothing was imported, and the file is unharmed. To convert it into a new space:
++an earlier tonk exported this file, and only a new space takes it: one that was made on this \
++device, with nothing in it yet. Nothing was imported, and the file is unharmed. To convert it into a new space:
+   tonk space new back
+   tonk --space back import FILE";
+ 
+diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
+index 3c796b4a..80c63140 100644
+--- a/rust/tonk-worker/src/router/query.rs
++++ b/rust/tonk-worker/src/router/query.rs
+@@ -209,6 +209,16 @@ pub(super) async fn convert_late(tonk: &crate::worker::TonkState) {
+     }
+ }
+ 
++/// Have what was converted on `branch` pushed, and shown on the pages that are
++/// open.
++pub(super) async fn send_and_show(
++    tonk: &crate::worker::TonkState,
++    branch: crate::reactor::BranchReference<'_>,
++) {
++    send(tonk, branch).await;
++    tonk.reactor.run_scheduled_polls(&tonk.operator).await;
++}
++
+ /// Convert what came late to `branch`
+ /// ([`crate::reactor::BranchReference::convert_late`]), say what became of it,
+ /// and have it pushed and shown. A failure is only logged.
+@@ -220,8 +230,7 @@ pub(super) async fn convert_late_on(
+     match branch.convert_late(&tonk.operator).await {
+         Ok(Some(moved)) => {
+             log_moved(name, &moved);
+-            send(tonk, branch).await;
+-            tonk.reactor.run_scheduled_polls(&tonk.operator).await;
++            send_and_show(tonk, branch).await;
+         }
+         Ok(None) => {}
+         Err(error) => {
+diff --git a/rust/tonk-worker/src/router/transfer.rs b/rust/tonk-worker/src/router/transfer.rs
+index c909762e..ce275ab1 100644
+--- a/rust/tonk-worker/src/router/transfer.rs
++++ b/rust/tonk-worker/src/router/transfer.rs
+@@ -293,15 +293,17 @@ pub async fn import(
+         .repository(&path.repo)
+         .branch(&path.branch);
+ 
+-    if earlier.is_unconverted() {
+-        let session = tonk_branch
+-            .acquire(&tonk_state.operator)
+-            .await
+-            .map_err(|e| TonkWorkerError::Router(e.to_string()))?;
+-        admits_export(session.handle(), &Shipped, &tonk_state.operator)
++    let session = tonk_branch
++        .acquire(&tonk_state.operator)
++        .await
++        .map_err(|e| TonkWorkerError::Router(e.to_string()))?;
++    let admits = async || match earlier.is_unconverted() {
++        true => admits_export(session.handle(), &Shipped, &tonk_state.operator)
+             .await
+-            .map_err(|refused| TonkWorkerError::Router(refused.to_string()))?;
+-    }
++            .map_err(|refused| TonkWorkerError::Router(refused.to_string())),
++        false => Ok(()),
++    };
++    admits().await?;
+ 
+     // The import publishes against the head it read, and nothing holds
+     // other writers of the branch off meanwhile, so one that loses the
+@@ -320,15 +322,13 @@ pub async fn import(
+             Err(dialog_reactor::ImportError::Commit(dialog_repository::CommitError::Publish(
+                 dialog_repository::PublishError::VersionMismatch { .. },
+             ))) if attempt < IMPORT_ATTEMPTS => {
+-                let session = tonk_branch
+-                    .acquire(&tonk_state.operator)
+-                    .await
+-                    .map_err(|e| TonkWorkerError::Router(e.to_string()))?;
+                 session
+                     .handle()
+                     .refresh(&tonk_state.operator)
+                     .await
+                     .map_err(|e| TonkWorkerError::Router(e.to_string()))?;
++                // Whoever won it wrote here.
++                admits().await?;
+             }
+             Err(e) => return Err(TonkWorkerError::Router(e.to_string())),
+         }
+@@ -358,6 +358,7 @@ pub async fn import(
+                     let kept = entry.became.err()?;
+                     Some(format!("not converted: {}: {kept}", entry.of))
+                 }));
++                super::query::send_and_show(&tonk, branch).await;
+             }
+             Err(error) => left_out.push(format!(
+                 "what the file defines is not converted yet, which is tried again when the space \
+@@ -392,7 +393,12 @@ pub async fn import(
+ #[cfg(all(test, not(target_arch = "wasm32")))]
+ mod earlier_export_tests {
+     use super::*;
++    use dialog_credentials::Ed25519Signer;
++    use dialog_query::{ConceptQuery, Query};
+     use dialog_reactor::trial::{Build, helpers::as_of};
++    use dialog_varsig::Principal as _;
++    use tonk_schema::meta::Name;
++    use tonk_schema::prelude::DidExt as _;
+     use tonk_schema::upgrade::{EARLIER_EXPORT_HELD, EARLIER_EXPORT_OCCUPIED};
+ 
+     use crate::router::command::tests::native::test_state;
+@@ -408,6 +414,13 @@ mod earlier_export_tests {
+     /// What `tonk export` of 0.9.5 writes of a space of a person's own.
+     const GARDEN: &[u8] = include_bytes!("../../../tonk-migration/tests/stores/garden.csv.zst");
+ 
++    fn garden() -> Vec<u8> {
++        let mut csv = Vec::new();
++        let mut packed = ruzstd::decoding::StreamingDecoder::new(GARDEN).unwrap();
++        std::io::copy(&mut packed, &mut csv).unwrap();
++        csv
++    }
++
+     /// An export of 0.5 is held while nobody asked for its conversion. A new
+     /// space takes and converts it once its person did, and then takes no
+     /// second one. A refusal writes nothing. Native, as the state is; the
+@@ -420,16 +433,14 @@ mod earlier_export_tests {
+             State(state.clone()),
+             Path("moved".to_owned()),
+             HeaderMap::new(),
+-            Bytes::from("{}"),
++            Bytes::from(r#"{"branch":{"main":{}}}"#),
+         );
+         let (_, made) = made.await.expect("a space");
+         let path = || EvaluatePath {
+             repo: made.0.name.clone(),
+             branch: "main".to_owned(),
+         };
+-        let mut csv = Vec::new();
+-        let mut packed = ruzstd::decoding::StreamingDecoder::new(GARDEN).unwrap();
+-        std::io::copy(&mut packed, &mut csv).unwrap();
++        let csv = garden();
+         let refuses = async |why: &str| {
+             let before = rows(&state, &path()).await;
+             let refused = import(State(state.clone()), Path(path()), csv.clone().into()).await;
+@@ -449,8 +460,19 @@ mod earlier_export_tests {
+             space.acquire(&tonk.operator).await.unwrap()
+         };
+         crate::router::library::convert(main.handle());
++        // A page that is open shows what was converted, with nothing asked.
++        let names = ConceptQuery::from(Query::<Name>::default());
++        let mut page = main.subscribe(names, None, 0);
++        while page.try_recv().is_ok() {}
+         let taken = import(State(state.clone()), Path(path()), csv.clone().into()).await;
+         let taken = taken.expect("it is taken").0;
++        let mut shown = Vec::new();
++        while let Ok(frame) = page.try_recv() {
++            shown.push(format!("{frame:?}"));
++        }
++        let last = shown.last().expect("the page is told");
++        // The page the space opens on has another name in 0.6.
++        assert!(last.contains("xyz.tonk/blank:"), "{shown:?}");
+         // The fixture has one view and one cell that 0.6 cannot carry.
+         let kept = taken.left_out.iter();
+         let kept = kept.filter(|out| out.starts_with("not converted: "));
+@@ -469,6 +491,37 @@ mod earlier_export_tests {
+         refuses(EARLIER_EXPORT_OCCUPIED).await;
+     }
+ 
++    /// Another person's space that is mounted and still to be fetched takes
++    /// none: the next push would put it among what they have.
++    #[dialog_common::test]
++    async fn it_takes_no_export_of_0_5_into_a_space_still_to_be_fetched() {
++        let state = test_state().await;
++        let theirs = Ed25519Signer::generate().await.unwrap().did();
++        {
++            let tonk = state.read().await.clone();
++            let remote = Some("https://example.invalid/ucan/");
++            let mounted = crate::router::join::mount_replica(&tonk, &theirs, remote, None);
++            mounted.await.expect("it is mounted");
++        }
++        let main = {
++            let tonk = state.read().await;
++            let space = tonk.reactor.repository(theirs.repo_key()).branch("main");
++            space.acquire(&tonk.operator).await.unwrap()
++        };
++        crate::router::library::convert(main.handle());
++        let path = EvaluatePath {
++            repo: theirs.repo_key().to_owned(),
++            branch: "main".to_owned(),
++        };
++        let taken = import(State(state.clone()), Path(path), garden().into()).await;
++        assert!(
++            matches!(&taken, Err(TonkWorkerError::Router(said)) if said == EARLIER_EXPORT_OCCUPIED),
++            "{:?}",
++            taken.err()
++        );
++        assert!(main.handle().revision().is_none());
++    }
++
+     /// One of a space that was converted has rows of 0.5 too, and is taken.
+     #[dialog_common::test]
+     async fn it_imports_an_export_of_a_converted_space() {
+-- 
+2.43.0
+
