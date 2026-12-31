@@ -1,5 +1,6 @@
 //! The value a tree is kept as while rules about syntax are evaluated.
 
+use dialog_common::Arrange as _;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -210,7 +211,7 @@ impl Syntax {
                                 })
                             })
                             .collect::<Result<Vec<_>, Error>>()?;
-                        pairs.sort_by(Pair::order);
+                        pairs.arrange_by(Pair::order);
                         let same = |pair: &[Pair]| {
                             pair[0].key_bytes == pair[1].key_bytes
                                 && (!set || pair[0].value_bytes == pair[1].value_bytes)
@@ -247,7 +248,7 @@ impl Syntax {
                         Ok((built(&pair)?, pair))
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
-                pairs.sort_by(|(one, _), (other, _)| one.to_bytes().cmp(&other.to_bytes()));
+                pairs.arrange_by(|(one, _), (other, _)| one.to_bytes().cmp(&other.to_bytes()));
                 let pairs = CompositeDraft::tuple(pairs.into_iter().map(|(_, pair)| pair))
                     .map_err(refusal)?;
                 node(

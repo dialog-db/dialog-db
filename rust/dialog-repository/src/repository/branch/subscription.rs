@@ -73,6 +73,7 @@
 //!
 //! [`AnalyzedRule::is_entity_local`]: dialog_query::rule::analyzer::AnalyzedRule::is_entity_local
 
+use dialog_common::{Arrange as _, Gather as _};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::is_source_storage;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -855,7 +856,7 @@ pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
     for asset in laid.assets() {
         writes.push(serde_ipld_dagcbor::to_vec(&("asset", asset)).ok()?);
     }
-    writes.sort_unstable();
+    writes.arrange();
     writes.dedup();
     Some(writes)
 }
@@ -973,9 +974,9 @@ async fn widened<'a>(
     if cells.is_empty() {
         return Ok((widened_asserted, widened_retracted));
     }
-    let raw_asserted: BTreeSet<_> = asserted.iter().map(identity).collect();
+    let raw_asserted: BTreeSet<_> = asserted.iter().map(identity).gather();
     let mut have_asserted = raw_asserted.clone();
-    let mut have_retracted: BTreeSet<_> = retracted.iter().map(identity).collect();
+    let mut have_retracted: BTreeSet<_> = retracted.iter().map(identity).gather();
     for (of, the) in cells {
         let selector = Selector::new().the(the).of(of);
         let failed = |error| EvaluationError::Store(format!("cell read: {error}"));

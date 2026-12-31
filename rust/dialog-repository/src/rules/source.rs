@@ -28,6 +28,7 @@
 //! written as stored, or stored by an earlier release) is said in its
 //! stored names.
 
+use dialog_common::Arrange as _;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
@@ -54,7 +55,7 @@ pub(crate) fn map_values(facts: impl IntoIterator<Item = Fact>) -> Vec<Value> {
             values.push(fact.is);
         }
     }
-    values.sort_by(order);
+    values.arrange_by(order);
     values
 }
 

@@ -15,6 +15,7 @@
 //! a form written there is. One that fails either is said so in a warning, and
 //! the view is answered whole, as the engine answers the rule.
 
+use dialog_common::Gather as _;
 #[cfg(feature = "repository")]
 use std::cmp::Ordering;
 #[cfg(feature = "repository")]
@@ -93,7 +94,7 @@ pub(crate) fn read(source: &Value) -> Result<(Syntax, Vec<String>), Error> {
             Value::String(key) => Some((key, value)),
             _ => None,
         })
-        .collect();
+        .gather();
     if let Some(version) = parts.remove(VERSION) {
         match KNOWN.cmp_number(&version).ok_or_else(unread)? {
             Ordering::Less => {
@@ -126,6 +127,7 @@ pub(crate) use from_branch::{drawn, known};
 
 #[cfg(feature = "repository")]
 mod from_branch {
+    use dialog_common::{Arrange as _, Gather as _};
     use std::collections::{BTreeMap, BTreeSet};
 
     use dialog_corpus::{Entity, Relation, Selector, Standing, Value};
@@ -427,7 +429,7 @@ mod from_branch {
                 Step::Shaped(shaped) => Some(shaped.name.as_str()),
                 _ => None,
             })
-            .collect();
+            .gather();
         // What the document uninstalls it draws no more.
         let gone: BTreeSet<&Entity> = checked
             .steps()
@@ -436,7 +438,7 @@ mod from_branch {
                 Step::Unrule(rule) => Some(rule),
                 _ => None,
             })
-            .collect();
+            .gather();
         let mut asked: BTreeMap<String, usize> = BTreeMap::new();
         let mut selects: BTreeSet<String> = BTreeSet::new();
         let mut ask = |relation: String, at: usize, drawn: &dyn Fn(&str) -> bool| {
@@ -565,7 +567,7 @@ mod from_branch {
                 .into_iter()
                 .map(|(read, (many, at))| (many, read, at))
                 .collect();
-            wanted.sort();
+            wanted.arrange();
             wanted.truncate(MOST.saturating_sub(asked.len()));
             next.extend(wanted.into_iter().map(|(_, read, at)| (read, at)));
             asked.extend(next.iter().map(|(relation, at)| (relation.clone(), *at)));
@@ -670,7 +672,7 @@ mod from_branch {
         // dates the rules it elects among, so that replicas holding the same
         // facts agree and a copy of an app that stores its view again at
         // every start takes no later view's place.
-        rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
+        rules.arrange_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
         rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
         let shape = shape_attr();
@@ -815,7 +817,7 @@ mod from_branch {
         let mut open: BTreeMap<&str, Open> = found
             .iter()
             .map(|(relation, held)| (relation.as_str(), Open::new(relation, held, found)))
-            .collect();
+            .gather();
         let mut said = BTreeMap::new();
         while !open.is_empty() {
             let before = open.len();

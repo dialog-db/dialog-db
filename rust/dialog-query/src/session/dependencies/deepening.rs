@@ -14,6 +14,7 @@
 //! keys a map is put together and taken apart under is not compared, so a
 //! cycle found here may come to an end after a round.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{Node, ProgramAnalysis, RuleEdges, components};
@@ -214,7 +215,7 @@ pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Vec<Deepen
         .iter()
         .filter(|rule| inside.contains(&rule.concept))
         .filter_map(|rule| Some((rule.rule()?, rule.source?)))
-        .collect();
+        .gather();
     if !sources.values().any(|rule| builds(rule)) {
         return Vec::new();
     }

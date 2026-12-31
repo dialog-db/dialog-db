@@ -7,6 +7,7 @@
 //! the premise alone, on what stands in it and whether it must hold, so asking
 //! it of each premise as written finds the ones that are refused.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
@@ -23,7 +24,7 @@ use super::{compile, members};
 pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
     let written = written(form);
     let around = Around::of(form);
-    let mut beside: BTreeMap<usize, Error> = together(&written).into_iter().collect();
+    let mut beside: BTreeMap<usize, Error> = together(&written).into_iter().gather();
     let refused = written
         .iter()
         .enumerate()

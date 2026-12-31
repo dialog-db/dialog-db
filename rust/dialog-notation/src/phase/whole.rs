@@ -8,6 +8,7 @@
 //! requires, none that one of them does not name, and each of the types they
 //! all give it. The refusal says a way to write the rule that is taken.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::claim::{Claim, Field, Relations, Type};
@@ -299,7 +300,7 @@ fn unfitted(declared: &Members, records: &[Record], read: &Read) -> Option<Why> 
             .iter()
             .any(|record| record.get(name).is_some_and(|said| !said.optional))
     };
-    let named: BTreeSet<&String> = records.iter().flat_map(|record| record.keys()).collect();
+    let named: BTreeSet<&String> = records.iter().flat_map(|record| record.keys()).gather();
     if named.iter().any(|name| must(name) && !has(name)) {
         return Some(Why::Never);
     }

@@ -10,6 +10,7 @@
 //! reported ([`Declared::set_aside`]), and every other declaration reads
 //! as before.
 
+use dialog_common::Arrange as _;
 use std::collections::BTreeMap;
 
 use dialog_capability::Provider;
@@ -244,7 +245,7 @@ impl BranchAttributes<'_> {
                 revoked.identifiers.push(identifier);
             }
         }
-        revoked.revocations.sort_by(|a, b| {
+        revoked.revocations.arrange_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.to_string().cmp(&b.1.to_string()))
         });

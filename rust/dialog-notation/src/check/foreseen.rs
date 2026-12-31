@@ -7,6 +7,7 @@
 //! follows from the form and from the shapes it reaches alone, so a form that
 //! reaches none is compiled once.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::view::shape::{Shaped, reaches};
@@ -85,7 +86,7 @@ impl Foreseen {
         if let Some(Compiled { steps, after }) = self.compiled.remove(&at) {
             let changed = self.changed[after..].iter();
             let changed = changed.filter(|(by, _)| *by != at);
-            let changed: BTreeSet<&str> = changed.map(|(_, relation)| relation.as_str()).collect();
+            let changed: BTreeSet<&str> = changed.map(|(_, relation)| relation.as_str()).gather();
             if !reaches(tree, &changed, analyzer.shapes()) {
                 return steps;
             }

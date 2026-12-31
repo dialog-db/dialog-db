@@ -30,6 +30,7 @@
 //! [`Download::Everything`]: crate::Download::Everything
 //! [`Download::Ranges`]: crate::Download::Ranges
 
+use dialog_common::Arrange as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -458,7 +459,7 @@ impl Branch {
         let mut blocks: Vec<(&Blake3Hash, MissingContent)> = entries
             .map(|entry| (&entry.missing.block, entry.missing.content))
             .collect();
-        blocks.sort();
+        blocks.arrange();
         blocks.dedup();
         // Which of them are asked for again changes from one pull to the next.
         let first = nanoseconds() as usize % blocks.len().max(1);

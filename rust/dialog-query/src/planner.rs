@@ -1,3 +1,4 @@
+use dialog_common::Arrange as _;
 mod conclusion;
 mod conjunction;
 mod disjunction;
@@ -969,7 +970,7 @@ fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
     // always meet, possibly in an empty range, so their order does not
     // change the range read; it is sorted so that a header and a plan
     // compare equal whatever order the premises were written in.
-    relative.sort();
+    relative.arrange();
     relative.dedup();
     Some(relative.into())
 }

@@ -89,6 +89,7 @@ use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
+use dialog_common::{Arrange as _, Gather as _};
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
@@ -733,7 +734,7 @@ impl InMemoryAnswerTable {
                 .iter()
                 .filter(|answer| thing(&answer.row) == Some(of))
                 .map(|answer| row_key(&answer.row))
-                .collect();
+                .gather();
             let held = keys.iter().filter_map(|key| rows?.get(&key[..]));
             about.extend(held.flat_map(|held| finding.each(held)).map(|(_, row)| row));
         }
@@ -1092,7 +1093,7 @@ fn open_reads(members: &HashMap<Entity, Member>, made: &Made) -> Vec<(Entity, BT
             }
         }
     }
-    open.sort();
+    open.arrange();
     open.dedup();
     open
 }
@@ -2939,7 +2940,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
 /// grows by, each with the member it concludes.
 fn grown(members: &HashMap<Entity, Member>) -> (Vec<&Entity>, Growing, Vec<(&Entity, &SplitRule)>) {
     let mut nodes: Vec<&Entity> = members.keys().collect();
-    nodes.sort();
+    nodes.arrange();
     let index: HashMap<&Entity, usize> = nodes
         .iter()
         .enumerate()
@@ -3016,7 +3017,7 @@ fn counting(members: &HashMap<Entity, Member>) -> Counting {
         .cloned()
         .zip(growing.operands)
         .filter(|(_, operands)| !operands.is_empty())
-        .collect();
+        .gather();
     if growing.is_empty() {
         return Counting::default();
     }
@@ -3567,7 +3568,7 @@ where
         .into_iter()
         .map(|(rule, (installed, held, concept))| (installed, held, rule, concept))
         .collect();
-    suspects.sort();
+    suspects.arrange();
 
     // The rules that make values, each out of its member until it is kept.
     let mut waiting: Vec<Vec<(Entity, SplitRule)>> = suspects.iter().map(|_| Vec::new()).collect();
@@ -4485,7 +4486,7 @@ where
     for (node, member) in members {
         let operands: BTreeSet<&str> = iter::once("this")
             .chain(member.descriptor.with().keys())
-            .collect();
+            .gather();
         for (at, split) in member.rules.iter().enumerate() {
             // The premises a deletion can match, by position.
             let mut matchable: BTreeSet<usize> = BTreeSet::new();

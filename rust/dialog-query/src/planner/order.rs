@@ -7,6 +7,7 @@
 //! a rule read back from storage, that of their relations' names. Neither
 //! that nor a variable's name says what a plan costs.
 
+use dialog_common::Arrange as _;
 use std::cell::{Cell, OnceCell};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
@@ -363,7 +364,7 @@ impl<'a> Order<'a> {
         } else if self.afford(tied.len()) {
             self.represent(way, &mut tied);
             if tied.len() > FEW {
-                tied.sort_by(|one, other| self.compare(way, *one, *other));
+                tied.arrange_by(|one, other| self.compare(way, *one, *other));
                 // Of premises alike, one tells what the rest costs
                 // after any.
                 tied.dedup_by(|one, other| self.alike(*one, *other));
@@ -414,7 +415,7 @@ impl<'a> Order<'a> {
             .tied(price)
             .filter(|at| *at != index && self.finds_by_value(way, *at) && kind(*at) == begun)
             .collect();
-        rivals.sort_by(|one, other| self.compare(way, *one, *other));
+        rivals.arrange_by(|one, other| self.compare(way, *one, *other));
         rivals.truncate(RIVALS);
         rivals
     }
@@ -584,7 +585,7 @@ impl<'a> Order<'a> {
         let holders = self.holders.as_ref()?;
         let held = binds.iter().filter_map(|name| holders.get(name));
         let mut held: Vec<usize> = held.flatten().copied().collect();
-        held.sort_unstable();
+        held.arrange();
         held.dedup();
         Some(held)
     }
@@ -772,7 +773,7 @@ impl<'a> Order<'a> {
                     (structure, held, at)
                 })
                 .collect();
-            sorted.sort();
+            sorted.arrange();
             let mut places = vec![Place::default(); premises.len()];
             let mut structure = 0;
             for (own, (kind, _, at)) in sorted.iter().enumerate() {
@@ -1249,7 +1250,7 @@ mod tests {
                 for three in letters {
                     for four in letters {
                         let mut all = [one, two, three, four];
-                        all.sort_unstable();
+                        all.sort();
                         if all == letters {
                             orders.push((one, two, three, four));
                         }

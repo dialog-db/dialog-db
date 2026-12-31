@@ -53,6 +53,7 @@ use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Entity, Environment, Premise};
+use dialog_common::Arrange as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -180,7 +181,7 @@ impl DependencyGraph {
             for (j, vars) in usage.iter().enumerate() {
                 binding.extend(vars.binds.iter().map(|bind| (bind.as_str(), j)));
             }
-            binding.sort_unstable();
+            binding.sort();
         }
         let requires = usage.iter().enumerate().map(|(i, vars)| {
             let binding = vars.needs.iter().flat_map(|need| {
@@ -308,7 +309,7 @@ impl AnalyzedRule {
     /// already. Each is a relation's name, `domain/name`, and only a rule
     /// its writer compiles, whose head is a set of writes, needs any.
     pub(crate) fn needing(&self, mut needs: Vec<String>) -> Result<Option<Self>, TypeError> {
-        needs.sort();
+        needs.arrange();
         needs.dedup();
         if needs.as_slice() == self.needs() {
             return Ok(None);

@@ -39,6 +39,7 @@
 //! the cycle, and which rules are set aside does not depend on the operators
 //! asked for.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 
@@ -201,7 +202,7 @@ fn joint(rules: &BTreeMap<Entity, SyntaxRule>) -> BTreeMap<Entity, RuleError> {
     let gathered: BTreeSet<&Relation> = (rules.values())
         .filter(|rule| rule.gathers())
         .flat_map(SyntaxRule::concludes)
-        .collect();
+        .gather();
     let strict = |rule: &SyntaxRule, the: &Relation| {
         let (denies, opens) = (rule.denies(), rule.opens());
         rule.reads().contains(the)
@@ -287,7 +288,7 @@ impl SyntaxRules {
             .filter(|operator| !is_dialog_operator(operator) && !self.kept.contains(*operator))
             .filter(|operator| !self.whole.contains(*operator))
             .map(str::to_string)
-            .collect();
+            .gather();
         if new.is_empty() {
             return Ok(false);
         }
@@ -387,7 +388,7 @@ impl SyntaxRules {
             let entities: BTreeSet<Entity> = (listings.iter().flatten().cloned())
                 .chain(take(&mut named))
                 .filter(|entity| !self.read.contains(entity))
-                .collect();
+                .gather();
             let entities: Vec<Entity> = entities.into_iter().collect();
             let sources = self
                 .select(entities.iter().map(stored_source_selector), env)
@@ -458,7 +459,7 @@ impl SyntaxRules {
         let mut ordered: Vec<(Installed, Entity)> = (entities.into_iter())
             .map(|entity| (installed(&entity).unwrap_or(Installed::Pending), entity))
             .collect();
-        ordered.sort();
+        ordered.arrange();
         ordered.into_iter().map(|(_, entity)| entity).collect()
     }
 
@@ -492,7 +493,7 @@ impl SyntaxRules {
     pub fn leads_to(&self, operator: &str) -> BTreeSet<&Entity> {
         let mut met = BTreeSet::new();
         let mut open: Vec<Place> = listed(operator).into_iter().chain(always()).collect();
-        let mut seen: BTreeSet<Place> = open.iter().cloned().collect();
+        let mut seen: BTreeSet<Place> = open.iter().cloned().gather();
         while let Some(place) = open.pop() {
             for entity in self.found.get(&place).into_iter().flatten() {
                 met.insert(entity);
@@ -632,7 +633,7 @@ where
         + ConditionalSync,
 {
     let mut rules = SyntaxRules::of(Some(at));
-    let own: BTreeSet<Entity> = (written.iter()).map(|rule| rule.entity().clone()).collect();
+    let own: BTreeSet<Entity> = (written.iter()).map(|rule| rule.entity().clone()).gather();
     // One the commit withdraws is not there after it.
     rules.read.extend(withdrawn);
     rules.lay(written, env).await?;

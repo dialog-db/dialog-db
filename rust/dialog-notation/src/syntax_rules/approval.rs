@@ -13,6 +13,7 @@
 //! write one ([`dialog_corpus::tree::is_withheld_from_rules`]). A value
 //! that names no rule approves nothing.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -101,7 +102,7 @@ impl<'a> Approvals<'a> {
         let mut pairs: BTreeSet<(Entity, Entity)> = known()
             .iter()
             .flat_map(|(one, with)| with.iter().map(|other| (one.clone(), other.clone())))
-            .collect();
+            .gather();
         for (pair, stands) in &self.written {
             match stands {
                 true => pairs.insert(pair.clone()),

@@ -15,6 +15,7 @@
 //! the first commit at which it reads they take a turn of their own
 //! ([`Turn`]), over what came since they last ran.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
@@ -114,7 +115,7 @@ impl Arrivals<'_> {
         let on = on_attr();
         let unfiled = unfiled_effects(written(on.clone())).into_keys();
         let unfiled = unfiled.chain(self.owing.leaving());
-        let unfiled: BTreeSet<Entity> = unfiled.filter(|it| !gone.contains(it)).collect();
+        let unfiled: BTreeSet<Entity> = unfiled.filter(|it| !gone.contains(it)).gather();
         let local = Local(store);
         let held = unfiled.into_iter().map(async |effect| {
             let held = on_entity(archive, &head.tree, &on, &effect, &local).await;
@@ -431,7 +432,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let mut behind: BTreeMap<Entity, Behind> = behind
         .into_iter()
         .map(|behind| (behind.layer.clone(), behind))
-        .collect();
+        .gather();
     let mut waited = behind.remove(&memory_layer());
     // Rules that wait for what no store answered are told apart below, by what
     // came in.
@@ -521,7 +522,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         caught.extend(turns);
     }
     // A rule two layers hold ran last with the one least behind.
-    caught.sort_by_key(|caught| Reverse(caught.at));
+    caught.arrange_by_key(|caught| Reverse(caught.at));
     for Caught { turn, beside, .. } in caught {
         arrivals.reads_beside(beside);
         arrivals.turns.push(*turn);
@@ -684,7 +685,7 @@ async fn lag<Env: RuleEnv>(
         .iter()
         .filter(|rule| !behind.names(rule))
         .cloned()
-        .collect();
+        .gather();
     let mut left = Behind::level(layer.clone());
     let marks = free(&mut behind);
     left.marks = take(&mut behind.marks);
@@ -865,7 +866,7 @@ async fn touches<Env: RuleEnv>(
     let written = written.chain(layered);
     let came = arrived.iter().flat_map(|(_, rows)| rows);
     let came = came.map(|row| row.fact().the.clone());
-    let mut touched: BTreeSet<Reach> = written.chain(came).map(Reach::Relation).collect();
+    let mut touched: BTreeSet<Reach> = written.chain(came).map(Reach::Relation).gather();
     // What a rule that goes derived is not told from the relations it wrote,
     // and an effect that goes has nothing to wait for, nor has one that waits
     // with it.
@@ -1120,7 +1121,7 @@ fn take_own(
     let source = source_attr();
     let stored = rows.iter().filter_map(Instruction::asserted);
     let stored = stored.filter(|fact| fact.the == source);
-    let stored: BTreeSet<Entity> = stored.map(|fact| fact.of.clone()).collect();
+    let stored: BTreeSet<Entity> = stored.map(|fact| fact.of.clone()).gather();
     let (taken, left) = take(rows).into_iter().partition(|row| {
         let Instruction::Retract(fact) = row else {
             return false;
@@ -1438,7 +1439,7 @@ fn beyond<'r>(
         let seen = seen
             .flat_map(|(_, rows)| rows)
             .filter_map(|row| row.asserted().map(identity));
-        let seen: BTreeSet<_> = seen.collect();
+        let seen: BTreeSet<_> = seen.gather();
         let rest = rows.iter().filter(|row| {
             row.asserted()
                 .is_some_and(|fact| !seen.contains(&identity(fact)))
@@ -1468,7 +1469,7 @@ pub(super) async fn landing<Env: RuleEnv>(view: &View<'_>, changes: &Changes, en
     };
     let archive = &ArchiveScope::new(branch.subject());
     let store = erased(env);
-    let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).collect();
+    let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).gather();
     let cells = cells.into_iter().take(LANDING);
     join_all(cells.map(|(of, the)| on_entity(archive, &head.tree, the, of, store))).await;
 }
@@ -1621,7 +1622,7 @@ async fn received(
         for written in written {
             let (added, removed) = parted(written.rows);
             // One it wrote again leaves and enters, and stands.
-            let stands: BTreeSet<_> = added.iter().map(identity).collect();
+            let stands: BTreeSet<_> = added.iter().map(identity).gather();
             let removed = removed.iter().map(identity);
             taken.extend(removed.filter(|fact| !stands.contains(fact)));
             rewrote.extend(stands);
@@ -1630,7 +1631,7 @@ async fn received(
                 None => added,
             });
         }
-        let own: BTreeSet<_> = own.iter().flatten().map(identity).collect();
+        let own: BTreeSet<_> = own.iter().flatten().map(identity).gather();
         entered.retain(|fact| !own.contains(&identity(fact)));
         left = left.map(|mut left| {
             left.retain(|fact| !taken.contains(&identity(fact)));
@@ -1646,7 +1647,7 @@ async fn received(
             is: Value::Entity(key.clone()),
         };
         let gone = left.iter().flatten().filter(|fact| fact.the == derives);
-        let gone: BTreeSet<_> = gone.map(identity).collect();
+        let gone: BTreeSet<_> = gone.map(identity).gather();
         dated.retain(|install| {
             let row = identity(&index(install));
             gone.contains(&row) || !rewrote.contains(&row) && !taken.contains(&row)
@@ -1715,7 +1716,7 @@ fn oldest(dated: &mut Vec<Dated>, install: Dated) {
 
 /// The facts of `facts` that `others` holds.
 fn common(facts: Vec<Fact>, others: &[Fact]) -> Vec<Fact> {
-    let held: BTreeSet<_> = others.iter().map(identity).collect();
+    let held: BTreeSet<_> = others.iter().map(identity).gather();
     let mut facts = facts;
     facts.retain(|fact| held.contains(&identity(fact)));
     facts

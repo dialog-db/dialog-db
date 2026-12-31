@@ -7,6 +7,7 @@
 
 use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::Step;
@@ -387,7 +388,7 @@ impl Checked {
                 }
             }
         }
-        declared.sort_by_key(|(at, _)| *at);
+        declared.arrange_by_key(|(at, _)| *at);
         for (at, declaration) in declared {
             self.declaration_forms.push(at);
             self.declarations.push(declaration);
@@ -416,14 +417,14 @@ impl Checked {
                 .zip(&self.step_forms)
                 .filter(|(step, _)| installs(step).as_ref() == Some(rule))
                 .map(|(_, at)| *at)
-                .collect();
+                .gather();
             let written: BTreeSet<usize> = self
                 .repeats
                 .iter()
                 .filter(|(_, earlier)| defining.contains(earlier))
                 .map(|(at, _)| *at)
                 .chain(defining.iter().copied())
-                .collect();
+                .gather();
             if written.iter().any(|at| at > retracts) {
                 standing.insert(rule.clone(), written.first().copied());
             } else if !written.is_empty() {
@@ -440,7 +441,7 @@ impl Checked {
             let of_one = |at: &usize| {
                 let from = self.repeats.iter().filter(|(form, _)| form == at);
                 let from = from.map(|(_, earlier)| *earlier).chain([*at]);
-                let from: BTreeSet<usize> = from.map(|at| self.written.form_of(at)).collect();
+                let from: BTreeSet<usize> = from.map(|at| self.written.form_of(at)).gather();
                 self.steps
                     .iter()
                     .zip(&self.step_forms)
@@ -562,7 +563,7 @@ impl Checked {
         let repeats = read.repeats.into_iter();
         self.repeats
             .extend(repeats.filter(|(at, _)| passed.contains(at)));
-        self.repeats.sort();
+        self.repeats.arrange();
     }
 }
 
@@ -750,7 +751,7 @@ fn checked_without(
         // document is applied, so a rule retracted and then defined
         // again keeps its clause, and one defined and then retracted
         // does not.
-        stored.sort_by_key(|(origin, _, _)| *origin);
+        stored.arrange_by_key(|(origin, _, _)| *origin);
         for (step, origin) in steps.iter().zip(&forms) {
             match step {
                 Step::Relate(said) => trial.keep_name(said),
@@ -815,7 +816,7 @@ fn lay_folds(
         .zip(forms.iter())
         .filter(|(step, _)| matches!(step, Step::Query(_) | Step::Write(_)))
         .map(|(_, origin)| *origin)
-        .collect();
+        .gather();
     // A document whose forms that ask install no rule, and that installs
     // no rule twice, the document of nearly every check, moves nothing.
     let mut seen = BTreeSet::new();
@@ -1260,7 +1261,7 @@ fn unordered(
         Step::Induce(rule) => Some(rule),
         _ => None,
     });
-    let written: BTreeSet<String> = rules.flat_map(|rule| both(rule.as_ref())).collect();
+    let written: BTreeSet<String> = rules.flat_map(|rule| both(rule.as_ref())).gather();
     written
         .iter()
         .map(|attribute| {
@@ -1358,7 +1359,7 @@ fn compile_refusals(
     if said.is_empty() {
         let made = crate::phase::blank::premises(tree).into_iter();
         let mut made: Vec<Error> = made.map(|(_, _, error)| error).collect();
-        made.sort_by_cached_key(Error::to_string);
+        made.arrange_by_key(Error::to_string);
         made.dedup();
         said.extend(
             made.into_iter().map(|error| {
@@ -1466,7 +1467,7 @@ fn check_forms_taken(
 ) -> Checked {
     let mut checked = check_forms_without(analyzer, parsed, without.clone());
     let Retracted { mut gone, refused } = checked.retracted();
-    let parted: BTreeSet<usize> = refused.keys().chain(without).copied().collect();
+    let parted: BTreeSet<usize> = refused.keys().chain(without).copied().gather();
     if !refused.is_empty() {
         // The retractions refused retract nothing.
         checked = check_forms_without(analyzer, parsed, parted.clone());
@@ -1539,7 +1540,7 @@ fn read_forms(
             Some(Segment::Item(at)) => Some(*at),
             _ => None,
         })
-        .collect();
+        .gather();
     // A form with a relation said of a form inside it is refused too.
     refused.extend(
         checked
@@ -1634,7 +1635,7 @@ fn read_forms(
                 .any(|step| matches!(step, Step::Query(_) | Step::Write(_)))
         })
         .map(|(origin, _, _)| *origin)
-        .collect();
+        .gather();
     let kept: Vec<(usize, &Syntax, &Vec<Step>, Vec<dialog_corpus::Entity>)> = compiled
         .iter()
         .filter(|(origin, _, _)| !refused.contains(origin))
@@ -1705,7 +1706,7 @@ fn read_forms(
             Step::Shaped(shaped) => Some(shaped.name.as_str()),
             _ => None,
         })
-        .collect();
+        .gather();
     let left: Vec<String> = analyzer
         .shapes()
         .keys()

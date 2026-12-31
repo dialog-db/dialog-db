@@ -7,6 +7,7 @@
 //! and the others, are a
 //! [partition](crate::constraint::partition).
 
+use dialog_common::Gather as _;
 use std::collections::BTreeSet;
 
 use crate::Formula;
@@ -154,10 +155,7 @@ impl Whole {
         let Some(with) = list(&input.with).filter(|_| record.is_map()) else {
             return Vec::new();
         };
-        let held: BTreeSet<Vec<u8>> = record
-            .entries()
-            .map(|(key, _)| key.identity_key())
-            .collect();
+        let held: BTreeSet<Vec<u8>> = record.entries().map(|(key, _)| key.identity_key()).gather();
         let is = match with.items().all(|key| held.contains(&key.identity_key())) {
             true => Some(record.clone()),
             false => Composite::map(Vec::new()).ok(),

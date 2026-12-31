@@ -1,3 +1,4 @@
+use dialog_common::Gather as _;
 /// Adornment types for parameter binding pattern caching.
 pub mod adornment;
 /// Affected-entity discovery for incremental maintenance.
@@ -942,7 +943,7 @@ impl ConceptQuery {
                 .leaves()
                 .filter_map(|term| term.name().map(String::from))
                 .filter(|name| !bound(name))
-                .collect();
+                .gather();
             if own.iter().any(|name| free.contains(name)) {
                 return None;
             }

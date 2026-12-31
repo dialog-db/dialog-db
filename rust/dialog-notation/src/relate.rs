@@ -17,6 +17,7 @@
 //! is written under any other could not be taken back by a document. A name
 //! is read by [`called`].
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Cardinality, Entity, Relation, Value};
@@ -281,7 +282,7 @@ pub(crate) fn place(steps: &mut Vec<Step>, forms: &mut Vec<usize>, facts: Vec<(u
     // Where the steps of each form end, and the greatest form up to each
     // step: a form that came to no step has its facts before the first step
     // of a later one.
-    let ends: BTreeMap<usize, usize> = (1..).zip(&*forms).map(|(end, form)| (*form, end)).collect();
+    let ends: BTreeMap<usize, usize> = (1..).zip(&*forms).map(|(end, form)| (*form, end)).gather();
     let mut greatest = 0;
     let upto: Vec<usize> = forms
         .iter()

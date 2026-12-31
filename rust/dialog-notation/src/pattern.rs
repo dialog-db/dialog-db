@@ -4,6 +4,7 @@
 //! variable to the part of a tree that stands where it stands. A
 //! template is filled from those bindings.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 
@@ -378,12 +379,12 @@ fn gather<'t, I>(
     // A variable written twice in the pattern is one variable, and
     // takes what it took of each item once.
     let mut names = repeated.names();
-    names.sort();
+    names.arrange();
     names.dedup();
     let mut columns: BTreeMap<&str, Vec<Cow<'t, Syntax>>> = names
         .iter()
         .map(|name| (name.as_str(), Vec::new()))
-        .collect();
+        .gather();
     for item in items {
         let one = each(item)?;
         // What each item bound is put into the columns.
@@ -464,7 +465,7 @@ fn in_order<'a>(taken: &'a [Cow<'_, Syntax>]) -> Option<Vec<&'a Syntax>> {
         if !burn_ranking(members.iter().copied()) {
             return None;
         }
-        members.sort_by_cached_key(|member| rank(member));
+        members.arrange_by_key(|member| rank(member));
     }
     Some(members)
 }
@@ -491,7 +492,7 @@ pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
         .into_iter()
         .map(|member| (rank(&member), member))
         .collect();
-    ranked.sort_by(|a, b| a.0.cmp(&b.0));
+    ranked.arrange_by(|a, b| a.0.cmp(&b.0));
     // Neighbours of one rank are compared, each pair once.
     let mut kept: Vec<((bool, Vec<u8>), Syntax)> = Vec::with_capacity(ranked.len());
     for member in ranked {
@@ -556,7 +557,7 @@ fn among<'t>(
         if !burn_ranking(given.iter().copied()) {
             return None;
         }
-        given.sort_by_cached_key(|member| rank(member));
+        given.arrange_by_key(|member| rank(member));
     }
     let mut held: Vec<Vec<&'t Syntax>> = parts.iter().map(|_| Vec::new()).collect();
     'members: for member in given {

@@ -1,6 +1,7 @@
 //! The effects a branch holds back while a durable layer does not read
 //! ([`Stack::waiting`]).
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::BTreeSet;
 
 use dialog_capability::Provider;
@@ -89,14 +90,14 @@ impl WaitingEffects<'_> {
             let layers = unread(&layer);
             let named = marks.into_iter().flat_map(|mark| {
                 let lacks = mark.lacks.map(|lack| lack.blocks).unwrap_or_default();
-                let lacks: BTreeSet<Entity> = lacks.into_iter().map(|it| it.layer).collect();
+                let lacks: BTreeSet<Entity> = lacks.into_iter().map(|it| it.layer).gather();
                 let rules = mark.rules.into_iter();
                 rules.map(move |rule| (Some(rule), lacks.clone()))
             });
             let effects: Vec<_> = named.chain(rest.map(|_| (None, BTreeSet::new()))).collect();
             effects.into_iter().map(move |(effect, lacks)| {
                 let mut layers = layers.clone();
-                let known: BTreeSet<Entity> = layers.iter().cloned().collect();
+                let known: BTreeSet<Entity> = layers.iter().cloned().gather();
                 layers.extend(lacks.difference(&known).cloned());
                 WaitingEffect {
                     effect,
@@ -106,7 +107,7 @@ impl WaitingEffects<'_> {
             })
         });
         let mut waiting: Vec<WaitingEffect> = waiting.collect();
-        waiting.sort_by_cached_key(|it| {
+        waiting.arrange_by_key(|it| {
             let effect = it.effect.as_ref().map(ToString::to_string);
             (it.held_in.to_string(), effect)
         });

@@ -38,6 +38,7 @@
 
 use super::*;
 use crate::pattern::as_written;
+use dialog_common::{Arrange as _, Gather as _};
 
 /// The relation the word a form applies is kept under, as text.
 pub const OPERATOR: &str = "syntax-form/operator";
@@ -798,7 +799,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
     let settled: BTreeSet<String> = optional
         .iter()
         .flat_map(|(_, _, named)| named.ones.iter().cloned())
-        .collect();
+        .gather();
     nothing.retain(|name| !settled.contains(name) && !shared.contains(name));
     let mut made = Vec::new();
     'choices: for choice in 0..(1usize << optional.len()) {
@@ -985,7 +986,7 @@ fn left_out_names(node: &Syntax, out: &mut Vec<String>) {
     if let Some(inner) = phase::option(node) {
         let mut named = Vec::new();
         inner.mentioned(&mut named);
-        named.sort();
+        named.arrange();
         named.dedup();
         out.extend(named);
         return;
@@ -2087,7 +2088,7 @@ impl Lowering {
                         for (key, value) in keyed {
                             ordered.push((key.node()?.to_bytes(), key, value));
                         }
-                        ordered.sort_by(|a, b| a.0.cmp(&b.0));
+                        ordered.arrange_by(|a, b| a.0.cmp(&b.0));
                         let mut pairs = Vec::new();
                         for (_, key, value) in ordered {
                             pairs.push(list(vec![quote(key), self.pattern(value)?], None));
@@ -2456,7 +2457,7 @@ impl Lowering {
                 };
                 // The members of a set are in no order, so the ones
                 // spread are written last.
-                parts.sort_by_key(|part| rest_of(part).is_some());
+                parts.arrange_by_key(|part| rest_of(part).is_some());
                 let Run { before, rest, .. } = run(parts.clone()).closed(node)?;
                 let entries = match (before.is_empty(), rest) {
                     // A member written once for each of what its

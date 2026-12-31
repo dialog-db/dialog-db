@@ -38,6 +38,7 @@
 //! posts, and the types of a command's fields are nothing a pattern says,
 //! and the last needs the claims the document declares.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
@@ -663,7 +664,7 @@ pub(crate) fn met(bounds: Vec<Bound>) -> Option<Bound> {
     if !others.is_empty() {
         kinds.retain(|kind| !matches!(kind, Type::Any));
     }
-    kinds.sort_by_key(|kind| kind.form().to_string());
+    kinds.arrange_by_key(|kind| kind.form().to_string());
     let mut each: Vec<Bound> = kinds
         .into_iter()
         .map(Bound::Typed)
@@ -686,7 +687,7 @@ fn choices<T: Clone>(terms: &[&Syntax], each: impl Fn(&str) -> Vec<T>) -> Vec<BT
             Syntax::Variable(variable) => Some(variable),
             _ => None,
         })
-        .collect();
+        .gather();
     let mut choices = vec![BTreeMap::new()];
     for variable in variables {
         let each = each(variable);
@@ -1597,7 +1598,7 @@ fn mixed(
             *kinds = held;
         }
         // In one order, which a refusal names them in.
-        kinds.sort_by_key(|kind| kind.form().to_string());
+        kinds.arrange_by_key(|kind| kind.form().to_string());
     }
     for name in root.keys().chain(root.values()) {
         reads.entry(name.clone()).or_default();
@@ -1615,7 +1616,7 @@ fn mixed(
             (_, name, Syntax::Variable(made)) if is_arithmetic(name) => Some(made.as_str()),
             _ => None,
         })
-        .collect();
+        .gather();
     // What each variable of arithmetic is read as: one thing, or, where
     // several premises make it or bind it, each of what they do.
     let read = |variable: &str, inferred: &BTreeMap<String, Made>| -> Vec<Read> {
@@ -1654,7 +1655,7 @@ fn mixed(
                     written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
                     // The first that does not fit is said, whatever order
                     // they reach the variable in.
-                    constants.sort_by_cached_key(|constant| constant.to_string());
+                    constants.arrange_by_key(|constant| constant.to_string());
                     Read::Written(
                         constants
                             .into_iter()
@@ -1725,7 +1726,7 @@ fn mixed(
     // natural and what turns out an integer make an integer. What is made
     // of numbers written out alone gets none, and is not waited for; what
     // is left waiting once nothing more is learned is asked as it is.
-    let ties: BTreeSet<String> = made.iter().map(|made| class_of(&root, made)).collect();
+    let ties: BTreeSet<String> = made.iter().map(|made| class_of(&root, made)).gather();
     let mut constant: BTreeSet<String> = BTreeSet::new();
     loop {
         let before = constant.len();
@@ -1761,7 +1762,7 @@ fn mixed(
             }
             _ => None,
         })
-        .collect();
+        .gather();
     let mut inferred: BTreeMap<String, Made> = BTreeMap::new();
     let mut waits = true;
     loop {
@@ -2477,7 +2478,7 @@ fn misfit(
                 let mut constants = Vec::new();
                 written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
                 // The first unfit is said, whatever order they reach it in.
-                constants.sort_by_cached_key(|constant| constant.to_string());
+                constants.arrange_by_key(|constant| constant.to_string());
                 constants
             }
             _ => continue,
@@ -2886,7 +2887,7 @@ pub(crate) fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>
     if root.is_empty() {
         return;
     }
-    let tied: BTreeSet<&String> = root.keys().chain(root.values()).collect();
+    let tied: BTreeSet<&String> = root.keys().chain(root.values()).gather();
     let mut classes: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
     for name in &tied {
         if let Some(bound) = types.get(*name) {
@@ -2899,7 +2900,7 @@ pub(crate) fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>
     let classes: BTreeMap<String, Bound> = classes
         .into_iter()
         .filter_map(|(class, bounds)| Some((class, met(bounds)?)))
-        .collect();
+        .gather();
     for name in tied {
         if let Some(bound) = classes.get(&class_of(&root, name)) {
             types.insert(name.clone(), bound.clone());
@@ -2950,7 +2951,7 @@ fn types_with(
                 // said of them is the same whatever order the premises
                 // are in.
                 _ => {
-                    kinds.sort_by_key(|kind| kind.form().to_string());
+                    kinds.arrange_by_key(|kind| kind.form().to_string());
                     Bound::All(kinds)
                 }
             };
@@ -3092,7 +3093,7 @@ fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
             continue;
         };
         let mut read = read.clone();
-        read.sort_by_key(|kind| kind.form().to_string());
+        read.arrange_by_key(|kind| kind.form().to_string());
         *bound = match read.len() {
             1 => Bound::Typed(read.remove(0)),
             _ => Bound::All(read),
@@ -3390,18 +3391,14 @@ fn posted(
             ))));
             continue;
         }
-        let given: BTreeSet<String> = event
-            .fields
-            .iter()
-            .map(|(label, _)| label.clone())
-            .collect();
+        let given: BTreeSet<String> = event.fields.iter().map(|(label, _)| label.clone()).gather();
         if let Some(claim) = relations
             .claims(command)
             .iter()
             .filter(|claim| claim.in_channel())
             .find_map(|claim| match &claim.value {
                 Type::Record(fields)
-                    if fields.iter().map(|(name, _)| name).collect::<BTreeSet<_>>()
+                    if fields.iter().map(|(name, _)| name).gather::<BTreeSet<_>>()
                         == given.iter().collect() =>
                 {
                     Some(fields)

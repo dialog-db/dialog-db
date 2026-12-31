@@ -7,6 +7,7 @@ use super::{
     Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Composite, CompositeError, Value};
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Puts each number a member of `when` ties to a variable in the place of that
@@ -68,7 +69,7 @@ fn numbers(
         tied.entry(other).or_default().push(one);
     }
     let mut numbers = BTreeMap::new();
-    let mut reached: BTreeSet<&str> = open.iter().map(String::as_str).collect();
+    let mut reached: BTreeSet<&str> = open.iter().map(String::as_str).gather();
     let mut next: Vec<(&str, &Value)> = when.iter().filter_map(tie).collect();
     while !next.is_empty() {
         let mut step: BTreeMap<&str, Option<&Value>> = BTreeMap::new();

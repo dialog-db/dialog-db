@@ -48,6 +48,7 @@
 //! `it_stores_each_view_as_it_did` pin the rules, and are never to be given new
 //! numbers alone.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
@@ -97,7 +98,7 @@ pub(crate) fn rules(shaped: &Shaped, head: &Fact) -> Result<Vec<DeductiveRule>, 
 /// The variables of `shaped` some premise reads as a subject, and its own:
 /// each an entity.
 fn entities(shaped: &Shaped) -> BTreeSet<String> {
-    let mut found: BTreeSet<String> = shape::names(&shaped.subject).into_iter().collect();
+    let mut found: BTreeSet<String> = shape::names(&shaped.subject).into_iter().gather();
     for premise in shaped.parts.iter().flat_map(|part| &part.premises) {
         if let Some((_, Syntax::Variable(subject), _)) = shape::read_parts(premise) {
             found.insert(subject.clone());
@@ -263,7 +264,7 @@ impl Split<'_> {
         let shared: BTreeSet<String> = read
             .into_iter()
             .filter(|name| outer.contains(name))
-            .collect();
+            .gather();
         let known = shape::determined(&told.iter().cloned().collect(), &reads);
         let several = shared.iter().any(|name| !known.contains(name));
         let under: BTreeSet<String> = match several {
@@ -396,7 +397,7 @@ impl Split<'_> {
                 .iter()
                 .filter(|premise| phase::wrapped(premise, "unless").is_none())
                 .flat_map(shape::names)
-                .collect();
+                .gather();
             let under = shape::names(&absent)
                 .into_iter()
                 .filter(|name| bound.contains(name));

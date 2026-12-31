@@ -113,6 +113,7 @@ use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
 use crate::corpus::{Composite, CompositeKind, Draft, Value};
+use dialog_common::{Arrange as _, Gather as _};
 use merkle_reference::{Reference, Type};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::{replace, swap, take};
@@ -539,7 +540,7 @@ impl Rule {
                 if let Draft::List(mut said) = said {
                     said.pop().into_iter().for_each(|held| *member = held);
                 }
-                places.sort();
+                places.arrange();
                 premises.push((reference(&shape), places));
             }
         }
@@ -550,16 +551,16 @@ impl Rule {
         for (number, (shape, places)) in premises.into_iter().enumerate() {
             found.extend(atoms_of(number, shape, places));
         }
-        found.iter_mut().for_each(|(_, slots)| slots.sort());
+        found.iter_mut().for_each(|(_, slots)| slots.arrange());
         // The variables sort before the others.
         let nodes = found.iter().flat_map(|(_, slots)| slots);
-        let nodes: BTreeSet<&Node> = nodes.map(|(_, _, node)| node).collect();
-        let nodes: BTreeMap<&Node, usize> = nodes.into_iter().zip(0..).collect();
+        let nodes: BTreeSet<&Node> = nodes.map(|(_, _, node)| node).gather();
+        let nodes: BTreeMap<&Node, usize> = nodes.into_iter().zip(0..).gather();
         let named = nodes.iter().filter_map(|(node, at)| match node {
             Node::Variable(name) => Some((name.as_str(), *at)),
             Node::Holder(..) => None,
         });
-        let variables: BTreeMap<&str, usize> = named.collect();
+        let variables: BTreeMap<&str, usize> = named.gather();
         let mut atoms = Vec::new();
         for (shape, slots) in &found {
             let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();

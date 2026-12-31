@@ -1,3 +1,4 @@
+use dialog_common::Gather as _;
 /// Serializable rule descriptor matching the formal notation.
 pub mod descriptor;
 /// A rule's heads, one per attribute.
@@ -519,7 +520,7 @@ impl DeductiveRule {
             .iter()
             .flat_map(|entry| iter::once(&entry.input).chain(&entry.by).chain(&entry.with))
             .filter_map(|term| term.name().map(String::from))
-            .collect();
+            .gather();
         Some(Reduce::new(groups, entries).over(folded))
     }
 
@@ -724,7 +725,7 @@ impl DeductiveRule {
         };
         let premises = &self.analysis.premises;
         let taken = variables(premises);
-        let targets: BTreeSet<&String> = map.values().collect();
+        let targets: BTreeSet<&String> = map.values().gather();
         let mut aside = Rename::new();
         for variable in &taken {
             if targets.contains(variable) && !map.contains_key(variable) {
@@ -1604,7 +1605,7 @@ impl DeductiveRule {
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
-        let targets: BTreeSet<String> = concept.operands().collect();
+        let targets: BTreeSet<String> = concept.operands().gather();
 
         let mut map = Rename::new();
         let mut shared: Vec<&str> = Vec::new();

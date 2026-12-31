@@ -6,6 +6,7 @@
 //! reads is compared with what another concludes, and wherever a rule is
 //! told from another, it is by attribute and not by name ([`Kept`]).
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_query::rule::canonical::{Atom, labelling};
@@ -194,7 +195,7 @@ impl Node {
                     })
                     .collect();
                 if members.iter().all(|member| matches!(member, Node::Text(_))) {
-                    members.sort_by(|one, other| one.text().cmp(other.text()));
+                    members.arrange_by(|one, other| one.text().cmp(other.text()));
                 } else if members.len() > 1 {
                     *bags += 1;
                     return Node::Bag(format!("{MARK}{bags}"), members);
@@ -259,7 +260,7 @@ impl Node {
                         text
                     })
                     .collect();
-                texts.sort();
+                texts.arrange();
                 into.push_str(&format!("{MARK}#{}{{", called(bag)));
                 texts.iter().for_each(|text| into.push_str(text));
                 into.push('}');
@@ -300,7 +301,7 @@ pub(super) fn spelled(parts: &[Vec<&Syntax>], kept: &Kept) -> Result<Option<Stri
     let locals: BTreeSet<String> = atoms
         .iter()
         .flat_map(|atom| atom.slots.iter().map(|(_, name)| name.clone()))
-        .collect();
+        .gather();
     let locals: Vec<String> = locals.into_iter().collect();
     let text = |names: &BTreeMap<String, String>| -> String {
         let mut lines: Vec<String> = nodes
@@ -311,7 +312,7 @@ pub(super) fn spelled(parts: &[Vec<&Syntax>], kept: &Kept) -> Result<Option<Stri
                 line
             })
             .collect();
-        lines.sort();
+        lines.arrange();
         lines.join("\n")
     };
     let names = labelling(&locals, &atoms).map(|order| {

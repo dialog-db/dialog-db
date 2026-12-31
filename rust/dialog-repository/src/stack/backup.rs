@@ -54,6 +54,7 @@
 //! A backup is process-local state carried by the embedder: nothing of
 //! it is stored or synced by dialog.
 
+use dialog_common::Arrange as _;
 use std::collections::HashSet;
 
 use base58::ToBase58 as _;
@@ -234,7 +235,7 @@ impl Backup {
                 dropped.push(LegacyLayer { layer, declared });
             }
         }
-        dropped.sort_by_key(|legacy| legacy.layer.to_string());
+        dropped.arrange_by_key(|legacy| legacy.layer.to_string());
         let names: HashSet<Entity> = dropped.iter().map(|legacy| legacy.layer.clone()).collect();
         let mut stale = HashSet::new();
         // One time for every layer: the backup keeps which row of a cell

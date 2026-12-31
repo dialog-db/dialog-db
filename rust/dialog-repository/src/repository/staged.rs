@@ -26,6 +26,7 @@
 //! so a query takes the transaction's view without copying it.
 
 use core::fmt;
+use dialog_common::Arrange as _;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
@@ -338,7 +339,7 @@ impl Staged {
             .filter(|(_, _, change)| change.unnamed())
             .map(|(the, of, _)| (the.clone(), of.clone()))
             .collect();
-        cells.sort();
+        cells.arrange();
         cells.dedup();
         cells
     }

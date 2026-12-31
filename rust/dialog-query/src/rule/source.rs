@@ -33,6 +33,7 @@
 //! its reference for every rule installed cost a rule install a third of
 //! its instructions, and dag-cbor costs a fraction of that.
 
+use dialog_common::Arrange as _;
 use std::error::Error;
 
 use crate::concept::descriptor::ConceptDescriptor;
@@ -145,7 +146,7 @@ impl SourceMap {
         if names.is_empty() {
             return None;
         }
-        names.sort();
+        names.arrange();
         Some(SourceMap { names })
     }
 
@@ -182,7 +183,7 @@ impl SourceMap {
     /// The map of `names`, at least one, each stored name once.
     pub fn new(names: impl IntoIterator<Item = Name>) -> Result<SourceMap, SourceMapError> {
         let mut names: Vec<Name> = names.into_iter().collect();
-        names.sort();
+        names.arrange();
         if names.is_empty() {
             return Err(SourceMapError::Undecodable {
                 reason: "no name".to_string(),

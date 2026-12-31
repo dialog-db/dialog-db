@@ -24,6 +24,7 @@
 //! another rule, a peer's perhaps, may conclude the same relation of a stored
 //! fact, and nothing in a match says which of them it met.
 
+use dialog_common::Gather as _;
 use std::collections::BTreeSet;
 
 use dialog_corpus::{Changes, Entity, Relation, Value};
@@ -133,7 +134,7 @@ impl Commanded {
             }
         }
         kept.retain(|name| !given.contains(name));
-        let bound: BTreeSet<String> = given.union(&kept).cloned().collect();
+        let bound: BTreeSet<String> = given.union(&kept).cloned().gather();
         // What a rule before put in a command from a stored fact is stored
         // still, taken out of a record of it as well.
         for name in made.iter().flatten().filter(|name| !bound.contains(*name)) {

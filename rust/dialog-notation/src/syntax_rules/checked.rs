@@ -2,6 +2,7 @@
 //! them, and uses them, checked as [`compiler::check`] checks a text of
 //! core forms. See [`check_written`].
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -547,7 +548,7 @@ async fn check_by_form<E: Reader>(
         placed(&mut checked, parsed.written);
         return Ok(checked);
     }
-    let refused: BTreeSet<usize> = said.iter().filter_map(refused_at).collect();
+    let refused: BTreeSet<usize> = said.iter().filter_map(refused_at).gather();
     own.retain(|(at, _)| !refused.contains(at));
     facts.retain(|(at, _)| !refused.contains(at));
     let mut before = std::mem::take(&mut parsed.diagnostics);
@@ -578,7 +579,7 @@ async fn check_by_form<E: Reader>(
     // What the reader said, and then each refusal in the order of the forms.
     checked
         .diagnostics
-        .sort_by_key(|said| match refused_at(said) {
+        .arrange_by_key(|said| match refused_at(said) {
             Some(at) => (false, at),
             None => (true, 0),
         });
@@ -941,7 +942,7 @@ impl Expansion {
                 }
             }
             let found: BTreeSet<&Entity> =
-                words.iter().flat_map(|word| rules.leads_to(word)).collect();
+                words.iter().flat_map(|word| rules.leads_to(word)).gather();
             for rule in found {
                 let own = own.iter().any(|(_, own)| own.entity() == rule);
                 if let Some(why) = aside(rule).filter(|_| !own) {
@@ -1061,13 +1062,13 @@ fn parted(trees: &[Syntax]) -> Parted {
             })
         })
         .map(|(at, _)| at)
-        .collect();
+        .gather();
     loop {
         let read: BTreeSet<&str> = about
             .iter()
             .flat_map(|at| said[*at].iter().flat_map(|said| &said.reads))
             .flat_map(|relation| kept.attributes(relation))
-            .collect();
+            .gather();
         let more: Vec<usize> = said
             .iter()
             .enumerate()
@@ -1217,7 +1218,7 @@ fn compiled(
         .map(str::to_string)
         // One claimed inside a form that a rule takes is a name of it too.
         .chain(trees.iter().flat_map(named))
-        .collect();
+        .gather();
 
     // The names the rules wrote that mean another relation than the text says.
     let meanings = rules.meanings();
@@ -1513,7 +1514,7 @@ fn with_either(
         one_shape(&mut checked, &parted);
         // A form is refused once, by what is said of it as it stands.
         let refused = checked.refusals().filter_map(refused_at);
-        let gone: BTreeSet<usize> = refused.chain(without.clone()).filter_map(from).collect();
+        let gone: BTreeSet<usize> = refused.chain(without.clone()).filter_map(from).gather();
         let stands = |made: usize| from(made).is_some_and(|from| !gone.contains(&from));
         let mut failed: Vec<Diagnostic> = several
             .iter()
@@ -1540,7 +1541,7 @@ fn with_either(
             .iter()
             .filter_map(refused_at)
             .filter_map(from)
-            .collect();
+            .gather();
         without.extend((0..origin.len()).filter(|made| out.contains(&origin[*made].0)));
         told.extend(failed);
     }
@@ -1565,12 +1566,12 @@ fn joined(checked: &mut Checked, either: Vec<Either>) -> Vec<Diagnostic> {
             asked.insert(*at, (**query).clone());
         }
     }
-    let first: BTreeMap<usize, usize> = checked.repeats.iter().copied().collect();
+    let first: BTreeMap<usize, usize> = checked.repeats.iter().copied().gather();
     let query = |at: usize| asked.get(first.get(&at).unwrap_or(&at)).cloned();
     let grouped: BTreeSet<usize> = either
         .iter()
         .flat_map(|one| one.places.iter().copied())
-        .collect();
+        .gather();
 
     let mut steps: Vec<(usize, Step)> = Vec::new();
     let mut repeats: Vec<(usize, usize)> = Vec::new();
@@ -1629,7 +1630,7 @@ fn joined(checked: &mut Checked, either: Vec<Either>) -> Vec<Diagnostic> {
         }
     }
     // The steps of a text are in the order of its forms.
-    steps.sort_by_key(|(at, _)| *at);
+    steps.arrange_by_key(|(at, _)| *at);
     (checked.step_forms, checked.steps) = steps.into_iter().unzip();
     checked.repeats = repeats;
     failed
@@ -1664,7 +1665,7 @@ fn as_one_rule(analyzer: &Analyzer, made: &[Syntax], parted: &[Either]) -> Vec<D
         return Vec::new();
     }
     // Each is one rule here, after the other forms of the text.
-    let gone: BTreeSet<usize> = asked.iter().flat_map(|one| one.places.clone()).collect();
+    let gone: BTreeSet<usize> = asked.iter().flat_map(|one| one.places.clone()).gather();
     let others = made.iter().enumerate().filter(|(at, _)| !gone.contains(at));
     let mut trees: Vec<Syntax> = others.map(|(_, form)| form.clone()).collect();
     let from = trees.len();
@@ -1741,8 +1742,8 @@ fn by_form(
     loop {
         let checked = check_forms_parsed(analyzer, made, &without);
         let at = |made: &usize| origin.get(*made).map(|(from, _)| *from);
-        let refused: BTreeSet<usize> = checked.refusals().filter_map(refused_at).collect();
-        let of: BTreeSet<usize> = refused.iter().filter_map(at).collect();
+        let refused: BTreeSet<usize> = checked.refusals().filter_map(refused_at).gather();
+        let of: BTreeSet<usize> = refused.iter().filter_map(at).gather();
         let beside: Vec<usize> = (0..origin.len())
             .filter(|made| !refused.contains(made) && !without.contains(made))
             .filter(|made| of.contains(&origin[*made].0))

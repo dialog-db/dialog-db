@@ -23,6 +23,7 @@
 //!   removed by the next.
 
 use dialog_capability::{Capability, Did, Provider, Subject};
+use dialog_common::Arrange as _;
 use dialog_common::ConditionalSync;
 use dialog_corpus::Changes;
 use dialog_effects::MethodExt as _;
@@ -263,7 +264,7 @@ where
     // one would replace it, whatever order the remotes were listed in. The
     // others stay reachable through the upstream routes that record them
     // by name.
-    peers.sort_by(|one, other| one.name.cmp(&other.name));
+    peers.arrange_by(|one, other| one.name.cmp(&other.name));
     let mut named: Vec<Entity> = Vec::new();
     for carried in peers {
         let entity = carried.peer.this();

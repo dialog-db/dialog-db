@@ -11,6 +11,7 @@ use crate::source::{
     Unsettled, Verdict,
 };
 use dialog_capability::Provider;
+use dialog_common::Arrange as _;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -388,7 +389,7 @@ impl RuleRegistry {
             .iter()
             .map(|(identity, order)| (*order, identity.clone()))
             .collect();
-        order.sort();
+        order.arrange();
         let mut registered = self.registered.write().map_err(poisoned)?;
         let base = registered
             .values()

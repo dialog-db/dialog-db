@@ -85,6 +85,7 @@ use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, half_name, on_entity};
 use crate::term::Term;
 use crate::types::{Any, Type};
+use dialog_common::{Arrange as _, Gather as _};
 use dialog_corpus::NameShape;
 #[cfg(test)]
 use std::cell::Cell;
@@ -1069,7 +1070,7 @@ pub type Named = (Arc<str>, Option<Type>);
 /// Sort the names of `list` from `first` on, leave one of each, and answer
 /// how many `list` then holds.
 fn settle(list: &mut Vec<Named>, first: usize) -> usize {
-    list[first..].sort_unstable();
+    list[first..].sort();
     let mut kept = first;
     for at in first..list.len() {
         if kept == first || list[at] != list[kept - 1] {
@@ -1246,7 +1247,7 @@ impl EntryLoops {
 
     /// Every cycle an entry of the collection is on, each once.
     fn all(&self) -> Vec<usize> {
-        let on: BTreeSet<usize> = self.entries.values().copied().chain(self.any).collect();
+        let on: BTreeSet<usize> = self.entries.values().copied().chain(self.any).gather();
         on.into_iter().collect()
     }
 }
@@ -1497,7 +1498,7 @@ fn held_in(rules: &[RuleEdges<'_>], rule: &Entity) -> Vec<Entity> {
         .iter()
         .filter(|edges| edges.rule() == Some(rule))
         .flat_map(|edges| held_as(rule, edges.held))
-        .collect();
+        .gather();
     held.into_iter().collect()
 }
 
@@ -1715,7 +1716,7 @@ impl Entries {
                     .collect(),
             })
             .collect();
-        wholes.sort_by(|a, b| a.concept.cmp(&b.concept));
+        wholes.arrange_by(|a, b| a.concept.cmp(&b.concept));
         wholes
     }
 
@@ -1793,7 +1794,7 @@ impl Graph {
                 iter::once(node.clone()).chain(out.iter().map(|(target, _)| target.clone()))
             })
             .collect();
-        nodes.sort();
+        nodes.arrange();
         nodes.dedup();
         let index_of: HashMap<Node, usize> = nodes
             .iter()
@@ -2055,7 +2056,7 @@ impl Graph {
                     .iter()
                     .map(|node| self.nodes[*node].shown())
                     .collect();
-                cycle.sort();
+                cycle.arrange();
                 cycle.dedup();
                 let [expected, found] = twice.types;
                 Some(Quarantine {
@@ -2177,7 +2178,7 @@ impl Graph {
             .into_iter()
             .map(|(relation, types)| (&self.nodes[relation], types))
             .collect();
-        given.sort_by_key(|(relation, _)| *relation);
+        given.arrange_by_key(|(relation, _)| *relation);
         given
             .into_iter()
             .map(|(relation, types)| {
@@ -2276,7 +2277,7 @@ impl Graph {
             .filter(|(index, _)| self.component[*index] == component)
             .map(|(_, node)| node.shown())
             .collect();
-        cycle.sort();
+        cycle.arrange();
         cycle.dedup();
         cycle
     }
@@ -2421,7 +2422,7 @@ impl Asking {
     /// Why `other`, a rule of the cycle, is set aside, or the rule itself.
     fn reason(self, other: Option<&Entity>) -> QuarantineReason {
         let mut cycle: Vec<Entity> = self.cycle.iter().map(Node::shown).collect();
-        cycle.sort();
+        cycle.arrange();
         cycle.dedup();
         QuarantineReason::Unkept {
             relation: self.relation.shown(),
@@ -2484,13 +2485,13 @@ fn judged(
     if on_cycle.is_empty() {
         return graph;
     }
-    let cycles: BTreeSet<usize> = on_cycle.iter().map(|(_, _, cycle)| *cycle).collect();
+    let cycles: BTreeSet<usize> = on_cycle.iter().map(|(_, _, cycle)| *cycle).gather();
     let making: BTreeSet<usize> = cycles
         .into_iter()
         .filter(|cycle| {
             let members: Vec<&Node> = (graph.nodes.iter())
                 .filter(|node| on(node) == Some(*cycle))
-                .collect();
+                .gather();
             let of_cycle = |read: &Entity| members.iter().any(|node| node.is_read_by(read));
             rules.iter().any(|rule| {
                 on(&rule.concept) == Some(*cycle)
@@ -3508,7 +3509,7 @@ impl ProgramAnalysis {
                 .iter()
                 .filter(|(id, _)| alone.is_empty() || alone.contains(id))
                 .collect();
-            candidates.sort_by(|(a, rule_a), (b, rule_b)| {
+            candidates.arrange_by(|(a, rule_a), (b, rule_b)| {
                 (&rule_a.installed, preferred(a, rule_a), a).cmp(&(
                     &rule_b.installed,
                     preferred(b, rule_b),
@@ -3560,7 +3561,7 @@ impl ProgramAnalysis {
                 })
             });
             let mut cycle: Vec<Entity> = cycle.iter().map(Node::shown).collect();
-            cycle.sort();
+            cycle.arrange();
             cycle.dedup();
             // A rule that asks its own cycle what no row keeps is named for it,
             // whatever else of the cycle tests for absence.
@@ -3781,7 +3782,7 @@ impl ProgramAnalysis {
                     .map(|_| collection.clone()),
             );
         }
-        entries.sort();
+        entries.arrange();
         entries
     }
 
@@ -3847,7 +3848,7 @@ impl ProgramAnalysis {
             .iter()
             .map(|concept| nodes.get(concept).unwrap_or(concept).clone())
             .collect();
-        cycle.sort();
+        cycle.arrange();
         cycle.dedup();
         let held: BTreeSet<Entity> = bundles
             .iter()
@@ -3858,7 +3859,7 @@ impl ProgramAnalysis {
                     .any(|installed| installed.compiled_identity().as_ref() == Some(&rule))
             })
             .flat_map(|bundle| bundle.held_as(&rule))
-            .collect();
+            .gather();
         Some(Quarantine {
             rule,
             held: held.into_iter().collect(),

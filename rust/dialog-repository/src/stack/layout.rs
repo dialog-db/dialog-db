@@ -51,6 +51,7 @@
 //! (see [`State::outlives`]). A reader pinned at a head the stack has left is
 //! answered at its own head all the same, with layers of its own.
 
+use dialog_common::Arrange as _;
 use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::Arc;
@@ -487,8 +488,8 @@ impl Layout {
         let state = self.state.read();
         let mut committed = state.committed.aside.clone();
         let mut overlaid = state.overlaid.aside.clone();
-        committed.sort_by_key(|aside| aside.layer.to_string());
-        overlaid.sort_by_key(|aside| aside.layer.to_string());
+        committed.arrange_by_key(|aside| aside.layer.to_string());
+        overlaid.arrange_by_key(|aside| aside.layer.to_string());
         committed.extend(overlaid);
         committed.extend(self.durables().set_aside());
         committed
@@ -513,7 +514,7 @@ impl Layout {
                 legacy.push(layer.clone());
             }
         }
-        legacy.sort_by_key(|legacy| legacy.layer.to_string());
+        legacy.arrange_by_key(|legacy| legacy.layer.to_string());
         legacy
     }
 

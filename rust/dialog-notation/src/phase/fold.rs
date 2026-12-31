@@ -24,6 +24,7 @@
 //! identity, `0` for `count` and `#{}` for `distinct`. A select lays the
 //! rule over its read alone; a definition stores it beside its own.
 
+use dialog_common::Arrange as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
@@ -124,7 +125,7 @@ pub(crate) fn named(
             _ => None,
         }));
     }
-    bodies.sort();
+    bodies.arrange();
     let framed = data::tuple(
         [
             data::text("select"),
@@ -1508,7 +1509,7 @@ pub(super) fn unnamed(tree: &Syntax) -> Syntax {
                 items.len().max(1)
             };
             let mut runs: Vec<&[Syntax]> = items.chunks(run).collect();
-            runs.sort_by_cached_key(|run| run.iter().map(Syntax::to_string).collect::<Vec<_>>());
+            runs.arrange_by_key(|run| run.iter().map(Syntax::to_string).collect::<Vec<_>>());
             Syntax::Application(
                 Box::new(unnamed(operator)),
                 crate::syntax::Parameters {
@@ -1526,7 +1527,7 @@ pub(super) fn unnamed(tree: &Syntax) -> Syntax {
                 .iter()
                 .map(|(key, value)| (unnamed(key), unnamed(value)))
                 .collect();
-            entries.sort_by_cached_key(|(key, value)| (key.to_string(), value.to_string()));
+            entries.arrange_by_key(|(key, value)| (key.to_string(), value.to_string()));
             Syntax::Map(entries)
         }
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(unnamed).collect()),

@@ -1,3 +1,4 @@
+use dialog_common::Gather as _;
 use dialog_corpus::history::{
     Record as HistoryRecord, RecordCache, RevisionRecord, TreeHistory, Version, Walked, novelty,
     recovered,
@@ -2289,7 +2290,7 @@ async fn made_up(
             let claimed = holds.given_up_of(origin)?;
             Some((*origin, claimed))
         });
-    let given_up: BTreeMap<_, _> = given_up.collect();
+    let given_up: BTreeMap<_, _> = given_up.gather();
     let told = given_up.into_iter().flat_map(|(origin, claimed)| {
         let after = holds.get(&origin).map(|seen| seen.edition);
         let last = Edition::new(u64::MAX);

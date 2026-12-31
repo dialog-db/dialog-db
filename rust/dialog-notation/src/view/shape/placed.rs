@@ -4,6 +4,7 @@
 //! in them in some order. A name is no part of what a rule means, so the order
 //! is told from where each variable stands.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::names;
@@ -28,7 +29,7 @@ pub(in crate::view) fn placed(
     premises: &[Syntax],
     shape: &[Syntax],
 ) -> Vec<String> {
-    let mut left: BTreeSet<String> = names.into_iter().collect();
+    let mut left: BTreeSet<String> = names.into_iter().gather();
     let mut order: Vec<String> = Vec::new();
     for name in before {
         if left.remove(name) {
@@ -140,7 +141,7 @@ fn distinguished(names: Vec<String>, shape: &[Syntax]) -> Vec<String> {
 /// once, in the order of what that writes.
 fn called(shape: &[Syntax], call: &dyn Fn(&str) -> String) -> Vec<String> {
     let written = shape.iter().map(|tree| called_by(tree, call).to_string());
-    let written: BTreeSet<String> = written.collect();
+    let written: BTreeSet<String> = written.gather();
     written.into_iter().collect()
 }
 
@@ -159,7 +160,7 @@ fn classes(told: &[String], premises: &[Syntax]) -> BTreeMap<String, usize> {
             read.push((names(premise), premise));
         }
     }
-    let all: BTreeSet<&String> = read.iter().flat_map(|(names, _)| names).collect();
+    let all: BTreeSet<&String> = read.iter().flat_map(|(names, _)| names).gather();
     let mut classes: BTreeMap<String, usize> = all
         .iter()
         .map(|name| {
@@ -181,16 +182,16 @@ fn classes(told: &[String], premises: &[Syntax]) -> BTreeMap<String, usize> {
                     .filter(|(names, _)| names.contains(name))
                     .map(|(_, premise)| called_by(premise, &call).to_string())
                     .collect();
-                stands.sort();
+                stands.arrange();
                 (*name, (classes[*name], stands))
             })
             .collect();
-        let distinct: BTreeSet<&(usize, Vec<String>)> = marks.values().collect();
+        let distinct: BTreeSet<&(usize, Vec<String>)> = marks.values().gather();
         if distinct.len() == many {
             return classes;
         }
         many = distinct.len();
-        let rank: BTreeMap<_, usize> = distinct.into_iter().zip(0..).collect();
+        let rank: BTreeMap<_, usize> = distinct.into_iter().zip(0..).gather();
         classes = marks
             .iter()
             .map(|(name, mark)| ((*name).clone(), rank[mark]))
@@ -223,7 +224,7 @@ fn called_by(tree: &Syntax, call: &dyn Fn(&str) -> String) -> Syntax {
                 .iter()
                 .map(|(key, value)| (inner(key), inner(value)))
                 .collect();
-            entries.sort_by_cached_key(|(key, value)| (key.to_string(), value.to_string()));
+            entries.arrange_by_key(|(key, value)| (key.to_string(), value.to_string()));
             Syntax::Map(entries)
         }
         other => other.clone(),

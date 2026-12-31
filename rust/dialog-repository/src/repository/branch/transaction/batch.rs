@@ -74,6 +74,7 @@ use crate::{
 };
 use dialog_capability::history::Origin;
 use dialog_capability::{Capability, Did, Fork, Provider};
+use dialog_common::Arrange as _;
 use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
@@ -3150,7 +3151,7 @@ async fn refuse_recursion(
     let unchecked = || {
         if let Some(report) = changes.report() {
             let mut rules: Vec<Entity> = rules.iter().map(DeductiveRule::this).collect();
-            rules.sort();
+            rules.arrange();
             rules.dedup();
             report.record(Entry::RecursionUnchecked { rules });
         }

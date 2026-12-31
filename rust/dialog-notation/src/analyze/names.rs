@@ -2,6 +2,7 @@
 //! they write: what a form refused can touch, and what a form must be read
 //! beside to be judged as it is in the whole document.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Syntax;
@@ -35,7 +36,7 @@ impl Names {
             let (steps, _) = words.walk(tree);
             let forms = || std::iter::once(tree).chain(steps.iter().map(|step| &step.form));
             let written = written_in(forms());
-            let defined: BTreeSet<String> = forms().flat_map(defined_by).collect();
+            let defined: BTreeSet<String> = forms().flat_map(defined_by).gather();
             for name in &written {
                 names.readers.entry(name.clone()).or_default().insert(at);
             }

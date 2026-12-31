@@ -12,6 +12,7 @@ pub use crate::error::{AnalyzerError, QueryResult};
 use crate::formula::query::FormulaQuery;
 use crate::proposition::Proposition;
 use crate::{Parameters, Schema};
+use dialog_common::Arrange as _;
 use std::fmt::{self, Display};
 use std::ops;
 
@@ -84,7 +85,7 @@ impl Premise {
         .into_iter()
         .map(str::to_string)
         .collect();
-        layers.sort();
+        layers.arrange();
         layers.dedup();
         layers
     }

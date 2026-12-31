@@ -1,6 +1,7 @@
 //! The rules about syntax of a text, compiled, and the rounds that
 //! expand forms by them. See the [module](super).
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -330,14 +331,14 @@ fn compile(
             }
         }
     }
-    let given: BTreeSet<usize> = rules.iter().map(|(at, _)| *at).collect();
+    let given: BTreeSet<usize> = rules.iter().map(|(at, _)| *at).gather();
     let mut again: Vec<usize> = laid
         .owners
         .keys()
         .copied()
         .filter(|at| !given.contains(at))
         .collect();
-    again.sort_unstable();
+    again.arrange();
     if !again.is_empty() {
         let mut claims = String::new();
         for (at, (text, _)) in submitted.iter().enumerate() {
@@ -368,7 +369,7 @@ fn test_claims<'a>(rules: impl IntoIterator<Item = &'a Lowered>) -> Vec<String> 
     let kinds: BTreeSet<&String> = rules
         .into_iter()
         .flat_map(|rule| rule.tests.keys())
-        .collect();
+        .gather();
     kinds.into_iter().map(|kind| tested::claim(kind)).collect()
 }
 
@@ -385,7 +386,7 @@ fn may_part(read: &[lower::Read], kept: &Kept) -> bool {
             .iter()
             .flat_map(|rule| &rule.concludes)
             .flat_map(|relation| kept.attributes(relation))
-            .collect();
+            .gather();
         let before = left.len();
         left.retain(|rule| {
             rule.reads()
@@ -491,7 +492,7 @@ fn together(
                 .flat_map(|relation| kept.attributes(relation))
                 .any(|the| relations.contains(&the))
         })
-        .collect();
+        .gather();
     if aside(&|rule| among.contains(&rule))?.is_none() {
         among = (0..read.len()).collect();
     }
@@ -561,7 +562,7 @@ fn ordinary(count: usize, rules: &[(usize, DeductiveRule)], laid: &Laid) -> Vec<
         }
     }
     for entities in &mut ordinary {
-        entities.sort();
+        entities.arrange();
         entities.dedup();
     }
     ordinary
@@ -1043,7 +1044,7 @@ impl Rules {
                 .filter(|(_, later)| **later)
                 .flat_map(|(rule, _)| &rule.concludes)
                 .flat_map(|relation| kept.attributes(relation))
-                .collect();
+                .gather();
             for (rule, later) in read.iter().zip(later.iter_mut()) {
                 if !*later
                     && rule
@@ -1424,7 +1425,7 @@ impl Rules {
         let entity = self.told_of(rule);
         // One rule in two spellings applies the same words in both, so
         // only the rules that do are told.
-        let words = |rule: usize| self.lowered[rule].words.iter().collect::<BTreeSet<_>>();
+        let words = |rule: usize| self.lowered[rule].words.iter().gather::<BTreeSet<_>>();
         let applied = words(rule);
         let alike: Vec<&Lowered> = (0..self.lowered.len())
             .filter(|other| words(*other) == applied && self.told_of(*other) == entity)
@@ -1891,12 +1892,12 @@ impl Rules {
         let concluding: BTreeSet<usize> = candidates
             .iter()
             .flat_map(|(_, concluded)| concluded.iter().map(|(_, _, rule)| *rule))
-            .collect();
+            .gather();
         let mut disagree: BTreeMap<&Entity, usize> = BTreeMap::new();
         for rule in concluding {
             disagree.entry(self.told_of(rule)).or_insert(rule);
         }
-        let entities: BTreeSet<&Entity> = disagree.keys().copied().collect();
+        let entities: BTreeSet<&Entity> = disagree.keys().copied().gather();
         for (one, other) in approvals.among(&entities, env).await? {
             for (one, other) in [(&one, &other), (&other, &one)] {
                 let with = approved()?
@@ -1958,7 +1959,7 @@ impl Rules {
                     .ok_or_else(unread)
             };
             let mut names = [named(ONE)?, named(OTHER)?];
-            names.sort();
+            names.arrange();
             let at = places.get(form).ok_or_else(unread)?;
             pairs.entry(*at).or_default().insert(names);
         }
@@ -3090,7 +3091,7 @@ impl Rules {
                     Err(_) => None,
                 })
                 .collect();
-            texts.sort();
+            texts.arrange();
             texts.dedup();
             texts
         };
@@ -3106,7 +3107,7 @@ impl Rules {
                     Ok(Said::Coded(code, _)) => Some(code.as_str()),
                     _ => None,
                 })
-                .collect();
+                .gather();
             let error = match codes.into_iter().collect::<Vec<_>>().as_slice() {
                 [Some(code)] => Error::Coded(code.to_string(), why),
                 _ => Error::Refused(why),
@@ -3162,7 +3163,7 @@ impl Rules {
                 .into_iter()
                 .map(|(named, (at, rules))| Ok((form_at(at)?.to_string(), named, at, rules)))
                 .collect::<Result<Vec<_>, Error>>()?;
-            texts.sort();
+            texts.arrange();
             Ok(texts
                 .into_iter()
                 .map(|(_, _, at, rules)| (at, rules))
@@ -3588,7 +3589,7 @@ fn in_place(
         .into_iter()
         .zip(roots.into_iter().zip(forms))
         .collect();
-    placed.sort_by(|(one, _), (other, _)| one.cmp(other));
+    placed.arrange_by(|(one, _), (other, _)| one.cmp(other));
     let mut groups: Vec<(usize, Vec<Syntax>)> = Vec::new();
     for (_, (root, form)) in placed {
         match groups.iter_mut().find(|(of, _)| *of == root) {
@@ -3624,7 +3625,7 @@ fn in_place(
         let mut premises: Vec<_> = either.iter().filter(|(of, ..)| *of == root).collect();
         if let Some(read) = first.filter(|_| stands.len() > 1 && !premises.is_empty()) {
             // A premise inside another's expansion goes with that one.
-            premises.sort_by_key(|(_, path, ..)| path.len());
+            premises.arrange_by_key(|(_, path, ..)| path.len());
             let mut read = read;
             let mut taken: Vec<&Path> = Vec::new();
             for (_, path, premise, _) in &premises {

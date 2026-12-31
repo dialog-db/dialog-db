@@ -10,6 +10,7 @@
 //! row, not a binding of it; and a variable only an optional field binds
 //! is never tied, so an equality does not make it required.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -203,7 +204,7 @@ fn closed_keeping(
 ) -> Result<Closed, Vec<Error>> {
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
-    let in_head: BTreeSet<String> = order.iter().cloned().collect();
+    let in_head: BTreeSet<String> = order.iter().cloned().gather();
     let layers: BTreeSet<String> = body
         .iter()
         .filter_map(|premise| match premise {
@@ -217,7 +218,7 @@ fn closed_keeping(
             },
             _ => None,
         })
-        .collect();
+        .gather();
     // A select's head is its own first read.
     let mut read_by_a_read = Vec::new();
     if keep == Keep::ReadNumbers {
@@ -259,7 +260,7 @@ fn closed_keeping(
             premise.variables(&mut own);
         }
         let places = Places::of(body);
-        own.sort_by_cached_key(|name| places.of_variable(name));
+        own.arrange_by_key(|name| places.of_variable(name));
         order.extend(own);
     }
     let tied = classes.members(&order);
@@ -270,7 +271,7 @@ fn closed_keeping(
         .iter()
         .filter(|(root, _)| classes.constant(root).is_some())
         .flat_map(|(_, members)| members)
-        .collect();
+        .gather();
     let held = (rows.into_iter()).filter(|row| row.iter().all(|name| fixed.contains(name)));
     folded.extend(held.flatten());
     // What each tied variable becomes.
@@ -648,7 +649,7 @@ fn held_by_itself(
     consumed: &[bool],
 ) -> Result<(), Vec<Error>> {
     let mut asked: Vec<(&Syntax, bool)> = body.iter().zip(consumed.iter().copied()).collect();
-    asked.sort_by_cached_key(|(premise, _)| premise.to_string());
+    asked.arrange_by_key(|(premise, _)| premise.to_string());
     let bindings: Vec<(&Syntax, &str, &Syntax)> = asked
         .iter()
         .filter_map(|(premise, _)| list_bound(premise).map(|(bound, list)| (*premise, bound, list)))
@@ -864,7 +865,7 @@ fn fits(
 /// Refuses for each of `why`, in the order of their words, which does not
 /// follow that of the premises.
 fn in_words(mut why: Vec<String>) -> Result<(), Vec<Error>> {
-    why.sort();
+    why.arrange();
     why.dedup();
     match why.is_empty() {
         true => Ok(()),
@@ -1127,7 +1128,7 @@ impl Classes {
                     self.constant.insert(root, one.clone());
                 }
                 several => {
-                    members.sort_by_cached_key(|name| places.of_variable(name));
+                    members.arrange_by_key(|name| places.of_variable(name));
                     refused.push(apart(&members, several));
                 }
             }
@@ -1164,7 +1165,7 @@ impl Classes {
         classes
             .into_iter()
             .map(|(root, mut members)| {
-                members.sort_by_key(place);
+                members.arrange_by_key(place);
                 (root, members)
             })
             .collect()
@@ -1205,7 +1206,7 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
 fn apart(members: &[String], values: &[Syntax]) -> String {
     let named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
     let mut said: Vec<String> = values.iter().map(ToString::to_string).collect();
-    said.sort();
+    said.arrange();
     let said = match said.as_slice() {
         [first, second] => format!("both {first} and {second}"),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),

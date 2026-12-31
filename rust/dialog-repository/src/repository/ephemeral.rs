@@ -37,6 +37,7 @@
 //! [`selector_range`]: dialog_corpus::tree::selector_range
 //! [`Branch::overlay`]: crate::Branch::overlay
 
+use dialog_common::Arrange as _;
 use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
@@ -519,7 +520,7 @@ impl Facts {
         let mut rows = self.scan_within(window, take);
         if !rows.is_empty() && *manifest != self.manifest {
             let range = selector_range(window.selector, manifest);
-            rows.sort_by_cached_key(|row| {
+            rows.sort_by_key(|row| {
                 index_keys(row.borrow(), manifest)
                     .into_iter()
                     .find(|key| range.contains(key))
@@ -594,7 +595,7 @@ impl Facts {
 /// first, so the last is the one a read returns.
 fn export_cell(cell: &mut Vec<&Row>, changes: &mut Changes) {
     if cell.len() > 1 {
-        cell.sort_by_cached_key(|row| (row.written, row.fact.is.tiebreak()));
+        cell.arrange_by_key(|row| (row.written, row.fact.is.tiebreak()));
     }
     for Row { fact, .. } in cell.drain(..) {
         changes.associate(

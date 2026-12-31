@@ -20,6 +20,7 @@
 //! What a word makes is what its author could have written, in core forms
 //! or in other words, and it is expanded in turn.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
@@ -183,7 +184,7 @@ fn core(
     let mut said: BTreeSet<String> = entries
         .iter()
         .filter_map(|(key, _)| super::super::member(key).map(str::to_string))
-        .collect();
+        .gather();
     for (key, value) in attributes {
         let label = key.as_label().unwrap_or_default();
         if !said.insert(label.to_string()) {

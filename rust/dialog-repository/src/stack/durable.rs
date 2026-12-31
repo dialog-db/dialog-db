@@ -98,6 +98,7 @@
 //! again, and the second is damage to what this replica holds, which
 //! reading the layer as empty would hide.
 
+use dialog_common::Arrange as _;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
@@ -576,7 +577,7 @@ pub(crate) async fn read_claims(
     store: &dyn TreeEnv,
 ) -> Result<Claims, CommitError> {
     let mut ranked = pointed(archive, root, layer, store).await?;
-    ranked.sort_by_key(|claim| Reverse(claim.standing));
+    ranked.arrange_by_key(|claim| Reverse(claim.standing));
     let mut claims = Claims::default();
     for claim in ranked {
         match read_claim(archive, &claim, store).await? {
@@ -1409,7 +1410,7 @@ impl Stood {
         }
         claims
             .readable
-            .sort_by_key(|(claim, _)| Reverse(claim.standing));
+            .arrange_by_key(|(claim, _)| Reverse(claim.standing));
         let beside: Vec<Pointed> = claims
             .unread
             .iter()
@@ -1943,7 +1944,7 @@ impl Durables {
                 None => kept.push((claim, revision)),
             }
         }
-        unread.sort_by_key(|(claim, _)| Reverse(claim.standing));
+        unread.arrange_by_key(|(claim, _)| Reverse(claim.standing));
         Claims {
             readable: kept,
             unread,
@@ -2166,7 +2167,7 @@ impl Durables {
             .iter()
             .map(|claim| format!("{}\u{1f}{}", claim.revision, claim.tree.hash().to_base58()))
             .collect();
-        names.sort();
+        names.arrange();
         names.dedup();
         let (of, profile, name) = &self.line_of;
         crate::branch_of(
@@ -3291,7 +3292,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     // side left out leaves none out itself: one is kept at least, the same
     // whatever order the sides came in.
     let mut kept: Vec<(usize, Side)> = sides;
-    kept.sort_by_key(|(_, (revision, _))| revision.entity().to_string());
+    kept.arrange_by_key(|(_, (revision, _))| revision.entity().to_string());
     let mut at = 0;
     while at < kept.len() {
         let version = kept[at].1.0.version();

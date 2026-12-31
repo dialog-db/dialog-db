@@ -1,3 +1,4 @@
+use dialog_common::{Arrange as _, Gather as _};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
@@ -1612,7 +1613,7 @@ impl<'a> QueryEnv<'a> {
     /// `derives` key `on`. Every other key reads all of its own.
     pub(crate) fn only(&self, on: &Entity, rules: &[Entity]) -> Self {
         let mut rules = rules.to_vec();
-        rules.sort();
+        rules.arrange();
         let mut only = self.clone();
         only.only = Some(Arc::new((on.clone(), rules)));
         // What this read leaves out is no report of the one beside it.
@@ -2123,7 +2124,7 @@ struct Written(Arc<[DeductiveRule]>);
 impl Written {
     fn from_iter(rules: impl IntoIterator<Item = DeductiveRule>) -> Self {
         let rules: BTreeMap<Entity, DeductiveRule> =
-            rules.into_iter().map(|rule| (rule.this(), rule)).collect();
+            rules.into_iter().map(|rule| (rule.this(), rule)).gather();
         Written(rules.into_values().collect())
     }
 }
@@ -2855,7 +2856,7 @@ impl<'a> QueryEnv<'a> {
             }
             // The layers in the streams' order: the groups are gathered in
             // another order than they are merged in.
-            layers.sort_by_key(|(group, _)| *group);
+            layers.arrange_by_key(|(group, _)| *group);
             let layers = layers.into_iter().map(|(_, layer)| layer).collect();
             Ok(A::layered(Reads {
                 streams,
@@ -5684,7 +5685,7 @@ impl<'a> QueryEnv<'a> {
             }
         }
         // A rule that says one thing of two reads says it once.
-        warnings.sort_by_cached_key(|(rule, why)| (rule.clone(), why.to_string()));
+        warnings.arrange_by_key(|(rule, why)| (rule.clone(), why.to_string()));
         warnings.dedup();
         Ok(warnings)
     }
@@ -5784,7 +5785,7 @@ impl<'a> QueryEnv<'a> {
                 }
             }
         }
-        dormant.sort_by(|a, b| a.0.cmp(&b.0));
+        dormant.arrange_by(|a, b| a.0.cmp(&b.0));
         Ok(dormant)
     }
 
@@ -5906,7 +5907,7 @@ impl<'a> QueryEnv<'a> {
             }
         }
         errors.retain(|(rule, _)| of.is_none_or(|of| of == rule));
-        errors.sort_by(|a, b| a.0.cmp(&b.0));
+        errors.arrange_by(|a, b| a.0.cmp(&b.0));
         Ok(errors)
     }
 
@@ -6046,7 +6047,7 @@ impl<'a> QueryEnv<'a> {
                 }
             }
         }
-        quarantined.sort_by(|a, b| (&a.rule, &a.concept).cmp(&(&b.rule, &b.concept)));
+        quarantined.arrange_by(|a, b| (&a.rule, &a.concept).cmp(&(&b.rule, &b.concept)));
         Ok(quarantined)
     }
 
@@ -6086,7 +6087,7 @@ impl<'a> QueryEnv<'a> {
         held_there
             .into_iter()
             .map(|(entity, mut bodies, definitions)| {
-                bodies.sort();
+                bodies.arrange();
                 bodies.dedup();
                 let mut rule = None;
                 let mut refused: Vec<RuleError> = Vec::new();
@@ -6335,7 +6336,7 @@ impl<'a> QueryEnv<'a> {
                 held.push(variables);
             }
         }
-        held.sort();
+        held.arrange();
         Ok(held)
     }
 
@@ -6428,7 +6429,7 @@ impl<'a> QueryEnv<'a> {
                 held.push(fact);
             }
         }
-        held.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| source::order(x, y)));
+        held.arrange_by(|(a, x), (b, y)| a.cmp(b).then_with(|| source::order(x, y)));
         let subjects: BTreeSet<&Entity> = held.iter().map(|(subject, _)| subject).collect();
         let bodies: HashMap<&Entity, Vec<BTreeSet<String>>> =
             try_join_all(subjects.into_iter().map(|subject| async move {
@@ -7132,7 +7133,7 @@ impl<'a> QueryEnv<'a> {
                 .first()
                 .map(|source| source.as_view().rule_cache());
             let mut derived_key: Vec<Entity> = derived.iter().cloned().collect();
-            derived_key.sort();
+            derived_key.arrange();
             // A verdict evaluates nothing, so it asks for no covering rule.
             let sole = sole.flatten().filter(|_| self.verdict_on().is_none());
             let sole_key = sole.as_ref().and_then(|(rule, _)| rule.compiled_identity());
@@ -7673,7 +7674,7 @@ impl<'a> QueryEnv<'a> {
                 _ => None,
             })
             .collect();
-        bodies.sort_unstable();
+        bodies.arrange();
         let mut bodies = bodies.into_iter().peekable();
         let mut found = Vec::new();
         while let Some((rule, first)) = bodies.next() {
@@ -8183,7 +8184,7 @@ impl Program {
             .chain(waited)
             .filter(|idle| aside.iter().all(|aside| aside.rule != idle.rule))
             .collect();
-        idle.sort_by(|a, b| (&a.held, &a.rule).cmp(&(&b.held, &b.rule)));
+        idle.arrange_by(|a, b| (&a.held, &a.rule).cmp(&(&b.held, &b.rule)));
         idle.dedup_by(|a, b| a.rule == b.rule);
         let refused = |gone: &[Quarantine]| {
             // With them gone, one left out for them may answer.

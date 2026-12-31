@@ -1449,7 +1449,7 @@ async fn sorted_on<'a>(
     for ((input, rows), unsorted) in held.into_iter().zip(unsorted) {
         if *unsorted {
             let mut rows = rows.into_iter().collect::<Result<Vec<Match>, _>>()?;
-            rows.sort_by_cached_key(|row| row.join_key(variable));
+            rows.sort_by_key(|row| row.join_key(variable));
             inputs.push(Box::pin(stream::iter(rows.into_iter().map(Ok))));
         } else {
             inputs.push(Box::pin(stream::iter(rows).chain(input)));

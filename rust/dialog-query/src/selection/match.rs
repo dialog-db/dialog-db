@@ -1,4 +1,5 @@
 use crate::concept::query::growth::weight;
+use dialog_common::Arrange as _;
 use futures_util::stream::once;
 use std::sync::Arc;
 use std::sync::{LazyLock, OnceLock};
@@ -439,7 +440,7 @@ impl Match {
             .all_bindings()
             .map(|(name, slot)| (name.as_ref(), slot.binding()))
             .collect();
-        bindings.sort_by_key(|(name, _)| *name);
+        bindings.arrange_by_key(|(name, _)| *name);
         Some(bindings)
     }
 

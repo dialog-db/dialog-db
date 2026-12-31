@@ -4,6 +4,7 @@
 //! What a refusal names is chosen by it, so a body is refused in the same
 //! words however its author wrote it.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::syntax::{Syntax, unwritten};
@@ -21,12 +22,12 @@ impl Places {
     /// they are so far, until that tells no more of them apart.
     pub(crate) fn of(body: &[Syntax]) -> Self {
         let occurring: Vec<Vec<String>> = body.iter().map(occurring).collect();
-        let names: BTreeSet<&String> = occurring.iter().flatten().collect();
+        let names: BTreeSet<&String> = occurring.iter().flatten().gather();
         let known: BTreeMap<&String, usize> = names
             .iter()
             .enumerate()
             .map(|(at, name)| (*name, at))
-            .collect();
+            .gather();
         // A premise is printed once, with no name for its variables: a number for
         // what it says of any, and which variable is at each place of one.
         let said: Vec<String> = body.iter().map(blanked).collect();
@@ -55,7 +56,7 @@ impl Places {
                 }
             }
             for (_, stands) in &mut stands {
-                stands.sort_unstable();
+                stands.arrange();
             }
             places = numbered(&stands);
             let told = places.iter().max().map_or(0, |last| last + 1);
@@ -106,12 +107,12 @@ fn blanked(premise: &Syntax) -> String {
 /// Each of `these` as the number it has among them, those that are equal one
 /// number.
 fn numbered<T: Ord>(these: &[T]) -> Vec<usize> {
-    let kinds: BTreeSet<&T> = these.iter().collect();
+    let kinds: BTreeSet<&T> = these.iter().gather();
     let numbers: BTreeMap<&T, usize> = kinds
         .into_iter()
         .enumerate()
         .map(|(at, kind)| (kind, at))
-        .collect();
+        .gather();
     these.iter().map(|this| numbers[this]).collect()
 }
 

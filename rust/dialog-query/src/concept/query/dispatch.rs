@@ -43,6 +43,7 @@
 //! A read in a layer that holds nothing deduced evaluates no rule, and so
 //! asks no guard.
 
+use dialog_common::Arrange as _;
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::env;
@@ -163,7 +164,7 @@ impl Guards {
         if reads.is_empty() {
             return None;
         }
-        open.sort_unstable();
+        open.arrange();
         Some(Self {
             reads,
             open,
@@ -226,7 +227,7 @@ impl Guards {
         if admitted.len() == self.installed.len() {
             return Ok(None);
         }
-        admitted.sort_unstable();
+        admitted.arrange();
         Ok(Some(admitted))
     }
 }

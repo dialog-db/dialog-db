@@ -44,6 +44,7 @@
 //! ([`resolve::body`]), and given to the analyzer as the reads
 //! Dialog-DB is asked ([`ask`]).
 
+use dialog_common::Arrange as _;
 pub mod claim;
 pub mod compile;
 pub mod core;
@@ -116,7 +117,7 @@ impl Refusals {
                 std::mem::swap(&mut first, other);
             }
         }
-        others.sort_by_cached_key(place);
+        others.arrange_by_key(place);
         others.dedup();
         others.retain(|other| *other != first);
         Refusals(Box::new(first), others)

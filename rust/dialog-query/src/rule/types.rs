@@ -41,6 +41,7 @@ use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::type_system::{Among, Primitive};
 use crate::types::Any;
+use dialog_common::{Arrange as _, Gather as _};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -201,7 +202,7 @@ impl Slots {
     fn of<K: Ord, T>(self, slots: impl Iterator<Item = (K, T)>) -> impl Iterator<Item = (K, T)> {
         let (held, named) = match self {
             Slots::AsHeld => (Some(slots), None),
-            Slots::ByName => (None, Some(slots.collect::<BTreeMap<K, T>>())),
+            Slots::ByName => (None, Some(slots.gather::<BTreeMap<K, T>>())),
         };
         held.into_iter()
             .flatten()
@@ -1004,7 +1005,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        names.sort_by(|(a, _), (b, _)| a.cmp(b));
+        names.arrange_by(|(a, _), (b, _)| a.cmp(b));
         // The types read of each variable that stands, in the order of the
         // names that are.
         let mut read: HashMap<VarId, Vec<Kind>> = HashMap::new();
@@ -1162,7 +1163,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        names.sort_by(|(a, _), (b, _)| a.cmp(b));
+        names.arrange_by(|(a, _), (b, _)| a.cmp(b));
         loop {
             let mut found: HashMap<VarId, (Kind, &Source)> = HashMap::new();
             let open: HashSet<VarId> = waiting
@@ -1530,7 +1531,7 @@ impl TypeEnv {
             }
         }
         // One rule is refused with one message, whatever its order.
-        refusals.sort();
+        refusals.arrange();
         match refusals.into_iter().next() {
             Some((variable, reason)) => conflict(variable, reason),
             None => Ok(()),
@@ -2573,7 +2574,7 @@ impl TypeEnv {
     pub fn explain(&self) -> String {
         let mut lines = Vec::new();
         let mut names: Vec<&String> = self.by_name.keys().collect();
-        names.sort();
+        names.arrange();
         for name in names {
             lines.push(format!("?{name}: {}", self.by_name[name]));
             for step in self.narrowings.iter().filter(|step| &step.variable == name) {

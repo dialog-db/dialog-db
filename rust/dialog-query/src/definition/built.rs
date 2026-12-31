@@ -20,6 +20,7 @@
 //! What a rule says that the grammar does not have is refused, by a
 //! [`BuildError`] that names the premise or the write.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::divided::Divided;
@@ -744,7 +745,7 @@ fn parted(premises: &[EnginePremise]) -> BTreeMap<String, Pattern> {
         })
         .flatten()
         .filter_map(|(_, term)| term.name())
-        .collect();
+        .gather();
     premises
         .iter()
         .filter_map(whole)
@@ -762,7 +763,7 @@ fn relations(premises: &[Premise]) -> Vec<String> {
         }),
         _ => None,
     });
-    read.collect::<BTreeSet<_>>().into_iter().collect()
+    read.gather::<BTreeSet<_>>().into_iter().collect()
 }
 
 fn blank() -> Pattern {
@@ -1184,7 +1185,7 @@ fn says_nothing(kind: Option<EngineType>, given: Option<&EngineType>) -> bool {
 /// it can do without too, as the `places` a decimal is rounded to.
 fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Premise>> {
     let mut cells: Vec<_> = schema.iter().collect();
-    cells.sort_by_key(|(cell, _)| *cell);
+    cells.arrange_by_key(|(cell, _)| *cell);
     let answers_is = schema.contains(IS);
     let mut input = Vec::new();
     let mut output = Vec::new();

@@ -12,6 +12,7 @@
 //! lifts once a rule of the cycle is retracted
 //! ([`RuleError::depends_on_other_rules`]).
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -360,11 +361,11 @@ pub(crate) fn misindexed<'f>(
     let says: BTreeSet<String> = (rule.facts().iter())
         .filter(|(the, _)| indexes.contains(the))
         .map(|(the, is)| said(the, is))
-        .collect();
+        .gather();
     let held: BTreeSet<String> = (facts.into_iter())
         .filter(|(the, _)| indexes.contains(the))
         .map(|(the, is)| said(the, is))
-        .collect();
+        .gather();
     (says != held).then(|| RuleError::Misindexed {
         missing: says.difference(&held).cloned().collect(),
         beyond: held.difference(&says).cloned().collect(),
@@ -511,7 +512,7 @@ impl RuleError {
             .with()
             .iter()
             .map(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)))
-            .collect();
+            .gather();
         concluded
             .iter()
             .find(|concept| cycle.contains(concept))

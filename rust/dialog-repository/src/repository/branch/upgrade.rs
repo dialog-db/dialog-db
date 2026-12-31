@@ -188,6 +188,7 @@ use crate::rules::layer_names::{
 };
 use crate::rules::{RULE_FACTS, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
+use dialog_common::{Arrange as _, Gather as _};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::{
     META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
@@ -976,7 +977,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             moving.extend([stored.of.clone(), identity]);
         }
     }
-    moving.sort();
+    moving.arrange();
     moving.dedup();
     let facts = try_join_all(moving.into_iter().map(async |of| {
         let of_rule = Selector::new().of(of.clone());
@@ -996,7 +997,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
         Ok::<_, CommitError>(marks)
     };
     let (facts, marks) = try_join(facts, marks).await?;
-    let mut facts: BTreeMap<Entity, Vec<Fact>> = facts.into_iter().collect();
+    let mut facts: BTreeMap<Entity, Vec<Fact>> = facts.into_iter().gather();
     // A rule uninstalled here stays so, whatever body the uninstall
     // could not find: one under an entity that does not say what the
     // rule concludes. One that does say so is in force there for the

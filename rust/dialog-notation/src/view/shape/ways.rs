@@ -13,6 +13,7 @@
 //! on the order of the premises, on the names of variables, or on whether a
 //! row writes what it determines.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
@@ -391,15 +392,15 @@ impl<'a> Ways<'a> {
                 .iter()
                 .filter(|part| **part != at)
                 .flat_map(|part| given[*part].premises.iter().copied())
-                .collect();
+                .gather();
             let part = &own[at];
             // How it comes by what its rows and those above determine is read
             // too.
             let theirs = within(parts, at).into_iter();
             let theirs = theirs.flat_map(|(part, _)| own[part].stands_for.iter().cloned());
-            let theirs: BTreeSet<String> = theirs.collect();
+            let theirs: BTreeSet<String> = theirs.gather();
             let mine = |premise: &usize| owners[*premise] == Some(at);
-            let mut premises: BTreeSet<usize> = (0..self.premises.len()).filter(mine).collect();
+            let mut premises: BTreeSet<usize> = (0..self.premises.len()).filter(mine).gather();
             premises.extend(&part.ways);
             let asked = self.names(&premises);
             premises.extend(self.comes_by(&part.from, &asked, &theirs));
@@ -408,7 +409,7 @@ impl<'a> Ways<'a> {
             // as that part would: by the way there from what it stands on,
             // and with all that is said of what is found on it.
             let had = self.names(&taken);
-            let from: BTreeSet<String> = part.from.0.union(&part.from.1).cloned().collect();
+            let from: BTreeSet<String> = part.from.0.union(&part.from.1).cloned().gather();
             let settled = determined(&from, self.premises);
             let mut found: BTreeSet<String> = BTreeSet::new();
             loop {
@@ -435,7 +436,7 @@ impl<'a> Ways<'a> {
                 };
                 let more: BTreeSet<usize> = (0..self.premises.len())
                     .filter(|premise| finds(premise) || says(premise))
-                    .collect();
+                    .gather();
                 if more.is_empty() {
                     break;
                 }
@@ -482,7 +483,7 @@ impl<'a> Ways<'a> {
                 .iter()
                 .filter(|premise| !taken.contains(premise) || shows_one(premise))
                 .copied()
-                .collect();
+                .gather();
             if !news.is_empty() {
                 premises = news;
             }
@@ -539,7 +540,7 @@ impl<'a> Ways<'a> {
             .map(|at| &(&told[at] | &held[at]) | &writes[at])
             .collect();
         let mut own: Vec<Own> = Vec::new();
-        let subject: BTreeSet<String> = subject.iter().cloned().collect();
+        let subject: BTreeSet<String> = subject.iter().cloned().gather();
         // The parts above one stand before it.
         for at in 0..parts.len() {
             let mut known = subject.clone();
@@ -564,7 +565,7 @@ impl<'a> Ways<'a> {
             let mut inside = least(inside);
             inside.retain(|name, _| !from.contains(name) && !free.contains(name));
             let ties = self.ties(&from, &free, &depth, &inside);
-            let inside: BTreeSet<String> = inside.into_keys().collect();
+            let inside: BTreeSet<String> = inside.into_keys().gather();
             let mut counts = free.clone();
             if at == 0 {
                 counts.clear();
@@ -613,11 +614,11 @@ impl<'a> Ways<'a> {
         let ends = self.stops(free);
         let mut begins = self.stops(known);
         begins.insert(Stop::Constant);
-        let stops: BTreeSet<Stop<'a>> = ends.union(&begins).copied().collect();
+        let stops: BTreeSet<Stop<'a>> = ends.union(&begins).copied().gather();
         let within = by_place(inside);
         let ties = |shut: &BTreeSet<String>| innermost(self.tied(&ends, &begins, depth, shut));
         let (mut shut, taken_in) = self.given_up(&within, &ties);
-        let rest: BTreeSet<String> = within.into_iter().skip(taken_in).flatten().collect();
+        let rest: BTreeSet<String> = within.into_iter().skip(taken_in).flatten().gather();
         shut.extend(self.shut(rest, &stops, &shut, &ties));
         // All that the rows above determine is one thing with them.
         let mut stops = stops;
@@ -658,7 +659,7 @@ impl<'a> Ways<'a> {
             .chain(self.of.keys().map(|name| Stop::Name(name)))
             .filter(|stop| ends.contains(stop) || self.is_between(*stop, &ends, &NONE))
             .chain([Stop::Constant])
-            .collect();
+            .gather();
         // What each of the line has: what its row shows and determines, but
         // what leads there through a thing that one inside stands for, and
         // what it finds on its ways.
@@ -666,14 +667,14 @@ impl<'a> Ways<'a> {
             .iter()
             .map(|part| {
                 let (above_it, its) = &own[*part].from;
-                let from: BTreeSet<String> = above_it.union(its).cloned().collect();
+                let from: BTreeSet<String> = above_it.union(its).cloned().gather();
                 let from = &from | &own[*part].counts;
                 let theirs = all
                     .iter()
                     .filter(|other| *other != part && above(parts, *part, **other));
                 let mut theirs: BTreeSet<String> = theirs
                     .flat_map(|other| own[*other].stands_for.iter().cloned())
-                    .collect();
+                    .gather();
                 theirs.retain(|name| !from.contains(name));
                 let others = self.premises.iter().zip(self.read);
                 let others =
@@ -693,12 +694,12 @@ impl<'a> Ways<'a> {
         let ways: BTreeSet<usize> = all
             .iter()
             .flat_map(|part| own[*part].leads.iter().copied())
-            .collect();
+            .gather();
         // One more way between things: the innermost that goes through one.
         let met: BTreeSet<String> = all
             .iter()
             .flat_map(|part| own[*part].through.iter().cloned())
-            .collect();
+            .gather();
         let mut things = self.stops(&met);
         things.extend(self.stops(&own[0].known));
         things.insert(Stop::Constant);
@@ -740,7 +741,7 @@ impl<'a> Ways<'a> {
         // comes by what it shows is its own, also where that tells no rows
         // apart: the page's name beside its tags.
         let theirs = all.iter().flat_map(|part| own[*part].ways.iter());
-        let ways: BTreeSet<usize> = ways.iter().chain(theirs).copied().collect();
+        let ways: BTreeSet<usize> = ways.iter().chain(theirs).copied().gather();
         let mut seen: BTreeSet<usize> = BTreeSet::new();
         for premise in 0..self.premises.len() {
             let on = Stop::Premise(premise);
@@ -808,7 +809,7 @@ impl<'a> Ways<'a> {
         }
         let settled = determined(known, self.premises);
         let near = reach(0, known, self.read, &BTreeMap::new());
-        let through: BTreeSet<&String> = own.iter().flat_map(|own| &own.through).collect();
+        let through: BTreeSet<&String> = own.iter().flat_map(|own| &own.through).gather();
         let hidden = |name: &&String| {
             !shown.iter().any(|shown| shown.contains(*name)) && settled.contains(*name)
         };
@@ -832,7 +833,7 @@ impl<'a> Ways<'a> {
         let mut tells: Vec<BTreeSet<String>> = Vec::new();
         // The parts above one stand before it.
         for (at, own) in shown.iter().enumerate() {
-            let mut known: BTreeSet<String> = subject.iter().cloned().collect();
+            let mut known: BTreeSet<String> = subject.iter().cloned().gather();
             for part in (0..at).filter(|part| above(parts, *part, at)) {
                 known.extend(tells[part].iter().cloned());
             }
@@ -903,7 +904,7 @@ impl<'a> Ways<'a> {
             .iter()
             .filter(|name| same(&BTreeSet::from([name.to_string()])))
             .cloned()
-            .collect();
+            .gather();
         same(&free).then_some(free)
     }
 
@@ -963,7 +964,7 @@ impl<'a> Ways<'a> {
         told: &[BTreeSet<String>],
     ) -> Vec<BTreeSet<String>> {
         let held = |(at, own): (usize, &BTreeSet<String>)| {
-            let subject: BTreeSet<String> = subject.iter().cloned().collect();
+            let subject: BTreeSet<String> = subject.iter().cloned().gather();
             let known = (0..at).filter(|part| above(parts, *part, at));
             let known = known.flat_map(|part| told[part].iter().cloned()).collect();
             // It makes no difference whether a row above writes it.

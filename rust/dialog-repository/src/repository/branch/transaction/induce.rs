@@ -86,6 +86,7 @@
 //! evaluation. A `retract!` head is here: its firing retracts what it
 //! names (`Polarity::Retract`).
 
+use dialog_common::Gather as _;
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
@@ -1780,7 +1781,7 @@ where
                             let layered = changes.iter_in().map(|(_, of, the, _)| (of, the));
                             layered.chain(changes.iter().map(|(of, the, _)| (of, the)))
                         });
-                        let landed: BTreeSet<_> = landed.collect();
+                        let landed: BTreeSet<_> = landed.gather();
                         for mut turn in turned {
                             turn.writes.retain(|moved| match &moved.the {
                                 Reach::Relation(the) => landed.contains(&(&moved.of, the)),
@@ -3716,7 +3717,7 @@ async fn foresee<Env: RuleEnv>(
 
     let overlay = OverlayTriggers::scan(changes);
     let relations = rows.iter().map(|row| Reach::Relation(row.the.clone()));
-    let mut touched: BTreeSet<Reach> = relations.collect();
+    let mut touched: BTreeSet<Reach> = relations.gather();
     let mut derived = BTreeSet::new();
     dispatch
         .expand_through_deduction(&mut touched, &mut derived, &overlay, env)

@@ -20,6 +20,7 @@
 //! definition a branch stores holds its patterns in the same way
 //! ([`dialog_query::definition`]).
 
+use dialog_common::Arrange as _;
 use std::collections::BTreeMap;
 
 use dialog_corpus::{Composite, CompositeDraft, CompositeError, CompositePart, Value};
@@ -183,7 +184,7 @@ fn call(operator: &Syntax, operand: &Parameters) -> Result<Vec<CompositePart>, E
 /// order the keys are written.
 fn relations(said: &[Said]) -> Result<Vec<CompositePart>, Error> {
     let mut said: Vec<&Said> = said.iter().collect();
-    said.sort_by(|one, other| one.key.cmp(&other.key));
+    said.arrange_by(|one, other| one.key.cmp(&other.key));
     let mut parts = Vec::new();
     for said in said {
         let key = data::symbol(&format!("@{}", said.key))
@@ -204,7 +205,7 @@ fn alone(part: CompositePart) -> Result<Vec<u8>, Error> {
 
 /// Refuses `form` where it says one of `told` twice.
 fn once(form: &Syntax, what: &str, mut told: Vec<(Vec<u8>, &Syntax)>) -> Result<(), Error> {
-    told.sort_by(|(one, _), (other, _)| one.cmp(other));
+    told.arrange_by(|(one, _), (other, _)| one.cmp(other));
     match told.windows(2).find(|pair| pair[0].0 == pair[1].0) {
         Some(pair) => Err(Error::Refused(format!(
             "{form} says the {what} {} twice",

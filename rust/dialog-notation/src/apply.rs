@@ -38,6 +38,7 @@
 //! commit.
 
 use dialog_capability::Provider;
+use dialog_common::Gather as _;
 use dialog_effects::archive::Import;
 use dialog_effects::authority::Attest;
 use dialog_effects::blob::Import as BlobImport;
@@ -1218,7 +1219,7 @@ where
         .iter()
         .filter(|(_, answered)| matches!(answered, Err(error) if may_pass(error)))
         .map(|(step, _)| *step)
-        .collect();
+        .gather();
     if !failed.is_empty() {
         let again = asks().filter(|(step, _)| failed.contains(step));
         read.extend(ask_together(store, &live, again, env).await);

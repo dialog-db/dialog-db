@@ -42,6 +42,7 @@
 //! set is parted, and a set whose parts hold other values than the row
 //! does is not matched. It never moves a member to another part.
 
+use dialog_common::Arrange as _;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -874,7 +875,7 @@ impl SetPattern {
     /// is the same in whatever order they are given.
     pub fn of(parts: impl IntoIterator<Item = SetPart>) -> Self {
         let mut parts: Vec<SetPart> = parts.into_iter().collect();
-        parts.sort_by_cached_key(|part| (key(&part.pattern, Names::Named), part.run));
+        parts.arrange_by_key(|part| (key(&part.pattern, Names::Named), part.run));
         parts.dedup();
         Self {
             parts,
@@ -1020,7 +1021,7 @@ impl SetPattern {
             .map(|(this, other)| (places[this], places[other]))
             .map(|(this, other)| (this.min(other), this.max(other)))
             .collect();
-        crossed.sort_unstable();
+        crossed.arrange();
         Ok((ordered, crossed))
     }
 
@@ -1047,7 +1048,7 @@ impl SetPattern {
         };
         let kinds: Vec<(Vec<u8>, bool)> = self.parts.iter().map(unnamed).collect();
         let mut distinct = kinds.clone();
-        distinct.sort();
+        distinct.arrange();
         distinct.dedup();
         kinds
             .iter()

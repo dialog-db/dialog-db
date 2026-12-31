@@ -20,6 +20,7 @@
 //! stable hashes regardless of how many anonymous variables they
 //! have.
 
+use dialog_common::Gather as _;
 pub mod decimal;
 pub mod shape;
 pub mod unifier;
@@ -542,7 +543,7 @@ impl Among {
     fn meet(&self, other: &Self) -> Option<Self> {
         match (self, other) {
             (Among::Entities(a), Among::Entities(b)) => {
-                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
+                let shared: BTreeSet<Entity> = a.intersection(b).cloned().gather();
                 (!shared.is_empty()).then_some(Among::Entities(shared))
             }
             (Among::Shapes(a), Among::Shapes(b)) => {
@@ -559,7 +560,7 @@ impl Among {
                 Some(Among::Entities(a.union(b).cloned().collect()))
             }
             (Among::Shapes(a), Among::Shapes(b)) => {
-                Some(a.intersection(b).cloned().collect::<BTreeSet<_>>())
+                Some(a.intersection(b).cloned().gather::<BTreeSet<_>>())
                     .filter(|shared| !shared.is_empty())
                     .map(Among::Shapes)
             }
@@ -623,7 +624,7 @@ impl From<Conformance> for BTreeSet<ConceptRef> {
 
 impl FromIterator<ConceptRef> for Conformance {
     fn from_iter<I: IntoIterator<Item = ConceptRef>>(concepts: I) -> Self {
-        concepts.into_iter().collect::<BTreeSet<_>>().into()
+        concepts.into_iter().gather::<BTreeSet<_>>().into()
     }
 }
 
@@ -1647,7 +1648,7 @@ impl Type {
     /// membership excludes Entity, or an existing listing shares no
     /// entity with this one.
     pub fn with_among(self, listed: impl IntoIterator<Item = Entity>) -> Option<Type> {
-        let listed: BTreeSet<Entity> = listed.into_iter().collect();
+        let listed: BTreeSet<Entity> = listed.into_iter().gather();
         let membership = self
             .primitive_part()
             .intersect(Primitive::from(ValueType::Entity).union(Primitive::NOTHING))?;

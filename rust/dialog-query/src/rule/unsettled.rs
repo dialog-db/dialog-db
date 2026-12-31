@@ -18,6 +18,7 @@
 //! cause of a fact, and whether it was deduced, are compared and not read by,
 //! so two reads that share a variable for either join on it in every order.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeSet, HashMap};
 use std::ptr;
 use std::rc::Rc;
@@ -114,7 +115,7 @@ fn layers(query: &ConceptQuery) -> Vec<Asked<'_>> {
         .iter()
         .filter(|(_, field)| !widens && !field.is_optional())
         .filter_map(|(_, field)| slot(field))
-        .collect();
+        .gather();
     fields
         .iter()
         .filter_map(|(_, field)| {
@@ -239,7 +240,7 @@ impl<'a> Search<'a> {
         let mut naming: HashMap<&'a str, usize> = HashMap::new();
         let mut names = Vec::with_capacity(left.len());
         for (at, it) in left.iter().enumerate() {
-            let held: BTreeSet<&str> = it.needs.held().collect();
+            let held: BTreeSet<&str> = it.needs.held().gather();
             for name in held {
                 holding.entry(name).or_default().push(at);
             }
@@ -382,7 +383,7 @@ fn undecided(search: &mut Search<'_>, waiting: &BTreeSet<usize>) -> Option<Unset
         others.extend(it.open(&search.bound).map(|asked| (at, asked)));
     }
     let mut ones: Vec<usize> = waiting.iter().copied().collect();
-    ones.sort_by_key(|at| left[*at].asked.iter().map(|it| &it.the).min());
+    ones.arrange_by_key(|at| left[*at].asked.iter().map(|it| &it.the).min());
     let mut found: Option<Words<'_>> = None;
     for one in ones {
         let mut settled: Option<BTreeSet<String>> = None;
@@ -410,7 +411,7 @@ fn undecided(search: &mut Search<'_>, waiting: &BTreeSet<usize>) -> Option<Unset
                 false => later.push((*at, words)),
             }
         }
-        later.sort_by(|a, b| a.1.cmp(&b.1));
+        later.arrange_by(|a, b| a.1.cmp(&b.1));
         later.retain(|(_, words)| found.as_ref().is_none_or(|found| words < found));
         if later.is_empty() {
             continue;
@@ -487,7 +488,7 @@ impl<'a> Ties<'a> {
     fn words<'b>(&self, one: &'b Left<'b>, asked: &'b Asked<'b>, bound: &Environment) -> Words<'b> {
         let tied = self.0.get(asked.name);
         let tied = |it: &&Asked<'_>| tied.is_some_and(|tied| tied.contains(it.name));
-        let mut names: BTreeSet<&str> = one.open(bound).filter(tied).map(|it| it.name).collect();
+        let mut names: BTreeSet<&str> = one.open(bound).filter(tied).map(|it| it.name).gather();
         names.insert(asked.name);
         // What the one reads: for a read that asks twice, the other of the two.
         let same = one.open(bound).filter(tied).find(|it| !ptr::eq(*it, asked));

@@ -126,6 +126,7 @@
 //!
 //! [`state`]: LevelSubscription::state
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Display, Formatter};
@@ -335,7 +336,7 @@ impl Lineage {
     /// never the order they came in.
     pub fn after(&self, changes: &[LevelChange]) -> Self {
         let mut encoded: Vec<Vec<u8>> = changes.iter().map(change_bytes).collect();
-        encoded.sort_unstable();
+        encoded.arrange();
         let count = (encoded.len() as u64).to_be_bytes();
         Self(
             *Blake3Hash::hash_iter(
@@ -908,7 +909,7 @@ where
                         .holes(&after)
                         .into_iter()
                         .filter(|(field, value)| old.get(field) != Some(value))
-                        .collect();
+                        .gather();
                     if !holes.is_empty() {
                         changes.push(Lifted {
                             change: LevelChange::Changed {

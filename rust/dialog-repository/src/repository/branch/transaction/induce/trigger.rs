@@ -54,6 +54,7 @@
 //! A trigger is kept as a relation and not as a premise, so an effect
 //! reading one relation twice fires on either.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -862,7 +863,7 @@ impl Trigger {
                     facts.push(fact.clone());
                 }
             }
-            let changed: BTreeSet<_> = asserted.iter().chain(&retracted).map(|f| &f.of).collect();
+            let changed: BTreeSet<_> = asserted.iter().chain(&retracted).map(|f| &f.of).gather();
             if changed.len() > MOST {
                 return Ok(None);
             }
@@ -875,7 +876,7 @@ impl Trigger {
                     .iter()
                     .chain(&retracted)
                     .map(|fact| (fact.of.clone(), fact.the.clone()))
-                    .collect();
+                    .gather();
                 let cells: Vec<_> = cells.into_iter().collect();
                 let (now, then) = try_join(claims(view, &cells), claims(before, &cells)).await?;
                 asserted.extend(now);
@@ -1222,7 +1223,7 @@ pub(super) fn bound(matched: &Match) -> Bound {
         .filter(|name| is_said(name))
         .filter_map(|name| Some((name.to_string(), matched.value_of(name)?.clone())))
         .collect();
-    bound.sort_by(|one, other| one.0.cmp(&other.0));
+    bound.arrange_by(|one, other| one.0.cmp(&other.0));
     bound
 }
 
@@ -1406,7 +1407,7 @@ pub(super) async fn triggered_matches<'a>(
                     names.iter().map(of).collect::<Vec<_>>()
                 });
                 let mut bound: Vec<_> = bound.collect();
-                bound.sort();
+                bound.arrange();
                 bound
             };
             assert_eq!(

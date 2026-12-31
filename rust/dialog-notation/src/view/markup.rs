@@ -1,5 +1,6 @@
 //! A template: Hiccup read into a tree, and what it may make.
 
+use dialog_common::Arrange as _;
 use dialog_corpus::Value;
 
 use crate::Error;
@@ -569,7 +570,7 @@ fn style(properties: &[(Syntax, Syntax)]) -> Result<Vec<(String, Attribute)>, Er
             Ok((property.to_string(), held))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    read.sort_by(|(one, _), (other, _)| one.cmp(other));
+    read.arrange_by(|(one, _), (other, _)| one.cmp(other));
     Ok(read)
 }
 

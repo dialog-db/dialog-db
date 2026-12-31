@@ -39,6 +39,7 @@
 //! had it in its reference.
 
 use crate::rule::canonical::Label;
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{error, fmt};
 
@@ -457,11 +458,7 @@ fn binding_reference(query: &ConceptQuery, name: &str) -> Option<Option<Referenc
 /// layer is bound under is then part of the field's key, not a binding of
 /// its own.
 fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
-    let collections: BTreeSet<&str> = query
-        .predicate
-        .collections()
-        .map(|(name, _)| name)
-        .collect();
+    let collections: BTreeSet<&str> = query.predicate.collections().map(|(name, _)| name).gather();
     let mut named: BTreeSet<String> = BTreeSet::new();
     named.extend(
         query
@@ -556,7 +553,7 @@ fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<V
     let mut slots: Vec<(Vec<(Reference, Reference)>, &str)> = slots
         .into_iter()
         .map(|(slot, mut fields)| {
-            fields.sort_by(|a, b| {
+            fields.arrange_by(|a, b| {
                 (a.0.as_bytes(), a.1.as_bytes()).cmp(&(b.0.as_bytes(), b.1.as_bytes()))
             });
             (fields, slot)
@@ -568,7 +565,7 @@ fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<V
             .map(|(field, binding)| (*field.as_bytes(), *binding.as_bytes()))
             .collect::<Vec<_>>()
     };
-    slots.sort_by_cached_key(|(fields, _)| read(fields));
+    slots.arrange_by_key(|(fields, _)| read(fields));
     Some(
         slots
             .into_iter()

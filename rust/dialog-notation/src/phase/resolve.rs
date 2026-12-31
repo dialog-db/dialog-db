@@ -75,6 +75,7 @@
 //!
 //! A refusal says the part of the form as written it is about.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cell::LazyCell;
 use std::collections::BTreeSet;
 
@@ -946,7 +947,7 @@ fn told(core: &Core, when: &[Premise]) -> Result<Syntax, Refusal> {
             The::Attribute(attribute) => Some(attribute.as_str()),
             _ => None,
         })
-        .collect();
+        .gather();
     if let Some(command) = commands.first() {
         return Ok(keyword(command));
     }
@@ -1016,7 +1017,7 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
         .filter(|(key, value)| !read(key, value))
         .map(|(key, _)| format!("`:{key}`"))
         .collect();
-    unread.sort();
+    unread.arrange();
     unread.dedup();
     (!unread.is_empty()).then_some(Error::Unread(unread))
 }
@@ -1102,7 +1103,7 @@ fn claims_of<'a>(fact: &Fact, relations: &'a Relations) -> Vec<(&'a Claim, Synta
         kept.retain(|claim| matches!(claim.value, Type::Keyed { .. }) == keyed);
         // `:x` and `:x*` are one claim, and so is one relation of one type by
         // two names, or by none.
-        kept.sort_by_cached_key(|claim| (claim.value.form().to_string(), claim.name.clone()));
+        kept.arrange_by_key(|claim| (claim.value.form().to_string(), claim.name.clone()));
         kept.dedup_by(|claim, first| claim.value.form() == first.value.form());
         kept.into_iter()
             .map(|claim| (claim, value.clone()))
@@ -2379,7 +2380,7 @@ fn sent_types(head: &Syntax, relations: &Relations, demanded: &mut Demands) {
                         if fields
                             .iter()
                             .map(|(name, _)| name)
-                            .collect::<std::collections::BTreeSet<_>>()
+                            .gather::<std::collections::BTreeSet<_>>()
                             == given =>
                     {
                         Some(fields.clone())
@@ -4765,7 +4766,7 @@ pub(crate) fn concept_members(
         );
     }
     let mut members = typed_members(head, when, known);
-    members.sort_by(|(a, _), (b, _)| a.cmp(b));
+    members.arrange_by(|(a, _), (b, _)| a.cmp(b));
     members
 }
 
@@ -5221,7 +5222,7 @@ pub(crate) fn tied_across_number_types(
             .keys()
             .filter(|name| find(&root, name) == class)
             .collect();
-        members.sort();
+        members.arrange();
         for name in &members {
             for kind in &kinds[*name] {
                 if !read.contains(&kind) {
@@ -5360,13 +5361,13 @@ pub(crate) fn read_as_disjoint_types(
         if !matches!(super::claim::common(&kinds), Some(Type::Enum(cases)) if cases.is_empty()) {
             continue;
         }
-        reads.sort_by_cached_key(|(read, name, _, _)| (places.of_premise(read), name.clone()));
+        reads.arrange_by_key(|(read, name, _, _)| (places.of_premise(read), name.clone()));
         let mut said: Vec<String> = kinds
             .iter()
             .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
             .map(|kind| kind.form().to_string())
             .collect();
-        said.sort();
+        said.arrange();
         said.dedup();
         if let Some((read, name, _, at)) = reads.into_iter().next() {
             refused.push((
@@ -5437,7 +5438,7 @@ pub(crate) fn read_as_disjoint_types(
     if !differ {
         return refused;
     }
-    asked.sort_by_cached_key(|(at, _)| {
+    asked.arrange_by_key(|(at, _)| {
         let premise = &premises[*at];
         (formula_parts(premise).is_none(), places.of_premise(premise))
     });
@@ -5456,7 +5457,7 @@ pub(crate) fn read_as_disjoint_types(
     }
     let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
     // The first of several, however they are written and named.
-    numbers_said.sort_by_cached_key(|(at, name, word)| {
+    numbers_said.arrange_by_key(|(at, name, word)| {
         (
             places.of_premise(&premises[*at]),
             word.clone(),
@@ -5692,7 +5693,7 @@ pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<
         if let Some(other) = apart {
             // The two are named in one order, whichever is written first.
             let mut values = [&other.is, &fact.is].map(|is| written_out(is).1.to_string());
-            values.sort();
+            values.arrange();
             let [one, two] = values;
             return Err((
                 member.written(&[]),
@@ -5887,7 +5888,7 @@ pub(crate) fn tied_to_what_no_unless_holds(
             let mut types = Vec::new();
             let bare = untyped(&value, &mut types);
             types.retain(|(name, _)| class(name) == held);
-            types.sort_by_cached_key(|(_, kind)| kind.form().to_string());
+            types.arrange_by_key(|(_, kind)| kind.form().to_string());
             let bare = names.iter().fold(bare, |bare, name| {
                 super::compile::substitute(&bare, name, constant)
             });
@@ -6152,7 +6153,7 @@ fn disjoint_refused(
 /// types `read` read ([`tied_across_number_types`]).
 fn tie_refused(premise: &Syntax, this: &str, constant: &Syntax, read: &[Type]) -> Error {
     let mut types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
-    types.sort();
+    types.arrange();
     Error::Unsupported(format!(
         "{premise} ties a number written out to {this}, which facts of concepts of two number \
          types read ({}): each read would match {constant} as its own concept holds it, while \
@@ -6293,12 +6294,12 @@ pub(crate) fn disjoint_member(
                 .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
                 .map(|kind| kind.form().to_string())
                 .collect();
-            listings.sort();
+            listings.arrange();
             (listings.len() > 1)
                 .then(|| (format!(":{}", member(key).unwrap_or_default()), listings))
         })
         .collect();
-    found.sort();
+    found.arrange();
     let (name, listings) = found.into_iter().next()?;
     Some(Error::Disjoint(head.to_string(), name, listings))
 }

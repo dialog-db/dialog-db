@@ -13,6 +13,7 @@
 //! the compile-time error types ([`TypeError`](crate::TypeError),
 //! [`AnalyzerError`](crate::AnalyzerError)) are uniform.
 
+use dialog_common::Gather as _;
 /// Serializable inductive-rule descriptor, of one concept's head.
 pub mod descriptor;
 
@@ -224,7 +225,7 @@ impl InductiveRule {
             Some(_) => self.commands(),
             None => BTreeSet::new(),
         };
-        let fires: BTreeSet<&str> = trigger.iter().flat_map(|on| on.relations()).collect();
+        let fires: BTreeSet<&str> = trigger.iter().flat_map(|on| on.relations()).gather();
         let others = match fires.is_disjoint(&commands) {
             true => BTreeSet::new(),
             false => &commands - &fires,

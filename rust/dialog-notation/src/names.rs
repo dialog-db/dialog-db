@@ -42,6 +42,7 @@
 //! everything else resolves as if it were not there
 //! ([`Checked::set_aside`](crate::Checked::set_aside)).
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 
@@ -192,7 +193,7 @@ where
             Declaration::Claim(claim) => Some(claim.claim.the.as_str()),
             _ => None,
         })
-        .collect();
+        .gather();
     let unasked: Vec<String> = written(&checked.made)
         .into_iter()
         .filter(|names| {
@@ -300,7 +301,7 @@ async fn held<S: Read<E>, E: Reader>(
         let values: BTreeMap<Entity, Value> = values
             .into_iter()
             .filter_map(|value| Some((claimed::entity(&value).ok()?, value)))
-            .collect();
+            .gather();
         for (this, value) in &values {
             let read = match relation {
                 true => claimed::read_of(name, this, value),
@@ -505,7 +506,7 @@ async fn beside<S: Read<E>, E: Reader>(
     let rules = store.read(deriving, &[], env).await?.rows;
     let others: BTreeSet<&Entity> = (rules.iter().map(|fact| &fact.of))
         .filter(|rule| *rule != of && !views.contains_key(*rule))
-        .collect();
+        .gather();
     let retracts: Vec<String> = (others.iter())
         .map(|rule| format!("`(uninstall {rule})`"))
         .collect();
@@ -573,7 +574,7 @@ async fn defined<S: Read<E>, E: Reader>(
     let written: BTreeMap<Entity, Vec<(Relation, Value)>> = (checked.steps().iter())
         .flat_map(definitions)
         .filter(|(of, _)| !retracted.contains(of))
-        .collect();
+        .gather();
     let held = written.into_iter().map(|(of, facts)| async move {
         let stored = AttributeQueryAll::new(
             Term::var("the"),
@@ -625,7 +626,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             Step::Shaped(shaped) => Some(shaped.replaced.as_ref()?.this()),
             _ => None,
         })
-        .collect();
+        .gather();
     let claims: Vec<_> = checked
         .declarations()
         .iter()
@@ -666,7 +667,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let definitions: BTreeSet<Entity> = (checked.steps().iter())
         .flat_map(definitions)
         .map(|(of, _)| of)
-        .collect();
+        .gather();
     let said: Vec<&crate::Meta> = checked
         .steps()
         .iter()
@@ -730,7 +731,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         .iter()
         .take(AHEAD)
         .filter_map(|claim| on_entity(&claim.claim.the.parse().ok()?))
-        .collect();
+        .gather();
     if claims.is_empty() {
         on.extend(asked.iter().filter_map(|query| match query.the() {
             Term::Constant(Value::Symbol(the)) => on_entity(the),
@@ -820,7 +821,7 @@ fn overlapping(
 fn overlapped(claim: &crate::DeclaredClaim, others: &[Claim]) -> Diagnostic {
     let mut lines: Vec<String> = others.iter().map(Claim::line).collect();
     lines.push(claim.claim.line());
-    lines.sort();
+    lines.arrange();
     let taking_back: Vec<String> = others.iter().map(Claim::taking_back).collect();
     let name = format!(":{}", claim.stored.name);
     let said = crate::overlapping(
@@ -865,7 +866,7 @@ async fn competing<S: Read<E>, E: Reader>(
             Term::var("cause"),
         );
         let found = store.read(derives, &[], env).await.ok()?.rows;
-        let rules: BTreeSet<Entity> = found.into_iter().map(|fact| fact.of).collect();
+        let rules: BTreeSet<Entity> = found.into_iter().map(|fact| fact.of).gather();
         let bodies = rules
             .into_iter()
             .filter(|rule| !retracted.contains(rule))
@@ -890,7 +891,7 @@ async fn competing<S: Read<E>, E: Reader>(
         .into_iter()
         .flatten()
         .map(|(the, rules)| (the, rules.into_iter().flatten().collect()))
-        .collect();
+        .gather();
     let stored = checked.stored.iter().filter_map(|stored| {
         let mut rules = rules.get(stored.the.as_str())?.iter();
         rules.find_map(|rule| crate::competing::beside(stored, rule, checked))

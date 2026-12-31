@@ -48,6 +48,7 @@
 //! a report leaves them out of what it names, and no provider is run
 //! for them.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
@@ -684,7 +685,7 @@ impl Effect {
             // What a rule's head writes is what tells its author which rule
             // it is.
             let spent = |rows: &[Fact]| {
-                let the: BTreeSet<&str> = rows.iter().map(|row| row.the.as_str()).collect();
+                let the: BTreeSet<&str> = rows.iter().map(|row| row.the.as_str()).gather();
                 let the: Vec<&str> = the.into_iter().collect();
                 format!(
                     "not performed: {}; it was invoked with {}",

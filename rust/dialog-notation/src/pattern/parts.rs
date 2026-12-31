@@ -17,6 +17,7 @@
 //! the part had no say in it; where they differ, how the patterns are
 //! written does not tell, and the set pattern is refused for that.
 
+use dialog_common::Arrange as _;
 use dialog_query::{
     ListPattern, MapPattern, Pattern, SetPart, SetPattern, SetPatternError, Term, Unordered, Why,
 };
@@ -152,7 +153,7 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
         })
         .enumerate()
         .collect();
-    placed.sort_by_cached_key(|(_, part)| (rank(part.pattern), part.run));
+    placed.arrange_by_key(|(_, part)| (rank(part.pattern), part.run));
     let parts: Vec<Part<'_>> = placed.iter().map(|(_, part)| *part).collect();
     constant_alone(&parts)?;
     let shaped = |anything: bool| -> (Vec<SetPart>, usize) {

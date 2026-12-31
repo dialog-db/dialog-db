@@ -36,6 +36,7 @@
 //! end, one whose heading lacks a column. A file cut exactly between two rows
 //! reads as a shorter one, and nothing in it tells.
 
+use dialog_common::Arrange as _;
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
@@ -328,7 +329,7 @@ impl Sorted {
         // As a branch reads an entity holding several, the least that is a
         // rule is the rule, and the rest are no part of it. An earlier release
         // gave several rules one entity, and each of those is one still.
-        bodies.sort_by_cached_key(|fact| fact.is.to_bytes());
+        bodies.arrange_by_key(|fact| fact.is.to_bytes());
         let mut installed = None;
         let mut moved: Vec<(Anew, Changes)> = Vec::new();
         let mut unmoved: Vec<String> = Vec::new();

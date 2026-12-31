@@ -37,6 +37,7 @@
 //! that runs is the rule its identity names and its body stores. Its
 //! identity hashes the canonical spelling.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
@@ -157,7 +158,7 @@ pub struct Trigger(BTreeSet<String>);
 impl Trigger {
     /// The trigger of `relations`, or `None` where there is none.
     pub fn new(relations: impl IntoIterator<Item = String>) -> Option<Self> {
-        let relations: BTreeSet<String> = relations.into_iter().collect();
+        let relations: BTreeSet<String> = relations.into_iter().gather();
         (!relations.is_empty()).then_some(Trigger(relations))
     }
 
@@ -831,7 +832,7 @@ impl Keyed {
         };
         if let Some((one, other)) = sides(premise) {
             let mut sides = [encode(one).ok()?, encode(other).ok()?];
-            sides.sort();
+            sides.arrange();
             part(match premise {
                 Premise::Assert(_) => b"==",
                 Premise::Unless(_) => b"unless ==",
@@ -848,7 +849,7 @@ impl Keyed {
                 .filter(|(_, term)| matches!(term, Term::Constant(_)))
                 .map(|(address, term)| Some((address, encode(term).ok()?)))
                 .collect::<Option<Vec<_>>>()?;
-            constants.sort();
+            constants.arrange();
             for (address, constant) in &constants {
                 part(address.as_bytes());
                 part(constant);
@@ -1322,7 +1323,7 @@ fn sort_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
         return;
     }
     let mut pairs: Vec<(Vec<u8>, T)> = mem::take(keys).into_iter().zip(mem::take(items)).collect();
-    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    pairs.arrange_by(|a, b| a.0.cmp(&b.0));
     keys.reserve_exact(pairs.len());
     items.reserve_exact(pairs.len());
     for (key, item) in pairs {
@@ -1392,7 +1393,7 @@ fn renamed_with(spec: &ReduceSpec, names: &Rename) -> Result<Vec<Term<Any>>, Typ
         Ok((encode(&term)?, term))
     });
     let mut renamed: Vec<(Vec<u8>, Term<Any>)> = renamed.collect::<Result<_, TypeError>>()?;
-    renamed.sort_by(|one, other| one.0.cmp(&other.0));
+    renamed.arrange_by(|one, other| one.0.cmp(&other.0));
     Ok(renamed.into_iter().map(|(_, term)| term).collect())
 }
 
@@ -1453,7 +1454,7 @@ pub(crate) fn held(premise: &Premise) -> Vec<(String, String)> {
     } else {
         parameters.iter().filter_map(named).collect()
     };
-    held.sort();
+    held.arrange();
     held
 }
 
@@ -1561,7 +1562,7 @@ impl Body {
     /// hexagon is not all of it.
     pub fn structure(&self) -> Vec<Colour> {
         let locals = self.locals.iter().map(String::as_str);
-        let colours: BTreeMap<&str, &Colour> = locals.zip(&self.colours).collect();
+        let colours: BTreeMap<&str, &Colour> = locals.zip(&self.colours).gather();
         self.atoms[..self.premises]
             .iter()
             .map(|atom| {
@@ -1600,7 +1601,7 @@ impl Body {
         let mut branches = Vec::new();
         for (locals, atoms) in self.branches(&fixed) {
             let order = labelling(&locals, &atoms)?.into_iter().enumerate();
-            let names: BTreeMap<String, usize> = order.map(|(at, name)| (name, at)).collect();
+            let names: BTreeMap<String, usize> = order.map(|(at, name)| (name, at)).gather();
             let mut spelling: Vec<_> = atoms
                 .into_iter()
                 .map(|atom| {
@@ -1612,10 +1613,10 @@ impl Body {
                     (atom.shape, slots.collect::<Vec<_>>())
                 })
                 .collect();
-            spelling.sort();
+            spelling.arrange();
             branches.push((spelling, names));
         }
-        branches.sort();
+        branches.arrange();
         for (at, (_, names)) in branches.into_iter().enumerate() {
             for (local, place) in names {
                 stands.insert(local, (at + 1, place));
@@ -1765,7 +1766,7 @@ fn initial(occurrences: &Occurrences<'_>) -> Vec<Colour> {
                 .iter()
                 .map(|&(index, slot)| *occurrences.start(index, slot).finalize().as_bytes())
                 .collect();
-            occurring.sort_unstable();
+            occurring.sort();
             hash_all(&occurring)
         })
         .collect()
@@ -1810,7 +1811,7 @@ fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>) -> Vec<Colour
                     }
                     occurring.push(*hasher.finalize().as_bytes());
                 }
-                occurring.sort_unstable();
+                occurring.sort();
                 let mut hasher = begin(&[own]);
                 for colour in &occurring {
                     absorb(&mut hasher, colour);
@@ -1852,7 +1853,7 @@ fn neighbours(occurrences: &Occurrences<'_>, index: usize, colours: &[Colour]) -
         for run in atom.slots.chunk_by(|a, b| a.0 == b.0) {
             let end = start + run.len();
             if run.len() > 1 {
-                neighbours[start..end].sort_unstable();
+                neighbours[start..end].arrange();
             }
             start = end;
         }
@@ -1862,13 +1863,13 @@ fn neighbours(occurrences: &Occurrences<'_>, index: usize, colours: &[Colour]) -
     let mut neighbours: Vec<(&str, Colour)> = (0..atom.slots.len())
         .map(|slot| (atom.slots[slot].0.as_str(), colour(slot)))
         .collect();
-    neighbours.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
+    neighbours.arrange_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
     neighbours.into_iter().map(|(_, colour)| colour).collect()
 }
 
 fn count(colours: &[Colour]) -> usize {
     let mut distinct: Vec<&Colour> = colours.iter().collect();
-    distinct.sort_unstable();
+    distinct.sort();
     distinct.dedup();
     distinct.len()
 }
@@ -1944,7 +1945,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         })?;
         keyed.push((key, premise));
     }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.arrange_by(|a, b| a.0.cmp(&b.0));
     let mut reduce: Vec<(String, ReduceSpec)> = rule
         .reduce
         .iter()
@@ -1962,7 +1963,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
             ))
         })
         .collect::<Result<_, TypeError>>()?;
-    reduce.sort_by(|a, b| a.0.cmp(&b.0));
+    reduce.arrange_by(|a, b| a.0.cmp(&b.0));
     let mut encoded = encode(&conclusion)?;
     let reduced = encode(&reduce)?;
     encoded.reserve(
@@ -2160,7 +2161,7 @@ fn pairwise_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
 fn digested_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     let digests: Vec<u64> = premises.iter().map(digest).collect();
     let mut sorted = digests.clone();
-    sorted.sort_unstable();
+    sorted.arrange();
     if sorted.windows(2).all(|pair| pair[0] != pair[1]) {
         return Ok(false);
     }
@@ -2676,7 +2677,7 @@ fn rekey(
         }
     }
     for key in &mut keys {
-        key.joining.sort();
+        key.joining.arrange();
     }
 
     let mut slots: BTreeMap<&str, SlotKey> = BTreeMap::new();
@@ -2699,11 +2700,11 @@ fn rekey(
     let mut slots: Vec<(SlotKey, &str)> = slots
         .into_iter()
         .map(|(slot, mut key)| {
-            key.2.sort();
+            key.2.arrange();
             (key, slot)
         })
         .collect();
-    slots.sort_by(|a, b| a.0.cmp(&b.0));
+    slots.arrange_by(|a, b| a.0.cmp(&b.0));
     let place = |layer: Layer<'_>| match layer {
         Layer::Slot(slot) => slots.iter().position(|s| s.1 == slot),
         _ => None,
@@ -2713,7 +2714,7 @@ fn rekey(
     // in another's parameter by where that field stands, so fields alike
     // pair with the fields alike they read in the same way however named.
     let mut order: Vec<usize> = (0..given.len()).collect();
-    order.sort_by(|a, b| {
+    order.arrange_by(|a, b| {
         keys[*a]
             .cmp(&keys[*b])
             .then_with(|| place(layers[*a]).cmp(&place(layers[*b])))
@@ -2726,7 +2727,7 @@ fn rekey(
         Layer::Joined { at, .. } => Some(standing[at]),
         _ => None,
     };
-    order.sort_by(|a, b| {
+    order.arrange_by(|a, b| {
         keys[*a]
             .cmp(&keys[*b])
             .then_with(|| place(layers[*a]).cmp(&place(layers[*b])))
@@ -2838,7 +2839,7 @@ fn class_slots(slots: &mut [(String, String)], classes: &Rename) {
 /// The classes of `classes` when two names share one, which is when a
 /// labelled spelling has to re-key its premise again to tell them apart.
 fn tied(classes: Rename) -> Option<Rename> {
-    let distinct: BTreeSet<&String> = classes.values().collect();
+    let distinct: BTreeSet<&String> = classes.values().gather();
     (distinct.len() < classes.len()).then_some(classes)
 }
 

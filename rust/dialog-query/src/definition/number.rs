@@ -4,6 +4,7 @@
 use super::CanonicalError;
 use super::canonical::{Colour, joined, reference};
 use crate::corpus::Value;
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most that may be looked at to number a rule by its canonical value, all
@@ -106,7 +107,7 @@ impl Graph {
     fn first(&self, variable: usize) -> Colour {
         let places = self.places[variable].iter();
         let mut places: Vec<&Colour> = places.map(|at| self.place(*at)).collect();
-        places.sort_unstable();
+        places.arrange();
         joined(places)
     }
 
@@ -129,7 +130,7 @@ impl Graph {
                     let beside = atom.from(at.1).map(|other| &colours[other]);
                     seen.push(joined([self.place(*at)].into_iter().chain(beside)));
                 }
-                seen.sort_unstable();
+                seen.arrange();
                 next.push(joined([&colours[*variable]].into_iter().chain(&seen)));
             }
             for (variable, colour) in part.iter().zip(next) {
@@ -168,19 +169,19 @@ impl Graph {
         }
         let mut said = Vec::with_capacity(pieces.len());
         for piece in &mut pieces {
-            piece.sort_unstable();
+            piece.arrange();
             let order = self.ordered(piece, colours, work)?;
             said.push((self.said(&order, colours, work)?, order));
         }
         // Two that say the same can be exchanged, so either is the first.
-        said.sort();
+        said.arrange();
         order.extend(said.into_iter().flat_map(|(_, order)| order));
         Ok(order)
     }
 
     /// Step 5: `part` by the premises that join its variables.
     fn pieces(&self, part: &[usize], work: &mut Work) -> Result<Vec<Vec<usize>>, CanonicalError> {
-        let mut left: BTreeSet<usize> = part.iter().copied().collect();
+        let mut left: BTreeSet<usize> = part.iter().copied().gather();
         let mut pieces = Vec::new();
         while let Some(first) = left.pop_first() {
             let mut piece = vec![first];
@@ -213,7 +214,7 @@ impl Graph {
         let atoms: BTreeSet<usize> = order
             .iter()
             .flat_map(|variable| self.places[*variable].iter().map(|(atom, ..)| *atom))
-            .collect();
+            .gather();
         let mut said = Vec::with_capacity(atoms.len());
         for atom in atoms {
             let atom = &self.atoms[atom];
@@ -221,7 +222,7 @@ impl Graph {
             let read = atom.read(|at| names.get(&at).copied().unwrap_or(colours[at]));
             said.push(joined([&atom.shape].into_iter().chain(&read)));
         }
-        said.sort_unstable();
+        said.arrange();
         Ok(joined(&said))
     }
 
@@ -236,7 +237,7 @@ impl Graph {
         let alike = classes.into_values().find(|members| members.len() > 1);
         let alike = alike.unwrap_or_default();
         // Each of a kind leads to one of them, which is the one tried.
-        let mut leads: BTreeMap<usize, usize> = alike.iter().map(|at| (*at, *at)).collect();
+        let mut leads: BTreeMap<usize, usize> = alike.iter().map(|at| (*at, *at)).gather();
         let mut tried: Vec<Tried> = Vec::new();
         for variable in alike {
             if tried
@@ -434,7 +435,7 @@ impl Graph {
                 other = self.refined(part, apart(&other, by[0]), work)?;
                 continue;
             }
-            let to: BTreeMap<usize, usize> = pairs().map(|(held, by)| (held[0], by[0])).collect();
+            let to: BTreeMap<usize, usize> = pairs().map(|(held, by)| (held[0], by[0])).gather();
             let into = |at: usize| to.get(&at).copied().unwrap_or(at);
             return Ok(match self.same(part, into, work)? {
                 true => Some(to),

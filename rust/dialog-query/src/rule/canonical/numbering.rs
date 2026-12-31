@@ -1,5 +1,6 @@
 //! The order a rule's variables are numbered in ([`labelling`]).
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -289,7 +290,7 @@ impl Numbering<'_> {
                     held.push((of[at], at, key));
                 }
             }
-            held.sort_unstable();
+            held.arrange();
             let loose: Vec<(usize, usize, &str)> = held
                 .chunk_by(|one, other| one.0 == other.0)
                 .filter(|held| !holds_all(held, tied[held[0].0].len()))
@@ -319,7 +320,7 @@ impl Numbering<'_> {
                             (key.as_str(), beside)
                         })
                         .collect();
-                    beside.sort_unstable();
+                    beside.arrange();
                     let pair = Pairs {
                         shape: &occurrences.atoms[atom].shape,
                         sides: [(one.0, one.2), (other.0, other.2)],
@@ -327,7 +328,7 @@ impl Numbering<'_> {
                     };
                     let mut held = [one.1, other.1];
                     if pair.sides[0] == pair.sides[1] {
-                        held.sort_unstable();
+                        held.arrange();
                     }
                     pairs.entry(pair).or_default().push((atom, held));
                 }
@@ -483,23 +484,23 @@ impl Numbering<'_> {
             let of = changed.iter().flat_map(|&place| &occurrences.of[place]);
             let atoms = of.map(|&(atom, _)| atom).filter(|&atom| self.read[atom]);
             let around: BTreeMap<usize, Colour> = atoms
-                .collect::<BTreeSet<_>>()
+                .gather::<BTreeSet<_>>()
                 .into_iter()
                 .map(|atom| (atom, self.beside(atom)))
-                .collect();
+                .gather();
             let held = around.keys().flat_map(|&atom| &occurrences.places[atom]);
             let held: BTreeSet<usize> = held
                 .flatten()
                 .copied()
                 .filter(|&place| self.at[place].is_some() && sizes[&self.colours[place]] > 1)
-                .collect();
+                .gather();
             let mut classes: BTreeMap<Colour, Vec<(Colour, usize)>> = BTreeMap::new();
             for place in held {
                 let of = occurrences.of[place].iter().zip(occurrences.marks(place));
                 let mut occurring: Vec<Colour> = of
                     .filter_map(|((atom, _), mark)| Some(hash(&[mark, around.get(atom)?])))
                     .collect();
-                occurring.sort_unstable();
+                occurring.arrange();
                 let class = classes.entry(self.colours[place]).or_default();
                 class.push((hash_all(&occurring), place));
             }
@@ -537,7 +538,7 @@ impl Numbering<'_> {
                 (key.as_bytes(), colour.unwrap_or(name.as_bytes()))
             })
             .collect();
-        slots.sort_unstable();
+        slots.arrange();
         let mut hasher = begin(&[]);
         for (key, colour) in slots {
             absorb(&mut hasher, key);
@@ -568,7 +569,7 @@ impl Numbering<'_> {
                     (key.as_str(), beside)
                 })
                 .collect();
-            slots.sort_unstable();
+            slots.arrange();
             let mut hasher = begin(&[&atom.shape]);
             for (key, beside) in slots {
                 absorb(&mut hasher, key.as_bytes());
@@ -590,7 +591,7 @@ impl Numbering<'_> {
             written.push(*hasher.finalize().as_bytes());
         }
         self.leave(order);
-        written.sort_unstable();
+        written.arrange();
         let colours: Vec<Colour> = order.iter().map(|&place| self.colours[place]).collect();
         hash(&[&hash_all(&colours), &hash_all(&written)])
     }
@@ -612,7 +613,7 @@ impl Numbering<'_> {
 impl Whole {
     /// The part, every one of its own ordered.
     fn finish(mut self) -> Numbered {
-        self.ordered.sort_unstable();
+        self.ordered.arrange();
         for pair in self.ordered.windows(2) {
             if pair[0].0 == pair[1].0 {
                 let (one, other) = (pair[0].1.iter(), pair[1].1.iter());
@@ -633,7 +634,7 @@ impl Choice {
     /// The next variable to try: one no symmetry found takes a tried one to.
     fn next(&mut self) -> Option<usize> {
         let tried = self.tried.iter().map(|&place| self.orbits.find(place));
-        let tried: BTreeSet<usize> = tried.collect();
+        let tried: BTreeSet<usize> = tried.gather();
         let rest = &self.class[self.looked..];
         let next = rest
             .iter()

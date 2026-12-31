@@ -6,6 +6,7 @@
 //! the order a document writes its forms in does not matter, and each
 //! stays declared for the documents after it.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -552,7 +553,7 @@ fn declare_with(
     // Each claim is held against every other the document has of its name, and
     // refused alike wherever it stands. A name two of them leave open means
     // neither.
-    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).gather();
     let mut named: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
     for (_, claim) in &read {
         relations.claim_here(&claim.name);
@@ -581,7 +582,7 @@ fn declare_with(
     }
     // The name means none of them, and the form is a declaration still.
     declared.extend(gone);
-    declared.sort_by_key(|(at, _)| *at);
+    declared.arrange_by_key(|(at, _)| *at);
     // What each concept or view declares: the claim it expands to, typed by
     // its body, or, with no `:the`, the claim of its name and signature
     // already declared. A concept may read one written after it, which
@@ -627,7 +628,7 @@ fn declare_with(
 pub(crate) fn settle_reads(relations: &mut Relations) {
     let held = relations.defined().clone();
     let concepts: Vec<&Concept> = held.keys().collect();
-    let at: BTreeMap<&Concept, usize> = concepts.iter().copied().zip(0..).collect();
+    let at: BTreeMap<&Concept, usize> = concepts.iter().copied().zip(0..).gather();
     let definitions: Vec<(usize, &Defined)> = held
         .values()
         .enumerate()
@@ -644,14 +645,14 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
             .filter_map(|premise| super::fact_parts(premise)?.1.as_label())
             .flat_map(|name| relations.claims(name))
             .filter_map(|claim| at.get(&(claim.name.clone(), claim.the.clone())).copied())
-            .collect();
+            .gather();
         defining[*concept].push(index);
         reads[*concept].extend(&needed);
         needs.push(needed);
     }
     relations.forget_reads();
     for group in super::closure::groups(&reads) {
-        let within: BTreeSet<usize> = group.iter().copied().collect();
+        let within: BTreeSet<usize> = group.iter().copied().gather();
         let mut typed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
         let mut found: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
         let mut restless: BTreeSet<usize> = BTreeSet::new();
@@ -659,7 +660,7 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
             .iter()
             .flat_map(|at| &defining[*at])
             .copied()
-            .collect();
+            .gather();
         let mut round = 0;
         while !due.is_empty() {
             round += 1;
@@ -748,7 +749,7 @@ fn infer(
     // wherever in the document it is written: a concept written before
     // the form that declares its claim does not infer a second claim of
     // that name.
-    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).gather();
     for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores

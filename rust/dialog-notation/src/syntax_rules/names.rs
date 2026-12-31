@@ -34,6 +34,7 @@
 //! view defines is claimed by no one: it is read by its name, in every
 //! document.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use base58::ToBase58;
@@ -715,7 +716,7 @@ impl Reads {
     /// The places among `rules` of those at `from`, and of each that reads
     /// what one of them concludes.
     fn after(rules: &[Reads], from: impl Iterator<Item = usize>) -> BTreeSet<usize> {
-        let mut found: BTreeSet<usize> = from.collect();
+        let mut found: BTreeSet<usize> = from.gather();
         let mut open: Vec<usize> = found.iter().copied().collect();
         while let Some(at) = open.pop() {
             for (reader, rule) in rules.iter().enumerate() {
@@ -770,7 +771,7 @@ impl Meanings {
         if meanings.claims.is_empty() {
             return Ok((meanings, rules.to_vec()));
         }
-        let known: BTreeSet<&String> = marks.iter().flat_map(|of_rule| of_rule.keys()).collect();
+        let known: BTreeSet<&String> = marks.iter().flat_map(|of_rule| of_rule.keys()).gather();
         let mut reads: Vec<Reads> = rules.iter().map(|rule| Reads::of(&rule.core)).collect();
         for rule in &mut reads {
             rule.says.retain(|name| known.contains(name));

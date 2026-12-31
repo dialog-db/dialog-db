@@ -32,6 +32,7 @@ use crate::type_system::Type as Kind;
 use crate::type_system::wire::{uninhabited, unspellable};
 use crate::types::Any;
 use crate::{Environment, Type};
+use dialog_common::Gather as _;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter;
@@ -290,7 +291,7 @@ fn compile_writes_as<T: Compile>(
     } else {
         let mut taken = deductive::rename::variables(&premises);
         taken.extend(writes.variables());
-        let targets: BTreeSet<String> = map.values().cloned().collect();
+        let targets: BTreeSet<String> = map.values().cloned().gather();
         let mut aside = deductive::rename::Rename::new();
         for variable in &taken {
             if targets.contains(variable) && !map.contains_key(variable) {
@@ -377,7 +378,7 @@ fn compile_folding<T: Compile>(
     } else {
         let mut taken = deductive::rename::variables(&premises);
         taken.extend(writes.variables());
-        let targets: BTreeSet<String> = map.values().cloned().collect();
+        let targets: BTreeSet<String> = map.values().cloned().gather();
         let mut aside = deductive::rename::Rename::new();
         for variable in &taken {
             if targets.contains(variable) && !map.contains_key(variable) {

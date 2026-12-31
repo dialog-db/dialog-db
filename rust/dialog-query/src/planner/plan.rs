@@ -36,6 +36,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Poll;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSend;
+use dialog_common::Gather as _;
 use dialog_corpus::{AtHand, EachAtHand, Selector};
 use futures::channel::oneshot;
 #[cfg(not(target_arch = "wasm32"))]
@@ -939,7 +940,7 @@ where
                 .iter()
                 .any(|candidate| candidate.get(name).is_some())
         })
-        .collect::<BTreeSet<String>>()
+        .gather::<BTreeSet<String>>()
         .into_iter()
         .collect();
     // A number written out is met by what is stored, which the relation's

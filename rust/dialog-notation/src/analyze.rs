@@ -10,6 +10,7 @@
 //! replica, which is why this phase and not the others is the one that
 //! reads a database.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -179,7 +180,7 @@ impl State {
             .filter(|(_, rules)| rules.iter().any(defines))
             .map(|(at, _)| *at)
             .chain(passing.iter().copied())
-            .collect();
+            .gather();
         let mut primitives = Vec::new();
         // Where each tree kept stands among `primitives`, by its number
         // ([`crate::syntax::numbered`]), in the order kept: a rule given
@@ -1351,7 +1352,7 @@ impl Analyzer {
                 let retract: BTreeSet<String> = rules
                     .iter()
                     .map(|rule| format!("(uninstall {rule})"))
-                    .collect();
+                    .gather();
                 let retract: Vec<String> = retract.into_iter().collect();
                 others.insert(format!(
                     "{}, retracted by `{}`",
@@ -1861,7 +1862,7 @@ impl Analyzer {
                     .iter()
                     .filter_map(at)
                     .filter(|at| judged.contains(at))
-                    .collect();
+                    .gather();
                 if !refused.is_empty() {
                     touched = Some(names.touched(&refused));
                     keep(refused, &diagnostics, &mut skipping, &mut said);
@@ -1875,7 +1876,7 @@ impl Analyzer {
                 .iter()
                 .filter_map(at)
                 .filter(|at| !skipping.contains_key(at))
-                .collect();
+                .gather();
             if refused.is_empty() {
                 let mut diagnostics: Vec<Diagnostic> = diagnostics
                     .into_iter()
@@ -1883,7 +1884,7 @@ impl Analyzer {
                     .collect();
                 diagnostics.extend(said.into_values().flatten());
                 // The refusals first, in the order of their forms.
-                diagnostics.sort_by_key(|diagnostic| match at(diagnostic) {
+                diagnostics.arrange_by_key(|diagnostic| match at(diagnostic) {
                     Some(at) => (0, at),
                     None => (1, 0),
                 });

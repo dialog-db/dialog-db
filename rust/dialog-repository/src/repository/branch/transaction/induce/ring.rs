@@ -33,6 +33,7 @@
 //! itself where a value it follows turns. The rounds run again without the
 //! rule set aside, and a cycle that goes on by itself is found then.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dialog_corpus::{Entity, Instruction, Value};
@@ -270,7 +271,7 @@ pub(super) fn broken(links: &[Link], turns: &[&Firing]) -> Vec<Broken> {
         .iter()
         .enumerate()
         .map(|(at, link)| (&link.rule, at))
-        .collect();
+        .gather();
     let turns: Vec<Turn<'_>> = turns
         .iter()
         .filter_map(|turn| Some((*places.get(&turn.rule)?, *turn)))
@@ -278,9 +279,9 @@ pub(super) fn broken(links: &[Link], turns: &[&Firing]) -> Vec<Broken> {
     let mut goes: Vec<(usize, Vec<usize>)> = turned(links, &turns)
         .into_iter()
         .map(|ring| {
-            let rules: BTreeSet<usize> = ring.iter().map(|(at, _)| *at).collect();
+            let rules: BTreeSet<usize> = ring.iter().map(|(at, _)| *at).gather();
             let mut rules: Vec<usize> = rules.into_iter().collect();
-            rules.sort_by_key(order);
+            rules.arrange_by_key(order);
             (ends(links, &ring, &rules), rules)
         })
         .collect();
@@ -377,11 +378,11 @@ impl Tally<'_> {
 fn goes_on(links: &[Link], mut turns: Vec<Turn<'_>>) -> bool {
     // What deductive rules conclude from a change is not followed: a match that
     // rests on it may go on.
-    let rules: BTreeSet<usize> = turns.iter().map(|(at, _)| *at).collect();
+    let rules: BTreeSet<usize> = turns.iter().map(|(at, _)| *at).gather();
     let derived: BTreeSet<&Reach> = rules
         .iter()
         .flat_map(|at| &links[*at].moves.derived)
-        .collect();
+        .gather();
     loop {
         let mut cells: HashMap<(&Reach, &Entity), Tally<'_>> = HashMap::new();
         for moved in turns.iter().flat_map(|(_, turn)| &turn.writes) {

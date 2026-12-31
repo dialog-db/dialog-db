@@ -90,6 +90,7 @@
 //! // output row per department.
 //! ```
 
+use dialog_common::Arrange as _;
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1287,7 +1288,7 @@ fn fold_positioned(
         .filter(|(_, value)| holdable(value))
         .map(|(position, value)| (Place::of(position), value.identity_key(), value))
         .collect();
-    placed.sort_by(|a, b| {
+    placed.arrange_by(|a, b| {
         (&a.0, &a.1)
             .cmp(&(&b.0, &b.1))
             .then_with(|| by_width(&a.2, &b.2))
@@ -1388,7 +1389,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
                 .filter(holdable)
                 .map(|value| (value.identity_key(), value))
                 .collect();
-            values.sort_by(|a, b| a.0.cmp(&b.0));
+            values.arrange_by(|a, b| a.0.cmp(&b.0));
             values.dedup_by(|a, b| a.0 == b.0);
             Composite::tuple(values.into_iter().map(|(_, value)| value))
                 .map(|tuple| Some(Value::Composite(tuple)))
@@ -1434,7 +1435,7 @@ fn decimal_sum(
                 .ok_or_else(|| fault(entry, format!("non-numeric input {v:?}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    numbers.sort_unstable();
+    numbers.arrange();
     Ok(numbers
         .into_iter()
         .try_fold(dialog_number::Number::from(0i128), |sum, n| {
@@ -1465,7 +1466,7 @@ fn fold_sum(entry: &ReduceEntry, values: Vec<Value>) -> Result<Value, Evaluation
             }
         }
     }
-    integers.sort_unstable();
+    integers.arrange();
     let mut total: i128 = 0;
     for value in integers {
         total = total
@@ -1485,7 +1486,7 @@ fn fold_sum(entry: &ReduceEntry, values: Vec<Value>) -> Result<Value, Evaluation
     // `-(2^53)` are `1` before they meet a float. The floats sum in
     // `total_cmp` order, so the rows' order does not move the rounding.
     floats.push(total as f64);
-    floats.sort_unstable_by(|a, b| a.total_cmp(b));
+    floats.arrange_by(|a, b| a.total_cmp(b));
     Ok(Value::Float(floats.into_iter().sum()))
 }
 
@@ -1507,7 +1508,7 @@ fn fold_avg(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, Ev
             }
         }
     }
-    samples.sort_unstable_by(|a, b| a.total_cmp(b));
+    samples.arrange_by(|a, b| a.total_cmp(b));
     let count = samples.len() as f64;
     let total: f64 = samples.into_iter().sum();
     Ok(Some(Value::Float(total / count)))

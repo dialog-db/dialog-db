@@ -28,6 +28,7 @@
 //!
 //! [`TextLog`] is an applier that keeps the rows as text, for tests.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -767,7 +768,7 @@ impl Mount {
     /// What `rows` differ in from the rows of `chain` held, put into `plain`,
     /// which holds the same of the chains before it.
     fn differ(&self, chain: usize, rows: Taken, plain: &mut Plain) {
-        let above: BTreeSet<Path> = plain.retracted.iter().cloned().collect();
+        let above: BTreeSet<Path> = plain.retracted.iter().cloned().gather();
         let mut tops = above.clone();
         let mut go = |path: &Path, retracted: &mut Vec<Path>| {
             if !under(&tops, path) {
@@ -986,10 +987,10 @@ impl Mount {
         // A row that leaves or enters another that moves as well is drawn
         // anew: the one around it goes first, and with it the place this one
         // left or the one it goes to.
-        let sources: BTreeSet<Path> = moves.values().cloned().collect();
-        let targets: BTreeSet<Path> = moves.keys().cloned().collect();
+        let sources: BTreeSet<Path> = moves.values().cloned().gather();
+        let targets: BTreeSet<Path> = moves.keys().cloned().gather();
         moves.retain(|to, from| !within(&sources, from) && !within(&targets, to));
-        let carried: BTreeSet<Path> = moves.values().cloned().collect();
+        let carried: BTreeSet<Path> = moves.values().cloned().gather();
 
         let mut edits = Vec::new();
         let mut removed: BTreeSet<Path> = BTreeSet::new();
@@ -1015,7 +1016,7 @@ impl Mount {
         // A row whose order changed, in the order rows are shown: each
         // after the sibling before it of those held before the frame, so
         // that what the frame adds goes in around it after.
-        reordered.sort_by_cached_key(|path| display(orders, path));
+        reordered.arrange_by_key(|path| display(orders, path));
         for path in &reordered {
             edits.push(Edit::Move {
                 from: path.clone(),
@@ -1028,7 +1029,7 @@ impl Mount {
         let mut moved: BTreeSet<Path> = BTreeSet::new();
         let mut inserting: Vec<(&Path, &Holes)> = asserted.iter().collect();
         if !orders.is_empty() {
-            inserting.sort_by_cached_key(|(path, _)| display(orders, path));
+            inserting.arrange_by_key(|(path, _)| display(orders, path));
         }
         for (path, holes) in inserting {
             if under(&moved, path) {
@@ -1259,7 +1260,7 @@ fn carry(
 ) {
     let carried: BTreeMap<Path, &Holes> = subtree(gone, from)
         .map(|(held, holes)| (rehome(held, from, to), holes))
-        .collect();
+        .gather();
     // The row that moved stands where the move put it.
     let mut reordered: Vec<&Path> = subtree(gone, from)
         .filter(|(held, _)| held.as_slice() != from)
@@ -1270,7 +1271,7 @@ fn carry(
             (rows.contains_key(&path) && were.get(held) != Some(now)).then_some(moved)
         })
         .collect();
-    reordered.sort_by_cached_key(|path| display(orders, path));
+    reordered.arrange_by_key(|path| display(orders, path));
     for path in reordered {
         edits.push(Edit::Move {
             from: path.clone(),
@@ -1303,7 +1304,7 @@ fn carry(
         .filter(|(path, _)| !carried.contains_key(*path))
         .collect();
     if !orders.is_empty() {
-        inserting.sort_by_cached_key(|(path, _)| display(orders, path));
+        inserting.arrange_by_key(|(path, _)| display(orders, path));
     }
     for (path, holes) in inserting {
         edits.push(Edit::Insert {

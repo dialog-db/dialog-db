@@ -121,6 +121,7 @@
 //!   installs, but a layer is an entity, so the equality holds of no
 //!   layer and the rule matches nothing through it.
 
+use dialog_common::Arrange as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -825,7 +826,7 @@ fn compiled_head<'a>(
             for spelled in [&writes.assert, &writes.retract] {
                 let mut list: Vec<&'a Write> = spelled.iter().collect();
                 if as_fields(spelled) {
-                    list.sort_by(|this, that| this.is.name().cmp(&that.is.name()));
+                    list.arrange_by(|this, that| this.is.name().cmp(&that.is.name()));
                 }
                 for write in list {
                     match write.attribute.layer() {

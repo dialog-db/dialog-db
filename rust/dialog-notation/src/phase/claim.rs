@@ -52,6 +52,7 @@
 //!
 //! What a rule declares so is said in one place, [`Relations::concept`].
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -287,7 +288,7 @@ impl Type {
                 }
                 // A record's members have no order: they are one record
                 // in any order written.
-                members.sort_by(|(a, _), (b, _)| a.cmp(b));
+                members.arrange_by(|(a, _), (b, _)| a.cmp(b));
                 Ok(Type::Record(members))
             }
             Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == "list") => {
@@ -332,7 +333,7 @@ impl Type {
         }
         if let Some((cases, _)) = listing(value) {
             return Some(matches!(self, Type::Enum(own)
-                if own.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                if own.iter().map(String::as_str).gather::<BTreeSet<_>>()
                     == cases.into_iter().collect()));
         }
         if let Some((written, _)) = recorded(value) {
@@ -1604,7 +1605,7 @@ pub(crate) fn common(listings: &[Type]) -> Option<Type> {
         let Type::Enum(listing) = kind else {
             return None;
         };
-        let listing: BTreeSet<&String> = listing.iter().collect();
+        let listing: BTreeSet<&String> = listing.iter().gather();
         cases = Some(match cases {
             Some(cases) => cases.intersection(&listing).copied().collect(),
             None => listing,
@@ -1785,7 +1786,7 @@ pub(crate) fn both(one: &Type, other: &Type) -> Option<Type> {
     match (one, other) {
         (Type::Any, kind) | (kind, Type::Any) => Some(kind.clone()),
         (Type::Record(members), Type::Record(others)) => {
-            let mut all: BTreeMap<String, Field> = members.iter().cloned().collect();
+            let mut all: BTreeMap<String, Field> = members.iter().cloned().gather();
             for (name, beside) in others {
                 let field = match all.get(name) {
                     Some(field) => Field {
@@ -2441,18 +2442,18 @@ impl Relations {
             .iter()
             .filter(|claim| stands(claim))
             .map(|claim| claim.taking_back())
-            .collect();
+            .gather();
         let before: BTreeSet<String> = held
             .iter()
             .filter(|held| !written.iter().any(|claim| held.is_again(claim)))
             .map(|held| held.taking_back())
-            .collect();
+            .gather();
         let lines: BTreeSet<String> = held
             .into_iter()
             .chain(beside)
             .chain([claim])
             .map(Claim::line)
-            .collect();
+            .gather();
         Some(crate::Error::Overlapping(
             format!(":{}", bare(&claim.name)),
             lines.into_iter().collect(),
@@ -2494,7 +2495,7 @@ impl Relations {
                 .any(|other| !one.is_again(other) && overlaps(&one.value, &other.value))
         });
         if let (true, Some(claim)) = (open, claims.first()) {
-            let lines: BTreeSet<String> = claims.iter().map(Claim::line).collect();
+            let lines: BTreeSet<String> = claims.iter().map(Claim::line).gather();
             self.contested
                 .insert(bare(&claim.name).to_string(), lines.into_iter().collect());
         }
@@ -2637,7 +2638,7 @@ impl Relations {
             .iter()
             .filter(|(at, _, _)| !refused.contains(at))
             .map(|(_, concept, _)| concept)
-            .collect();
+            .gather();
         let own = |claim: &Claim| {
             let concept = (claim.name.clone(), claim.the.clone());
             claim.concept && defined.contains(&concept)
@@ -2928,7 +2929,7 @@ impl Relations {
                 .any(|claim| self.derived.contains_key(&claim.the))
         };
         // In one order, whichever definition came first.
-        let reads: BTreeSet<&String> = reads.iter().filter(|read| !derived(read)).collect();
+        let reads: BTreeSet<&String> = reads.iter().filter(|read| !derived(read)).gather();
         Some(crate::Error::Derived(Box::new(crate::Derived {
             write: write.to_string(),
             relation: format!(":{name}"),
@@ -3035,7 +3036,7 @@ impl Relations {
             .flat_map(|claims| claims.iter())
             .filter(|claim| !claim.concept)
             .map(|claim| (claim.refers(), claim.clone()))
-            .collect();
+            .gather();
         let mut fresh = Vec::new();
         for claim in claims {
             let entity = claim.refers();
@@ -3366,7 +3367,7 @@ impl Relations {
         // what is said of them: they are listed sorted.
         let listed = |claims: &[&Claim], say: &dyn Fn(&Claim) -> String| {
             let mut listed: Vec<String> = claims.iter().map(|claim| say(claim)).collect();
-            listed.sort();
+            listed.arrange();
             listed
         };
         if retracts && claims.len() > 1 && claims.iter().any(|claim| self.supplied.contains(claim))
@@ -3531,8 +3532,8 @@ impl Relations {
                 }
                 // Two listings of the same cases are one type.
                 (Type::Enum(cases), Type::Enum(others)) => {
-                    let cases: BTreeSet<_> = cases.iter().collect();
-                    let others: BTreeSet<_> = others.iter().collect();
+                    let cases: BTreeSet<_> = cases.iter().gather();
+                    let others: BTreeSet<_> = others.iter().gather();
                     cases == others || (loose && others.is_subset(&cases))
                 }
                 (declared, typed) => {

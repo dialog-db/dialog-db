@@ -15,6 +15,7 @@
 //! its rows' query over itself, and a deeper line a fold over a [`Deep`],
 //! the engine's nested fold whose depth is set at run time.
 
+use dialog_common::Gather as _;
 use std::collections::BTreeSet;
 
 use dialog_corpus::Value;
@@ -216,7 +217,7 @@ pub fn keyed_level_query(
     let keyed: BTreeSet<String> = levels[..=depth]
         .iter()
         .flat_map(|level| level.key.iter().cloned())
-        .collect();
+        .gather();
     keyed_query(plan, level.layer, entity, &keyed)
 }
 

@@ -19,6 +19,7 @@
 //! derived.
 
 use dialog_capability::{Provider, Subject};
+use dialog_common::Arrange as _;
 use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_credentials::Ed25519Verifier;
 use dialog_effects::MethodExt as _;
@@ -449,7 +450,7 @@ async fn find<Env: PeersEnv>(
         .find(name.clone())
         .perform(env)
         .await?;
-    peers.sort();
+    peers.arrange();
     peers.dedup();
     match peers.len() {
         0 => Err(ConnectError::NotFound { name }),

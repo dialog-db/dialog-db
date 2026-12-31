@@ -14,6 +14,7 @@
 //! but what the check reads: a view the program knows is drawn as it knows it,
 //! and the branch is looked at beside that.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation};
@@ -197,7 +198,7 @@ impl Watched {
             return Ok(false);
         };
         let first = !std::mem::replace(&mut self.read, true);
-        let rules: BTreeSet<Entity> = delta.asserted.into_iter().map(|rule| rule.0).collect();
+        let rules: BTreeSet<Entity> = delta.asserted.into_iter().map(|rule| rule.0).gather();
         Ok(!first || warned || !rules.iter().eq(drawn))
     }
 }

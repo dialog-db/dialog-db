@@ -63,6 +63,7 @@
 //! `{"refined": …}` forms, which a rule body a release before named
 //! types stored holds. Only the named form is ever written.
 
+use dialog_common::Arrange as _;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value as Json};
@@ -299,7 +300,7 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
             .collect();
         // By what is written, so that the order says nothing of how a shape
         // is told from another here.
-        records.sort_by_cached_key(Json::to_string);
+        records.arrange_by_key(Json::to_string);
         if !records.is_empty() {
             out.insert("records".into(), Json::Array(records));
         }

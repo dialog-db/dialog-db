@@ -2,6 +2,7 @@
 //! a structured value takes, and the query each layer's rows come from
 //! (`design/views/differential-subscriptions.md`).
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
@@ -142,11 +143,11 @@ impl Layered<'_> {
         // A column only optional fields bind is bound under its column's
         // own name, so a level selects it as it is: an equality would hold
         // of no absent value, and drop the row.
-        let optional: BTreeSet<String> = self.optional(layer).difference(keyed).cloned().collect();
+        let optional: BTreeSet<String> = self.optional(layer).difference(keyed).cloned().gather();
         let named: BTreeMap<String, Syntax> = optional
             .iter()
             .map(|name| (name.clone(), Syntax::Variable(column_variable(name))))
-            .collect();
+            .gather();
         let premises: Vec<Syntax> = at
             .conditions
             .iter()

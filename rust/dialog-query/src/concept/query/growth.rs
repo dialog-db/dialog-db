@@ -56,6 +56,7 @@ use crate::term::Term;
 use crate::types::Any;
 use crate::{Entity, EvaluationError, Value};
 use core::mem;
+use dialog_common::Arrange as _;
 #[cfg(any(test, feature = "set-limits"))]
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
@@ -380,7 +381,7 @@ fn names<'t>(terms: impl IntoIterator<Item = &'t Term<Any>>) -> Vec<Arc<str>> {
         .into_iter()
         .filter_map(|term| term.shared_name().cloned())
         .collect();
-    names.sort();
+    names.arrange();
     names.dedup();
     names
 }

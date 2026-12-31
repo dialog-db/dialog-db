@@ -62,6 +62,7 @@ pub(crate) mod html;
 #[cfg(feature = "repository")]
 pub(crate) mod stored;
 
+use dialog_common::Gather as _;
 use dialog_corpus::{Composite, Value};
 use dialog_query::error::EvaluationError;
 use dialog_query::supplied::{Facts, Output, Selected, SyntaxAnalyze, SyntaxExpand, SyntaxRead};
@@ -309,7 +310,7 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
         let defined: BTreeMap<_, _> = relations
             .keys()
             .filter_map(|at| Some((*at, BTreeSet::from(["rule:analyzed".parse().ok()?]))))
-            .collect();
+            .gather();
         let (_, refused) = crate::relate::relate(
             &relations,
             &defined,

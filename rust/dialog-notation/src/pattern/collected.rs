@@ -48,6 +48,7 @@
 //! collected is refused again by the engine, for a rule that was never
 //! written in this notation (`dialog_query::CollectedError`).
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
@@ -629,7 +630,7 @@ fn unrequired<'a>(named: impl Iterator<Item = &'a Named> + Clone) -> BTreeMap<St
     let mut optional: BTreeMap<String, String> = named
         .clone()
         .flat_map(|named| named.optional.iter().cloned())
-        .collect();
+        .gather();
     for name in named.flat_map(|named| &named.required) {
         optional.remove(name);
     }

@@ -12,6 +12,7 @@ use super::{
     Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Draft, Value};
+use dialog_common::Arrange as _;
 use std::collections::BTreeSet;
 use std::mem::swap;
 
@@ -67,7 +68,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
                     entries.push((cell, blank));
                 }
             }
-            entries.sort_by_cached_key(|(cell, _)| format!("{cell:?}"));
+            entries.arrange_by_key(|(cell, _)| format!("{cell:?}"));
         }
     }
     once(when, &written)?;
@@ -240,7 +241,7 @@ fn ordered(shape: &mut Shape) {
         Shape::Optional(held) | Shape::Spread(held) => ordered(held),
         Shape::Set(members) => {
             members.iter_mut().for_each(ordered);
-            members.sort_by_cached_key(|held| {
+            members.arrange_by_key(|held| {
                 let held = member_of_set(held).and_then(|held| Ok(held.value()?));
                 held.ok().map(|held| *held.reference().as_bytes())
             });
@@ -257,7 +258,7 @@ fn ordered(shape: &mut Shape) {
             if entries.len() < 2 {
                 return;
             }
-            entries.sort_by_cached_key(|(key, _)| {
+            entries.arrange_by_key(|(key, _)| {
                 let key = Draft::Tuple(vec![Draft::Value(key.clone())]).value();
                 key.ok().map(|key| *key.reference().as_bytes())
             });

@@ -42,6 +42,7 @@ use crate::repository::staged::squash;
 use crate::rules::{derived_relation, derives_attr, derives_selector, reads_attr};
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::{Provider, Resume};
+use dialog_common::Arrange as _;
 use dialog_corpus::history::{Edition, Origin};
 use dialog_corpus::{
     Change, Changes, Contender, DialogCorpusError, Entity, Fact, FactView, HeldValues, Instruction,
@@ -193,10 +194,10 @@ const AHEAD: usize = 64;
 /// were written in.
 fn spread<T: Ord>(cells: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut cells: Vec<T> = cells.into_iter().collect();
-    cells.sort();
+    cells.arrange();
     let apart = cells.len().div_ceil(AHEAD).max(1);
     let mut placed: Vec<(usize, T)> = cells.into_iter().enumerate().collect();
-    placed.sort_by_key(|(at, _)| at % apart);
+    placed.arrange_by_key(|(at, _)| at % apart);
     placed.into_iter().map(|(_, cell)| cell).collect()
 }
 

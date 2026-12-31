@@ -1,5 +1,6 @@
 //! The identity of a query: a hash of its canonical encoding.
 
+use dialog_common::Arrange as _;
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
@@ -149,7 +150,7 @@ fn rename_json(json: &mut serde_json::Value, names: &mut BTreeMap<String, String
                 return;
             }
             let mut keys: Vec<String> = map.keys().cloned().collect();
-            keys.sort();
+            keys.arrange();
             for key in keys {
                 if let Some(value) = map.get_mut(&key) {
                     rename_json(value, names);

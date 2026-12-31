@@ -13,6 +13,7 @@
 //! that reads what leads nowhere, costs a few steps however large the
 //! cycles beside it are.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
 
@@ -104,7 +105,7 @@ impl TypedLoops {
                 nodes.filter(|node| self.cycle[*node] == on).collect()
             }
         };
-        cycle.sort_unstable();
+        cycle.arrange();
         Some(Twice {
             relation,
             types,
@@ -120,7 +121,7 @@ impl TypedLoops {
             gained.entry(relation).or_default().insert(kind);
         };
         let joined = self.joined(rule);
-        let on: BTreeSet<usize> = joined.iter().copied().collect();
+        let on: BTreeSet<usize> = joined.iter().copied().gather();
         // With no cycle joined, those of the cycle it concludes into.
         let own = self.cycle[rule.concludes];
         let beside = |node: usize| match on.is_empty() {
@@ -162,7 +163,7 @@ impl TypedLoops {
             .iter()
             .copied()
             .filter(|read| !known(*read))
-            .collect();
+            .gather();
         if starts.is_empty() {
             return Vec::new();
         }
@@ -220,7 +221,7 @@ struct Walk {
 
 impl Walk {
     fn from(starts: impl Iterator<Item = usize>) -> Self {
-        let seen: BTreeSet<usize> = starts.collect();
+        let seen: BTreeSet<usize> = starts.gather();
         let next = seen.iter().copied().collect();
         Self { seen, next }
     }

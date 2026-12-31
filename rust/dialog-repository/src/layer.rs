@@ -25,6 +25,7 @@
 //!   [`Transaction::retract`](crate::repository::branch::Transaction::retract)
 //!   suppress facts in the underlying branch view.
 
+use dialog_common::Arrange as _;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
@@ -633,7 +634,7 @@ fn moves(tail: &[u8]) -> bool {
 
 /// The rows of `held`, each by its key tail, taken out of it in order.
 fn taken_in_order(held: &mut Vec<(Vec<u8>, FactView)>) -> Vec<FactView> {
-    held.sort_by(|(tail, view), (other, beside)| {
+    held.arrange_by(|(tail, view), (other, beside)| {
         let goes = tail.cmp(other);
         goes.then_with(|| beside.standing().cmp(&view.standing()))
     });

@@ -1,5 +1,6 @@
 //! Which of the slots that share a key belong together ([`Together`]).
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Atom, HOLE, Rename, encode, labelling, rename_term};
@@ -103,7 +104,7 @@ impl Together {
         if let (Proposition::Concept(query), Some(classes)) = (proposition, classes) {
             self.fields(query, classes, &parts, slots);
         }
-        slots.sort();
+        slots.arrange();
         Ok(())
     }
 
@@ -228,7 +229,7 @@ impl Together {
         let called: BTreeMap<&str, String> = fields
             .keys()
             .map(|field| (*field, self.variable()))
-            .collect();
+            .gather();
         let mut layers: BTreeMap<&str, String> = BTreeMap::new();
         for (field, (mut held, layer)) in fields {
             let own = called[field].clone();
@@ -266,7 +267,7 @@ impl Together {
     }
 
     fn atom(&mut self, shape: String, mut slots: Slots) {
-        slots.sort();
+        slots.arrange();
         self.atoms.push(Atom {
             shape: shape.into_bytes(),
             slots,

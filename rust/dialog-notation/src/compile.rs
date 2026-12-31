@@ -22,6 +22,7 @@
 //! has no counterpart for comes back as [`Error::Unsupported`], never as
 //! something close.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
@@ -658,7 +659,7 @@ impl Query {
             let (_, site) = query.derives.as_ref().ok_or_else(unlike)?;
             sites.push(site.clone());
         }
-        sites.sort();
+        sites.arrange();
         sites.dedup();
         let site = Value::String(sites.join(" ")).reference().to_string();
         let short: String = site.chars().take(site_length()).collect();
@@ -753,7 +754,7 @@ impl Query {
             });
             heads.chain(read).collect::<Vec<Relation>>()
         });
-        relations.collect::<BTreeSet<_>>().into_iter()
+        relations.gather::<BTreeSet<_>>().into_iter()
     }
 }
 
@@ -872,7 +873,7 @@ impl Query {
             .filter(|(_, field)| field.is_optional())
             .map(|(name, _)| name.to_string())
             .collect();
-        optional.sort();
+        optional.arrange();
         optional
     }
 }
@@ -1488,7 +1489,7 @@ pub(crate) fn written(value: &Value) -> Syntax {
             // A name and a type word are both said as a keyword,
             // `{:list … :text …}`, though one is a name and the other a
             // constant: the order is by the word, whatever it is.
-            entries.sort_by_key(|(key, _)| key.to_string().trim_start_matches(':').to_owned());
+            entries.arrange_by_key(|(key, _)| key.to_string().trim_start_matches(':').to_owned());
             Syntax::Map(entries)
         }
         // A set is said as one, `#{1 3}`, its members in the order it
@@ -4980,7 +4981,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                     false => format!("{name}:"),
                 })
                 .collect();
-            named.sort();
+            named.arrange();
             Error::Refused(format!(
                 "Dialog-DB refuses the rule: its premises do not bind what its head \
                  concludes under {}; a rule that derives concludes values its premises \
@@ -5524,7 +5525,7 @@ fn as_written(error: Error, names: &BTreeMap<String, String>) -> Error {
                 })
         })
         .map(|(name, column)| (column.as_str(), name.as_str()))
-        .collect();
+        .gather();
     let part_of_a_name = |char: char| char.is_alphanumeric() || "?_-/:.[]".contains(char);
     let mut said = String::with_capacity(text.len());
     let mut quoted = false;
@@ -5581,7 +5582,7 @@ fn unlisted_subject(error: &TypeError, rule: &Rule, read: &Read) -> Option<Error
             }
             _ => None,
         })
-        .collect();
+        .gather();
     let mut unlisted = BTreeSet::new();
     for name in required.iter() {
         // The subject the select reports is `this` in its rule.

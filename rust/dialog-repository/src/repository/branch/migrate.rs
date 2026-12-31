@@ -65,6 +65,7 @@
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
+use dialog_common::{Arrange as _, Gather as _};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::META_NAME;
@@ -680,11 +681,11 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
         }
     }
     let rules = entered.iter().filter_map(|(_, body)| moved(body));
-    let mut unrun: BTreeMap<Entity, Decoded> = rules.map(|rule| (rule.identity(), rule)).collect();
+    let mut unrun: BTreeMap<Entity, Decoded> = rules.map(|rule| (rule.identity(), rule)).gather();
     if unrun.is_empty() {
         return Replacing::new();
     }
-    let mut now: BTreeSet<Entity> = unrun.keys().cloned().collect();
+    let mut now: BTreeSet<Entity> = unrun.keys().cloned().gather();
     for (of, body) in bodies {
         if let Value::Bytes(body) = body
             && !entered.contains(&(of, body))
@@ -807,7 +808,7 @@ async fn layer_rules(
         .filter(|(layer, kind, _)| matches!(declared(layer, kind), Declared::Layer(_)))
         .map(|(layer, _, _)| layer)
         .collect();
-    layers.sort();
+    layers.arrange();
     layers.dedup();
     let pointer = branch_tree_attr();
     let read = layers.into_iter().map(async |layer| {
@@ -880,7 +881,7 @@ impl EndMigration {
         // writes the rules that are left.
         let wrote = batch.migrating.iter().flat_map(|held| held.touched.iter());
         let own = wrote.filter(|(the, _)| *the == source_attr());
-        let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
+        let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).gather();
         let (batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
         let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
         // A rule whose entity held several names none of them by itself: what
@@ -890,7 +891,7 @@ impl EndMigration {
             same.count() == 1
         });
         let names = moved.chain(concepts.iter()).chain(said);
-        let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
+        let renamed: BTreeMap<Entity, Entity> = names.cloned().gather();
         let batch = Box::pin(carry_names(batch, &renamed, env)).await?;
         let (mut batch, needed, rows, replaced) = Box::pin(arrived(batch, &renamed, env)).await?;
         if let Some(migrating) = &mut batch.migrating {
@@ -913,7 +914,7 @@ impl EndMigration {
         });
         let mut set_aside: Vec<RuleSetAside> = aside.collect();
         // Stable: by rule and reason within each kind.
-        set_aside.sort_by_key(|aside| !aside.installed);
+        set_aside.arrange_by_key(|aside| !aside.installed);
         let unchanged = batch.is_unchanged();
         let revision = Box::pin(batch.publish().perform(env)).await?;
         let revision = (!unchanged).then_some(revision);

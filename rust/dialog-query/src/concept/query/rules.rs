@@ -8,6 +8,7 @@
 //! transactions rather than queries and will be installed via a
 //! separate path in the future.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cmp::Ordering;
 use std::iter;
 
@@ -133,7 +134,7 @@ impl Ranks {
                 distinct.push(source);
             }
         }
-        distinct.sort();
+        distinct.arrange();
         Ranks(distinct)
     }
 
@@ -262,7 +263,7 @@ pub(crate) fn held_as(rule: &Entity, held: &[DeductiveRule]) -> Vec<Entity> {
     if held.is_empty() {
         return vec![rule.clone()];
     }
-    let held: BTreeSet<Entity> = held.iter().map(DeductiveRule::this).collect();
+    let held: BTreeSet<Entity> = held.iter().map(DeductiveRule::this).gather();
     held.into_iter().collect()
 }
 
@@ -890,7 +891,7 @@ impl ConceptRules {
                     .assert
                     .iter()
                     .filter_map(|write| write.of.name().map(String::from))
-                    .collect::<BTreeSet<_>>()
+                    .gather::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
                 Adornment::binding(&operands, &source_scope)

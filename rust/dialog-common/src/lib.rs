@@ -45,6 +45,9 @@ macro_rules! log {
     }};
 }
 
+mod arrange;
+pub use arrange::{Arrange, Gather};
+
 mod sync;
 pub use sync::*;
 

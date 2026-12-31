@@ -70,6 +70,7 @@ pub(crate) mod source;
 pub(crate) mod syntax;
 
 use crate::report::Entry;
+use dialog_common::Arrange as _;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -246,7 +247,7 @@ pub(crate) fn own_body(
     mut bodies: Vec<Vec<u8>>,
     judged: impl FnMut(&[u8]) -> Judged,
 ) -> Option<Judged> {
-    bodies.sort();
+    bodies.arrange();
     deciding(&bodies, judged).map(|(_, judged)| judged)
 }
 
@@ -2091,7 +2092,7 @@ impl RuleCache {
         if let [body] = bodies.as_slice() {
             return Some(judge(body));
         }
-        bodies.sort_unstable();
+        bodies.arrange();
         bodies.dedup();
         let key = BodyKey::of_all(rule, &bodies, held);
         let known = self.content.deciding.get_cached(&key);

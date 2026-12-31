@@ -23,6 +23,7 @@
 //! form as it is written: resolving gives it the entity its relation and
 //! value derive ([`super::subject`]).
 
+use dialog_common::Arrange as _;
 use std::fmt;
 
 use crate::Error;
@@ -182,7 +183,7 @@ impl Core {
             "description" => 1,
             _ => 2,
         };
-        self.keys.sort_by_key(|(key, _)| rank(key));
+        self.keys.arrange_by_key(|(key, _)| rank(key));
     }
 
     /// The form, printed as the notation's data:

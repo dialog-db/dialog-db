@@ -14,6 +14,7 @@
 //! where every other premise of the body takes it: [`LeftOut::question`] is
 //! the read that finds out.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::BTreeSet;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::mem::discriminant;
@@ -274,7 +275,7 @@ impl LeftOut {
         };
         let made = rest.remove(at);
         // The variables that would have held the value, or one around it.
-        let mut unmade: BTreeSet<String> = variables(&made).filter(|name| !held(name)).collect();
+        let mut unmade: BTreeSet<String> = variables(&made).filter(|name| !held(name)).gather();
         loop {
             let reads = |premise: &Premise| variables(premise).any(|name| unmade.contains(&name));
             let Some(at) = rest.iter().position(reads) else {
@@ -389,7 +390,7 @@ fn same(left: &Premise, right: &Premise) -> bool {
                 (at, term.name().map(str::to_string), constant)
             })
             .collect();
-        leaves.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+        leaves.arrange_by(|(left, ..), (right, ..)| left.cmp(right));
         leaves
     };
     kind && spelled(left) == spelled(right)

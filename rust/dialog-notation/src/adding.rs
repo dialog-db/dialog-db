@@ -10,6 +10,7 @@
 //! A command is there on one device alone, so a rule that reads one is not
 //! told of. Nor is a number in `:session`, which no other device has.
 
+use dialog_common::Gather as _;
 use std::collections::BTreeSet;
 
 use crate::phase::claim::Relations;
@@ -109,7 +110,7 @@ pub(crate) fn adds(rule: &Definition) -> Option<Adds<'_>> {
         }
         let mut held: BTreeSet<String> = (read.iter().filter(|read| same(read)))
             .flat_map(|read| variables(&read.is))
-            .collect();
+            .gather();
         let mut added = BTreeSet::new();
         // In whatever order the premises stand.
         loop {
@@ -205,7 +206,7 @@ impl Adds<'_> {
             _ => return None,
         };
         when.extend(unless);
-        let used: BTreeSet<String> = when.iter().flat_map(|part| variables(part)).collect();
+        let used: BTreeSet<String> = when.iter().flat_map(|part| variables(part)).gather();
         let numbers = variables(number).into_iter().chain(variables(sum));
         let subjects = variables(&subject);
         if numbers.into_iter().any(|name| used.contains(&name)) || !subjects.is_subset(&used) {

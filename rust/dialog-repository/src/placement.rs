@@ -75,6 +75,7 @@
 //! it and no dispatch fires it. Rules run from the session layers and the
 //! memory layers alone.
 
+use dialog_common::Arrange as _;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -1095,7 +1096,7 @@ impl Layers {
             layers.insert(layer.clone(), *kind);
         }
         let mut layers: Vec<(Entity, LayerType)> = layers.into_iter().collect();
-        layers.sort_by_key(|a| a.0.to_string());
+        layers.arrange_by_key(|a| a.0.to_string());
         layers
     }
 }

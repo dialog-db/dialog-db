@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::Download;
+use dialog_common::Arrange as _;
 use dialog_corpus::{Changes, Instruction, Statement as _};
 use dialog_peer::{Peer, PeerSpace, Session};
 
@@ -219,7 +220,7 @@ async fn salary_in<S: PeerSpace>(
         .iter()
         .map(|row| row.get::<u64>("salary"))
         .collect::<Result<_, _>>()?;
-    read.sort();
+    read.arrange();
     Ok(read)
 }
 

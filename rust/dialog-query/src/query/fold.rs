@@ -28,6 +28,7 @@
 //! # }
 //! ```
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -114,7 +115,7 @@ impl<G: Application, Q: Application> Fold<G, Q> {
         let reduce = match (groups.binds(), inputs.binds()) {
             (Some(groups), Some(inputs)) => {
                 let names = groups.iter().chain(&inputs);
-                reduce.over(names.map(ToString::to_string).collect::<BTreeSet<_>>())
+                reduce.over(names.map(ToString::to_string).gather::<BTreeSet<_>>())
             }
             _ => reduce,
         };

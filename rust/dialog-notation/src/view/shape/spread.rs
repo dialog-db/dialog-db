@@ -24,6 +24,7 @@
 //! `...` to the form ([`crate::pattern::rest_of`]); [`collapsed`] reads
 //! the one whose form is a map of one entry as a spread of rows.
 
+use dialog_common::Gather as _;
 use std::collections::BTreeMap;
 
 use crate::syntax::{Parameters, Syntax};
@@ -88,7 +89,7 @@ pub(super) fn placing(tree: &Syntax, name: &str, subject: &Syntax) -> Syntax {
                 .terms
                 .iter()
                 .map(|(term, value)| (term.clone(), within(value)))
-                .collect();
+                .gather();
             let set = parts(tree).filter(|(_, key)| key.is_none());
             if let Some((row, _)) = set
                 && !is_element(tree)

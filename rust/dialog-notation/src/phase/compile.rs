@@ -18,6 +18,7 @@
 //!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -532,7 +533,7 @@ fn without(relation: &str, premises: &[Syntax], shapes: &Shapes) -> Shapes {
     let mut reads: BTreeMap<String, BTreeSet<String>> = waiting
         .iter()
         .map(|(name, shaped)| (name.clone(), shape::reached(shaped.stored_reads(), &none)))
-        .collect();
+        .gather();
     // Of those that read each other the first by name is laid out first.
     while let Some(next) = reads
         .iter()
@@ -855,7 +856,7 @@ pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
             fields.push((format!("{domain}/{label}"), term.clone()));
         }
     }
-    fields.sort_by_cached_key(|(label, term)| (label.clone(), term.to_string()));
+    fields.arrange_by_key(|(label, term)| (label.clone(), term.to_string()));
     fields.dedup();
     let domain = fields
         .first()
@@ -1435,7 +1436,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 }
                 engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
                     let mut parts: BTreeMap<String, Syntax> =
-                        record(&format!("`{engine}`"))?.into_iter().collect();
+                        record(&format!("`{engine}`"))?.into_iter().gather();
                     parts.insert("is".into(), output.clone());
                     let items = match input {
                         Syntax::Map(_) => Vec::new(),

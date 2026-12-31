@@ -24,6 +24,7 @@
 //! comes to, and where more rules are found than an environment holds
 //! ([`RULES`]).
 
+use dialog_common::Gather as _;
 use std::collections::BTreeSet;
 
 use dialog_query::definition::syntax::{FOLLOWED, SyntaxRule};
@@ -138,7 +139,7 @@ fn apart(rules: &SyntaxRules, reading: &Reading) -> bool {
 
 /// Whether some word of `words` leads to each rule of `rules`.
 fn all_led_to(rules: &SyntaxRules, words: &BTreeSet<String>) -> bool {
-    let led: BTreeSet<_> = words.iter().flat_map(|word| rules.leads_to(word)).collect();
+    let led: BTreeSet<_> = words.iter().flat_map(|word| rules.leads_to(word)).gather();
     rules.rules().all(|rule| led.contains(rule.entity()))
 }
 

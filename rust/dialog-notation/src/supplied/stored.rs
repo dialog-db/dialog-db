@@ -50,6 +50,7 @@
 //! short name or its full one. A view is found by either word, `(view/html (_
 //! :app/list [:ul ... _]) ... _)` or `(rule (deduce (_ :app/list {:html _})) ... _)`.
 
+use dialog_common::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::selector::Constrained;
@@ -153,7 +154,7 @@ async fn in_force(of: Option<&Entity>, facts: &dyn Facts) -> Result<Vec<Stored>,
     };
     let found = try_join_all(finding_attrs().map(the));
     let (mut bodies, found) = try_join(the(source_attr()), found).await?;
-    let found: BTreeSet<Entity> = found.into_iter().flatten().map(|fact| fact.of).collect();
+    let found: BTreeSet<Entity> = found.into_iter().flatten().map(|fact| fact.of).gather();
     bodies.retain(|body| found.contains(&body.of));
     Ok(bodies)
 }

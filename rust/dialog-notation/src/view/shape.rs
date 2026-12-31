@@ -33,6 +33,7 @@
 //! of a shape's frames into the value, which the conformance test
 //! compares with what is expected of the rule.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1027,7 +1028,7 @@ pub(crate) fn unmarked(value: &Syntax, premises: &[Syntax]) -> Result<(), ShapeE
         .iter()
         .flat_map(Optional::of)
         .map(|read| read.variable)
-        .collect();
+        .gather();
     // What another read binds plainly is there in every row.
     for premise in premises {
         if crate::phase::wrapped(premise, "unless").is_none() && !compares(premise) {
@@ -2106,7 +2107,7 @@ fn shown<'a>(
                 .iter()
                 .map(|(key, value)| (key.to_string(), value))
                 .collect();
-            entries.sort_by(|(one, _), (other, _)| one.cmp(other));
+            entries.arrange_by(|(one, _), (other, _)| one.cmp(other));
             entries
                 .iter()
                 .for_each(|(_, value)| shown(value, within, into));
@@ -3373,7 +3374,7 @@ pub(crate) fn called(
     shapes: &BTreeMap<String, Shaped>,
     held: &BTreeSet<usize>,
 ) -> Result<Option<Called>, ShapeError> {
-    let shown: BTreeSet<String> = names(value).into_iter().collect();
+    let shown: BTreeSet<String> = names(value).into_iter().gather();
     let read_elsewhere = |at: usize, name: &String| {
         premises
             .iter()
@@ -3551,7 +3552,7 @@ pub(crate) fn called(
         // read does not ask is no condition on its subject: it holds
         // zero rows or more. Its premises stay out, or the caller would
         // answer only the subjects having one.
-        let asked: BTreeSet<String> = bound.values().flat_map(names).collect();
+        let asked: BTreeSet<String> = bound.values().flat_map(names).gather();
         let unasked = callee.unasked(&|name| {
             renamed
                 .get(name)
@@ -3680,7 +3681,7 @@ fn spread_from(
     read: &[Vec<String>],
     closed: &dyn Fn(&str) -> bool,
 ) -> BTreeMap<String, usize> {
-    let mut far: BTreeMap<String, usize> = from.iter().map(|name| (name.clone(), 0)).collect();
+    let mut far: BTreeMap<String, usize> = from.iter().map(|name| (name.clone(), 0)).gather();
     let mut edge: Vec<String> = from.iter().filter(|name| !closed(name)).cloned().collect();
     let mut step = 0;
     while !edge.is_empty() {
@@ -3954,7 +3955,7 @@ pub(crate) fn undetermined(
     if elects(value) {
         return None;
     }
-    let fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
+    let fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).gather();
     let fixed = determined(&fixed, premises);
     let mut shown = Vec::new();
     bare(value, &mut shown);
@@ -4130,8 +4131,8 @@ fn assign(
         .iter()
         .flat_map(names)
         .filter_map(|name| first(&name))
-        .collect();
-    let subject_names: BTreeSet<String> = names(subject).into_iter().collect();
+        .gather();
+    let subject_names: BTreeSet<String> = names(subject).into_iter().gather();
     let settled = determined(&subject_names, &premises);
     // What an element shows alone, though it stands in a row.
     let mut alone = needed.clone();
@@ -4153,7 +4154,7 @@ fn assign(
                 .filter(|name| !alone.contains(*name))
                 .cloned(),
         )
-        .collect();
+        .gather();
     // The row each part's rows are drawn in: its own, or, an element's that
     // shows nothing alone, the one it stands in. What another element shows
     // beside that is of the row too. The page is one whatever it shows.
@@ -4205,7 +4206,7 @@ fn assign(
         shown(&parts[*at].row, &element, &mut order);
         let order: Vec<String> = order.iter().map(as_written).collect();
         let mut holes = shows[*at].clone();
-        holes.sort_by_key(|(name, _)| order.iter().position(|written| written == name));
+        holes.arrange_by_key(|(name, _)| order.iter().position(|written| written == name));
         let mut holes: Vec<String> = holes.into_iter().map(|(_, told)| told).collect();
         let mut seen = BTreeSet::new();
         holes.retain(|name| seen.insert(name.clone()));
@@ -4286,7 +4287,7 @@ fn told(
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
     let introduced = introduced(parts, written, premises);
     let mut by_depth: Vec<usize> = (0..parts.len()).collect();
-    by_depth.sort_by_key(|at| {
+    by_depth.arrange_by_key(|at| {
         (0..parts.len())
             .filter(|part| above(parts, *part, *at))
             .count()
@@ -4305,7 +4306,7 @@ fn told(
     // row is.
     let writes: Vec<BTreeSet<String>> = (0..parts.len())
         .map(|at| {
-            let mut writes: BTreeSet<String> = parts[at].holes.iter().cloned().collect();
+            let mut writes: BTreeSet<String> = parts[at].holes.iter().cloned().gather();
             writes.extend(introduced[at].iter().cloned());
             for part in (0..at).filter(|part| above(parts, *part, at)) {
                 writes.retain(|name| !introduced[part].contains(name));
@@ -4324,10 +4325,7 @@ fn told(
     for at in 1..parts.len() {
         let is_set = matches!(spread::parts(&written[at]), Some((_, None)));
         if is_set && parts[at].gather.is_none() {
-            let of: BTreeSet<String> = spread::placed(&written[at])
-                .iter()
-                .flat_map(names)
-                .collect();
+            let of: BTreeSet<String> = spread::placed(&written[at]).iter().flat_map(names).gather();
             let tells = |name: &String| shown[at].contains(name) || of.contains(name);
             given[at].tells.retain(tells);
         }
@@ -4359,7 +4357,7 @@ fn told(
         }
     }
     for at in 0..parts.len() {
-        let mut bound: BTreeSet<String> = subject_names.iter().cloned().collect();
+        let mut bound: BTreeSet<String> = subject_names.iter().cloned().gather();
         let mut line = Some(at);
         while let Some(part) = line {
             bound.extend(parts[part].premises.iter().flat_map(names));
@@ -4371,7 +4369,7 @@ fn told(
     }
     // What tells each part's rows apart, and what orders them.
     for at in 0..parts.len() {
-        let mut fixed: BTreeSet<String> = subject_names.iter().cloned().collect();
+        let mut fixed: BTreeSet<String> = subject_names.iter().cloned().gather();
         let mut line_reads: Vec<Syntax> = parts[at].premises.clone();
         let mut line = parts[at].parent;
         while let Some(part) = line {
@@ -4404,7 +4402,7 @@ fn told(
             .filter_map(entry)
             .filter(|(_, named)| key.is_some() && named.iter().eq(key.iter()))
             .flat_map(|(held, _)| held)
-            .collect();
+            .gather();
         let nested = |premise: &&Syntax| {
             read_parts(premise).is_some_and(
                 |(_, subject, _)| matches!(subject, Syntax::Variable(of) if holds.contains(of)),
@@ -4435,7 +4433,7 @@ fn told(
                 .iter()
                 .filter_map(entry)
                 .any(|(_, named)| named.iter().eq(key.iter()));
-        keyed.sort();
+        keyed.arrange();
         keyed.dedup();
         // Entries of several collections under one key stand in one order. A
         // set promises none, so it may be led to by any number of keys.
@@ -4548,7 +4546,7 @@ fn told(
                 .filter(|other| **other != name)
                 .chain(&fixed)
                 .cloned()
-                .collect();
+                .gather();
             if determined(&others, &line_reads).contains(&name) {
                 identity.retain(|other| *other != name);
             }

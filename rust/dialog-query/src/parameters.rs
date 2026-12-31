@@ -2,6 +2,7 @@ use crate::pattern::{Pattern, Shape};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use dialog_common::Arrange as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -384,7 +385,7 @@ impl Parameters {
                 .iter()
                 .map(|(name, shape)| (key(name), shape.clone()))
                 .collect();
-            shapes.sort_by(|a, b| a.0.cmp(&b.0));
+            shapes.arrange_by(|a, b| a.0.cmp(&b.0));
             rekeyed.shapes = Some(Box::new(shapes));
         }
         Parameters(Arc::new(rekeyed))

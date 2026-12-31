@@ -9,6 +9,7 @@ use crate::form::read_marked;
 use crate::syntax::tree;
 use crate::written::{Path, Segment, Written};
 use crate::{Error, Syntax};
+use dialog_common::Arrange as _;
 
 /// The syntax trees `text` says, one a top-level form, in the order
 /// written.
@@ -76,7 +77,7 @@ pub fn parse_document(text: &str) -> Parsed {
             .into_iter()
             .map(|(error, span)| Diagnostic::misread(span, error)),
     );
-    diagnostics.sort_by_key(|diagnostic| diagnostic.span.map(|span| span.start));
+    diagnostics.arrange_by_key(|diagnostic| diagnostic.span.map(|span| span.start));
     Parsed {
         trees,
         written,

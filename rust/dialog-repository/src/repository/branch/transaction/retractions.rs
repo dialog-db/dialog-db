@@ -8,6 +8,7 @@
 //! it, and a transaction not asked does nothing more than it did.
 
 use super::succession::Named;
+use dialog_common::Arrange as _;
 use dialog_corpus::{Change, Entity, Fact, Relation, Value};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -151,7 +152,7 @@ impl Asked {
     pub(super) fn tell(mut self) {
         // The writes of a layer are handed over in no order of their cells.
         self.retracted
-            .sort_by(|(layer, fact), (other_layer, other)| {
+            .arrange_by(|(layer, fact), (other_layer, other)| {
                 (layer, &fact.of, &fact.the).cmp(&(other_layer, &other.of, &other.the))
             });
         *self.into.0.lock() = self

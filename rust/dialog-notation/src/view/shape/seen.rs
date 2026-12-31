@@ -19,6 +19,7 @@
 //! (?drawn[seen1] = {:v0 (option ?note[seen1]) :v1 (option ?unit[seen1])})
 //! ```
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Composite, Value};
@@ -80,7 +81,7 @@ fn within(
     optional: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let needs = crate::view::markup::needs(held);
-    let mut needs: BTreeSet<String> = needs.iter().map(|name| as_written(name)).collect();
+    let mut needs: BTreeSet<String> = needs.iter().map(|name| as_written(name)).gather();
     needs.retain(|name| optional.contains(name));
     needs.extend(around.iter().cloned());
     needs
@@ -93,7 +94,7 @@ fn sorted(entries: &[(Syntax, Syntax)]) -> Vec<&Syntax> {
         .iter()
         .map(|(key, value)| (key.to_string(), value))
         .collect();
-    entries.sort_by(|(one, _), (other, _)| one.cmp(other));
+    entries.arrange_by(|(one, _), (other, _)| one.cmp(other));
     entries.into_iter().map(|(_, value)| value).collect()
 }
 

@@ -50,6 +50,7 @@
 //! The rule's `@name` is no part of the rule and is left out: two rules that
 //! differ in it alone are one, and it is a fact about that rule's entity.
 
+use dialog_common::{Arrange as _, Gather as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -171,7 +172,7 @@ fn asking(rule: &Syntax) -> Syntax {
                 Syntax::Variable(name) if !unlike.contains(name) => Some(name.clone()),
                 _ => None,
             })
-            .collect();
+            .gather();
         for premise in premises {
             if premise.applies() != Some("unless") && reads_syntax(premise) {
                 *premise = held(premise, &named);
@@ -543,7 +544,7 @@ pub(super) fn together(
                     .filter_map(|place| place.checked_sub(claims))
                     .filter(|at| *at < kept.len())
                     .collect();
-                among.sort_unstable();
+                among.arrange();
                 (among.pop(), beside(&kept, &among, &why))
             }
             error => {
