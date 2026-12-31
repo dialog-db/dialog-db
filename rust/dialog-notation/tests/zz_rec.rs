@@ -371,7 +371,7 @@ impl Upstream {
         Ok(())
     }
     async fn cold(&self, name: &str, ahead: bool) -> Result<(Env, dialog_repository::Branch)> {
-        let (session, peer) = Seed::new(self.at.fetch_add(1, Ordering::SeqCst)).session_with_peer().await;
+        let (session, peer) = Seed::new(if std::env::var("ZSAME").is_ok() { 9000 } else { self.at.fetch_add(1, Ordering::SeqCst) }).session_with_peer().await;
         Provider::<Speculation>::execute(&session, ()).await.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
         peer.access().save(self.repository.access().claim(&self.repository).delegate(peer.did()).perform(&self.operator).await?).perform(&session).await?;
         let replica = peer.space("replica").open().perform(&session).await?;
@@ -466,6 +466,7 @@ async fn few(seed: u64) -> Result<()> {
     let from: usize = (0..things).find(|at| thing(*at) == begun[0].0).expect("a thing");
     for ahead in [true, false] {
         for op in ["all", "of", "poll", "after", "save"] {
+            if std::env::var("ZOP").is_ok_and(|it| it != op) { continue }
             let mut line = Vec::new(); let mut answers = Vec::new();
             for (nth, off) in (match std::env::var("ZMODES").as_deref() { Ok("aa") => vec![true; 6], Ok("bb") => vec![false; 6], _ => vec![true, false] }).into_iter().enumerate() {
                 ZB_OFF.store(off, Ordering::SeqCst);
@@ -484,6 +485,7 @@ async fn few(seed: u64) -> Result<()> {
                     "save" => { let (done, trips) = env.rounds(Order::Together, branch.transaction().integrate(one).commit().publish().perform(&env)).await; done?; trips }
                     _ => { let source = branch.query(); let (done, trips) = env.rounds(Order::Together, source.select(every("d/p", (op == "of").then_some(from), None)?).perform(&env).try_vec()).await; answers.push(pairs(&done?).into_iter().collect()); trips }
                 };
+                if std::env::var("ZWAY").is_ok() { println!("ZTRIPS {} {trips:?}", trips.len()); }
                 line.push(format!("{} {} {:?}", trips.len(), trips.iter().sum::<usize>(), ways()));
             }
             ZB_OFF.store(false, Ordering::SeqCst);

@@ -390,6 +390,7 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
+        if std::env::var("ZWAY").is_ok() { println!("ZEVAL others={} {:?}", self.others.is_some(), self.steps.iter().map(|it| format!("{}", it.as_premise())).collect::<Vec<_>>()); }
         // Evaluated by itself, a conjunction is the top of its
         // evaluation, and each step that reads is polled inside the
         // next as its input: with more than one, they are given one
