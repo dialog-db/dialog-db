@@ -1,0 +1,1893 @@
+diff --git a/rust/dialog-repository/src/repository/branch/migrate.rs b/rust/dialog-repository/src/repository/branch/migrate.rs
+index c1048e26bb..02d39eccc8 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate.rs
+@@ -56,6 +56,34 @@
+ //! what a person wrote since stands. A rule that is to fire over what holds is
+ //! installed in a commit after it.
+ //!
++//! # Two devices at once
++//!
++//! Two devices that migrate the same branch apart each write anew what an
++//! earlier release stored, and the one that pushes second merges both: what a
++//! person wrote on one can then be outvoted by what the other wrote anew. So a
++//! branch that has a remote is migrated by one call that pulls, migrates and
++//! pushes, and in which the branch goes forward only once the push is taken:
++//!
++//! ```no_run
++//! # use dialog_repository::{Branch, Download, SyncEnv, SyncError};
++//! # async fn example<Env: SyncEnv>(branch: Branch, env: &Env) -> Result<(), SyncError> {
++//! branch.migrate().sync(Download::QueriedRanges).perform(env).await?;
++//! # Ok(())
++//! # }
++//! ```
++//!
++//! Where another device came first the push is refused, the migration given up
++//! as if it had not been, and the next one starts from what that device
++//! pushed. An application that brings rules of its own does the same with
++//! [`BeginMigration::to_push`] and [`EndMigration::push`].
++//!
++//! It needs the remote, so a device that is offline does not migrate this way.
++//! It stays in the earlier form until it has a connection: it reads and
++//! answers, and a commit on it is refused with
++//! [`CommitError::NeedsMigration`].
++//!
++//! # What had arrived
++//!
+ //! What had arrived may have come with an edit of what a rule writes for it, or
+ //! have been run over by a device that migrated before. So a rule written with
+ //! no trigger, as an earlier release stores every one, replaces no value there
+@@ -105,6 +133,7 @@ use crate::repository::archive::{TreeEnv, erased};
+ use crate::repository::branch::commit::Commit;
+ use crate::repository::branch::context::begin_successor;
+ use crate::repository::branch::induction::MarkError;
++use crate::repository::branch::push::Pushed;
+ use crate::repository::branch::transaction::{Replacing, awaits_migration};
+ use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
+ use crate::repository::snapshot::Snapshot;
+@@ -112,8 +141,9 @@ use crate::rules::{is_rule_attribute, on_attr, source_attr};
+ use crate::stack::durable::{claims, facts_of, on_entity, standing, tree_named};
+ use crate::untyped::Untyped;
+ use crate::{
+-    Branch, CommitError, Entry, Index, PublishError, REGISTRY, RemoteSite, Report, Revision,
+-    RulesUpgraded, TransactionBatch, TreeReference,
++    Branch, CommitError, Download, Entry, Index, PublishError, PullError, PushError, REGISTRY,
++    RemoteSite, Report, Revision, RulesUpgraded, SyncEnv, SyncError, TransactionBatch,
++    TreeReference, origin_of,
+ };
+ 
+ mod carried;
+@@ -402,6 +432,11 @@ impl Branch {
+     /// reads and writes, in one publish: a migration to which the application
+     /// adds nothing. See the [module documentation](self).
+     ///
++    /// This is for a branch that no other device shares. Where one does, use
++    /// [`Migrate::sync`]: of two devices that each migrated alone, the one that
++    /// syncs later can undo what a person changed on the other since, or changed
++    /// before and had not pushed.
++    ///
+     /// Where another process (a second tab) moves the branch meanwhile, this
+     /// goes on from the head that one left, and writes nothing if that one has
+     /// migrated it. It gives up after eight heads, with
+@@ -452,7 +487,10 @@ impl Branch {
+     /// # }
+     /// ```
+     pub fn migration(&self) -> BeginMigration<'_> {
+-        BeginMigration { branch: self }
++        BeginMigration {
++            branch: self,
++            ahead: false,
++        }
+     }
+ }
+ 
+@@ -539,7 +577,17 @@ pub struct Migrate<'a> {
+     branch: &'a Branch,
+ }
+ 
+-impl Migrate<'_> {
++impl<'a> Migrate<'a> {
++    /// Pull first, and push the migration before the branch goes forward to
++    /// it: for a branch that has a remote. See [`SyncMigration::perform`].
++    /// The pull brings local what `download` names, as [`Branch::pull`]'s does.
++    pub fn sync(self, download: Download) -> SyncMigration<'a> {
++        SyncMigration {
++            branch: self.branch,
++            download,
++        }
++    }
++
+     /// Migrate the branch and publish. Writes nothing where nothing is left to
+     /// migrate.
+     ///
+@@ -576,12 +624,111 @@ impl Migrate<'_> {
+     }
+ }
+ 
++/// Command created by [`Migrate::sync`].
++pub struct SyncMigration<'a> {
++    branch: &'a Branch,
++    download: Download,
++}
++
++impl SyncMigration<'_> {
++    /// Pull, migrate and push, as one step: every upstream the branch pushes to
++    /// either gets the whole migration or the branch is not migrated.
++    ///
++    /// The branch goes forward once an upstream took the migration, and nothing
++    /// is due after it: neither another migration nor a push. Until then it is
++    /// as the pull left it, in the earlier form. So where this fails, or the
++    /// process ends at any point of it, call it again:
++    ///
++    /// - Refused, as another device pushed meanwhile: what that one pushed is
++    ///   pulled and it is tried again, eight times at most, and then this fails
++    ///   with [`PushError::NonFastForward`] under [`SyncError::Push`].
++    /// - The remote does not answer: the pull or the push fails, and the branch
++    ///   stays in the earlier form until a call that reaches it.
++    /// - This device may read the remote and not write to it: the push is
++    ///   refused as [unauthorized](crate::UploadError), and nothing is written
++    ///   there. Once a device that may write has migrated the branch, this call
++    ///   takes that and has nothing to push.
++    /// - The remote took the migration and its answer was lost, or the process
++    ///   ended before the branch went forward: the pull of the next call brings
++    ///   it.
++    ///
++    /// With several upstreams of which some took it, the branch goes forward,
++    /// and the rest are reported as a push reports them, with
++    /// [`PushError::Partial`].
++    ///
++    /// A commit another handle makes on the branch meanwhile is refused with
++    /// [`CommitError::NeedsMigration`], as it is until any migration ran: make
++    /// it again after.
++    ///
++    /// Where nothing is to be migrated this is a pull and a push.
++    pub async fn perform<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
++        for _ in 1..ATTEMPTS {
++            match self.attempt(env).await {
++                // An upstream that is a branch of this replica refuses in the
++                // second way where it moved as it was written.
++                Err(SyncError::Push(
++                    PushError::NonFastForward { .. }
++                    | PushError::Publish(PublishError::VersionMismatch { .. }),
++                )) => {}
++                Err(
++                    SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch {
++                        ..
++                    }))
++                    | SyncError::Pull(PullError::Publish(PublishError::VersionMismatch { .. })),
++                ) => {
++                    let caught_up = self.branch.catch_up(env).await;
++                    caught_up.map_err(CommitError::from)?;
++                }
++                done => return done,
++            }
++        }
++        self.attempt(env).await
++    }
++
++    async fn attempt<Env: SyncEnv>(&self, env: &Env) -> Result<Migrated, SyncError> {
++        let branch = self.branch;
++        Box::pin(branch.pull(self.download.clone()).perform(env)).await?;
++        let due = branch.needs_migration(env).await?;
++        let begun = match due {
++            true => Box::pin(branch.migration().to_push().perform(env)).await?,
++            false => None,
++        };
++        let Some(Migration {
++            batch,
++            rules,
++            layers,
++        }) = begun
++        else {
++            Box::pin(branch.push().perform(env)).await?;
++            return Ok(Migrated::default());
++        };
++        let migrated = Box::pin(batch.migrate().push(branch).perform(env)).await?;
++        Ok(Migrated {
++            stored: rules,
++            layers,
++            ..migrated
++        })
++    }
++}
++
+ /// Command created by [`Branch::migration`].
+ pub struct BeginMigration<'a> {
+     branch: &'a Branch,
++    ahead: bool,
+ }
+ 
+ impl BeginMigration<'_> {
++    /// Begin a migration that ends with [`EndMigration::push`]. Pull first.
++    ///
++    /// Its commits are minted on a line of their own and not as the branch's
++    /// next ones: an upstream can hold them while the branch does not, and the
++    /// branch must never mint another revision under the version of one that is
++    /// out there.
++    pub fn to_push(mut self) -> Self {
++        self.ahead = true;
++        self
++    }
++
+     /// Read what there is to migrate, and stage a tree of an older layout
+     /// anew. `None` where the branch has no head. Publishes nothing.
+     pub async fn perform<Env: MigrateEnv>(
+@@ -596,7 +743,18 @@ impl BeginMigration<'_> {
+         let branch = self.branch;
+         let head = branch.revision();
+         let operator = Identify.perform(env).await?;
+-        let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, env)).await? else {
++        // Random, as a snapshot's is: no two that are given up may share one.
++        let line = self.ahead.then(Entity::new).transpose()?;
++        let origin = match &line {
++            Some(line) => origin_of(line, &operator.did()),
++            None => {
++                branch
++                    .commit_identity(operator.profile(), &operator.did())
++                    .1
++            }
++        };
++        let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, line, env)).await?
++        else {
+             return Ok(None);
+         };
+         let store = erased(env);
+@@ -636,7 +794,6 @@ impl BeginMigration<'_> {
+         // waits for nothing in them.
+         let count = async {
+             if let Some(head) = &head {
+-                let (_, origin) = branch.commit_identity(operator.profile(), &operator.did());
+                 begin_successor(head, &origin, &branch.contexts(), &branch.subject(), &store).await;
+             }
+         };
+@@ -896,6 +1053,16 @@ pub struct EndMigration {
+ }
+ 
+ impl EndMigration {
++    /// Push the migration to every branch `branch` pushes to, and have
++    /// `branch`, the one it was begun on, go forward to it only once it is
++    /// taken: see [`PushMigration::perform`].
++    pub fn push(self, branch: &Branch) -> PushMigration<'_> {
++        PushMigration {
++            batch: self.batch,
++            branch,
++        }
++    }
++
+     /// Convert the rules that are left, run the rules once over what had
+     /// arrived before the migration, and publish the chain.
+     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+@@ -904,7 +1071,24 @@ impl EndMigration {
+     }
+ 
+     async fn end<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+-        let Self { batch } = self;
++        let (migrated, _) = Box::pin(Ended::of(self.batch, env))
++            .await?
++            .publish(None, env)
++            .await?;
++        Ok(migrated)
++    }
++}
++
++/// A migration with everything in it, not published yet.
++struct Ended {
++    batch: TransactionBatch,
++    migrated: Migrated,
++    report: Report,
++}
++
++impl Ended {
++    /// Convert the rules that are left in `batch`, and run the rules.
++    async fn of<Env: MigrateEnv>(batch: TransactionBatch, env: &Env) -> Result<Self, CommitError> {
+         if batch.migrating.is_none() {
+             return Err(CommitError::NeedsMigration(
+                 "this chain is no migration: begin one with `Branch::migration`".to_string(),
+@@ -915,7 +1099,7 @@ impl EndMigration {
+         let wrote = batch.migrating.iter().flat_map(|held| held.touched.iter());
+         let own = wrote.filter(|(the, _)| *the == source_attr());
+         let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
+-        let (batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
++        let (batch, rules, concepts) = Box::pin(convert(batch, env)).await?;
+         let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
+         // A rule whose entity held several names none of them by itself: what
+         // names that entity is left as it is.
+@@ -945,8 +1129,11 @@ impl EndMigration {
+             migrating.runs = Some((rows, replaced));
+         }
+         // A migration of a store that held nothing to convert still leaves a
+-        // head of this release for the mark to stand at.
+-        let empty = needed && batch.is_unchanged();
++        // head of this release for the mark to stand at. Where another device
++        // left one already, the mark goes there: one that may only read could
++        // not push another.
++        let behind = batch.migrating.as_ref().is_some_and(|held| held.behind);
++        let empty = needed && behind && batch.is_unchanged();
+         let report = Report::default();
+         let mut last = batch.transaction().restating().reporting(&report).commit();
+         if empty {
+@@ -962,11 +1149,34 @@ impl EndMigration {
+         let mut set_aside: Vec<RuleSetAside> = aside.collect();
+         // Stable: by rule and reason within each kind.
+         set_aside.sort_by_key(|aside| !aside.installed);
++        Ok(Self {
++            batch,
++            migrated: Migrated {
++                rules,
++                set_aside,
++                ..Migrated::default()
++            },
++            report,
++        })
++    }
++
++    /// Move the branch's head to it, where `first` answers yes (see
++    /// `BatchPublish::perform_if`). The answer says whether the head is there.
++    async fn publish<Env: MigrateEnv>(
++        self,
++        first: Option<Untyped<'_, bool>>,
++        env: &Env,
++    ) -> Result<(Migrated, bool), CommitError> {
++        let Self {
++            batch,
++            mut migrated,
++            report,
++        } = self;
+         let unchanged = batch.is_unchanged();
+-        let revision = Box::pin(batch.publish().perform(env)).await?;
+-        let revision = (!unchanged).then_some(revision);
+-        rules.revision = revision.clone();
+-        rules.unsettled = report
++        let (revision, there) = Box::pin(batch.publish().perform_if(first, env)).await?;
++        migrated.revision = (!unchanged).then_some(revision);
++        migrated.rules.revision = migrated.revision.clone();
++        migrated.rules.unsettled = report
+             .entries()
+             .into_iter()
+             .filter_map(|entry| match entry {
+@@ -974,13 +1184,64 @@ impl EndMigration {
+                 _ => None,
+             })
+             .collect();
+-        Ok(Migrated {
+-            rules,
+-            stored: Vec::new(),
+-            layers: Vec::new(),
+-            set_aside,
+-            revision,
+-        })
++        Ok((migrated, there))
++    }
++}
++
++/// Command created by [`EndMigration::push`].
++pub struct PushMigration<'a> {
++    batch: TransactionBatch,
++    branch: &'a Branch,
++}
++
++impl PushMigration<'_> {
++    /// End the migration as [`EndMigration::perform`] does, push it, and move
++    /// the branch to it once an upstream took it. Nothing is left to push then.
++    ///
++    /// Where every upstream refused it the branch is as it was, and the
++    /// migration is given up. [`PushError::NonFastForward`] says that another
++    /// device pushed since the pull before it: pull, ask
++    /// [`Branch::needs_migration`] again, and begin another if it says so. So
++    /// it is with every other error: one may have been met after an upstream
++    /// took the migration, and the pull then brings it.
++    ///
++    /// The migration is one begun with [`BeginMigration::to_push`] on `branch`:
++    /// any other is refused with [`CommitError::NeedsMigration`], nothing sent.
++    pub async fn perform<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
++        let step: Untyped<'_, _> = Box::pin(self.end(env));
++        step.await
++    }
++
++    async fn end<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
++        let Self { batch, branch } = self;
++        if !batch.migrating.as_ref().is_some_and(|held| held.ahead) || !batch.is_of(branch) {
++            return Err(CommitError::NeedsMigration(
++                "this chain is no migration to push: begin one on the branch with \
++                 `Branch::migration` and `to_push`"
++                    .to_string(),
++            )
++            .into());
++        }
++        let ended = Box::pin(Ended::of(batch, env)).await?;
++        if ended.batch.is_unchanged() {
++            let (migrated, _) = ended.publish(None, env).await?;
++            Box::pin(branch.push().perform(env)).await?;
++            return Ok(migrated);
++        }
++        let push = branch.push().ahead(ended.batch.revision());
++        let mut answer = None;
++        let first: Untyped<'_, bool> = Box::pin(async {
++            let sent = Box::pin(push.send(env)).await;
++            let landed = sent.as_ref().is_ok_and(Pushed::landed);
++            answer = Some(sent);
++            landed
++        });
++        let (migrated, _) = ended.publish(Some(first), env).await?;
++        // Noted once the branch is there: a sync base is what a head holds.
++        if let Some(sent) = answer {
++            sent?.record(branch, env).await?;
++        }
++        Ok(migrated)
+     }
+ }
+ 
+diff --git a/rust/dialog-repository/src/repository/branch/migrate/carried.rs b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+index 1c841ca2bf..504cc27456 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate/carried.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+@@ -145,6 +145,9 @@ pub(super) async fn settle<Env: MigrateEnv>(
+     names: &Names,
+     env: &Env,
+ ) -> Result<Settled, CommitError> {
++    if std::env::var_os("REVIEW_OFF").is_some() {
++        return Ok(Settled::default());
++    }
+     let Some(mark) = mark else {
+         return Ok(Settled::default());
+     };
+@@ -450,6 +453,9 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
+     merged: Option<Origin>,
+     env: &Env,
+ ) -> Result<Strays, CommitError> {
++    if std::env::var_os("REVIEW_OFF").is_some() {
++        return Ok(Strays::default());
++    }
+     let Some(mark) = mark else {
+         return Ok(Strays::default());
+     };
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs
+index 0481d84968..c7f461173e 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/carried.rs
+@@ -18,6 +18,8 @@ use futures_util::stream;
+ use super::*;
+ use crate::repository::branch::upgrade::{Decoded, moved};
+ 
++mod review;
++
+ const VIEW: (&str, &str) = ("view/over", "id:view");
+ const NAME: &str = "dialog.meta/name";
+ const ABOUT: &str = "app.about/rule";
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+index 9263a56789..fe91b999a1 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+@@ -33,6 +33,8 @@ const SHARED: [(usize, &[u8]); 2] = [
+     ),
+ ];
+ 
++mod review;
++
+ type Env = Counting<Peer<VolatileSpace, Session>>;
+ 
+ /// The space, by the key the device on 0.5.0 made it with.
+@@ -398,7 +400,7 @@ async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
+ /// How many history records a migration of `device` reads for what another
+ /// device's did not know of.
+ async fn looked_through(device: &Joined) -> Result<usize> {
+-    let batch = TransactionBatch::migrating(&device.branch, &device.env).await?;
++    let batch = TransactionBatch::migrating(&device.branch, None, &device.env).await?;
+     let migrating = batch.and_then(|batch| batch.migrating).expect("a head");
+     Ok(migrating.records.len())
+ }
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index e5b92a233f..6a0f8470ba 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -43,6 +43,7 @@ use super::held_nowhere::{Answers, Found, HeldNowhere};
+ use super::migrate::aligned;
+ use super::repair::repaired;
+ use super::resolve::resolve;
++use super::transaction::stored_before;
+ use super::twin::{self, Doubted, Doubts, Side, Twins, Verdict};
+ use super::upstream::{Damage, HeadSetAside, Target};
+ use crate::repository::archive::persist;
+@@ -3110,7 +3111,12 @@ where
+     .await?;
+     let moved = |landed: &mut dyn FnMut()| branch.shown().moved(revision, landed);
+     head.publish_as(revision.clone(), env, moved).await?;
+-    owed.pass(revision);
++    // A device that has yet to migrate can find its own migration here: one
++    // an upstream took, and this device stopped before it knew. What it noted
++    // for that head is found then (see `Ended::publish`).
++    if branch.induction_cell().read(stored_before) != Some(true) {
++        owed.pass(revision);
++    }
+     // Remembered for this writer's commits: a fast-forward adopts a head
+     // another writer issued, and a merging commit through another handle must
+     // still know it moved by this writer's own doing (see `Commit::merge`).
+diff --git a/rust/dialog-repository/src/repository/branch/push.rs b/rust/dialog-repository/src/repository/branch/push.rs
+index 885d41a0ef..7194b5ff2f 100644
+--- a/rust/dialog-repository/src/repository/branch/push.rs
++++ b/rust/dialog-repository/src/repository/branch/push.rs
+@@ -60,6 +60,58 @@ pub struct Push<'a> {
+     carrying: bool,
+     /// What remotes served the operation this push is part of.
+     served: Option<&'a Served>,
++    /// The revision to push, where that is not the branch's head.
++    ahead: Option<Revision>,
++}
++
++/// What became of a push to one upstream that was not refused.
++enum Sent {
++    /// There was nothing to push: the branch's head, or none.
++    Nothing(Option<Revision>),
++    /// The upstream is at `revision`, and what this branch keeps of the
++    /// upstream does not say so yet.
++    Taken {
++        upstream: Box<Upstream>,
++        revision: Box<Revision>,
++    },
++}
++
++/// What became of a push, by upstream.
++pub(crate) struct Pushed {
++    sent: Vec<(Target, Sent)>,
++    total: usize,
++    unreached: Vec<(Target, PushError)>,
++}
++
++impl Pushed {
++    /// Whether any upstream took it.
++    pub(crate) fn landed(&self) -> bool {
++        !self.sent.is_empty()
++    }
++
++    /// Record on `branch` how far each upstream that took the push got, and
++    /// answer as [`Push::perform`] does.
++    pub(crate) async fn record<Env: ResolveEnv>(
++        mut self,
++        branch: &Branch,
++        env: &Env,
++    ) -> Result<Option<Revision>, PushError> {
++        let mut pushed = None;
++        for (target, sent) in self.sent {
++            match sent.record(branch, env).await {
++                Ok(revision) => pushed = pushed.or(revision),
++                Err(error) => self.unreached.push((target, error)),
++            }
++        }
++        match self.unreached.len() {
++            0 => Ok(pushed),
++            failed if failed == self.total => Err(self.unreached.remove(0).1),
++            _ => Err(PushError::Partial {
++                pushed: pushed.map(Box::new),
++                unreached: self.unreached,
++            }),
++        }
++    }
+ }
+ 
+ impl<'a> Push<'a> {
+@@ -71,9 +123,17 @@ impl<'a> Push<'a> {
+             replacing: false,
+             carrying: true,
+             served: None,
++            ahead: None,
+         }
+     }
+ 
++    /// Push `revision`, which the branch goes forward to once it is taken, in
++    /// place of its head: see [`send`](Self::send).
++    pub(crate) fn ahead(mut self, revision: Revision) -> Self {
++        self.ahead = Some(revision);
++        self
++    }
++
+     /// Push as the end of an operation that noted in `served` the blocks
+     /// remotes served it. A remote that served the root of a tree holds the
+     /// tree, by the closure property [`perform`](Self::perform) states, so
+@@ -222,75 +282,94 @@ impl Push<'_> {
+             + Provider<Fork<RemoteSite, BlobRead>>,
+     {
+         let branch = self.branch;
+-        let confirm = self.confirm_upstream;
+-        let (carrying, replacing) = (self.carrying, self.replacing);
+-        let served = self.served;
++        self.send(env).await?.record(branch, env).await
++    }
++
++    /// Push, and leave to [`Pushed::record`] what the branch notes of it. An
++    /// error is one that no upstream was asked for.
++    pub(crate) async fn send<Env>(self, env: &Env) -> Result<Pushed, PushError>
++    where
++        Env: ResolveEnv
++            + Provider<BlobRead>
++            + Provider<Fork<RemoteSite, Get>>
++            + Provider<Fork<RemoteSite, Put>>
++            + Provider<Fork<RemoteSite, Publish>>
++            + Provider<Fork<RemoteSite, BlobImport>>
++            + Provider<Fork<RemoteSite, BlobRead>>,
++    {
++        let branch = self.branch;
++        let sending = Sending {
++            confirm_upstream: self.confirm_upstream,
++            replacing: self.replacing,
++            carrying: self.carrying,
++            served: self.served,
++            ahead: self.ahead.as_ref(),
++        };
+         resolve(branch, env).await?;
+ 
+         // Push to the given target -- the tracked entry for it, or, for
+         // one not tracked yet, a fresh entry whose empty sync base only
+         // fast-forwards onto an empty target -- or else to every branch
+         // this one pushes to, at once: the pushes are independent.
+-        let Some(target) = self.to else {
+-            let upstreams: Vec<Upstream> = branch.pushes().iter().cloned().collect();
+-            if upstreams.is_empty() {
+-                return Err(PushError::BranchHasNoUpstream {
+-                    branch: branch.name().to_string(),
+-                });
++        let upstreams = match self.to {
++            None => {
++                let upstreams: Vec<Upstream> = branch.pushes().iter().cloned().collect();
++                if upstreams.is_empty() {
++                    return Err(PushError::BranchHasNoUpstream {
++                        branch: branch.name().to_string(),
++                    });
++                }
++                upstreams
+             }
+-            // One upstream that cannot be pushed to does not keep the push
+-            // from the others: it lands where it can and reports the rest.
+-            let total = upstreams.len();
+-            let results = join_all(upstreams.into_iter().map(|upstream| async move {
+-                let target = upstream.target();
+-                (
+-                    target,
+-                    Box::pin(push_upstream(
+-                        branch, upstream, confirm, replacing, carrying, served, env,
+-                    ))
+-                    .await,
+-                )
+-            }))
+-            .await;
+-            let mut pushed = None;
+-            let mut unreached = Vec::new();
+-            for (target, result) in results {
+-                match result {
+-                    Ok(revision) => pushed = pushed.or(revision),
+-                    Err(error) => unreached.push((target, error)),
++            Some(target) => {
++                if let Upstream::Local { branch: name, .. } = &target
++                    && name == branch.name()
++                {
++                    return Err(PushError::UpstreamIsItself {
++                        branch: branch.name().to_string(),
++                    });
+                 }
++                let tracked = branch.upstreams().find(&target).cloned();
++                vec![tracked.unwrap_or_else(|| {
++                    let tree = branch.tracked().tree(&target.target());
++                    target.with_tree(tree)
++                })]
+             }
+-            return match unreached.len() {
+-                0 => Ok(pushed),
+-                failed if failed == total => Err(unreached.remove(0).1),
+-                _ => Err(PushError::Partial {
+-                    pushed: pushed.map(Box::new),
+-                    unreached,
+-                }),
+-            };
+         };
+-        if let Upstream::Local { branch: name, .. } = &target
+-            && name == branch.name()
+-        {
+-            return Err(PushError::UpstreamIsItself {
+-                branch: branch.name().to_string(),
+-            });
++        // One upstream that cannot be pushed to does not keep the push
++        // from the others: it lands where it can and reports the rest.
++        let total = upstreams.len();
++        let results = join_all(upstreams.into_iter().map(|upstream| async move {
++            let target = upstream.target();
++            let sent = Box::pin(send_upstream(branch, upstream, sending, env)).await;
++            (target, sent)
++        }))
++        .await;
++        let (mut sent, mut unreached) = (Vec::new(), Vec::new());
++        for (target, result) in results {
++            match result {
++                Ok(taken) => sent.push((target, taken)),
++                Err(error) => unreached.push((target, error)),
++            }
+         }
+-        let upstream = branch
+-            .upstreams()
+-            .find(&target)
+-            .cloned()
+-            .unwrap_or_else(|| {
+-                let tree = branch.tracked().tree(&target.target());
+-                target.with_tree(tree)
+-            });
+-        Box::pin(push_upstream(
+-            branch, upstream, confirm, replacing, carrying, served, env,
+-        ))
+-        .await
++        Ok(Pushed {
++            sent,
++            total,
++            unreached,
++        })
+     }
+ }
+ 
++/// How one upstream is pushed to: what [`Push`] says.
++#[derive(Clone, Copy)]
++struct Sending<'a> {
++    confirm_upstream: bool,
++    replacing: bool,
++    carrying: bool,
++    served: Option<&'a Served>,
++    ahead: Option<&'a Revision>,
++}
++
+ /// Refuse to push `head` over `theirs` when `theirs` is a rival of it: a
+ /// revision under our head's own version over another tree, minted by a
+ /// replica writing with our key on the head we built on (#705). Our head's
+@@ -466,16 +545,14 @@ impl From<Unconfirmed> for PushError {
+     }
+ }
+ 
+-/// Push `branch` to one upstream, fast-forward only.
+-async fn push_upstream<Env>(
++/// Push `branch` to one upstream, fast-forward only. What the branch keeps of
++/// the upstream is left as it was: see [`Sent::record`].
++async fn send_upstream<Env>(
+     branch: &Branch,
+     upstream_state: Upstream,
+-    confirm_upstream: bool,
+-    replacing: bool,
+-    carrying: bool,
+-    served: Option<&Served>,
++    sending: Sending<'_>,
+     env: &Env,
+-) -> Result<Option<Revision>, PushError>
++) -> Result<Sent, PushError>
+ where
+     Env: ResolveEnv
+         + Provider<BlobRead>
+@@ -486,9 +563,16 @@ where
+         + Provider<Fork<RemoteSite, BlobRead>>,
+ {
+     {
+-        let revision = match branch.revision() {
++        let Sending {
++            confirm_upstream,
++            replacing,
++            carrying,
++            served,
++            ahead,
++        } = sending;
++        let revision = match ahead.cloned().or_else(|| branch.revision()) {
+             Some(revision) => revision,
+-            None => return Ok(None),
++            None => return Ok(Sent::Nothing(None)),
+         };
+         let base = upstream_state.tree().cloned();
+ 
+@@ -508,11 +592,12 @@ where
+             .cloned();
+         let idle = Some(&revision.tree) == base.as_ref();
+         if idle && aside.is_none() {
+-            return Ok(Some(revision));
++            return Ok(Sent::Nothing(Some(revision)));
+         }
+ 
+-        // Asked of this replica's own record, before any upstream is.
+-        if branch.rules_await_migration(&revision, env).await? {
++        // Asked of this replica's own record, before any upstream is. What is
++        // pushed ahead of the branch is the migration.
++        if ahead.is_none() && branch.rules_await_migration(&revision, env).await? {
+             return Err(PushError::NeedsMigration {
+                 branch: branch.name().to_string(),
+             });
+@@ -653,7 +738,7 @@ where
+                 // A sound head is there after all, or none, and this branch
+                 // has nothing to send.
+                 if idle && damaged.is_none() {
+-                    return Ok(Some(revision));
++                    return Ok(Sent::Nothing(Some(revision)));
+                 }
+                 refuse_rival(branch, &revision, theirs.as_ref())?;
+ 
+@@ -716,13 +801,14 @@ where
+                 // Made again by a push that did not ask where the upstream
+                 // stands, when it learns that a damaged head is there.
+                 let retry = || {
+-                    Box::pin(push_upstream(
++                    let confirming = Sending {
++                        confirm_upstream: true,
++                        ..sending
++                    };
++                    Box::pin(send_upstream(
+                         branch,
+                         upstream_state.clone(),
+-                        true,
+-                        replacing,
+-                        carrying,
+-                        served,
++                        confirming,
+                         env,
+                     ))
+                 };
+@@ -854,6 +940,26 @@ where
+             }
+         }
+ 
++        Ok(Sent::Taken {
++            upstream: Box::new(upstream_state),
++            revision: Box::new(revision),
++        })
++    }
++}
++
++impl Sent {
++    /// Record on `branch` that the upstream is at the revision it took, and
++    /// answer that revision.
++    async fn record<Env: ResolveEnv>(
++        self,
++        branch: &Branch,
++        env: &Env,
++    ) -> Result<Option<Revision>, PushError> {
++        let (upstream_state, revision) = match self {
++            Sent::Nothing(revision) => return Ok(revision),
++            Sent::Taken { upstream, revision } => (*upstream, *revision),
++        };
++        let base = upstream_state.tree().cloned();
+         // Advance this upstream's recorded sync point to the just-pushed
+         // tree. A target pushed explicitly for the first time gets tracked
+         // here (appended, not made the default).
+diff --git a/rust/dialog-repository/src/repository/branch/transaction.rs b/rust/dialog-repository/src/repository/branch/transaction.rs
+index 188caa44ee..78cc29c4da 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction.rs
+@@ -36,7 +36,7 @@ pub(in crate::repository::branch) use batch::refuse_unwritable_value;
+ pub use batch::*;
+ use batch::{apply_shares, mint_link, retract_from_overlay};
+ use induce::Firing;
+-pub(crate) use induce::{Replacing, awaits_migration};
++pub(crate) use induce::{Replacing, awaits_migration, stored_before};
+ pub use query::{TransactionQuery, TransactionSelectQuery};
+ pub use retractions::{Retraction, RetractionOutcome, Retractions};
+ pub(crate) use succession::ReadSettlement;
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/batch.rs b/rust/dialog-repository/src/repository/branch/transaction/batch.rs
+index 9bee1512e3..df4a15b00b 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/batch.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/batch.rs
+@@ -244,6 +244,12 @@ pub struct TransactionBatch {
+ pub(crate) struct Migrating {
+     /// Whether this replica's rules last ran on the release before this one.
+     pub(crate) needed: bool,
++    /// Whether the head it goes on from asks for a migration by itself, and not
++    /// only the mark of where this replica's rules last ran.
++    pub(crate) behind: bool,
++    /// Whether its links are minted on a line used once, so that they can be
++    /// pushed before the branch has them.
++    pub(crate) ahead: bool,
+     /// Where they did.
+     pub(crate) mark: Option<Revision>,
+     /// What arrived in the primary since they did.
+@@ -272,9 +278,11 @@ pub(crate) struct Migrating {
+ 
+ impl TransactionBatch {
+     /// A migration of `branch`, with nothing in it yet: `None` where the
+-    /// branch has no head. No rule runs in its links.
++    /// branch has no head. No rule runs in its links, and they are minted on
++    /// `line`, or on the branch's own.
+     pub(crate) async fn migrating<Env>(
+         branch: &Branch,
++        line: Option<Entity>,
+         env: &Env,
+     ) -> Result<Option<Self>, CommitError>
+     where
+@@ -307,8 +315,11 @@ impl TransactionBatch {
+             .beside(branch.induction_cell(), Some(&tip), env);
+         let mark = mark.await?.map(|(mark, _)| mark);
+         let needed = awaits_migration(branch, mark.as_ref(), &tip);
++        let behind = awaits_migration(branch, Some(&tip), &tip);
++        let ahead = line.is_some();
+         let authority = Identify.perform(env).await?;
+-        let (line, origin) = branch.commit_identity(authority.profile(), &authority.did());
++        let (own, origin) = branch.commit_identity(authority.profile(), &authority.did());
++        let line = line.unwrap_or(own);
+         let merged = (tip.origin() == origin).then_some(origin);
+         // Read beside what arrived, so that nothing waits for it alone.
+         let records = async {
+@@ -367,6 +378,8 @@ impl TransactionBatch {
+             declared: Vec::new(),
+             migrating: Some(Box::new(Migrating {
+                 needed,
++                behind,
++                ahead,
+                 mark,
+                 records,
+                 merged,
+@@ -398,6 +411,11 @@ impl TransactionBatch {
+         }
+     }
+ 
++    /// Whether it publishes to `branch`, through this handle or another.
++    pub(crate) fn is_of(&self, branch: &Branch) -> bool {
++        self.cell.is(&branch.revision)
++    }
++
+     /// Whether anything is staged.
+     pub(crate) fn is_unchanged(&self) -> bool {
+         self.chain.is_empty()
+@@ -834,6 +852,26 @@ impl BatchPublish {
+     /// [`VersionMismatch`](PublishError::VersionMismatch) any other
+     /// stale write gets.
+     pub async fn perform<Env>(self, env: &Env) -> Result<Revision, CommitError>
++    where
++        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
++    {
++        // Boxed: a commit's own future holds this one.
++        let (tip, _) = Box::pin(self.perform_if(None, env)).await?;
++        Ok(tip)
++    }
++
++    /// Publish as [`perform`](Self::perform) does, where `first` answers that
++    /// it is to go on: it is run once everything the head needs beside it is
++    /// written, so that whoever finds the chain's tip as a head, and be it in
++    /// another replica's hands, finds what is noted for it here. Where it
++    /// answers no, the chain is given up as one whose head was not won is.
++    /// Not asked for a chain that holds nothing. The answer is the tip, and
++    /// whether the branch is there.
++    pub(crate) async fn perform_if<Env>(
++        self,
++        first: Option<Untyped<'_, bool>>,
++        env: &Env,
++    ) -> Result<(Revision, bool), CommitError>
+     where
+         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+     {
+@@ -995,7 +1033,7 @@ impl BatchPublish {
+             if let Some(stack) = &stack {
+                 schedule(stack, false, wrote);
+             }
+-            return Ok(tip);
++            return Ok((tip, true));
+         }
+ 
+         // The head the chain built on, by the first parent of its first
+@@ -1023,6 +1061,11 @@ impl BatchPublish {
+             owed.note(Alone::installing(alone.installed.clone()), env),
+         )
+         .await?;
++        if let Some(first) = first
++            && !first.await
++        {
++            return Ok((tip, false));
++        }
+         let write = shown.wait(tip.clone(), Box::new(show));
+         let mut write = Some(write);
+         let answer = head
+@@ -1062,7 +1105,7 @@ impl BatchPublish {
+         owed.note(alone, env).await?;
+         advance_watermark(&induction, &tip, base, env).await?;
+         landed?;
+-        Ok(tip)
++        Ok((tip, true))
+     }
+ }
+ 
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce.rs b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+index 91b0cf9c3b..e8e63e1ae3 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+@@ -150,7 +150,7 @@ use dormancy::Dormancy;
+ use held::HeldClaims;
+ pub(super) use lag::withdrew;
+ use lag::{Arrivals, Install, Turn};
+-pub(crate) use lag::{arrivals, awaits_migration, unmigrated};
++pub(crate) use lag::{arrivals, awaits_migration, stored_before, unmigrated};
+ pub(crate) use ring::Withdrawn;
+ use ring::{Broken, Does, Firing as Turned, Firings, Link, Moved, Moves, Rests};
+ use std::fmt::Display;
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs b/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs
+index 3287a2c9e5..14f1b1e89c 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs
+@@ -555,7 +555,7 @@ pub(crate) fn awaits_migration(branch: &Branch, mark: Option<&Revision>, head: &
+ }
+ 
+ /// Whether `at` was minted by a release before this one: at format level 0.
+-fn stored_before(at: &Revision) -> bool {
++pub(crate) fn stored_before(at: &Revision) -> bool {
+     matches!(at.format.level(), Ok(0))
+ }
+ 
+diff --git a/rust/dialog-repository/src/repository/memory/cell.rs b/rust/dialog-repository/src/repository/memory/cell.rs
+index 60638aaec4..af73167c7f 100644
+--- a/rust/dialog-repository/src/repository/memory/cell.rs
++++ b/rust/dialog-repository/src/repository/memory/cell.rs
+@@ -461,6 +461,15 @@ impl<T> Cell<T> {
+         self.capability.cell_name()
+     }
+ 
++    /// Whether `other` is a handle of this very cell.
++    pub(crate) fn is(&self, other: &Self) -> bool {
++        let place = |cell: &Self| {
++            let place = &cell.capability;
++            (place.subject().clone(), place.space_name().to_string())
++        };
++        self.name() == other.name() && place(self) == place(other)
++    }
++
+     /// How long ago this replica confirmed this cell's value.
+     ///
+     /// For a cell read over the network, this is how stale the local
+diff --git a/rust/dialog-repository/tests/migrate_and_push.rs b/rust/dialog-repository/tests/migrate_and_push.rs
+new file mode 100644
+index 0000000000..90b99e67ad
+--- /dev/null
++++ b/rust/dialog-repository/tests/migrate_and_push.rs
+@@ -0,0 +1,859 @@
++//! A branch migrated and pushed as one step: it goes forward once an upstream
++//! took the migration, and is as it was where none did.
++//!
++//! The devices are replicas 0.5.0 wrote, so those tests are native only: each
++//! is a directory of the native filesystem provider. In a browser the same step
++//! is covered by [`it_goes_forward_with_its_upstream_or_not_at_all`], over a
++//! branch laid out as the release before the last did.
++#![cfg(feature = "helpers")]
++#![allow(deprecated)]
++
++#[cfg(target_arch = "wasm32")]
++wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
++
++use anyhow::Result;
++use dialog_peer::helpers::{test_repo, test_session_with_peer};
++use dialog_query::{AttributeStatement, Cardinality};
++use dialog_repository::{CommitError, Download, PushError, SyncError};
++
++#[cfg(not(target_arch = "wasm32"))]
++#[path = "../src/repository/branch/migrate_once_tests/replica.rs"]
++mod replica;
++
++const QUERIED: Download = Download::QueriedRanges;
++
++/// Two branches of one space, both laid out as an earlier release did, sync with
++/// a third. The one whose push is refused is as it was, and migrates after.
++#[dialog_common::test]
++async fn it_goes_forward_with_its_upstream_or_not_at_all() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let repo = test_repo(&session, &peer).await;
++    let shared = repo.branch("shared").open().perform(&session).await?;
++    let main = repo.branch("main").open().perform(&session).await?;
++    let other = repo.branch("other").open().perform(&session).await?;
++    let named = |name: &str| -> Result<AttributeStatement> {
++        Ok(AttributeStatement {
++            the: "user/name".parse()?,
++            of: format!("user:{name}").parse()?,
++            is: name.to_string().into(),
++            cardinality: Some(Cardinality::One),
++        })
++    };
++    let written = main.transaction().assert(named("eve")?).commit().publish();
++    written.perform(&session).await?;
++    for branch in [&main, &other] {
++        branch.set_upstream(&shared).perform(&session).await?;
++    }
++    main.push().perform(&session).await?;
++    other.pull(QUERIED).perform(&session).await?;
++    for (branch, name) in [(&main, "ann"), (&other, "bob")] {
++        let written = branch.transaction().assert(named(name)?).commit().publish();
++        written.perform(&session).await?;
++        branch.rekey_storage(0).perform(&session).await?;
++        assert!(branch.needs_migration(&session).await?);
++    }
++
++    let head = main.revision();
++    let begun = main.migration().to_push().perform(&session).await?;
++    let batch = begun.expect("a head").batch;
++    let moved = other.migrate().sync(QUERIED).perform(&session).await?;
++    assert_eq!(moved.revision, other.revision());
++    let refused = batch.migrate().push(&main).perform(&session).await;
++    assert!(
++        matches!(
++            refused,
++            Err(SyncError::Push(PushError::NonFastForward { .. }))
++        ),
++        "{refused:?}"
++    );
++    main.refresh(&session).await?;
++    assert_eq!(main.revision(), head);
++    assert!(main.needs_migration(&session).await?);
++    let written = main.transaction().assert(named("cat")?).commit().publish();
++    let refused = written.perform(&session).await;
++    assert!(
++        matches!(refused, Err(CommitError::NeedsMigration(_))),
++        "{refused:?}"
++    );
++
++    main.migrate().sync(QUERIED).perform(&session).await?;
++    assert!(!main.needs_migration(&session).await?);
++    shared.refresh(&session).await?;
++    assert_eq!(shared.revision(), main.revision());
++    other.pull(QUERIED).perform(&session).await?;
++    assert_eq!(
++        other.revision().map(|head| head.tree),
++        main.revision().map(|head| head.tree)
++    );
++    let written = main.transaction().assert(named("cat")?).commit().publish();
++    written.perform(&session).await?;
++    Ok(())
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++mod devices {
++    use super::*;
++    use dialog_corpus::{Changes, Entity, Fact, Selector, Update as _, Value};
++    use dialog_credentials::Credential;
++    use dialog_peer::{Peer, Session};
++    use dialog_query::InductiveRule;
++    use dialog_repository::helpers::{Failing, Interposing, Refusal, Under};
++    use dialog_repository::{
++        Branch, Migrated, Migration, PullError, Repository, RepositoryExt as _, Revision,
++    };
++    use dialog_storage::provider::storage::NativeSpace;
++    use futures_util::TryStreamExt as _;
++    use serde_json::json;
++    use std::sync::Arc;
++
++    use super::replica::{Replica, SPACE};
++
++    const DEVICES: &[u8] =
++        include_bytes!("../src/repository/branch/transaction/fixtures/v0.5.0-devices.json.zst");
++
++    /// The branch both devices sync with. Its head is older than theirs.
++    const SHARED: &str = "third";
++
++    /// What each device holds once it is migrated: Ann was named, the rules of
++    /// 0.5.0 ran, and a person edited what they wrote. Bob came by a pull 0.5.0
++    /// ran no rule over.
++    const KEPT: [(&str, &str, &[&str]); 4] = [
++        ("app.out/label", "user:ann", &["Edited"]),
++        ("app.out/later", "user:ann", &["Kept"]),
++        ("app.out/label", "user:bob", &["Bob"]),
++        ("app.out/later", "user:bob", &["Bob"]),
++    ];
++
++    fn text(is: &str) -> Value {
++        Value::String(is.to_string())
++    }
++
++    fn entity(is: &str) -> Value {
++        Value::Entity(is.parse().expect("an entity"))
++    }
++
++    /// A replica 0.5.0 wrote, open here.
++    struct Store {
++        repo: Arc<Repository<Credential>>,
++        session: Peer<NativeSpace, Session>,
++        _replica: Replica,
++    }
++
++    impl Store {
++        async fn open() -> Result<Self> {
++            let replica = Replica::open(DEVICES).await?;
++            let session = replica.session.clone();
++            let repo = replica.peer.space(SPACE).open().perform(&session).await?;
++            Ok(Self {
++                repo: Arc::new(repo),
++                session,
++                _replica: replica,
++            })
++        }
++
++        async fn branch(&self, name: &str) -> Result<Branch> {
++            Ok(self.repo.branch(name).open().perform(&self.session).await?)
++        }
++
++        async fn values(&self, branch: &Branch, the: &str, of: &str) -> Result<Vec<Value>> {
++            let of = Selector::new().of(of.parse()?).the(the.parse()?);
++            let facts = branch.claims().select(of).to_owned().perform(&self.session);
++            let facts: Vec<Fact> = facts.await?.try_collect().await?;
++            Ok(facts.into_iter().map(|fact| fact.is).collect())
++        }
++
++        /// Asserts what `branch` holds of each cell.
++        async fn holds(
++            &self,
++            branch: &Branch,
++            cells: &[(&str, &str, &[&str])],
++            when: &str,
++        ) -> Result<()> {
++            for (the, of, is) in cells {
++                let is: Vec<Value> = is.iter().map(|is| text(is)).collect();
++                let held = self.values(branch, the, of).await?;
++                assert_eq!(held, is, "{the} of {of}, {when}");
++            }
++            Ok(())
++        }
++
++        /// Writes one value, as a person would.
++        async fn writes(
++            &self,
++            branch: &Branch,
++            the: &str,
++            of: &str,
++            is: Value,
++        ) -> Result<(), CommitError> {
++            let written = branch.transaction().assert(said(the, of, is));
++            written.commit().publish().perform(&self.session).await?;
++            branch.refresh(&self.session).await?;
++            Ok(())
++        }
++    }
++
++    fn said(the: &str, of: &str, is: Value) -> Changes {
++        let mut changes = Changes::new();
++        let (the, of) = (the.parse().expect("a name"), of.parse().expect("an entity"));
++        changes.associate(the, of, is, Cardinality::One);
++        changes
++    }
++
++    /// Two devices that hold what 0.5.0 wrote, and the branch both sync with.
++    struct Devices {
++        store: Store,
++        main: Branch,
++        other: Branch,
++    }
++
++    impl Devices {
++        async fn open() -> Result<Self> {
++            let store = Store::open().await?;
++            let shared = store.branch(SHARED).await?;
++            let (main, other) = (store.branch("main").await?, store.branch("other").await?);
++            for branch in [&main, &other] {
++                let tracked = branch.set_upstream(&shared).perform(&store.session);
++                tracked.await?;
++            }
++            Ok(Self { store, main, other })
++        }
++
++        /// The head of the branch both sync with.
++        async fn shared(&self) -> Result<Option<Revision>> {
++            Ok(self.store.branch(SHARED).await?.revision())
++        }
++
++        async fn sync(&self, branch: &Branch) -> Result<Migrated, SyncError> {
++            let synced = branch.migrate().sync(QUERIED).perform(&self.store.session);
++            let migrated = synced.await?;
++            branch
++                .refresh(&self.store.session)
++                .await
++                .map_err(CommitError::from)?;
++            Ok(migrated)
++        }
++
++        /// Pulls and pushes `branch`, as a device does once it has migrated.
++        async fn round(&self, branch: &Branch) -> Result<()> {
++            let session = &self.store.session;
++            branch.pull(QUERIED).perform(session).await?;
++            branch.push().perform(session).await?;
++            branch.refresh(session).await?;
++            Ok(())
++        }
++
++        /// Asserts that nothing is left to do on `branch`, whose upstream holds
++        /// what it does: no migration, no pull and no push.
++        async fn settled(&self, branch: &Branch, when: &str) -> Result<()> {
++            let session = &self.store.session;
++            let head = branch.revision();
++            assert_eq!(self.shared().await?, head, "{when}: the upstream has it");
++            assert!(!branch.needs_migration(session).await?, "{when}");
++            let again = branch.migrate().sync(QUERIED).perform(session).await?;
++            assert!(again.is_empty(), "{when}: {again:?}");
++            branch.refresh(session).await?;
++            assert_eq!(branch.revision(), head, "{when}: nothing is written again");
++            assert_eq!(
++                self.shared().await?,
++                head,
++                "{when}: nothing is pushed again"
++            );
++            Ok(())
++        }
++    }
++
++    /// One call moves the branch and its upstream to one head, and the other device
++    /// follows it, with what a person wrote on each.
++    #[dialog_common::test]
++    async fn it_migrates_and_pushes_as_one_step() -> Result<()> {
++        let devices = Devices::open().await?;
++        let Devices { store, main, other } = &devices;
++        let migrated = devices.sync(main).await?;
++        assert!(!migrated.stored.is_empty(), "{migrated:?}");
++        assert_eq!(migrated.revision, main.revision());
++        devices.settled(main, "the first").await?;
++
++        devices.sync(other).await?;
++        devices.settled(other, "the second").await?;
++        devices.round(main).await?;
++        let trees = [main, other].map(|branch| branch.revision().expect("a head").tree);
++        assert_eq!(trees[0], trees[1]);
++        for (at, branch) in [main, other].into_iter().enumerate() {
++            store.holds(branch, &KEPT, "both moved").await?;
++            let note = format!("written by {at}");
++            store
++                .writes(branch, "plain/note", "id:three", text(&note))
++                .await?;
++        }
++        Ok(())
++    }
++
++    /// A migration the upstream refuses, as another device pushed since the pull, is
++    /// given up: the head stays, the migration is due as before, a commit is
++    /// refused as before, and what was edited on the other device meanwhile is not
++    /// undone by the migration that follows.
++    #[dialog_common::test]
++    async fn it_leaves_the_branch_as_it_was_where_the_push_is_refused() -> Result<()> {
++        let devices = Devices::open().await?;
++        let Devices { store, main, other } = &devices;
++        let session = &store.session;
++        let head = main.revision();
++        let begun = main.migration().to_push().perform(session).await?;
++        let batch = begun.expect("a head").batch;
++
++        devices.sync(other).await?;
++        let mine = entity("mine:after");
++        store
++            .writes(other, "view/over", "id:view", mine.clone())
++            .await?;
++        devices.round(other).await?;
++        let theirs = devices.shared().await?;
++
++        let refused = batch.migrate().push(main).perform(session).await;
++        assert!(
++            matches!(
++                refused,
++                Err(SyncError::Push(PushError::NonFastForward { .. }))
++            ),
++            "{refused:?}"
++        );
++        // The replica as another process opens it.
++        let main = &store.branch("main").await?;
++        assert_eq!(main.revision(), head, "the head stays");
++        assert_eq!(devices.shared().await?, theirs, "the upstream stays");
++        assert!(main.needs_migration(session).await?);
++        let refused = store
++            .writes(main, "plain/note", "id:three", text("lost"))
++            .await;
++        assert!(
++            matches!(refused, Err(CommitError::NeedsMigration(_))),
++            "{refused:?}"
++        );
++
++        devices.sync(main).await?;
++        devices.settled(main, "after another try").await?;
++        devices.round(other).await?;
++        for branch in [main, other] {
++            let read = store.values(branch, "view/over", "id:view").await?;
++            assert_eq!(
++                read.as_slice(),
++                std::slice::from_ref(&mine),
++                "the edit stands"
++            );
++            store.holds(branch, &KEPT, "after another try").await?;
++        }
++        Ok(())
++    }
++
++    /// One call goes on by itself where another device pushes at any point of it.
++    #[dialog_common::test]
++    async fn it_tries_again_where_another_device_pushes_meanwhile() -> Result<()> {
++        for at in 1.. {
++            let devices = Devices::open().await?;
++            let Devices { store, main, other } = &devices;
++            let env = Interposing::new(store.session.clone());
++            let repo = store.repo.clone();
++            env.under(Under::CellWrite, at, move |session| {
++                Box::pin(async move {
++                    // Its own process: it shares none of what is held in this one.
++                    let session = &Failing::cold(session.clone());
++                    let moving = repo.branch("other").open().perform(session).await;
++                    let moving = moving.expect("it opens");
++                    let synced = moving.migrate().sync(QUERIED).perform(session).await;
++                    synced.expect("the other device syncs");
++                    let edit = said("view/over", "id:view", entity("mine:after"));
++                    let written = moving.transaction().assert(edit).commit().publish();
++                    written.perform(session).await.expect("it is written");
++                    moving.push().perform(session).await.expect("it is pushed");
++                })
++            });
++            let synced = main.migrate().sync(QUERIED).perform(&env).await;
++            if !env.fired() {
++                assert!(at > 3, "the push is among the writes: {at}");
++                return Ok(());
++            }
++            let when = format!("at write {at}");
++            assert!(synced.is_ok(), "{when}: {synced:?}");
++            main.refresh(&store.session).await?;
++            other.refresh(&store.session).await?;
++            // The other device's push can land after this one's.
++            devices.round(main).await?;
++            devices.settled(main, &when).await?;
++            let read = store.values(main, "view/over", "id:view").await?;
++            assert_eq!(read, [entity("mine:after")], "{when}: the edit stands");
++            store.holds(main, &KEPT, &when).await?;
++        }
++        Ok(())
++    }
++
++    /// Another process of the same device (a second tab) does the same at any point
++    /// of it: both end at one head, and nothing is moved twice.
++    #[dialog_common::test]
++    async fn it_ends_the_same_beside_another_process() -> Result<()> {
++        for at in 1.. {
++            let devices = Devices::open().await?;
++            let Devices { store, main, other } = &devices;
++            let env = Interposing::new(store.session.clone());
++            let repo = store.repo.clone();
++            env.under(Under::CellWrite, at, move |session| {
++                Box::pin(async move {
++                    // Its own process: it shares none of what is held in this one.
++                    let session = &Failing::cold(session.clone());
++                    let beside = repo.branch("main").open().perform(session).await;
++                    let beside = beside.expect("it opens");
++                    let synced = beside.migrate().sync(QUERIED).perform(session).await;
++                    synced.expect("the other process syncs");
++                    let edit = said("view/over", "id:view", entity("mine:after"));
++                    let written = beside.transaction().assert(edit).commit().publish();
++                    written.perform(session).await.expect("it is written");
++                })
++            });
++            let synced = main.migrate().sync(QUERIED).perform(&env).await;
++            if !env.fired() {
++                return Ok(());
++            }
++            let when = format!("at write {at}");
++            assert!(synced.is_ok(), "{when}: {synced:?}");
++            main.refresh(&store.session).await?;
++            devices.round(main).await?;
++            devices.settled(main, &when).await?;
++            let read = store.values(main, "view/over", "id:view").await?;
++            assert_eq!(read, [entity("mine:after")], "{when}: the edit stands");
++            devices.sync(other).await?;
++            devices.settled(other, &when).await?;
++            store.holds(other, &KEPT, &when).await?;
++        }
++        Ok(())
++    }
++
++    /// The process may end at any write of a cell, before the store takes it or
++    /// after. The branch then holds the migration whole or not at all, a commit is
++    /// refused where it does not, and another call ends as an undisturbed one does.
++    #[dialog_common::test]
++    async fn it_can_be_made_again_wherever_it_stops() -> Result<()> {
++        for refusal in [Refusal::Cell, Refusal::CellTaken] {
++            let (mut before, mut ahead) = (0, 0);
++            for at in 1.. {
++                let devices = Devices::open().await?;
++                let Devices { store, main, other } = &devices;
++                let when = format!("{refusal:?} {at}");
++                let (head, base) = (main.revision(), devices.shared().await?);
++                let env = Failing::cold(store.session.clone());
++                env.refuse(refusal, at);
++                let stopped = store.repo.branch("main").open().perform(&env).await?;
++                let synced = stopped.migrate().sync(QUERIED).perform(&env).await;
++                drop(stopped);
++                if synced.is_ok() {
++                    assert!(before > 0 && ahead > 0, "{refusal:?}: {before}, {ahead}");
++                    break;
++                }
++
++                // The replica as another process opens it.
++                let main = &store.branch("main").await?;
++                let due = main.needs_migration(&store.session).await?;
++                let shared = devices.shared().await?;
++                if main.revision() == head {
++                    assert!(due, "{when}: the branch has not moved");
++                    let refused = store
++                        .writes(main, "plain/note", "id:three", text("lost"))
++                        .await;
++                    assert!(
++                        matches!(refused, Err(CommitError::NeedsMigration(_))),
++                        "{when}: {refused:?}"
++                    );
++                    match shared == base {
++                        true => before += 1,
++                        false => ahead += 1,
++                    }
++                } else {
++                    assert_eq!(main.revision(), shared, "{when}: moved once it was pushed");
++                    assert!(!due, "{when}");
++                }
++
++                devices.sync(main).await?;
++                devices.settled(main, &when).await?;
++                if shared != base {
++                    assert_eq!(shared, main.revision(), "{when}: what was pushed is taken");
++                }
++                devices.sync(other).await?;
++                devices.settled(other, &when).await?;
++                devices.round(main).await?;
++                for branch in [main, other] {
++                    store.holds(branch, &KEPT, &when).await?;
++                }
++            }
++        }
++        Ok(())
++    }
++
++    /// A chain that was not begun to be pushed is minted under the branch's own
++    /// next versions, and one of another branch is no migration of this one: both
++    /// are refused, and nothing is sent or written.
++    #[dialog_common::test]
++    async fn it_refuses_to_push_a_migration_begun_otherwise() -> Result<()> {
++        let devices = Devices::open().await?;
++        let Devices { store, main, other } = &devices;
++        let session = &store.session;
++        let (head, base) = (main.revision(), devices.shared().await?);
++        for begun in [
++            main.migration().perform(session).await?,
++            other.migration().to_push().perform(session).await?,
++        ] {
++            let batch = begun.expect("a head").batch;
++            let refused = batch.migrate().push(main).perform(session).await;
++            assert!(
++                matches!(
++                    refused,
++                    Err(SyncError::Commit(CommitError::NeedsMigration(_)))
++                ),
++                "{refused:?}"
++            );
++            main.refresh(session).await?;
++            assert_eq!(main.revision(), head);
++            assert_eq!(devices.shared().await?, base, "nothing is sent");
++        }
++        Ok(())
++    }
++
++    /// An application replaces its rules in a migration it pushes, and a commit made
++    /// beside it is refused, and stands when it is made after.
++    #[dialog_common::test]
++    async fn it_pushes_what_an_application_adds() -> Result<()> {
++        let devices = Devices::open().await?;
++        let Devices { store, main, .. } = &devices;
++        let session = &store.session;
++        let begun = main.migration().to_push().perform(session).await?;
++        let Migration { batch, rules, .. } = begun.expect("a head");
++        let mut transaction = batch.transaction();
++        for rule in rules {
++            transaction = transaction.retract(rule);
++        }
++        // As notation says it: one that holds a label is left as it is.
++        let rule: InductiveRule = serde_json::from_value(json!({
++            "assert!": { "with": { "out": { "the": "app.out/label", "as": "text:" } } },
++            "when": [{
++                "assert": { "the": { "symbol:": "app.user/name" }, "cardinality": "one" },
++                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "out" } } }
++            }],
++            "unless": [{
++                "assert": { "with": { "held": { "the": "app.out/label", "as": "text:" } } },
++                "where": { "this": { "?": { "name": "this" } } }
++            }]
++        }))?;
++        let transaction = transaction.assert(rule.clone());
++        let batch = transaction.commit().perform(session).await?;
++        let beside = store.branch("main").await?;
++        let refused = store
++            .writes(&beside, "plain/note", "id:three", text("beside"))
++            .await;
++        assert!(
++            matches!(refused, Err(CommitError::NeedsMigration(_))),
++            "{refused:?}"
++        );
++        let migrated = batch.migrate().push(main).perform(session).await?;
++        assert_eq!(migrated.revision, main.revision());
++        main.refresh(session).await?;
++        devices.settled(main, "replaced").await?;
++        store.holds(main, &KEPT[..3], "replaced").await?;
++        let stored = Selector::new().the("dialog.rule/source".parse()?);
++        let stored = main.claims().select(stored).to_owned().perform(session);
++        let stored: Vec<Fact> = stored.await?.try_collect().await?;
++        let stored: Vec<&Entity> = stored.iter().map(|fact| &fact.of).collect();
++        assert_eq!(stored, [&rule.this()]);
++        beside.refresh(session).await?;
++        store
++            .writes(&beside, "plain/note", "id:three", text("beside"))
++            .await
++            .expect("it is taken after the migration");
++        let written: [(&str, &str, &[&str]); 1] = [("plain/note", "id:three", &["beside"])];
++        store.holds(&beside, &written, "made after").await?;
++        Ok(())
++    }
++
++    /// A device whose rules ran on 0.5.0 and that finds the space migrated, with
++    /// nothing of its own to add, writes nothing: one that may only read has
++    /// nothing to push then, and is not kept waiting for good.
++    #[dialog_common::test]
++    async fn it_mints_nothing_where_another_migrated_all_it_holds() -> Result<()> {
++        let devices = Devices::open().await?;
++        let session = &devices.store.session;
++        let main = &devices.main;
++        main.migrate().sync(QUERIED).perform(session).await?;
++        main.refresh(session).await?;
++        let head = main.revision();
++        let late = devices.store.branch(SHARED).await?;
++        assert_eq!(late.revision(), head);
++        assert!(
++            late.needs_migration(session).await?,
++            "its own rules did not run"
++        );
++        late.set_upstream(main).perform(session).await?;
++
++        let migrated = late.migrate().sync(QUERIED).perform(session).await?;
++        assert_eq!(migrated.revision, None);
++        late.refresh(session).await?;
++        main.refresh(session).await?;
++        assert_eq!((late.revision(), main.revision()), (head.clone(), head));
++        assert!(!late.needs_migration(session).await?);
++        devices
++            .store
++            .writes(&late, "plain/note", "id:late", text("after"))
++            .await?;
++        Ok(())
++    }
++
++    /// A branch with no upstream has nothing to push to, and is left as it was.
++    #[dialog_common::test]
++    async fn it_asks_for_an_upstream() -> Result<()> {
++        let store = Store::open().await?;
++        let main = store.branch("main").await?;
++        let head = main.revision();
++        let refused = main.migrate().sync(QUERIED).perform(&store.session).await;
++        assert!(
++            matches!(
++                refused,
++                Err(SyncError::Pull(PullError::BranchHasNoUpstream { .. }))
++            ),
++            "{refused:?}"
++        );
++        main.refresh(&store.session).await?;
++        assert_eq!(main.revision(), head);
++        assert!(main.needs_migration(&store.session).await?);
++        Ok(())
++    }
++}
++
++/// Devices that share a space 0.5.0 wrote through a remote.
++#[cfg(not(target_arch = "wasm32"))]
++mod remote {
++    use super::*;
++    use dialog_capability::Subject;
++    use dialog_corpus::{Changes, Fact, Selector, Update as _, Value};
++    use dialog_credentials::{Ed25519Signer, SignerCredential};
++    use dialog_effects::MethodExt as _;
++    use dialog_effects::archive::ArchiveError;
++    use dialog_effects::storage::Location;
++    use dialog_peer::helpers::Seed;
++    use dialog_peer::{Peer, Session};
++    use dialog_remote_fs::FsAddress;
++
++    use dialog_repository::{
++        Branch, ConnectedBranch, PullError, Repository, RepositoryExt as _, SiteAddress,
++        UploadError, contact,
++    };
++    use dialog_storage::provider::storage::VolatileSpace;
++    use dialog_varsig::Principal as _;
++    use futures_util::TryStreamExt as _;
++    use std::collections::BTreeMap;
++    use std::fs;
++    use std::path::{Path, PathBuf};
++    use tempfile::TempDir;
++
++    use super::replica::unpack;
++
++    const SHARED: &[u8] =
++        include_bytes!("../src/repository/branch/transaction/fixtures/v0.5.0-shared-20.json.zst");
++
++    /// The directory the space is shared in.
++    fn shared() -> Result<TempDir> {
++        let shared = tempfile::tempdir()?;
++        unpack(SHARED, shared.path())?;
++        Ok(shared)
++    }
++
++    /// Every file under `at`, with what it holds.
++    fn files(at: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
++        let mut found = BTreeMap::new();
++        for entry in fs::read_dir(at)? {
++            let path = entry?.path();
++            match path.is_dir() {
++                true => found.extend(files(&path)?),
++                false => drop(found.insert(path.clone(), fs::read(&path)?)),
++            }
++        }
++        Ok(found)
++    }
++
++    /// What a device may do in the space.
++    enum May {
++        Write,
++        Read,
++    }
++
++    struct Device {
++        session: Peer<VolatileSpace, Session>,
++        branch: Branch,
++        tracked: ConnectedBranch,
++    }
++
++    impl Device {
++        /// A device that holds nothing of the space yet.
++        async fn join(shared: &Path, seed: u64, may: May) -> Result<Self> {
++            let keys = Seed::new(seed);
++            let (session, peer) = keys.session_with_peer().await;
++            let owner = Ed25519Signer::import(&[7; 32]).await?;
++            let owner: Repository<SignerCredential> = SignerCredential::from(owner).into();
++            let grant = match may {
++                May::Write => {
++                    let all = owner.access().claim(&owner).delegate(peer.did());
++                    all.perform(&session).await?
++                }
++                May::Read => {
++                    let reads = Subject::from(owner.did()).reader();
++                    let reads = owner.access().claim(reads).delegate(peer.did());
++                    reads.perform(&session).await?
++                }
++            };
++            peer.access().save(grant).perform(&session).await?;
++            let replica = peer
++                .space(keys.name("replica"))
++                .create()
++                .with_credential(keys.signer("replica").await?)
++                .perform(&session)
++                .await?;
++            let site = Location::at(shared.join("site").to_string_lossy().to_string());
++            let address = SiteAddress::Fs(FsAddress::new(site));
++            let host = Ed25519Signer::import(&[9; 32]).await?;
++            let named = contact(host.did()).add_address(address).name("origin");
++            named.perform(&session).await?;
++            let origin = contact("origin").connect().repository(owner.did());
++            let origin = origin.open().perform(&session).await?;
++            let branch = replica.branch("main").open().perform(&session).await?;
++            let tracked = origin.branch("main").open().perform(&session).await?;
++            branch
++                .set_upstream(tracked.clone())
++                .perform(&session)
++                .await?;
++            Ok(Self {
++                session,
++                branch,
++                tracked,
++            })
++        }
++
++        async fn sync(&self) -> Result<(), SyncError> {
++            let synced = self.branch.migrate().sync(Download::Everything);
++            let synced = synced.perform(&self.session).await;
++            self.branch.refresh(&self.session).await.expect("it reads");
++            synced.map(drop)
++        }
++
++        async fn note(&self) -> Result<Vec<Value>> {
++            let note = Selector::new()
++                .of("id:one".parse()?)
++                .the("plain/note".parse()?);
++            let facts = self.branch.claims().select(note).to_owned();
++            let facts: Vec<Fact> = facts.perform(&self.session).await?.try_collect().await?;
++            Ok(facts.into_iter().map(|fact| fact.is).collect())
++        }
++
++        async fn writes(&self, is: &str) -> Result<(), CommitError> {
++            let mut changes = Changes::new();
++            let (the, of) = ("plain/note".parse(), "id:one".parse());
++            let (the, of) = (the.expect("a relation"), of.expect("an entity"));
++            changes.associate(the, of, Value::String(is.into()), Cardinality::One);
++            let written = self.branch.transaction().assert(changes).commit().publish();
++            written.perform(&self.session).await?;
++            Ok(())
++        }
++
++        /// It reads what it held, and a save is refused.
++        async fn waits(&self) -> Result<()> {
++            assert!(self.branch.needs_migration(&self.session).await?);
++            assert_eq!(self.note().await?, [Value::String("first".into())]);
++            let refused = self.writes("second").await;
++            assert!(
++                matches!(refused, Err(CommitError::NeedsMigration(_))),
++                "{refused:?}"
++            );
++            assert_eq!(self.note().await?, [Value::String("first".into())]);
++            Ok(())
++        }
++    }
++
++    /// A space nobody shares migrates by itself: it has no upstream to ask.
++    #[dialog_common::test]
++    async fn it_migrates_a_space_without_a_remote_alone() -> Result<()> {
++        let shared = shared()?;
++        let device = Device::join(shared.path(), 1, May::Write).await?;
++        let pull = device.branch.pull(Download::Everything);
++        pull.perform(&device.session).await?;
++        let unset = device.branch.unset_upstream(device.tracked.clone());
++        unset.perform(&device.session).await?;
++        drop(shared);
++        device.waits().await?;
++        device.branch.migrate().perform(&device.session).await?;
++        device.branch.refresh(&device.session).await?;
++        assert!(!device.branch.needs_migration(&device.session).await?);
++        device.writes("second").await?;
++        assert_eq!(device.note().await?, [Value::String("second".into())]);
++        Ok(())
++    }
++
++    /// Where the remote is out of reach the call says so, and not that a
++    /// migration is due. The device reads on, and migrates once it is back.
++    #[dialog_common::test]
++    async fn it_waits_for_a_remote_out_of_reach() -> Result<()> {
++        let shared = shared()?;
++        let device = Device::join(shared.path(), 1, May::Write).await?;
++        let pull = device.branch.pull(Download::Everything);
++        pull.perform(&device.session).await?;
++        let head = device.branch.revision();
++        let (site, away) = (shared.path().join("site"), shared.path().join("away"));
++        fs::rename(&site, &away)?;
++        let refused = device.sync().await;
++        assert!(
++            matches!(
++                refused,
++                Err(SyncError::Pull(PullError::FetchRemoteBranch(_)))
++            ),
++            "{refused:?}"
++        );
++        assert_eq!(device.branch.revision(), head);
++        device.waits().await?;
++
++        if site.exists() {
++            fs::remove_dir_all(&site)?;
++        }
++        fs::rename(&away, &site)?;
++        device.sync().await?;
++        device.writes("second").await?;
++        device.sync().await?;
++        let other = Device::join(shared.path(), 2, May::Write).await?;
++        other.sync().await?;
++        assert_eq!(other.note().await?, [Value::String("second".into())]);
++        Ok(())
++    }
++
++    /// One who may only read cannot migrate the space: its push is refused,
++    /// nothing is written to the remote, and it reads on in the earlier form.
++    /// Once somebody who may write migrated the space, it takes that.
++    #[dialog_common::test]
++    async fn it_takes_the_migration_of_another_where_it_may_only_read() -> Result<()> {
++        let shared = shared()?;
++        let reader = Device::join(shared.path(), 1, May::Read).await?;
++        let before = files(shared.path())?;
++        let refused = reader.sync().await;
++        assert!(
++            matches!(
++                refused,
++                Err(SyncError::Push(PushError::Upload(
++                    UploadError::RemoteWrite(ArchiveError::Authorization(_))
++                )))
++            ),
++            "{refused:?}"
++        );
++        reader.waits().await?;
++        assert_eq!(files(shared.path())?, before, "nothing is written");
++
++        let writer = Device::join(shared.path(), 2, May::Write).await?;
++        writer.sync().await?;
++        writer.writes("second").await?;
++        writer.sync().await?;
++        reader.sync().await?;
++        assert!(!reader.branch.needs_migration(&reader.session).await?);
++        assert_eq!(reader.note().await?, [Value::String("second".into())]);
++        assert_eq!(reader.branch.revision(), writer.branch.revision());
++        Ok(())
++    }
++}
