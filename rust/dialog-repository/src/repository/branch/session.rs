@@ -99,7 +99,7 @@ use crate::rules::source;
 use crate::rules::{
     Before, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
     SaidOver, Selecting, SettledHere, SharedRuleCache, assemble, builtin, builtin_derived,
-    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    builtin_deriving, bypassed_attr, conclusion_attr, derived_relation, derives_attr, derives_keys,
     derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, own_body,
     quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
     transient_attr, warning_attr,
@@ -5275,6 +5275,9 @@ static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 /// The `dialog.rule/warning` attribute, compared on every select.
 static WARNING: LazyLock<CorpusRelation> = LazyLock::new(warning_attr);
 
+/// The `dialog.rule/bypassed` attribute, compared on every select.
+static BYPASSED: LazyLock<CorpusRelation> = LazyLock::new(bypassed_attr);
+
 /// What a report says of `source` when it is a layer that does not read.
 pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
     match source.unread()? {
@@ -5301,6 +5304,7 @@ fn is_report(the: &CorpusRelation) -> bool {
         &SOURCE_INVALID,
         &HELD_NOWHERE,
         &WARNING,
+        &BYPASSED,
         &DORMANT,
     ]
     .iter()
@@ -5356,6 +5360,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
             Some(the) if *the == *HELD_NOWHERE => self.select_held_nowhere(input).await,
             Some(the) if *the == *WARNING => self.select_warning(input).await,
+            Some(the) if *the == *BYPASSED => self.select_bypassed(input).await,
             _ => self.select_dormant(input).await,
         }
     }
@@ -5698,6 +5703,74 @@ impl<'a> QueryEnv<'a> {
         warnings.sort_by_cached_key(|(rule, why)| (rule.clone(), why.to_string()));
         warnings.dedup();
         Ok(warnings)
+    }
+
+    /// `dialog.rule/bypassed` rows: one per record that is stored whole under a
+    /// relation a rule puts together from facts of the record's subject
+    /// ([`DeductiveRule::records`]), of the rule's entity and valued with that
+    /// subject, narrowed by the selector's entity and value. Nothing stored
+    /// under the attribute is read. A branch with no such rule reads its rules
+    /// alone, and the relations of the others are read together.
+    async fn select_bypassed(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let failed = |error: EvaluationError| {
+            DialogCorpusError::Storage(format!("records beside rules: {error}"))
+        };
+        let bodies = self
+            .rule_bodies_held(input.entity())
+            .await
+            .map_err(failed)?;
+        let mut rules: BTreeMap<CorpusRelation, BTreeSet<Entity>> = BTreeMap::new();
+        for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
+            let Some(Hydrated::Deductive(rule)) = rule else {
+                continue;
+            };
+            for the in rule.records() {
+                if let Ok(the) = the.to_string().parse::<CorpusRelation>() {
+                    rules.entry(the).or_default().insert(entity.clone());
+                }
+            }
+        }
+        let input = &input;
+        let each = rules.iter().flat_map(|(the, rules)| {
+            self.sources.iter().map(move |source| {
+                let stored = Selector::new().the(the.clone());
+                let stored = match input.value() {
+                    Some(Value::Entity(of)) => stored.of(of.clone()),
+                    _ => stored,
+                };
+                async move {
+                    let stored = self.select_declared(source, stored).await?;
+                    Ok::<_, DialogCorpusError>((rules, stored))
+                }
+            })
+        });
+        let mut rows: BTreeSet<(Entity, Entity)> = BTreeSet::new();
+        for (rules, stored) in try_join_all(each).await? {
+            let records = stored
+                .iter()
+                .filter(|fact| matches!(&fact.is, Value::Composite(held) if held.is_map()));
+            for record in records {
+                rows.extend(rules.iter().map(|rule| (rule.clone(), record.of.clone())));
+            }
+        }
+        let rows: Vec<Fact> = rows
+            .into_iter()
+            .map(|(rule, of)| Fact {
+                the: BYPASSED.clone(),
+                of: rule,
+                is: Value::Entity(of),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
     }
 
     /// The type of each declaration of `identifier` the primary holds, `None`
