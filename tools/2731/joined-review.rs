@@ -8,7 +8,7 @@ async fn w1_a_device_that_pulls_a_moved_space() -> Result<()> {
     for (rules, packed) in SHARED {
         for cells in [30, 300] {
             for edit in ["nothing", "a note", "a view by its earlier name"] {
-                let device = labelled(packed, false, cells, NAMED.0).await?;
+                let device = labelled(packed, cells).await?;
                 let (branch, env) = (&device.branch, &device.env);
                 let mover = Joined::again_as(device.shared.path(), 88).await?;
                 let then = branch.induction_cell();

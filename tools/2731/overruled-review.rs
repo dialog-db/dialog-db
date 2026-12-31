@@ -84,6 +84,31 @@ impl World {
         Ok(())
     }
 
+    /// Takes back what each cell holds and writes the one that is read again.
+    async fn affirm(&self, at: usize, the: &str) -> Result<()> {
+        let (branch, session) = (self.at(at), &self.two.store.session);
+        let mut changes = Changes::new();
+        for of in [ONE, TWIN] {
+            let cell = Selector::new().of(of.parse()?).the(the.parse()?);
+            let rows = branch.claims().select(cell).perform(session);
+            let rows: Vec<FactView> = rows.await?.try_collect().await?;
+            let mut held = vec![];
+            for row in rows { held.push((row.standing(), row.to_owned()?.is)); }
+            held.sort_by_key(|(standing, _)| *standing);
+            for (_, is) in &held { changes.dissociate(the.parse()?, of.parse()?, is.clone()); }
+            if let Some((_, is)) = held.pop() { changes.associate(the.parse()?, of.parse()?, is, Cardinality::One); }
+        }
+        if self.moved[at] {
+            branch.transaction().assert(changes).commit().publish().perform(session).await?;
+            branch.refresh(session).await?;
+        } else {
+            arrive(branch, session, changes).await?;
+            branch.refresh(session).await?;
+            ran(&self.two.store, branch, &self.two.wrote).await?;
+        }
+        Ok(())
+    }
+
     async fn moves(&mut self, at: usize) -> Result<()> {
         if on("REVIEW_CALL") {
             let session = self.two.store.session.clone();
@@ -154,7 +179,14 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>)> {
         let at = rng.below(devices);
         let moved = world.moved[at];
         let own = |what: &str| text(&format!("{what} {step}"));
-        let (says, puts, takes) = match rng.below(12) {
+        let (says, puts, takes) = match rng.below(if on("REVIEW_AFFIRM") { 15 } else { 12 }) {
+            12..=14 => {
+                let the = if rng.below(3) == 0 { VIEW.0 } else { LABEL };
+                world.trace.push(format!("{step}: device {at} (moved {moved}) saves {the} again as it is"));
+                world.affirm(at, the).await?;
+                world.show("saved again").await?;
+                continue;
+            }
             0 | 1 => {
                 let now = if moved { Value::Entity(alias()?.this()) } else { world.two.was.clone() };
                 ("points the view at X", vec![(VIEW.0, [now, entity("plain:x")])], vec![])
@@ -262,6 +294,50 @@ async fn o2_the_same_value_saved_again() -> Result<()> {
                 println!("O2 {way:?} saved on {} the other {edit}: {a:?} {b:?}", if saver_moved { "0.6" } else { "0.5" });
             }
         }
+    }
+    Ok(())
+}
+
+/// `o3`: one device moves, the other then changes what the rule reads and saves
+/// the label it had again, in one commit or by plainly writing it. `o4`: a device
+/// that has moved labels it later than one that has not. Neither has an odds.
+#[dialog_common::test]
+async fn o3_small() -> Result<()> {
+    for how in ["take back and write", "write", "a new text"] {
+        let mut world = World::open(2).await?;
+        // The copy is newer than what the other saves meanwhile.
+        for turn in 0..4 { let is = text(&format!("note {turn}")); world.change(0, vec![("plain/note", [is.clone(), is])], vec![]).await?; }
+        world.moves(0).await?;
+        let mine = entity("mine:1");
+        world.change(1, vec![(VIEW.0, [mine.clone(), mine])], vec![]).await?;
+        match how {
+            "write" => world.change(1, vec![(LABEL, [text("hand"), text("hand")])], vec![]).await?,
+            "a new text" => world.change(1, vec![(LABEL, [text("new"), text("new")])], vec![]).await?,
+            _ => world.affirm(1, LABEL).await?,
+        }
+        let before = shown(&world.two, world.at(1)).await?;
+        for _ in 0..3 { for at in [1, 0] { world.sync(at).await?; } }
+        println!("O3 {how}: before {before:?}, after {:?}", shown(&world.two, world.at(1)).await?);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn o4_small() -> Result<()> {
+    for later in ["the label", "the text", "the view"] {
+        let mut world = World::open(2).await?;
+        world.moves(1).await?;
+        world.change(0, vec![(LABEL, [text("older"), text("older")])], vec![]).await?;
+        for turn in 0..1 {
+            let is = text(&format!("later {turn}"));
+            match later {
+                "the label" => world.change(1, vec![(LABEL, [is.clone(), is])], vec![]).await?,
+                "the text" => world.change(1, vec![(TEXT, [is.clone(), is])], vec![]).await?,
+                _ => { let is = entity(&format!("mine:{turn}")); world.change(1, vec![(VIEW.0, [is.clone(), is])], vec![]).await? }
+            }
+        }
+        for _ in 0..3 { for at in [0, 1] { world.sync(at).await?; } }
+        println!("O4 later {later}: {:?}", shown(&world.two, world.at(1)).await?);
     }
     Ok(())
 }

@@ -14,3 +14,13 @@ goes to `rust/dialog-repository/src/repository/branch/migrate_once_tests/overrul
 - `joined::review::w1`: what a device waits for that held the space on 0.5 and pulls what another one moved.
 
 `compare.py` sorts the outputs of `o1` and names a folder of the reviewer's container.
+
+## At bfa802a67
+
+The two programs are now those of this head; the ones that fit d4ecd3842 are in this branch's history.
+`hooks-bfa802a67.patch` goes on bfa802a67. It adds two settings beside `REVIEW_OFF=1`: `REVIEW_CURE=1` takes the age of a
+row as the newest over all its claims, and `REVIEW_NONE=1` takes what a device had not sent as unknown.
+
+- `o3` (`REVIEW_CALL=1`): a label saved again loses to the rule's. `REVIEW_CURE=1` shows it right.
+- `o4` (`REVIEW_CALL=1`): an older label is read over a later label, text or view of a device that has moved.
+- `o1` ran seeds 3000 to 3499. `REVIEW_AFFIRM=1` adds a step that takes a value back and writes it again.

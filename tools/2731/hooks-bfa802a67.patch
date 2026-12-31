@@ -1,0 +1,117 @@
+diff --git a/rust/dialog-repository/src/repository/branch/migrate/carried.rs b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+index 2f7f5e5ee1..10c7dafcfa 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate/carried.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
+@@ -329,7 +329,7 @@ pub(super) fn carried_in(records: &[Came], names: &Names) -> Carried {
+                 let cell = (claim.the.clone(), claim.of.clone());
+                 withdrawn.entry(cell).or_default().push(claim);
+             }
+-            Record::Assert(_) => written.push((claim, *again && ours.contains(version))),
++            Record::Assert(_) => written.push((claim, *again && ours.contains(version) && !std::env::var_os("REVIEW_OFF").is_some())),
+         }
+     }
+     let mut carried = Carried::default();
+@@ -494,6 +494,8 @@ pub(in crate::repository::branch) async fn unsent(
+     let Some(own) = merged else {
+         return Ok(Some(Vec::new()));
+     };
++    if std::env::var_os("REVIEW_OFF").is_some() { return Ok(Some(Vec::new())); }
++    if std::env::var_os("REVIEW_NONE").is_some() { return Ok(None); }
+     let subject = branch.subject();
+     let root = tip.tree.hash();
+     let history = TreeHistory::from_root(subject, root, store).with_record_cache(branch.records());
+diff --git a/rust/dialog-repository/src/repository/branch/migrate/overruled.rs b/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
+index f64aac3fca..81fa3a1844 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
+@@ -96,6 +96,15 @@ impl Ages {
+         Some(aged.since)
+     }
+ 
++    /// The newest of its claims, each at the age it stands for.
++    fn of_all(&self, fact: &Fact, versions: &[dialog_corpus::history::Version]) -> Option<Age> {
++        if let Some(own) = self.of(fact, None) { return Some(own); }
++        versions.iter().filter_map(|version| {
++            let age = standing(from_ref(version))?;
++            Some(self.of(fact, Some(age)).unwrap_or(age))
++        }).max()
++    }
++
+     /// The relations that hold a fact which is read at another age than its own.
+     fn relations(&self) -> BTreeSet<Relation> {
+         self.0.keys().map(|(the, _)| the.clone()).collect()
+@@ -106,6 +115,13 @@ impl Ages {
+         let Ok(fact) = row.to_owned() else {
+             return row;
+         };
++        if std::env::var_os("REVIEW_CURE").is_some() {
++            let versions: Vec<_> = row.versions().copied().collect();
++            return match self.of_all(&fact, &versions) {
++                Some(since) if Some(since) != row.standing() => row.standing_at(fact, since),
++                _ => row,
++            };
++        }
+         match self.of(&fact, row.standing()) {
+             Some(since) => row.standing_at(fact, since),
+             None => row,
+@@ -175,6 +191,10 @@ impl<'a> Moves<'a> {
+         named: impl Future<Output = BTreeSet<Relation>>,
+         env: &Env,
+     ) -> Result<Beside<'a>, CommitError> {
++        if std::env::var_os("REVIEW_OFF").is_some() {
++            named.await;
++            return Ok(Beside { moves: self, moved: BTreeSet::new(), reads: None, whole: BTreeSet::new(), stored: Stored::new() });
++        }
+         let mut moved = BTreeSet::new();
+         match self.unsent {
+             Some(unsent) => {
+@@ -384,6 +404,7 @@ pub(super) async fn overrule<Env: MigrateEnv>(
+     mut done: BTreeSet<Told>,
+     env: &Env,
+ ) -> Result<Vec<Fact>, CommitError> {
++    if std::env::var_os("REVIEW_OFF").is_some() { return Ok(again); }
+     done.extend(again.iter().map(told));
+     let mut moved = beside.moved.clone();
+     let own = ages.0.iter();
+@@ -447,7 +468,14 @@ pub(super) async fn overrule<Env: MigrateEnv>(
+         }
+         moved = more.iter().map(|(fact, _)| fact.the.clone()).collect();
+         for (fact, age) in more {
+-            let since = ages.of(&fact, Some(age)).unwrap_or(age);
++            let mut since = ages.of(&fact, Some(age)).unwrap_or(age);
++            if std::env::var_os("REVIEW_CURE").is_some() {
++                let cell = (fact.the.clone(), fact.of.clone());
++                let all = held(view, &cell, env).await?;
++                if let Some((_, versions)) = all.iter().find(|(is, _)| *is == fact.is) {
++                    since = ages.of_all(&fact, versions).unwrap_or(since);
++                }
++            }
+             ages.date(&fact, since);
+             again.push(fact);
+         }
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+index 2dcd5f045d..807e48feff 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+@@ -25,6 +25,8 @@ use crate::helpers::{Counting, Failing, Fault, Order, connect};
+ use crate::repository::branch::cold_lookup_tests::replica_of;
+ use crate::{SiteAddress, TransactionBatch, TreeReference};
+ 
++mod review;
++
+ const SHARED: [(usize, &[u8]); 2] = [
+     (
+         20,
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs
+index 575844e7e9..44253ac656 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/overruled.rs
+@@ -7,6 +7,8 @@ use dialog_query::attribute::declaration::Declaration;
+ use super::carried::{MEETINGS, PAGE, Two, VIEW, Way, converts, ran};
+ use super::*;
+ 
++mod review;
++
+ pub(super) const LABEL: &str = "app.shown/label";
+ pub(super) const TEXT: &str = "app.shown/text";
+ 
