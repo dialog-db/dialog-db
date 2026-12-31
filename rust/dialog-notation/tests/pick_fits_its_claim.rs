@@ -558,6 +558,11 @@ async fn it_takes_a_pick_of_what_fits() -> Result<()> {
             "-2.9",
         ),
         (
+            "(rule (deduce (?x :o/whole (max ?n))) (?x :k/part* ?p) (?p math-round ?n))",
+            ":o/whole",
+            "3",
+        ),
+        (
             "(rule (deduce (?x :o/sum {:least (min ?n) :size ?s})) (?x :k/number* ?n) (?x :k/size ?s))",
             ":o/sum",
             "{:least 3 :size 300}",
