@@ -1,0 +1,693 @@
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index c5a9bb8e..4f01f5cc 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -309,6 +309,20 @@ impl<'a> BranchReference<'a> {
+         Ok(())
+     }
+ 
++    /// Whether the branch has to be moved and its server asked first, as
++    /// [`migrate_once`](Self::migrate_once) does. A worker that starts asks
++    /// this, so that it doesn't wait for a server.
++    pub async fn moves_with_server<Env>(&self, env: &Env) -> Result<bool, ReactorError>
++    where
++        Env: LoadProvider + BranchOpenProvider + MoveProvider,
++    {
++        let session = self.acquire(env).await?;
++        let state = &session.state;
++        Ok(tonk_account::peer::upstream(&state.branch).is_some()
++            && !state.moves_alone()
++            && moving::is_shut(&state.branch, env).await?)
++    }
++
+     async fn catch_up_and_move<Env>(
+         &self,
+         state: &Arc<BranchState>,
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index 370bcb4a..5d0f4033 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -457,7 +457,9 @@ impl<'a> Shipped<'a> {
+ ///
+ /// A branch with no upstream has nobody to agree with. Nor has one this
+ /// device's access to was revoked: nothing it holds can reach another, and
+-/// waiting would keep the space shut for ever. Everything else is waited for
++/// waiting would keep the space shut for ever. Nor has one whose account's
++/// email was never confirmed: its server never took anything of it, and it is
++/// confirmed from inside tonk. Everything else is waited for
+ /// ([`ReactorError::Waits`]): a server that doesn't answer, and one that has
+ /// no proof for this device, since the proof may still come. Waiting is not
+ /// enough where a later release moved the space there: that takes an update
+@@ -486,11 +488,15 @@ pub(crate) fn waits(branch: &Branch, error: ReactorError) -> Result<(), ReactorE
+         return Err(newer.error(branch));
+     }
+     let refusal = crate::refusal::authorization_reason(&error);
+-    if matches!(refusal, Some(AuthorizeError::Revoked { .. })) {
+-        dialog_common::log!(
+-            "'{}' moves by itself: this device's access was revoked ({error})",
+-            branch.name()
+-        );
++    let alone = match refusal {
++        Some(AuthorizeError::Revoked { .. }) => Some("this device's access was revoked"),
++        Some(refusal) if tonk_account::customer::awaits_activation(refusal) => {
++            Some("its account was never confirmed")
++        }
++        _ => None,
++    };
++    if let Some(why) = alone {
++        dialog_common::log!("'{}' moves by itself: {why} ({error})", branch.name());
+         return Ok(());
+     }
+     Err(ReactorError::Waits {
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 23c9f20d..1daee3a1 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -13,7 +13,7 @@ use std::{fs, io};
+ use anyhow::{Context as _, Result};
+ use base58::ToBase58 as _;
+ use dialog_capability::Subject;
+-use dialog_capability::access::AuthorizeError;
++use dialog_capability::access::{AuthorizeError, Recourse};
+ use dialog_capability::identity::{Fields, READS_UP_TO};
+ use dialog_corpus::{Cardinality, Fact, Relation, Selector, Statement, Update, Value};
+ use dialog_effects::authority::Attest;
+@@ -22,13 +22,15 @@ use dialog_peer::helpers::{test_grant, test_state, test_system};
+ use dialog_peer::{OpenCredential, Peer, Session};
+ use dialog_reactor::trial::Converting;
+ use dialog_reactor::{
+-    BranchOpenProvider, LoadProvider, MoveProvider, Reactor, ReactorError, RepositoryState,
++    BranchOpenProvider, LoadProvider, MoveProvider, Reactor, ReactorError, Report, RepositoryState,
+     SettleProvider, Waiting, installs,
+ };
+ use dialog_remote_ucan::UcanAddress;
+ use dialog_remote_ucan::helpers::UcanServer;
+ use dialog_repository::helpers::{Counting, Failing, Order};
+-use dialog_repository::{Branch, Download, Repository, RepositoryExt as _, SiteAddress};
++use dialog_repository::{
++    Branch, ConnectedBranch, Download, PushError, Repository, RepositoryExt as _, SiteAddress,
++};
+ use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+ use dialog_varsig::Principal as _;
+ use futures_util::TryStreamExt as _;
+@@ -73,6 +75,26 @@ fn text(the: &str, of: &str, is: &str) -> Result<Raw> {
+     }))
+ }
+ 
++/// A server that answers every request with `reason`.
++async fn refusing(reason: &AuthorizeError) -> Result<String> {
++    let body = serde_json::to_string(reason)?;
++    let service = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
++    let endpoint = format!("http://{}", service.local_addr()?);
++    tokio::spawn(async move {
++        while let Ok((mut asked, _)) = service.accept().await {
++            let mut request = vec![0; 1 << 16];
++            let _ = asked.read(&mut request).await;
++            let length = body.len();
++            let answer = format!(
++                "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\n\
++                 content-length: {length}\r\nconnection: close\r\n\r\n{body}"
++            );
++            let _ = asked.write_all(answer.as_bytes()).await;
++        }
++    });
++    Ok(endpoint)
++}
++
+ struct Garden {
+     peer: Peer<NativeSpace>,
+     session: Peer<NativeSpace, Session>,
+@@ -80,6 +102,16 @@ struct Garden {
+ }
+ 
+ impl Garden {
++    /// What moving `main` comes to where its server answers every request
++    /// with `reason`.
++    async fn refused_with(&self, reason: &AuthorizeError) -> Result<Option<Report>, ReactorError> {
++        let endpoint = refusing(reason).await.expect("a server that refuses");
++        self.serve("main", &endpoint).await.expect("it is served");
++        let reactor = self.reactor().await.expect("a reactor");
++        let opened = reactor.repository("garden").branch("main");
++        opened.migrate_once(&self.session).await
++    }
++
+     async fn open() -> Result<Self> {
+         Self::of(GARDEN).await
+     }
+@@ -173,12 +205,27 @@ impl Garden {
+     /// Have the branch `name` synced with `main` of a service at `endpoint`.
+     async fn serve(&self, name: &str, endpoint: &str) -> Result<Branch> {
+         let main = self.branch(name).await?;
++        let upstream = self.served_at(endpoint).await?;
++        main.set_upstream(upstream).perform(&self.session).await?;
++        Ok(main)
++    }
++
++    /// Have the branch `name` synced with the service at `endpoint` and no
++    /// longer with the one at `before`, as where one server answers otherwise
++    /// than before.
++    async fn serve_instead(&self, name: &str, before: &str, endpoint: &str) -> Result<Branch> {
++        let main = self.branch(name).await?;
++        let left = self.served_at(before).await?;
++        main.unset_upstream(left).perform(&self.session).await?;
++        self.serve(name, endpoint).await
++    }
++
++    /// `main` of the service at `endpoint`.
++    async fn served_at(&self, endpoint: &str) -> Result<ConnectedBranch> {
+         let address = SiteAddress::Ucan(UcanAddress::new(endpoint));
+         let subject = self.peer.did();
+         let replica = tonk_account::peer::connect(address, subject, &self.session).await?;
+-        let upstream = replica.branch("main").open().perform(&self.session).await?;
+-        main.set_upstream(upstream).perform(&self.session).await?;
+-        Ok(main)
++        Ok(replica.branch("main").open().perform(&self.session).await?)
+     }
+ 
+     async fn branch(&self, name: &str) -> Result<Branch> {
+@@ -576,6 +623,125 @@ async fn it_moves_without_its_server_when_a_person_says_so() -> Result<()> {
+     Ok(())
+ }
+ 
++/// What a person wrote on the earlier release and had not sent waits with the
++/// space while its server is away, and is there once it was moved, for the
++/// others too, beside what another device moved and sent meanwhile.
++#[tokio::test]
++async fn it_keeps_what_was_not_sent_before_the_update() -> Result<()> {
++    let names = "xyz.pets.pet/name";
++    let garden = Garden::open().await?;
++    // The released tonk wrote the last pet, which no other device has.
++    let written = garden.branch("main").await?;
++    let head = written.revision();
++    let before = garden.branch(BEFORE).await?;
++    let sent = garden.facts(&before, names).await?;
++    let unsent = garden.facts(&written, names).await?;
++    let unsent: BTreeSet<_> = unsent.difference(&sent).cloned().collect();
++    assert_eq!(unsent.len(), 1, "{unsent:?}");
++
++    let server = UcanServer::start(1 << 24).await?;
++    let reactor = garden.reactor().await?;
++    let opened = |name: &'static str| reactor.repository("garden").branch(name);
++    let reset = before.revision().context("a head")?;
++    let other = garden.branch("other").await?;
++    other.reset(reset).perform(&garden.session).await?;
++    opened("other").migrate_once(&garden.session).await?;
++    let other = garden.serve("other", &server.endpoint).await?;
++    other.push().perform(&garden.session).await?;
++
++    let nowhere = "http://127.0.0.1:9";
++    garden.serve("main", nowhere).await?;
++    let away = opened("main").migrate_once(&garden.session).await;
++    assert!(
++        matches!(away, Err(ReactorError::Waits { refused: false, .. })),
++        "{away:?}"
++    );
++    assert_eq!(garden.branch("main").await?.revision(), head);
++
++    garden
++        .serve_instead("main", nowhere, &server.endpoint)
++        .await?;
++    let again = garden.reactor().await?;
++    let again = again.repository("garden").branch("main");
++    again.migrate_once(&garden.session).await?;
++    let main = garden.branch("main").await?;
++    assert!(!main.needs_migration(&garden.session).await?);
++    assert!(garden.facts(&main, names).await?.is_superset(&unsent));
++    main.push().perform(&garden.session).await?;
++    other
++        .pull(Download::Everything)
++        .perform(&garden.session)
++        .await?;
++    let everywhere = garden.facts(&other, names).await?;
++    assert!(everywhere.is_superset(&unsent), "{everywhere:?}");
++    assert!(everywhere.is_superset(&sent), "{everywhere:?}");
++    Ok(())
++}
++
++/// An account confirmed right after its server said that it wasn't: the
++/// branch has moved by itself, and another device may have sent a head of its
++/// own by then. The first push does not write over it. It is taken in by a
++/// pull, and both have everything.
++#[tokio::test]
++async fn it_joins_what_was_sent_once_its_account_was_activated() -> Result<()> {
++    let names = "xyz.pets.pet/name";
++    let garden = Garden::open().await?;
++    let reason = AuthorizeError::Declined {
++        recourse: Recourse::Retry,
++        reason: "the subject's own registration awaits email activation".to_owned(),
++    };
++    let refuses = refusing(&reason).await?;
++    garden.serve("main", &refuses).await?;
++    let reactor = garden.reactor().await?;
++    let moved = reactor.repository("garden").branch("main");
++    assert!(moved.migrate_once(&garden.session).await?.is_some());
++
++    let server = UcanServer::start(1 << 24).await?;
++    let opened = || reactor.repository("garden").branch("other");
++    let before = garden.branch(BEFORE).await?.revision().context("a head")?;
++    let other = garden.branch("other").await?;
++    other.reset(before).perform(&garden.session).await?;
++    let saved = opened()
++        .transaction()
++        .assert(text(names, "id:second", "Second")?);
++    saved.commit().perform(&garden.session).await?;
++    let other = garden.serve("other", &server.endpoint).await?;
++    other.push().perform(&garden.session).await?;
++    let theirs = garden.facts(&other, names).await?;
++
++    let main = garden
++        .serve_instead("main", &refuses, &server.endpoint)
++        .await?;
++    let own = garden.facts(&main, names).await?;
++    let pushed = main.push().perform(&garden.session).await;
++    assert!(
++        matches!(pushed, Err(PushError::NonFastForward { .. })),
++        "{pushed:?}"
++    );
++    other
++        .pull(Download::Everything)
++        .perform(&garden.session)
++        .await?;
++    assert_eq!(
++        garden.facts(&other, names).await?,
++        theirs,
++        "not written over"
++    );
++
++    main.pull(Download::Everything)
++        .perform(&garden.session)
++        .await?;
++    main.push().perform(&garden.session).await?;
++    other
++        .pull(Download::Everything)
++        .perform(&garden.session)
++        .await?;
++    let all: BTreeSet<_> = own.union(&theirs).cloned().collect();
++    assert_eq!(garden.facts(&main, names).await?, all);
++    assert_eq!(garden.facts(&other, names).await?, all);
++    Ok(())
++}
++
+ /// A server that says this device's access was revoked has nothing to wait
+ /// for: the space moves with what is on the device.
+ #[tokio::test]
+@@ -586,26 +752,37 @@ async fn it_moves_by_itself_once_its_access_is_revoked() -> Result<()> {
+         certificate: None,
+         revocation: None,
+     };
+-    let body = serde_json::to_string(&reason)?;
+-    let service = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+-    let endpoint = format!("http://{}", service.local_addr()?);
+-    tokio::spawn(async move {
+-        while let Ok((mut asked, _)) = service.accept().await {
+-            let mut request = vec![0; 1 << 16];
+-            let _ = asked.read(&mut request).await;
+-            let length = body.len();
+-            let answer = format!(
+-                "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\n\
+-                 content-length: {length}\r\nconnection: close\r\n\r\n{body}"
+-            );
+-            let _ = asked.write_all(answer.as_bytes()).await;
+-        }
+-    });
+-    garden.serve("main", &endpoint).await?;
++    let opened = garden.refused_with(&reason).await?;
++    assert!(opened.is_some());
++    Ok(())
++}
+ 
+-    let reactor = garden.reactor().await?;
+-    let opened = reactor.repository("garden").branch("main");
+-    assert!(opened.migrate_once(&garden.session).await?.is_some());
++/// Nor has one whose account's email was never confirmed: its server took
++/// nothing of it, and the email is confirmed from inside tonk. A refusal that
++/// passes for another reason is waited for.
++#[tokio::test]
++async fn it_moves_by_itself_while_its_account_awaits_activation() -> Result<()> {
++    let refused = |who: &str| AuthorizeError::Declined {
++        recourse: Recourse::Retry,
++        reason: who.to_owned(),
++    };
++    for who in [
++        "the subject's own registration",
++        "the provider of did:key:z",
++    ] {
++        let garden = Garden::open().await?;
++        let reason = refused(&format!("{who} awaits email activation"));
++        assert!(garden.refused_with(&reason).await?.is_some(), "{who}");
++    }
++    let garden = Garden::open().await?;
++    let before = garden.branch("main").await?.revision();
++    let reason = refused("the subscription for did:key:z is suspended: a bill");
++    let waits = garden.refused_with(&reason).await;
++    assert!(
++        matches!(waits, Err(ReactorError::Waits { refused: true, .. })),
++        "{waits:?}"
++    );
++    assert_eq!(garden.branch("main").await?.revision(), before);
+     Ok(())
+ }
+ 
+diff --git a/rust/tonk-account/src/customer.rs b/rust/tonk-account/src/customer.rs
+index 8d2d19fb..bb83b7bd 100644
+--- a/rust/tonk-account/src/customer.rs
++++ b/rust/tonk-account/src/customer.rs
+@@ -8,6 +8,7 @@
+ //! and the argument shape from the same types, so the wire format has one
+ //! definition.
+ 
++use dialog_capability::access::{AuthorizeError, Recourse};
+ use dialog_capability::{Attenuate, Attenuation, Effect, Subject};
+ use dialog_varsig::Did;
+ use ipld_core::cid::Cid;
+@@ -359,6 +360,18 @@ impl CustomerStatus {
+     }
+ }
+ 
++/// Whether the access service refused because the account's email was never
++/// confirmed. It has served nothing of that account until then, and stored
++/// nothing for it. Only the reason tells this from a refusal that passes for
++/// another cause.
++pub fn awaits_activation(refusal: &AuthorizeError) -> bool {
++    matches!(
++        refusal,
++        AuthorizeError::Declined { recourse: Recourse::Retry, reason }
++            if reason.contains("awaits email activation")
++    )
++}
++
+ /// The successful answer to a registration invocation.
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct Receipt {
+diff --git a/rust/tonk-host/src/waits.rs b/rust/tonk-host/src/waits.rs
+index eb2c023f..f9499123 100644
+--- a/rust/tonk-host/src/waits.rs
++++ b/rust/tonk-host/src/waits.rs
+@@ -44,6 +44,27 @@ pub const NO_ACCESS: Waits = Waits {
+     choices: &[("Try again", None), (ALONE, Some(Move::Alone))],
+ };
+ 
++/// [`NO_SERVER`] of an account, which holds the person's spaces and settings:
++/// the hub and the settings wait for it.
++pub const ACCOUNT_NO_SERVER: Waits = Waits {
++    icon: "plug",
++    title: "Tonk has to connect once to finish an update",
++    message: "Nothing is lost: your account and your spaces are on this device, with the changes \
++              you have not sent yet. It goes on by itself once you are connected.",
++    choices: NO_SERVER.choices,
++};
++
++/// [`NO_ACCESS`] of an account.
++pub const ACCOUNT_NO_ACCESS: Waits = Waits {
++    icon: "lock",
++    title: "Tonk has to connect once to finish an update",
++    message: "Nothing is lost: your account and your spaces are on this device, with the changes \
++              you have not sent yet. The server does not let this device read your account now. \
++              You can also update without the server: what you changed on other devices meanwhile \
++              is added once there is access.",
++    choices: NO_ACCESS.choices,
++};
++
+ /// This build is a trial, which moves only what a person asks it to.
+ pub const EARLIER_RELEASE: Waits = Waits {
+     icon: "box-archive",
+@@ -89,3 +110,32 @@ pub fn of(control: &str) -> Option<&'static Waits> {
+         _ => None,
+     }
+ }
++
++/// The same for a stream of the profile, whose content is the account's.
++pub fn of_account(control: &str) -> Option<&'static Waits> {
++    match control {
++        "waits-for-connection" => Some(&ACCOUNT_NO_SERVER),
++        "waits-for-access" => Some(&ACCOUNT_NO_ACCESS),
++        control => of(control),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The hub is no space, so what is said there names none, and it offers
++    /// the same.
++    #[dialog_common::test]
++    fn it_names_the_account_where_the_profile_waits() {
++        for control in ["waits-for-connection", "waits-for-access"] {
++            let (space, account) = (of(control).unwrap(), of_account(control).unwrap());
++            assert!(space.title.contains("This space"));
++            assert!(!account.title.contains("space") && !account.message.contains("This space"));
++            assert_eq!(account.choices.len(), space.choices.len());
++        }
++        let held = of_account("earlier-release").unwrap();
++        assert_eq!(held.title, EARLIER_RELEASE.title);
++        assert!(of_account("pending").is_none());
++    }
++}
+diff --git a/rust/tonk-identity/src/custody.rs b/rust/tonk-identity/src/custody.rs
+index b22a8dba..6b7a2ed0 100644
+--- a/rust/tonk-identity/src/custody.rs
++++ b/rust/tonk-identity/src/custody.rs
+@@ -380,13 +380,10 @@ impl CustodyDenial {
+     /// and the reason distinguishes the two refusals that do not clear
+     /// on their own. Everything else is kept whole.
+     pub fn of(reason: &dialog_capability::access::AuthorizeError) -> Self {
+-        use dialog_capability::access::{AuthorizeError, Recourse};
++        use dialog_capability::access::AuthorizeError;
+ 
+         match reason {
+-            AuthorizeError::Declined {
+-                recourse: Recourse::Retry,
+-                reason,
+-            } if reason.contains("awaits email activation") => Self::AwaitingActivation,
++            reason if tonk_account::customer::awaits_activation(reason) => Self::AwaitingActivation,
+             AuthorizeError::Declined { reason, .. } if reason.contains("is suspended") => {
+                 Self::Suspended(reason.clone())
+             }
+diff --git a/rust/tonk-portal/src/site.rs b/rust/tonk-portal/src/site.rs
+index 28757754..b7c16d4e 100644
+--- a/rust/tonk-portal/src/site.rs
++++ b/rust/tonk-portal/src/site.rs
+@@ -502,6 +502,11 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+         reset.forget();
+ 
+         let (host_for_notice, slot_for_notice) = (host.clone(), slot.clone());
++        let of_profile = with.parse::<Location>().is_ok_and(|with| with.profile());
++        let waited_for = match of_profile {
++            true => waits::of_account,
++            false => waits::of,
++        };
+         let notice: Closure<dyn FnMut(JsValue, JsValue)> =
+             Closure::wrap(Box::new(move |payload: JsValue, _opts: JsValue| {
+                 let control = js_sys::Reflect::get(&payload, &"control".into()).ok();
+@@ -510,7 +515,7 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Rc<RefCell<Optio
+                     Some("pending") => heal_claim(&host_for_notice),
+                     control => {
+                         let _ = host_for_notice.set_attribute(MOVING_ATTR, "");
+-                        match control.and_then(waits::of) {
++                        match control.and_then(waited_for) {
+                             Some(waits) => {
+                                 let (host, cell) = (host_for_notice.clone(), cell.clone());
+                                 let slot = slot_for_notice.clone();
+diff --git a/rust/tonk-ui/assets/service_worker.js b/rust/tonk-ui/assets/service_worker.js
+index 8ba5cfd0..8b76bc6d 100644
+--- a/rust/tonk-ui/assets/service_worker.js
++++ b/rust/tonk-ui/assets/service_worker.js
+@@ -1817,11 +1817,12 @@ self.onfetch = event => {
+     if (workerHealth.state === "failed") {
+         if (event.request.mode === "navigate" && !path.startsWith("/api/")
+             && path !== "/doctor" && path !== "/doctor/") {
+-            // Kick a background re-initialization (the holdoff inside
+-            // activateWorker paces it) so "Try again" can actually
+-            // succeed once the cause has healed.
+-            activateWorker().catch(() => {});
+-            event.respondWith(failurePage());
++            // Try to initialize again (the holdoff inside activateWorker
++            // paces it) and answer with what came of it: "Try again" is a
++            // reload, and has to open the page once the cause has healed.
++            event.respondWith(
++                activateWorker().then(() => routeFetch(event, path), () => failurePage()),
++            );
+             return;
+         }
+         if (path.startsWith("/api/")) {
+diff --git a/rust/tonk-worker/src/router/account_state.rs b/rust/tonk-worker/src/router/account_state.rs
+index cef115a1..cb98ca83 100644
+--- a/rust/tonk-worker/src/router/account_state.rs
++++ b/rust/tonk-worker/src/router/account_state.rs
+@@ -663,13 +663,31 @@ async fn retract_library_before_first_contact(tonk: &TonkState) {
+ /// release does not match and shows its model missing. Nothing to move is
+ /// one root read; a failure is logged by the gate and the sweep goes on.
+ async fn migrate_adopted_profile_head(tonk: &TonkState) {
+-    let _ = super::query::migrate_while_opening(
+-        tonk,
+-        tonk.reactor
+-            .profile_repository()
+-            .branch(&tonk.active_branch),
+-    )
+-    .await;
++    // Logged where it fails, and tried again by the next sweep.
++    let _ = move_account(tonk).await;
++}
++
++/// Move the profile's branch where an earlier release left it, pulled first.
++/// A page that asks for the same is waited for.
++async fn move_account(tonk: &TonkState) -> Result<(), dialog_reactor::ReactorError> {
++    let profile = tonk.reactor.profile_repository();
++    let branch = profile.branch(&tonk.active_branch);
++    // The pull went by the handle, so the reactor doesn't know that the
++    // server answers again: a move that waited for it is due now.
++    if let Ok(session) = branch.acquire(&tonk.operator).await {
++        session.state.retry_migration();
++    }
++    super::query::migrate_while_opening(tonk, branch).await
++}
++
++/// Move the account where that waits for its server, and nothing otherwise. A
++/// failure is logged by the gate, and what was asked for goes on without it.
++pub(crate) async fn move_waiting_account(tonk: &TonkState) {
++    let profile = tonk.reactor.profile_repository();
++    let branch = profile.branch(&tonk.active_branch);
++    if let Ok(true) = branch.moves_with_server(&tonk.operator).await {
++        let _ = move_account(tonk).await;
++    }
+ }
+ 
+ async fn hydrate_untrusted(tonk: &TonkState) -> Result<(), TonkWorkerError> {
+@@ -1146,6 +1164,12 @@ async fn sync_ready(tonk: &TonkState, _key: &str, publish: Publish) -> Result<()
+     account_may_sync(tonk)
+         .await
+         .map_err(|error| error.to_string())?;
++    // What an earlier release left is moved before this pull, not beside it:
++    // a page that opens asks for the move too, and a pull that brings the
++    // earlier head to a branch just moved has all of it moved again.
++    if let Err(error @ dialog_reactor::ReactorError::Waits { .. }) = move_account(tonk).await {
++        return Err(format!("account pull failed: {error}"));
++    }
+     // Adopt the upstream head and materialize the OPERATIONAL regions.
+     //
+     // `Download::Everything` walked every block the revision references,
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 4e3e556b..4239c33a 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -6384,9 +6384,28 @@ pub async fn bootstrap_profile(tonk: &TonkState) -> Result<(), RepositoryError>
+     // state (which every read also goes through) advances on this
+     // commit — see `record_replica_in_profile` for why a separate
+     // `Repository::from` handle would leave the reader stale.
+-    tonk.reactor
+-        .profile_repository()
+-        .branch(&tonk.active_branch)
++    let profile = tonk.reactor.profile_repository();
++    let branch = profile.branch(&tonk.active_branch);
++    let asked = async {
++        branch.may_sync(&tonk.operator).await?;
++        branch.moves_with_server(&tonk.operator).await
++    };
++    let waits = asked.await.map_err(|error| {
++        RepositoryError::Internal(format!("Failed to bootstrap profile branch: {error}"))
++    })?;
++    if waits {
++        // An account an earlier release left is pulled before it is moved,
++        // and a commit waits for both. The server may be out of reach, never
++        // answer, or refuse, and the person needs the worker all the same: to
++        // confirm the account's email, or to sign out. The first stream of
++        // the profile and the account's sweep move it, and the sweep then
++        // reconciles the library.
++        log!("the profile starts as an earlier release left it, until its account is pulled");
++        super::account::publish_link(tonk).await;
++        super::profiles::publish_roster(tonk).await;
++        return Ok(());
++    }
++    branch
+         .transaction()
+         .assert(replica.clone())
+         .assert(replica.branch(PROFILE_BRANCH))
+diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
+index bbe8b625..c58bbe3c 100644
+--- a/rust/tonk-worker/src/router/sync.rs
++++ b/rust/tonk-worker/src/router/sync.rs
+@@ -2123,6 +2123,15 @@ pub async fn drain_sync(state: &AppState) {
+         log!("session authority renewal failed, keeping the current one: {error}");
+     }
+ 
++    // An account an earlier release left is moved before any space is synced.
++    // The hub is drawn from it, and a space's push beside the move takes the
++    // same thread and makes a person wait for seconds more.
++    let tonk = state.read().await.clone();
++    if !switching_profiles(&tonk) {
++        let _ = unless_swapped(state, super::account_state::move_waiting_account(&tonk)).await;
++    }
++    drop(tonk);
++
+     // Dirty repos first (push priority), then repos owed a retry, then every
+     // other open repo (pull).
+     let now = current_millis();
+diff --git a/rust/tonk-worker/src/router/untouched.rs b/rust/tonk-worker/src/router/untouched.rs
+index f8e16562..901ad905 100644
+--- a/rust/tonk-worker/src/router/untouched.rs
++++ b/rust/tonk-worker/src/router/untouched.rs
+@@ -463,3 +463,63 @@ async fn the_agent_peer_leaves_a_space_and_a_profile_of_an_earlier_release() {
+     asked.close().await;
+     service.stop().await.unwrap();
+ }
++
++/// A worker of a release starts on an account of an earlier one that can't be
++/// pulled, and serves its pages. It leaves the account as it is until the
++/// server answers, and moves it then.
++#[dialog_common::test]
++async fn it_starts_while_the_account_it_has_to_move_is_out_of_reach() {
++    let _release = dialog_reactor::trial::helpers::as_of(dialog_reactor::trial::Build::Release);
++    let (state, service, key, _) = founder().await;
++    let state = started_again(&state).await.expect("the worker starts");
++    // The founder's drain gives way to one that another test runs.
++    let tonk = state.read().await.clone();
++    let (_, swept) = super::account_state::ensure_account_state_swept(&tonk).await;
++    swept.expect("the account follows its server");
++    lay_out_earlier(&state, &key, 2..3).await;
++    let left = stands(&state, &key).await;
++    assert!(left[2].0, "{left:?}");
++
++    let reached = started_again(&state).await.expect("the worker starts");
++    assert_eq!(stands(&reached, &key).await[2], left[2], "not by the start");
++    // Stopped, the service would still answer on the socket it has open.
++    let nowhere = "http://127.0.0.1:9";
++    follow(&reached, &key, &service.address.ucan_endpoint(), nowhere).await;
++    let started = started_again(&state).await.expect("the worker starts");
++    let tonk = started.read().await.clone();
++    let left = stands(&started, &key).await;
++    assert!(left[2].0, "{left:?}");
++    let profile = tonk.reactor.profile_repository();
++    let account = || profile.branch(&tonk.active_branch);
++    let moved = account().migrate_once(&tonk.operator).await;
++    assert!(
++        matches!(moved, Err(dialog_reactor::ReactorError::Waits { .. })),
++        "{moved:?}"
++    );
++    super::account_state::move_waiting_account(&tonk).await;
++    assert_eq!(stands(&started, &key).await[2], left[2]);
++
++    follow(&started, &key, nowhere, &service.address.ucan_endpoint()).await;
++    super::account_state::move_waiting_account(&tonk).await;
++    assert!(!stands(&started, &key).await[2].0, "the server answers");
++    service.stop().await.unwrap();
++}
++
++/// Have the account of `state` synced with the service at `to` and no longer
++/// with the one at `from`.
++async fn follow(state: &AppState, key: &str, from: &str, to: &str) {
++    let tonk = state.read().await.clone();
++    let account = &sessions(&tonk, key).await[2];
++    let root = super::identity::local_root(&tonk).await.expect("signed in");
++    let at = async |endpoint: &str| {
++        let address = dialog_remote_ucan::UcanAddress::new(endpoint);
++        let subject = root.root_did.clone();
++        let served = tonk_account::peer::connect(address.into(), subject, &tonk.operator).await;
++        let main = served.expect("recorded").branch(tonk_account::MAIN_BRANCH);
++        main.open().perform(&tonk.operator).await.expect("it opens")
++    };
++    let left = account.handle().unset_upstream(at(from).await);
++    left.perform(&tonk.operator).await.expect("left");
++    let followed = account.handle().set_upstream(at(to).await);
++    followed.perform(&tonk.operator).await.expect("followed");
++}
