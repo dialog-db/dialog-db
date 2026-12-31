@@ -8,7 +8,7 @@
 
 use std::fs::{create_dir, read_dir, remove_dir, remove_file, rename, write as write_file};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
@@ -141,6 +141,14 @@ fn files(site: PathBuf) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(found)
+}
+
+/// Where a file is while it is out of reach: its whole name with `.away` after
+/// it, since a blob and its `.outboard` differ in the extension alone.
+fn aside(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".away");
+    name.into()
 }
 
 /// Where `site` holds the block of `tree`.
@@ -280,7 +288,7 @@ async fn cost(wakes: bool, ahead: bool) -> Result<(u64, usize)> {
     let blocks = stored(site.path().to_path_buf(), &tree)?;
     assert!(!blocks.is_empty(), "the site holds the layer's root");
     for block in &blocks {
-        rename(block, block.with_extension("away"))?;
+        rename(block, aside(block))?;
     }
     branch
         .pull(Download::MinimalRanges)
@@ -299,7 +307,7 @@ async fn cost(wakes: bool, ahead: bool) -> Result<(u64, usize)> {
     let waiting = waiting.iter().filter(|waiting| waiting.effect.is_some());
     let waiting = waiting.count();
     for block in &blocks {
-        rename(block.with_extension("away"), block)?;
+        rename(aside(block), block)?;
     }
 
     simulation::lockstep(true);
@@ -337,7 +345,7 @@ async fn unfiled(takes: Takes, ahead: bool) -> Result<(Asked, usize)> {
     let layer = layer.durable().context("a durable one")?;
     let tree = layer.revision().context("it stands")?.tree.clone();
     for block in stored(site.path().to_path_buf(), &tree)? {
-        rename(&block, block.with_extension("away"))?;
+        rename(&block, aside(&block))?;
     }
     let pull = || branch.pull(Download::MinimalRanges).perform(session);
     pull().await?.context("adopts")?;
@@ -506,7 +514,7 @@ async fn beside(
     );
     if away.is_some() {
         for block in &blocks {
-            rename(block, block.with_extension("away"))?;
+            rename(block, aside(block))?;
         }
         save(text(None, "cmd/done", gone, "a")?).await?;
         assert_eq!(waiting().await?, 1, "{case}: it waits");
@@ -556,7 +564,7 @@ async fn beside(
 
     let restore = || -> Result<()> {
         for block in &blocks {
-            rename(block.with_extension("away"), block)?;
+            rename(aside(block), block)?;
         }
         Ok(())
     };

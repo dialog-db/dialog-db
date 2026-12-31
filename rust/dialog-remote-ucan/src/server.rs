@@ -868,6 +868,9 @@ where
     {
         let capability = blob::Read::capability_from_args(subject, args)?;
         let range = capability.range();
+        // A verified range is as long as its encoding, not as its bytes, and
+        // says itself what it covers.
+        let range = range.filter(|_| capability.encoding().is_none());
         let source = Provider::<blob::Read>::execute(&self.provider, capability).await?;
         match range {
             Some(range) => Ok(Response::stream(206, range.length, source)),
@@ -1158,6 +1161,13 @@ impl From<BlobError> for Failure {
                 &serde_json::json!({
                     "kind": "SizeMismatch",
                     "detail": format!("blob {digest} was named at {expected} bytes, {held} are held"),
+                }),
+            )),
+            BlobError::Unverified { digest, reason } => Self::Answered(Response::json(
+                400,
+                &serde_json::json!({
+                    "kind": "Unverified",
+                    "detail": format!("blob {digest}: {reason}"),
                 }),
             )),
             BlobError::Authorization(reason) => Self::Refused(Refusal(reason)),

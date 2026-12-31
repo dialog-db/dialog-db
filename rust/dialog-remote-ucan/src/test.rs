@@ -1571,6 +1571,37 @@ mod layer {
         assert_eq!(store.blocks(), 1);
     }
 
+    /// A verified range is longer than its bytes, so the answer names no
+    /// length of the range for it, and carries the whole encoding.
+    #[dialog_common::test]
+    async fn it_answers_a_verified_range_whole() {
+        let (signer, subject) = owner().await;
+        let content = blob();
+        let store = dialog_storage::provider::Volatile::new();
+        let write = subject.clone().writer().archive().blob().write();
+        let mut sink = write.perform(&store).await.expect("a sink");
+        sink.write_all(&content).await.expect("written");
+        let digest = sink.finish().await.expect("kept");
+        let read = dialog_effects::blob::Read::verified(digest, 0, Some(20_000));
+        let read = subject.reader().archive().blob().invoke(read);
+        let mut expected = Vec::new();
+        let mut reader = read.clone().perform(&store).await.expect("a reader");
+        while let Some(chunk) = reader.next().await.expect("readable") {
+            expected.extend(chunk);
+        }
+
+        let value = credential_for(&signer, &read).await;
+        let access = Access::new(store);
+        let Answer::Performed(response) = access.handle(Request::new(Some(&value))).await else {
+            panic!("expected the operation's outcome");
+        };
+
+        assert_eq!((response.status, response.length), (200, None));
+        let answered = response.body.collect().await.expect("readable");
+        assert!(answered.len() > 32 * 1024, "two groups, and their hashes");
+        assert_eq!(answered, expected);
+    }
+
     #[dialog_common::test]
     async fn it_requires_the_body_a_write_stores() {
         let (signer, subject) = owner().await;
