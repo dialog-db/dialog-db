@@ -258,6 +258,43 @@ fn it_shares_the_step_of_two_rules_that_gather_the_same() {
 }
 
 /// A gather among what must not hold is refused by a word on what to write.
+/// Two variables a condition of a gather ties are the same whichever is said
+/// first, and whatever they are called: neither side of the `=` is the first.
+#[dialog_common::test]
+fn it_has_one_value_for_a_tie_in_a_gather() -> anyhow::Result<()> {
+    let spelled = |names: [&str; 5], turned: bool| {
+        let [of, item, held, tied, gives] = names;
+        let ties = match turned {
+            true => format!("({tied} dialog/= {held})"),
+            false => format!("({held} dialog/= {tied})"),
+        };
+        let (list, title, other) = (
+            read("list", of, item),
+            read("title", item, held),
+            read("title", of, tied),
+        );
+        definition(&format!(
+            "(deduce {{:when #{{({{:of {item} :per [{of}] :order [{held}] :when \
+             #{{{list} {title} {other} {ties}}}}} dialog/list {gives})}} \
+             :assert #{{(_ dialog/claim-one {{:the :c/d :of {of} :is {gives}}})}}}})"
+        ))
+        .canonical()
+    };
+    let one = spelled(["?a", "?b", "?c", "?d", "?e"], false)?;
+    Definition::read_canonical(&one)?;
+    for names in [
+        ["?a", "?b", "?c", "?d", "?e"],
+        ["?e", "?d", "?c", "?b", "?a"],
+        ["?b", "?a", "?d", "?c", "?e"],
+        ["?c", "?e", "?a", "?d", "?b"],
+    ] {
+        for turned in [false, true] {
+            assert_eq!(spelled(names, turned)?, one, "{names:?} {turned}");
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 fn it_refuses_a_gather_in_an_unless() {
     let count = format!(

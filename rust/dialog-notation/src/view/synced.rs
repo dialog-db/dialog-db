@@ -25,7 +25,7 @@ use crate::syntax::Syntax;
 /// The rule stored as `body` under `rule` as the form a page compiles, and the
 /// relations it reads. `None` where its value is no record or list written out,
 /// which no page draws in parts.
-fn form_of(rule: &Entity, body: &Value) -> Option<(Syntax, Vec<String>)> {
+pub(crate) fn form_of(rule: &Entity, body: &Value) -> Option<(Syntax, Vec<String>)> {
     let form = stored_form(rule, body).ok()?;
     let form = compiled(&form).unwrap_or(form);
     let shown = tidy(Definition::read(&form).ok()?);

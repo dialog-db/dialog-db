@@ -1228,6 +1228,18 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             refused.push((at, refusal));
         }
     }
+    // What a premise names of a fold, `(?n = (count ?i))`, stands in the head,
+    // so it is put there before a fold in a premise is read as one of a read.
+    for (at, tree) in trees.iter_mut().enumerate() {
+        match super::list::named(tree) {
+            Ok(Some(named)) => *tree = named,
+            Ok(None) => {}
+            Err(error) => {
+                *tree = Syntax::Blank;
+                refused.push((at, (Path::new(), error)));
+            }
+        }
+    }
     // A read folding in its term reads the relation a rule of its own
     // derives, declared here so what reads it is typed by it. It is
     // lifted before a spread is read, so `{_ (distinct ?b)}` among
@@ -1407,14 +1419,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         let defines = matches!(tree.applies(), Some(WHILE | "deduce" | "induce"));
         if !defines || refused.iter().any(|(held, _)| *held == at) {
             continue;
-        }
-        match super::list::named(tree) {
-            Ok(Some(named)) => *tree = named,
-            Ok(None) => {}
-            Err(error) => {
-                refused.push((at, (Vec::new(), error)));
-                continue;
-            }
         }
         match crate::view::shape::spread::collapsed(tree) {
             Ok(read) => *tree = read,

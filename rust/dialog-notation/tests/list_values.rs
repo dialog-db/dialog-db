@@ -119,7 +119,8 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(concept :t/g :the xyz.t/g :as any) (concept :t/k :the xyz.t/k :as any) \
                  (concept :t/p :the xyz.t/p :as any) (concept :o/u :the xyz.o/u :as any) \
-                 (rule (deduce (?g :o/u [... {?k ?v}])) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (rule (deduce (?g :o/u ?vs)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v) \
+                  (?vs = (list {:of ?v :order ?k})))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
@@ -148,14 +149,14 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
 }
 
 /// The claims of a list whose entries say an item, a position and a tag.
-const ENTRIES: &str = "(concept :l/entry :the xyz.l/entry :as entity) \
+const ENTRIES: &str = "(concept :l/entry :the xyz.l/entry :as entity) (concept :l/name :the xyz.l/name :as text) \
      (concept :e/item :the xyz.e/item :as entity) (concept :e/at :the xyz.e/at :as natural) \
      (concept :i/title :the xyz.i/title :as text) (concept :i/tag :the xyz.i/tag :as text) \
      (concept :l/titles :the xyz.l/titles :as any)";
 
 /// Two titles at position 1, one of them of two items; one title at 2 and at 3.
 /// An item is found through each of its tags.
-const HELD: &str = r#"(assert (l:1 :l/entry* e:1)) (assert (l:1 :l/entry* e:2))
+const HELD: &str = r#"(assert (l:1 :l/name "l")) (assert (l:1 :l/entry* e:1)) (assert (l:1 :l/entry* e:2))
     (assert (l:1 :l/entry* e:3)) (assert (l:1 :l/entry* e:4)) (assert (l:1 :l/entry* e:5))
     (assert (e:1 :e/item i:a :e/at 2)) (assert (e:2 :e/item i:b :e/at 1))
     (assert (e:3 :e/item i:a :e/at 3)) (assert (e:4 :e/item i:c :e/at 1))
@@ -168,7 +169,7 @@ const HELD: &str = r#"(assert (l:1 :l/entry* e:1)) (assert (l:1 :l/entry* e:2))
 /// The rule that concludes `value` of a list over its entries, beside `named`.
 fn of_entries(value: &str, named: &str) -> String {
     format!(
-        "(rule (deduce (?l :l/titles {value})) (?l :l/entry* ?e) (?e :e/item ?i) (?e :e/at ?at) \
+        "(rule (deduce (?l :l/titles {value})) (?l :l/name _) (?l :l/entry* ?e) (?e :e/item ?i) (?e :e/at ?at) \
          (?i :i/title ?t) (?i :i/tag* _) {named})"
     )
 }
@@ -280,7 +281,7 @@ fn it_refuses_a_list_out_of_its_place() -> Result<()> {
         ("(list {:of ?t :order ?at})", "", named),
         ("(list ?t)", "", named),
         ("?xs", "(?xs = (list ?t :by ?at))", named),
-        ("?xs", "(?xs = (list {:of ?t}))", named),
+        ("?xs", "(?xs = (list {:of ?t}))", "is no list"),
         ("?xs", "(?xs = (list {:of ?t :order 1}))", "is no list"),
         ("?xs", "(?xs = (list {:of ?t :order []}))", "is no list"),
         (

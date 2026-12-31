@@ -16,12 +16,13 @@
 use std::collections::BTreeMap;
 
 use crate::Error;
-use crate::pattern::replaced;
+use crate::pattern::{REST, replaced};
 use crate::primitive::{DISTINCT, LIST, as_list};
 use crate::syntax::{Parameters, Syntax, WHILE, tagged};
 use crate::view::shape::spread;
 
-use super::{formula_parts, member, members, set};
+use super::view::HTML;
+use super::{formula_parts, members, set};
 
 /// The rule `tree` with what its premises name of its folds in its head.
 /// `None` where they name none.
@@ -29,45 +30,69 @@ pub(crate) fn named(tree: &Syntax) -> Result<Option<Syntax>, Error> {
     let Syntax::Application(word, operand) = tree else {
         return Ok(None);
     };
+    let rebuilt = |operand| Syntax::Application(word.clone(), operand);
     match (tree.applies(), operand.items.as_slice()) {
-        (Some(WHILE | "deduce" | "induce"), [Syntax::Map(parts)]) if operand.terms.is_empty() => {
-            let Some(when) = parts.iter().find(|(key, _)| member(key) == Some("when")) else {
+        // `(deduce {:when #{premise…} :assert #{fact…}})`.
+        (Some("deduce" | "induce"), []) => {
+            let when = operand.terms.get("when").and_then(members);
+            let Some((premises, folds)) = when.map(taken).transpose()?.flatten() else {
                 return Ok(None);
             };
-            let Some(held) = members(&when.1) else {
-                return Ok(None);
-            };
-            let Some((premises, folds)) = taken(held)? else {
-                return Ok(None);
-            };
-            let parts = parts.iter().map(|(key, held)| match member(key) {
-                Some("when") => (key.clone(), set(premises.clone())),
-                _ => (key.clone(), replaced(held, &folds)),
-            });
-            Ok(Some(Syntax::Application(
-                word.clone(),
-                Parameters {
-                    items: vec![Syntax::Map(parts.collect())],
-                    terms: Default::default(),
-                },
-            )))
+            let mut terms = operand.terms.clone();
+            for (part, held) in &mut terms {
+                *held = match part.as_str() {
+                    "when" => set(premises.clone()),
+                    _ => put(held, &folds),
+                };
+            }
+            let items = Vec::new();
+            Ok(Some(rebuilt(Parameters { items, terms })))
         }
-        (Some(WHILE | "deduce"), [head, premises @ ..]) => {
+        (Some(WHILE | "deduce" | HTML), [head, premises @ ..]) => {
             let Some((premises, folds)) = taken(premises)? else {
                 return Ok(None);
             };
-            let mut items = vec![replaced(head, &folds)];
+            let mut items = vec![put(head, &folds)];
             items.extend(premises);
-            Ok(Some(Syntax::Application(
-                word.clone(),
-                Parameters {
-                    items,
-                    terms: operand.terms.clone(),
-                },
-            )))
+            let terms = operand.terms.clone();
+            Ok(Some(rebuilt(Parameters { items, terms })))
         }
         _ => Ok(None),
     }
+}
+
+/// `tree` with what each fold of `folds` is in the place of its name, a list
+/// among the others where one is spread, `[?first ... ?xs]`.
+fn put(tree: &Syntax, folds: &BTreeMap<String, Syntax>) -> Syntax {
+    fn spliced(tree: Syntax) -> Syntax {
+        let each = |held: Vec<Syntax>| held.into_iter().map(spliced).collect();
+        match tree {
+            Syntax::Tuple(items) => Syntax::Tuple(each(items)),
+            Syntax::Map(entries) => {
+                let entries = entries.into_iter();
+                Syntax::Map(entries.map(|(key, held)| (key, spliced(held))).collect())
+            }
+            Syntax::Application(operator, operand) => {
+                if let [Syntax::Tuple(held)] = operand.items.as_slice()
+                    && let [list] = held.as_slice()
+                    && spread::listed(list).is_some()
+                    && matches!(&*operator, Syntax::Reference(word) if word == REST)
+                {
+                    return list.clone();
+                }
+                let terms = operand.terms.into_iter();
+                Syntax::Application(
+                    operator,
+                    Parameters {
+                        items: each(operand.items),
+                        terms: terms.map(|(name, held)| (name, spliced(held))).collect(),
+                    },
+                )
+            }
+            other => other,
+        }
+    }
+    spliced(replaced(tree, folds))
 }
 
 type Taken = (Vec<Syntax>, BTreeMap<String, Syntax>);
@@ -136,17 +161,15 @@ fn list(name: &str, fold: &Syntax, left: &mut Vec<Syntax>) -> Result<Syntax, Err
             as_list(fold)
         ))
     };
+    // `{:of ?x :order ?at}` is read as what stands for `:of` and the rest.
     let operand = fold.operand().ok_or_else(refused)?;
-    let [Syntax::Map(parts)] = operand.items.as_slice() else {
+    let ([of], Some(order), 1) = (
+        operand.items.as_slice(),
+        operand.terms.get("order"),
+        operand.terms.len(),
+    ) else {
         return Err(refused());
     };
-    let part = |word: &str| parts.iter().find(|(key, _)| member(key) == Some(word));
-    let (Some((_, of)), Some((_, order)), 2) = (part("of"), part("order"), parts.len()) else {
-        return Err(refused());
-    };
-    if !operand.terms.is_empty() {
-        return Err(refused());
-    }
     let variable = |held: &Syntax| match held {
         Syntax::Variable(name) => Ok(name.clone()),
         _ => Err(refused()),

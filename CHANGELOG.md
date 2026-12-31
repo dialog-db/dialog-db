@@ -883,6 +883,53 @@ else.
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
 
+### Breaking: a rule that counts, gathers or lists is stored as one
+
+It takes the place of the rules a count was stored as beside the rule that reads it, and of the form a view was stored with, which no release has.
+
+A rule with a `(count ?x)`, a `(distinct ?x)`, a list of rows, or a record that
+`(max ?x)` picks inside a row was stored as several: one for each thing it
+gathered, under a name of dialog's own, and the author's reading them. A view was
+stored with its text beside it. Each could be synced, changed or lost without the
+others. Now what is gathered is a condition of the one rule, and the engine makes
+the steps that work it out when it reads the rule.
+
+What this changes for you:
+
+- A rule or a view is one record under one name, whatever it gathers and however
+  deep. `(uninstall deduce:1:…)` leaves nothing behind, and `(select (?def :syntax
+  ?form))` gives the whole of it.
+- No relation of dialog's own is listed, and no `dialog.meta/shape` is written.
+  Another program draws a view, and changes what it drew, by its rule alone.
+- Two rules that gather the same share the work, as before, and nothing asks for
+  more round trips.
+- A list is written with what it is of and what orders it:
+
+  ```clj
+  (rule (deduce (?l :list/titles ?xs))
+    (?i :item/list ?l)
+    (?i :item/title ?t)
+    (?i :item/position ?at)
+    (?xs = (list {:of ?t :order ?at})))
+  ```
+
+  It holds each pair of a position and an item once, in order, and all of those at
+  one position. `:order [?at ?t]` orders by more than one. It is gathered for each
+  value of the head's other variables. `(list ?t :by ?at)` is refused, and the
+  message shows this instead. A condition that reads `?xs` is refused.
+- Where a rule that others gather from can't be used, the rule that reads it is set
+  aside whole, and answers nothing. It answered an empty list.
+
+Why: what is written as one thing was several, so half of it could be taken away.
+
+#### Compatibility and migration
+
+- A rule or view that gathers has another name than an unreleased build gave it.
+  What such a build stored still answers. Its views are drawn again once they are
+  saved again, and what they were stored as before is theirs to uninstall.
+- 0.5 has no such rule. An older unreleased build sets the new record aside and says so.
+- A replica refuses a way of gathering it does not know, and says which.
+
 ### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
 
 [#2404](https://github.com/dialog-db/dialog-db/pull/2404), for [#2249](https://github.com/dialog-db/dialog-db/issues/2249).

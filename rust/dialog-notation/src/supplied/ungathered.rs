@@ -29,9 +29,11 @@ use dialog_corpus::Value;
 
 use crate::pattern::{replaced, rest, rest_of};
 use crate::phase::compile::FOLDS;
+use crate::phase::view::events;
 use crate::phase::{apply, keyword, member, members, option, set, wrapped, written_type};
-use crate::primitive::{LIST, QUOTE};
+use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, tagged};
+use crate::view::shape::is_view;
 use crate::view::shape::spread::listing;
 
 use super::stored::bare_word;
@@ -54,6 +56,12 @@ struct Gather {
     when: Vec<Syntax>,
     within: Vec<Gather>,
     gives: String,
+    /// Whether nothing beside it says what it is one of: such a list is there for
+    /// each it finds, which a spread is not.
+    alone: bool,
+    /// The variables its rows show, in the order they do, those of a part that
+    /// may be missing where that stands.
+    shows: Vec<String>,
 }
 
 impl Gather {
@@ -69,8 +77,7 @@ impl Gather {
         if self.word != LIST {
             return None;
         }
-        let mut shown = Vec::new();
-        self.is.variables(&mut shown);
+        let shown = &self.shows;
         if self.when.iter().any(|form| at_key(form, first)) {
             return Some(first).filter(|_| {
                 !matches!(shown.as_slice(), [only] if only == first) || self.by.len() > 1
@@ -93,15 +100,19 @@ impl Gather {
     /// order and by the entities its rows are read of, or holds an item once
     /// however many keys it has.
     fn listed(&self) -> Option<&[String]> {
-        let first = self.key()?;
-        if !self.once.is_empty() {
+        if self.word != LIST || !self.once.is_empty() {
             return None;
         }
-        let shown = variables(&self.is);
+        let first = match self.alone {
+            true => self.by.first()?,
+            false => self.key()?,
+        };
+        let shown = &self.shows;
         let hidden = |name: &String| ![&self.of, &self.by].iter().any(|held| held.contains(name));
         let keyed = self.when.iter().any(|form| at_key(form, first));
         let mut named = self.when.iter().flat_map(variables);
-        if !(keyed && self.by.len() > 1)
+        if !self.alone
+            && !(keyed && self.by.len() > 1)
             && !named.any(|name| hidden(&name) && self.is_entity(&name))
         {
             return None;
@@ -110,6 +121,13 @@ impl Gather {
             .map(|at| self.by.split_at(at))
             .find(|(_, rest)| rest.iter().all(|name| shown.contains(name)))
             .map(|(order, _)| order)
+    }
+
+    /// Whether its rows go by nothing but what they show, as those of a part
+    /// that may be missing do: one, or one for each value of a field of many.
+    fn of_shown(&self) -> bool {
+        let shown = variables(&self.is);
+        self.by.iter().all(|name| shown.contains(name))
     }
 
     /// Whether a condition says that `name` is an entity.
@@ -153,10 +171,32 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         return None;
     };
     let part = |name: &str| parts.iter().find(|(key, _)| member(key) == Some(name));
-    let (when, gathers) = split(members(&part("when")?.1)?);
-    if gathers.is_empty() {
+    let (when, mut gathers) = split(members(&part("when")?.1)?);
+    let mut parts = parts.clone();
+    let mut when = when;
+    let mut handles = false;
+    // A page that reads nothing is a condition, `(?v = {:html …})`.
+    for form in &mut when {
+        if tied(form).is_some_and(|(_, value)| is_view(&value)) {
+            *form = unquoted(form, &mut handles);
+        }
+    }
+    let page = parts.iter().any(|(_, held)| {
+        let mut facts = members(held).unwrap_or_default().into_iter();
+        facts.any(|fact| value_of(fact).is_some_and(is_view))
+    });
+    if page {
+        for (key, held) in &mut parts {
+            if member(key) != Some("when") {
+                *held = unquoted(held, &mut handles);
+            }
+        }
+        rows_unquoted(&mut gathers, &mut handles);
+    }
+    if gathers.is_empty() && !handles {
         return None;
     }
+    let parts = &parts;
     let mut writing = Writing::of(when, gathers, parts, to);
     let mut written: Vec<(Syntax, Syntax)> = parts
         .iter()
@@ -167,6 +207,13 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
     let writes = |(key, _): &&mut (Syntax, Syntax)| matches!(member(key), Some("assert"));
     if let Some((_, facts)) = written.iter_mut().find(|part| writes(part)) {
         of_any(&mut when, facts);
+    }
+    // A page compiles a command as the event of its template.
+    if to == To::Compile {
+        when.iter_mut().for_each(|form| *form = evented(form));
+        written
+            .iter_mut()
+            .for_each(|(_, held)| *held = evented(held));
     }
     let mut all = vec![(keyword("when"), set(when))];
     all.extend(written);
@@ -180,6 +227,70 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
             terms: Default::default(),
         },
     ))
+}
+
+/// The markup `tree` with each command in it as an author writes it, without
+/// the backtick of the form it is stored as. `found` says whether it has one.
+fn unquoted(tree: &Syntax, found: &mut bool) -> Syntax {
+    match tree {
+        Syntax::Application(_, operand) if tree.applies() == Some(QUASIQUOTE) => {
+            *found = true;
+            operand.items.first().unwrap_or(tree).clone()
+        }
+        Syntax::Application(operator, operand) => {
+            let mut operand = operand.clone();
+            let held = operand.items.iter_mut().chain(operand.terms.values_mut());
+            held.for_each(|held| *held = unquoted(held, found));
+            Syntax::Application(operator.clone(), operand)
+        }
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| unquoted(item, found)).collect())
+        }
+        Syntax::Map(entries) => {
+            let entries = entries.iter();
+            let each = entries.map(|(key, held)| (key.clone(), unquoted(held, found)));
+            Syntax::Map(each.collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// `tree` with the commands of each page in it, `{:html …}`, as the events a
+/// page's template holds ([`events`]). One that is none stays, and the compile
+/// says why.
+fn evented(tree: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Map(entries) if is_view(tree) => {
+            let each = entries.iter().map(|(key, held)| {
+                let held = events(held).unwrap_or_else(|_| held.clone());
+                (key.clone(), held)
+            });
+            Syntax::Map(each.collect())
+        }
+        Syntax::Map(entries) => {
+            let entries = entries.iter();
+            Syntax::Map(
+                entries
+                    .map(|(key, held)| (key.clone(), evented(held)))
+                    .collect(),
+            )
+        }
+        Syntax::Application(operator, operand) => {
+            let mut operand = operand.clone();
+            let held = operand.items.iter_mut().chain(operand.terms.values_mut());
+            held.for_each(|held| *held = evented(held));
+            Syntax::Application(operator.clone(), operand)
+        }
+        other => other.clone(),
+    }
+}
+
+/// `gathers` with the markup of their rows [`unquoted`].
+fn rows_unquoted(gathers: &mut [Gather], found: &mut bool) {
+    for gather in gathers {
+        gather.is = unquoted(&gather.is, found);
+        rows_unquoted(&mut gather.within, found);
+    }
 }
 
 /// What a rule concludes of nothing in particular, `(_ :app/all ?x)`, is of an
@@ -294,6 +405,8 @@ fn read(form: &Syntax) -> Option<Gather> {
         when,
         within,
         gives: gives.clone(),
+        alone: false,
+        shows: Vec::new(),
     })
 }
 
@@ -376,7 +489,11 @@ fn every(gathers: Vec<Gather>, into: &mut Vec<Gather>) {
 }
 
 impl Writing {
-    fn of(root: Vec<Syntax>, held: Vec<Gather>, parts: &[(Syntax, Syntax)], to: To) -> Self {
+    fn of(root: Vec<Syntax>, mut held: Vec<Gather>, parts: &[(Syntax, Syntax)], to: To) -> Self {
+        let beside: BTreeSet<String> = root.iter().flat_map(variables).collect();
+        for gather in &mut held {
+            gather.alone = !gather.of.iter().all(|name| beside.contains(name));
+        }
         let mut gathers = Vec::new();
         every(held, &mut gathers);
         let mut when = root;
@@ -444,8 +561,130 @@ impl Writing {
             named: Vec::new(),
             to,
         };
+        writing.members();
         writing.optionals();
+        for at in 0..writing.gathers.len() {
+            let mut shows = Vec::new();
+            writing.shows(&writing.gathers[at].is, &mut shows);
+            writing.gathers[at].shows = shows;
+        }
         writing
+    }
+
+    /// Adds what `tree` shows to `into`, with what a part of it that may be
+    /// missing does, and nothing of the rows it holds.
+    fn shows(&self, tree: &Syntax, into: &mut Vec<String>) {
+        match tree {
+            Syntax::Variable(name) => match self.given.get(name) {
+                Some((Given::Is(value), _)) => self.shows(value, into),
+                Some((Given::Joined(first, second), _)) => {
+                    self.shows(first, into);
+                    self.shows(second, into);
+                }
+                Some((Given::Gathered(at), _))
+                    if self.optional.contains(at) || self.gathers[*at].word == FIRST =>
+                {
+                    self.shows(&self.gathers[*at].is, into)
+                }
+                _ => into.push(name.clone()),
+            },
+            Syntax::Tuple(items) => items.iter().for_each(|item| self.shows(item, into)),
+            Syntax::Map(entries) => {
+                for (key, held) in entries {
+                    self.shows(key, into);
+                    self.shows(held, into);
+                }
+            }
+            Syntax::Application(_, operand) => {
+                let held = operand.items.iter().chain(operand.terms.values());
+                held.for_each(|held| self.shows(held, into));
+            }
+            _ => {}
+        }
+    }
+
+    /// A part of a value that is there where a member of a record is,
+    /// `(option [:b ?note])` beside `(?l :list/cards* {:text ?t :note (option
+    /// ?note)})`, is stored as a gather that reads the record again with the
+    /// member there, and ties the two. An author writes the one condition.
+    ///
+    /// A part that needs several is told apart by all of them or none, which
+    /// two records and a `collection-whole` say. An author writes nothing of it.
+    fn members(&mut self) {
+        let mut same: BTreeMap<String, Syntax> = BTreeMap::new();
+        let mut said = Vec::new();
+        for form in &self.when {
+            if let Some((whole, all)) = whole_of(form)
+                && let Some((one, held)) = tie_of(&self.when, &whole)
+                && let Some((other, shown)) = tie_of(&self.when, &all)
+            {
+                let pairs = held.iter().zip(&shown);
+                same.extend(pairs.map(|(held, shown)| {
+                    let held = Syntax::Variable(held.clone());
+                    (shown.clone(), held)
+                }));
+                said.extend([form.clone(), one, other]);
+            }
+        }
+        let mut found = Vec::new();
+        for (at, gather) in self.gathers.iter().enumerate() {
+            if !gather.of_shown() || ![LIST, FIRST].contains(&gather.word.as_str()) {
+                continue;
+            }
+            let shown = variables(&gather.is);
+            for form in &gather.when {
+                let Some((one, other)) = equal(form) else {
+                    continue;
+                };
+                let (part, whole) = match shown.contains(&one) {
+                    true => (one, other),
+                    false => (other, one),
+                };
+                if shown.contains(&part) && self.when.iter().any(|form| misses(form, &whole)) {
+                    found.push((at, whole.clone()));
+                    same.insert(part, Syntax::Variable(whole));
+                    said.push(form.clone());
+                }
+            }
+            // Another value the part needs is a whole condition's.
+            if !found.iter().any(|(tied, _)| *tied == at) {
+                continue;
+            }
+            for needed in &gather.when {
+                let Some(Syntax::Variable(part)) = value_of(needed).map(plain) else {
+                    continue;
+                };
+                let whole = self.when.iter().find_map(|form| {
+                    let Syntax::Variable(whole) = plain(value_of(form).and_then(option)?) else {
+                        return None;
+                    };
+                    let as_part = BTreeMap::from([(whole.clone(), Syntax::Variable(part.clone()))]);
+                    (replaced(&present(form, whole), &as_part) == *needed).then_some(whole)
+                });
+                if let Some(whole) = whole.filter(|_| shown.contains(part)) {
+                    found.push((at, whole.clone()));
+                    same.insert(part.clone(), Syntax::Variable(whole.clone()));
+                }
+            }
+        }
+        if same.is_empty() {
+            return;
+        }
+        self.when.retain(|form| !said.contains(form));
+        self.rename(&same);
+        for (at, name) in found {
+            self.optional.insert(at);
+            let there = self.when.iter().filter(|form| misses(form, &name));
+            let there: Vec<Syntax> = there.map(|form| present(form, &name)).collect();
+            self.when.retain(|form| !there.contains(form));
+        }
+        let mut each = Vec::new();
+        for form in std::mem::take(&mut self.when) {
+            if !each.contains(&form) {
+                each.push(form);
+            }
+        }
+        self.when = each;
     }
 
     /// A part of a value that is there where a condition finds something,
@@ -455,7 +694,10 @@ impl Writing {
     fn optionals(&mut self) {
         let mut same: BTreeMap<String, Syntax> = BTreeMap::new();
         for (at, gather) in self.gathers.iter().enumerate() {
-            if !gather.by.is_empty() || ![LIST, FIRST].contains(&gather.word.as_str()) {
+            if self.optional.contains(&at)
+                || !gather.of_shown()
+                || ![LIST, FIRST].contains(&gather.word.as_str())
+            {
                 continue;
             }
             for needed in &gather.when {
@@ -479,6 +721,26 @@ impl Writing {
                     })
                 });
                 let Some(may_miss) = may_miss else {
+                    // Rows with an order of their own are no such part.
+                    if !gather.by.is_empty() {
+                        continue;
+                    }
+                    // Where the rows around it do not say so, the one condition
+                    // of what it shows is what may give nothing.
+                    let shows = variables(&gather.is);
+                    let holds = |form: &Syntax| {
+                        let name = value_of(form).map(plain);
+                        matches!(name, Some(Syntax::Variable(name)) if shows.contains(name))
+                    };
+                    let mut others = gather.when.iter().filter(|form| holds(form));
+                    if others.next() == Some(needed)
+                        && others.next().is_none()
+                        && let Some(form) = self.when.iter_mut().find(|form| *form == needed)
+                        && let Some(value) = value_of(needed)
+                    {
+                        replace(form, "is", apply("option", vec![value.clone()]));
+                        self.optional.insert(at);
+                    }
                     continue;
                 };
                 let form = &mut self.when[may_miss];
@@ -500,26 +762,37 @@ impl Writing {
         }
         let said = std::mem::take(&mut self.said);
         self.when.retain(|form| !said.contains(form));
+        self.rename(&same);
+    }
+
+    /// Writes each variable of `same` as what it is there.
+    fn rename(&mut self, same: &BTreeMap<String, Syntax>) {
         for form in &mut self.when {
-            *form = replaced(form, &same);
+            *form = replaced(form, same);
         }
         for gather in &mut self.gathers {
-            gather.is = replaced(&gather.is, &same);
+            gather.is = replaced(&gather.is, same);
+            let names = [&mut gather.of, &mut gather.by, &mut gather.once];
+            for name in names.into_iter().flatten() {
+                if let Some(Syntax::Variable(is)) = same.get(name) {
+                    name.clone_from(is);
+                }
+            }
             for form in &mut gather.when {
-                *form = replaced(form, &same);
+                *form = replaced(form, same);
             }
         }
         for (given, form) in self.given.values_mut() {
             match given {
-                Given::Is(value) => *value = replaced(value, &same),
+                Given::Is(value) => *value = replaced(value, same),
                 Given::Joined(first, second) => {
-                    *first = replaced(first, &same);
-                    *second = replaced(second, &same);
+                    *first = replaced(first, same);
+                    *second = replaced(second, same);
                 }
                 Given::Gathered(_) => {}
             }
             if let Some(form) = form {
-                *form = replaced(form, &same);
+                *form = replaced(form, same);
             }
         }
     }
@@ -674,6 +947,88 @@ impl Writing {
             ),
             other => other.clone(),
         }
+    }
+}
+
+/// `(?a = ?b)`.
+fn equal(form: &Syntax) -> Option<(String, String)> {
+    let Syntax::Application(left, operand) = form else {
+        return None;
+    };
+    match (&**left, operand.items.as_slice()) {
+        (Syntax::Variable(one), [Syntax::Reference(word), Syntax::Variable(other)])
+            if word == "=" =>
+        {
+            Some((one.clone(), other.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// `({:of ?a :with […]} collection-whole ?b)`.
+fn whole_of(form: &Syntax) -> Option<(String, String)> {
+    let Syntax::Application(input, operand) = form else {
+        return None;
+    };
+    let (Syntax::Map(cells), [Syntax::Reference(word), Syntax::Variable(whole)]) =
+        (&**input, operand.items.as_slice())
+    else {
+        return None;
+    };
+    let of = cells.iter().find(|(key, _)| member(key) == Some("of"));
+    match of {
+        Some((_, Syntax::Variable(of))) if word == "collection-whole" => {
+            Some((of.clone(), whole.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The condition of `when` that makes `name` a record of variables that may be
+/// missing, and those.
+fn tie_of(when: &[Syntax], name: &str) -> Option<(Syntax, Vec<String>)> {
+    when.iter().find_map(|form| {
+        let (_, Syntax::Map(cells)) = tied(form).filter(|(tied, _)| tied == name)? else {
+            return None;
+        };
+        let held = cells
+            .iter()
+            .map(|(_, held)| match option(held).unwrap_or(held) {
+                Syntax::Variable(held) => Some(held.clone()),
+                _ => None,
+            });
+        Some((form.clone(), held.collect::<Option<_>>()?))
+    })
+}
+
+/// Whether `tree` reads `name` where it may be missing.
+fn misses(tree: &Syntax, name: &str) -> bool {
+    present(tree, name) != *tree
+}
+
+/// `tree` with `name` there where it may be missing.
+fn present(tree: &Syntax, name: &str) -> Syntax {
+    if let Some(held) = option(tree)
+        && matches!(plain(held), Syntax::Variable(held) if held == name)
+    {
+        return held.clone();
+    }
+    match tree {
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| present(item, name)).collect())
+        }
+        Syntax::Map(entries) => {
+            let entries = entries.iter();
+            let each = entries.map(|(key, held)| (key.clone(), present(held, name)));
+            Syntax::Map(each.collect())
+        }
+        Syntax::Application(operator, operand) => {
+            let mut operand = operand.clone();
+            let held = operand.items.iter_mut().chain(operand.terms.values_mut());
+            held.for_each(|held| *held = present(held, name));
+            Syntax::Application(operator.clone(), operand)
+        }
+        other => other.clone(),
     }
 }
 

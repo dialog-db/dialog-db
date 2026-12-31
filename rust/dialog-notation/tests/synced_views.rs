@@ -26,7 +26,7 @@ use dialog_notation::view::mount::{Mount, MountError};
 use dialog_notation::view::policy::{Policies, Policy};
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
-    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, check_on, read,
+    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, check_on,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
@@ -1654,9 +1654,8 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
 
 /// A rule with no form closes a circle with a list's view. Where that rule is
 /// the later of the two the engine sets it aside, and the list is drawn as
-/// before. Where the view is, the engine sets aside the rule that collects its
-/// list: a read answers an empty one, and so does a page, which is told why.
-/// The same where the list places no view (#2442).
+/// before. Where the view is, the engine sets it aside: a read answers nothing
+/// of it, and neither does a page, which is told why. The same where the list places no view (#2442).
 #[dialog_common::test]
 async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Result<()> {
     let again = "(rule (deduce (?i :item/title \"again\")) (?i :item/list ?l) (?l :z/whole _))";
@@ -1699,19 +1698,21 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
                 .await?
                 .0;
             let (rows, drawn, said) = reader.ask("(select (l:1 :z/whole {:html ?html}))").await?;
-            let ([read], [row]) = (read.as_slice(), rows.as_slice()) else {
-                bail!("{listed}: {read:?} and {rows:?}, {said:?}");
-            };
-            let full = |row: &str| row.contains("Milk") && row.contains("Eggs");
+            let full = |rows: &[String]| matches!(rows, [row] if row.contains("Milk") && row.contains("Eggs"));
             assert_eq!(
-                (full(read), full(row)),
+                (full(&read), full(&rows)),
                 (!view_last, !view_last),
-                "{read} {row}"
+                "{read:?} {rows:?}"
+            );
+            assert_eq!(
+                (read.is_empty(), rows.is_empty()),
+                (view_last, view_last),
+                "{read:?} {rows:?}"
             );
             assert_eq!(drawn, !view_last, "{listed}: {said:?}");
             assert_eq!(
                 said.iter()
-                    .any(|said| said.contains("the rule that collects a list for it was set aside")),
+                    .any(|said| said.contains("its rule was set aside, and a read answers nothing")),
                 view_last,
                 "{said:?}"
             );

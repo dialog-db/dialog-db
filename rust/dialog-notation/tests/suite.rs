@@ -626,6 +626,8 @@ mod view_shapes;
 mod views;
 #[path = "whole_record.rs"]
 mod whole_record;
+#[path = "whole_records.rs"]
+mod whole_records;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]

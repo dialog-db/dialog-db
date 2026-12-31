@@ -437,20 +437,11 @@ const ORDERED: [&str; 2] = ["max", "min"];
 
 /// `node`, a list, as a rule names one: `(list {:of ?x :order ?at})`.
 pub(crate) fn as_list(node: &Syntax) -> String {
-    let items = node.operand().map_or(&[][..], |operand| &operand.items);
-    let map = match items {
-        [Syntax::Map(parts)] => Some(parts),
-        _ => None,
-    };
-    let part = |word: &str| {
-        let parts = map.into_iter().flatten();
-        let mut held = parts.filter(|(key, _)| key.as_label() == Some(word));
-        held.next().map(|(_, held)| held)
-    };
-    let (of, order) = match (by_of(items), items) {
-        (Some((of, order)), _) => (Some(of), Some(order)),
-        (None, [of]) if map.is_none() => (Some(of), None),
-        _ => (part("of"), part("order")),
+    let operand = node.operand();
+    let items = operand.map_or(&[][..], |operand| &operand.items);
+    let (of, order) = match by_of(items) {
+        Some((of, order)) => (Some(of), Some(order)),
+        None => (items.first(), operand.and_then(|it| it.terms.get("order"))),
     };
     let said = |held: Option<&Syntax>, else_: &str| held.map_or(else_.into(), Syntax::to_string);
     format!(

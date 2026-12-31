@@ -1094,8 +1094,8 @@ fn in_place(shown: &Definition) -> Option<Definition> {
 
 /// `shown` with the entity it is about in the head, and an elected record as
 /// an author writes it: `(?1 :list/last (max ?2 by ?3)) (?1 = cfg:list) (?2 =
-/// {:at ?3})` is `(cfg:list :list/last {:at (max ?3)})`. `None` where it has
-/// neither.
+/// {:at ?3})` is `(cfg:list :list/last {:at (max ?3)})`. One that picks a value
+/// by another is `(max ?2 :by ?3)`. `None` where it has neither.
 fn elected(shown: &Definition) -> Option<Definition> {
     let mut plain = shown.clone();
     let about = |shown: &Definition, name: &String| {
@@ -1116,6 +1116,9 @@ fn elected(shown: &Definition) -> Option<Definition> {
             _ => None,
         });
         let Some((premise, mut entries)) = record.filter(|_| uses(&plain, &whole) == 2) else {
+            // One value picked by another, `(max ?t :by ?at)`.
+            let parts = [Syntax::Variable(whole), keyword("by"), Syntax::Variable(by)];
+            plain.assert[at].is = apply(&word, parts.to_vec());
             continue;
         };
         let by = Syntax::Variable(by);

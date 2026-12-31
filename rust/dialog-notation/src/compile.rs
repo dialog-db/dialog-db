@@ -54,8 +54,8 @@ use crate::pattern::{REST, rest_of};
 use crate::phase::claim::Type;
 use crate::phase::primitive::RESOLVERS;
 use crate::primitive::{
-    Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
-    type_uri,
+    Field, Formula, Head, Keyed, LIST, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term,
+    list_in_place, sized, type_uri,
 };
 use crate::syntax::{self, Parameters, Syntax};
 
@@ -2913,10 +2913,13 @@ fn shape_as(
                      `(rule (deduce (?s :domain/name {{:n {node}}})) …)`"
                 )));
             }
+            Syntax::Application(..) if node.applies() == Some(LIST) => {
+                return Err(Error::Refused(list_in_place(node)));
+            }
             Syntax::Application(..)
                 if matches!(
                     node.applies(),
-                    Some("sum" | "avg" | "count-distinct" | "list" | "collect")
+                    Some("sum" | "avg" | "count-distinct" | "collect")
                 ) =>
             {
                 return Err(Error::Unfolded(node.to_string()));

@@ -3790,16 +3790,31 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// into the event of [`EVENT_READS`]. Anything else under an `on…`
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.
-fn events(markup: &Syntax) -> Result<Syntax, Error> {
+pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
+    // The row a spread holds, `(distinct ROW)` and `{?at ROW}`.
+    let row = |held: &Syntax| match held {
+        Syntax::Map(entries) => {
+            let entries = entries.iter();
+            let each = entries.map(|(key, row)| Ok((key.clone(), events(row)?)));
+            each.collect::<Result<_, Error>>().map(Syntax::Map)
+        }
+        _ if let Some(row) = super::wrapped(held, "distinct") => {
+            Ok(super::apply("distinct", vec![events(row)?]))
+        }
+        _ => events(held),
+    };
     match markup {
         _ if let Some(held) = super::option(markup) => {
             Ok(super::apply("option", vec![events(held)?]))
+        }
+        _ if let Some(rows) = crate::pattern::rest_of(markup) => {
+            Ok(crate::pattern::rest(row(rows)?))
         }
         Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
                 Parameters {
-                    items: operand.items.iter().map(events).collect::<Result<_, _>>()?,
+                    items: operand.items.iter().map(row).collect::<Result<_, _>>()?,
                     terms: operand.terms.clone(),
                 },
             ))

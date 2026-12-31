@@ -2273,8 +2273,11 @@ impl Shaped {
             return Err(ShapeError::Unbound(hole.clone()));
         }
         // A value of each subject is there with no rows too, so what the
-        // subject is is read outside the repeats.
-        if !entity.is_empty() && layers[0].conditions.is_empty() && parts.len() > 1 {
+        // subject is is read outside the repeats. A list a rule names is one of
+        // its premises, so with nothing beside it there is a value for each
+        // subject it is of; a page is drawn from its root, and has to have one.
+        let given = !is_view(value) && parts.iter().any(|part| part.listed);
+        if !entity.is_empty() && layers[0].conditions.is_empty() && parts.len() > 1 && !given {
             return Err(ShapeError::Unrooted(entity));
         }
         let mut chains = Vec::new();
@@ -4500,9 +4503,10 @@ fn told(
             parts[at].order = listed;
             // The position they make was for the order alone.
             if let Some(key) = key.filter(|key| !parts[at].order.contains(key)) {
+                let is_key = |side: &Syntax| matches!(side, Syntax::Variable(name) if *name == key);
                 parts[at].premises.retain(|held| {
-                    !matches!(held, Syntax::Application(left, _)
-                        if matches!(&**left, Syntax::Variable(name) if *name == key))
+                    !matches!(held, Syntax::Application(left, operand)
+                        if is_key(left) || operand.items.iter().any(is_key))
                 });
             }
         }
