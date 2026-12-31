@@ -2111,6 +2111,21 @@ Why: which remote holds a block does not depend on which handle asks for it, and
 
 - Nothing stored or sent changes. 0.5.0 has the fault: open the branch again there once the remote is connected, or start again.
 
+### Breaking: a `max` or `min` of a number goes only into a concept of its type
+
+[#2759](https://github.com/dialog-db/dialog-db/pull/2759), for [#2758](https://github.com/dialog-db/dialog-db/issues/2758).
+
+`(rule (deduce (?c :out/i (max ?n))) (?c :c/f ?n))` was accepted where `:c/f` holds decimals and `:out/i` is an `integer`, and it concluded 2 of 2.9 and -3 of -2.9. It is refused now with the message that the same rule without `max` gets.
+
+What this changes for you:
+
+- A rule that picks a `float` for an `integer` or a `natural`, an `integer` for a `natural` or a `float`, or an unsized number for a sized type is refused with `Error::Mistyped`, in a record and in a keyed collection too. Declare the concept with the type of what is picked, or round it first, `(?m math-round ?n)`, and pick `?n`.
+- An `integer` picked for a `natural` used to be concluded where it was not negative. That rule is refused too, as it is without `max`.
+- A number read as `any` is taken as before.
+- Nothing stored changes, and no fact was lost: the 2.9 is stored as it was. A rule of this kind that a space holds already stays and goes on concluding what it did. Save it again with the right type.
+
+Why: a rule must not conclude a number that none of its facts says, and `max` is no reason to check less.
+
 ### Breaking: a rule whose `max` or `min` picks nothing its concept takes is refused
 
 [#2511](https://github.com/dialog-db/dialog-db/pull/2511), for [#2460](https://github.com/dialog-db/dialog-db/issues/2460).
@@ -2130,7 +2145,7 @@ What this changes for you:
   it was refused. Into a `:key` of `keyword` it is refused, with a pick or
   without: declare the field `text`.
 - What may fit is taken as before: a value of `any`, an entity into a `keyword`
-  or a listing, a number into another type of number.
+  or a listing.
 - Nothing stored changes. Such a rule that a space holds already, or gets from a
   peer, stays and still concludes nothing.
 - A document that holds such a rule is refused as a whole, so an app that
