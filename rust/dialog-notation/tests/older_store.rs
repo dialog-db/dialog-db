@@ -201,32 +201,54 @@ async fn it_reports_a_rule_brought_in_notation_that_has_no_end() -> Result<()> {
     Ok(())
 }
 
-/// What `device` stores of claims, and then of the bodies of rules, a row for
-/// each time a fact is there.
+/// What a rule stores of itself: its body, its names, and what it is found by.
+const OF_RULES: [&str; 4] = [
+    "dialog.rule/source",
+    "dialog.meta/name",
+    "dialog.rule/on",
+    "dialog.rule/induces",
+];
+
+/// What `device` stores of claims, and then of rules, a row for each time a
+/// fact is there.
 async fn defined(device: &Native) -> Result<[Vec<String>; 2]> {
     let rows = async |the: &str| {
         let asked = Selector::new().the(the.parse()?);
         let rows = device.branch.claims().select(asked).to_owned();
         let rows = rows.perform(&device.operator).await?;
         let rows: Vec<Fact> = rows.try_collect().await?;
-        let mut rows: Vec<String> = rows
+        let rows = rows
             .iter()
-            .map(|fact| format!("{} {:?}", fact.of, fact.is))
-            .collect();
-        rows.sort();
-        anyhow::Ok(rows)
+            .map(|fact| format!("{} {} {:?}", fact.the, fact.of, fact.is));
+        anyhow::Ok(rows.collect::<Vec<String>>())
     };
-    Ok([rows(CLAIM_VALUE).await?, rows("dialog.rule/source").await?])
+    let mut of_rules = Vec::new();
+    for the in OF_RULES {
+        of_rules.extend(rows(the).await?);
+    }
+    let mut defined = [rows(CLAIM_VALUE).await?, of_rules];
+    defined.iter_mut().for_each(|rows| rows.sort());
+    Ok(defined)
 }
 
-/// Two devices that hold a space of 0.5.0 convert its definitions apart, and
-/// then sync. Each claim and each rule is there once, as on a device that did it
-/// alone, since what is stored is named by what it says. Both answer alike, and
-/// the rule fires once for what is written after, on either.
+/// Two devices that hold a space of 0.5.0 put the same definitions in its
+/// place apart, and then sync: a concept, a command, a keyed collection and two
+/// rules. Each claim, and each rule with its name, is there once, as on a device
+/// that did it alone, since what is stored is named by what it says. Both
+/// answer alike, and what is written after, on either, has its label once.
+///
+/// The space holds the rules of 0.5.0 and nothing an application stores of its
+/// concepts. So this says that the same text is stored once. That two devices
+/// make the same text of what they find is for the application to hold. The two
+/// are branches of one replica, with one key.
 #[dialog_common::test]
 async fn it_defines_once_what_two_devices_convert_apart() -> Result<()> {
     let library = format!(
         "{CLAIMS} (rule (?who :user/name ?name) (unless (?who :out/label _)) @name :app/label
+                        (assert (?who :out/label ?name)))
+                  (concept :app/greet :the demo.app/greet :as {{:who entity :called text}})
+                  (concept :app/item :the demo.app.item :as {{position entity}})
+                  (rule (_ :app/greet! {{:who ?who :called ?name}}) @name :app/greeting
                         (assert (?who :out/label ?name)))"
     );
     let control = Replica::open(DEVICES).await?;
@@ -234,7 +256,9 @@ async fn it_defines_once_what_two_devices_convert_apart() -> Result<()> {
     replace(&mut alone, &library).await?;
     let alone = defined(&alone).await?;
     // A claim is stored under its name and under its relation.
-    assert_eq!(alone.each_ref().map(Vec::len), [4, 1], "{alone:?}");
+    assert_eq!(alone[0].len(), 8, "{alone:?}");
+    let bodies = alone[1].iter().filter(|row| row.starts_with(OF_RULES[0]));
+    assert_eq!(bodies.count(), 2, "{alone:?}");
 
     for names in [["main", "other"], ["other", "main"]] {
         let replica = Replica::open(DEVICES).await?;
@@ -263,6 +287,12 @@ async fn it_defines_once_what_two_devices_convert_apart() -> Result<()> {
                 ],
                 "{names:?}"
             );
+            device
+                .submit(r#"(:app/greet! {:who user:dan :called "Dan"})"#)
+                .await?;
+            let labels = answers(device, "(select (?who :out/label ?label))").await?;
+            assert_eq!(labels.len(), 4, "{names:?}: {labels:?}");
+            assert!(labels.contains(&r#"(user:dan :out/label "Dan")"#.to_string()));
         }
     }
     Ok(())
