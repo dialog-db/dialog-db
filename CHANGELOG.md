@@ -6833,9 +6833,9 @@ What this changes for you:
   ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
 - A match over `RuleError` needs an arm for `Unkept`. So does one over
   `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
-- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
-  set aside, as one with `unless`, `option` or a fold is
-  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+- `claim/one` in a rule of a cycle never failed a read. The rule is refused as
+  one with `unless`, `option` or a fold is
+  ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)).
 
 Why: what is accepted has to run, and a rule nobody can read should be refused
 while its author can still change it.
@@ -9543,6 +9543,66 @@ What this changes for you:
 Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
+
+### Breaking: a commit that closes a cycle through an absence test is refused
+
+[#1961](https://github.com/dialog-db/dialog-db/pull/1961), for [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+
+Rules may form a loop in which one of them depends on what the loop does not
+conclude: `p` unless `q`, and `q` from `p`. No read answers such a loop in
+full, so each one left a rule of it out. The commit that saved the loop was
+accepted all the same, and its author was told only by a read. It is now
+refused, as a loop that puts a value deeper each time round already was.
+
+What this changes for you:
+
+- The commit fails with `CommitError::InvalidRule` and the new
+  `RuleError::Closes`, which names the relations of the loop and the test, and
+  writes nothing. The code is `closes-cycle`. Of rules saved apart, the one
+  that closes the loop is refused.
+- The message says what to write: `:t/depth*`, holding several values, for a
+  value computed on the way, such as a depth from the parent's; the value read
+  into a variable and concluded, where the loop only hands it on; and under
+  `unless`, a relation that the loop does not conclude.
+- A rule that tests under `unless` for what it concludes itself is refused by
+  itself, with the new `RuleError::TestsItself` (`tests-itself`), whatever else
+  the branch holds. The relation it is named for goes in a rule of its own.
+- `ApplyError::place` in `dialog-notation` says where in the document the rule
+  is that a commit refuses, of these and of any other `InvalidRule`.
+- An `unless` is such a test, and so are a read of a field if it is there, a
+  fold or a pick such as `max`, and a read that decides on the one value of a
+  relation, which asks which value won. The last is easy to miss, as no
+  `unless` is written: where `:t/done` holds one value,
+  `(deduce (?t :t/over* true) (?t :t/done true))` and
+  `(deduce (?t :t/done true) (?t :t/over* true))` are such a loop. With
+  `:t/done*` they are not, and are saved. A rule that decides on the value of
+  the very cell it concludes rewrites it and is saved, as
+  [#2121](https://github.com/dialog-db/dialog-db/pull/2121) has it.
+- A loop that also puts a value deeper each time round is refused as that, and
+  one a rule asks what its rows do not keep as `RuleError::Unkept`
+  ([#1786](https://github.com/dialog-db/dialog-db/pull/1786)). `Closes` is told
+  where neither holds.
+- What was saved and left out before is refused, also where the loop would
+  have an answer that the analysis does not see: a rule that wraps the one
+  value of a relation beside one that takes it out again. A branch that holds
+  one already keeps it, set aside.
+- A rule can be refused for one saved long before it, where neither is wrong
+  alone. The message names the relations of the loop, so the other is found by
+  them.
+- A loop the branch holds already, from a peer or from an older release,
+  refuses no commit: neither one of unrelated facts and rules, nor one that
+  saves a rule of it again, nor the one that takes it out. A rule of it is set
+  aside and reported under `dialog.rule/quarantined`, as before.
+
+Why: what a commit accepts has to run. A rule its author is told nothing of
+and that never answers does not.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten. A replica that
+  holds such a loop opens and answers as it did.
+- An older release still accepts a commit that closes one. Here it arrives as
+  a peer's does, and a rule of it is set aside.
 
 ### Breaking: an `=` holds where both of its values are missing
 
@@ -12268,8 +12328,8 @@ What this changes for you:
 - A read of two relations one rule concludes no longer gives a row from the
   part of that rule that is set aside. A read of `d/a` alone gave no such value,
   and a read of `d/a` with `d/b` did, where nothing was stored under either.
-- Such a rule can still be written, and answers nothing. The commit will refuse
-  it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+- A commit writing such a rule is refused, with
+  [#1961](https://github.com/dialog-db/dialog-db/pull/1961).
 - `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
   `Result` of one: a body that does not compile under the concept read is no
   shortcut, and no error. `Exact` has a new field, `source`, the identities its
@@ -13321,8 +13381,13 @@ the new rule made it.
 What this changes for you:
 
 - With `best.y` derived from `best.x` unless `r/c`, and `r/c` from `best.z`,
-  saving a rule that derives any entry of `best` from `r/c` sets that rule
-  aside. The rule for `best.y` stays and answers. It was set aside before.
+  a rule that derives any entry of `best` from `r/c` took the rule for `best.y`
+  out of force. That one stays and answers, and the new one stands beside it,
+  with [#2636](https://github.com/dialog-db/dialog-db/pull/2636).
+- A rule that does close a loop with them, as one that derives `best.z` from
+  `best.y`, is refused where it is saved
+  ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)), and set aside
+  where a peer wrote it.
 - The same goes for rules that read the greatest or least value of an entry,
   and for rules that type a relation of their cycle twice.
 - Rules of one commit have no order between them. Which of them goes follows

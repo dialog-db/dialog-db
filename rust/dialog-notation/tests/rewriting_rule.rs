@@ -7,8 +7,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, ensure};
-use dialog_notation::Query;
+use dialog_notation::{ApplyError, Query};
 use dialog_query::ConceptConclusion;
+use dialog_repository::{CommitError, RuleError};
 
 #[path = "support/session.rs"]
 mod session;
@@ -44,7 +45,8 @@ async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<Stri
 }
 
 /// What a notebook that holds `rules` says of `pattern`, one that a peer
-/// pulled from it says too, whether the facts or the rules came first.
+/// pulled from it says too, whether the facts or the rules came first. A rule
+/// that a read sets aside is one no commit takes, and arrives as a peer's.
 async fn saved(rules: &[&str], pattern: &str) -> Result<(usize, Vec<String>)> {
     let mut answers = Vec::new();
     for facts_first in [true, false] {
@@ -53,13 +55,19 @@ async fn saved(rules: &[&str], pattern: &str) -> Result<(usize, Vec<String>)> {
         if facts_first {
             one.submit(FACTS).await?;
         }
+        let mut refused = false;
         for rule in rules {
-            one.submit(rule).await?;
+            refused |= one.lands(rule).await?.is_none();
         }
         if !facts_first {
             one.submit(FACTS).await?;
         }
-        answers.push(said(&mut one, pattern).await?);
+        let answer = said(&mut one, pattern).await?;
+        ensure!(
+            refused == (answer.0 > 0),
+            "{rules:?}: {refused}, {answer:?}"
+        );
+        answers.push(answer);
         let upstream = other.branch.set_upstream(&one.branch);
         upstream.perform(&other.operator).await?;
         let pull = other
@@ -155,6 +163,42 @@ async fn it_keeps_two_rules_that_rewrite_each_other() -> Result<()> {
         let (_, rows) = saved(&rules, "(a:2 :n/e ?v)").await?;
         assert_eq!(rows, [r#"(a:2 :n/e "shut")"#], "{rules:?}");
     }
+    Ok(())
+}
+
+/// A rewrite may say `unless` of another relation, and is kept. Said of the
+/// one it concludes, the rule denies what it says, and is refused.
+#[dialog_common::test]
+async fn it_keeps_a_rewrite_unless_another_relation_holds() -> Result<()> {
+    let unless = |denied: &str| {
+        format!(r#"(rule (deduce (?p :n/e "yes")) (?p :n/e "open") (unless {denied}))"#)
+    };
+    for (denied, stands) in [("(?p :n/r 12)", "open"), ("(?p :n/r 13)", "yes")] {
+        let (aside, rows) = saved(&[&unless(denied)], "(a:1 :n/e ?v)").await?;
+        assert_eq!(
+            (aside, rows),
+            (0, vec![format!("(a:1 :n/e {stands:?})")]),
+            "{denied}"
+        );
+    }
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(FACTS).await?;
+    let refused = notebook.submitted(&unless(r#"(?p :n/e "yes")"#)).await;
+    let error = refused.expect_err("it denies what it concludes");
+    assert!(
+        matches!(
+            error.downcast_ref(),
+            Some(ApplyError::Commit(CommitError::InvalidRule {
+                reason: RuleError::TestsItself { .. },
+                ..
+            }))
+        ),
+        "{error:?}"
+    );
+    let (aside, rows) = said(&mut notebook, "(a:1 :n/e ?v)").await?;
+    assert_eq!((aside, rows), (0, vec![r#"(a:1 :n/e "open")"#.to_string()]));
     Ok(())
 }
 
