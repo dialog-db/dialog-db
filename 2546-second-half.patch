@@ -884,7 +884,7 @@ index 4ada9bd..68a3ed5 100644
  mod transfer;
  pub use transfer::ImportResponse;
 diff --git a/rust/tonk-worker/src/router/drawn_view.rs b/rust/tonk-worker/src/router/drawn_view.rs
-index f36af67..3e105d3 100644
+index f36af67..1e57d12 100644
 --- a/rust/tonk-worker/src/router/drawn_view.rs
 +++ b/rust/tonk-worker/src/router/drawn_view.rs
 @@ -10,11 +10,17 @@
@@ -2018,7 +2018,7 @@ index f36af67..3e105d3 100644
 +        event["fired"]["command"] = json!("other");
 +        let answer = host.fire(&event, None).await;
 +        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
-+        tokio::time::sleep(HEARD * 3).await;
++        assert_eq!(notice(&mut page).await, None);
 +        let mut next = host.view("todo:1").await;
 +        next.drawn().await;
 +        assert!(tokio::time::timeout(HEARD, next.next()).await.is_err());
