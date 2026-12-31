@@ -730,10 +730,10 @@ pub fn moved_to(body: &[u8]) -> Option<Entity> {
 /// and what it is called now.
 pub(crate) fn concepts_of(body: &[u8]) -> Vec<(Entity, Entity)> {
     let rule = moved(&Value::Bytes(body.to_vec()));
-    match rule.as_ref().and_then(Decoded::conclusion) {
-        Some(concept) => called(concept, &EarlierReads::of_head(body)).collect(),
-        None => Vec::new(),
-    }
+    let Some(concept) = rule.as_ref().and_then(Decoded::conclusion) else {
+        return Vec::new();
+    };
+    called(concept, &EarlierReads::of_head(body)).collect()
 }
 
 /// What earlier releases called `concept`, each beside what it is called now,
@@ -773,10 +773,9 @@ pub(crate) struct Anew {
     pub(crate) rule: Entity,
     /// Its body, as this release writes it.
     pub(crate) body: Value,
-    /// The concept it concludes, and what earlier releases called that, where
-    /// it was something else.
-    pub(crate) concept: Entity,
-    pub(crate) called: Vec<Entity>,
+    /// What earlier releases called the concept it concludes, where that was
+    /// something else, each beside what it is called now.
+    pub(crate) called: Vec<(Entity, Entity)>,
 }
 
 /// The rule [`Branch::migrate`] makes of the body `bytes` stored under
@@ -791,18 +790,14 @@ pub(crate) fn anew(entity: &Entity, bytes: &[u8]) -> Result<Anew, Left> {
         Read::Undecodable(why) => return Err(Left::Undecodable(why)),
     };
     let rule = carry(entity, read, &body)?.rule;
-    let Some(conclusion) = rule.conclusion() else {
-        return Err(Left::Undecodable("it concludes nothing".to_string()));
-    };
-    let concept = conclusion.this();
-    let called = called_before(conclusion, &EarlierReads::of_head(bytes));
+    let floats = EarlierReads::of_head(bytes);
+    let concept = rule.conclusion().into_iter();
     Ok(Anew {
         rule: rule.identity(),
         body: rule.stored(),
-        called: (called.into_iter())
-            .filter(|earlier| *earlier != concept)
+        called: concept
+            .flat_map(|concept| called(concept, &floats))
             .collect(),
-        concept,
     })
 }
 

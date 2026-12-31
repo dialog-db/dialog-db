@@ -637,13 +637,8 @@ async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
         let branch = repo.branch(name).open().perform(session).await?;
         hide_from_analysis(&branch, "unseen/q");
         commit(&branch, session, vec![closing_both()?], Changes::new()).await?;
-        commit(
-            &branch,
-            session,
-            vec![negating()?, negating_into("r")?],
-            base()?,
-        )
-        .await?;
+        commit(&branch, session, vec![negating()?], base()?).await?;
+        commit(&branch, session, vec![negating_into("r")?], Changes::new()).await?;
         let (set, after, quarantined) = read_in_turn(&branch, session, "r", order).await?;
         assert_eq!(
             set,

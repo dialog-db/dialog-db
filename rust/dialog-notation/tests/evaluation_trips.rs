@@ -1854,11 +1854,15 @@ async fn it_uninstalls_a_rule_in_as_many_trips_whatever_is_beside_it() -> Result
     let text = format!("(uninstall {})", rule.this());
     let mut counted = Vec::new();
     for ahead in [false, true] {
-        for beside in [None, Some(b"no rule".to_vec()), Some(other.encode())] {
+        for beside in [
+            None,
+            Some(Value::Bytes(b"no rule".to_vec())),
+            Some(other.stored()),
+        ] {
             let mut brought = Changes::new();
             if let Some(body) = beside {
                 let the = "dialog.rule/source".parse()?;
-                brought.associate(the, rule.this(), Value::Bytes(body), Cardinality::Many);
+                brought.associate(the, rule.this(), body, Cardinality::Many);
             }
             let device =
                 device_with("k", Claims::All, Before::Nothing, "", 1, ahead, brought).await?;

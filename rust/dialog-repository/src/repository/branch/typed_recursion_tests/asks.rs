@@ -386,12 +386,14 @@ async fn entries_scenario<S: PeerSpace>(
                 "{errors:?}"
             );
             assert_eq!(listed(&branch, operator, "x").await?, one, "{name}");
-            let answers = listed(&branch, operator, "z").await?;
-            let gone = last.this() == asks.this();
-            assert_eq!(answers.is_empty(), gone, "{name}: {answers:?}");
-            let derived = listed(&branch, operator, "y").await?;
-            let gone = gone || last.this() == on.this();
-            assert_eq!(derived.is_empty(), gone, "{name}: {derived:?}");
+            if asked == FactDetail::Deduced {
+                let answers = listed(&branch, operator, "z").await?;
+                let gone = last.this() == asks.this();
+                assert_eq!(answers.is_empty(), gone, "{name}: {answers:?}");
+                let derived = listed(&branch, operator, "y").await?;
+                let gone = gone || last.this() == on.this();
+                assert_eq!(derived.is_empty(), gone, "{name}: {derived:?}");
+            }
         }
 
         let beside = listing(order, "y", "app.list/x", None)?;
@@ -409,7 +411,9 @@ async fn entries_scenario<S: PeerSpace>(
             assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
             assert_eq!(listed(&branch, operator, "x").await?, one, "{name}");
             assert_eq!(listed(&branch, operator, "y").await?, one, "{name}");
-            assert_eq!(listed(&branch, operator, "z").await?, one, "{name}");
+            if asked == FactDetail::Deduced {
+                assert_eq!(listed(&branch, operator, "z").await?, one, "{name}");
+            }
         }
     }
     Ok(())

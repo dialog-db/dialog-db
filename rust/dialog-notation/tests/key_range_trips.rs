@@ -418,55 +418,62 @@ const WAYS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (
 
 /// Contents that differ in their names alone, and so in where their trees
 /// split.
-const CONTENTS: [&str; 8] = ["0-", "1-", "2-", "3-", "4-", "5-", "6-", "7-"];
+const CONTENTS: &str = "0123456789abcdefghijklmn";
 
 /// The most round trips that cold reads of the window `name` over `layers`
-/// layers take of all [`CONTENTS`] together, the most one of them takes, and
+/// layers take of all the [`CONTENTS`] together, the most one of them takes, and
 /// the most requests they make together: for each of [`WAYS`].
 ///
 /// What a window takes depends on where the names put its entries among the
 /// nodes, and not on the height of the trees alone: `many-held` takes from
 /// 6 trips to 9 of trees of one height. So the sum is held, and not each.
 ///
-/// Counted at 9b5ab8900, with no room on top.
+/// They are what `feat/notation-integration` takes at 9089b00f32, before the
+/// names of stored rules were made anew, with no room on top. Of eight contents
+/// the sums went up or down with the names alone, so of 24.
 fn together(name: &str, layers: usize) -> [(u64, u64, u64); 4] {
     match (name, layers) {
-        ("named", 1) => [(29, 5, 31), (25, 4, 42), (29, 5, 31), (25, 4, 42)],
-        ("by-name", 1) => [(46, 7, 47), (42, 6, 58), (46, 7, 47), (42, 6, 58)],
-        ("by-page", 1) => [(38, 6, 41), (34, 5, 52), (38, 6, 41), (34, 5, 52)],
-        ("any-page", 1) => [(45, 7, 59), (34, 5, 70), (45, 7, 59), (34, 5, 70)],
-        ("any-log", 1) => [(40, 7, 59), (35, 5, 70), (39, 7, 59), (34, 5, 70)],
-        ("held", 1) => [(55, 8, 62), (43, 6, 72), (54, 8, 61), (43, 6, 72)],
-        ("computed", 1) => [(61, 9, 68), (50, 7, 79), (61, 9, 68), (50, 7, 79)],
-        ("many", 1) => [(46, 7, 219), (40, 5, 231), (46, 7, 219), (40, 5, 230)],
-        ("many-held", 1) => [(57, 9, 81), (52, 7, 92), (57, 9, 81), (52, 7, 92)],
-        ("named", _) => [(29, 4, 79), (26, 4, 83), (29, 4, 79), (26, 4, 83)],
-        ("by-name", _) => [(46, 7, 129), (43, 7, 133), (46, 7, 129), (43, 7, 133)],
-        ("by-page", _) => [(38, 6, 95), (35, 6, 99), (38, 6, 95), (35, 6, 99)],
-        ("any-page", _) => [(53, 7, 155), (43, 7, 159), (53, 7, 155), (43, 7, 159)],
-        ("any-log", _) => [(47, 6, 156), (43, 6, 159), (45, 6, 155), (42, 6, 159)],
-        ("held", _) => [(55, 8, 157), (44, 7, 160), (54, 8, 156), (44, 7, 160)],
-        ("computed", _) => [(61, 8, 170), (51, 8, 174), (61, 8, 170), (51, 8, 174)],
-        ("many", _) => [(54, 8, 331), (46, 7, 335), (54, 8, 331), (46, 7, 335)],
-        ("many-held", _) => [(57, 8, 199), (52, 7, 203), (57, 8, 199), (52, 7, 203)],
+        ("named", 1) => [(99, 6, 102), (84, 5, 123), (96, 5, 99), (84, 5, 120)],
+        ("by-name", 1) => [(148, 8, 155), (135, 7, 176), (151, 8, 158), (134, 7, 179)],
+        ("by-page", 1) => [(124, 6, 128), (111, 6, 149), (124, 6, 128), (111, 6, 149)],
+        ("any-page", 1) => [(147, 7, 185), (111, 6, 206), (149, 7, 187), (111, 6, 208)],
+        ("any-log", 1) => [(128, 7, 188), (110, 6, 209), (128, 7, 188), (111, 6, 209)],
+        ("held", 1) => [(196, 9, 213), (160, 8, 234), (195, 9, 211), (159, 8, 232)],
+        ("computed", 1) => [(196, 9, 210), (160, 8, 231), (196, 9, 210), (160, 8, 231)],
+        ("many", 1) => [(147, 7, 636), (128, 7, 657), (145, 7, 634), (126, 7, 655)],
+        ("many-held", 1) => [(181, 9, 243), (162, 8, 264), (182, 9, 244), (162, 8, 265)],
+        ("named", _) => [(99, 6, 246), (87, 5, 254), (96, 5, 243), (87, 5, 254)],
+        ("by-name", _) => [(149, 9, 398), (139, 8, 408), (152, 9, 401), (139, 8, 408)],
+        ("by-page", _) => [(124, 7, 287), (114, 6, 297), (124, 7, 287), (114, 6, 297)],
+        ("any-page", _) => [(169, 8, 473), (140, 7, 481), (171, 8, 475), (140, 7, 481)],
+        ("any-log", _) => [(146, 7, 476), (138, 7, 487), (146, 7, 476), (138, 7, 487)],
+        ("held", _) => [(197, 10, 516), (164, 8, 524), (196, 10, 514), (163, 8, 522)],
+        ("computed", _) => [(197, 9, 513), (164, 8, 521), (197, 9, 513), (164, 8, 521)],
+        ("many", _) => [(169, 8, 972), (146, 7, 981), (167, 8, 970), (144, 7, 979)],
+        ("many-held", _) => [(181, 9, 594), (165, 8, 603), (182, 9, 595), (165, 8, 603)],
         _ => [(0, 0, 0); 4],
     }
 }
 
-/// Reads every window of each of [`CONTENTS`] once, and holds the sums to
+/// Reads every window of each of the [`CONTENTS`] once, and holds the sums to
 /// [`together`]: with its premises in either order, and fetching ahead of what
 /// it reads or not.
 async fn reads_any_content(layers: usize) -> Result<()> {
     let _counted = simulation::counting().await;
     let mut over = Vec::new();
     let mut sums = [[(0, 0, 0); 4]; WINDOWS.len()];
-    for content in CONTENTS {
-        let site = site(layers, ENTRIES, content).await?;
+    for content in CONTENTS.chars() {
+        let site = site(layers, ENTRIES, &format!("{content}-")).await?;
         for (at, (name, _)) in WINDOWS.iter().enumerate() {
             for (way, (reversed, ahead)) in WAYS.into_iter().enumerate() {
                 let [cold, warm] = cost(&site, layers, at, reversed, ahead)
                     .await
                     .with_context(|| format!("{name} of {layers}, content {content}"))?;
+                // Seen with `--nocapture`, as the sums below.
+                println!(
+                    "{layers} {name} {content} {way} {} {}",
+                    cold.trips, cold.requests
+                );
                 let (trips, most, requests) = &mut sums[at][way];
                 *trips += cold.trips;
                 *most = cold.trips.max(*most);

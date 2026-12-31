@@ -119,7 +119,7 @@ impl Stored {
     /// says.
     fn whole(&self, made: &Made) -> String {
         let Stored { name, fact, .. } = self;
-        let read: Vec<String> = made
+        let mut read: Vec<String> = made
             .parts
             .iter()
             .map(|part| match part.known {
@@ -128,6 +128,11 @@ impl Stored {
             })
             .collect();
         let known = made.parts.iter().all(|part| part.known);
+        // A rule found stored lists what it reads in the order of its numbering,
+        // which says nothing to its author.
+        if !known {
+            read.sort();
+        }
         let instead = match self.instead(made).filter(|_| known) {
             Some(text) => format!(": `{text}`"),
             None => ", each by its own name, with all that the rule asks for".to_string(),
@@ -160,15 +165,7 @@ impl Stored {
                         alone: made.alone,
                     })
                 }
-                // A stored rule holds its premises in no order of its author's.
-                None => {
-                    let mut parts = made.parts.clone();
-                    parts.sort_by(|one, other| one.name.cmp(&other.name));
-                    self.whole(&Made {
-                        parts,
-                        alone: made.alone,
-                    })
-                }
+                None => self.whole(made),
             },
         }
     }

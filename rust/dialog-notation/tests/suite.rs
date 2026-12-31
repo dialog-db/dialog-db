@@ -96,6 +96,8 @@ mod core_writes;
 mod count_used;
 #[path = "counts_in_layers.rs"]
 mod counts_in_layers;
+#[path = "counts_up.rs"]
+mod counts_up;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
@@ -252,6 +254,7 @@ mod inherited;
 mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+mod kept_as_written;
 #[path = "kept_rule.rs"]
 mod kept_rule;
 #[path = "key_range_trips.rs"]

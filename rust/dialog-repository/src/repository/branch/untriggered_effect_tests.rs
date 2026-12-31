@@ -464,7 +464,7 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
 
 /// An effect that arrives by a pull or a sync costs what it costs whatever
 /// the branch holds beside it: the pull and the commit after it wait for the
-/// same round trips with 3,000 effects held as with 1,000, four at most, and
+/// same round trips with 9,000 effects held as with 3,000, four at most, and
 /// fetch no more than 16 blocks. Neither reads the effects held (#1904),
 /// which was a round trip of 23 blocks at 3,000.
 ///
@@ -474,14 +474,14 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
 /// is less deep, and can take a round trip fewer.
 #[dialog_common::test]
 async fn it_takes_in_an_effect_at_a_cost_that_does_not_grow_with_those_held() -> Result<()> {
-    let few = arrival(1_000).await?;
-    let many = arrival(3_000).await?;
+    let few = arrival(3_000).await?;
+    let many = arrival(9_000).await?;
     for ((way, few), (_, many)) in few.iter().zip(&many) {
         assert!(
             many.len() == few.len() && many.len() <= 4,
-            "{way}: the blocks of each round trip, {many:?} at 3,000 effects and {few:?} at 1,000"
+            "{way}: the blocks of each round trip, {many:?} at 9,000 effects and {few:?} at 3,000"
         );
-        for (held, trips) in [(1_000, few), (3_000, many)] {
+        for (held, trips) in [(3_000, few), (9_000, many)] {
             let blocks: usize = trips.iter().sum();
             assert!(
                 blocks <= 16,

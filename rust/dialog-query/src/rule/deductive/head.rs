@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter;
+use std::sync::Arc;
 
 use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
 use crate::attribute::The;
@@ -24,9 +25,12 @@ use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
+use crate::rule::Compile;
+use crate::rule::analyzer::Authored;
+use crate::rule::canonical::{canonicalize, canonicalize_writes};
 use crate::rule::deductive::{DeductiveRule, Origin};
 use crate::rule::write::{Polarity, Write, Writes};
-use crate::rule::{compile_internal, compile_selective};
+use crate::rule::{compile_defined_head, compile_internal, compile_selective};
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind, reads_concluded};
 use crate::types::Any;
@@ -286,7 +290,10 @@ impl DeductiveRule {
                 })
                 .collect();
 
-            let rule = if reduce.is_empty() {
+            let renamed = self.renamed_onto(&conclusion, &body, &map)?;
+            let rule = if let Some(rule) = renamed {
+                Ok(rule)
+            } else if reduce.is_empty() {
                 compile_internal::<DeductiveRule>(conclusion, body)
             } else {
                 compile_selective::<DeductiveRule>(conclusion, body, reduce.into_iter().collect())
@@ -376,6 +383,76 @@ impl DeductiveRule {
             let key = Term::var(The::key_operand(ConceptDescriptor::VALUE));
             self.text_of(&key).clone()
         })
+    }
+
+    /// The rule concluding `conclusion`, the concept of the one attribute this
+    /// rule concludes, from `body`, where that is this rule with its variables
+    /// renamed as `map` says: made of this rule's analysis, renamed so too,
+    /// and not by compiling the body again. `None` where a head is more than
+    /// that: this rule concludes several attributes, or one that may be
+    /// missing or is one of a list of values, each of which its body is typed
+    /// by; or the head's canonical spelling is of other premises.
+    fn renamed_onto(
+        &self,
+        conclusion: &ConceptDescriptor,
+        body: &[Premise],
+        map: &Rename,
+    ) -> Result<Option<Self>, TypeError> {
+        let analysis = self.analysis();
+        let mut fields = self.conclusion().with().iter();
+        let (Some((_, field)), None) = (fields.next(), fields.next()) else {
+            return Ok(None);
+        };
+        if !self.splits_by_renaming()
+            || analysis.unheld.is_some()
+            || field.is_optional()
+            || !field.descriptor().among().is_empty()
+        {
+            return Ok(None);
+        }
+        let reduce = analysis.folds_as(map);
+        // Its locals go by the names its definition gives them.
+        if reduce.is_empty() && self.is_as_defined() {
+            let head = analysis.respelled(conclusion.clone(), body.to_vec(), map);
+            let writes = Writes::of_concept(conclusion, Polarity::Assert);
+            return Ok(Some(
+                DeductiveRule::from_analysis(head).spelled_later(writes),
+            ));
+        }
+        let canonical = if reduce.is_empty() {
+            let writes = Writes::of_concept(conclusion, Polarity::Assert);
+            canonicalize_writes(&writes, body)?
+        } else {
+            let folds: Vec<_> = reduce
+                .iter()
+                .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                .collect();
+            canonicalize(conclusion, body, &folds)?
+        };
+        let Some(renames) = canonical.renames else {
+            return Ok(None);
+        };
+        let respelled = canonical.premises != body;
+        // Both renamings as one: a variable `map` moved is found under the
+        // name it moved to, and any other under its own.
+        let moved = map
+            .iter()
+            .map(|(from, to)| (from.clone(), renames.get(to).unwrap_or(to).clone()));
+        let kept = renames
+            .iter()
+            .filter(|(from, _)| !map.contains_key(*from))
+            .map(|(from, to)| (from.clone(), to.clone()));
+        let names: Rename = kept.chain(moved).collect();
+        let mut head = analysis.respelled(conclusion.clone(), canonical.premises, &names);
+        if respelled {
+            head.authored = Some(Arc::new(Authored {
+                premises: body.to_vec(),
+                reduce,
+                writes: None,
+            }));
+        }
+        head.canonical = Some(Arc::new(canonical.spelled));
+        Ok(Some(DeductiveRule::from_analysis(head)))
     }
 
     /// The head concluding the write at `at` of this rule's writes: the
@@ -471,7 +548,12 @@ impl DeductiveRule {
             None => relation,
         };
         let conclusion = ConceptDescriptor::of_attribute(&relation);
-        match compile_internal::<DeductiveRule>(conclusion, body) {
+        let compiled = match self.renamed_onto(&conclusion, &body, &map)? {
+            Some(rule) => Ok(rule),
+            None if self.is_as_defined() => compile_defined_head(conclusion, body),
+            None => compile_internal::<DeductiveRule>(conclusion, body),
+        };
+        match compiled {
             Ok(rule) => Ok(Some(Head {
                 field: write.field(),
                 rule: match named {
@@ -501,7 +583,7 @@ mod tests {
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
     use crate::parameters::Parameters;
-    use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
+    use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor, TypeEnv};
     use crate::the;
 
     fn attribute(the: &str, cardinality: Cardinality) -> AttributeDescriptor {
@@ -568,6 +650,84 @@ mod tests {
         let heads = today.compile()?.heads()?;
         let origin = heads[0].rule.origin().expect("split from the rule");
         assert_eq!(origin.key, Some(text));
+        Ok(())
+    }
+
+    /// Reading the stored body of a rule of one head, and making that head,
+    /// analyzes one body: the spelling the rule runs by and the head are that
+    /// body under other names. Each head is the rule that compiling its body
+    /// makes, in its identity, its premises, their types and what they depend
+    /// on.
+    #[dialog_common::test]
+    fn it_analyzes_one_body_to_read_a_rule_of_one_head() -> anyhow::Result<()> {
+        use crate::rule::analyzer::analyses;
+        use serde_json::{Value as Json, json};
+
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: &str, of: &str, is: &str| {
+            json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+                "where": { "of": var(of), "is": var(is) }
+            })
+        };
+        let write = |is: Json| {
+            json!({
+                "attribute": { "the": "out/a", "cardinality": "one" }, "of": var("e"), "is": is
+            })
+        };
+        let mut counted = write(var("v"));
+        counted["fold"] = json!({ "apply": "count" });
+        for (form, deduce) in [
+            ("a variable", write(var("v"))),
+            (
+                "a tuple",
+                write(json!({ "match": { "tuple": [var("v"), var("e")] } })),
+            ),
+            ("a fold", counted),
+        ] {
+            let written: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [deduce],
+                "when": [read("doc/a", "e", "x"), read("doc/b", "x", "v")]
+            }))?;
+            let body = written.compile()?.encode();
+
+            let before = analyses();
+            let rule = DeductiveRule::read(&body)?;
+            let head = rule.heads()?.remove(0).rule;
+            assert_eq!(analyses() - before, 1, "{form}");
+
+            let given = head.analysis().authored.as_ref();
+            let (given, folds) = given.map_or(
+                (&head.analysis().premises, &head.analysis().reduce),
+                |given| (&given.premises, &given.reduce),
+            );
+            let folds = folds
+                .iter()
+                .map(|fold| (fold.field.clone(), ReduceSpec::from(fold)))
+                .collect();
+            let compiled = compile_selective::<DeductiveRule>(
+                head.conclusion().clone(),
+                given.clone(),
+                folds,
+            )?;
+            let (made, compiled) = (head.analysis(), compiled.analysis());
+            assert_eq!(
+                head.earlier_identity(),
+                DeductiveRule::from_analysis(compiled.clone()).earlier_identity()
+            );
+            let shown = |premises: &[Premise]| {
+                let shown = premises.iter().map(|premise| premise.to_string());
+                shown.collect::<Vec<_>>()
+            };
+            assert_eq!(shown(&made.premises), shown(&compiled.premises), "{form}");
+            assert_eq!(made.graph, compiled.graph, "{form}");
+            let kinds = |types: &TypeEnv| {
+                let kinds = types.iter();
+                let kinds = kinds.map(|(name, kind)| (name.clone(), kind.clone()));
+                kinds.collect::<BTreeMap<_, _>>()
+            };
+            assert_eq!(kinds(&made.types), kinds(&compiled.types), "{form}");
+        }
         Ok(())
     }
 
