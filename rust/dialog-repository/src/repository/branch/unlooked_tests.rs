@@ -2,9 +2,11 @@
 //! notes each key it wrote without having looked at what stood there.
 
 use anyhow::{Context as _, Result, bail, ensure};
+use dialog_capability::identity::Fields;
 use dialog_common::helpers::entropy;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Cardinality, Changes, Fact, Selector, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, DialogCorpusError, Fact, Selector, Update as _, Value};
+use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
@@ -29,7 +31,7 @@ use crate::helpers::{filesystem_session_with_peer, test_repo};
 use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::{
     Branch, CommitError, ConnectedBranch, Download, PublishError, PullError, PushError,
-    RepositoryExt as _, Revision, SiteAddress, Upstream,
+    RepositoryExt as _, Revision, SiteAddress, SyncError, Upstream,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -474,6 +476,137 @@ async fn it_leaves_the_value_of_another_type_that_is_spelled_the_same() -> Resul
             assert!(!left.contains(out), "{name}: {out:?} was taken out");
             assert!(left.contains(stays), "{name}: {stays:?} was not");
         }
+    }
+    Ok(())
+}
+
+/// `branch` pushes, and its head reaches the remote as an earlier release
+/// would have minted it.
+async fn push_as_an_earlier_release(branch: &Branch, env: &Env) -> Result<()> {
+    branch.push().perform(env).await?;
+    let mut head = branch.revision().context("a head")?;
+    head.format = Fields::at_level(0);
+    head.signature = Attest::new(head.payload()).perform(env).await?;
+    let remote = remote_of(branch, env).await?;
+    remote.fetch().perform(env).await?;
+    // As that release did: this one publishes no head that waits.
+    let there = remote.repository().connection(env);
+    remote.upstream().publish(head).perform(&there).await?;
+    Ok(())
+}
+
+/// A device that has moved saves with the remote away, and pulls what a device
+/// on an earlier release wrote, which makes a migration due again. The call that
+/// pushes the migration settles the save first: what it hid is gone from a
+/// branch that still held it.
+#[dialog_common::test]
+async fn it_settles_before_a_migration_is_pushed() -> Result<()> {
+    let ((other, there), (branch, env)) = devices().await?;
+    let side = other.subject().branch("side").open();
+    let side = side.perform(&there).await?;
+    pull(&side, &other, &there).await?;
+    write_much(&side, &there).await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    save(&other, &there, says("id:9", text(1), Cardinality::Many)?).await?;
+    push_as_an_earlier_release(&other, &there).await?;
+
+    env.offline(true);
+    save(
+        &branch,
+        &env,
+        says("id:1300", text(1300), Cardinality::Many)?,
+    )
+    .await?;
+    take_out(&branch, &env, "id:1300", text(1300)).await?;
+    assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
+    env.offline(false);
+    let synced = branch.migrate().sync(Download::MinimalRanges);
+    let migrated = synced.perform(&env).await?;
+    assert!(migrated.revision.is_some(), "a migration was due");
+    branch.refresh(&env).await?;
+    assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+    let remote = remote_of(&other, &there).await?;
+    let sent = remote.fetch().perform(&there).await?;
+    assert_eq!(sent, branch.revision());
+
+    let from = side.pull(Download::MinimalRanges).from(remote);
+    from.perform(&there).await?;
+    assert_eq!(held(&side, &there, "id:1300").await?, []);
+    assert_eq!(held(&side, &there, "side:0").await?, [text(0)]);
+    assert_eq!(held(&branch, &env, "id:1300").await?, []);
+    Ok(())
+}
+
+/// A migration begun over a save that no sync has looked at is not pushed, with
+/// the remote there or not: nothing is sent, the branch is as it was, and the
+/// note stays for the next sync, which settles it.
+#[dialog_common::test]
+async fn it_pushes_no_migration_over_a_note_open() -> Result<()> {
+    let (branch, env) = part().await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    env.offline(true);
+    save(
+        &branch,
+        &env,
+        says("id:1300", text(1300), Cardinality::Many)?,
+    )
+    .await?;
+    env.offline(false);
+    let head = branch.revision();
+    let remote = remote_of(&branch, &env).await?;
+    let there = remote.fetch().perform(&env).await?;
+
+    let begun = branch.migration().to_push().perform(&env).await?;
+    let batch = begun.context("a head")?.batch;
+    let more = says("aa:own", text(2), Cardinality::Many)?;
+    let batch = batch.transaction().integrate(more).commit();
+    let batch = batch.perform(&env).await?;
+    let refused = batch.migrate().push(&branch).perform(&env).await;
+    assert!(
+        matches!(
+            refused,
+            Err(SyncError::Pull(PullError::Publish(
+                PublishError::VersionMismatch { .. }
+            )))
+        ),
+        "{refused:?}"
+    );
+    branch.refresh(&env).await?;
+    assert_eq!(branch.revision(), head);
+    assert_eq!(remote.fetch().perform(&env).await?, there);
+    assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
+
+    let synced = branch.migrate().sync(Download::MinimalRanges);
+    synced.perform(&env).await?;
+    branch.refresh(&env).await?;
+    assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+    assert_eq!(remote.fetch().perform(&env).await?, branch.revision());
+    assert_eq!(held(&branch, &env, "id:1300").await?, [text(1300)]);
+    Ok(())
+}
+
+/// Nothing of a migration that is to be pushed is written without a look, as
+/// it leaves the device before a sync can settle it: with the remote away the
+/// commit is refused for that, and no note is made.
+#[dialog_common::test]
+async fn it_looks_at_all_it_writes_in_a_migration_to_push() -> Result<()> {
+    let (branch, env) = part().await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    let more = || says("id:1300", text(1300), Cardinality::Many);
+    for away in [true, false] {
+        let begun = branch.migration().to_push().perform(&env).await?;
+        let batch = begun.context("a head")?.batch;
+        env.offline(away);
+        let commit = batch.transaction().integrate(more()?).commit();
+        let staged = commit.perform(&env).await.map(drop);
+        env.offline(false);
+        match &staged {
+            Err(CommitError::Fact(DialogCorpusError::Rejected(why))) if away => {
+                assert!(why.is_transient(), "{why:?}");
+            }
+            staged => assert!(!away && staged.is_ok(), "{staged:?}"),
+        }
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
     }
     Ok(())
 }

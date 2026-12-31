@@ -62,6 +62,58 @@ pub struct Push<'a> {
     carrying: bool,
     /// What remotes served the operation this push is part of.
     served: Option<&'a Served>,
+    /// The revision to push, where that is not the branch's head.
+    ahead: Option<Revision>,
+}
+
+/// What became of a push to one upstream that was not refused.
+enum Sent {
+    /// There was nothing to push: the branch's head, or none.
+    Nothing(Option<Revision>),
+    /// The upstream is at `revision`, and what this branch keeps of the
+    /// upstream does not say so yet.
+    Taken {
+        upstream: Box<Upstream>,
+        revision: Box<Revision>,
+    },
+}
+
+/// What became of a push, by upstream.
+pub(crate) struct Pushed {
+    sent: Vec<(Target, Sent)>,
+    total: usize,
+    unreached: Vec<(Target, PushError)>,
+}
+
+impl Pushed {
+    /// Whether any upstream took it.
+    pub(crate) fn landed(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// Record on `branch` how far each upstream that took the push got, and
+    /// answer as [`Push::perform`] does.
+    pub(crate) async fn record<Env: ResolveEnv>(
+        mut self,
+        branch: &Branch,
+        env: &Env,
+    ) -> Result<Option<Revision>, PushError> {
+        let mut pushed = None;
+        for (target, sent) in self.sent {
+            match sent.record(branch, env).await {
+                Ok(revision) => pushed = pushed.or(revision),
+                Err(error) => self.unreached.push((target, error)),
+            }
+        }
+        match self.unreached.len() {
+            0 => Ok(pushed),
+            failed if failed == self.total => Err(self.unreached.remove(0).1),
+            _ => Err(PushError::Partial {
+                pushed: pushed.map(Box::new),
+                unreached: self.unreached,
+            }),
+        }
+    }
 }
 
 impl<'a> Push<'a> {
@@ -73,7 +125,15 @@ impl<'a> Push<'a> {
             replacing: false,
             carrying: true,
             served: None,
+            ahead: None,
         }
+    }
+
+    /// Push `revision`, which the branch goes forward to once it is taken, in
+    /// place of its head: see [`send`](Self::send).
+    pub(crate) fn ahead(mut self, revision: Revision) -> Self {
+        self.ahead = Some(revision);
+        self
     }
 
     /// Push as the end of an operation that noted in `served` the blocks
@@ -228,73 +288,92 @@ impl Push<'_> {
             + Provider<Fork<RemoteSite, BlobRead>>,
     {
         let branch = self.branch;
-        let confirm = self.confirm_upstream;
-        let (carrying, replacing) = (self.carrying, self.replacing);
-        let served = self.served;
+        self.send(env).await?.record(branch, env).await
+    }
+
+    /// Push, and leave to [`Pushed::record`] what the branch notes of it. An
+    /// error is one that no upstream was asked for.
+    pub(crate) async fn send<Env>(self, env: &Env) -> Result<Pushed, PushError>
+    where
+        Env: ResolveEnv
+            + Provider<BlobRead>
+            + Provider<Fork<RemoteSite, Get>>
+            + Provider<Fork<RemoteSite, Put>>
+            + Provider<Fork<RemoteSite, Publish>>
+            + Provider<Fork<RemoteSite, BlobImport>>
+            + Provider<Fork<RemoteSite, BlobRead>>,
+    {
+        let branch = self.branch;
+        let sending = Sending {
+            confirm_upstream: self.confirm_upstream,
+            replacing: self.replacing,
+            carrying: self.carrying,
+            served: self.served,
+            ahead: self.ahead.as_ref(),
+        };
         resolve(branch, env).await?;
 
         // Push to the given target -- the tracked entry for it, or, for
         // one not tracked yet, a fresh entry whose empty sync base only
         // fast-forwards onto an empty target -- or else to every branch
         // this one pushes to, at once: the pushes are independent.
-        let Some(target) = self.to else {
-            let upstreams: Vec<Upstream> = branch.pushes().iter().cloned().collect();
-            if upstreams.is_empty() {
-                return Err(PushError::BranchHasNoUpstream {
-                    branch: branch.name().to_string(),
-                });
-            }
-            // One upstream that cannot be pushed to does not keep the push
-            // from the others: it lands where it can and reports the rest.
-            let total = upstreams.len();
-            let results = join_all(upstreams.into_iter().map(|upstream| async move {
-                let target = upstream.target();
-                (
-                    target,
-                    Box::pin(push_upstream(
-                        branch, upstream, confirm, replacing, carrying, served, env,
-                    ))
-                    .await,
-                )
-            }))
-            .await;
-            let mut pushed = None;
-            let mut unreached = Vec::new();
-            for (target, result) in results {
-                match result {
-                    Ok(revision) => pushed = pushed.or(revision),
-                    Err(error) => unreached.push((target, error)),
+        let upstreams = match self.to {
+            None => {
+                let upstreams: Vec<Upstream> = branch.pushes().iter().cloned().collect();
+                if upstreams.is_empty() {
+                    return Err(PushError::BranchHasNoUpstream {
+                        branch: branch.name().to_string(),
+                    });
                 }
+                upstreams
             }
-            return match unreached.len() {
-                0 => Ok(pushed),
-                failed if failed == total => Err(unreached.remove(0).1),
-                _ => Err(PushError::Partial {
-                    pushed: pushed.map(Box::new),
-                    unreached,
-                }),
-            };
+            Some(target) => {
+                if let Upstream::Local { branch: name, .. } = &target
+                    && name == branch.name()
+                {
+                    return Err(PushError::UpstreamIsItself {
+                        branch: branch.name().to_string(),
+                    });
+                }
+                let tracked = branch.upstreams().find(&target).cloned();
+                vec![tracked.unwrap_or_else(|| {
+                    let tree = branch.tracked().tree(&target.target());
+                    target.with_tree(tree)
+                })]
+            }
         };
-        if let Upstream::Local { branch: name, .. } = &target
-            && name == branch.name()
-        {
-            return Err(PushError::UpstreamIsItself {
-                branch: branch.name().to_string(),
-            });
+        // One upstream that cannot be pushed to does not keep the push
+        // from the others: it lands where it can and reports the rest.
+        let total = upstreams.len();
+        let results = join_all(upstreams.into_iter().map(|upstream| async move {
+            let target = upstream.target();
+            let sent = Box::pin(send_upstream(branch, upstream, sending, env)).await;
+            (target, sent)
+        }))
+        .await;
+        let (mut sent, mut unreached) = (Vec::new(), Vec::new());
+        for (target, result) in results {
+            match result {
+                Ok(taken) => sent.push((target, taken)),
+                Err(error) => unreached.push((target, error)),
+            }
         }
-        let upstream = branch
-            .upstreams()
-            .find(&target)
-            .cloned()
-            .unwrap_or_else(|| {
-                let tree = branch.tracked().tree(&target.target());
-                target.with_tree(tree)
-            });
-        Box::pin(push_upstream(
-            branch, upstream, confirm, replacing, carrying, served, env,
-        ))
-        .await
+        Ok(Pushed {
+            sent,
+            total,
+            unreached,
+        })
     }
+}
+
+/// How one upstream is pushed to: what [`Push`] says.
+#[derive(Clone, Copy)]
+struct Sending<'a> {
+    confirm_upstream: bool,
+    replacing: bool,
+    carrying: bool,
+    served: Option<&'a Served>,
+    ahead: Option<&'a Revision>,
 }
 
 /// Refuse to push `head` over `theirs` when `theirs` is a rival of it: a
@@ -472,16 +551,14 @@ impl From<Unconfirmed> for PushError {
     }
 }
 
-/// Push `branch` to one upstream, fast-forward only.
-async fn push_upstream<Env>(
+/// Push `branch` to one upstream, fast-forward only. What the branch keeps of
+/// the upstream is left as it was: see [`Sent::record`].
+async fn send_upstream<Env>(
     branch: &Branch,
     upstream_state: Upstream,
-    confirm_upstream: bool,
-    replacing: bool,
-    carrying: bool,
-    served: Option<&Served>,
+    sending: Sending<'_>,
     env: &Env,
-) -> Result<Option<Revision>, PushError>
+) -> Result<Sent, PushError>
 where
     Env: ResolveEnv
         + Provider<BlobRead>
@@ -492,20 +569,30 @@ where
         + Provider<Fork<RemoteSite, BlobRead>>,
 {
     {
+        let Sending {
+            confirm_upstream,
+            replacing,
+            carrying,
+            served,
+            ahead,
+        } = sending;
         // What was written here without a look is settled before it leaves the
         // device. Another branch of the device steps forward to this head, and
-        // finds in it what is still to be settled.
-        let revision = if matches!(upstream_state, Upstream::Local { .. }) {
-            branch.revision()
-        } else {
-            // It may be one the branch does not track, and hold what is needed.
-            let _loan = routes::lend(branch.routes(), branch.of(), &upstream_state.fallback());
-            let settling = settle(branch, Settling::Mints, env).await;
-            let settled = settling.map_err(|error| PushError::Unsettled(Box::new(error)))?;
-            settled.revision
+        // finds in it what is still to be settled. What is pushed ahead of the
+        // branch has none: see `PushMigration::end`.
+        let revision = match ahead {
+            Some(ahead) => Some(ahead.clone()),
+            None if matches!(upstream_state, Upstream::Local { .. }) => branch.revision(),
+            None => {
+                // It may be one the branch does not track, and hold what is needed.
+                let _loan = routes::lend(branch.routes(), branch.of(), &upstream_state.fallback());
+                let settling = settle(branch, Settling::Mints, env).await;
+                let settled = settling.map_err(|error| PushError::Unsettled(Box::new(error)))?;
+                settled.revision
+            }
         };
         let Some(revision) = revision else {
-            return Ok(None);
+            return Ok(Sent::Nothing(None));
         };
         let base = upstream_state.tree().cloned();
 
@@ -525,11 +612,12 @@ where
             .cloned();
         let idle = Some(&revision.tree) == base.as_ref();
         if idle && aside.is_none() {
-            return Ok(Some(revision));
+            return Ok(Sent::Nothing(Some(revision)));
         }
 
-        // Asked of this replica's own record, before any upstream is.
-        if branch.rules_await_migration(&revision, env).await? {
+        // Asked of this replica's own record, before any upstream is. What is
+        // pushed ahead of the branch is the migration.
+        if ahead.is_none() && branch.rules_await_migration(&revision, env).await? {
             return Err(PushError::NeedsMigration {
                 branch: branch.name().to_string(),
             });
@@ -670,7 +758,7 @@ where
                 // A sound head is there after all, or none, and this branch
                 // has nothing to send.
                 if idle && damaged.is_none() {
-                    return Ok(Some(revision));
+                    return Ok(Sent::Nothing(Some(revision)));
                 }
                 refuse_rival(branch, &revision, theirs.as_ref())?;
 
@@ -733,13 +821,14 @@ where
                 // Made again by a push that did not ask where the upstream
                 // stands, when it learns that a damaged head is there.
                 let retry = || {
-                    Box::pin(push_upstream(
+                    let confirming = Sending {
+                        confirm_upstream: true,
+                        ..sending
+                    };
+                    Box::pin(send_upstream(
                         branch,
                         upstream_state.clone(),
-                        true,
-                        replacing,
-                        carrying,
-                        served,
+                        confirming,
                         env,
                     ))
                 };
@@ -871,6 +960,26 @@ where
             }
         }
 
+        Ok(Sent::Taken {
+            upstream: Box::new(upstream_state),
+            revision: Box::new(revision),
+        })
+    }
+}
+
+impl Sent {
+    /// Record on `branch` that the upstream is at the revision it took, and
+    /// answer that revision.
+    async fn record<Env: ResolveEnv>(
+        self,
+        branch: &Branch,
+        env: &Env,
+    ) -> Result<Option<Revision>, PushError> {
+        let (upstream_state, revision) = match self {
+            Sent::Nothing(revision) => return Ok(revision),
+            Sent::Taken { upstream, revision } => (*upstream, *revision),
+        };
+        let base = upstream_state.tree().cloned();
         // Advance this upstream's recorded sync point to the just-pushed
         // tree. A target pushed explicitly for the first time gets tracked
         // here (appended, not made the default).
