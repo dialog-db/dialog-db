@@ -453,3 +453,51 @@ async fn it_says_so_of_what_a_peers_rule_derives() -> Result<()> {
     assert_eq!(loud(&mut fresh, &branch, env).await?.len(), 2);
     Ok(())
 }
+
+/// A retraction of a part of a record takes nothing, and says which record is
+/// there. It is said of a relation of one value, whose cell the commit reads,
+/// and of no value that is another altogether.
+#[dialog_common::test]
+async fn it_says_which_record_holds_more_than_the_one_retracted() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let stored = r#"(concept :todo/any :the xyz.todo/any :as any)
+        (concept :todo/card :the xyz.todo/card :as {:a text :b (option text)})
+        (assert (todo:1 :todo/any {:a "x" :n 1}))
+        (assert (todo:1 :todo/card {:a "y" :b "z"}))"#;
+    did(&mut analyzer, &branch, &operator, stored).await?;
+    for (retract, larger) in [
+        (r#"(todo:1 :todo/any {:a "x"})"#, Some(r#"{:a "x" :n 1}"#)),
+        (
+            r#"(todo:1 :todo/card {:a "y"})"#,
+            Some(r#"{:a "y" :b "z"}"#),
+        ),
+        (r#"(todo:1 :todo/any {:a "y"})"#, None),
+        (r#"(todo:1 :todo/any {:a "x" :n 1 :m 2})"#, None),
+        (r#"(todo:1 :todo/any "x")"#, None),
+        (r#"(todo:2 :todo/any {:a "x"})"#, None),
+    ] {
+        let checked = check(&analyzer, &format!("(retract {retract})"));
+        let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+        assert_eq!(facts(&applied.report), "0", "{retract}");
+        let said: Vec<&str> = (applied.diagnostics.iter())
+            .map(|said| said.message.as_str())
+            .collect();
+        match larger {
+            Some(larger) => assert!(
+                matches!(said.as_slice(), [said]
+                    if said.starts_with("nothing is retracted") && said.contains(larger)),
+                "{retract}: {said:?}"
+            ),
+            None => assert!(said.is_empty(), "{retract}: {said:?}"),
+        }
+    }
+    // The whole of it is taken, and nothing is said.
+    let checked = check(&analyzer, r#"(retract (todo:1 :todo/any {:a "x" :n 1}))"#);
+    let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+    assert_eq!(facts(&applied.report), "-");
+    assert!(applied.diagnostics.is_empty());
+    Ok(())
+}

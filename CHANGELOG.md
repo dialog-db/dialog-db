@@ -736,6 +736,28 @@ Why: the values beyond the last were left in people's data, and nothing said so.
   that a replica holds, from an older build or a peer, stays in force and writes
   what it did. It is refused only when its text is applied again.
 
+### A retraction of a part of a record says which record is there
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+
+A read of a record is open, `{:a "x"}` finds `{:a "x" :n 1}`, and a retraction is
+of the whole record. So `(retract (p:1 :p/any {:a "x"}))` took nothing, and the
+report said no more than that.
+
+What this changes for you:
+
+- `apply` gives a warning at the form that shows the record that holds more. It is
+  said of a relation written with no star, whose values the commit reads anyway.
+  Through a starred name the commit looks for the one fact, and nothing is said.
+- `Retraction` has a new field, `beside`: what the relation held of the entity where
+  the commit read it and the fact was not there. A `Retraction` built by hand has to
+  give it.
+
+Why: what matches is as it was. A retraction that took more than it names would lose
+data, and one that takes nothing should say why.
+
+Nothing stored changes, and no commit reads more than before.
+
 ### A page's script keeps what it set on an element until the data says otherwise
 
 [#2615](https://github.com/dialog-db/dialog-db/pull/2615), for [#2614](https://github.com/dialog-db/dialog-db/issues/2614).

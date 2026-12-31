@@ -211,7 +211,7 @@ The rule's relation is asked for like any other:
 (item:3 :grocery/item {:done false :name "Bread" :shop "Bakery"})
 ```
 
-A question can name the members it cares about and leave the rest. `(select (?item :grocery/item {:shop "Market" :done false}))` answers with the eggs.
+A question can name the members it cares about and leave the rest. `(select (?item :grocery/item {:shop "Market" :done false}))` answers with the eggs. Only a read is open like this. `(retract …)` takes the record it writes out, member for member, and `(?line = {…})` holds for that record alone.
 
 An asserted fact is stored, and holds until it is retracted. A deduced fact holds *while its conditions are met*, and is stored nowhere. It is worked out from the stored facts when someone asks. Bob puts the eggs in the basket:
 

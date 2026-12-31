@@ -354,6 +354,53 @@ impl DocumentReport {
             form.did = did;
         }
     }
+
+    /// Say of each retraction of a record that took nothing which record of
+    /// the relation holds what it names and more: a read of a record is open,
+    /// `{:a 1}` finds `{:a 1 :b 2}`, and a retraction is of the whole.
+    fn larger(&self, retractions: &[Retraction]) -> Vec<Diagnostic> {
+        let mut said = Vec::new();
+        for form in &self.forms {
+            for did in &form.did {
+                let Did::NotStored(facts) = did else {
+                    continue;
+                };
+                for fact in &facts.with {
+                    let layer = fact.layer.clone().unwrap_or_else(memory_layer);
+                    let told = retractions.iter().find(|told| {
+                        let named = (&told.fact.of, &told.fact.the, &told.fact.is);
+                        told.layer == layer && named == (&facts.this, &fact.the, &fact.is)
+                    });
+                    let held = told.into_iter().flat_map(|told| &told.beside);
+                    if let Some(message) = held.filter_map(|held| part_of(&fact.is, held)).next() {
+                        let path = vec![Segment::Item(form.form)];
+                        said.push(Diagnostic::warned(None, path, message));
+                    }
+                }
+            }
+        }
+        said
+    }
+}
+
+/// What is said where `named` is a record and `held` another that has all of
+/// it and more.
+fn part_of(named: &Value, held: &Value) -> Option<String> {
+    let entries = |value| crate::data::entries(value).ok().flatten();
+    let (part, whole) = (entries(named)?, entries(held)?);
+    let within = part
+        .iter()
+        .all(|(key, value)| whole.get(key) == Some(value));
+    if named == held || !within {
+        return None;
+    }
+    let shown = |value| Syntax::of_value(value).ok();
+    let (named, held) = (shown(named)?, shown(held)?);
+    Some(format!(
+        "nothing is retracted: a record is retracted whole, and the one stored is {held}, which \
+         holds more than {named}. Write all of it, or read it into a variable in a rule and \
+         retract that"
+    ))
 }
 
 /// An attribute of an entity in a layer.
@@ -1388,7 +1435,10 @@ pub async fn apply<E: Writer>(
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
     if retracts {
-        report.told(retractions.take());
+        let retractions = retractions.take();
+        report.told(retractions.clone());
+        let larger = report.larger(&retractions);
+        report.diagnostics.extend(larger);
     }
     let mut diagnostics = Vec::new();
     for diagnostic in checked
