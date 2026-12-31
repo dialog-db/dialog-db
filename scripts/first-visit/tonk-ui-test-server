@@ -1,0 +1,113 @@
+#!/bin/bash
+set -euo pipefail
+PORT=${1:-8080}
+ACCESS_SERVICE_PORT=${2:-8090}
+DEPLOYMENT_FIXTURE_ROOT=${3:-}
+# A second deployment, for tests that sign a browser in through
+# another one: the same app at https://127.0.0.1:$SIBLING_PORT,
+# in front of its own access service.
+SIBLING_PORT=${4:-}
+SIBLING_ACCESS_SERVICE_PORT=${5:-}
+ARTIFACT_ROOT=${TONK_UI_TEST_ARTIFACT:-}
+if [ -z "$ARTIFACT_ROOT" ]; then
+    echo "Set TONK_UI_TEST_ARTIFACT to a built Tonk UI output (or run test:e2e)." >&2
+    exit 1
+fi
+if [ ! -f "$ARTIFACT_ROOT/index.html" ] || [ ! -f "$ARTIFACT_ROOT/service_worker.js" ]; then
+    echo "Invalid Tonk test artifact: $ARTIFACT_ROOT" >&2
+    exit 1
+fi
+
+if [ -n "$DEPLOYMENT_FIXTURE_ROOT" ]; then
+    GENERATION_A="$DEPLOYMENT_FIXTURE_ROOT/generation-a"
+    mkdir -p "$GENERATION_A"
+    cp -r "$ARTIFACT_ROOT"/. "$GENERATION_A/"
+    # Integration tests publish a separately stamped generation
+    # and atomically repoint this symlink. The browser profile,
+    # registration, caches, and IndexedDB all survive the swap.
+    chmod -R u+w "$GENERATION_A"
+    ln -s generation-a "$DEPLOYMENT_FIXTURE_ROOT/current"
+    TONK_UI_ROOT="$DEPLOYMENT_FIXTURE_ROOT/current"
+else
+    TONK_UI_ROOT="$ARTIFACT_ROOT"
+fi
+
+# Name the build under test. The artifact is pinned into this
+# script at runtime; the harness records this line so a log always says
+# which build produced it.
+BUILD_ID=unknown
+while IFS= read -r line; do
+    case "$line" in
+        'const BUILD_ID = "'*)
+            BUILD_ID=${line#const BUILD_ID = \"}
+            BUILD_ID=${BUILD_ID%\";}
+            break
+            ;;
+    esac
+done < "$ARTIFACT_ROOT/service_worker.js"
+SIBLING_SITE=""
+if [ -n "$SIBLING_PORT" ]; then
+    SIBLING_SITE="https://127.0.0.1:$SIBLING_PORT {
+    tls internal
+    handle /.well-known/tonk {
+        reverse_proxy localhost:$SIBLING_ACCESS_SERVICE_PORT
+    }
+    handle /.well-known/did.json {
+        reverse_proxy localhost:$SIBLING_ACCESS_SERVICE_PORT
+    }
+    handle /ucan/* {
+        reverse_proxy localhost:$SIBLING_ACCESS_SERVICE_PORT
+    }
+    handle /customer/* {
+        reverse_proxy localhost:$SIBLING_ACCESS_SERVICE_PORT
+    }
+    handle {
+        root * \"$TONK_UI_ROOT\"
+        try_files {path} {path}/index.html /index.html
+        file_server
+    }
+}"
+fi
+
+echo "Test server artifact $ARTIFACT_ROOT build $BUILD_ID"
+echo "Test server live at https://tonk.network:$PORT and https://localhost:$PORT"
+# `nix run` execs this script, and this exec in turn makes Caddy
+# the process owned by the test helper. Killing its `Child` then
+# cannot orphan a grandchild. Stdin avoids leaking a temp config.
+exec /home/user/tools/caddy/caddy run --config - --adapter caddyfile << EOF
+{
+    skip_install_trust
+    auto_https disable_redirects
+    servers {
+        protocols h1 h2
+    }
+}
+https://tonk.network:$PORT, https://localhost:$PORT {
+    tls internal
+    handle /.well-known/tonk {
+        reverse_proxy localhost:$ACCESS_SERVICE_PORT
+    }
+    # The access service's DID document, which says where it
+    # is reached: a client dials its socket only because the
+    # document names it, as against a deployed service.
+    handle /.well-known/did.json {
+        reverse_proxy localhost:$ACCESS_SERVICE_PORT
+    }
+    handle /ucan/* {
+        reverse_proxy localhost:$ACCESS_SERVICE_PORT
+    }
+    handle /customer/* {
+        reverse_proxy localhost:$ACCESS_SERVICE_PORT
+    }
+    handle {
+        @historical header Cookie *tonk-test-generation=a*
+        root * "$TONK_UI_ROOT"
+        root @historical "$DEPLOYMENT_FIXTURE_ROOT/generation-a"
+        # Resolve static directory pages before the SPA fallback.
+        # /agent/ must serve the bytes stamped in the manifest.
+        try_files {path} {path}/index.html /index.html
+        file_server
+    }
+}
+$SIBLING_SITE
+EOF

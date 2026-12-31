@@ -1,3 +1,31 @@
+From 91fdd02d8fffcf0a1e7fff81f65472a8f9571467 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 17:24:52 +0000
+Subject: [PATCH 2/2] perf(ui): load PostHog's script after the first page is
+ drawn
+
+It competed for the line with what draws the hub. It is now loaded two seconds
+after the guest's program asks its first question, at once when the start fails
+or the page is hidden, and after a minute at the latest. Until then events are
+kept with the time they happened, and handed over in order.
+
+A visit that ends before the script is there is no longer counted. Opted out,
+or without a key, the script is not loaded at all.
+
+The browser's side moves to a file, src/capture.js. An inline snippet's address
+changes only with the crate's version and is served as never changing, so a
+browser that kept the old one would have met the new page with it.
+---
+ docs/telemetry.md                             |   6 +
+ rust/tonk-analytics/src/capture.js            | 151 ++++++++++++++++++
+ rust/tonk-analytics/src/web.rs                | 142 ++++------------
+ rust/tonk-portal/src/bridge.rs                |  54 +++++++
+ rust/tonk-ui/index.html                       |   8 +-
+ rust/tonk-ui/src/analytics.rs                 |  13 ++
+ .../tonk-ui/tests/analytics-identity.test.mjs |  96 ++++++++++-
+ 7 files changed, 352 insertions(+), 118 deletions(-)
+ create mode 100644 rust/tonk-analytics/src/capture.js
+
 diff --git a/docs/telemetry.md b/docs/telemetry.md
 index 1c6a52b19..b1ea82d4a 100644
 --- a/docs/telemetry.md
@@ -15,30 +43,52 @@ index 1c6a52b19..b1ea82d4a 100644
  Autocapture and session recording are disabled. PostHog runs
  cookieless (`persistence: "memory"`); no third-party script is loaded
  (the bundle is self-hosted).
-diff --git a/rust/tonk-analytics/src/web.rs b/rust/tonk-analytics/src/web.rs
-index 2d7a7b100..7dacde94f 100644
---- a/rust/tonk-analytics/src/web.rs
-+++ b/rust/tonk-analytics/src/web.rs
-@@ -1,8 +1,11 @@
- //! Browser-side capture: a thin bridge over the self-hosted
--//! posthog-js bundle that `tonk-ui`'s `index.html` loads. Every entry
--//! point is a guarded no-op until [`init`] succeeds, and `init` fails
--//! closed: no key, no bundle, or a localStorage opt-out all leave
--//! capture disabled with zero network activity.
-+//! posthog-js bundle. Every entry point is a guarded no-op until [`init`]
-+//! succeeds, and `init` fails closed: no key or a localStorage opt-out
-+//! leaves capture disabled with zero network activity.
-+//!
-+//! The bundle is not needed to draw the first page, so it is loaded after
-+//! it, by [`load_after_drawing`]. What is captured before is kept with the
-+//! time it happened, and handed over in its order.
- 
- use std::sync::atomic::{AtomicBool, Ordering};
- 
-@@ -50,82 +53,132 @@ export function ph_shell() {
-         return "browser";
-     }
- }
+diff --git a/rust/tonk-analytics/src/capture.js b/rust/tonk-analytics/src/capture.js
+new file mode 100644
+index 000000000..44082a071
+--- /dev/null
++++ b/rust/tonk-analytics/src/capture.js
+@@ -0,0 +1,151 @@
++// The browser's side of `web.rs`.
++export function ph_sanitize(payload) {
++    if (!payload) return payload;
++    var strip = function (obj) {
++        if (!obj) return;
++        delete obj.$pathname;
++        delete obj.$prev_pageview_pathname;
++        delete obj.$referrer;
++        delete obj.$referring_domain;
++        for (var key in obj) {
++            if (key.indexOf("$initial_") === 0) delete obj[key];
++            if (key.indexOf("$utm_") === 0) delete obj[key];
++            if (["$gclid","$gclsrc","$dclid","$fbclid","$msclkid","$twclid","$li_fat_id","$mc_cid"].indexOf(key) !== -1) delete obj[key];
++        }
++    };
++    strip(payload.$set);
++    strip(payload.$set_once);
++    var props = payload.properties;
++    if (props) {
++        strip(props);
++        strip(props.$set);
++        strip(props.$set_once);
++        if (props.route) {
++            props.$current_url = props.route;
++        } else {
++            delete props.$current_url;
++        }
++    }
++    return payload;
++}
++// The macOS desktop app injects `window.__tonkShell = "desktop"` into its
++// web views before page scripts run. Anything else is a plain browser; the
++// value is closed, so no user agent string or raw flag reaches PostHog.
++export function ph_shell() {
++    try {
++        return window.__tonkShell === "desktop" ? "desktop" : "browser";
++    } catch (e) {
++        return "browser";
++    }
++}
 +// What was asked of posthog-js before it is here. Null from then on.
 +var waiting = [];
 +var loading = false;
@@ -78,60 +128,17 @@ index 2d7a7b100..7dacde94f 100644
 +        if (document.visibilityState === "hidden") ph_load();
 +    });
 +}
- export function ph_init(key, host, version) {
-     try {
--        if (!key || !window.posthog) return false;
++export function ph_init(key, host, version) {
++    try {
 +        if (!key) return false;
-         if (localStorage.getItem("tonk:telemetry") === "off") return false;
--        window.posthog.init(key, {
--            api_host: host,
--            autocapture: false,
--            capture_pageview: false,
--            disable_session_recording: true,
--            capture_performance: false,
--            capture_dead_clicks: false,
--            capture_heatmaps: false,
--            capture_exceptions: false,
--            persistence: "memory",
--            person_profiles: "identified_only",
--            // posthog-js enriches every event (and the $set/$set_once
--            // person-property blocks, which $identify carries at the
--            // event's top level) with the real page URL and referrer;
--            // the app's routes embed space/entity names, so the
--            // normalize_path guarantee is re-enforced here: drop the
--            // raw-URL fields and let the pre-normalized `route`
--            // property stand in for $current_url.
--            before_send: ph_sanitize,
--        });
--        // Super property on every event: which deployment this is.
--        // Dashboards filter/break down on it to keep production,
--        // staging, dev, and the marketing site (which registers
--        // environment = "website" in its own repo) apart within the
--        // shared PostHog project.
--        // tonk.network is the production origin the CLI builds invite links
--        // against. Staging answers on staging.tonk.xyz and on tonk.spot,
--        // which serves the same deployment.
--        var host = location.hostname;
--        var environment =
--            host === "tonk.network" ? "production"
--            : (host === "staging.tonk.xyz" || host === "tonk.spot") ? "staging"
--            : "dev";
--        // `shell` separates the desktop app's embedded web views from a
--        // browser without changing what `environment` means.
--        window.posthog.register({
--            environment: environment,
--            shell: ph_shell(),
--            version: version,
--            metrics_version: 2,
--            identity_state: "unresolved"
--        });
++        if (localStorage.getItem("tonk:telemetry") === "off") return false;
 +        whenHere(function () { start(key, host, version); });
 +        loadInTime();
-         return true;
-     } catch (e) {
-         return false;
-     }
- }
++        return true;
++    } catch (e) {
++        return false;
++    }
++}
 +function start(key, api_host, version) {
 +    window.posthog.init(key, {
 +        api_host: api_host,
@@ -176,28 +183,154 @@ index 2d7a7b100..7dacde94f 100644
 +        identity_state: "unresolved"
 +    });
 +}
- export function ph_capture(name, props_json) {
--    try { window.posthog.capture(name, JSON.parse(props_json)); } catch (e) {}
++export function ph_capture(name, props_json) {
 +    var at = new Date();
 +    whenHere(function () {
 +        window.posthog.capture(name, JSON.parse(props_json), { timestamp: at });
 +    });
- }
- export function ph_register(props_json) {
--    try { window.posthog.register(JSON.parse(props_json)); } catch (e) {}
++}
++export function ph_register(props_json) {
 +    whenHere(function () { window.posthog.register(JSON.parse(props_json)); });
- }
- export function ph_identify(id) {
--    try {
++}
++export function ph_identify(id) {
 +    whenHere(function () {
-         window.posthog.identify(id);
-         if (window.posthog.get_distinct_id() === id) {
-             window.posthog.register({ identity_state: "profile" });
-         }
--    } catch (e) {}
++        window.posthog.identify(id);
++        if (window.posthog.get_distinct_id() === id) {
++            window.posthog.register({ identity_state: "profile" });
++        }
 +    });
- }
- "#)]
++}
+diff --git a/rust/tonk-analytics/src/web.rs b/rust/tonk-analytics/src/web.rs
+index 2d7a7b100..c6ed7bf6d 100644
+--- a/rust/tonk-analytics/src/web.rs
++++ b/rust/tonk-analytics/src/web.rs
+@@ -1,8 +1,11 @@
+ //! Browser-side capture: a thin bridge over the self-hosted
+-//! posthog-js bundle that `tonk-ui`'s `index.html` loads. Every entry
+-//! point is a guarded no-op until [`init`] succeeds, and `init` fails
+-//! closed: no key, no bundle, or a localStorage opt-out all leave
+-//! capture disabled with zero network activity.
++//! posthog-js bundle. Every entry point is a guarded no-op until [`init`]
++//! succeeds, and `init` fails closed: no key or a localStorage opt-out
++//! leaves capture disabled with zero network activity.
++//!
++//! The bundle is not needed to draw the first page, so it is loaded after
++//! it, by [`load_after_drawing`]. What is captured before is kept with the
++//! time it happened, and handed over in its order.
+ 
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
+@@ -10,122 +13,21 @@ use wasm_bindgen::prelude::*;
+ 
+ static ENABLED: AtomicBool = AtomicBool::new(false);
+ 
+-#[wasm_bindgen(inline_js = r#"
+-export function ph_sanitize(payload) {
+-    if (!payload) return payload;
+-    var strip = function (obj) {
+-        if (!obj) return;
+-        delete obj.$pathname;
+-        delete obj.$prev_pageview_pathname;
+-        delete obj.$referrer;
+-        delete obj.$referring_domain;
+-        for (var key in obj) {
+-            if (key.indexOf("$initial_") === 0) delete obj[key];
+-            if (key.indexOf("$utm_") === 0) delete obj[key];
+-            if (["$gclid","$gclsrc","$dclid","$fbclid","$msclkid","$twclid","$li_fat_id","$mc_cid"].indexOf(key) !== -1) delete obj[key];
+-        }
+-    };
+-    strip(payload.$set);
+-    strip(payload.$set_once);
+-    var props = payload.properties;
+-    if (props) {
+-        strip(props);
+-        strip(props.$set);
+-        strip(props.$set_once);
+-        if (props.route) {
+-            props.$current_url = props.route;
+-        } else {
+-            delete props.$current_url;
+-        }
+-    }
+-    return payload;
+-}
+-// The macOS desktop app injects `window.__tonkShell = "desktop"` into its
+-// web views before page scripts run. Anything else is a plain browser; the
+-// value is closed, so no user agent string or raw flag reaches PostHog.
+-export function ph_shell() {
+-    try {
+-        return window.__tonkShell === "desktop" ? "desktop" : "browser";
+-    } catch (e) {
+-        return "browser";
+-    }
+-}
+-export function ph_init(key, host, version) {
+-    try {
+-        if (!key || !window.posthog) return false;
+-        if (localStorage.getItem("tonk:telemetry") === "off") return false;
+-        window.posthog.init(key, {
+-            api_host: host,
+-            autocapture: false,
+-            capture_pageview: false,
+-            disable_session_recording: true,
+-            capture_performance: false,
+-            capture_dead_clicks: false,
+-            capture_heatmaps: false,
+-            capture_exceptions: false,
+-            persistence: "memory",
+-            person_profiles: "identified_only",
+-            // posthog-js enriches every event (and the $set/$set_once
+-            // person-property blocks, which $identify carries at the
+-            // event's top level) with the real page URL and referrer;
+-            // the app's routes embed space/entity names, so the
+-            // normalize_path guarantee is re-enforced here: drop the
+-            // raw-URL fields and let the pre-normalized `route`
+-            // property stand in for $current_url.
+-            before_send: ph_sanitize,
+-        });
+-        // Super property on every event: which deployment this is.
+-        // Dashboards filter/break down on it to keep production,
+-        // staging, dev, and the marketing site (which registers
+-        // environment = "website" in its own repo) apart within the
+-        // shared PostHog project.
+-        // tonk.network is the production origin the CLI builds invite links
+-        // against. Staging answers on staging.tonk.xyz and on tonk.spot,
+-        // which serves the same deployment.
+-        var host = location.hostname;
+-        var environment =
+-            host === "tonk.network" ? "production"
+-            : (host === "staging.tonk.xyz" || host === "tonk.spot") ? "staging"
+-            : "dev";
+-        // `shell` separates the desktop app's embedded web views from a
+-        // browser without changing what `environment` means.
+-        window.posthog.register({
+-            environment: environment,
+-            shell: ph_shell(),
+-            version: version,
+-            metrics_version: 2,
+-            identity_state: "unresolved"
+-        });
+-        return true;
+-    } catch (e) {
+-        return false;
+-    }
+-}
+-export function ph_capture(name, props_json) {
+-    try { window.posthog.capture(name, JSON.parse(props_json)); } catch (e) {}
+-}
+-export function ph_register(props_json) {
+-    try { window.posthog.register(JSON.parse(props_json)); } catch (e) {}
+-}
+-export function ph_identify(id) {
+-    try {
+-        window.posthog.identify(id);
+-        if (window.posthog.get_distinct_id() === id) {
+-            window.posthog.register({ identity_state: "profile" });
+-        }
+-    } catch (e) {}
+-}
+-"#)]
++#[wasm_bindgen(module = "/src/capture.js")]
  extern "C" {
      fn ph_init(key: &str, host: &str, version: &str) -> bool;
 +    fn ph_load();
@@ -212,12 +345,12 @@ index 2d7a7b100..7dacde94f 100644
 -/// returns `false` every other function in this module stays inert.
 +/// Begin capture. Returns whether it is live; when it returns `false`
 +/// every other function in this module stays inert. posthog-js itself is
-+/// loaded by [`load_after_drawing`] or [`load`], or when the page is hidden, or
++/// loaded by [`load_after_drawing`] or [`load`], when the page is hidden, or
 +/// after a minute.
  pub fn init() -> bool {
      let Some(key) = crate::api_key() else {
          ENABLED.store(false, Ordering::Relaxed);
-@@ -136,6 +189,22 @@ pub fn init() -> bool {
+@@ -136,6 +38,22 @@ pub fn init() -> bool {
      live
  }
  
@@ -241,7 +374,7 @@ index 2d7a7b100..7dacde94f 100644
  pub fn capture(name: &str, properties: &serde_json::Value) {
      // Typed events may only enter through their closed capture functions.
 diff --git a/rust/tonk-portal/src/bridge.rs b/rust/tonk-portal/src/bridge.rs
-index c0fc92923..ab032ee26 100644
+index 5be2b09d9..f380b7d10 100644
 --- a/rust/tonk-portal/src/bridge.rs
 +++ b/rust/tonk-portal/src/bridge.rs
 @@ -1241,11 +1241,15 @@ fn make_dispatcher(
@@ -324,63 +457,8 @@ index c0fc92923..ab032ee26 100644
      #[dialog_common::test]
      async fn it_opens_a_host_subscription_and_posts_reset_frames() {
          let host = FakeHost::install();
-diff --git a/rust/tonk-ui/assets/service_worker.js b/rust/tonk-ui/assets/service_worker.js
-index 8ba5cfd0f..042da53e6 100644
---- a/rust/tonk-ui/assets/service_worker.js
-+++ b/rust/tonk-ui/assets/service_worker.js
-@@ -270,8 +270,10 @@ async function readResponseClone(response, onChunk) {
-     return bytes.buffer;
- }
- 
--async function fetchVerified(url, expectedHash, label, onChunk = null) {
--    const response = await fetch(url, { cache: "no-store" });
-+async function fetchVerified(
-+    url, expectedHash, label, onChunk = null, options = { cache: "no-store" },
-+) {
-+    const response = await fetch(url, options);
-     if (!response.ok) {
-         throw new Error(`${label} fetch failed: ${response.status}`);
-     }
-@@ -291,6 +293,23 @@ async function fetchVerified(url, expectedHash, label, onChunk = null) {
-     return { bytes, response };
- }
- 
-+/// The copy of `url` that the page's own requests left in the browser's HTTP
-+/// cache, or null where it is not the file `expectedHash` names. Such a copy
-+/// may be of another build, and only its hash tells. Where there is none the
-+/// network is not asked; WebKit does ask it, and that response is verified too.
-+async function browserCopy(url, expectedHash, label, onChunk) {
-+    // A development build stamps no hash to tell a stale file by.
-+    if (expectedHash === "dev") return null;
-+    try {
-+        return (await fetchVerified(
-+            url, expectedHash, label, onChunk,
-+            { cache: "only-if-cached", mode: "same-origin" },
-+        )).response;
-+    } catch {
-+        return null;
-+    }
-+}
-+
- async function fetchVerifiedWorkerWasm(cacheNames = []) {
-     const cached = await verifiedGenerationResponse(
-         cacheNames,
-@@ -430,9 +449,10 @@ async function sharedVerifiedAsset(path, hash, cacheNames = [], onChunk = null)
-             const cached = await verifiedGenerationResponse(
-                 [DOWNLOAD_CACHE, ...cacheNames], assetCacheKey(path), hash,
-             );
--            const response = cached ?? (await fetchVerified(
--                new URL(path, self.location.origin).href, hash, `asset ${path}`, onChunk,
--            )).response;
-+            const url = new URL(path, self.location.origin).href;
-+            const label = `asset ${path}`;
-+            const response = cached ?? await browserCopy(url, hash, label, onChunk) ??
-+                (await fetchVerified(url, hash, label, onChunk)).response;
-             try {
-                 const cache = await caches.open(DOWNLOAD_CACHE);
-                 await cache.put(assetCacheKey(path), response.clone());
 diff --git a/rust/tonk-ui/index.html b/rust/tonk-ui/index.html
-index c938c23e3..0f9360297 100644
+index 1772158ac..7898cfd27 100644
 --- a/rust/tonk-ui/index.html
 +++ b/rust/tonk-ui/index.html
 @@ -430,11 +430,9 @@
@@ -437,9 +515,18 @@ index 61fc84188..1a879cce4 100644
  }
  
 diff --git a/rust/tonk-ui/tests/analytics-identity.test.mjs b/rust/tonk-ui/tests/analytics-identity.test.mjs
-index 4611d26a6..f3d7153e5 100644
+index 4611d26a6..4c119b8d6 100644
 --- a/rust/tonk-ui/tests/analytics-identity.test.mjs
 +++ b/rust/tonk-ui/tests/analytics-identity.test.mjs
+@@ -7,7 +7,7 @@ const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+ const inline = (text, marker) => [...text.matchAll(/inline_js = r#"([\s\S]*?)"#/g)]
+   .map(match => match[1]).find(js => js.includes(marker)).replaceAll("export ", "");
+ const retry = inline(read("../src/analytics.rs"), "resolve_analytics_identity");
+-const bridge = inline(read("../../tonk-analytics/src/web.rs"), "ph_init");
++const bridge = read("../../tonk-analytics/src/capture.js").replaceAll("export ", "");
+ const id = `tonk:${"a".repeat(64)}`;
+ 
+ function resolver() {
 @@ -98,3 +98,97 @@ test("environment follows the deployment's hostname", () => {
      assert.equal(props.environment, environment, hostname);
    }
@@ -538,72 +625,6 @@ index 4611d26a6..f3d7153e5 100644
 +    assert.equal(scripts.length + timers.length + hidden.length, 0);
 +  }
 +});
-diff --git a/rust/tonk-ui/tests/service-worker.test.mjs b/rust/tonk-ui/tests/service-worker.test.mjs
-index e7729f3d6..bfbe1f43e 100644
---- a/rust/tonk-ui/tests/service-worker.test.mjs
-+++ b/rust/tonk-ui/tests/service-worker.test.mjs
-@@ -106,7 +106,8 @@ async function loadServiceWorker({ fetchImpl, registration } = {}) {
- }
- 
- /** Install globals the SW module reads at evaluation time. */
--function withGlobals({ fetchImpl, registration, BroadcastChannelImpl } = {}) {
-+/// `httpCache`, by path, is what the page's own requests left in the browser.
-+function withGlobals({ fetchImpl, registration, BroadcastChannelImpl, httpCache = {} } = {}) {
-   const caches = new FakeCacheStorage();
-   const listeners = new Map();
-   const self = {
-@@ -119,7 +120,14 @@ function withGlobals({ fetchImpl, registration, BroadcastChannelImpl } = {}) {
-   };
-   globalThis.self = self;
-   globalThis.caches = caches;
--  globalThis.fetch = fetchImpl ?? (async () => new Response("", { status: 404 }));
-+  const network = fetchImpl ?? (async () => new Response("", { status: 404 }));
-+  globalThis.fetch = async (input, init) => {
-+    if (init?.cache !== "only-if-cached") return network(input, init);
-+    assert.equal(init.mode, "same-origin", "a browser refuses any other mode");
-+    const kept = httpCache[new URL(input).pathname];
-+    if (kept === undefined) throw new TypeError("Failed to fetch");
-+    return new Response(kept);
-+  };
-   globalThis.BroadcastChannel = BroadcastChannelImpl ?? class {
-     postMessage() {}
-     close() {}
-@@ -1185,7 +1193,7 @@ describe("immutable generation install", () => {
-     assert.ok(fetches.length >= resources.size + 2);
-     assert.ok(
-       fetches.every(({ cache }) => cache === "no-store"),
--      "installation must not accept bytes from the incidental HTTP cache",
-+      "installation must ask the network past every HTTP cache",
-     );
- 
-     globalThis.fetch = async () => { throw new TypeError("offline"); };
-@@ -2705,6 +2713,29 @@ test("foreground guests and offline fill share downloads and resume verified par
-   assert.equal(counts.get("/guest.wasm"), 2);
-  });
- 
-+test("the install takes what the page just loaded, and only the file its hash names", async () => {
-+  const buildId = "page-copies";
-+  const bodies = { "/": "root", "/look.css": "new look", "/font.woff2": "font", "/late.js": "late" };
-+  const assets = Object.fromEntries(await Promise.all(Object.entries(bodies).map(async ([p, b]) => [p, await sha256Hex(utf8(b))])));
-+  const manifestText = JSON.stringify({ version: 1, build: buildId, assets });
-+  const asked = [];
-+  withGlobals({
-+    httpCache: { "/font.woff2": "font", "/look.css": "the look of another build", "/asset-manifest.json": "old" },
-+    fetchImpl: async (input, init) => {
-+      const path = new URL(input).pathname;
-+      asked.push([path, init?.cache]);
-+      return new Response(path === "/asset-manifest.json" ? manifestText : bodies[path]);
-+    },
-+  });
-+  const mod = await loadWith({ buildId, assetManifestHash: await sha256Hex(utf8(manifestText)), exports: ["fetchVerifiedAssets", "fetchVerifiedAssetManifest"] });
-+  const installed = await mod.fetchVerifiedAssets(await mod.fetchVerifiedAssetManifest());
-+  const texts = await Promise.all(installed.map(async ({ path, response }) => [path, await response.text()]));
-+  assert.deepEqual(Object.fromEntries(texts), bodies);
-+  assert.deepEqual(asked.sort(), [
-+    ["/", "no-store"], ["/asset-manifest.json", "no-store"], ["/late.js", "no-store"], ["/look.css", "no-store"],
-+  ]);
-+});
-+
- test("failed manifest verification is shared and retryable", async () => {
-   const buildId = "manifest-retry";
-   const manifest = JSON.stringify({ version: 1, build: buildId, assets: { "/": await sha256Hex(utf8("root")) } });
+-- 
+2.43.0
+

@@ -11,4 +11,6 @@ For the review of #2592 (compiled code kept between starts): `mkrev.py` makes th
 
 Functions compiled more than once: `join2.sh` builds the worker with and without one commit of dialog, `copies.py` lists the source functions with the most copies and bytes, `leave30.py` says what the file is as sent with one copy of each, and `leavesum.py` the same for kinds of functions.
 
-A first visit without what it does not need: `first-visit.patch` is for tonk 6ab7312cd. `page6a.sh` builds the page with it and without, `visits.sh` makes the visits by turns, `upg.mjs` updates an open tonk to the patched one. `noconv.sh` builds the worker without the converter's entry, `partsent.py` weighs its parts as sent.
+A first visit without what it does not need: `0001-…patch` (fonts and styles) and `0002-…patch` (PostHog) are for tonk 1cb4e5ab1c, `git am` applies them. `three.sh` builds the page without them, with the first and with both. `page6a.sh` builds the page with it and without, `visits.sh` makes the visits by turns, `upg.mjs` updates an open tonk to the patched one. `noconv.sh` builds the worker without the converter's entry, `partsent.py` weighs its parts as sent.
+
+`e2e-build.sh` and `e2e.sh DIST` run tonk's end-to-end suite without Nix: `tonk-ui-test-server` is the launcher of tonk's `flake.nix` with this container's Caddy. `snip.mjs` meets one page after another at the same address, for dialog-db #2786.

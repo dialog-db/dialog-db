@@ -1,0 +1,142 @@
+From 10f497eb40a25ddcf097ba0ce4631ed95051a95f Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 17:13:31 +0000
+Subject: [PATCH 1/2] perf(ui): the first install takes the page's own fonts
+ and styles from the browser
+
+A first visit downloaded them twice: for the page, and again for the service
+worker, which asks past every HTTP cache. It now tries the browser's copy first
+and keeps it only where its hash is the one this build names; any other copy,
+or none, is asked for past the cache as before. So no old file gets installed.
+---
+ rust/tonk-ui/assets/service_worker.js      | 30 +++++++++++++++---
+ rust/tonk-ui/tests/service-worker.test.mjs | 37 ++++++++++++++++++++--
+ 2 files changed, 59 insertions(+), 8 deletions(-)
+
+diff --git a/rust/tonk-ui/assets/service_worker.js b/rust/tonk-ui/assets/service_worker.js
+index 8b76bc6d3..1134cc559 100644
+--- a/rust/tonk-ui/assets/service_worker.js
++++ b/rust/tonk-ui/assets/service_worker.js
+@@ -270,8 +270,10 @@ async function readResponseClone(response, onChunk) {
+     return bytes.buffer;
+ }
+ 
+-async function fetchVerified(url, expectedHash, label, onChunk = null) {
+-    const response = await fetch(url, { cache: "no-store" });
++async function fetchVerified(
++    url, expectedHash, label, onChunk = null, options = { cache: "no-store" },
++) {
++    const response = await fetch(url, options);
+     if (!response.ok) {
+         throw new Error(`${label} fetch failed: ${response.status}`);
+     }
+@@ -291,6 +293,23 @@ async function fetchVerified(url, expectedHash, label, onChunk = null) {
+     return { bytes, response };
+ }
+ 
++/// The copy of `url` that the page's own requests left in the browser's HTTP
++/// cache, or null where it is not the file `expectedHash` names. Such a copy
++/// may be of another build, and only its hash tells. Where there is none the
++/// network is not asked; WebKit does ask it, and that response is verified too.
++async function browserCopy(url, expectedHash, label, onChunk) {
++    // A development build stamps no hash to tell a stale file by.
++    if (expectedHash === "dev") return null;
++    try {
++        return (await fetchVerified(
++            url, expectedHash, label, onChunk,
++            { cache: "only-if-cached", mode: "same-origin" },
++        )).response;
++    } catch {
++        return null;
++    }
++}
++
+ async function fetchVerifiedWorkerWasm(cacheNames = []) {
+     const cached = await verifiedGenerationResponse(
+         cacheNames,
+@@ -430,9 +449,10 @@ async function sharedVerifiedAsset(path, hash, cacheNames = [], onChunk = null)
+             const cached = await verifiedGenerationResponse(
+                 [DOWNLOAD_CACHE, ...cacheNames], assetCacheKey(path), hash,
+             );
+-            const response = cached ?? (await fetchVerified(
+-                new URL(path, self.location.origin).href, hash, `asset ${path}`, onChunk,
+-            )).response;
++            const url = new URL(path, self.location.origin).href;
++            const label = `asset ${path}`;
++            const response = cached ?? await browserCopy(url, hash, label, onChunk) ??
++                (await fetchVerified(url, hash, label, onChunk)).response;
+             try {
+                 const cache = await caches.open(DOWNLOAD_CACHE);
+                 await cache.put(assetCacheKey(path), response.clone());
+diff --git a/rust/tonk-ui/tests/service-worker.test.mjs b/rust/tonk-ui/tests/service-worker.test.mjs
+index e7729f3d6..bfbe1f43e 100644
+--- a/rust/tonk-ui/tests/service-worker.test.mjs
++++ b/rust/tonk-ui/tests/service-worker.test.mjs
+@@ -106,7 +106,8 @@ async function loadServiceWorker({ fetchImpl, registration } = {}) {
+ }
+ 
+ /** Install globals the SW module reads at evaluation time. */
+-function withGlobals({ fetchImpl, registration, BroadcastChannelImpl } = {}) {
++/// `httpCache`, by path, is what the page's own requests left in the browser.
++function withGlobals({ fetchImpl, registration, BroadcastChannelImpl, httpCache = {} } = {}) {
+   const caches = new FakeCacheStorage();
+   const listeners = new Map();
+   const self = {
+@@ -119,7 +120,14 @@ function withGlobals({ fetchImpl, registration, BroadcastChannelImpl } = {}) {
+   };
+   globalThis.self = self;
+   globalThis.caches = caches;
+-  globalThis.fetch = fetchImpl ?? (async () => new Response("", { status: 404 }));
++  const network = fetchImpl ?? (async () => new Response("", { status: 404 }));
++  globalThis.fetch = async (input, init) => {
++    if (init?.cache !== "only-if-cached") return network(input, init);
++    assert.equal(init.mode, "same-origin", "a browser refuses any other mode");
++    const kept = httpCache[new URL(input).pathname];
++    if (kept === undefined) throw new TypeError("Failed to fetch");
++    return new Response(kept);
++  };
+   globalThis.BroadcastChannel = BroadcastChannelImpl ?? class {
+     postMessage() {}
+     close() {}
+@@ -1185,7 +1193,7 @@ describe("immutable generation install", () => {
+     assert.ok(fetches.length >= resources.size + 2);
+     assert.ok(
+       fetches.every(({ cache }) => cache === "no-store"),
+-      "installation must not accept bytes from the incidental HTTP cache",
++      "installation must ask the network past every HTTP cache",
+     );
+ 
+     globalThis.fetch = async () => { throw new TypeError("offline"); };
+@@ -2705,6 +2713,29 @@ test("foreground guests and offline fill share downloads and resume verified par
+   assert.equal(counts.get("/guest.wasm"), 2);
+  });
+ 
++test("the install takes what the page just loaded, and only the file its hash names", async () => {
++  const buildId = "page-copies";
++  const bodies = { "/": "root", "/look.css": "new look", "/font.woff2": "font", "/late.js": "late" };
++  const assets = Object.fromEntries(await Promise.all(Object.entries(bodies).map(async ([p, b]) => [p, await sha256Hex(utf8(b))])));
++  const manifestText = JSON.stringify({ version: 1, build: buildId, assets });
++  const asked = [];
++  withGlobals({
++    httpCache: { "/font.woff2": "font", "/look.css": "the look of another build", "/asset-manifest.json": "old" },
++    fetchImpl: async (input, init) => {
++      const path = new URL(input).pathname;
++      asked.push([path, init?.cache]);
++      return new Response(path === "/asset-manifest.json" ? manifestText : bodies[path]);
++    },
++  });
++  const mod = await loadWith({ buildId, assetManifestHash: await sha256Hex(utf8(manifestText)), exports: ["fetchVerifiedAssets", "fetchVerifiedAssetManifest"] });
++  const installed = await mod.fetchVerifiedAssets(await mod.fetchVerifiedAssetManifest());
++  const texts = await Promise.all(installed.map(async ({ path, response }) => [path, await response.text()]));
++  assert.deepEqual(Object.fromEntries(texts), bodies);
++  assert.deepEqual(asked.sort(), [
++    ["/", "no-store"], ["/asset-manifest.json", "no-store"], ["/late.js", "no-store"], ["/look.css", "no-store"],
++  ]);
++});
++
+ test("failed manifest verification is shared and retryable", async () => {
+   const buildId = "manifest-retry";
+   const manifest = JSON.stringify({ version: 1, build: buildId, assets: { "/": await sha256Hex(utf8("root")) } });
+-- 
+2.43.0
+
