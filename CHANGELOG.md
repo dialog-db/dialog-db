@@ -1066,6 +1066,36 @@ did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
 
+### A text's ending, and how much of it two texts share
+
+[#2683](https://github.com/dialog-db/dialog-db/pull/2683).
+
+Two formulas that Sapling had on its own branch are Dialog's: `text-suffix`
+gives the last characters of a text, and `text-common-suffix-length` how many
+characters two texts end with alike. With both, a rule can give each of many
+long keys the shortest ending that tells it from the others.
+
+What this changes for you:
+
+- `({:of ?key :length 4} text-suffix ?end)` binds `?end` to the last four
+  characters of `?key`, or to all of it where it has no more. The length is a
+  number of any type; one below zero or with a fraction gives no ending.
+- `({:of ?key :with ?other} text-common-suffix-length ?n)` binds `?n` to a
+  natural, `0` where the last characters differ.
+- Both count characters (Unicode scalar values), so neither cuts one in half.
+  `text-length` counts bytes: don't mix the two on a text that isn't ASCII.
+- In Rust they are `Suffix` and `CommonSuffixLength`, `text/suffix` and
+  `text/common-suffix-length` in the JSON form of a rule.
+
+Why: Sapling shows a person's key by its shortest ending, and nothing in it is
+Sapling's alone.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A release before this one knows neither name:
+  it sets a synced rule that uses one aside, and the rest of its rules answer
+  as before.
+
 ### A secret's context can be taken from bytes
 
 [#2673](https://github.com/dialog-db/dialog-db/pull/2673).
