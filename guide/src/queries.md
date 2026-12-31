@@ -196,6 +196,11 @@ These rules deduce, and what they deduce is worked out when a question is asked.
 
 A rule can ask for something to be absent with `unless`. An optional read, and a pick like `max`, ask the same kind of question, since "the greatest one" means "this one, and nothing greater".
 
+What one `unless` tests is one fact, and it may say several things of its entity. The two spellings below ask different questions of the same words:
+
+- `(unless (?t :item/tag "breakfast" :item/done true))` is one fact. It leaves out an item that is tagged breakfast *and* done, and keeps one that is only one of them.
+- `(unless (?t :item/tag "breakfast")) (unless (?t :item/done true))` are two. An item that is *either* is left out.
+
 Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on what the rule itself deduces. No single author has to write that loop. Alice and Bob can each write rules that are fine alone and close a loop when their replicas merge.
 
 Dialog does not refuse such a set of rules, because rules arrive by sync and something has to be done with whatever arrives. It sets one rule of the loop aside instead, and evaluates the rest. It picks the rule stored last. Last goes by the commits that stored the rules, not by when they reached a replica, so every replica picks the same one. So replicas with the same history set aside the same rule and agree on every answer. A rule that is set aside comes back by itself once the loop is broken, and a question can ask which rules are set aside by reading `dialog.rule/quarantined`.

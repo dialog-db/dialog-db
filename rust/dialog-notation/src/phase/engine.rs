@@ -101,7 +101,11 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                     let the = field.get("the").and_then(Json::as_str).ok_or_else(|| {
                         Error::Refused(format!("the field {label} of no attribute"))
                     })?;
-                    let mut is = cell(label)?;
+                    // A field that a stored read names nothing for is of any value.
+                    let mut is = match cells.contains_key(label) {
+                        true => cell(label)?,
+                        false => Syntax::Blank,
+                    };
                     if let (Some(kind), Syntax::Variable(_) | Syntax::Blank) =
                         (field.get("as").and_then(Json::as_str), &is)
                     {
@@ -477,7 +481,17 @@ pub fn shown(
     let assert = facts(assert, deduces)?;
     let retract = facts(retract, false)?;
     let writes: Vec<Syntax> = assert.iter().chain(&retract).map(Fact::form).collect();
-    let (when, unless) = unaliased(all(when)?, all(unless)?, &writes);
+    // One proposition that must not hold is one premise of `unless`, a
+    // read of several fields the fact of several relations it is.
+    // Spelling the arithmetic back takes no negated premise away.
+    let unless: Vec<Vec<Premise>> = unless.iter().map(premises).collect::<Result<_, _>>()?;
+    let sizes: Vec<usize> = unless.iter().map(Vec::len).collect();
+    let (when, unless) = unaliased(all(when)?, unless.into_iter().flatten().collect(), &writes);
+    let mut unless = unless.into_iter();
+    let unless = sizes
+        .into_iter()
+        .map(|size| unless.by_ref().take(size).collect())
+        .collect();
     Ok(super::Definition {
         kind,
         when,

@@ -676,7 +676,7 @@ impl Reads {
         let (mut relations, mut concludes) = (BTreeSet::new(), BTreeSet::new());
         let mut names = BTreeSet::new();
         let (mut any, mut forms) = (false, false);
-        for member in core.when.iter().chain(&core.unless) {
+        for member in core.when.iter().chain(core.unless.iter().flatten()) {
             names_in(&member.form, &mut names);
             for (relation, value) in facts(&member.form) {
                 if relation != FORM {

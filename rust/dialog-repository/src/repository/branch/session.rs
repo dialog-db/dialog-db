@@ -8252,7 +8252,7 @@ impl Program {
         let twice: HashSet<&Entity> = typed
             .iter()
             .filter(|cycle| cycle.is_typed_twice())
-            .map(TypedCycle::relation)
+            .map(TypedCycle::concept)
             .collect();
         self.entries
             .iter()
