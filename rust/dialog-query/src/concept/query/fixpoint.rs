@@ -3171,6 +3171,8 @@ where
             break;
         }
 
+        let how = std::env::var("ZTOGETHER").unwrap_or_default();
+        if how.is_empty() {
         for member in walked(members) {
             let node = ProgramAnalysis::node(&member.descriptor);
             for (at, split) in member.rules.iter().enumerate() {
@@ -3236,6 +3238,61 @@ where
                 if table.too_heavy(limit) {
                     return Err(endless());
                 }
+            }
+        }
+        } else {
+            let all = walked(members);
+            for split in all.iter().flat_map(|member| &member.rules) {
+                if split.occurrences.len() > 1 {
+                    for read in &split.occurrences {
+                        table.index(&ProgramAnalysis::node(&read.predicate));
+                    }
+                }
+            }
+            let mut jobs = Vec::new();
+            for (group, member) in all.iter().enumerate() {
+                let node = ProgramAnalysis::node(&member.descriptor);
+                for (at, split) in member.rules.iter().enumerate().filter(|(_, split)| !split.occurrences.is_empty()) {
+                    for delta_index in 0..split.occurrences.len() {
+                        let key = (node.clone(), at, delta_index);
+                        let held = stages.remove(&key).unwrap_or_else(|| Stages {
+                            settled: Vec::new(),
+                            keeping: !making.is_empty(),
+                            makes: making.contains(&split.rule.compiled_identity()),
+                            room: room.clone(),
+                        });
+                        jobs.push((group, *member, split, key, held));
+                    }
+                }
+            }
+            let shared: &InMemoryAnswerTable = table;
+            let making = &making;
+            let run = async |(group, member, split, key, mut held): (usize, &Member, &SplitRule, (Entity, usize, usize), Stages)| {
+                let linked = shared.made.as_ref().filter(|made| made.links().is_some())
+                    .map(|made| (made, making.contains(&split.rule.compiled_identity())));
+                let totals = Total::each(split, shared);
+                let delta = shared.delta_found(&split.reads[key.2], &split.layers[key.2]);
+                let mut steps = HashSet::new();
+                let mut turn = Turn::default();
+                let derived = match delta.is_empty() {
+                    true => Vec::new(),
+                    false => fire_occurrence(member, split, key.2, &delta, &totals, linked, (shared, limit), &mut steps, &mut held, &mut turn, env, descent).await?,
+                };
+                Ok::<_, EvaluationError>((group, key, held, steps, derived))
+            };
+            let done: Vec<_> = if how == "rules" {
+                futures_util::future::try_join_all(jobs.into_iter().map(|job| Box::pin(run(job)))).await
+            } else {
+                let mut groups: Vec<Vec<_>> = (0..all.len()).map(|_| Vec::new()).collect();
+                for job in jobs { groups[job.0].push(job); }
+                let one = async |group: Vec<_>| { let mut done = Vec::new(); for job in group { done.push(Box::pin(run(job)).await?); } Ok::<_, EvaluationError>(done) };
+                futures_util::future::try_join_all(groups.into_iter().map(|group| Box::pin(one(group)))).await.map(|done| done.into_iter().flatten().collect())
+            }.map_err(|error| named(error, root, rounds))?;
+            for (_, key, held, steps, derived) in done {
+                if let Some(made) = &mut table.made { steps.into_iter().for_each(|step| made.step(step)); }
+                for answer in derived { table.insert(&key.0, answer); }
+                stages.insert(key, held);
+                if table.too_heavy(limit) { return Err(endless()); }
             }
         }
     }
