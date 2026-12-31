@@ -259,6 +259,15 @@ pub(crate) fn compile_writes<T: Compile>(
     compile_writes_as::<T>(conclusion, writes, premises, Spelling::Stored)?.readable()
 }
 
+/// [`compile_writes`] for a rule read from its definition (see
+/// [`Spelling::Defined`]).
+pub(crate) fn compile_defined<T: Compile>(
+    writes: Writes,
+    premises: Vec<Premise>,
+) -> Result<T, TypeError> {
+    compile_writes_as::<T>(None, writes, premises, Spelling::Defined)?.readable()
+}
+
 /// [`compile_writes`] for a rule the engine rebuilds while it reads (one
 /// whose premises it rewrote): no body stores it, so its spelling is not
 /// planned as a stored one (see [`Spelling::Now`]).
@@ -408,6 +417,10 @@ enum Spelling {
     /// is what the body holds, so it is planned as the reader will plan
     /// it.
     Stored,
+    /// On first ask, for a rule read from its [definition](crate::definition):
+    /// a stored rule, checked as one, whose definition names it and spells its
+    /// variables, so it runs under those.
+    Defined,
     /// As it compiles, for a rule the engine writes for itself while it
     /// reads (a covering, selecting or respelled rule, a head split
     /// from a source): its identity is asked for, but no body stores
@@ -416,6 +429,13 @@ enum Spelling {
     /// On first ask: a rule the engine writes for itself, built for
     /// every concept a query reads and rarely stored.
     Deferred,
+}
+
+impl Spelling {
+    /// Whether a body stores the rule, and so it is checked as one.
+    fn is_stored(self) -> bool {
+        matches!(self, Spelling::Stored | Spelling::Defined)
+    }
 }
 
 /// Refuses `premises` where one is a constraint holding a blank in a slot it
@@ -687,7 +707,7 @@ fn compile_rule_as<T: Compile>(
     // nowhere but under a run of a set in the head. Asked of every rule
     // its writer compiles, one a peer stored among them, and of none the
     // engine rebuilds of one, whose patterns may be lowered.
-    if spelling == Spelling::Stored {
+    if spelling.is_stored() {
         collected::check(&premises, writes.as_ref(), &reduce)?;
     }
     let mut number = 0u64;
@@ -722,7 +742,7 @@ fn compile_rule_as<T: Compile>(
     };
     let authored_reduce = reduce.clone();
     encodable_constants(&conclusion, &premises, &reduce)?;
-    if spelling == Spelling::Stored {
+    if spelling.is_stored() {
         readable_constants(&premises)?;
     }
     if let Some(writes) = &writes {
@@ -828,7 +848,7 @@ fn compile_rule_as<T: Compile>(
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
     let binds = Planner::binds(&analysis.premises, &analysis.types)?;
-    if spelling == Spelling::Stored {
+    if spelling.is_stored() {
         unsettled::check(&analysis.premises, &analysis.types)?;
     }
 
@@ -947,6 +967,28 @@ fn compile_rule_as<T: Compile>(
     // holding a pattern was.
     let spelled: &[Premise] = written.as_deref().unwrap_or(&analysis.premises);
     let canonical = match &writes {
+        Some(writes) if spelling == Spelling::Defined => {
+            let running = canonical::running(writes, spelled)?;
+            let spelled = canonical::CanonicalSpelling::later(writes.clone(), spelled.to_vec());
+            let Some(premises) = running else {
+                // It runs as it is written, which is analysed already.
+                analysis.authored = written.map(|premises| {
+                    Arc::new(Authored {
+                        premises,
+                        reduce: analysis.reduce.clone(),
+                        writes: run_writes.as_ref().map(|_| Arc::new(writes.clone())),
+                    })
+                });
+                analysis.writes = Some(Arc::new(run_writes.unwrap_or_else(|| writes.clone())));
+                analysis.canonical = Some(Arc::new(spelled));
+                return Ok(T::from_analysis(analysis));
+            };
+            canonical::Canonical {
+                premises,
+                reduce: authored_reduce.clone(),
+                spelled,
+            }
+        }
         // A folding write's fold reads only variables its write names,
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
@@ -1014,7 +1056,7 @@ fn compile_rule_as<T: Compile>(
         // reader would give, rather than stored and found unreadable. A
         // rule the engine builds while it reads is never stored, so it
         // does not pay for this plan on every read.
-        if spelling == Spelling::Stored {
+        if spelling.is_stored() {
             #[cfg(test)]
             STORED_PLANS.with(|count| count.set(count.get() + 1));
             Planner::binds(&analysis.premises, &analysis.types)?;
@@ -1026,7 +1068,7 @@ fn compile_rule_as<T: Compile>(
     analysis.shaped = shaped;
     analysis.unheld = unheld;
     analysis.writes = run_writes.or(writes).map(Arc::new);
-    analysis.canonical = Some(Arc::new(canonical.identity));
+    analysis.canonical = Some(Arc::new(canonical.spelled));
 
     Ok(T::from_analysis(analysis))
 }

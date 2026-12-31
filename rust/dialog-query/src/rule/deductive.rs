@@ -34,7 +34,7 @@ use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{
-    Canonical, Identity, canonicalize, canonicalize_writes, exact_writes,
+    Canonical, CanonicalSpelling, Identity, canonicalize, canonicalize_writes, exact_writes,
 };
 use crate::rule::reference;
 use crate::rule::source::{self, SourceMap};
@@ -94,7 +94,7 @@ pub struct DeductiveRule {
 struct Named {
     /// The canonical spelling of a rule compiled without it; `None` for a
     /// rule whose analysis holds it.
-    deferred: Option<Arc<Identity>>,
+    deferred: Option<Arc<CanonicalSpelling>>,
     /// What the canonical spelling hashes to: what the rule's plans are kept
     /// by, and what the release before this one named the rule.
     entity: Entity,
@@ -905,17 +905,21 @@ impl DeductiveRule {
         // The engine's own spelling names the variables a plan is over, which
         // the definition does not: a rule as written and the same one as read
         // name them differently.
-        self.analysis.canonical.as_ref()?;
+        if self.analysis.canonical.as_ref()?.is_later() {
+            // Its variables are the definition's.
+            let named = self.analysis.definition.as_ref()?;
+            return Some((named.entity().clone(), Vec::new()));
+        }
         Some((self.identity(), self.spelling()))
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.
-    fn canonical_spelling(&self) -> &Arc<Identity> {
+    fn canonical_spelling(&self) -> &Identity {
         match &self.analysis.canonical {
-            Some(identity) => identity,
-            None => self.named().deferred.as_ref().expect(DEFERRED),
+            Some(spelled) => spelled.identity(),
+            None => (self.named().deferred.as_ref()).expect(DEFERRED).identity(),
         }
     }
 
@@ -946,14 +950,15 @@ impl DeductiveRule {
                         &analysis.reduce,
                     )
                     .expect(DEFERRED);
-                    Some(Arc::new(canonical.identity))
+                    Some(Arc::new(canonical.spelled))
                 }
             };
             let spelling = analysis
                 .canonical
                 .as_ref()
                 .or(deferred.as_ref())
-                .expect(DEFERRED);
+                .expect(DEFERRED)
+                .identity();
             let reference = match &spelling.writes {
                 Some(writes) => reference::writes_rule(
                     "deduce",

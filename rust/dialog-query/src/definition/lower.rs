@@ -451,7 +451,7 @@ impl Deduce {
                 needs,
             },
         }
-        .compile_undefined()?;
+        .compile_defined()?;
         // A layer that the premises bind to what is no entity.
         if let Some(name) = rule.misplaced().and_then(EngineTerm::name) {
             return misplaced(Place::Layer, Found(name.to_string()));
@@ -494,7 +494,7 @@ impl Induce {
                 },
             },
         }
-        .compile_undefined()?)
+        .compile_defined()?)
     }
 }
 
