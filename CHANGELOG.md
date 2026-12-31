@@ -927,6 +927,27 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
 
+### One `deduce` may conclude several relations of an entity
+
+[#2684](https://github.com/dialog-db/dialog-db/pull/2684).
+
+`(rule (deduce (?t :a/b ?v :a/c ?w)) premise…)` is read as
+`(rule (deduce (?t :a/b ?v)) (deduce (?t :a/c ?w)) premise…)`. It was refused.
+
+What this changes for you:
+
+- Both spellings are stored as the same rules, one for each relation, whichever is
+  written first. An `@name` is said of each, as before.
+- A layer is said of one relation. `(deduce (?t :a/b ?v :a/c ?w :in :session))` is
+  refused: write each in a `(deduce …)` of its own.
+- `(deduce FACT FACT)` stays refused, and the message shows the row.
+- A pattern of `:syntax` that holds such a row is refused, as one with several
+  `deduce`s is: each rule is stored by itself.
+- Nothing stored changes, and an older release reads what this one stores.
+
+Why: a fact names several relations wherever else it is written, in a question, a
+condition, an `assert` and a rule that writes.
+
 ### A page that opens again does not compile its views again
 
 [#2638](https://github.com/dialog-db/dialog-db/pull/2638), [#2595](https://github.com/dialog-db/dialog-db/issues/2595).
