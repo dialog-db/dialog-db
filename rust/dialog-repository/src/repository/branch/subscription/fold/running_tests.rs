@@ -599,3 +599,77 @@ async fn it_moves_a_row_between_groups_in_one_commit() -> anyhow::Result<()> {
     assert_eq!(held, selected.iter().map(exact).collect());
     Ok(())
 }
+
+/// A fold over one query answers what the fold of that query under itself
+/// answers, asked and kept, for groups of one row and of several, and
+/// evaluates the query once where the other evaluates it twice.
+#[dialog_common::test]
+async fn it_evaluates_a_query_folded_over_itself_once() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let list = |name: &str| -> anyhow::Result<Entity> { Ok(format!("id:list-{name}").parse()?) };
+    let todo = |n: usize| -> anyhow::Result<Entity> { Ok(format!("id:todo-{n}").parse()?) };
+    for groups in [vec!["t".to_string()], vec!["l".to_string()]] {
+        let reduce = Reduce::new(
+            groups.clone(),
+            vec![
+                ReduceEntry::new("held", Aggregator::Count, Term::var("t")),
+                ReduceEntry::new("least", Aggregator::Min, Term::var("v")),
+            ],
+        );
+        let twice = Fold::new(todos(Kind::Natural)?, todos(Kind::Natural)?, reduce.clone());
+        let once = Fold::over(todos(Kind::Natural)?, reduce);
+        assert!(once.is_over_one() && !twice.is_over_one());
+        let mut kept_twice = branch.subscribe_fold(twice.clone());
+        let mut kept_once = branch.subscribe_fold(once.clone());
+        let said = |rows: Vec<FoldConclusion>| {
+            let mut said: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+            said.sort();
+            said
+        };
+        // To-dos arrive, move between two lists, change and go.
+        for step in 0..12usize {
+            let this = todo(step % 5)?;
+            let size = the!("todo/size").of(this.clone());
+            let transaction = branch.transaction();
+            let transaction = if step == 11 {
+                transaction.retract(size.is(5u32))
+            } else {
+                transaction
+                    .assert(the!("todo/list").of(this).is(list(if step % 3 == 0 {
+                        "a"
+                    } else {
+                        "b"
+                    })?))
+                    .assert(size.is(if step == 6 { 5u32 } else { step as u32 }))
+            };
+            transaction.commit().publish().perform(&operator).await?;
+            kept_twice.poll(&operator).await?;
+            kept_once.poll(&operator).await?;
+            let asked = branch
+                .query()
+                .select(once.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            let asked_twice = branch
+                .query()
+                .select(twice.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            let expected = said(asked_twice);
+            assert!(!expected.is_empty());
+            assert_eq!(said(asked), expected, "asked, by {groups:?} at {step}");
+            let kept = said(kept_once.results().cloned().collect());
+            assert_eq!(kept, expected, "kept, by {groups:?} at {step}");
+            let kept = said(kept_twice.results().cloned().collect());
+            assert_eq!(kept, expected, "kept twice, by {groups:?} at {step}");
+        }
+        assert_eq!(
+            2 * (kept_once.recomputes() + kept_once.maintenances()),
+            kept_twice.recomputes() + kept_twice.maintenances(),
+            "the query is evaluated once, not twice"
+        );
+    }
+    Ok(())
+}

@@ -229,8 +229,8 @@ async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
 }
 
 /// A view is a concept once its display macro has expanded it: written
-/// in full, its relation is declared a claim of one value a subject, as
-/// any unstarred concept's is, and the steps after the macro's are the
+/// in full, its relation is the attribute itself, of one value a subject,
+/// as any unstarred concept's is, and the steps after the macro's are the
 /// concept's.
 #[dialog_common::test]
 fn a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject() -> Result<()> {
@@ -243,15 +243,17 @@ fn a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject() -> Result<()
         .map(|step| step.rule)
         .collect();
     assert_eq!(steps, ["view/html", "deduce"]);
-    let declared = dialog_notation::phase::Words::new()
-        .declared(&view)
-        .map_err(|(_, error)| error)?
-        .map(|claim| claim.to_string());
+    let mut relations = dialog_notation::phase::Relations::new();
+    let read = "(concept :app/title :the demo.app/title :as text)
+        (view/html (?p :demo.app/page [:h1 ?t]) (?p :app/title ?t))";
+    let refused =
+        dialog_notation::phase::declare(&dialog_notation::phase::read(read)?, &mut relations);
+    assert!(refused.is_empty(), "{refused:?}");
+    let claims = relations.claims("demo.app/page");
     assert!(
-        declared
-            .as_deref()
-            .is_some_and(|claim| claim.starts_with("(concept :demo.app/page :the demo.app/page")),
-        "{declared:?}"
+        matches!(claims, [claim] if claim.the == "demo.app/page"
+            && claim.cardinality == dialog_notation::phase::claim::Cardinality::One),
+        "{claims:?}"
     );
     Ok(())
 }

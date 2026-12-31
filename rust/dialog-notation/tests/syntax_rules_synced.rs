@@ -116,15 +116,24 @@ const REFUSED: &str = "(deduce {
   :when   #{(?f :syntax-form `(app/odd ?x)) (unless (?f :syntax-expansion* `(app/even ?x)))}
   :assert #{(?f :syntax-warning* \"odd\")}})";
 
+/// The symbol `name` as a stored rule holds it.
+fn symbol(name: &str) -> Result<Value> {
+    let name = match name.contains('/') {
+        true => name.to_string(),
+        false => format!("/{name}"),
+    };
+    Ok(Value::Symbol(name.parse()?))
+}
+
 /// [`REFUSED`] as a peer stores it, past the check of the notation.
 fn refused() -> Result<Definition> {
-    let symbol = |name: &str| -> Result<Value> {
-        let name = match name.contains('/') {
-            true => name.to_string(),
-            false => format!("/{name}"),
-        };
-        Ok(Value::Symbol(name.parse()?))
-    };
+    let even = Composite::list(vec![symbol("app/even")?, symbol("?x")?])?;
+    warns(vec![symbol("?x")?], Some(Value::Composite(even)))
+}
+
+/// A rule that warns of `(app/odd …)` of `parts`, unless it expands to the
+/// form `unless`, as a peer stores it, past the check of the notation.
+fn warns(parts: Vec<Value>, unless: Option<Value>) -> Result<Definition> {
     let list = |items: Vec<Value>| Composite::list(items).map(Value::Composite);
     let set = |items: Vec<Value>| Composite::set(items).map(Value::Composite);
     let map = |entries: Vec<(&str, Value)>| {
@@ -132,28 +141,30 @@ fn refused() -> Result<Definition> {
         Composite::map(entries.map(|(key, value)| (Value::String(key.into()), value)))
             .map(Value::Composite)
     };
-    let fact = |the: &str, is: Value| -> Result<Value> {
+    let fact = |the: &str, pick: &str, is: Value| -> Result<Value> {
         let of = symbol("?f")?;
         let the = Value::Entity(format!("dialog.syntax/{the}:").parse()?);
         let body = map(vec![("the", the), ("of", of), ("is", is)])?;
-        Ok(list(vec![
-            symbol("_")?,
-            symbol("dialog/claim-many")?,
-            body,
-        ])?)
+        Ok(list(vec![symbol("_")?, symbol(pick)?, body])?)
     };
-    let form = |word: &str| -> Result<Value> {
-        let form = list(vec![symbol(word)?, symbol("?x")?])?;
-        Ok(list(vec![symbol("quasiquote")?, form])?)
-    };
-    let when = vec![
-        fact("form", form("app/odd")?)?,
-        list(vec![
+    let form = |form: Value| -> Result<Value> { Ok(list(vec![symbol("quasiquote")?, form])?) };
+    let odd = std::iter::once(symbol("app/odd")?).chain(parts);
+    let mut when = vec![fact(
+        "form",
+        "dialog/claim-one",
+        form(list(odd.collect())?)?,
+    )?];
+    if let Some(unless) = unless {
+        when.push(list(vec![
             symbol("unless")?,
-            fact("expansion", form("app/even")?)?,
-        ])?,
-    ];
-    let assert = vec![fact("warning", Value::String("odd".into()))?];
+            fact("expansion", "dialog/claim-many", form(unless)?)?,
+        ])?);
+    }
+    let assert = vec![fact(
+        "warning",
+        "dialog/claim-many",
+        Value::String("odd".into()),
+    )?];
     let body = map(vec![("when", set(when)?), ("assert", set(assert)?)])?;
     Ok(Definition::read(&list(vec![symbol("deduce")?, body])?)?)
 }
@@ -1000,6 +1011,134 @@ async fn it_warns_of_a_stored_rule_that_takes_no_part() -> Result<()> {
     Ok(())
 }
 
+/// A stored rule says that the last part of a call or of a list may be missing
+/// as one of the text does: a use that ends before it leaves out what the rule
+/// marks, and one part more is no use of it.
+#[dialog_common::test]
+async fn it_leaves_out_a_last_part_by_a_stored_rule() -> Result<()> {
+    let names = "(concept :app/name :the demo.app/name :as text)
+        (concept :app/nick :the demo.app/nick :as (option text))";
+    for (parts, one, two, three) in [
+        ("?p ?n (option ?k)", "\"A\"", "\"B\" \"b\"", "\"C\" \"c\" 1"),
+        (
+            "?p [?n (option ?k)]",
+            "[\"A\"]",
+            "[\"B\" \"b\"]",
+            "[\"C\" \"c\" 1]",
+        ),
+    ] {
+        let rule = stored(
+            &tree(&format!(
+                "(rule (deduce (?f :syntax-expansion* `(assert (?p :app/name ?n :app/nick (option ?k)))))
+                   (?f :syntax-form `(app/person {parts})))"
+            ))?,
+            &[],
+        )?;
+        let (reader, branch) = replica(vec![rule]).await?;
+        let mut analyzer = Analyzer::new()?;
+        let text = format!("{names} (app/person person:1 {one}) (app/person person:2 {two})");
+        let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
+        assert!(checked.diagnostics().is_empty(), "{parts}: {checked:?}");
+        assert_eq!(
+            held(&branch, "demo.app/name", &reader).await?,
+            ["person:1 String(\"A\")", "person:2 String(\"B\")"],
+            "{parts}"
+        );
+        assert_eq!(
+            held(&branch, "demo.app/nick", &reader).await?,
+            ["person:2 String(\"b\")"],
+            "{parts}"
+        );
+        let text = format!("{names} (app/person person:3 {three})");
+        let checked = check(&analyzer, &branch, &text, &reader).await?;
+        let refusals: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Unknown(..)))),
+            "{parts}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule a peer stored that marks a part before the last takes no part: a
+/// use of its word is told so, and every other rule and form goes on.
+#[dialog_common::test]
+async fn it_sets_aside_a_stored_rule_that_marks_a_part_before_the_last() -> Result<()> {
+    let marked = Value::Composite(Composite::list(vec![symbol("option")?, symbol("?x")?])?);
+    let odd = SyntaxRule::new(&warns(vec![marked, symbol("?y")?], None)?)?;
+    let entity = odd.entity().to_string();
+    let (reader, branch) = replica(vec![rules()?.swap_remove(0), odd]).await?;
+    let mut analyzer = Analyzer::new()?;
+    let text = format!("{NAMES}\n{}", FORMS[0]);
+    run(&mut analyzer, &branch, &text, &reader).await?;
+    assert_eq!(
+        held(&branch, "demo.app/greeting", &reader).await?,
+        ["person:1 String(\"hello\")"]
+    );
+    let text = format!("{NAMES}\n(app/odd 1 2)");
+    let checked = check(&analyzer, &branch, &text, &reader).await?;
+    let told = |said: &Diagnostic| {
+        said.message.contains(&entity) && said.message.contains("can leave nothing out")
+    };
+    assert!(
+        checked.diagnostics().iter().any(told),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Unknown(..)))),
+        "{refusals:?}"
+    );
+    Ok(())
+}
+
+/// A rule an earlier release or a peer stored may give `(option "k")`, which a
+/// text is refused for: it goes on giving that value, in a fact and in a list.
+/// A text checked form by form is refused for the one form that marks it.
+#[dialog_common::test]
+async fn it_uses_a_stored_rule_that_marks_a_constant() -> Result<()> {
+    let names = "(concept :app/nick :the demo.app/nick :as (option text))
+        (concept :app/any :the demo.app/any :as any)";
+    let mut rules = Vec::new();
+    for (word, fact) in [
+        ("app/k", "(?p :app/nick (option \"k\"))"),
+        ("app/ks", "(?p :app/any [1 (option \"k\")])"),
+    ] {
+        let rule = format!(
+            "(rule (deduce (?f :syntax-expansion* `(assert {fact}))) (?f :syntax-form `({word} ?p)))"
+        );
+        rules.push(stored(&tree(&rule)?, &[])?);
+    }
+    let (reader, branch) = replica(rules).await?;
+    let mut analyzer = Analyzer::new()?;
+    let text = format!("{names} (app/k person:1) (app/ks person:1)");
+    let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
+    assert!(checked.diagnostics().is_empty(), "{checked:?}");
+    assert_eq!(
+        held(&branch, "demo.app/nick", &reader).await?,
+        ["person:1 String(\"k\")"]
+    );
+    assert_eq!(held(&branch, "demo.app/any", &reader).await?.len(), 1);
+
+    let text = format!(
+        "{names} (assert (person:2 :app/nick (option \"z\"))) (app/k person:3) \
+         (assert (person:4 :app/nick \"y\"))"
+    );
+    let checked = check_forms(&analyzer, &branch, &text, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said]
+            if matches!(said.refusal, Some(Error::MarksConstant(..)))
+                && said.path.first() == Some(&Segment::Item(2))
+                && said.span.is_some()),
+        "{refusals:?}"
+    );
+    let stood = |step: &&Step| matches!(step, Step::Assert(_));
+    assert_eq!(checked.steps().iter().filter(stood).count(), 2);
+    Ok(())
+}
+
 /// Two stored rules that give a form different expansions are warned of until a
 /// document writes the approval the warning says, by the entities they are
 /// stored under. It syncs as they do, and one in the text itself counts.
@@ -1430,8 +1569,10 @@ async fn it_takes_a_rule_for_a_word_of_any_namespace() -> Result<()> {
     assert!(refused.is_empty(), "{refused:?}");
 
     let (reader, branch) = origin.replica().await?;
-    let uses = words.map(|word| format!("({word} person:1 \"{word}\")"));
-    let text = format!("{NAMES}\n{}", uses.join("\n"));
+    // One person each, as a person has one greeting.
+    let uses =
+        (words.iter().enumerate()).map(|(at, word)| format!("({word} person:{at} \"{word}\")"));
+    let text = format!("{NAMES}\n{}", uses.collect::<Vec<_>>().join("\n"));
     let (checked, _) = run(&mut Analyzer::new()?, &branch, &text, &reader).await?;
     let said = checked.diagnostics();
     assert!(said.is_empty(), "{said:?}");

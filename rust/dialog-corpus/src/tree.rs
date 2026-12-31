@@ -1801,7 +1801,8 @@ pub fn selector_range(
 /// ([`Update::record`](crate::Update::record)); no application does
 /// ([`is_reserved`]). The other attributes under `dialog.rule/`
 /// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
-/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
+/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/bypassed`,
+/// `dialog.rule/set-aside`)
 /// are reports the engine
 /// answers or writes of the rules a branch holds. `dialog.rule/name` is
 /// where the name of an effect was kept while it was part of the rule: no

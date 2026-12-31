@@ -147,7 +147,8 @@ async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> R
 #[dialog_common::test]
 async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Result<()> {
     let text = r#"(concept :grocery/name :the demo.grocery/name :as text)
-                  (rule (deduce (?i :demo.grocery/label ?n)) (?i :grocery/name ?n))"#;
+                  (concept :demo-grocery/label :the demo.grocery/label :as text)
+                  (rule (deduce (?i :demo-grocery/label ?n)) (?i :grocery/name ?n))"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 1, 0), "{rules:?}");
     let mut notebook = Notebook::open().await?;
@@ -163,13 +164,13 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
     notebook
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:2 :grocery/name "eggs"))"#)
         .await?;
-    let labels = rows(&mut notebook, "(select (?i :demo.grocery/label ?n))").await?;
+    let labels = rows(&mut notebook, "(select (?i :demo-grocery/label ?n))").await?;
     let seen = rows(&mut notebook, "(select (?i :grocery/seen* ?n))").await?;
     assert_eq!(labels.len(), 2, "{labels:?}");
     assert_eq!(
         labels
             .iter()
-            .map(|row| row.replace(":demo.grocery/label", ":grocery/seen*"))
+            .map(|row| row.replace(":demo-grocery/label", ":grocery/seen*"))
             .collect::<Vec<_>>(),
         seen
     );

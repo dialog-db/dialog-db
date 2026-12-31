@@ -546,6 +546,7 @@ where
         let mut candidates: Vec<Match> = Vec::new();
         let mut selection = Box::pin(selection);
         while let Some(candidate) = selection.try_next().await? {
+            descent.hold(&candidate).await;
             candidates.push(candidate);
         }
         if candidates.is_empty() {

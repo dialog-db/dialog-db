@@ -78,7 +78,7 @@ use super::names;
 use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
 use crate::pattern::optional::of_syntax;
-use crate::pattern::{REST, collected, field_name, rest, rest_of};
+use crate::pattern::{REST, collected, field_name, optional_last, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
@@ -1354,9 +1354,16 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     // A set pattern whose parts do not say which of them holds a
     // member is refused here, where the rule is written.
     for member in core.when.iter().chain(core.unless.iter().flatten()) {
-        if let Some(pattern) = form_premise(&member.form).and_then(|(_, value)| held(value)) {
+        let read = form_premise(&member.form).and_then(|(_, value)| held(value));
+        if let Some(pattern) = read {
             crate::pattern::parts::check(pattern)
                 .map_err(|error| Error::SetPattern(pattern.to_string(), error))?;
+        }
+        // And a part no form can leave out, marked as one it may.
+        if let Some(pattern) =
+            read.or_else(|| taken_apart(&member.form).map(|(_, pattern)| pattern))
+        {
+            crate::pattern::optional::placed(pattern).map_err(Error::Collected)?;
         }
     }
     // What a part written `... PATTERN` collects is written back under
@@ -1823,20 +1830,24 @@ fn matched_members(rule: &Core) -> Core {
     core
 }
 
-/// Whether `pattern` holds `...` or a key that may be left out,
-/// `(option …)`, at any depth.
+/// Whether `pattern` holds `...` or a key or a last part that may be left
+/// out, `(option …)`, at any depth.
 fn takes_several_or_none(pattern: &Syntax) -> bool {
     let key = |held: &Syntax| phase::under_key(held).0 || takes_several_or_none(held);
     if rest_of(pattern).is_some() {
         return true;
     }
     match pattern {
-        Syntax::Tuple(items) => items.iter().any(takes_several_or_none),
+        Syntax::Tuple(items) => {
+            optional_last(items).is_some() || items.iter().any(takes_several_or_none)
+        }
         Syntax::Map(entries) => entries.iter().any(|(name, held)| {
             matches!(name, Syntax::Reference(name) if name == REST) || key(held)
         }),
         Syntax::Application(operator, operand) => {
             takes_several_or_none(operator)
+                || (phase::quoted_option(pattern).is_none()
+                    && optional_last(&operand.items).is_some())
                 || operand.items.iter().any(takes_several_or_none)
                 || operand.terms.values().any(key)
         }

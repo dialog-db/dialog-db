@@ -155,7 +155,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
 
 /// Two forms that differ in what is said of them are one rule, and it has
 /// what both say, in one document and across documents. Uninstalled, it keeps
-/// its names, as it keeps its body.
+/// its names, as it keeps its body, and written beside its uninstall it stands.
 #[dialog_common::test]
 async fn it_keeps_what_two_forms_say_of_one_rule() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
@@ -175,7 +175,13 @@ async fn it_keeps_what_two_forms_say_of_one_rule() -> Result<()> {
         [row("n/a"), row("n/b"), row("n/c")]
     );
     let gone = format!("(uninstall {rule})");
-    for text in [gone.clone(), format!("{} {gone}", named("n/a"))] {
+    for (text, left) in [
+        (gone.clone(), vec![]),
+        (
+            format!("{} {gone}", named("n/a")),
+            vec!["(x:1 :todo/loud \"a\")".to_string()],
+        ),
+    ] {
         submit(&mut analyzer, &branch, &operator, &text).await?;
         assert_eq!(
             submit(&mut analyzer, &branch, &operator, NAMES).await?,
@@ -183,7 +189,7 @@ async fn it_keeps_what_two_forms_say_of_one_rule() -> Result<()> {
         );
         let title = "(assert (x:1 :todo/title \"a\")) (select (?t :todo/loud ?x))";
         let loud = submit(&mut analyzer, &branch, &operator, title).await?;
-        assert_eq!(loud, Vec::<String>::new(), "{text}");
+        assert_eq!(loud, left, "{text}");
     }
     Ok(())
 }
@@ -362,9 +368,7 @@ fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
 
 /// A document says all of it at once: a rule it names, uninstalls, and writes
 /// again without a name has its name wherever it stands, whichever of the
-/// forms comes first. Uninstalled last, it is out of force and keeps its name,
-/// as it keeps its body. So it does where three documents say it one after
-/// another.
+/// forms comes first. So it does where three documents say it one after another.
 #[dialog_common::test]
 async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
     let named = format!("{DEDUCE} @name :n/loud)");
@@ -375,14 +379,14 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
     let gone = format!("(uninstall {rule})");
     let [named, gone, bare] = [named.as_str(), gone.as_str(), bare.as_str()];
     let one = |forms: [&str; 3]| forms.join(" ");
-    for (documents, stands) in [
-        (vec![one([named, gone, bare])], true),
-        (vec![bare.into(), one([gone, named, bare])], true),
-        (vec![bare.into(), one([gone, bare, named])], true),
-        (vec![one([bare, gone, named])], true),
-        (vec![one([named, bare, gone])], false),
-        (vec![one([bare, named, gone])], false),
-        (vec![named.into(), gone.into(), bare.into()], true),
+    for documents in [
+        vec![one([named, gone, bare])],
+        vec![bare.into(), one([gone, named, bare])],
+        vec![bare.into(), one([gone, bare, named])],
+        vec![one([bare, gone, named])],
+        vec![one([named, bare, gone])],
+        vec![one([bare, named, gone])],
+        vec![named.into(), gone.into(), bare.into()],
     ] {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
@@ -398,11 +402,7 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
         let loud = "(select (?t :todo/loud ?x))";
         let loud = submit(&mut analyzer, &branch, &operator, loud).await?;
         let names = submit(&mut analyzer, &branch, &operator, NAMES).await?;
-        assert_eq!(
-            (loud.len(), names.len()),
-            (usize::from(stands), 1),
-            "{documents:?}"
-        );
+        assert_eq!((loud.len(), names.len()), (1, 1), "{documents:?}");
     }
     Ok(())
 }

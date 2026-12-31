@@ -5,10 +5,6 @@
 # view / a short name
 (deduce {:when #{(?c :card/title ?t)} :assert #{(?c :card/heading {:title ?t})} :name :card/heading})
 
-# view / a relation in full
-(concept :xyz.card/heading :the xyz.card/heading :as {:title ?t})
-(deduce {:when #{(?c :card/title ?t)} :assert #{(?c :xyz.card/heading {:title ?t})} :name :xyz.card/heading})
-
 # view / one part too few
 ! (app/view (?c :card/heading {:title ?t})) is taken by no rule
 
@@ -17,10 +13,6 @@
 
 # memo-kind / a short name
 (deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :memo/note {:text ?x_own})} :name :memo/note})
-
-# memo-kind / a relation in full
-(concept :xyz.memo/note :the xyz.memo/note :as {:text ?x_own})
-(deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :xyz.memo/note {:text ?x_own})} :name :xyz.memo/note})
 
 # memo-kind / a starred relation
 (deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :memo/note* {:text ?x_own})} :name :memo/note*})
@@ -202,13 +194,6 @@
 
 # concept / a short name
 (deduce {:when #{(?i :grocery/name ?n) (?i :grocery/done ?d)} :assert #{(?i :grocery/item {:name ?n :done ?d})} :name :grocery/item})
-
-# concept / a relation in full
-(concept :demo.grocery/entry :the demo.grocery/entry :as {:name ?n})
-(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :demo.grocery/entry {:name ?n})} :name :demo.grocery/entry})
-
-# concept / a starred relation in full
-(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :demo.grocery/label* ?n)} :name :demo.grocery/label*})
 
 # concept / no premise
 (deduce {:assert #{(item:1 :grocery/kind "fruit")} :name :grocery/kind})
