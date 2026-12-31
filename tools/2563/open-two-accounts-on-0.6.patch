@@ -1,0 +1,180 @@
+diff --git a/rust/tonk-worker/src/router/untouched.rs b/rust/tonk-worker/src/router/untouched.rs
+index 3eb01ce7..5fa51d07 100644
+--- a/rust/tonk-worker/src/router/untouched.rs
++++ b/rust/tonk-worker/src/router/untouched.rs
+@@ -535,3 +535,175 @@ async fn the_button_is_of_one_account() {
+     assert_eq!(second.revision(), stood);
+     service.stop().await.unwrap();
+ }
++
++/// Two accounts that 0.9.5 stored in one profile.
++#[dialog_common::test]
++async fn probe_two_accounts_of_095() {
++    use dialog_reactor::trial::{Build, helpers::as_of};
++    let Ok(data) = std::env::var("DATA") else {
++        return;
++    };
++    let _trial = as_of(Build::Trial);
++    fn files(at: &std::path::Path, into: &mut std::collections::BTreeMap<String, Vec<u8>>) {
++        for entry in std::fs::read_dir(at).unwrap() {
++            let path = entry.unwrap().path();
++            match path.is_dir() {
++                true => files(&path, into),
++                false => {
++                    drop(into.insert(path.display().to_string(), std::fs::read(&path).unwrap()))
++                }
++            }
++        }
++    }
++    let short = |of: String| of.chars().take(330).collect::<String>();
++    // Which is asked for, and whether it is taken off its server first.
++    for (pressed, alone) in [
++        ("main", false),
++        ("main-2", false),
++        ("main", true),
++        ("main-2", true),
++    ] {
++        // One in a process: what was asked for is kept for as long as it runs.
++        if std::env::var("CASE").unwrap() != format!("{pressed}-{alone}") {
++            continue;
++        }
++        println!("PROBE === {pressed} alone {alone}");
++        let root = std::env::temp_dir().join(format!("two-{pressed}-{alone}"));
++        let _ = std::fs::remove_dir_all(&root);
++        let copied = std::process::Command::new("cp")
++            .arg("-r")
++            .arg(&data)
++            .arg(&root)
++            .status();
++        assert!(copied.unwrap().success());
++        let keys = root.join("dialog.credential/credential/key");
++        let name = std::fs::read_dir(keys)
++            .unwrap()
++            .map(|key| key.unwrap().file_name());
++        let mut names = name.map(|name| name.into_string().unwrap());
++        let name = names.find(|name| name != "tonk-system").unwrap();
++        let mut before = Default::default();
++        files(&root, &mut before);
++
++        let directory = root.to_string_lossy().into_owned();
++        let directory = dialog_effects::storage::Directory::At(directory);
++        let registry = crate::device::Registry::new(name.clone(), directory);
++        let storage = registry.storage().await.unwrap();
++        let profile = registry.open_profile(&storage, &name).await.unwrap();
++        let tonk = match crate::worker::boot_unbootstrapped_state(storage, name, profile, registry)
++            .await
++        {
++            Ok(tonk) => tonk,
++            Err(error) => {
++                println!(
++                    "PROBE the worker does not start: {}",
++                    short(error.to_string())
++                );
++                let mut after = Default::default();
++                files(&root, &mut after);
++                let same = before
++                    .iter()
++                    .filter(|(at, held)| after.get(*at) == Some(*held))
++                    .count();
++                println!(
++                    "PROBE files {} same {same} after {}",
++                    before.len(),
++                    after.len()
++                );
++                continue;
++            }
++        };
++        println!("PROBE started, active {}", tonk.active_branch);
++        let mut after = Default::default();
++        files(&root, &mut after);
++        for (at, held) in &before {
++            if after.get(at) != Some(held) {
++                println!(
++                    "PROBE start changed {}",
++                    at.rsplit("spaces/").next().unwrap()
++                );
++            }
++        }
++        let profile = tonk.reactor.profile_repository();
++        let tell = async |step: &str| {
++            for name in ["main", "main-2", "meta", "roster"] {
++                let session = profile.branch(name).acquire(&tonk.operator).await;
++                let session = match session {
++                    Ok(session) => session,
++                    Err(error) => {
++                        println!("PROBE {step} {name}: {}", short(error.to_string()));
++                        continue;
++                    }
++                };
++                let branch = session.handle();
++                let edition = branch
++                    .revision()
++                    .map(|head| (head.edition, head.tree.to_string()));
++                let left = dialog_reactor::trial::is_unconverted(branch, &tonk.operator).await;
++                println!(
++                    "PROBE {step} {name}: {edition:?} unconverted {left:?} follows {:?}",
++                    tonk_migration::follows(branch)
++                );
++            }
++        };
++        tell("started").await;
++        for name in ["main", "main-2", "roster"] {
++            let moved = profile.branch(name).migrate_once(&tonk.operator).await;
++            println!("PROBE unasked {name}: {}", short(format!("{moved:?}")));
++        }
++        let session = profile
++            .branch(pressed)
++            .acquire(&tonk.operator)
++            .await
++            .unwrap();
++        if alone {
++            for upstream in session
++                .handle()
++                .upstreams()
++                .iter()
++                .cloned()
++                .collect::<Vec<_>>()
++            {
++                let dialog_repository::Upstream::Remote { remote, branch, .. } = upstream else {
++                    println!("PROBE not a remote");
++                    continue;
++                };
++                let from = remote
++                    .branch(branch)
++                    .open()
++                    .perform(&tonk.operator)
++                    .await
++                    .unwrap();
++                let left = session
++                    .handle()
++                    .unset_upstream(from)
++                    .perform(&tonk.operator)
++                    .await;
++                println!("PROBE left {:?}", left.map(drop));
++            }
++        }
++        library::convert(session.handle());
++        session.state.retry_migration();
++        for name in ["main", "main-2", "meta", "roster"] {
++            let moved = profile.branch(name).migrate_once(&tonk.operator).await;
++            println!("PROBE asked {name}: {}", short(format!("{moved:?}")));
++            let may = profile.branch(name).may_sync(&tonk.operator).await;
++            println!("PROBE may sync {name}: {}", short(format!("{may:?}")));
++        }
++        tell("asked").await;
++        // The worker as it starts, which writes to the branch it is on.
++        let directory = root.to_string_lossy().into_owned();
++        let directory = dialog_effects::storage::Directory::At(directory);
++        let name = tonk.profile_name.clone();
++        let registry = crate::device::Registry::new(name.clone(), directory);
++        let storage = registry.storage().await.unwrap();
++        let profile = registry.open_profile(&storage, &name).await.unwrap();
++        let on = tonk.active_branch.clone();
++        let started = crate::worker::boot_state(storage, name, profile, registry).await;
++        let started = started.map(|tonk| tonk.active_branch);
++        println!(
++            "PROBE then the worker on {on}: {}",
++            short(format!("{started:?}"))
++        );
++    }
++}

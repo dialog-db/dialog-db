@@ -1,0 +1,17 @@
+diff --git a/rust/tonk-worker/src/router/account_state.rs b/rust/tonk-worker/src/router/account_state.rs
+index fe1ee862..369e8d04 100644
+--- a/rust/tonk-worker/src/router/account_state.rs
++++ b/rust/tonk-worker/src/router/account_state.rs
+@@ -2892,6 +2892,12 @@ pub(crate) mod tests {
+             adopt_account_access(&state).await,
+             "the second account's authority is adopted on {landing}",
+         );
++        if let Ok(out) = std::env::var("OUT") {
++            println!("profile {} landing {landing}", state.profile.did());
++            let from = std::env::temp_dir().join(&state.profile_name);
++            let mut copy = std::process::Command::new("cp");
++            assert!(copy.arg("-r").arg(from).arg(out).status().unwrap().success());
++        }
+     }
+ 
+     /// A device leaving the account publishes what it wrote: by pushing at
