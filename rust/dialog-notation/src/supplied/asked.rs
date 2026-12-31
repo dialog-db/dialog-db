@@ -202,7 +202,8 @@ pub(crate) fn within(tree: &Syntax, each: &dyn Fn(&Syntax) -> Syntax) -> Syntax 
 }
 
 /// `tree`, a structured one, as it is matched: a key that is text is the name it
-/// is, and an `(option x)` under a key is what it is. So is a
+/// is, and an `(option x)` is what it is, under a key and as a part, where a
+/// pattern of a form says that the part may be missing. So is a
 /// `... x` of a definition `given`; a pattern says that one as `'... x`.
 /// `stored::kept::said` takes it back.
 pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
@@ -213,6 +214,9 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
     };
     if let Some(held) = dots.filter(|held| **held != Syntax::Blank) {
         return apply(KEPT_REST, vec![each(held)]);
+    }
+    if let Some(held) = option(tree) {
+        return apply(KEPT_OPTION, vec![each(held)]);
     }
     match tree {
         Syntax::Map(entries) if !is_set(tree) => Syntax::Map(
@@ -231,8 +235,7 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
                         // `(option _)` of a pattern is of a key that a form may
                         // lack.
                         Some(Syntax::Blank) if !given => value.clone(),
-                        Some(held) => apply(KEPT_OPTION, vec![each(held)]),
-                        None => each(value),
+                        _ => each(value),
                     };
                     (key, value)
                 })

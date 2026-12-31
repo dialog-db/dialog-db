@@ -125,20 +125,26 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
          (assert (cfg:seen :seen/layer* :session))
          (induce {:when   #{(cfg:seen :seen/layer* ?l)
                             (?t :note/text ?x :in ?l)
-                            (unless (?t :seen/in ?l))}
-                  :assert #{(?t :seen/in ?l)}})
+                            (unless (?t :seen/in* ?l))}
+                  :assert #{(?t :seen/in* ?l)}})
          (induce {:when   #{(cfg:seen :seen/layer* ?l)
                             (?t :draft/text ?x :in ?l)
-                            (unless (?t :seen/in ?l))}
-                  :assert #{(?t :seen/in ?l)}})",
+                            (unless (?t :seen/in* ?l))}
+                  :assert #{(?t :seen/in* ?l)}})",
     )
     .await?;
     assert_eq!(
-        answers(&mut analyzer, branch, operator, "(select (?t :seen/in ?l))").await?,
+        answers(
+            &mut analyzer,
+            branch,
+            operator,
+            "(select (?t :seen/in* ?l))"
+        )
+        .await?,
         vec![
-            "(x:1 :seen/in :memory)".to_string(),
-            "(x:2 :seen/in :session)".to_string(),
-            "(x:3 :seen/in :session)".to_string(),
+            "(x:1 :seen/in* :memory)".to_string(),
+            "(x:2 :seen/in* :session)".to_string(),
+            "(x:3 :seen/in* :session)".to_string(),
         ],
         "each row's layer, bound by :in ?l"
     );

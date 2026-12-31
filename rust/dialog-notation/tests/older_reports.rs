@@ -312,26 +312,6 @@ async fn it_meets_an_optional_float_with_any_value_exactly() -> Result<()> {
         .await
 }
 
-/// Of several commands sent to one entity in one submission the last
-/// written stands, one sent again after another too (#1278).
-#[dialog_common::test]
-async fn it_keeps_the_last_of_commands_sent_to_one_entity() -> Result<()> {
-    for (sent, last) in [(["a", "b", "a"], "a"), (["a", "a", "b"], "b")] {
-        let mut notebook = Notebook::open().await?;
-        notebook
-            .submit(
-                "(concept :n/say :the xyz.n/say :as text) (concept :n/last :the xyz.n/last :as text)
-                 (rule (_ :n/say! ?t) (assert (n:1 :n/last ?t)))",
-            )
-            .await?;
-        let commands = sent.map(|said| format!(r#"(assert (e:1 :n/say! "{said}"))"#));
-        notebook.submit(&commands.join(" ")).await?;
-        let (rows, _) = notebook.submit("(select (?n :n/last ?t))").await?;
-        assert_eq!(rows, [format!(r#"(n:1 :n/last "{last}")"#)], "{sent:?}");
-    }
-    Ok(())
-}
-
 /// A write is judged by the definitions its document leaves: the document
 /// that also retracts one, in either order, is judged as the write alone is
 /// once the retraction has landed (#1267).

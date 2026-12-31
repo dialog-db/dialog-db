@@ -372,6 +372,19 @@ The oat milk and the eggs are gone. The butter is the market's too, but it is no
 
 All the writes of one turn land in one commit (see [Commits and History](./history.md)). Nobody ever sees a list with the eggs' name gone and their shop still there.
 
+A retraction names a value whole. Where the value is a record, that is all of its members, although a condition may name only some: `{:shop ?shop}` finds a record with a shop and anything else beside it. So a rule that knows a part reads the record by that part, reads it again into one variable, and retracts the variable:
+
+```clj
+(concept :grocery/offer :the demo.grocery/offer :as {:shop entity :price text})
+(concept :grocery/end-offer :the demo.grocery/end-offer :as {:shop entity})
+
+; An offer ends for everything a shop had one on.
+(rule (_ :grocery/end-offer! {:shop ?shop})
+  (?item :grocery/offer {:shop ?shop})
+  (?item :grocery/offer ?offer)
+  (retract (?item :grocery/offer ?offer)))
+```
+
 ## What Bob has
 
 Four commands, each a concept and a rule, beside the data model:

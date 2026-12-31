@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
+use dialog_notation::Error;
 
 #[path = "support/session.rs"]
 mod session;
@@ -176,22 +177,37 @@ fn apart(sequence: &[(usize, Op)]) -> State {
     state
 }
 
-/// What every write in one document leaves, by the driver's rule: the
-/// forms run in order, each reading what the ones before it staged; the
-/// commands land at commit, after every form, their rules' writes one
+/// Whether one document of `sequence` gives a cell two values under `:one`:
+/// its forms have no order, so neither is the later and it is refused.
+fn refused(sequence: &[(usize, Op)]) -> bool {
+    let mut one: BTreeMap<Cell, &'static str> = BTreeMap::new();
+    let none = State::default();
+    let writes = sequence.iter().filter(|(_, op)| !op.commands());
+    writes
+        .flat_map(|(which, op)| changes(&none, *which, *op))
+        .any(|(cell, change)| match change {
+            Change::Assert(value, true) => one.insert(cell, value).is_some_and(|it| it != value),
+            _ => false,
+        })
+}
+
+/// What every write in one document leaves, by the driver's rule: what the
+/// forms retract goes first and what they assert after it, whatever the order
+/// they are written in; the commands land at commit, their rules' writes one
 /// round read from what the forms left.
 fn together(sequence: &[(usize, Op)]) -> State {
-    let staged = |made: &[(Cell, Change)]| {
-        let mut view = State::default();
-        view.apply(made);
-        view
-    };
-    let mut made = Vec::new();
-    for (which, op) in sequence.iter().filter(|(_, op)| !op.commands()) {
-        let view = staged(&made);
-        made.extend(changes(&view, *which, *op));
+    let mut state = State::default();
+    if refused(sequence) {
+        return state;
     }
-    let mut state = staged(&made);
+    let writes = sequence.iter().filter(|(_, op)| !op.commands());
+    let made: Vec<_> = writes
+        .flat_map(|(which, op)| changes(&state, *which, *op))
+        .collect();
+    let (gone, stand): (Vec<_>, Vec<_>) =
+        (made.into_iter()).partition(|(_, change)| matches!(change, Change::Retract(_)));
+    state.apply(&gone);
+    state.apply(&stand);
     // The round the commands fire in: each rule reads what the forms
     // left, and a claim one rule retracts and another asserts is held.
     // Under `:one` a rule's write succeeds the cell's newest claim, one
@@ -309,9 +325,17 @@ async fn hold(alphabet: &[Op], length: usize, shard: usize, shards: usize) -> Re
         for form in forms(sequence, entities(at, 0)) {
             notebook.submit(&form).await?;
         }
-        notebook
-            .submit(&forms(sequence, entities(at, 1)).join("\n"))
-            .await?;
+        let text = forms(sequence, entities(at, 1)).join("\n");
+        match notebook.submit(&text).await {
+            Err(error) if refused(sequence) => assert!(
+                matches!(error.downcast_ref::<Error>(), Some(Error::TwoWritten(..))),
+                "{text}: {error:#}"
+            ),
+            landed => {
+                landed?;
+                assert!(!refused(sequence), "{text} says two values of one cell");
+            }
+        }
     }
     let held = held(&mut notebook).await?;
     let of = |pair: [u32; 2]| -> BTreeSet<String> {

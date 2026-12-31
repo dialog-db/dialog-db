@@ -212,6 +212,14 @@ pub(crate) fn resolve_whole(
             if core.kind.once() {
                 super::subject::settle(&mut resolved.primitive, core)?;
             }
+            // What a rule deduces is stored nowhere, so it has no place to say.
+            if judged == Judged::Whole && core.kind != Kind::Deduce {
+                let unplaced = core.assert.iter().filter_map(|member| {
+                    let error = super::core::unplaced(&member.form)?;
+                    Some((member.written(&[]), error))
+                });
+                Refusals::gathered(unplaced.collect())?;
+            }
             Ok(resolved)
         })
         .map_err(|refusals| refusals.said(&|error| given.said(error)))
@@ -419,12 +427,37 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         }
     }
     refused.extend(judged);
+    if refused.is_empty() && judge == Judged::Whole {
+        refused.extend(several(core, &primitive));
+    }
     Refusals::gathered(refused)?;
     Ok(Resolved {
         primitive,
         uses,
         warnings: unmet(core, relations),
     })
+}
+
+/// The facts of `core`, resolved as `primitive`, that give a relation several
+/// values under a name with no star ([`super::compile::several`]).
+fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
+    // What cannot be read is refused where it is compiled.
+    let Ok(several) = super::compile::several(primitive) else {
+        return Vec::new();
+    };
+    let parts = |at: usize| fact_parts(&core.assert[at].form);
+    let value = |at: usize| core.assert[at].written(&[Segment::Item(1)]);
+    let starred = several.starred.into_iter().filter_map(|(at, hole)| {
+        let (_, relation, _) = parts(at)?;
+        let error = Error::SeveralWritten(relation.to_string(), hole);
+        Some((value(at), error))
+    });
+    let constants = several.constants.into_iter().filter_map(|(before, at)| {
+        let ((_, relation, one), (_, _, two)) = (parts(before)?, parts(at)?);
+        let error = Error::TwoWritten(relation.to_string(), one.to_string(), two.to_string());
+        Some((value(at), error))
+    });
+    starred.chain(constants).collect()
 }
 
 /// What is wrong with the parts of `core` taken together, each of its
@@ -1575,11 +1608,14 @@ fn mistyped(
 /// The refusal of `write`, whose value picks one of several, `(max ?v)` or
 /// `(max {:key ?k :value ?v} :by ?v)`, where `types` binds a variable of it to
 /// what its claim holds none of: whichever is picked is dropped, so the rule
-/// would conclude nothing (#2460).
+/// would conclude nothing (#2460). A number of another type is refused as the
+/// rule with no pick refuses it: the claim reads what is picked as its own
+/// type, 2.9 as the `integer` 2, so the rule would conclude another number
+/// (#2758).
 ///
-/// Only what never fits is refused. The type is asked of the one picked
-/// ([`picking`]), so a value that may fit, a number read as another type of
-/// number or one of the cases of a listing, is concluded where it does.
+/// The type is asked of the one picked ([`picking`]), so a value that may fit,
+/// one read as `any` or one of the cases of a listing, is concluded where it
+/// does.
 fn mispicked(
     write: &str,
     value: &Syntax,
@@ -1593,11 +1629,7 @@ fn mispicked(
             return None;
         };
         let bound = super::view::unfit(&declared, types.get(name)?)?;
-        let number = |word: &str| super::claim::number(word) || word == "a number";
         let declared = declared.form().to_string();
-        if number(&bound) && number(&declared) {
-            return None;
-        }
         let misfit = crate::Mistyped {
             write: write.to_string(),
             variable: format!("?{name}"),
@@ -4024,6 +4056,13 @@ pub(crate) fn premise(
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
     if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
+        if let Some((input, _, output)) = formula_parts(&member.form)
+            && let Some(error) = [input, output]
+                .into_iter()
+                .find_map(|side| super::claim::unquoted(None, side))
+        {
+            return Err((member.written(&[]), error));
+        }
         let premise = Premise::read(&member.form).map_err(|error| (member.written(&[]), error))?;
         if let Premise::Constraint { name, right, .. } = &premise
             && name == "coalesce"

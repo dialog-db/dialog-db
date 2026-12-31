@@ -717,6 +717,7 @@ impl Bound {
                 Syntax::Constant(Value::Entity(_)) => "entity",
                 Syntax::Tuple(_) => "a list",
                 Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                _ if super::is_symbol(value) => "symbol",
                 // `(natural 1)`.
                 _ if let Some((word, _)) = super::typed_number(value) => word,
                 _ => "a record",
