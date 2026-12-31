@@ -1,5 +1,5 @@
 diff --git a/rust/tonk-display/src/drawing.rs b/rust/tonk-display/src/drawing.rs
-index 7d60ed2..589db1f 100644
+index 7d60ed2..412366f 100644
 --- a/rust/tonk-display/src/drawing.rs
 +++ b/rust/tonk-display/src/drawing.rs
 @@ -192,9 +192,24 @@ pub fn root(document: &Document) -> Result<Element, ErrorDetail> {
@@ -108,7 +108,7 @@ index 7d60ed2..589db1f 100644
              shown: place.nonce.clone(),
              until: None,
              refused: false,
-@@ -345,6 +390,14 @@ impl Events {
+@@ -345,6 +390,22 @@ impl Events {
          Some(told)
      }
  
@@ -120,10 +120,18 @@ index 7d60ed2..589db1f 100644
 +        Some(sent.told.clone())
 +    }
 +
++    /// Whether the event `id` waits or is on its way: what becomes of it is
++    /// said then.
++    pub fn holds(&self, id: &str) -> bool {
++        let queue = self.queue.borrow();
++        let sent = queue.sent.iter().map(|sent| &sent.event);
++        sent.chain(&queue.unsent).any(|fired| fired.id == id)
++    }
++
      /// Every event that still waits, as [`leaving`](Self::leaving) sends it.
      pub fn unsent(&self, place: &Place) -> Vec<JsValue> {
          let queue = self.queue.borrow();
-@@ -383,6 +436,13 @@ impl Events {
+@@ -383,6 +444,13 @@ impl Events {
          self.moved(at);
      }
  
@@ -138,7 +146,7 @@ index 7d60ed2..589db1f 100644
      /// in line again, for the telling that is asked for now. Whether it is:
      /// one that came back before is let go.
 diff --git a/rust/tonk-display/src/element.rs b/rust/tonk-display/src/element.rs
-index ded9d84..aede34a 100644
+index ded9d84..703dccb 100644
 --- a/rust/tonk-display/src/element.rs
 +++ b/rust/tonk-display/src/element.rs
 @@ -17,15 +17,17 @@ use custom_elements::CustomElement;
@@ -249,11 +257,7 @@ index ded9d84..aede34a 100644
 -        }
 +        };
 +        (leaving, sent.filter(|_| inner.parted.is_none()))
-     };
--    let subscription = Rc::new(subscription);
--    if std::mem::take(&mut state.borrow_mut().left) {
--        let key = state.borrow().key.clone();
--        host_consumer::leave(host, &key, &[]);
++    };
 +    if leaving.is_empty() && sent.is_none() {
 +        return;
 +    }
@@ -268,7 +272,11 @@ index ded9d84..aede34a 100644
 +            key: std::mem::replace(&mut inner.key, key()),
 +            _subscription: subscription,
 +        })
-+    };
+     };
+-    let subscription = Rc::new(subscription);
+-    if std::mem::take(&mut state.borrow_mut().left) {
+-        let key = state.borrow().key.clone();
+-        host_consumer::leave(host, &key, &[]);
 +    host_consumer::leave(host, &parted.key, &events);
 +    if on_its_way {
 +        state.borrow_mut().parted = Some(parted.clone());
@@ -392,21 +400,36 @@ index ded9d84..aede34a 100644
                  let said = answer.as_string().unwrap_or_default();
                  dispatch_error(&host, &ErrorDetail::http(status, said));
              }
-@@ -800,6 +900,13 @@ fn on_notice(host: &Element, state: &Shared, payload: JsValue, _opts: JsValue) {
+@@ -800,6 +900,28 @@ fn on_notice(host: &Element, state: &Shared, payload: JsValue, _opts: JsValue) {
      let control = Reflect::get(&payload, &"control".into()).ok();
      match control.and_then(|control| control.as_string()).as_deref() {
          Some("upgrading") => state::set_upgrading(host),
 +        // What another page left, which was refused when it was gone.
 +        Some("unsaved") => {
-+            let said = Reflect::get(&payload, &"reason".into()).ok();
-+            if let Some(said) = said.and_then(|said| said.as_string()) {
-+                refuse(host, &said);
++            let field = |name: &str| Reflect::get(&payload, &name.into()).ok()?.as_string();
++            let Some(said) = field("reason") else { return };
++            // One of its own that it is about to send again isn't lost yet.
++            let holds = |event: String| {
++                let inner = state.borrow();
++                inner
++                    .events
++                    .as_ref()
++                    .is_some_and(|events| events.holds(&event))
++            };
++            if field("event").is_some_and(holds) {
++                return;
++            }
++            // Each of several is said, and the same words once.
++            match host.get_attribute(REFUSED) {
++                Some(before) if before.lines().any(|line| line == said) => {}
++                Some(before) => refuse(host, &format!("{before}\n{said}")),
++                None => refuse(host, &said),
 +            }
 +        }
          Some("pending") if state.borrow().page.is_none() => {
              let model = host.get_attribute("model").unwrap_or_default();
              let missing = notation_format::missing_concept(model.trim_start_matches(':'));
-@@ -1548,7 +1655,7 @@ mod tests {
+@@ -1548,7 +1670,7 @@ mod tests {
          assert_eq!(host.sent.length(), 1, "the second waits for the first");
          assert_eq!(
              host.sent(0),
@@ -415,7 +438,7 @@ index ded9d84..aede34a 100644
                      "fired": { "binding": 7, "data": [{ "Text": "one" }], "command": "rename" } })
          );
  
-@@ -1696,7 +1803,8 @@ mod tests {
+@@ -1696,7 +1818,8 @@ mod tests {
          }]);
          let ops = [element(0, "test-acts", json!([]), bound), place(0, None)];
          draw(&display, json!({ "nonce": "1", "from": 1, "ops": ops })).await;
@@ -425,7 +448,7 @@ index ded9d84..aede34a 100644
          assert_eq!(host.sent(0), fired);
          assert_eq!(host.sent.length(), 1);
      }
-@@ -1949,22 +2057,27 @@ mod tests {
+@@ -1949,22 +2072,27 @@ mod tests {
          }
          settle().await;
          assert_eq!(host.sent.length(), 1);
@@ -456,7 +479,7 @@ index ded9d84..aede34a 100644
      #[dialog_common::test]
      async fn it_leaves_what_waits_to_be_sent_should_the_page_close() {
          let host = Host::new();
-@@ -1973,30 +2086,209 @@ mod tests {
+@@ -1973,30 +2101,220 @@ mod tests {
          draw(&display, input("1")).await;
          type_in(&display, "one");
          settle().await;
@@ -645,6 +668,11 @@ index ded9d84..aede34a 100644
 +        settle().await;
 +        host.answer(0, 404, json!("no such view")).await;
 +        assert_eq!(texts(&host.left().1), ["one"]);
++        // The worker took the page for gone, as it was long in asking again.
++        let id = &host.sent(0)["id"];
++        let early = json!({ "control": "unsaved", "reason": "This was not saved", "event": id });
++        call(&display, "notice", &js(&early), &json!({}));
++        assert!(!display.has_attribute(REFUSED));
 +        draw(&display, input("2")).await;
 +        assert_eq!(host.sent(1)["id"], host.sent(0)["id"]);
 +        assert_eq!(host.left().1, json!([host.sent(1)]));
@@ -665,6 +693,12 @@ index ded9d84..aede34a 100644
 +        let notice = json!({ "control": "unsaved", "reason": said });
 +        call(&display, "notice", &js(&notice), &json!({}));
 +        assert_eq!(display.get_attribute(REFUSED).as_deref(), Some(said));
++        let other = json!({ "control": "unsaved", "reason": "Another" });
++        for notice in [&other, &notice] {
++            call(&display, "notice", &js(notice), &json!({}));
++        }
++        let both = format!("{said}\nAnother");
++        assert_eq!(display.get_attribute(REFUSED), Some(both));
 +        assert_eq!(state_of(&display), "ready");
 +        type_in(&display, "mine");
 +        settle().await;
@@ -673,22 +707,23 @@ index ded9d84..aede34a 100644
  
      fn texts(events: &Json) -> Vec<String> {
 diff --git a/rust/tonk-host/src/ops.rs b/rust/tonk-host/src/ops.rs
-index bcd3f0e..6d19e56 100644
+index bcd3f0e..48d36dc 100644
 --- a/rust/tonk-host/src/ops.rs
 +++ b/rust/tonk-host/src/ops.rs
-@@ -137,6 +137,11 @@ fn retry_held_ms() -> i32 {
+@@ -137,6 +137,12 @@ fn retry_held_ms() -> i32 {
  /// once the move is done. Delivered to the consumer's `notice` method.
  const UPGRADING_CONTROL: &str = "upgrading";
  
 +/// The control frame that says what was done where this view is shown and
 +/// wasn't saved, by a page that was gone when it was refused. Delivered to
-+/// the consumer's `notice` method, with what to say as `reason`.
++/// the consumer's `notice` method, with what to say as `reason` and the
++/// event's id as `event`.
 +const UNSAVED_CONTROL: &str = "unsaved";
 +
  /// The control frame the worker sends when that move waits for the server,
  /// which can't be reached: nothing was written, and the rows follow once it
  /// answers. Delivered to the consumer's `notice` method.
-@@ -199,6 +204,13 @@ fn handle_control_frame(
+@@ -199,6 +205,16 @@ fn handle_control_frame(
              let _ = Reflect::set(&payload, &"control".into(), &name.into());
              invoke_method(consumer, "notice", &payload, None);
          }
@@ -697,12 +732,15 @@ index bcd3f0e..6d19e56 100644
 +            let _ = Reflect::set(&payload, &"control".into(), &UNSAVED_CONTROL.into());
 +            let reason = control.reason.unwrap_or_default();
 +            let _ = Reflect::set(&payload, &"reason".into(), &reason.into());
++            if let Some(event) = control.event {
++                let _ = Reflect::set(&payload, &"event".into(), &event.into());
++            }
 +            invoke_method(consumer, "notice", &payload, None);
 +        }
          UPGRADE_FAILED_CONTROL => {
              let detail = ErrorDetail::new(
                  ErrorKind::Upgrade,
-@@ -225,7 +237,7 @@ fn handle_control_frame(
+@@ -225,13 +241,16 @@ fn handle_control_frame(
      true
  }
  
@@ -711,6 +749,15 @@ index bcd3f0e..6d19e56 100644
  #[derive(serde::Deserialize)]
  struct ControlFrame {
      #[serde(rename = "control")]
+     name: String,
+     #[serde(default)]
+     reason: Option<String>,
++    /// The event it is said of.
++    #[serde(default)]
++    event: Option<String>,
+ }
+ 
+ /// The control frame `frame` carries, if it is one: a JSON object whose
 diff --git a/rust/tonk-portal/src/bridge.rs b/rust/tonk-portal/src/bridge.rs
 index c0fc929..b63245f 100644
 --- a/rust/tonk-portal/src/bridge.rs
@@ -837,7 +884,7 @@ index 4ada9bd..68a3ed5 100644
  mod transfer;
  pub use transfer::ImportResponse;
 diff --git a/rust/tonk-worker/src/router/drawn_view.rs b/rust/tonk-worker/src/router/drawn_view.rs
-index f36af67..4936e47 100644
+index f36af67..3e105d3 100644
 --- a/rust/tonk-worker/src/router/drawn_view.rs
 +++ b/rust/tonk-worker/src/router/drawn_view.rs
 @@ -10,11 +10,17 @@
@@ -1003,7 +1050,7 @@ index f36af67..4936e47 100644
                  0,
                  pending,
              );
-@@ -351,24 +398,37 @@ async fn keep(
+@@ -351,13 +398,15 @@ async fn keep(
      };
      let session = branch.acquire(env).await.map_err(|error| failed(&error))?;
  
@@ -1020,36 +1067,56 @@ index f36af67..4936e47 100644
          kept: Arc::new(tokio::sync::Mutex::new(kept)),
      };
      let streamed = Streamed(found.clone());
-     let mut delivered = session.state.delivered();
+@@ -365,16 +414,31 @@ async fn keep(
      let mut redefined = false;
-+    let mut told = false;
      loop {
          // Before the step: what lands during it wakes the loop again.
++        let unsaved = super::unsaved::another();
          delivered.borrow_and_update();
          if found.step(redefined, env).await {
              redefined = false;
          }
 +        // Until it is known where the tab is, so is what was not saved there.
-+        if !told && let Some(place) = place(&tonk, &found.target, &found.ask, &session) {
-+            told = true;
-+            let unsaved = super::unsaved::take(&place).await;
-+            if !unsaved.is_empty() {
-+                let said = unsaved.join("\n");
-+                let said = serde_json::json!({ "control": UNSAVED_CONTROL, "reason": said });
++        if !frames.is_closed()
++            && let Some(place) = place(&tonk, &found.target, &found.ask, &session)
++        {
++            for (said, event) in super::unsaved::take(&place).await {
++                let mut said = serde_json::json!({ "control": UNSAVED_CONTROL, "reason": said });
++                if let Some(event) = event {
++                    said["event"] = event.into();
++                }
 +                let _ = frames.send(Bytes::from(said.to_string()));
 +            }
 +        }
          let gone = std::pin::pin!(frames.closed());
          let told = std::pin::pin!(defined.recv());
          let moved = std::pin::pin!(delivered.changed());
-@@ -399,6 +459,37 @@ async fn keep(
+-        match select(gone, select(told, moved)).await {
+-            Either::Right((Either::Left((Some(_), _)), _)) => redefined = true,
+-            Either::Right((Either::Right((Ok(()), _)), _)) => {}
++        let unsaved = std::pin::pin!(unsaved);
++        match select(gone, select(unsaved, select(told, moved))).await {
++            Either::Right((Either::Left(_), _)) => {}
++            Either::Right((Either::Right((Either::Left((Some(_), _)), _)), _)) => redefined = true,
++            Either::Right((Either::Right((Either::Right((Ok(()), _)), _)), _)) => {}
+             _ => break,
+         }
+     }
+@@ -399,6 +463,53 @@ async fn keep(
      Ok(())
  }
  
 +/// The events taken last, by where each was sent and its id. A page leaves what
 +/// isn't answered to be sent should it go, so one that was sent may come again.
 +#[derive(Default)]
-+struct Taken(VecDeque<(QueryTarget, String)>);
++struct Taken(VecDeque<TakenEvent>);
++
++struct TakenEvent {
++    target: QueryTarget,
++    id: String,
++    /// Its command is written.
++    written: bool,
++}
 +
 +impl Taken {
 +    /// Far more than are on their way at once.
@@ -1057,10 +1124,14 @@ index f36af67..4936e47 100644
 +
 +    /// Whether the event wasn't taken yet: it is now.
 +    fn take(&mut self, target: &QueryTarget, id: &str) -> bool {
-+        if self.0.iter().any(|(at, of)| of == id && at == target) {
++        if self.find(target, id).is_some() {
 +            return false;
 +        }
-+        self.0.push_back((target.clone(), id.to_owned()));
++        self.0.push_back(TakenEvent {
++            target: target.clone(),
++            id: id.to_owned(),
++            written: false,
++        });
 +        if self.0.len() > Taken::MOST {
 +            self.0.pop_front();
 +        }
@@ -1068,7 +1139,12 @@ index f36af67..4936e47 100644
 +    }
 +
 +    fn give_back(&mut self, target: &QueryTarget, id: &str) {
-+        self.0.retain(|(at, of)| of != id || at != target);
++        self.0.retain(|of| of.id != id || of.target != *target);
++    }
++
++    fn find(&mut self, target: &QueryTarget, id: &str) -> Option<&mut TakenEvent> {
++        let mut taken = self.0.iter_mut();
++        taken.find(|of| of.id == id && of.target == *target)
 +    }
 +}
 +
@@ -1080,7 +1156,7 @@ index f36af67..4936e47 100644
  /// `POST /api/repository/{repo}/branch/{branch}/view/fired`
  #[wasm_compat]
  pub async fn fired(
-@@ -406,38 +497,376 @@ pub async fn fired(
+@@ -406,38 +517,411 @@ pub async fn fired(
      Path(path): Path<QueryPath>,
      client: Option<Extension<ClientId>>,
      lifetime: Option<Extension<FetchLifetime>>,
@@ -1124,6 +1200,7 @@ index f36af67..4936e47 100644
 +            client: client.filter(|client| !client.is_empty()),
 +            tab: request.tab.clone(),
 +            said: unsaved(&request.event.fired),
++            event: id.map(str::to_owned),
 +        };
 +        outlive(lifetime.as_ref(), notice.keep_if_nobody_heard(tonk));
 +    }
@@ -1131,6 +1208,15 @@ index f36af67..4936e47 100644
 +    // may send it once more.
 +    if let (Some(id), Ok(Done::Unknown) | Err(_)) = (id, &done) {
 +        taken(|taken| taken.give_back(&target, id));
++    }
++    // It may have been said that it wasn't saved, when it came before.
++    if let (Some(id), Ok(Done::Written(..))) = (id, &done) {
++        taken(|taken| {
++            if let Some(event) = taken.find(&target, id) {
++                event.written = true;
++            }
++        });
++        super::unsaved::forget(id).await;
 +    }
 +    let answer = match done? {
 +        Done::Written(answer, effect) => {
@@ -1155,7 +1241,7 @@ index f36af67..4936e47 100644
 +                "the view is not kept here any more".into(),
 +            ));
 +        }
-+    };
+     };
 +    Ok(answer)
 +}
 +
@@ -1187,7 +1273,7 @@ index f36af67..4936e47 100644
 +    let strays = request.tab.is_some() && {
 +        let kept = found.kept.lock().await;
 +        kept.view.command(&request.event).is_err()
-     };
++    };
 +    if strays {
 +        let taken = away(state, target, request, client, false).await?;
 +        if !matches!(taken, Done::Unknown) {
@@ -1202,9 +1288,22 @@ index f36af67..4936e47 100644
 +    post(&tonk, found, &mut kept, &request.event, client).await
 +}
 +
++type Turn = Arc<tokio::sync::Mutex<()>>;
++
 +/// Events of views that aren't kept are taken one at a time, in the order they
-+/// came: a field's last text is the last.
-+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
++/// came: a field's last text is the last. Each branch has its own turn, since
++/// one may wait for the network.
++fn turn(target: &QueryTarget) -> Turn {
++    static TURNS: Mutex<Vec<(QueryTarget, Turn)>> = Mutex::new(Vec::new());
++    let mut turns = TURNS.lock();
++    turns.retain(|(of, turn)| of == target || Arc::strong_count(turn) > 1);
++    if let Some((_, turn)) = turns.iter().find(|(of, _)| of == target) {
++        return turn.clone();
++    }
++    let turn = Turn::default();
++    turns.push((target.clone(), turn.clone()));
++    turn
++}
 +
 +/// Take an event of a view that is not kept, as after the browser stopped the
 +/// worker that did: the view it says it is of is drawn for it alone, as it
@@ -1232,7 +1331,8 @@ index f36af67..4936e47 100644
 -            branch,
 -            client,
 +    let ask = asked.clone().ask()?;
-+    let _turn = TURN.lock().await;
++    let turn = turn(target);
++    let _turn = turn.lock().await;
 +    // What the page waits for on its stream isn't waited for here.
 +    if update_pending() || state.read().await.is_retiring() {
 +        return Ok(Done::Unknown);
@@ -1345,6 +1445,7 @@ index f36af67..4936e47 100644
 +    client: Option<String>,
 +    tab: Option<Tab>,
 +    said: String,
++    event: Option<String>,
 +}
 +
 +impl Notice {
@@ -1362,6 +1463,9 @@ index f36af67..4936e47 100644
 +        for found in theirs {
 +            let same = found.target == self.target && found.ask == self.ask;
 +            if same && found.client == self.client && !found.kept.lock().await.frames.is_closed() {
++                if let Some(event) = &self.event {
++                    super::unsaved::forget(event).await;
++                }
 +                return;
 +            }
 +        }
@@ -1373,7 +1477,14 @@ index f36af67..4936e47 100644
 -        let landed = Some(Pending::Landed(effect));
 -        run_commands_detached(state, origin, landed, lifetime).await;
 +        if let Some(place) = placed(&tonk, &self.target, &self.ask, of) {
-+            super::unsaved::keep(place, &self.said).await;
++            super::unsaved::keep(place, &self.said, self.event.clone()).await;
++            // It may have come again and been saved meanwhile.
++            let written = |id: &String| {
++                taken(|taken| taken.find(&self.target, id).is_some_and(|of| of.written))
++            };
++            if let Some(event) = self.event.as_ref().filter(|id| written(id)) {
++                super::unsaved::forget(event).await;
++            }
 +        }
      }
 -    Ok(answer)
@@ -1478,7 +1589,7 @@ index f36af67..4936e47 100644
  }
  
  /// The drawing a page asks the rows of.
-@@ -478,20 +907,49 @@ pub async fn rows(
+@@ -478,20 +962,49 @@ pub async fn rows(
  }
  
  /// Write the command that `request` fires, and send the page of `kept` what
@@ -1497,12 +1608,12 @@ index f36af67..4936e47 100644
          Ok(sent) => sent,
 -        Err(why) => return Ok((kept.refuse(request, why), None)),
 +        Err(why) => return Ok(Done::Refused(kept.refuse(request, why))),
-     };
--    let session = found.target.branch(tonk).acquire(env).await;
++    };
 +    let Written { effect, saved } = match write(tonk, &found.target, command, client).await? {
 +        Ok(written) => written,
 +        Err(why) => return Ok(Done::Refused(kept.refuse(request, why))),
-+    };
+     };
+-    let session = found.target.branch(tonk).acquire(env).await;
 +    // The command is written: nothing after it is a refusal.
 +    match kept.view.landed(&fired, &tonk.operator).await {
 +        Ok(Some(frame)) => found.send(kept, &frame),
@@ -1533,7 +1644,7 @@ index f36af67..4936e47 100644
      let session = session.map_err(|error| failed(&error))?;
      let stack = session.state.stack();
      let mut tick = Changes::new();
-@@ -510,24 +968,19 @@ async fn post(
+@@ -510,24 +1023,19 @@ async fn post(
      };
      let landed = match landed {
          Ok(landed) => landed,
@@ -1563,7 +1674,7 @@ index f36af67..4936e47 100644
  }
  
  fn failed(error: &dyn std::fmt::Display) -> TonkWorkerError {
-@@ -1010,10 +1463,330 @@ mod tests {
+@@ -1010,10 +1518,384 @@ mod tests {
          let event = json!({ "nonce": "1", "after": 0, "fired": { "binding": 0, "data": [] } });
          let answer = host.post(&at, event.to_string(), Some("guest")).await;
          assert_eq!(answer.status(), StatusCode::FORBIDDEN);
@@ -1682,7 +1793,11 @@ index f36af67..4936e47 100644
 +        let drawn = host.view("todo:1").await.drawn().await;
 +        let texts = ["O", "Oa", "Oat", "Oats"];
 +        let events = texts.map(|text| stranded(&typing(&drawn, text), &card("todo:1")));
-+        let before = TURN.lock().await;
++        let mut at = host.at.split('/').skip(3);
++        let mut name = || at.next().map(str::to_owned).expect("a name");
++        let (repo, _, branch) = (name(), name(), name());
++        let turn = turn(&QueryTarget::Space { repo, branch });
++        let before = turn.lock().await;
 +        let answers = events.iter().map(|event| host.fire(event, None));
 +        let answers = futures_util::future::join_all(answers);
 +        let waited = async {
@@ -1825,22 +1940,72 @@ index f36af67..4936e47 100644
 +        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 +        tokio::time::sleep(HEARD * 3).await;
 +
-+        let told = async |entity: &str| {
-+            let mut page = host.view(entity).await;
-+            let notice = async {
-+                loop {
-+                    let frame = page.next().await.expect("the stream goes on");
-+                    if frame["control"] == UNSAVED_CONTROL {
-+                        return frame;
-+                    }
-+                }
-+            };
-+            tokio::time::timeout(HEARD * 5, notice).await.ok()
-+        };
++        let told = async |entity: &str| notice(&mut host.view(entity).await).await;
 +        assert_eq!(told("todo:2").await, None);
 +        let said = json!({ "control": "unsaved", "reason": "This was not saved: “Oats”" });
 +        assert_eq!(told("todo:1").await, Some(said));
 +        assert_eq!(told("todo:1").await, None, "it is said once");
++    }
++
++    /// A page may be long in sending an event again that nothing was done for.
++    /// Once it is saved, nobody is told that it wasn't.
++    #[dialog_common::test]
++    async fn it_says_nothing_of_what_was_saved_after_all() {
++        let host = Host::holding(&format!("{TODO}\n{CARD}")).await;
++        let drawn = host.view("todo:1").await.drawn().await;
++        let sent = |text: &str, id: &str| {
++            let mut event = stranded(&typing(&drawn, text), &card("todo:1"));
++            event["id"] = json!(id);
++            event
++        };
++        let unknown = |event: &Value| {
++            let mut event = event.clone();
++            event["fired"]["command"] = json!("other");
++            event
++        };
++        // Said already, and not said yet.
++        for (text, id, wait) in [("Oats", "late", HEARD * 3), ("Rye", "soon", HEARD / 10)] {
++            let event = sent(text, id);
++            let answer = host.fire(&unknown(&event), Some("there")).await;
++            assert_eq!(answer.status(), StatusCode::NOT_FOUND);
++            tokio::time::sleep(wait).await;
++            let answer = host.fire(&event, Some("there")).await;
++            assert_eq!(answer.status(), StatusCode::OK);
++            tokio::time::sleep(HEARD * 3).await;
++            assert_eq!(notice(&mut host.view("todo:1").await).await, None, "{id}");
++        }
++        assert_eq!(host.titles().await, [r#"(todo:1 :todo/title "Rye")"#]);
++    }
++
++    /// A page that is loaded again is there before it counts as gone.
++    #[dialog_common::test]
++    async fn it_tells_a_page_that_is_open_already() {
++        let host = Host::holding(&format!("{TODO}\n{CARD}")).await;
++        let drawn = host.view("todo:1").await.drawn().await;
++        let mut event = stranded(&typing(&drawn, "Oats"), &card("todo:1"));
++        event["id"] = json!("one");
++        event["fired"]["command"] = json!("other");
++        let answer = host.fire(&event, Some("closed")).await;
++        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
++        let mut page = host.view("todo:1").await;
++        page.drawn().await;
++        let said = json!({
++            "control": "unsaved", "reason": "This was not saved: “Oats”", "event": "one",
++        });
++        assert_eq!(notice(&mut page).await, Some(said));
++    }
++
++    /// What `page` is told was not saved, if it is soon.
++    async fn notice(page: &mut Page) -> Option<Value> {
++        let notice = async {
++            loop {
++                let frame = page.next().await.expect("the stream goes on");
++                if frame["control"] == UNSAVED_CONTROL {
++                    return frame;
++                }
++            }
++        };
++        tokio::time::timeout(HEARD * 5, notice).await.ok()
 +    }
 +
 +    /// A page that is there says itself what became of an event of its.
@@ -2148,10 +2313,10 @@ index 5845917..6e29fe9 100644
  /// The relation of the model a path names on `state`'s branch. The one place a
 diff --git a/rust/tonk-worker/src/router/unsaved.rs b/rust/tonk-worker/src/router/unsaved.rs
 new file mode 100644
-index 0000000..47a528b
+index 0000000..9f8fc17
 --- /dev/null
 +++ b/rust/tonk-worker/src/router/unsaved.rs
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,249 @@
 +//! What a person did that was not saved, with no page left to say so.
 +//!
 +//! A page that is closed sends what was typed in it last, and hears no answer.
@@ -2160,7 +2325,7 @@ index 0000000..47a528b
 +//! goes to no space and no server.
 +
 +use serde::{Deserialize, Serialize};
-+use tokio::sync::Mutex;
++use tokio::sync::{Mutex, Notify, futures::Notified};
 +
 +/// How many are kept. The oldest go first.
 +const MOST: usize = 100;
@@ -2179,24 +2344,51 @@ index 0000000..47a528b
 +    /// What is said of it.
 +    said: String,
 +    at: u64,
++    /// The event it is said of, which may come again and be saved then.
++    #[serde(default)]
++    event: Option<String>,
++}
++
++/// Somebody may be there already when one is kept.
++static KEPT: Notify = Notify::const_new();
++
++/// Done when another is kept from now on.
++pub(super) fn another() -> Notified<'static> {
++    KEPT.notified()
 +}
 +
 +/// What this worker knows of them: nothing until they are first asked for.
 +static UNSAVED: Mutex<Option<Vec<Unsaved>>> = Mutex::const_new(None);
 +
-+/// Keep `said` until somebody is at `place` to read it.
-+pub(super) async fn keep(place: String, said: &str) {
++/// Keep `said` of `event` until somebody is at `place` to read it.
++pub(super) async fn keep(place: String, said: &str, event: Option<String>) {
 +    let mut held = UNSAVED.lock().await;
 +    let unsaved = match &mut *held {
 +        Some(unsaved) => unsaved,
 +        none => none.insert(storage::read().await),
 +    };
-+    add(unsaved, place, said, super::sync::now_millis() as u64);
++    let now = super::sync::now_millis() as u64;
++    add(unsaved, place, said, event, now);
 +    storage::write(unsaved).await;
++    KEPT.notify_waiters();
 +}
 +
-+/// What was not saved at `place`, which is said once.
-+pub(super) async fn take(place: &str) -> Vec<String> {
++/// `event` is saved after all, or its page says what became of it.
++pub(super) async fn forget(event: &str) {
++    let mut held = UNSAVED.lock().await;
++    let unsaved = match &mut *held {
++        Some(unsaved) => unsaved,
++        none => none.insert(storage::read().await),
++    };
++    let before = unsaved.len();
++    unsaved.retain(|one| one.event.as_deref() != Some(event));
++    if unsaved.len() != before {
++        storage::write(unsaved).await;
++    }
++}
++
++/// What was not saved at `place`, each with its event. It is said once.
++pub(super) async fn take(place: &str) -> Vec<(String, Option<String>)> {
 +    let mut held = UNSAVED.lock().await;
 +    let unsaved = match &mut *held {
 +        Some(unsaved) => unsaved,
@@ -2209,26 +2401,31 @@ index 0000000..47a528b
 +    taken
 +}
 +
-+fn add(unsaved: &mut Vec<Unsaved>, place: String, said: &str, now: u64) {
++fn add(unsaved: &mut Vec<Unsaved>, place: String, said: &str, event: Option<String>, now: u64) {
 +    let said = match said.char_indices().nth(LONGEST) {
 +        Some((end, _)) => format!("{}…", &said[..end]),
 +        None => said.to_owned(),
 +    };
 +    // An event that came twice is said once.
-+    let twice = |one: &Unsaved| one.place == place && one.said == said && now - one.at < 10_000;
++    let twice = |one: &Unsaved| one.place == place && one.said == said && one.event == event;
 +    if unsaved.iter().any(twice) {
 +        return;
 +    }
 +    let at = now;
-+    unsaved.push(Unsaved { place, said, at });
++    unsaved.push(Unsaved {
++        place,
++        said,
++        at,
++        event,
++    });
 +    let over = unsaved.len().saturating_sub(MOST);
 +    unsaved.drain(..over);
 +}
 +
-+fn remove(unsaved: &mut Vec<Unsaved>, place: &str, now: u64) -> Vec<String> {
++fn remove(unsaved: &mut Vec<Unsaved>, place: &str, now: u64) -> Vec<(String, Option<String>)> {
 +    let there = unsaved.extract_if(.., |one| one.place == place);
 +    let fresh = there.filter(|one| now.saturating_sub(one.at) <= MAX_AGE_MS);
-+    fresh.map(|one| one.said).collect()
++    fresh.map(|one| (one.said, one.event)).collect()
 +}
 +
 +/// Beside the browser's caches, as a worker's session is handed to the next.
@@ -2305,35 +2502,49 @@ index 0000000..47a528b
 +
 +    use super::*;
 +
++    fn removed(unsaved: &mut Vec<Unsaved>, place: &str, now: u64) -> Vec<String> {
++        let removed = remove(unsaved, place, now).into_iter();
++        removed.map(|(said, _)| said).collect()
++    }
++
 +    #[dialog_common::test]
 +    fn it_says_each_once_where_it_was_done() {
 +        let mut unsaved = Vec::new();
-+        add(&mut unsaved, "a".into(), "one", 1);
-+        add(&mut unsaved, "b".into(), "other", 2);
-+        add(&mut unsaved, "a".into(), "two", 3);
-+        assert_eq!(remove(&mut unsaved, "a", 4), ["one", "two"]);
++        add(&mut unsaved, "a".into(), "one", None, 1);
++        add(&mut unsaved, "b".into(), "other", None, 2);
++        add(&mut unsaved, "a".into(), "two", None, 3);
++        assert_eq!(removed(&mut unsaved, "a", 4), ["one", "two"]);
 +        assert!(remove(&mut unsaved, "a", 4).is_empty());
-+        assert_eq!(remove(&mut unsaved, "b", 4), ["other"]);
++        assert_eq!(removed(&mut unsaved, "b", 4), ["other"]);
 +    }
 +
 +    #[dialog_common::test]
 +    fn it_keeps_the_last_of_many_and_the_beginning_of_a_long_one() {
 +        let mut unsaved = Vec::new();
 +        for number in 0..MOST + 1 {
-+            add(&mut unsaved, "a".into(), &number.to_string(), 1);
++            add(&mut unsaved, "a".into(), &number.to_string(), None, 1);
 +        }
-+        let kept = remove(&mut unsaved, "a", 1);
++        let kept = removed(&mut unsaved, "a", 1);
 +        assert_eq!((kept.len(), kept[0].as_str()), (MOST, "1"));
 +
-+        add(&mut unsaved, "a".into(), &"é".repeat(LONGEST + 1), 1);
-+        let kept = remove(&mut unsaved, "a", 1);
++        add(&mut unsaved, "a".into(), &"é".repeat(LONGEST + 1), None, 1);
++        let kept = removed(&mut unsaved, "a", 1);
 +        assert_eq!(kept, [format!("{}…", "é".repeat(LONGEST))]);
++    }
++
++    #[dialog_common::test]
++    fn it_says_an_event_that_came_twice_once() {
++        let mut unsaved = Vec::new();
++        for (event, now) in [("one", 1), ("two", 2), ("one", 90_000)] {
++            add(&mut unsaved, "a".into(), "Oats", Some(event.into()), now);
++        }
++        assert_eq!(removed(&mut unsaved, "a", 90_000), ["Oats", "Oats"]);
 +    }
 +
 +    #[dialog_common::test]
 +    fn it_says_nothing_of_long_ago() {
 +        let mut unsaved = Vec::new();
-+        add(&mut unsaved, "a".into(), "old", 1);
++        add(&mut unsaved, "a".into(), "old", None, 1);
 +        assert!(remove(&mut unsaved, "a", 2 + MAX_AGE_MS).is_empty());
 +        assert!(unsaved.is_empty());
 +    }
@@ -2342,9 +2553,15 @@ index 0000000..47a528b
 +    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 +    #[dialog_common::test]
 +    async fn it_is_there_for_the_next_worker() {
-+        keep("here".into(), "Oats").await;
++        keep("here".into(), "Oats", None).await;
 +        *UNSAVED.lock().await = None;
-+        assert_eq!(take("here").await, ["Oats"]);
++        assert_eq!(take("here").await, [("Oats".to_owned(), None)]);
++        *UNSAVED.lock().await = None;
++        assert!(take("here").await.is_empty());
++
++        keep("here".into(), "Rye", Some("one".into())).await;
++        *UNSAVED.lock().await = None;
++        forget("one").await;
 +        *UNSAVED.lock().await = None;
 +        assert!(take("here").await.is_empty());
 +    }
