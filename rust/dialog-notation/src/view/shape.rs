@@ -670,6 +670,7 @@ pub fn is_view(tree: &Syntax) -> bool {
 
 /// Whether `tree` is the value of a view that passes another's markup on,
 /// `{:html ?view}`.
+#[cfg(feature = "repository")]
 pub(crate) fn is_passed(tree: &Syntax) -> bool {
     let Syntax::Map(entries) = tree else {
         return false;
