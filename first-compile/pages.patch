@@ -1,0 +1,422 @@
+diff --git a/rust/dialog-notation/src/view/kept.rs b/rust/dialog-notation/src/view/kept.rs
+index a0bb145e7..124103b8e 100644
+--- a/rust/dialog-notation/src/view/kept.rs
++++ b/rust/dialog-notation/src/view/kept.rs
+@@ -48,7 +48,7 @@ static RULES: Mutex<Kept<(Vec<u8>, DeductiveRule)>> = Mutex::new(Kept::new(RULES
+ /// another.
+ pub(crate) fn stored(entity: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
+     let same = |(held, rule): &(Vec<u8>, DeductiveRule)| held == bytes && rule.stored_as(entity);
+-    if let Some((_, rule)) = open(&RULES).find(same) {
++    if !off() && let Some((_, rule)) = open(&RULES).find(same) {
+         return Some(rule.clone());
+     }
+     let rule = DeductiveRule::decode(bytes).ok()?;
+@@ -69,7 +69,7 @@ pub(crate) fn compiled(
+     shapes: &Shapes,
+ ) -> Result<Vec<Shaped>, Error> {
+     let by = shapes_reached(form, shapes);
+-    if let Some(entry) = open(&FORMS).find(|entry| entry.is_of(rule, form, &by)) {
++    if !off() && let Some(entry) = open(&FORMS).find(|entry| entry.is_of(rule, form, &by)) {
+         return Ok(entry.shaped.clone());
+     }
+     let steps = crate::compile::compiled_with(form, shapes)?;
+@@ -90,6 +90,10 @@ pub(crate) fn compiled(
+     Ok(shaped)
+ }
+ 
++fn off() -> bool {
++    std::env::var("KEPT_OFF").is_ok_and(|at| std::path::Path::new(&at).exists())
++}
++
+ /// The entries of `kept`. Those left by a panic are whole, so they are good.
+ fn open<T>(kept: &'static Mutex<Kept<T>>) -> MutexGuard<'static, Kept<T>> {
+     kept.lock().unwrap_or_else(PoisonError::into_inner)
+@@ -426,3 +430,227 @@ mod tests {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod doubt {
++    //! Scratch of a review: one thing changed at a time.
++    use super::{Entry};
++    use crate::view::shape::shapes_reached as reached;
++    use crate::phase::compile::Shapes;
++    use crate::view::shape::Shaped;
++    use crate::{Analyzer, Step, Syntax};
++    use std::collections::BTreeMap;
++
++    /// The text of what was compiled, each generated name by its order.
++    fn said(of: &str) -> String {
++        // A map with no order of its own: what it holds, in no order.
++        let mut plain = String::new();
++        let mut rest = of;
++        while let Some(at) = ["by_name: {", "tied: {"].iter().filter_map(|m| rest.find(m)).min() {
++            plain.push_str(&rest[..at]);
++            let (mut depth, mut end, mut quoted, mut escaped) = (0usize, 0usize, false, false);
++            for (i, c) in rest[at..].char_indices() {
++                match c {
++                    _ if escaped => escaped = false,
++                    '\\' => escaped = true,
++                    '"' => quoted = !quoted,
++                    '{' if !quoted => depth += 1,
++                    '}' if !quoted => { depth -= 1; if depth == 0 { end = at + i + 1; break; } }
++                    _ => {}
++                }
++            }
++            let mut held: Vec<char> = rest[at..end].chars().filter(|c| !c.is_ascii_digit()).collect();
++            held.sort_unstable();
++            plain.push_str(&rest[at..at + 4]);
++            plain.extend(held);
++            rest = &rest[end..];
++        }
++        plain.push_str(rest);
++        let of = plain.as_str();
++        let mut names: BTreeMap<String, usize> = BTreeMap::new();
++        let mut out = String::new();
++        let mut word = String::new();
++        for c in of.chars().chain([' ']) {
++            if c.is_alphanumeric() || c == '_' {
++                word.push(c);
++                continue;
++            }
++            // A name no author writes: long, of letters and digits.
++            if word.strip_prefix("__").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
++                let next = names.len();
++                let at = *names.entry(word.clone()).or_insert(next);
++                out.push_str(&format!("#{at}"));
++            } else {
++                out.push_str(&word);
++            }
++            word.clear();
++            out.push(c);
++        }
++        out
++    }
++
++    struct Seen {
++        form: Syntax,
++        ways: Vec<usize>,
++        entry: Entry,
++        came: String,
++        by: Shapes,
++    }
++
++    #[test]
++    fn it_compiles_the_same_where_it_is_found() {
++        use std::io::Write as _;
++        let mut log = std::fs::File::create(format!("{}.out", std::env::var("DOUBT").unwrap())).unwrap();
++        macro_rules! out { ($($t:tt)*) => { writeln!(log, $($t)*).unwrap() } }
++        let text = std::fs::read_to_string(std::env::var("DOUBT").unwrap()).unwrap();
++        let mut groups = text.split("\n====\n");
++        let claims = groups.next().unwrap().to_string();
++        let parts: Vec<Vec<String>> = groups.map(|g| g.lines().filter(|l| !l.is_empty()).map(|l| if l == "-" { String::new() } else { l.to_string() }).collect()).collect();
++        let mut trees: BTreeMap<(usize, usize), Syntax> = BTreeMap::new();
++        for (part, ways) in parts.iter().enumerate() {
++            for (way, text) in ways.iter().enumerate().filter(|(_, text)| !text.is_empty()) {
++                let mut analyzer = Analyzer::new().expect("an analyzer");
++                let analysis = analyzer.take(&crate::parse_document(&format!("{claims} {text}")).trees);
++                if !analysis.diagnostics.is_empty() {
++                    out!("REFUSED {text}: {:?}", analysis.diagnostics.iter().map(|d| d.message.chars().take(260).collect::<String>()).collect::<Vec<_>>());
++                    continue;
++                }
++                let Some(tree) = analysis.analyzed.last().cloned() else { out!("REFUSED {text}: {:?}", analysis); continue; };
++                if way == 0 || part == 2 { println!("FORM {tree}"); }
++                trees.insert((part, way), tree);
++            }
++        }
++        // Every way of the card, the tag, the list and the page, and each of the rest there or not.
++        let mut combos: Vec<Vec<usize>> = vec![vec![]];
++        for ways in &parts {
++            combos = combos.iter().flat_map(|so| (0..ways.len()).map(move |w| { let mut so = so.clone(); so.push(w); so })).collect();
++        }
++        let mut seen: Vec<Seen> = Vec::new();
++        let (mut same, mut differ, mut compiled) = (0usize, BTreeMap::<String, usize>::new(), 0usize);
++        let mut index: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
++        for ways in combos {
++            // At most one of the last four, and the rest crossed.
++            if ways[4..].iter().sum::<usize>() > 1 { continue; }
++            let mut shapes = Shapes::new();
++            let present: Vec<(usize, usize)> = ways.iter().enumerate().map(|(p, w)| (p, *w)).filter(|at| trees.contains_key(at)).collect();
++            // The last four first, then in the order each reads the one before.
++            for at in [4, 5, 6, 7, 1, 0, 2, 3].iter().filter_map(|p| present.iter().find(|(q, _)| q == p)) {
++                let form = &trees[at];
++                compiled += 1;
++                let steps = crate::compile::compiled_with(form, &shapes);
++                let own: Vec<Shaped> = match &steps {
++                    Ok(steps) => steps.iter().filter_map(|s| match s { Step::Shaped(s) => Some((**s).clone()), _ => None }).collect(),
++                    Err(_) => vec![],
++                };
++                let came = match &steps { Ok(_) => said(&format!("{own:?}")), Err(e) => format!("ERR {e}") };
++                let by = reached(form, &shapes);
++                let rule: dialog_corpus::Entity = "rule:x".parse().unwrap();
++                let found = index.get(at).into_iter().flatten().find(|i| seen[**i].entry.is_of(&rule, form, &by));
++                match found {
++                    Some(i) if seen[*i].came == came => same += 1,
++                    Some(i) => {
++                        let key = format!("{} | {:?} vs {:?}", form, &seen[*i].ways, &ways);
++                        if differ.len() < 400 {
++                            let (a, b) = (&seen[*i].came, &came);
++                            let at = a.bytes().zip(b.bytes()).position(|(a, b)| a != b).unwrap_or(0);
++                            let cut = |s: &str| s.chars().skip(at.saturating_sub(80)).take(220).collect::<String>();
++                            out!("DIFFERS {key}\n   kept {}\n   anew {}", cut(a), cut(b));
++                        }
++                        *differ.entry(key).or_default() += 1;
++                    }
++                    None if own.is_empty() => {}
++                    None => {
++                        let entry = Entry::new(&rule, form, &by, &own);
++                        index.entry(*at).or_default().push(seen.len());
++                        seen.push(Seen { form: form.clone(), ways: ways.clone(), entry, came, by: shapes.clone() });
++                    }
++                }
++                for shaped in own { shapes.insert(shaped.name.clone(), shaped); }
++            }
++        }
++        // How much is told apart that came to the same.
++        let mut distinct: BTreeMap<(String, String), usize> = BTreeMap::new();
++        for s in &seen { *distinct.entry((s.form.to_string(), s.came.clone())).or_default() += 1; let _ = &s.by; }
++        out!("compiled {compiled}, entries {}, results {}, found the same {same}, found another {}", seen.len(), distinct.len(), differ.values().sum::<usize>());
++        let errs = seen.iter().filter(|s| s.came.starts_with("ERR")).map(|s| s.came.clone()).collect::<std::collections::BTreeSet<_>>();
++        for e in errs { out!("{e}"); }
++    }
++
++    fn rss() -> usize {
++        let s = std::fs::read_to_string("/proc/self/status").unwrap();
++        s.lines().find(|l| l.starts_with("VmRSS")).unwrap().split_whitespace().nth(1).unwrap().parse().unwrap()
++    }
++
++    /// What the views of a library weigh.
++    #[test]
++    fn it_weighs_a_library() {
++        let mut text = String::new();
++        for path in std::env::var("LIB").unwrap().split(':') { text.push_str(&std::fs::read_to_string(path).unwrap()); text.push('\n'); }
++        let mut analyzer = Analyzer::new().unwrap().with_policies(crate::view::policy::Policies::new());
++        let analysis = analyzer.take(&crate::parse_document(&text).trees);
++        eprintln!("refused {}, forms {}", analysis.diagnostics.len(), analysis.analyzed.len());
++        for d in analysis.diagnostics.iter().take(8) { eprintln!("  {}", d.message.chars().take(200).collect::<String>()); }
++        let mut shapes = Shapes::new();
++        let mut views = Vec::new();
++        for tree in &analysis.analyzed {
++            for step in crate::compile::compiled_with(tree, &shapes).unwrap_or_default() {
++                if let Step::Shaped(shaped) = step { shapes.insert(shaped.name.clone(), *shaped); views.push(tree.clone()); }
++            }
++        }
++        let mut total = 0;
++        for form in &views {
++            let mut said = Vec::new();
++            for under in [&Shapes::new(), &shapes] {
++                let start = std::time::Instant::now();
++                let Some(own) = crate::compile::compiled_with(form, under).ok().and_then(|steps| steps.into_iter().find_map(|s| match s { Step::Shaped(s) => Some(*s), _ => None })) else { continue };
++                let took = start.elapsed();
++                let by = reached(form, under);
++                let rule = own.rule().map(|rule| rule.this()).unwrap_or_else(|| "rule:none".parse().unwrap());
++                let weight = super::weight(&Entry::new(&rule, form, &by, std::slice::from_ref(&own)));
++                total += weight;
++                said.push(format!("{} KB, reaches {}, {took:?}", weight / 1024, by.len()));
++                if said.len() == 2 { said.push(own.name.clone()); }
++            }
++            eprintln!("VIEW {}", said.join(" | "));
++        }
++        eprintln!("TOTAL {} views, {} KB", views.len(), total / 1024);
++    }
++
++    /// What the store takes when it is full of `KIND`, `SIZE` of it in each of
++    /// `MANY` views, through the store itself.
++    #[test]
++    fn it_takes_room() {
++        use std::io::Write as _;
++        let get = |of: &str| std::env::var(of).unwrap();
++        let (kind, size, many) = (get("KIND"), get("SIZE").parse::<usize>().unwrap(), get("MANY").parse::<usize>().unwrap());
++        let keep = get("KEEP") == "1";
++        let mut log = std::fs::File::options().create(true).append(true).open(get("ROOM")).unwrap();
++        let element = match kind.as_str() { "holes" => " [:b ?t]", "elements" => " [:b \"x\"]", "lists" => " [:ul ... (distinct [:li ?g])]", _ => "" };
++        let claims = "(concept :card/title :the app.card/title :as text) (concept :card/tag :the app.card/tag :as text) (concept :card/view :the app.card/view :as {:html any})";
++        let mut took = std::time::Duration::ZERO;
++        let mut marks = vec![rss()];
++        for at in 0..many {
++            let inner = if element.is_empty() { format!("\"{}\"", "a".repeat(size * 70)) } else { element.repeat(size) };
++            let text = format!("(rule (deduce (?c :card/view {{:html [:li \"{at}\" ?t {inner}]}})) (?c :card/title ?t) (?c :card/tag* ?g))");
++            let text = if kind == "lists" { text } else { text.replace(" (?c :card/tag* ?g)", "") };
++            let mut analyzer = Analyzer::new().unwrap();
++            let analysis = analyzer.take(&crate::parse_document(&format!("{claims} {text}")).trees);
++            let Some(form) = analysis.analyzed.last().cloned() else { panic!("{:?}", analysis.diagnostics.first().map(|d| &d.message)) };
++            let shapes = Shapes::new();
++            let own = crate::compile::compiled_with(&form, &shapes).unwrap().into_iter().find_map(|s| match s { Step::Shaped(s) => Some(*s), _ => None }).unwrap();
++            let rule = own.rule().unwrap();
++            if keep {
++                let start = std::time::Instant::now();
++                let found = super::compiled(&rule.this(), &form, &shapes).unwrap();
++                assert_eq!(found.len(), 1);
++                super::stored(&rule.this(), &rule.encode()).unwrap();
++                took += start.elapsed();
++            } else {
++                super::stored(&"rule:x".parse().unwrap(), &rule.encode());
++                drop(crate::compile::compiled_with(&form, &shapes));
++            }
++            if (at + 1) % (many / 4).max(1) == 0 { marks.push(rss()); }
++        }
++        let (f, r) = (super::open(&super::FORMS), super::open(&super::RULES));
++        writeln!(log, "{kind} {size} x{many} keep {keep}: forms {} weigh {} KB, rules {} weigh {} KB, resident {:?} KB, {took:?}", f.entries.len(), f.weight / 1024, r.entries.len(), r.weight / 1024, marks).unwrap();
++    }
++}
+diff --git a/rust/dialog-notation/tests/synced_views.rs b/rust/dialog-notation/tests/synced_views.rs
+index 71da99bd0..a0f9a640e 100644
+--- a/rust/dialog-notation/tests/synced_views.rs
++++ b/rust/dialog-notation/tests/synced_views.rs
+@@ -3402,3 +3402,155 @@ async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
+     }
+     Ok(())
+ }
++
++/// Scratch of a review: one change after another, each page kept and anew.
++#[dialog_common::test]
++async fn doubt_every_page_after_every_change() -> Result<()> {
++    let off = std::env::var("KEPT_OFF")?;
++    let steps: usize = std::env::var("STEPS")?.parse()?;
++    let mut state: u64 = std::env::var("SEED")?.parse()?;
++    let _ = std::fs::remove_file(&off);
++    let documents = [
++        "(view/html (?i :item/view [:li ?t]) (?i :item/title ?t))",
++        BOLD,
++        "(view/html (?i :item/view [:li ?t (option [:b ?d])]) (?i :item/title ?t) (?i :item/done (option ?d)))",
++        "(view/html (?i :item/view [:li ?t [:button {:onclick (:item/check! {:item ?i})} \"Done\"]]) (?i :item/title ?t))",
++        "(view/html (?i :item/view [:li ?t ?p]) (?i :item/title ?t) (?i :part/view {:html ?p}))",
++        "(view/html (?i :item/view [:script ?t]) (?i :item/title ?t))",
++        "(rule (deduce (?i :item/view {:html [:li 1]})) (?i :item/title ?t))",
++        "(rule (deduce (?i :item/view {:html [:li 1.0]})) (?i :item/title ?t))",
++        "(rule (deduce (?i :item/view {:html [:li ?t] :title ?t})) (?i :item/title ?t))",
++        "(rule (deduce (?i :item/view ?v)) (?i :part/view ?v))",
++        "(rule (deduce (?i :part/view {:html [:em ?t]})) (?i :item/title ?t))",
++        "(rule (deduce (?i :part/view {:html [:em [:u ?t]]})) (?i :item/title ?t))",
++        "(rule (deduce (?i :part/view {:html [:h1 ?t]})) (?i :item/title ?t))",
++        "(rule (deduce (?i :part/view {:html [:em ?h]})) (?i :item/list ?l) (?l :board/view {:html ?h}))",
++        "(view/html (?l :list/view [:section [:h1 ?n] [:ul ... (distinct ?row)]]) (?l :list/name ?n) (?i :item/list ?l) (?i :item/view {:html ?row}))",
++        "(view/html (?l :list/view [:section [:ul ... (distinct ?row)]]) (?l :list/name ?n) (?i :item/list ?l) (?i :item/view {:html ?row}))",
++        "(view/html (?l :list/view [:section ?n [:ul ... (distinct [:li ?t])]]) (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
++        "(rule (deduce (?l :list/view {:html [:p ?n] :rows [... (distinct ?t)]})) (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
++        "(view/html (?b :board/view [:main ... (distinct ?part)]) (?b :board/list ?l) (?l :list/view {:html ?part}))",
++        "(view/html (?b :board/view [:main [:b \"x\"] ... (distinct ?part)]) (?b :board/list ?l) (?l :list/view {:html ?part}))",
++        "(assert (i:1 :item/title \"Oat\"))", "(assert (i:1 :item/title \"Milk\"))",
++        "(assert (i:1 :item/done true))", "(retract (i:1 :item/done true))",
++        "(assert (i:3 :item/list l:1 :item/title \"Tea\"))", "(retract (i:3 :item/list l:1))",
++    ];
++    const MORE: &str = "(concept :board/list :the app.board/list :as entity)
++(concept :board/view :the app.board/view :as {:html any})
++(concept :part/view :the app.part/view :as {:html any})";
++    let selects = [
++        "(select (b:1 :board/view {:html ?h}))",
++        "(select (?l :list/view {:html ?h}))",
++        "(select (?i :item/view {:html ?h}))",
++    ];
++    // A library's views, each release of it written as one document.
++    let releases = [[0usize, 10, 14, 18], [1, 11, 15, 19], [4, 11, 16, 18], [2, 10, 14, 19]];
++    let origin = Origin::new().await?;
++    let (env, branch) = (&origin.writer, origin.branch.clone());
++    let open = || async {
++        let mut author = Program {
++            analyzer: Analyzer::new()?.with_policies(Policies::new().with("ui", Careless)),
++            ..Program::open(&branch, env).await?
++        };
++        author.write(CLAIMS).await?;
++        author.write(MORE).await?;
++        anyhow::Ok(author)
++    };
++    let mut author = open().await?;
++    author.write(FACTS).await?;
++    author.write("(assert (b:1 :board/list l:1))").await?;
++    for at in [0, 10, 14, 18] {
++        author.write(documents[at]).await?;
++    }
++    let (reader_env, reader_branch) = origin.replica().await?;
++    let (mut pulls, mut behind_by) = (0, 0);
++    let mut views: Vec<(DeductiveRule, Value)> = Vec::new();
++    let mut next = |below: usize| {
++        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++        ((state >> 33) as usize) % below
++    };
++    let (mut wrong, mut drawn_ones, mut asked, mut done) = (Vec::new(), 0, 0, Vec::new());
++    for step in 0..steps {
++        let what = match (next(12), views.is_empty()) {
++            (0..=6 | 10..=11, _) | (_, true) => {
++                let library;
++                let text = match next(4) {
++                    0 => {
++                        library = releases[next(releases.len())].map(|at| documents[at]).join("\n");
++                        library.as_str()
++                    }
++                    _ => documents[next(documents.len())],
++                };
++                match author.write(text).await {
++                    Ok(checked) => {
++                        for made in checked.steps() {
++                            if let Step::Shaped(shaped) = made {
++                                if let (Some(rule), Some(form)) = (shaped.rule(), shaped.source.clone()) {
++                                    views.push((rule.clone(), form));
++                                }
++                            }
++                        }
++                        text.to_string()
++                    }
++                    Err(error) => {
++                        // Another program, that keeps no view, goes on.
++                        author = open().await?;
++                        format!("REFUSED {text}: {error}").chars().take(200).collect()
++                    }
++                }
++            }
++            (kind, _) => {
++                let (rule, form) = views[next(views.len())].clone();
++                let (_, other) = views[next(views.len())].clone();
++                let mut changes = Changes::new();
++                let body = Value::Bytes(rule.encode());
++                let what = match (kind, next(4)) {
++                    (7, 0) => { beside(&rule.this(), &form)?.retract(&mut changes); "its form away" }
++                    (7, _) => { beside(&rule.this(), &form)?.assert(&mut changes); "its form back" }
++                    (8, 0) => { changes.dissociate(source_attr(), rule.this(), body); "its body away" }
++                    (8, _) => { changes.associate(source_attr(), rule.this(), body, Cardinality::Many); "its body back" }
++                    (_, 0 | 1) => { beside(&rule.this(), &other)?.assert(&mut changes); "another form beside" }
++                    _ => { beside(&rule.this(), &other)?.retract(&mut changes); beside(&rule.this(), &form)?.assert(&mut changes); "another form away" }
++                };
++                arrive(&branch, env, changes).await?;
++                author = open().await?;
++                format!("{what} {}", rule.this())
++            }
++        };
++        behind_by += 1;
++        if next(3) == 0 {
++            if sync(&origin, &reader_branch, &reader_env).await.is_ok() { pulls += 1; behind_by = 0; }
++        }
++        done.push(what.clone());
++        for (at, (branch, env)) in [(&branch, env), (&reader_branch, &reader_env)].into_iter().enumerate() {
++        for (reader, policies) in [
++            dialog_html::policies(),
++            Policies::new().with("ui", NoTitles),
++            Policies::new().with("ui", Careless),
++        ].into_iter().enumerate() {
++            let mut program = Program { branch, analyzer: Analyzer::new()?.with_policies(policies), env: env };
++            program.write(CLAIMS).await?;
++            program.write(MORE).await?;
++            for select in selects {
++                let mut answers = Vec::new();
++                for anew in [false, true] {
++                    if anew { std::fs::write(&off, "")?; }
++                    let asked = program.ask(select).await.map_err(|e| e.to_string());
++                    let mut page = Page::open(&program, select).await?;
++                    let polled = page.poll(env).await.map_err(|e| e.to_string());
++                    answers.push((asked, format!("{polled:?}"), page.html(), page.rows.clone()));
++                    if anew { std::fs::remove_file(&off)?; }
++                }
++                asked += 1;
++                if matches!(&answers[0].0, Ok((_, true, _))) { drawn_ones += 1; }
++                if answers[0] != answers[1] {
++                    wrong.push(format!("step {step} {what}, replica {at} behind by {behind_by}, reader {reader}, {select}:\n kept {:?}\n anew {:?}", answers[0], answers[1]));
++                }
++            }
++        }
++        }
++    }
++    std::fs::write(format!("{off}.said"), format!("pulls {pulls}, asked {asked}, drawn {drawn_ones}, wrong {}\n{}\n---\n{}", wrong.len(), wrong.join("\n"), done.join("\n")))?;
++    assert!(wrong.is_empty(), "{}", wrong.len());
++    Ok(())
++}
