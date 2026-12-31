@@ -177,12 +177,7 @@ pub(super) fn told(
         if root.contains(&one.of) {
             return Err((
                 *at,
-                Error::Unsupported(format!(
-                    "{} gathers ?{of}, and the head names ?{of} beside it, so there is one ?{of} \
-                     for each: name it in one of the two",
-                    written[*at],
-                    of = one.of
-                )),
+                ShapeError::Beside(written[*at].to_string(), one.of.clone()).into(),
             ));
         }
         shows.push(Names::from([one.of.clone()]));

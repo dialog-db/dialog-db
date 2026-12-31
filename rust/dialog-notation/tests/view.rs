@@ -6709,6 +6709,37 @@ async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
     Ok(())
 }
 
+/// A list beside another one that asks something more of what both are led to
+/// by: that one is empty, and this one has its rows.
+#[dialog_common::test]
+async fn it_keeps_a_list_beside_an_empty_one_of_the_same_thing() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    let facts = r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/one e:0))
+        (assert (e:1 :s/inside e:0)) (assert (e:1 :s/by e:2)) (assert (e:2 :s/name "x"))
+        (assert (e:2 :s/log {"d" e:3}))"#;
+    write(&mut notebook, facts).await?;
+    let view = r#"(view/html (?p :s/view ?view)
+        (?p :s/title _) (?p :s/one ?c) (?row :s/inside ?c) (?row :s/by ?of) (?of :s/name ?n)
+        (?of :s/log {?k _})
+        (?c :s/to* ?z) (?z :s/by ?of) (?z :s/has* ?w)
+        (?view = [:main ... (distinct [:p {:via ?row} [:b ?n]
+          [:ul ... (distinct [:li ?k])] [:ol ... (distinct [:li {:of ?w}])]])]))"#;
+    let documents = [model::DOC, view];
+    let ask = "(select (page:1 :s/view {:html ?view}))";
+    let mut page = Page::new(&notebook, &documents, ask)?;
+    page.step(&notebook).await?;
+    let drawn = |second: &str| {
+        format!(r#"<main><p via="e:1"><b>x</b><ul><li>d</li></ul><ol>{second}</ol></p></main>"#)
+    };
+    assert_eq!(page.html(), drawn(""));
+    let more = "(assert (e:0 :s/to* e:4)) (assert (e:4 :s/by e:2)) (assert (e:4 :s/has* e:5))";
+    write(&mut notebook, more).await?;
+    page.step(&notebook).await?;
+    assert_eq!(page.html(), drawn(r#"<li of="e:5"></li>"#));
+    Ok(())
+}
+
 /// A row that goes from one row of a repeat to another in the commit that
 /// changes what is under it, or under the row it leaves or enters: each
 /// page held is the page drawn afresh, which `step` checks.

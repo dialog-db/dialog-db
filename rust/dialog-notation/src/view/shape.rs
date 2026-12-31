@@ -295,6 +295,12 @@ pub enum ShapeError {
          does not"
     )]
     Unread(String),
+    /// A gather of what is named beside it: the gather, and the variable.
+    #[error(
+        "{0} is of all ?{1} at once, and ?{1} beside it is one of them: read them once more by a \
+         name of their own, `?each`, and gather that, `(count ?each)`"
+    )]
+    Beside(String, String),
     /// A repeat each of whose elements shows a value that may be missing, and
     /// that shows nothing else: an element is left out where its value is
     /// missing, so the row is told by none of them.
@@ -536,6 +542,7 @@ impl ShapeError {
             ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
+            ShapeError::Beside(gather, of) => ShapeError::Beside(say(&gather), of),
             ShapeError::Nameless {
                 row,
                 shown,
@@ -4350,7 +4357,12 @@ fn told(
     // Each repeat is read, and what each part shows is bound on its line.
     for at in 1..parts.len() {
         if parts[at].premises.is_empty() {
-            return Err(ShapeError::Unread(spread::said(&written[at])));
+            let said = spread::said(&written[at]);
+            let row = spread::parts(&written[at]).map(|(row, _)| row);
+            return Err(match (spread::Gather::of(&written[at]), row) {
+                (Some(_), Some(Syntax::Variable(of))) => ShapeError::Beside(said, of.clone()),
+                _ => ShapeError::Unread(said),
+            });
         }
     }
     for at in 0..parts.len() {

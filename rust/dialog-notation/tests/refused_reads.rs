@@ -210,7 +210,10 @@ fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Resul
                 .map(|(_, errors)| errors)
                 .collect();
             assert_eq!(said.len(), 1, "{form} {premises:?}: {said:#?}");
-            let missing = |why: &String| why.contains("may be missing");
+            // Said of what may be missing, or of one beside what is of all.
+            let missing = |why: &String| {
+                why.contains("may be missing") || why.contains("in a rule of its own")
+            };
             assert!(
                 said.iter().flatten().any(missing),
                 "{form} {premises:?}: {said:?}"

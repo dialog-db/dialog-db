@@ -186,7 +186,7 @@ impl Branches<'_> {
                 && !self.is_between(*premise, all, &ends, &ends)
         };
         let mut moved: Premises = from.iter().copied().filter(moves).collect();
-        let read = |shows| self.read_by(shows, all, root, &ends, &gathered);
+        let read = |shows| self.read_by(shows, all, root, &holds, &ends, &gathered);
         let reads: Vec<Premises> = shows.iter().map(read).collect();
         // None is dropped, whatever leads to it.
         moved.retain(|premise| reads.iter().any(|read| read.contains(premise)));
@@ -195,12 +195,14 @@ impl Branches<'_> {
 
     /// The premises among `all` the gather that shows `shows` reads.
     /// `named` are the names of `root` as ends: another way between two that are
-    /// one is not this gather's for being that.
+    /// one is not this gather's for being that, nor one between two things that
+    /// `holds` has there already.
     fn read_by(
         &self,
         shows: &Names,
         all: &Premises,
         root: &Names,
+        holds: &Premises,
         named: &Ends,
         gathered: &Names,
     ) -> Premises {
@@ -241,6 +243,10 @@ impl Branches<'_> {
                 read.extend(piece);
             }
         }
+        let mut there: Names = self.names(holds).union(root).cloned().collect();
+        there.retain(|name| !shows.contains(name));
+        let leads = |at: &usize| !self.piece(*at, all, &there).1.is_disjoint(shows);
+        read.retain(|at| holds.contains(at) || leads(at));
         read
     }
 

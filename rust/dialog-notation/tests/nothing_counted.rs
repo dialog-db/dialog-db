@@ -476,3 +476,76 @@ fn it_refuses_a_count_that_is_not_of_its_own() -> Result<()> {
     );
     Ok(())
 }
+
+/// What is one of what is gathered is refused beside all of it, whichever way
+/// the gather is said, and named apart from it the two stand together.
+#[dialog_common::test]
+async fn it_tells_one_of_what_is_gathered_from_all_of_it() -> Result<()> {
+    let refused = |rule: &str| -> Result<Error> {
+        let checked = check(&Analyzer::new()?, &format!("{CLAIMED}\n{rule}"));
+        let mut refused = checked.refusals().filter_map(|told| told.refusal.clone());
+        let first = refused.next();
+        first.ok_or_else(|| anyhow::anyhow!("taken: {rule}"))
+    };
+    let deduced = |head: &str, body: &str| {
+        format!("(rule (deduce (?p :out/one{head})) {TITLE} {TAG} {body})")
+    };
+    for rule in [
+        deduced(" {:t ?t :n (count ?t)}", ""),
+        deduced(" {:t ?t :n ?n}", "(?n = (count ?t))"),
+        deduced("* ?t", "(?n = (count ?t)) (?n > 1)"),
+        deduced(" {:t ?t :n ?n}", "(?n = (max ?t))"),
+    ] {
+        let error = refused(&rule)?;
+        assert!(
+            matches!(&error, Error::Shape(ShapeError::Beside(_, of)) if of == "t"),
+            "{rule}: {error:?}"
+        );
+    }
+    // Named apart, each of several is still no one value.
+    let apart = "(?p :post/tag* ?each) (?n = (count ?each)) (?n > 1)";
+    let error = refused(&deduced(" ?t", apart))?;
+    assert!(
+        matches!(&error, Error::Shape(ShapeError::Undetermined(of)) if of == "t"),
+        "{error:?}"
+    );
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMED).await?;
+    notebook.submit(HELD).await?;
+    notebook.submit(&deduced("* ?t", apart)).await?;
+    let (rows, _) = notebook.submit("(select (?p :out/one* ?t))").await?;
+    assert_eq!(rows, [r#"(p:1 :out/one* "x")"#, r#"(p:1 :out/one* "y")"#]);
+    Ok(())
+}
+
+/// A value found through what is gathered is one of several all the same.
+#[dialog_common::test]
+fn it_refuses_several_values_found_through_a_count() -> Result<()> {
+    let found = "(?q :post/mark* ?n)";
+    for (value, more) in [
+        ("?q", ""),
+        ("{:q ?q :n ?n}", ""),
+        (
+            "?sum",
+            "({:of ?n :with ?m} math-sum ?sum) (?p :post/mark* ?m)",
+        ),
+    ] {
+        for body in [
+            format!(
+                "(rule (deduce (?p :out/one {value})) {TITLE} {TAG} (?n = (count ?t)) {found} {more})"
+            ),
+            format!(
+                "(rule (deduce (?p :out/one {value})) {TITLE} {TAG} (?n = (max ?t)) (?q :post/tag* ?n) (?p :post/mark* ?m) ({{:of ?m :with 1}} math-sum ?sum))"
+            ),
+        ] {
+            let checked = check(&Analyzer::new()?, &format!("{CLAIMED}\n{body}"));
+            let mut refused = checked.refusals().filter_map(|told| told.refusal.clone());
+            let error = refused.next();
+            assert!(
+                matches!(&error, Some(Error::Shape(ShapeError::Undetermined(_)))),
+                "{body}: {error:?}"
+            );
+        }
+    }
+    Ok(())
+}
