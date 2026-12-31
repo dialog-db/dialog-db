@@ -930,6 +930,8 @@ Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet t
 
 ### Breaking: a select says what an answer is, and its conditions follow
 
+[#2746](https://github.com/dialog-db/dialog-db/pull/2746).
+
 `(select HEAD premise…)` takes a record or a list, filled in for each answer.
 It is a rule asked once and not kept:
 
@@ -26335,7 +26337,7 @@ and names the rule.
 
 ### Compatibility and migration
 
-- **A select with conditions** has another spelling. No select is stored and no
+- **A select with conditions** (#2746) has another spelling. No select is stored and no
   rule changes its form or its name, so nothing is rewritten. A stored macro that
   writes the old spelling is refused at each use until it is defined again.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
