@@ -2059,7 +2059,7 @@ async fn it_waits_no_longer_to_tell_of_a_record_a_rule_puts_together() -> Result
     let _alone = simulation::counting().await;
     let text = "(assert (g:17 :g/card {:title \"seven\"}))";
     let mut wrong = Vec::new();
-    let waits = [[3, 4], [3, 4], [6, 7]];
+    let waits = [[2, 4], [2, 4], [5, 7]];
     for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
         for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
             let cost = cost_of(

@@ -3517,9 +3517,7 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        // By the entity: a new effect has no rows there, and the commit reads
-        // that block to write it. Among all the bodies it is one more to wait for.
-        let bodies = source_selector(entity);
+        let bodies = stored_source_selector(entity);
         let claims = committed(&self.view, bodies, env).await?;
         Ok(source_bodies(sources_of(entity, claims)))
     }

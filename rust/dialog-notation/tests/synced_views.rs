@@ -12,7 +12,8 @@ use std::task::Poll;
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
-    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, CompositeKind, Entity, Instruction, Relation, Selector,
+    Statement, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
@@ -30,6 +31,7 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::definition::NamedDefinition;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::stream::TryStreamExt as _;
@@ -3755,17 +3757,61 @@ fn keyed(the: &str) -> Result<(DeductiveRule, InductiveRule)> {
     Ok((deduced.compile()?, induced.compile()?))
 }
 
-/// `body` with the one type in it, a text, made an entity: what no release
-/// writes, and a peer can.
-fn of_an_entity(body: &[u8]) -> Result<Vec<u8>> {
-    let text = b"dtext";
-    let found: Vec<usize> = (0..body.len())
-        .filter(|at| body[*at..].starts_with(text))
-        .collect();
-    let [at] = found[..] else {
-        bail!("one type in the body, not {found:?}");
+/// `value` with the variable for the key of each entry it reads, which is a
+/// text, said to be an entity.
+fn of_an_entity(value: &Value) -> Result<Value> {
+    let Value::Composite(composite) = value else {
+        return Ok(value.clone());
     };
-    Ok([&body[..at], b"fentity", &body[at + text.len()..]].concat())
+    let items = || composite.items().map(|item| of_an_entity(&item));
+    Ok(Value::Composite(match composite.kind() {
+        CompositeKind::Map => {
+            let name = Value::String("name".into());
+            let entries = composite.entries().map(|(key, value)| {
+                let value = match key == name {
+                    true => {
+                        let entity = Value::Symbol("/entity".parse()?);
+                        Value::Composite(Composite::tuple([entity, value])?)
+                    }
+                    false => of_an_entity(&value)?,
+                };
+                Ok((key, value))
+            });
+            Composite::map(entries.collect::<Result<Vec<_>>>()?)?
+        }
+        CompositeKind::Tuple => Composite::tuple(items().collect::<Result<Vec<_>>>()?)?,
+        CompositeKind::List => Composite::list(items().collect::<Result<Vec<_>>>()?)?,
+        CompositeKind::Set => Composite::set(items().collect::<Result<Vec<_>>>()?)?,
+    }))
+}
+
+/// The facts `rule` is stored as, and where: with the key it names an entity
+/// where it is `bad`, under the name such a rule has, which no release writes
+/// and a peer can.
+fn stored_as(
+    rule: impl Statement,
+    (of, body): (Entity, Value),
+    bad: bool,
+) -> Result<(Changes, Entity)> {
+    let mut stored = Changes::new();
+    rule.assert(&mut stored);
+    if !bad {
+        return Ok((stored, of));
+    }
+    let other = of_an_entity(&body)?;
+    assert_ne!(other, body, "the body says what the key is");
+    let named = NamedDefinition::of(&other)?.entity().clone();
+    let facts = stored.into_iter().map(|written| match written {
+        Instruction::Assert(mut fact, cardinality) if fact.of == of => {
+            fact.of = named.clone();
+            if fact.is == body {
+                fact.is = other.clone();
+            }
+            Instruction::Assert(fact, cardinality)
+        }
+        written => written,
+    });
+    Ok((facts.collect(), named))
 }
 
 /// A peer stores a rule, an effect or a rule for a view whose named key says
@@ -3800,22 +3846,13 @@ async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Re
         let (list, items) = (author.ask(SHOWN).await?.0, author.ask(ITEMS).await?.0);
         assert_eq!((list.len(), items.len()), (1, 2));
 
-        let mut stored = Changes::new();
-        let (of, body) = match what {
-            "effect" => {
-                effect.clone().assert(&mut stored);
-                (effect.this(), effect.encode())
-            }
+        let (mut stored, of) = match what {
+            "effect" => stored_as(effect.clone(), (effect.this(), effect.stored()), bad)?,
             _ => {
                 let rule = if what == "view" { &view } else { &rule };
-                rule.clone().assert(&mut stored);
-                (rule.this(), rule.encode())
+                stored_as(rule.clone(), (rule.this(), rule.stored()), bad)?
             }
         };
-        if bad {
-            let body = Value::Bytes(of_an_entity(&body)?);
-            stored.associate(source_attr(), of.clone(), body, Cardinality::One);
-        }
         let part = Value::String("one".into());
         let first: Relation = "app.part/first".parse()?;
         stored.associate(first, "l:1".parse()?, part, Cardinality::One);
