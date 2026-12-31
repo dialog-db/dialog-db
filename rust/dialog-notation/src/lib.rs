@@ -382,6 +382,7 @@ impl Error {
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
+            Error::Modified(a) => Error::Modified(a),
             Error::Unclaimed(a) => Error::Unclaimed(a),
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
@@ -1091,6 +1092,16 @@ pub enum Error {
     /// that no `claim` declares.
     #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
+    /// `:in` or `:deduced`, the one given, where a relation is read: it
+    /// stands after the one relation of a fact, and a fact of several
+    /// takes none.
+    #[error(
+        "{0} says which claims of one relation a fact reads, `(?t :todo/done true {0} …)`, and a \
+         fact of several relations takes none: write a fact for each relation. Under `unless` each \
+         fact is one more that must not hold: for what must not hold together, conclude it by a \
+         rule of its own and write that under `unless`"
+    )]
+    Modified(String),
     /// A relation the template of a macro names and its author claims nowhere:
     /// what it means where the macro is used would be up to each document.
     #[error(

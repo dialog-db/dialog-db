@@ -803,6 +803,77 @@ async fn it_waits_no_longer_for_a_rule_with_no_trigger() -> Result<()> {
             "{costs:?}"
         );
     }
+    // A trip or two more than #2375 takes, as names and counts alone move where
+    // the tree is cut, and with it single trips. The last was counted at 117
+    // before #1300, and at 16 between the two.
+    let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+    assert!(
+        trips
+            .iter()
+            .zip([14, 10, 10])
+            .all(|(trips, most)| *trips <= most),
+        "{costs:?}"
+    );
+    Ok(())
+}
+
+/// One save that changes many facts asks for what a rule that writes
+/// replaces all at once, not match by match (#2471): for 2,000 facts it waits
+/// for about as many round trips as for 20.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_a_rule_that_writes_for_many_facts() -> Result<()> {
+    use dialog_corpus::{Cardinality, Update as _, Value};
+    let _alone = simulation::counting().await;
+    let up = "(concept :g/up :the app.g/up :as entity)";
+    let rule = format!("{up} (induce {{:when #{{(?t :g/parent ?x)}} :assert #{{(?t :g/up ?x)}}}})");
+    let mut costs = Vec::new();
+    for (text, many) in [(up, 2000), (rule.as_str(), 20), (rule.as_str(), 2000)] {
+        let device = device_of(Claims::AndTree, Before::Evaluated, text, 1, false).await?;
+        let Device {
+            session, branch, ..
+        } = &device;
+        // No node has this one for a parent before.
+        let parent: dialog_corpus::Entity = format!("g:{}", NODES - 1).parse()?;
+        let mut facts = dialog_corpus::Changes::new();
+        for at in 0..many {
+            facts.record(
+                "app.g/parent".parse()?,
+                format!("g:{}", 1 + at * (NODES / many - 1)).parse()?,
+                Value::Entity(parent.clone()),
+                Cardinality::One,
+            );
+        }
+        simulation::lockstep(true);
+        let tally = simulation::tally();
+        let started = tokio::time::Instant::now();
+        branch
+            .transaction()
+            .integrate(facts)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        costs.push(Cost {
+            trips: started.elapsed().as_millis(),
+            requests: simulation::tally().since(&tally).total().0,
+        });
+        simulation::lockstep(false);
+        branch.refresh(session).await?;
+        // The rule replaced what it wrote for each of them.
+        let written = if text == up { 0 } else { many };
+        let read = format!("(select (?t :g/up g:{}))", NODES - 1);
+        assert_eq!(answered_anew(&device, &read).await?, written, "{text}");
+    }
+    // With room for where the tree is cut, as above. #2471 counted 120 for such
+    // a save while each match asked for its own.
+    let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+    assert!(
+        trips
+            .iter()
+            .zip([10, 15, 16])
+            .all(|(trips, most)| *trips <= most),
+        "{costs:?}"
+    );
     Ok(())
 }
 

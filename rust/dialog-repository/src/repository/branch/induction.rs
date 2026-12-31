@@ -97,6 +97,39 @@ pub(crate) struct Owes {
     pub(crate) layers: Vec<Debt>,
     /// The layers whose own rules stand at an earlier mark.
     pub(crate) behind: Vec<Behind>,
+    /// The rules this replica took back while the ones of `behind` waited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) withdrew: Vec<Withdrew>,
+}
+
+/// A rule this replica retracted itself, which wakes nothing, while others
+/// waited. Once they run, what came since tells no more who retracted it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Withdrew {
+    pub(crate) layer: Entity,
+    pub(crate) rule: Entity,
+    /// Whether the rule was installed again since. Where it is gone once more,
+    /// a peer took it.
+    pub(crate) back: bool,
+}
+
+impl Withdrew {
+    /// Note in `withdrew` that this replica took `rule` of `layer` back.
+    pub(crate) fn note(withdrew: &mut Vec<Self>, layer: Entity, rule: Entity) {
+        withdrew.retain(|it| it.layer != layer || it.rule != rule);
+        withdrew.push(Self {
+            layer,
+            rule,
+            back: false,
+        });
+    }
+
+    /// Note in `withdrew` that `rule` of `layer` was installed.
+    pub(crate) fn returned(withdrew: &mut [Self], layer: &Entity, rule: &Entity) {
+        for it in withdrew {
+            it.back |= it.layer == *layer && it.rule == *rule;
+        }
+    }
 }
 
 impl Owes {
@@ -410,6 +443,8 @@ pub(crate) struct Lagging {
 pub(crate) struct Outstanding {
     pub(crate) layers: Vec<Owing>,
     pub(crate) behind: Vec<Lagging>,
+    /// The rules this replica took back while others waited ([`Withdrew`]).
+    pub(crate) withdrew: Vec<Withdrew>,
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
     /// The rules the commit withdrew, by the layer that held them: they are owed
@@ -460,6 +495,11 @@ impl Alone {
 }
 
 impl Outstanding {
+    /// Whether rules stand at an earlier mark than the others.
+    pub(crate) fn waits(&self) -> bool {
+        !self.behind.is_empty()
+    }
+
     /// The rules that do not run in this commit.
     pub(crate) fn asleep(&self) -> Vec<Asleep> {
         let asleep = self.behind.iter().filter_map(|it| it.asleep.clone());
@@ -603,9 +643,15 @@ impl Outstanding {
             }
             behind.push(left);
         }
+        // Where none waits, what came before the mark is asked for no more.
+        let mut withdrew = self.withdrew;
+        if behind.is_empty() {
+            withdrew.clear();
+        }
         Owes {
             layers: now.owed,
             behind,
+            withdrew,
         }
     }
 }
@@ -1069,6 +1115,54 @@ impl OwedCell {
         }
         let clear = owes.is_empty().then(|| tip.tree.clone());
         self.0.clear.set(clear);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use anyhow::Result;
+    use dialog_storage::{CborEncoder, Encoder};
+    use serde::{Deserialize, Serialize};
+
+    use super::{Behind, Debt, Owes, Withdrew};
+    use crate::placement::memory_layer;
+
+    /// What is owed at a mark as a build before `withdrew` wrote and read it.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct OwesBefore {
+        layers: Vec<Debt>,
+        behind: Vec<Behind>,
+    }
+
+    /// What waits in a cell stored before the rules this replica took back were
+    /// noted is read as it stands, with none noted, and a build that does not
+    /// know them reads what waits in a cell stored with them.
+    #[dialog_common::test]
+    async fn it_reads_what_waits_stored_without_the_rules_taken_back() -> Result<()> {
+        let layer = memory_layer();
+        let behind = vec![Behind::level(layer.clone())];
+        let layers = vec![Debt::new(layer.clone(), Vec::new())];
+        let before = OwesBefore {
+            layers: layers.clone(),
+            behind: behind.clone(),
+        };
+        let (_, bytes) = CborEncoder.encode(&before).await?;
+        let owes: Owes = CborEncoder.decode(&bytes).await?;
+        assert_eq!((&owes.layers, &owes.behind), (&layers, &behind));
+        assert!(owes.withdrew.is_empty());
+        let (_, again) = CborEncoder.encode(&owes).await?;
+        assert_eq!(again, bytes, "none noted, it is stored as it was");
+
+        let mut owes = owes;
+        Withdrew::note(&mut owes.withdrew, layer, "rule:x".parse()?);
+        let (_, bytes) = CborEncoder.encode(&owes).await?;
+        assert_eq!(CborEncoder.decode::<Owes>(&bytes).await?, owes);
+        let before: OwesBefore = CborEncoder.decode(&bytes).await?;
+        assert_eq!((before.layers, before.behind), (layers, behind));
         Ok(())
     }
 }

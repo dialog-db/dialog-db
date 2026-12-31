@@ -1123,6 +1123,7 @@ fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
         .expand(form)
         .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
         .with_context(|| format!("{form} is no core form"))?;
+    let unless: Vec<phase::Member> = core.unless.iter().flatten().cloned().collect();
     let shown = |members: &[phase::Member]| {
         let mut shown: Vec<String> = members
             .iter()
@@ -1133,7 +1134,7 @@ fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
     };
     Ok([
         shown(&core.when),
-        shown(&core.unless),
+        shown(&unless),
         shown(&core.assert),
         shown(&core.retract),
     ])
