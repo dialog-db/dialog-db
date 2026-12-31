@@ -415,7 +415,8 @@ async fn trips(from: bool, few: usize, begun: usize, part: usize) -> Result<(usi
 /// more round trips, and brings no more blocks, than when each row is read by
 /// itself, which is what is counted here. So it is where the replica holds a
 /// part of the index that the short way from a row takes (#2734): the rows it
-/// lacks any of that for are read as planned.
+/// lacks any of that for are read out of what is kept, or as planned. The limits
+/// are the counts of the plan alone.
 #[dialog_common::test]
 async fn it_waits_for_no_block_that_the_rows_do_not_ask_for() -> Result<()> {
     for (from, few, begun, part, most) in [
@@ -426,6 +427,9 @@ async fn it_waits_for_no_block_that_the_rows_do_not_ask_for() -> Result<()> {
         (false, 60, 300, 40, (24, 66)),
         (false, 1_000, 2, 1, (10, 72)),
         (false, 1_000, 5, 3, (11, 73)),
+        (false, 60, 40, 12, (12, 58)),
+        (false, 300, 20, 6, (12, 59)),
+        (true, 1_000, 40, 6, (21, 23)),
     ] {
         let (trips, blocks) = trips(from, few, begun, part).await?;
         assert!(
