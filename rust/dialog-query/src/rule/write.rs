@@ -60,6 +60,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{Aggregator, ReduceSpec};
 use crate::rule::canonical::{Label, Trigger};
+use crate::rule::compile_defined;
 use crate::rule::deductive::rename;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
@@ -1651,6 +1652,18 @@ impl DeduceDescriptor {
         } = self.deduce;
         DeductiveRule::undefined(assert, premises(when, unless))?.undefined_needing(needs)
     }
+
+    /// Compile the rule read from a definition, which the caller names it by.
+    pub(crate) fn compile_defined(self) -> Result<DeductiveRule, TypeError> {
+        let Deduce {
+            when,
+            unless,
+            assert,
+            needs,
+        } = self.deduce;
+        compile_defined::<DeductiveRule>(Writes::asserting(assert), premises(when, unless))?
+            .undefined_needing(needs)
+    }
 }
 
 impl InduceDescriptor {
@@ -1686,6 +1699,21 @@ impl InduceDescriptor {
             label,
         } = self.induce;
         InductiveRule::undefined(Writes { assert, retract }, premises(when, unless))?
+            .undefined_needing(needs)?
+            .undefined_labeled(label)
+    }
+
+    /// Compile the rule read from a definition, which the caller names it by.
+    pub(crate) fn compile_defined(self) -> Result<InductiveRule, TypeError> {
+        let Induce {
+            when,
+            unless,
+            assert,
+            retract,
+            needs,
+            label,
+        } = self.induce;
+        compile_defined::<InductiveRule>(Writes { assert, retract }, premises(when, unless))?
             .undefined_needing(needs)?
             .undefined_labeled(label)
     }

@@ -869,11 +869,15 @@ async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
 /// [`it_waits_no_longer_for_the_claims_of_a_primitive_rule`] counts over.
 const CALLED: [&str; 10] = ["k", "a", "b", "c", "f", "m", "p", "t", "x", "z"];
 
+/// For each way the relations are stored, what is waited for on each replica:
+/// all names together, and the most one of them does.
+type RuleWaits = [[(u128, u128); 3]; 4];
+
 /// The most rules of [`primitive_rules`] wait for, all of [`CALLED`] together,
 /// and the most one of them does: over each of [`OVER`] and over three layers
 /// with reads ahead, on a replica that holds nothing, on one that read other
 /// claims, and evaluated again. Counted at 54529e146, with no room on top.
-const RULE_WAITS: [(&str, [[(u128, u128); 3]; 4]); 2] = [
+const RULE_WAITS: [(&str, RuleWaits); 2] = [
     (
         "a primitive rule and a name",
         [
