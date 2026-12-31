@@ -308,6 +308,10 @@ async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
     Ok(())
 }
 
+/// The most waits over every order together and in one: where no rule had run,
+/// and where the old ones had.
+type ReplaceWaits = [(usize, usize); 2];
+
 /// The most a cold device waits for the space of each fixture where its library
 /// was replaced on another device, in all of [`Order::ALL`] together and over
 /// each of the names the new effects write to, and the most in one: where no
@@ -317,7 +321,7 @@ async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
 ///
 /// Where a leaf is cut follows the names, and a cut may cost a wait. The small
 /// library is counted over ten. Counted at 54529e146, with no room on top.
-const REPLACES: [(&[&str], [(usize, usize); 2]); 2] = [
+const REPLACES: [(&[&str], ReplaceWaits); 2] = [
     (
         &[
             "more", "mora", "morb", "morc", "mord", "mori", "morj", "mork", "morl", "morm",

@@ -100,7 +100,7 @@ use crate::rules::{
     builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
     derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, is_body, own_body,
     quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
-    transient_attr, warning_attr,
+    stored_source_selector, transient_attr, warning_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3278,8 +3278,7 @@ impl<'a> QueryEnv<'a> {
         source: &Source,
         rule: &Entity,
     ) -> Result<Vec<Fact>, DialogCorpusError> {
-        let bodies = source.as_view().rule_cache().bodies_of(rule);
-        // Read by attribute, a body no longer brings the block its rule lies
+        // Read by attribute, a body does not bring the block its rule lies
         // in by entity. In a small space the facts the rule reads lie there
         // too, and would wait for it later. So this read asks for it and does
         // not wait, unless the embedder wants nothing fetched on a guess. A
@@ -3290,14 +3289,16 @@ impl<'a> QueryEnv<'a> {
         let alone = self.sources.len() == 1
             && self.verdict.is_none()
             && ambient.is_some_and(|queue| queue.listening());
-        if alone && bodies != by_entity {
+        if alone {
             let request = PreloadRequest {
                 selector: by_entity,
                 likelihood: Likelihood::Needed,
             };
             Provider::<Preload>::execute(self, request).await;
         }
-        let facts = self.select_tree(source, bodies).await?;
+        let facts = self
+            .select_tree(source, stored_source_selector(rule))
+            .await?;
         Ok(sources_of(rule, facts))
     }
 
@@ -3610,7 +3611,6 @@ impl<'a> QueryEnv<'a> {
         // A verdict on a commit reads what the commit's rules reach and
         // asks for no more: they may be few of the rules a line holds.
         if self.verdict.is_none() {
-            let mut listened = true;
             for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
                 let listening = Provider::<Preload>::execute(
                     self,
@@ -3621,12 +3621,8 @@ impl<'a> QueryEnv<'a> {
                 )
                 .await;
                 if !listening {
-                    listened = false;
                     break;
                 }
-            }
-            if listened {
-                cache.asked_for_bodies();
             }
         }
         let claims = self
@@ -6238,11 +6234,8 @@ impl<'a> QueryEnv<'a> {
     /// The bodies of `rule` alone, as [`held_facts`](Self::held_facts) reads
     /// them.
     async fn held_bodies(&self, rule: &Entity) -> Result<Vec<Fact>, EvaluationError> {
-        let selector = match self.sources.first() {
-            Some(source) => source.as_view().rule_cache().bodies_of(rule),
-            None => source_selector(rule),
-        };
-        Ok(sources_of(rule, self.held_facts(selector).await?))
+        let bodies = self.held_facts(stored_source_selector(rule)).await?;
+        Ok(sources_of(rule, bodies))
     }
 
     /// Every fact `selector` reads from the layers this query reads rules

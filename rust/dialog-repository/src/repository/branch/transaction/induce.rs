@@ -135,7 +135,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, is_body, on_attr, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    sources_of, stored_source_selector, transient_attr,
 };
 use crate::stack::durable::{
     Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
@@ -3200,7 +3200,7 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(None);
         }
-        let bodies = self.view.rule_cache().bodies_of(rule);
+        let bodies = stored_source_selector(rule);
         let rows = crate::Select::from_view(self.view.clone(), bodies)
             .perform(env)
             .await
@@ -3503,7 +3503,7 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let bodies = self.view.rule_cache().bodies_of(entity);
+        let bodies = stored_source_selector(entity);
         let claims = committed(&self.view, bodies, env).await?;
         Ok(source_bodies(sources_of(entity, claims)))
     }
