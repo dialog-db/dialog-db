@@ -1,0 +1,21 @@
+// pages2.mjs <V> <port> <out>: a guest joins "Board"; opens board and notebook by turns, clicks, types
+import fs from 'fs'; import { chromium } from 'playwright';
+const [,,V,PORT,OUT]=process.argv, origin=`http://localhost:${PORT}`, did=fs.readFileSync(`s-${V}/did2`,'utf8'), link=fs.readFileSync(`s-${V}/invite2`,'utf8');
+const log=o=>{o={V,...o};console.log(JSON.stringify(o));fs.appendFileSync(OUT,JSON.stringify(o)+'\n')}, sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const dir=`prof2-${V}`; fs.rmSync(dir,{recursive:true,force:true}); const c=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:true}), p=c.pages()[0];
+const find=()=>{const all=[];const w=r=>{for(const e of r.querySelectorAll('*')){all.push(e);if(e.shadowRoot)w(e.shadowRoot)}};w(document);return all};
+const count=async(kind)=>{let n=0,at=null;for(const f of p.frames())try{const k=await f.evaluate(([src,kind])=>{const all=eval(`(${src})()`);return kind==='board'?all.filter(e=>e.localName==='b'&&/^Task \d+$/.test(e.textContent)).length:all.filter(e=>e.localName==='p'&&/^Paragraph \d+ of/.test(e.textContent)&&e.isContentEditable).length},[find.toString(),kind]);if(k>n){n=k;at=f}}catch{}return [n,at]};
+const drawn=async(kind,t0,max=60000)=>{const want=kind==='board'?200:20;for(;;){const [n,f]=await count(kind);if(n>=want)return [Date.now()-t0,f];if(Date.now()-t0>max)return [-1,null,n];await sleep(15)}};
+let t0=Date.now(); p.goto(link,{waitUntil:'commit'}).catch(()=>{}); let r=await drawn('board',t0); log({kind:'join-board',ms:r[0]}); if(r[0]<0){await p.screenshot({path:`s-${V}/p2err.png`});console.log('n',r[2],p.url());await c.close();process.exit()} await sleep(10000);
+for(let i=0;i<3;i++){
+  await p.goto('about:blank'); await sleep(2000); t0=Date.now(); p.goto(`${origin}/space/${did}`,{waitUntil:'commit'}).catch(()=>{}); r=await drawn('board',t0); log({kind:'open-board',ms:r[0]}); await sleep(3000);
+  for(let k=0;k<5;k++){ const ms=await r[1].evaluate(async([src,n])=>{const row=()=>eval(`(${src})()`).find(e=>e.localName==='b'&&e.textContent===`Task ${n}`).parentElement; const li=row(),was=li.querySelector('span').textContent,t=performance.now(); li.querySelector('input').click(); while(performance.now()-t<5000){await new Promise(r=>requestAnimationFrame(r)); if(row().querySelector('span').textContent!==was) return performance.now()-t} return -1},[find.toString(),10+k*40+i]); log({kind:'click',ms:Math.round(ms)}); await sleep(1200); }
+  await p.goto('about:blank'); await sleep(2000); t0=Date.now(); p.goto(`${origin}/space/${did}/notebook/id:notebook/long`,{waitUntil:'commit'}).catch(()=>{}); r=await drawn('notebook',t0,20000); log({kind:'open-notebook',ms:r[0]}); if(r[0]<0){await p.screenshot({path:`s-${V}/p2nb.png`});console.log('n',r[2]);continue} await sleep(3000);
+  const f=r[1], mark=`mark${i}x${Date.now()%100000}`; const h=await f.evaluateHandle(([src,n])=>eval(`(${src})()`).find(e=>e.localName==='p'&&e.textContent.startsWith(`Paragraph ${n} of`)&&e.isContentEditable),[find.toString(),5+i]); const box=await h.asElement().boundingBox(); await p.mouse.click(box.x+box.width/2,box.y+box.height/2); await p.keyboard.press('End');
+  await f.evaluate(()=>{self.__e=[];new PerformanceObserver(l=>{for(const e of l.getEntries())if(e.name==='keydown'||e.name==='beforeinput')self.__e.push([e.name,e.duration])}).observe({type:'event',durationThreshold:16,buffered:false});
+    self.__long=[];new PerformanceObserver(l=>{for(const e of l.getEntries())self.__long.push(e.duration)}).observe({type:'longtask'})});
+  await p.keyboard.type(' and more words are written here, as fast as a person can',{delay:70}); await p.keyboard.type(' '+mark,{delay:70}); t0=Date.now();
+  const saved=await f.evaluate(async([src,m])=>{const t=performance.now();while(performance.now()-t<15000){if(eval(`(${src})()`).some(e=>e.dataset?.source?.includes(m)))return performance.now()-t;await new Promise(r=>setTimeout(r,20))}return -1},[find.toString(),mark]);
+  const e=await f.evaluate(()=>({k:self.__e.filter(x=>x[0]==='keydown').map(x=>x[1]),l:self.__long})); const k=[...e.k].sort((a,b)=>a-b); log({kind:'type',ms:k[k.length>>1]??0,n:k.length,worst:k.at(-1)??0,long:Math.round(e.l.reduce((a,b)=>a+b,0))}); log({kind:'type-saved',ms:Math.round(saved)}); await sleep(2500);
+}
+await c.close(); fs.rmSync(dir,{recursive:true,force:true});

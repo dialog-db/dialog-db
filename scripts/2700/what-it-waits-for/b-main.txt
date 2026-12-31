@@ -1,0 +1,56 @@
+attribute!: &btask-title
+  description: "The title"
+  the: xyz.tonk.bt/title
+  as: text
+attribute!: &btask-done
+  description: "Done"
+  the: xyz.tonk.bt/done
+  as: boolean
+concept!: &btask
+  description: "A task"
+  with:
+    title: btask-title
+    done: btask-done
+command!: &btask-toggle
+  with:
+    subject:
+      description: The task
+      the: xyz.tonk.bt.toggle/subject
+      as: entity
+    checked:
+      description: The new state
+      the: xyz.tonk.bt.toggle/checked
+      as: boolean
+concept!: &btask-state
+  description: "Whether it is done"
+  with:
+    done: btask-done
+rule!:
+  assert!: btask-state
+  when:
+    - assert: btask-toggle
+      where: { subject: ?this, checked: ?done }
+
+view!:
+  this: btask
+  show:
+    directory: |
+      <ul><li subject={this}><b>{title}</b><input type="checkbox" checked={done} on:toggle=btask-toggle><span>{done}</span></li></ul>
+concept!: &space-home
+  this: space:home
+  description: "The space home page, keyed by the repository's own subject DID."
+  with:
+    subject:
+      description: "The repository's subject DID."
+      the: dialog.replica/subject
+      as: entity
+
+view!:
+  this: space:home
+  show:
+    ui: |
+      <tonk-display model=btask />
+
+name!:
+  this: id:tonk/space
+  entity: space:home
