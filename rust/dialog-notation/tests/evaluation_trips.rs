@@ -610,15 +610,15 @@ async fn cost_of(
 /// last column, what it waited for with its names told while what applying it
 /// reads was not asked for ahead (commit `1c3645d70`).
 const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
-    ("claims all", [[6, 6, 8], [9, 9, 11]]),
-    ("one name", [[3, 4, 7], [6, 7, 10]]),
+    ("claims all", [[5, 5, 8], [8, 8, 11]]),
+    ("one name", [[2, 3, 7], [5, 6, 10]]),
     ("one name read", [[2, 2, 3], [5, 5, 6]]),
-    ("one name written", [[3, 4, 6], [6, 7, 9]]),
-    ("16 names", [[7, 8, 13], [10, 11, 16]]),
+    ("one name written", [[2, 3, 6], [5, 6, 9]]),
+    ("16 names", [[6, 7, 13], [9, 10, 16]]),
     ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
     ("every fact of 16 names", [[2, 3, 4], [5, 6, 7]]),
-    ("a rule that reads a name", [[3, 4, 4], [6, 7, 7]]),
-    ("rule and effect", [[5, 6, 7], [8, 9, 9]]),
+    ("a rule that reads a name", [[2, 3, 4], [5, 6, 7]]),
+    ("rule and effect", [[4, 5, 7], [7, 8, 9]]),
     ("a stored word and a name", [[3, 3, 7], [6, 6, 10]]),
 ];
 
@@ -731,28 +731,28 @@ async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
 /// ahead is on.
 type RelationWaits = [[[u128; 2]; 2]; 2];
 const RELATION_WAITS: [(&str, RelationWaits); 8] = [
-    ("one relation written", [[[4, 6], [7, 9]], [[3, 4], [3, 4]]]),
+    ("one relation written", [[[3, 6], [6, 9]], [[2, 4], [2, 4]]]),
     (
         "16 relations written",
-        [[[8, 12], [11, 15]], [[6, 10], [6, 10]]],
+        [[[7, 12], [10, 15]], [[5, 10], [5, 10]]],
     ),
     ("one relation read", [[[3, 3], [6, 6]], [[1, 1], [1, 1]]]),
     (
         "one relation written and read",
-        [[[4, 7], [7, 10]], [[3, 4], [3, 4]]],
+        [[[3, 7], [6, 10]], [[2, 4], [2, 4]]],
     ),
     (
         "one relation written, one name read",
-        [[[4, 7], [7, 10]], [[3, 4], [3, 4]]],
+        [[[3, 7], [6, 10]], [[2, 4], [2, 4]]],
     ),
-    ("a primitive rule", [[[9, 9], [11, 11]], [[6, 7], [5, 6]]]),
+    ("a primitive rule", [[[8, 9], [10, 11]], [[5, 7], [4, 6]]]),
     (
         "a primitive rule and a name",
-        [[[8, 12], [11, 14]], [[6, 9], [6, 8]]],
+        [[[8, 12], [11, 14]], [[5, 9], [5, 8]]],
     ),
     (
         "a relation that no claim is of",
-        [[[4, 6], [7, 9]], [[3, 4], [3, 4]]],
+        [[[3, 6], [6, 9]], [[2, 4], [2, 4]]],
     ),
 ];
 
@@ -872,16 +872,16 @@ async fn it_pays_requests_and_no_round_trip_for_the_claims_of_a_relation() -> Re
         }
     }
     // Told the claims, the first takes 2 round trips and 3 requests over one
-    // layer, 5 and 11 over three. The second takes 3 and 6, and 6 and 14.
+    // layer, 5 and 11 over three. The second takes 2 and 6, and 5 and 14.
     assert_eq!(
         paid,
         [
             (1, false, "one relation read", 3, 4),
-            (1, false, "one relation written", 4, 7),
+            (1, false, "one relation written", 3, 7),
             (1, true, "one relation read", 3, 4),
-            (1, true, "one relation written", 4, 7),
+            (1, true, "one relation written", 3, 7),
             (3, false, "one relation read", 6, 12),
-            (3, false, "one relation written", 7, 15),
+            (3, false, "one relation written", 6, 15),
         ]
     );
     Ok(())
@@ -967,7 +967,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "a new claim",
             new(""),
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[1, 0, 1, 0], [4, 0, 4, 0]],
         ),
         (
@@ -975,7 +975,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
             (500..516)
                 .map(|at| format!("(concept :k{at}/v :the app.k{at}/v :as text)\n"))
                 .collect(),
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[1, 0, 1, 0], [4, 0, 4, 0]],
         ),
         (
@@ -993,49 +993,49 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "a new claim, described",
             new(SAYS),
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "a stored claim, now described",
             was(SAYS),
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "a new claim, named and described",
             new(&format!("@name :other/v {SAYS}")),
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "a described claim, a write",
             new(SAYS) + "(assert (new:7 :k500/v \"new\"))",
-            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[7, 6, 7, 0], [9, 5, 9, 0]],
         ),
         (
             "a described claim, a select",
             new(SAYS) + &all_of(500),
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[8, 7, 8, 0], [10, 6, 10, 0]],
         ),
         (
             "described claims, a rule",
             new(SAYS) + &was(SAYS) + RULE,
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "claims, a rule",
             new("") + &was("") + RULE,
-            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[6, 5, 5, 0], [8, 4, 7, 0]],
         ),
         (
             "one fact",
             "(assert (new:7 :k7/v \"new\"))".to_string(),
-            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
             [[7, 5, 5, 0], [9, 4, 8, 0]],
         ),
     ]
@@ -1095,7 +1095,7 @@ async fn it_writes_an_uninstalled_rule_again_and_waits_no_longer() -> Result<()>
     for name in ["described claims, a rule", "claims, a rule"] {
         let table = storing();
         let row = table.iter().find(|row| row.0 == name).context("the row")?;
-        for (layers, trips) in [(1, 4), (3, 7)] {
+        for (layers, trips) in [(1, 3), (3, 6)] {
             let cost =
                 cost_after(Before::Uninstalled, &row.1, Names::Stored, layers, false).await?;
             // Seen with `--nocapture`.
@@ -1140,16 +1140,16 @@ async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
     let _alone = simulation::counting().await;
     let mut wrong = Vec::new();
     for (count, layers, before, trips, waited) in [
-        (1, 1, Before::Nothing, 4, 5),
+        (1, 1, Before::Nothing, 3, 5),
         (1, 1, Before::Evaluated, 3, 5),
         (1, 1, Before::Again, 0, 0),
-        (1, 3, Before::Nothing, 7, 8),
+        (1, 3, Before::Nothing, 6, 8),
         (1, 3, Before::Evaluated, 6, 8),
         (1, 3, Before::Again, 0, 0),
-        (8, 1, Before::Nothing, 6, 6),
+        (8, 1, Before::Nothing, 5, 6),
         (8, 1, Before::Evaluated, 3, 6),
         (8, 1, Before::Again, 0, 1),
-        (8, 3, Before::Nothing, 9, 9),
+        (8, 3, Before::Nothing, 8, 9),
         (8, 3, Before::Evaluated, 6, 9),
         (8, 3, Before::Again, 0, 1),
     ] {
@@ -1692,7 +1692,7 @@ async fn it_uninstalls_a_rule_in_as_many_trips_whatever_is_beside_it() -> Result
             simulation::lockstep(false);
         }
     }
-    assert_eq!(counted, [5; 6]);
+    assert_eq!(counted, [4; 6]);
     Ok(())
 }
 
@@ -1828,7 +1828,7 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
     let _alone = simulation::counting().await;
     let text = "(assert (g:17 :g/size 7))";
     let mut wrong = Vec::new();
-    let waits = [[4, 5], [4, 5], [6, 7]];
+    let waits = [[3, 5], [3, 5], [5, 7]];
     for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
         for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
             let cost = cost_of(Claims::AndTree, Before::Nothing, text, names, layers, ahead);
