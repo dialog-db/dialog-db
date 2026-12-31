@@ -592,7 +592,7 @@ answer was the one before last with nothing said.
 
 ### A new message in a long list no longer reads the whole list
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2706](https://github.com/dialog-db/dialog-db/issues/2706).
+[#2709](https://github.com/dialog-db/dialog-db/pull/2709), for [#2706](https://github.com/dialog-db/dialog-db/issues/2706).
 
 Asked under which key a list holds an entity, a read went through every entry
 of the list. A live query of the messages from a place that a fact holds asks
