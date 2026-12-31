@@ -1,0 +1,131 @@
+From bdf716ecc084079815a0b6e5885074c50391bae5 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 13:20:56 +0000
+Subject: [PATCH] fix(tonk-worker): a page opens on the branch that shows a
+ waiting space
+
+The branch refused the command that says which address a page opens, as it
+refuses every write, and the page stayed empty under "You can read it now".
+The command goes past the branch now: its stamp is the session's, and nothing
+is committed.
+---
+ rust/tonk-worker/src/router/branch.rs   | 16 ++++++++++++----
+ rust/tonk-worker/src/router/query.rs    | 21 +++++++++++++++++++++
+ rust/tonk-worker/src/router/transact.rs | 11 ++++++++++-
+ 3 files changed, 43 insertions(+), 5 deletions(-)
+
+diff --git a/rust/tonk-worker/src/router/branch.rs b/rust/tonk-worker/src/router/branch.rs
+index 4a7d707ec..5bbebbf8a 100644
+--- a/rust/tonk-worker/src/router/branch.rs
++++ b/rust/tonk-worker/src/router/branch.rs
+@@ -313,7 +313,7 @@ impl dialog_capability::Provider<tonk_schema::command::CreateBranch> for crate::
+ }
+ 
+ #[cfg(test)]
+-mod tests {
++pub(crate) mod tests {
+     use ::axum::Router;
+     use ::axum::body::Body;
+     use ::axum::http::{Request, StatusCode};
+@@ -599,15 +599,23 @@ mod tests {
+         branch: &str,
+         site: &str,
+         field: &str,
++    ) -> Option<String> {
++        site_field(app, &format!("profile:tonk/branch/{branch}"), site, field).await
++    }
++
++    /// The `xyz.tonk.site/{field}` text the branch `at` holds for `site`.
++    pub(crate) async fn site_field(
++        app: &Router,
++        at: &str,
++        site: &str,
++        field: &str,
+     ) -> Option<String> {
+         let query = format!(
+             r#"{{"predicate":{{"with":{{"{field}":{{"the":"xyz.tonk.site/{field}","as":"Text","cardinality":"one"}}}}}},"terms":{{"this":"{site}","{field}":{{"?":{{"name":"{field}"}}}}}}}}"#
+         );
+         let mut request = Request::builder()
+             .method("POST")
+-            .uri(format!(
+-                "/api/repository/profile:tonk/branch/{branch}/query"
+-            ))
++            .uri(format!("/api/repository/{at}/query"))
+             .header("content-type", "application/json")
+             .body(Body::from(query))
+             .unwrap();
+diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
+index 09ec480e5..3c796b4a3 100644
+--- a/rust/tonk-worker/src/router/query.rs
++++ b/rust/tonk-worker/src/router/query.rs
+@@ -1198,6 +1198,27 @@ mod tests {
+         drop(frames);
+         waits.await.expect("it ends").expect("the page is gone");
+ 
++        // Its page opens there: which one it is stands in the session, and the
++        // branch is as it was.
++        let head = async || {
++            let tonk = state.read().await;
++            let branch = tonk.reactor.repository(&repo).branch(&aside);
++            let session = branch.acquire(&tonk.operator).await.expect("it opens");
++            session.handle().revision()
++        };
++        let before = head().await;
++        let at = format!("{repo}/branch/{aside}");
++        let load = serde_json::json!({ "invoke": {
++            "command": ":tonk/load", "record": { "path": "/" }, "this": "site:reader"
++        } });
++        let (status, answer) = crate::router::transact::tests::transact(&state, &at, load).await;
++        assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
++        let (app, _lsp) = crate::api_router_from_state(state.clone());
++        assert_eq!(
++            crate::router::branch::tests::site_field(&app, &at, "site:reader", "path").await,
++            Some("/".to_owned())
++        );
++        assert_eq!(head().await, before, "nothing was committed");
+         let tonk = state.read().await;
+         let aside = tonk.reactor.repository(&repo).branch(&aside);
+         assert!(
+diff --git a/rust/tonk-worker/src/router/transact.rs b/rust/tonk-worker/src/router/transact.rs
+index af5dd3816..b7cf2be23 100644
+--- a/rust/tonk-worker/src/router/transact.rs
++++ b/rust/tonk-worker/src/router/transact.rs
+@@ -160,6 +160,9 @@ pub async fn transact(
+     Ok(response)
+ }
+ 
++/// The command by which a page says which address it opens.
++const LOAD: &str = ":tonk/load";
++
+ /// Send the command a page named, as the document that sends it
+ /// ([`tonk_document::invoke`]): checked, landed and answered as a document is
+ /// that a person writes, so what a page may send is said in one place.
+@@ -188,10 +191,16 @@ async fn send(
+             false => tonk_state.reactor.repository(&path.repo),
+         };
+         let env = &tonk_state.operator;
++        // A branch that shows a space while it waits takes no commit, and has
++        // to be told which page a tab opens: the stamp goes in the session, so
++        // it is sent past the branch, as to one that nobody has made.
++        let opens =
++            invocation.command == LOAD && repository.branch(&path.branch).may_write().is_err();
+         // A branch nobody has made yet has no library that declares a command,
+         // nor anything a commit should make: `:tonk/load` reaches one of a tab
+         // that opens `/space/{branch}@{did}`, or a space not yet here.
+         let session = match repository.branch(&path.branch).acquire(env).await {
++            Ok(_) if opens => None,
+             Ok(session) if session.handle().revision().is_some() => {
+                 // The library that declares the command comes with the move of
+                 // a space an earlier release wrote. So a command waits for it,
+@@ -684,7 +693,7 @@ pub(crate) mod tests {
+     }
+ 
+     /// What `/transact` answers the tab `tab-7`, which sends `body` to `at`.
+-    async fn transact(state: &AppState, at: &str, body: Json) -> (StatusCode, String) {
++    pub(crate) async fn transact(state: &AppState, at: &str, body: Json) -> (StatusCode, String) {
+         let (app, _lsp) = crate::api_router_from_state(state.clone());
+         let mut request = Request::builder()
+             .method("POST")
+-- 
+2.43.0
+
