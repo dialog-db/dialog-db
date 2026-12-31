@@ -46,6 +46,8 @@ pub enum Lands {
         /// The part's index.
         index: usize,
     },
+    /// The value of this property of its style, whole or a part of it.
+    Style(String),
     /// A field of the command an event of the element posts.
     Event {
         /// The event's type, `change` for `:on/change`.
@@ -373,6 +375,13 @@ fn collect(element: &Element, path: &mut Vec<usize>, cut: &[Vec<usize>], into: &
                                 index,
                             },
                         );
+                    }
+                }
+            }
+            Attribute::Style(properties) => {
+                for (property, value) in properties {
+                    for field in value.variables() {
+                        hole(field, Lands::Style(property.clone()));
                     }
                 }
             }

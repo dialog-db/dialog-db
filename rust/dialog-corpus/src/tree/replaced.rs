@@ -17,7 +17,7 @@ use dialog_search_tree::nodes;
 use super::{CorpusNode, CorpusWriter, Stamp, recorded};
 use crate::history::Version;
 use crate::history::named::Naming;
-use crate::key::{claim_of_record, coverage_key_of, history_key_of};
+use crate::key::{CoverageNames, claim_of_record, coverage_key_of, history_key_of};
 use crate::{Datum, DialogCorpusError, Key, State};
 
 /// A claim that a replacement took out.
@@ -121,10 +121,11 @@ impl Replaced {
     }
 
     /// The entries that retract the rest at `stamp`: a history record and
-    /// its coverage record each.
+    /// its coverage record each, whose key names the claim by `names`.
     pub(super) async fn retractions<W, S>(
         &mut self,
         stamp: Stamp,
+        names: CoverageNames,
         tree: &W,
         storage: &S,
     ) -> Result<Vec<(Key, State<Datum>)>, DialogCorpusError>
@@ -163,7 +164,7 @@ impl Replaced {
             if datum.supersedes.is_empty() {
                 continue;
             }
-            if let Some(coverage) = coverage_key_of(&claim, &version) {
+            if let Some(coverage) = coverage_key_of(&claim, &version, names) {
                 entries.push((coverage, State::Added(datum.clone())));
             }
             entries.push((key, State::Added(datum)));

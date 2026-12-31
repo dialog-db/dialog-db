@@ -78,8 +78,8 @@ use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::tree::rekey::rekey_tree;
 use dialog_corpus::{
-    ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, FactView, Instruction,
-    NUMBER_BAND, Relation, Selector, Statement, Update, Value,
+    ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND,
+    Relation, Selector, Statement, Update, Value,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
