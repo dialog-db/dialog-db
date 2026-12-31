@@ -905,6 +905,51 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
+### Breaking: a `deduce` concludes a relation a concept declares, never an attribute's name in full
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+`(rule (deduce (?p :app.shop/total ?n)) …)`, with the attribute's name in full
+and no concept for it, was taken. A session that had not read that rule could
+not use what it concluded: it refused `:app.shop/total` as a relation no concept
+declares, as every other place does. The rule is now refused where it is
+written, and the error says the concept to declare.
+
+What this changes for you:
+
+- An attribute's name in full in the head of a rule is `Error::ClaimlessConcept`,
+  whether a concept declares the attribute or not. Declare one and conclude the
+  name it gives:
+
+  ```clojure
+  (concept :shop/total :the app.shop/total :as natural)
+  (rule (deduce (?p :shop/total ?n)) …)
+  ```
+
+- Written as a map, `(deduce {:when … :assert #{…}})`, it is refused as before,
+  `Error::Undeclared`.
+- What a rule concludes is typed by the concept written for it, so a member it
+  says may be missing is read by `(option ?x)`.
+- `(uninstall rule:…)` of the last rule of a concept leaves the concept: a read
+  of it finds nothing, where a read of the name in full was refused.
+- A view may still be written under a name in full, and so may a relation a macro
+  declares in what it expands to.
+- `Relations::concept` is removed. Nothing declares a claim for a rule's head.
+
+Why: a name in full is refused wherever else a fact is written or read, and an
+app that opened again could not read what such a rule concluded (agreed by the
+maintainer, 2026-12-31).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A stored rule that
+  concludes a relation no concept declares is held and answers as before. It
+  prints as `(deduce {:when … :assert #{(_ claim-one {:the :app.shop/total …})}})`,
+  which is taken as the same rule, and by the concept's name once you declare one.
+- The same rule submitted again through a concept can be another stored rule,
+  since the type the concept gives a member the rule picks with `max` or `min` is
+  part of it. Both conclude the same facts. Uninstall the old one to keep one.
+
 ### Breaking: a symbol as a value has a quote, and a bare name is refused
 
 [#2745](https://github.com/dialog-db/dialog-db/pull/2745).
@@ -4936,9 +4981,9 @@ What this changes for you:
   chosen among those stored. To see everything stored, read the relation through a
   concept of `any`.
 - A record with more members than the concept names is still a match.
-- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
-  judged by no concept, as before. What it concludes of another type no longer
-  reaches a reader of the concept.
+- A rule that concludes through another concept of the same attribute,
+  `(deduce (?s :s/any …))`, is judged by that one, as before. What it concludes of
+  another type no longer reaches a reader of the concept.
 - A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
   as a member of any other type does. Only the members a pattern names are held to
   their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and

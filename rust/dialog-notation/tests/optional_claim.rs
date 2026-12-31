@@ -20,6 +20,7 @@ const CLAIMS: &str = "\
 (concept :app/title :the demo.app/title :as text)
 (concept :app/shown :the demo.app/shown :as text)
 (concept :app/seen :the demo.app/seen :as boolean)
+(concept :app/person :the demo.app/person :as {:nick (option any)})
 (concept :app/go :the demo.app/go :as {:who entity})";
 
 /// Ada has no nick; Bob has one.
@@ -60,7 +61,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         ),
         (
             "concept",
-            format!("(rule (deduce (?p :app.app/person {{:nick {nick}}})) {premises})"),
+            format!("(rule (deduce (?p :app/person {{:nick {nick}}})) {premises})"),
         ),
         (
             "effect",
@@ -106,8 +107,7 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
 }
 
 /// A member of a record that its claim says may be missing is read by the
-/// mark too, in a command as well. A concept no claim is written for is read as it was, since what
-/// it may leave out nobody said.
+/// mark too, in a command as well.
 #[dialog_common::test]
 async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -116,9 +116,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
             r#"(concept :app/card :the demo.app/card :as {:name text :nick (option text)})
              (concept :app/ask :the demo.app/ask :as {:who entity :why (option text)})
              (assert (person:ada :app/card {:name "Ada"}))
-             (assert (person:bob :app/card {:name "Bob" :nick "B"}))
-             (rule (deduce (?p :app.app/free {:name ?m :nick (option ?n)}))
-               (?p :app/name ?m) (?p :app/nick (option ?n)))"#,
+             (assert (person:bob :app/card {:name "Bob" :nick "B"}))"#,
         )
         .await?;
     for (form, text) in forms("(?p :app/card {:nick ?n})") {
@@ -153,9 +151,6 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
         .submit("(select (?p :app/name _) (?p :app/card {:nick _}))")
         .await?;
     assert_eq!(rows, [r#"(person:bob :app/name "Bob")"#]);
-    notebook
-        .submit("(select (?p :app.app/free {:nick ?n}))")
-        .await?;
     Ok(())
 }
 

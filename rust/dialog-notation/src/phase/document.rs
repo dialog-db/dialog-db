@@ -20,7 +20,7 @@ use super::claim::{
     Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, misnamed, misspelled,
     overlaps,
 };
-use super::expand::{Expanded, Walk, Words, owned, placed, several};
+use super::expand::{Expanded, Walk, Words, placed, several};
 use super::resolve::Judged;
 use super::{Core, Refusal, Refusals, ask, is_fact, node_at, resolve};
 
@@ -263,8 +263,7 @@ fn hold(trees: &[Syntax]) -> (Vec<Syntax>, Vec<(usize, Refusal)>) {
 }
 
 /// Declare into `relations` what `trees` declare: each claim, and the
-/// claim each concept stands on
-/// ([`Relations::concept`]). Claims first, so a form may come before
+/// claim a view infers for its page. Claims first, so a form may come before
 /// what it uses. What is refused is given back, by the tree. The forms
 /// are expanded by Dialog's own words, and by no rule about syntax.
 ///
@@ -289,9 +288,8 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 /// What the concepts `trees` define come to, before they are declared
 /// ([`infer`], [`declare_concept`]): the relations each a rule of a
 /// tree's expansion is named for, `(assert …)` written, a rule about
-/// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
-/// infers its claim or its expansion holds one; and each claim such a
-/// tree's expansion holds beside its rules, no rule of it owns, declared
+/// syntax's or `view/html`'s, or a `deduce` with a `:name`; and each
+/// claim such a tree's expansion holds beside its rules, declared
 /// as written (`Relations::own`), as `infer` declares it: only a tree
 /// that derives, as `infer` reads only those. A claim beside an `assert`
 /// or a `deduce` with no `:name` is declared by no phase.
@@ -306,11 +304,7 @@ fn concepts_of(trees: &[Syntax], walks: &Walks) -> (BTreeSet<String>, Vec<Claim>
         let Ok(Some(Expanded { cores, claims })) = &*expands else {
             continue;
         };
-        for claim in claims.iter().filter(|claim| {
-            !cores
-                .iter()
-                .any(|core| owned(claims, core).as_ref() == Some(claim))
-        }) {
+        for claim in claims {
             if let Ok(claim) = Relations::own(claim) {
                 held.push(claim);
             }
@@ -742,19 +736,15 @@ fn infer(
             Err(refusal) => refused.push((*at, refusal.clone())),
         }
     }
-    // A claim no rule of the form is named for is one of a relation of
+    // A claim beside the rules of a form is one of a relation of
     // the expansion's own, declared as written. Each is declared before
     // any concept infers a claim, so a concept over it reads as it says
     // wherever in the document it is written: a concept written before
     // the form that declares its claim does not infer a second claim of
     // that name.
     let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
-    for (at, Expanded { cores, claims }) in &expanded {
-        for claim in claims.iter().filter(|claim| {
-            !cores
-                .iter()
-                .any(|core| owned(claims, core).as_ref() == Some(claim))
-        }) {
+    for (at, Expanded { claims, .. }) in &expanded {
+        for claim in claims {
             match Relations::own(claim) {
                 Ok(declared) => {
                     relations.succeed(&declared, &retracted);
@@ -767,14 +757,13 @@ fn infer(
             }
         }
     }
-    for (at, Expanded { cores, claims }) in &expanded {
+    for (at, Expanded { cores, .. }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
         let viewed = viewed(at, tree, walks);
         for core in cores {
             let name = core.key("name").and_then(Syntax::as_label);
             let view = name.is_some_and(|name| viewed.contains(name));
-            let declared = owned(claims, core);
-            let concept = declare_concept(tree, core, declared, view, relations);
+            let concept = declare_concept(tree, core, view, relations);
             if let Ok(found) = &concept {
                 keep_derived(at, core, found.as_ref(), view, relations);
             }
@@ -883,8 +872,7 @@ fn is_marked(_: &str) -> bool {
 }
 
 /// The claim the rule `core`, of the form `tree`, derives into, as
-/// `relations` type its body: the claim it expands to, `declared`, typed
-/// by its body. A concept of a short name derives into the claim a
+/// `relations` type its body. It derives into the claim a
 /// document declares of its name, and is refused where none has its
 /// record; where no claim declares its name it is refused
 /// ([`Error::ClaimlessConcept`](crate::Error::ClaimlessConcept)), and a `view` infers a
@@ -894,7 +882,6 @@ fn is_marked(_: &str) -> bool {
 fn declare_concept(
     tree: &Syntax,
     core: &Core,
-    declared: Option<Syntax>,
     view: bool,
     relations: &Relations,
 ) -> Result<Option<Claim>, crate::Error> {
@@ -936,13 +923,12 @@ fn declare_concept(
     {
         return Err(error);
     }
-    let infers = declared.is_some() || !claimed;
-    if infers && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
+    if !claimed && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
         return Err(error);
     }
     // With no claim to declare them, the members of its record are declared
     // by its head.
-    if infers
+    if !claimed
         && !view
         && let Some((_, error)) = misspelled(members.iter().map(|(member, _)| member))
     {
@@ -964,11 +950,8 @@ fn declare_concept(
         ),
         _ => Type::Any,
     };
-    match declared {
-        Some(claim) => Relations::concept(&claim, shape(members))
-            .map(Some)
-            .map_err(|(_, error)| error),
-        None if !view && !claimed => {
+    match claimed {
+        false if !view => {
             let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             Err(crate::Error::ClaimlessConcept(
                 tree.to_string(),
@@ -977,7 +960,7 @@ fn declare_concept(
             ))
         }
         // No claim declares its name: a view infers its own.
-        None if !claimed => {
+        false => {
             let claim = Claim::inferred(
                 name,
                 shape(members),
@@ -989,7 +972,7 @@ fn declare_concept(
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }
-        None => {
+        true => {
             let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             // What it gives is held to a claim that has its members, as any
             // write through it is, where its head is resolved.
@@ -1003,17 +986,9 @@ fn declare_concept(
                 return Ok(None);
             }
             let claim = super::claim::to_declare(name, &value.form().to_string());
-            // A relation that holds many values has no name in full.
-            let in_full = match name.ends_with('*') {
-                true => String::new(),
-                false => format!(
-                    ", or write the relation in full in its head, `:domain.name/{}`",
-                    name.rsplit('/').next().unwrap_or(name)
-                ),
-            };
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no concept of `:{name}` with its record is \
-                 declared: declare a concept for it, `{claim}`{in_full}"
+                 declared: declare a concept for it, `{claim}`"
             )))
         }
     }

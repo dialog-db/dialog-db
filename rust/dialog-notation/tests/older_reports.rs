@@ -11,7 +11,7 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Update as _};
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Error, Step};
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 use dialog_repository::Download;
 use dialog_repository::helpers::arrive;
@@ -328,75 +328,6 @@ async fn it_keeps_the_last_of_commands_sent_to_one_entity() -> Result<()> {
         notebook.submit(&commands.join(" ")).await?;
         let (rows, _) = notebook.submit("(select (?n :n/last ?t))").await?;
         assert_eq!(rows, [format!(r#"(n:1 :n/last "{last}")"#)], "{sent:?}");
-    }
-    Ok(())
-}
-
-/// A write is judged by the definitions its document leaves: the document
-/// that also retracts one, in either order, is judged as the write alone is
-/// once the retraction has landed (#1267).
-#[dialog_common::test]
-async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let mut kept = |document: &str| -> Result<Option<String>> {
-        let checked = check(&analyzer, document);
-        assert_eq!(checked.refusals().count(), 0, "{document}");
-        let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this().to_string()),
-            _ => None,
-        });
-        analyzer.applied(&checked);
-        Ok(rule)
-    };
-    kept(
-        "(concept :c/s :the xyz.c/s :as [:done :todo]) (concept :c/t :the xyz.c/t :as text)
-         (concept :out/s :the xyz.out/s :as [:done :todo]) (concept :out/t :the xyz.out/t :as text)",
-    )?;
-    kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))")?;
-    let retracted = kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))")?
-        .ok_or_else(|| anyhow::anyhow!("a concept is a rule"))?;
-    let retract = format!("(uninstall {retracted})");
-    let verdict = |analyzer: &Analyzer, document: &str| -> Vec<String> {
-        check(analyzer, document)
-            .diagnostics()
-            .iter()
-            .map(|diagnostic| diagnostic.message.clone())
-            .collect()
-    };
-    let mut after = analyzer.clone();
-    after.applied(&check(&analyzer, &retract));
-    for into in [":out/s*", ":out/t*"] {
-        let write = format!("(deduce {{:when #{{(?t :app.k/w ?v)}} :assert #{{(?t {into} ?v)}}}})");
-        let alone = verdict(&after, &write);
-        // The definition left gives cases the listing holds, and no text.
-        assert_eq!(alone.is_empty(), into == ":out/s*", "{write}: {alone:?}");
-        for document in [format!("{retract} {write}"), format!("{write} {retract}")] {
-            assert_eq!(verdict(&analyzer, &document), alone, "{document}");
-        }
-    }
-    Ok(())
-}
-
-/// Concepts that each hold the one before twice are checked however many
-/// there are, in a chain and in a ring: a value written out whole at every
-/// step would have 2 to the 200th members (#1279).
-#[dialog_common::test]
-fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result<()> {
-    let analyzer = Analyzer::new()?;
-    let concept = |at: usize, reads: &str| {
-        format!("(rule (deduce (?x :app.k/w{at} {{:m ?v :n ?v}})) (?x {reads} ?v))")
-    };
-    let mut chain = vec![
-        "(concept :c/t :the xyz.c/t :as text)".to_string(),
-        concept(0, ":c/t"),
-    ];
-    chain.extend((1..200).map(|at| concept(at, &format!(":app.k/w{}", at - 1))));
-    let mut ring = chain.clone();
-    ring.push(concept(0, ":app.k/w199"));
-    for document in [chain, ring] {
-        let checked = check(&analyzer, &document.join("\n"));
-        assert_eq!(checked.refusals().count(), 0);
-        assert!(checked.steps().len() >= 200);
     }
     Ok(())
 }

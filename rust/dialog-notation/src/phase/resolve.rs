@@ -4725,7 +4725,7 @@ pub(crate) fn nearest(value: &Syntax, kind: &Type) -> Syntax {
 
 /// The members of a concept's record, typed as `when`, the concept's
 /// body resolved, types the variables each holds: what
-/// [`Relations::concept`] declares. A variable a fact of the body reads
+/// the claim to declare for it would say. A variable a fact of the body reads
 /// is typed by the claim the fact fits, `written` the body as written
 /// ([`claimed`]), so a member of an enum is the enum, `[:done :todo]`,
 /// where the type word of its read would say `entity`.

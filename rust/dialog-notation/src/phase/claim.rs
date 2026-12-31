@@ -24,8 +24,8 @@
 //!
 //! A claim names a short relation: one written in full, a dotted domain
 //! and a name, `(concept :demo.grocery/done …)`, is refused, since the
-//! attribute is what `:the` says. The claim an `assert` or a view written in
-//! full declares for itself is the one exception ([`Relations::concept`]).
+//! attribute is what `:the` says. No rule declares one either: what it
+//! concludes is a relation a claim is declared for.
 //!
 //! A command is a claim like any other, `(concept :todo/create :the
 //! app.todo/create :as {…})`, sent and read in the channel by its `!` name,
@@ -44,13 +44,11 @@
 //! A claim declared again with the same signature replaces the one
 //! before it.
 //!
-//! The claim a rule declares for what it concludes is the exception: it is
+//! The claim a view declares for what it concludes is the exception: it is
 //! identified by its name alone. Its members' types are inferred from
 //! what its rules read, and one conclusion read below another is typed
 //! only once the one below is, so a better-typed inference replaces the
 //! earlier one rather than standing beside it (`Relations::infer`).
-//!
-//! What a rule declares so is said in one place, [`Relations::concept`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -3485,46 +3483,10 @@ impl Relations {
         }
     }
 
-    /// The claim a `concept` stands on, the one proposal of what a
-    /// concept declares (kept here, and nowhere else, so that it is one
-    /// place to change; the claim's form is what the concept expands to,
-    /// [`super::expand`]):
-    ///
-    /// - `:the` is the relation the head writes in full,
-    ///   `:demo.grocery/item`, held to what any claim's is. A head of a
-    ///   short name derives into the claim a document declares for it
-    ///   ([`Relations::has_concept`]).
-    /// - The value is `value`, the shape of the head: a record of its
-    ///   members, each optional where the head or the body reads it through
-    ///   `(option …)`, or any value. No member is typed, since another
-    ///   definition may give it another type.
-    /// - Cardinality from the name, as any claim's: an unstarred concept
-    ///   is one, and a read elects one whole record across its
-    ///   definitions (`design/notation-integration.md`, A1); a starred
-    ///   one is many, and two definitions add records whole.
-    /// - No layer: a deduction's layer is inferred from what it was
-    ///   deduced from.
-    ///
-    /// `claim` is the form the rule expanded to, `(concept :demo.grocery/item
-    /// {…}) {…})`, its members the variables of the head: it is declared
-    /// with `value` in their place. It names its relation in full, which a claim a
-    /// document declares may not ([`Claim::read`]): this one is the
-    /// concept's own, which the word of a concept or a view
-    /// written in full gives beside its `deduce`, never a form a document
-    /// writes, so it is read here and not refused.
-    pub fn concept(claim: &Syntax, value: Type) -> Result<Claim, Refusal> {
-        let mut typed = in_head(claim).into_owned();
-        value_mut(&mut typed, value.form());
-        let (mut claim, _) = Claim::declared(&typed)?;
-        claim.concept = true;
-        Ok(claim)
-    }
-
     /// A claim an expansion declares beside its rules for a relation of
-    /// its own, read as it is written. It names its relation in full, which a claim a document
-    /// declares may not ([`Claim::read`]); as the claim of a concept
-    /// written in full ([`Relations::concept`]), it is what a rule about
-    /// syntax gives, so it is read here and not refused.
+    /// its own, read as it is written. It names its relation in full, which a
+    /// claim a document declares may not ([`Claim::read`]): it is what a rule
+    /// about syntax gives, so it is read here and not refused.
     pub fn own(claim: &Syntax) -> Result<Claim, Refusal> {
         Claim::declared(claim).map(|(claim, _)| claim)
     }

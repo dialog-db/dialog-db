@@ -6,12 +6,11 @@
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `deduce` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
+//! | `deduce` | any other | its `deduce`. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
 
 use std::collections::BTreeMap;
 
 use crate::Error;
-use crate::phase::claim::attribute_shape;
 use crate::syntax::{Parameters, Syntax, WHILE};
 
 use super::super::super::{
@@ -25,17 +24,15 @@ pub(crate) const STEP: &str = "deduce";
 
 /// `(rule (deduce (?subject ?relation ?value)) :key value… premise…)`, one step.
 ///
-/// A relation written in full, a dotted domain and a name, is its own
-/// attribute, and the rule declares the claim of it beside the rule, its
-/// value the head's. An unstarred relation holds one value a subject: its
+/// The relation, `:grocery/item`, derives into the claim of that name
+/// declared for it, and is refused where none is
+/// ([`Error::ClaimlessConcept`](crate::Error::ClaimlessConcept)), a relation
+/// written in full, `:demo.grocery/item`, among them: no claim has such a
+/// name. A view's infers its own, its record typed by its premises
+/// (`document.rs`). An unstarred relation holds one value a subject: its
 /// claim is of cardinality one, so a read elects one whole candidate across
 /// every match of every definition (`design/notation-integration.md`, A1). A
 /// starred relation is many.
-///
-/// A short name, `:grocery/item`, derives into the claim of that name
-/// declared for it, and is refused where none is
-/// ([`Error::ClaimlessConcept`](crate::Error::ClaimlessConcept)). A view's
-/// infers its own, its record typed by its premises (`document.rs`).
 ///
 /// A head may name the layer it concludes in, `:in :session` or `:in
 /// ?layer`, as a `deduce`'s may (#1848). A head that is any other fact is
@@ -63,16 +60,14 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
                 .collect();
             return Ok(Made::one("bound", rule(items)));
         }
-        if let Some(name) = relation.as_label() {
+        if relation.as_label().is_some() {
             let election = Election::of(value).map_err(|error| refused(form, error))?;
-            let (claimed, concluded) = match election {
-                Some(election) => {
-                    let by = [keyword("by"), election.rank];
-                    let picked = std::iter::once(election.record.clone()).chain(by).collect();
-                    let fold = apply(election.by.word(), picked);
-                    (election.record, fold)
-                }
-                None => (value.clone(), value.clone()),
+            let concluded = match election {
+                Some(election) => apply(
+                    election.by.word(),
+                    vec![election.record, keyword("by"), election.rank],
+                ),
+                None => value.clone(),
             };
             let rule = core(
                 form,
@@ -87,12 +82,7 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
                 ],
                 &attributes,
             )?;
-            let mut forms = Vec::new();
-            if attribute_shape(name) {
-                forms.push(claim(relation, &claimed));
-            }
-            forms.push(rule);
-            return Ok(Some(Made { step: STEP, forms }));
+            return Ok(Made::one(STEP, rule));
         }
     }
     match is_fact(head) {
@@ -140,22 +130,6 @@ fn fact(subject: &Syntax, relation: &Syntax, value: Syntax, layer: Option<&Synta
             terms: Default::default(),
         },
     )
-}
-
-/// `(concept relation :the relation :as value)`.
-fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
-    let the = match relation.as_label() {
-        Some(attribute) => Syntax::Reference(attribute.to_string()),
-        None => relation.clone(),
-    };
-    let items = vec![
-        relation.clone(),
-        keyword("the"),
-        the,
-        keyword("as"),
-        value.clone(),
-    ];
-    apply("concept", items)
 }
 
 /// What a concept whose head's record holds a field that is a variable one

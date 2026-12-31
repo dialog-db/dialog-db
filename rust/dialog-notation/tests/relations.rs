@@ -437,7 +437,7 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     // one the document writes (`tests/phases.rs`).
     assert!(
         refusals(
-            "(rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))"
+            "(concept :grocery/entry :the demo.grocery/entry :as {:name any}) (rule (deduce (?item :grocery/entry {:name ?name})) (?item :grocery/name ?name))"
         )?
         .is_empty()
     );

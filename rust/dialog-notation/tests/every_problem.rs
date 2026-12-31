@@ -29,6 +29,7 @@ const CLAIMS: &str = r#"
     (concept :c/pal :the xyz.c/pal :as (option entity))
     (concept :c/alias :the xyz.c/alias :as (option text))
     (concept :c/card :the xyz.c/card :as {:name text :nick (option text) :age (option integer)})
+    (concept :xyz-it/is :the xyz.it/is :as {:n any})
     (concept :app/page :the xyz.app/page :as {:html any})
     (concept :app/save :the xyz.app/save :as {:t text :n integer})
     (concept :it/is :the xyz.it/is :as {:n integer})
@@ -234,7 +235,7 @@ fn it_says_every_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
-        "(rule (deduce (?c :xyz.it/is {:n ?n})) (?c :c/n ?n) %)",
+        "(rule (deduce (?c :xyz-it/is {:n ?n})) (?c :c/n ?n) %)",
     ] {
         for order in orders(&premises) {
             let document = form.replace('%', &order.join(" "));
@@ -342,7 +343,7 @@ fn it_says_what_stands_beside_a_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
-        "(rule (deduce (?c :xyz.it/is {:n ?n})) (?c :c/n ?n) %)",
+        "(rule (deduce (?c :xyz-it/is {:n ?n})) (?c :c/n ?n) %)",
     ] {
         assert_refused(
             form,

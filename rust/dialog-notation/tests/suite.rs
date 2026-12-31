@@ -98,6 +98,8 @@ mod cycle_pick;
 mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
+#[path = "deduce_declared.rs"]
+mod deduce_declared;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -236,8 +238,6 @@ mod imported_library;
 mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
-#[path = "inferred.rs"]
-mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
 #[path = "inner_forms.rs"]
