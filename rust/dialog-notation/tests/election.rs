@@ -3433,8 +3433,8 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
     Ok(())
 }
 
-/// A rule that closes a cycle is set aside, and a live query says so at the
-/// poll after the commit, as a query asked anew does (#2119): also where no
+/// A peer's rule that closes a cycle is set aside, and a live query says so at
+/// the poll after it arrived, as a query asked anew does (#2119): also where no
 /// fact matches, so that it never read the relation the rule concludes. The
 /// rows are the same and are not told again. Taken back, the rule is no longer
 /// named.
@@ -3463,7 +3463,7 @@ async fn a_live_query_names_a_rule_set_aside_before_any_fact_matches() -> Result
         assert_eq!(kept.standing.left_out().len(), 0, "{select}");
 
         replica
-            .write("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
+            .receive("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
             .await?;
         let told = kept.standing.poll(&replica.operator).await?;
         assert!(told.is_none(), "{select}: no row moved: {told:?}");
