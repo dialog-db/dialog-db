@@ -1,0 +1,103 @@
+diff --git a/rust/dialog-notation/tests/synced_views.rs b/rust/dialog-notation/tests/synced_views.rs
+index 96611f1eb..133f3c781 100644
+--- a/rust/dialog-notation/tests/synced_views.rs
++++ b/rust/dialog-notation/tests/synced_views.rs
+@@ -3726,3 +3726,98 @@ async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
+     }
+     Ok(())
+ }
++
++/// Scratch: a rule whose named key says it is an entity, as a peer writes it.
++mod zz_typed_key {
++    use super::*;
++    use dialog_query::rule::statement::{derives_attr, derives_entities, induces_attr, induces_entities, on_attr, on_entities, reads_attr, reads_entities};
++    use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
++    use dialog_query::InductiveRule;
++    use futures_util::FutureExt as _;
++    use serde_json::json;
++
++    fn typed(bytes: Vec<u8>) -> Vec<u8> {
++        let at: Vec<usize> = bytes.windows(5).enumerate().filter(|(_, w)| *w == b"dtext").map(|(at, _)| at).collect();
++        assert_eq!(at.len(), 1, "{at:?} {}", String::from_utf8_lossy(&bytes));
++        let mut held = bytes[..at[0]].to_vec();
++        held.extend(b"fentity");
++        held.extend(&bytes[at[0] + 5..]);
++        held
++    }
++    fn var(name: &str) -> serde_json::Value { json!({ "?": { "name": name } }) }
++    fn key() -> serde_json::Value { json!({ "?": { "name": "k", "type": { "type": { "text": {} } } } }) }
++    fn entry() -> serde_json::Value {
++        json!({ "assert": { "the": { "domain": "in.d", "keyed": "dictionary" }, "cardinality": "many" }, "where": { "of": var("e"), "is": var("v"), "key": key() } })
++    }
++    fn deduced(the: &str) -> DeductiveRule {
++        let rule = json!({ "deduce": [{ "attribute": { "the": the, "cardinality": "one" }, "of": var("e"), "is": var("k") }], "when": [entry()] });
++        serde_json::from_value::<DeduceDescriptor>(rule).unwrap().compile().unwrap()
++    }
++    fn effect() -> InductiveRule {
++        let rule = json!({ "induce": { "assert": [{ "attribute": { "the": "zz.out/done", "cardinality": "one" }, "of": var("e"), "is": var("k") }] },
++            "when": [entry(), { "assert": { "the": { "symbol:": "zz.doc/go" }, "cardinality": "one" }, "where": { "of": var("e"), "is": var("g") } }] });
++        serde_json::from_value::<InduceDescriptor>(rule).unwrap().compile().unwrap()
++    }
++    fn many(changes: &mut Changes, the: Relation, of: &Entity, values: impl IntoIterator<Item = Entity>) {
++        for is in values { changes.associate(the.clone(), of.clone(), Value::Entity(is), Cardinality::Many); }
++    }
++    fn deduction(the: &str, form: Option<&Value>) -> Result<Changes> {
++        let rule = deduced(the);
++        let of = rule.this();
++        let mut changes = Changes::new();
++        changes.associate(source_attr(), of.clone(), Value::Bytes(typed(rule.encode())), Cardinality::Many);
++        many(&mut changes, derives_attr(), &of, derives_entities(&rule));
++        many(&mut changes, reads_attr(), &of, reads_entities(&rule));
++        if let Some(form) = form { beside(&of, form)?.assert(&mut changes); }
++        Ok(changes)
++    }
++
++    async fn tried<T: std::fmt::Debug>(what: &str, does: impl std::future::Future<Output = Result<T>>) {
++        match std::panic::AssertUnwindSafe(does).catch_unwind().await {
++            Ok(did) => eprintln!("  {what}: {}", format!("{did:?}").chars().take(330).collect::<String>()),
++            Err(why) => eprintln!("  {what}: PANIC {}", why.downcast_ref::<String>().cloned().unwrap_or_default().chars().take(90).collect::<String>()),
++        }
++    }
++
++    #[dialog_common::test]
++    async fn zz_a_peers_typed_key() -> Result<()> {
++        const MORE: &str = "(concept :zout/f0 :the zz.out/f0 :as text) (concept :zdoc/go :the zz.doc/go :as text) (concept :zout/done :the zz.out/done :as text)";
++        for case in ["a rule", "an effect", "a view", "a view beside another"] {
++            eprintln!("{case}");
++            let origin = Origin::new().await?;
++            let mut author = Program::open(&origin.branch, &origin.writer).await?;
++            let checked = author.write(VIEWS).await?;
++            author.write(FACTS).await?;
++            let form = checked.steps().iter().find_map(|step| match step { Step::Shaped(shaped) if shaped.name == "app.list/view" => shaped.source.clone(), _ => None }).context("a form")?;
++            let changes = match case {
++                "a rule" => deduction("zz.out/f0", None)?,
++                "a view" => deduction("app.item/view", None)?,
++                "a view beside another" => deduction("app.list/view", Some(&form))?,
++                _ => {
++                    let rule = effect();
++                    let of = rule.this();
++                    let mut changes = Changes::new();
++                    changes.associate(source_attr(), of.clone(), Value::Bytes(typed(rule.encode())), Cardinality::Many);
++                    many(&mut changes, on_attr(), &of, on_entities(&rule));
++                    many(&mut changes, induces_attr(), &of, induces_entities(&rule));
++                    changes
++                }
++            };
++            arrive(&origin.branch, &origin.writer, changes).await?;
++            for act in 0..7 {
++            let (env, branch) = origin.replica().await?;
++            let mut program = Program { branch: &branch, analyzer: Analyzer::new()?.with_policies(dialog_html::policies()), env: &env };
++            program.write(CLAIMS).await?; program.write(MORE).await?;
++            eprint!("");
++            if act == 0 { tried("an unrelated fact read", program.ask("(select (?l :list/name ?n))")).await; }
++            if act == 1 { tried("the relation it derives", program.ask("(select (?e :zout/f0 ?k))")).await; }
++            if act == 2 { tried("the view of a list", program.ask(SHOWN)).await; }
++            if act == 3 { tried("the view of an item", program.ask("(select (?i :item/view {:html ?h}))")).await; }
++            if act == 4 { tried("what is quarantined", program.ask("(concept :aside/why :the dialog.rule/invalid :as text) (select (?r :aside/why* ?w))")).await; }
++            if act == 5 { tried("an unrelated write", async { program.write(r#"(assert (l:2 :list/name "Other"))"#).await?; Ok(()) }).await; }
++            if act == 6 { tried("the write it fires on", async { program.write(r#"(assert (l:1 :zdoc/go "now"))"#).await?; Ok(()) }).await; }
++            }
++        }
++        Ok(())
++    }
++}
