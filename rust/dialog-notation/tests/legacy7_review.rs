@@ -74,8 +74,8 @@ fn refused_at_check(refused: &[Error]) -> bool {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -332,23 +332,23 @@ async fn it_chains_float_arithmetic_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select {:p ?p :x ?x} (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?_n) ({:of ?_n :with 1} math-sum ?r))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?_n) ({:of ?_n :with 1} math-sum ?r))",
             ["x:1"],
         ),
         (
-            "(select {:p ?p :r ?r} (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?_n) ({:of ?_n :with 1} math-sum ?r) (?p :a/f2 ?x))",
+            "(select [?p ?r] (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?_n) ({:of ?_n :with 1} math-sum ?r) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(select {:p ?p :x ?x} (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?t) ({:of ?t :with 1} math-sum ?r))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?t) ({:of ?t :with 1} math-sum ?r))",
             ["x:1"],
         ),
         (
-            "(select {:p ?p :r ?r} (?p :r/f2 ?r) ({:of ?t :with 1} math-sum ?r) ({:of ?x :times 3} math-product ?t) (?p :a/f2 ?x))",
+            "(select [?p ?r] (?p :r/f2 ?r) ({:of ?t :with 1} math-sum ?r) ({:of ?x :times 3} math-product ?t) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(select {:p ?p :x ?x} (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?t) (unless ({:of ?t :with 1} math-sum ?r)))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?t) (unless ({:of ?t :with 1} math-sum ?r)))",
             ["x:2"],
         ),
     ] {
@@ -588,8 +588,8 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
                 let expected_subjects: BTreeSet<String> = expected
                     .iter()
                     .map(|row| {
-                        row.trim_start_matches('(')
-                            .split_whitespace()
+                        row.trim_start_matches(['(', '['])
+                            .split([' ', ']'])
                             .next()
                             .unwrap_or(row)
                             .to_string()
@@ -649,9 +649,9 @@ async fn it_keeps_a_float_sum_tied_to_a_float_read_exact() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select {:p ?p :x ?x} (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(select {:p ?p :x ?x} (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(select {:p ?p :x ?x} (?p :a/f ?x) (?p :r/f ?a) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) ({:of ?x :with 1} math-sum ?a))",
     ] {
         if refused_at_check(&refusals(read)) {
             continue;

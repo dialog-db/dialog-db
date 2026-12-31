@@ -335,6 +335,33 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
     Ok(())
 }
 
+/// A select that gathers waits for the trips, and asks for the blocks, of one
+/// that shows the rows it gathers over: what it gathers is computed from them.
+#[tokio::test(start_paused = true)]
+async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let premises = "(?t :k3/v* ?x) (?t :k3/v ?y)";
+    let texts = [
+        "[?t ?x ?y]",
+        "{:t ?t :most (max ?x)}",
+        "{:t ?t :many (count ?x) :all (distinct ?y)}",
+        "{:most (max ?x)}",
+        "[... {?t ?x}]",
+    ]
+    .map(|head| format!("(select {head} {premises})"));
+    for layers in [1, 3] {
+        let costs = costs(&texts, layers).await?;
+        let read = |cost: &Cost| (cost.trips, cost.requests);
+        for (text, cost) in texts.iter().zip(&costs) {
+            // Seen with `--nocapture`.
+            println!("{layers} layers: {:?} {text}", read(cost));
+            assert!(!cost.answers[0].is_empty(), "{text}");
+            assert_eq!(read(cost), read(&costs[0]), "{layers} layers: {text}");
+        }
+    }
+    Ok(())
+}
+
 /// A search of the stored definitions waits for no more trips than a select of
 /// one relation: their bodies are read beside the claims they are given by.
 #[tokio::test(start_paused = true)]

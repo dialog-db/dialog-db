@@ -122,7 +122,7 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
             for (rows, _) in [selected, deduced] {
                 let found: BTreeSet<String> = rows
                     .iter()
-                    .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+                    .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
                     .map(ToString::to_string)
                     .collect();
                 assert_eq!(found, expected, "{body}");
@@ -140,7 +140,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
         for form in [
-            "(select {:p ?p} (?p :w/a 1) BODY)",
+            "(select [?p] (?p :w/a 1) BODY)",
             "(rule (deduce (?p :w/out* 1)) BODY)",
         ] {
             let mut said = BTreeSet::new();
@@ -162,7 +162,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
 /// The subjects a row of `rows` begins with.
 fn answered(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(ToString::to_string)
         .collect()
 }

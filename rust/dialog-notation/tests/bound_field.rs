@@ -298,7 +298,7 @@ async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Resu
     for head in [
         "(rule (deduce (?p :app/page {:html ?h}))",
         "(view/html (?p :app/page ?h)",
-        "(select",
+        "(select {:p ?p :h ?h}",
     ] {
         let document = format!("{head} (?p :app/title ?t) ([:h1 ?t] = ?h) (?h = ?t))");
         let refusals = refusals(&document)?;
@@ -332,7 +332,7 @@ fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
     for head in [
         "(rule (deduce (?p :app/page {:html ?h}))",
         "(view/html (?p :app/page ?h)",
-        "(select",
+        "(select {:p ?p :h ?h}",
     ] {
         let document = format!("{head} (?p :app/title ?t) (?h = [:h1 ?x]) (?x = [:b ?h]))");
         let refusals = refusals(&document)?;

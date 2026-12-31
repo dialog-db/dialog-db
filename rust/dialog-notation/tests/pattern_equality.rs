@@ -54,7 +54,7 @@ const PREMISES: [(&str, &[&str]); 27] = [
 fn of(rows: Vec<String>) -> Vec<String> {
     let mut of: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(str::to_string)
         .collect();
     of.sort();

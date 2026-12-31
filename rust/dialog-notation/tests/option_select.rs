@@ -283,10 +283,10 @@ async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number(
     notebook.branch.refresh(&notebook.operator).await?;
 
     for select in [
-        "(select {:q ?q :y ?y} (?q :a/n8 (option ?y)) (?q :a/n ?y))",
-        "(select {:q ?q :y ?y} (?q :a/n ?y) (?q :a/n8 (option ?y)))",
-        "(select {:q ?q :y ?y} (?q :a/n (option ?y)) (?q :a/n8 ?y))",
-        "(select {:q ?q :y ?y} (?q :a/n8 ?y) (?q :a/n (option ?y)))",
+        "(select [?q ?y] (?q :a/n8 (option ?y)) (?q :a/n ?y))",
+        "(select [?q ?y] (?q :a/n ?y) (?q :a/n8 (option ?y)))",
+        "(select [?q ?y] (?q :a/n (option ?y)) (?q :a/n8 ?y))",
+        "(select [?q ?y] (?q :a/n8 ?y) (?q :a/n (option ?y)))",
     ] {
         let (rows, said) = notebook.submit(select).await?;
         assert!(
@@ -295,7 +295,7 @@ async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number(
         );
         let subjects: BTreeSet<&str> = rows
             .iter()
-            .filter_map(|row| row.trim_matches(['(', ')']).split(' ').next())
+            .filter_map(|row| row.trim_matches(['(', ')', '[', ']']).split(' ').next())
             .collect();
         assert_eq!(
             subjects,

@@ -4423,17 +4423,15 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
              (select {:t ?t :t (max ?v)} (?t :k/d {:a ?v}))",
             vec![r#"{:t c:1 :t "one"}"#, r#"{:t c:3 :t "three"}"#],
         ),
-        // A formula reading `?v` binds it not: the head elects what it
-        // reads, as before.
+        // A formula reading `?v` leaves the rows as they are.
         (
-            "(select {:t ?t :v (max ?v)} ({:of ?v :with 1} math-sum ?n))",
+            "(select {:t ?t :v (max ?v)} (?t :c/v* ?v) ({:of ?v :with 1} math-sum ?n))",
             vec!["{:t c:1 :v 3}", "{:t c:2 :v 7}"],
         ),
-        // A value read of `any` that the head's claim does not hold is
-        // left out, as a rule writing it leaves it out: c:1's text.
+        // A head has no type of its own: a value read of `any` is shown.
         (
             "(select {:t ?t :m (max ?v)} (?t :c/a ?v))",
-            vec!["{:t c:2 :m 4}"],
+            vec![r#"{:t c:1 :m "txt"}"#, "{:t c:2 :m 4}"],
         ),
     ] {
         assert_eq!(report(&mut notebook, select).await?, answers, "{select}");

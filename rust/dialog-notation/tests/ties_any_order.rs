@@ -291,7 +291,7 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
                 false => format!(":onclick (:send/{out}! {{:x ?n}})"),
             };
             // A rule none of whose rows could hold is refused for that first.
-            if form.starts_with("(rule") && bound == "text" {
+            if form.starts_with("(rule") && read.contains(":c/t") {
                 let found = alike(&analyzer, &form, &premises(read))?;
                 assert!(
                     matches!(&found, Some((Error::Refused(why), _)) if why.contains("no value is both")),
@@ -893,11 +893,11 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
 /// Programs of #1251, whose verdict followed the written order: a number
 /// that is a float and the length of a text or an integer, compared,
 /// divided and written. Each is accepted in every order or refused in
-/// every order with one message, whichever premise the select reports.
+/// every order with one message.
 #[dialog_common::test]
 fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     let analyzer = analyzer()?;
-    let form = "(select %)";
+    let form = "(select {:c ?c :r ?r} %)";
     let mixed = [
         "(?c :c/label ?z)",
         "(?n = 1.5)",
@@ -908,15 +908,8 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     ];
     let mut said = std::collections::BTreeSet::new();
     for (document, names) in spellings(form, &mixed) {
-        // The first part of a select is a fact it reports.
-        if !document.starts_with("(select (?") || document.starts_with("(select (?n =") {
-            continue;
-        }
         let as_written: BTreeMap<String, String> =
             names.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
-        if renamed(&document, &as_written).starts_with("(select (?n =") {
-            continue;
-        }
         let found = refusal(&analyzer, &document)?;
         let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");

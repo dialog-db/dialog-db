@@ -65,8 +65,8 @@ async fn answered(
     let mut subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })

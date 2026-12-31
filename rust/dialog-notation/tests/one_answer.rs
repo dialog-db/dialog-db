@@ -137,7 +137,7 @@ async fn notebook() -> Result<Notebook> {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     let words = rows.iter().filter_map(|row| row.split_whitespace().next());
     words
-        .map(|word| word.trim_start_matches(['(', '[']).to_string())
+        .map(|word| word.trim_matches(['(', '[', ']']).to_string())
         .collect()
 }
 

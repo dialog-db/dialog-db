@@ -94,7 +94,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 /// What each row ends in.
 fn values(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_end_matches(')').rsplit(' ').next())
+        .filter_map(|row| row.trim_end_matches([')', ']', '}']).rsplit(' ').next())
         .map(ToString::to_string)
         .collect()
 }

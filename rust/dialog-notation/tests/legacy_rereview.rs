@@ -138,10 +138,10 @@ async fn a_literal_kept_in_a_float_field_is_its_nearest_float_however_read() -> 
         "a float fact reported as 9007199254740993: {rows:?}"
     );
     let (rows, _) = notebook
-        .submit("(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v <= 0.1))")
+        .submit("(select [?p ?v] (?p :dst/f2 ?v) (?v <= 0.1))")
         .await?;
     assert!(
-        rows.iter().any(|row| row.starts_with("(x:2 ")),
+        rows.iter().any(|row| row.starts_with("[x:2 ")),
         "0.1 written in is not at most 0.1: {rows:?}"
     );
     Ok(())
