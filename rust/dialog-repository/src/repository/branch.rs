@@ -174,6 +174,8 @@ mod cold_unless_fact_tests;
 #[cfg(test)]
 mod cold_unless_tests;
 #[cfg(test)]
+mod cold_window_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod concept_number_tests;

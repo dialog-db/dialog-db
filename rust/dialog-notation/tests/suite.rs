@@ -586,6 +586,8 @@ mod tied_number_types;
 mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
+#[path = "touched_rows.rs"]
+mod touched_rows;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "tree_reads.rs"]
