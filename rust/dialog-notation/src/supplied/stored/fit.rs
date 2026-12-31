@@ -1135,13 +1135,9 @@ fn owned(held: Bindings) -> Bindings<'static> {
 
 impl Rule {
     /// Its form as an author writes it; `None` where a part of it has none, or
-    /// it concludes several relations, or nothing says what fires it.
+    /// nothing says what fires one that writes.
     pub(super) fn form(&self) -> Option<Syntax> {
-        let says = match self.writes {
-            true => !self.on.is_empty(),
-            false => self.assert.len() == 1,
-        };
-        if !says {
+        if self.writes && self.on.is_empty() {
             return None;
         }
         let written = |member: Member| member.written.is_some().then(|| member.form())?;

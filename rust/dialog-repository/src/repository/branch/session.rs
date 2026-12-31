@@ -99,7 +99,7 @@ use crate::rules::source;
 use crate::rules::{
     Before, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
     SaidOver, Selecting, SettledHere, SharedRuleCache, assemble, builtin, builtin_derived,
-    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    builtin_deriving, bypassed_attr, conclusion_attr, derived_relation, derives_attr, derives_keys,
     derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, own_body,
     quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
     transient_attr, warning_attr,
@@ -1149,6 +1149,9 @@ pub(crate) struct Ahead {
     ambient: OnceLock<Arc<PreloadQueue>>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
+    /// The env's own queue, and how many blocks it had fetched when the poll
+    /// the query is a part of began.
+    poll: OnceLock<(Arc<PreloadQueue>, u64)>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
@@ -1461,6 +1464,13 @@ impl<'a> QueryEnv<'a> {
     /// `ambient`, the env's own queue: see [`collect`](Self::collect).
     pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
         self.ahead.drive(ambient);
+        self
+    }
+
+    /// This environment, for a part of a poll that began when `ambient`, the
+    /// env's own queue, had fetched `began` blocks.
+    pub(crate) fn within_poll(self, ambient: Arc<PreloadQueue>, began: u64) -> Self {
+        let _ = self.ahead.poll.set((ambient, began));
         self
     }
 
@@ -2356,14 +2366,10 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
-        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            let count = Arc::clone(count);
+        if let Some(meter) = self.demand.as_ref().and_then(crate::Demand::meter) {
+            let meter = Arc::clone(meter);
             return Resume::later(self.select::<Bare>(input).map(move |rows| {
-                rows.map(|rows| -> FactStream<'a> {
-                    Box::pin(rows.inspect(move |_| {
-                        count.fetch_add(1, AtomicOrdering::Relaxed);
-                    }))
-                })
+                rows.map(|rows| -> FactStream<'a> { Box::pin(meter.over(rows)) })
             }));
         }
         Resume::later(self.select::<Bare>(input))
@@ -2377,14 +2383,12 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
-        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            let count = Arc::clone(count);
+        if let Some(meter) = self.demand.as_ref().and_then(crate::Demand::meter) {
+            let meter = Arc::clone(meter);
             return Resume::later(self.select::<Named>(input).map(move |read| {
                 read.map(|read| Layered {
                     layers: read.layers,
-                    rows: Box::pin(read.rows.inspect(move |_| {
-                        count.fetch_add(1, AtomicOrdering::Relaxed);
-                    })),
+                    rows: Box::pin(meter.over(read.rows)),
                 })
             }));
         }
@@ -3089,6 +3093,7 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         let mut outlook = Outlook {
             place,
             held: after,
+            waited: (ahead.poll.get()).is_some_and(|(ambient, began)| ambient.fetched() > *began),
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {
@@ -3100,7 +3105,9 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         // hint, and asking the routes costs more than the rest of this.
         outlook.likelihood = match ambient.listening() {
             true => Some(Likelihood::Likely),
-            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+            // The poll of a live query evaluates more than once. What one
+            // of them waited for says as much of the next.
+            false => (outlook.waited || ambient.fetched() > began).then_some(Likelihood::Needed),
         };
         outlook
     }
@@ -4922,7 +4929,10 @@ impl QueryEnv<'_> {
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
         Ok(rule.map(|rule| {
             let reason = match found {
-                Closed::Deepens(deepening) => RuleError::deepens(rule, deepening),
+                Closed::Deepens(deepening) => {
+                    let by = whole.held_of(&deepening.rules, written);
+                    RuleError::deepens(rule, deepening, by)
+                }
                 Closed::Asks(aside) => RuleError::unkept(rule, &aside),
                 Closed::Tests(cycle, tested) => RuleError::closes(rule, cycle, tested),
             };
@@ -5268,6 +5278,9 @@ static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 /// The `dialog.rule/warning` attribute, compared on every select.
 static WARNING: LazyLock<CorpusRelation> = LazyLock::new(warning_attr);
 
+/// The `dialog.rule/bypassed` attribute, compared on every select.
+static BYPASSED: LazyLock<CorpusRelation> = LazyLock::new(bypassed_attr);
+
 /// What a report says of `source` when it is a layer that does not read.
 pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
     match source.unread()? {
@@ -5294,6 +5307,7 @@ fn is_report(the: &CorpusRelation) -> bool {
         &SOURCE_INVALID,
         &HELD_NOWHERE,
         &WARNING,
+        &BYPASSED,
         &DORMANT,
     ]
     .iter()
@@ -5349,6 +5363,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
             Some(the) if *the == *HELD_NOWHERE => self.select_held_nowhere(input).await,
             Some(the) if *the == *WARNING => self.select_warning(input).await,
+            Some(the) if *the == *BYPASSED => self.select_bypassed(input).await,
             _ => self.select_dormant(input).await,
         }
     }
@@ -5691,6 +5706,74 @@ impl<'a> QueryEnv<'a> {
         warnings.sort_by_cached_key(|(rule, why)| (rule.clone(), why.to_string()));
         warnings.dedup();
         Ok(warnings)
+    }
+
+    /// `dialog.rule/bypassed` rows: one per record that is stored whole under a
+    /// relation a rule puts together from facts of the record's subject
+    /// ([`DeductiveRule::records`]), of the rule's entity and valued with that
+    /// subject, narrowed by the selector's entity and value. Nothing stored
+    /// under the attribute is read. A branch with no such rule reads its rules
+    /// alone, and the relations of the others are read together.
+    async fn select_bypassed(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let failed = |error: EvaluationError| {
+            DialogCorpusError::Storage(format!("records beside rules: {error}"))
+        };
+        let bodies = self
+            .rule_bodies_held(input.entity())
+            .await
+            .map_err(failed)?;
+        let mut rules: BTreeMap<CorpusRelation, BTreeSet<Entity>> = BTreeMap::new();
+        for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
+            let Some(Hydrated::Deductive(rule)) = rule else {
+                continue;
+            };
+            for the in rule.records() {
+                if let Ok(the) = the.to_string().parse::<CorpusRelation>() {
+                    rules.entry(the).or_default().insert(entity.clone());
+                }
+            }
+        }
+        let input = &input;
+        let each = rules.iter().flat_map(|(the, rules)| {
+            self.sources.iter().map(move |source| {
+                let stored = Selector::new().the(the.clone());
+                let stored = match input.value() {
+                    Some(Value::Entity(of)) => stored.of(of.clone()),
+                    _ => stored,
+                };
+                async move {
+                    let stored = self.select_declared(source, stored).await?;
+                    Ok::<_, DialogCorpusError>((rules, stored))
+                }
+            })
+        });
+        let mut rows: BTreeSet<(Entity, Entity)> = BTreeSet::new();
+        for (rules, stored) in try_join_all(each).await? {
+            let records = stored
+                .iter()
+                .filter(|fact| matches!(&fact.is, Value::Composite(held) if held.is_map()));
+            for record in records {
+                rows.extend(rules.iter().map(|rule| (rule.clone(), record.of.clone())));
+            }
+        }
+        let rows: Vec<Fact> = rows
+            .into_iter()
+            .map(|(rule, of)| Fact {
+                the: BYPASSED.clone(),
+                of: rule,
+                is: Value::Entity(of),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
     }
 
     /// The type of each declaration of `identifier` the primary holds, `None`
@@ -8151,6 +8234,19 @@ impl Program {
                 .map(|(entity, _, bundle)| (entity, bundle)),
             &self.derived,
         )
+    }
+
+    /// The entities the branch holds `rules` under, sorted, without those
+    /// `written`.
+    fn held_of(&self, rules: &BTreeSet<Entity>, written: &Written) -> Vec<Entity> {
+        let written: HashSet<Entity> = written.0.iter().map(DeductiveRule::this).collect();
+        let held: BTreeSet<Entity> = self
+            .installed()
+            .filter(|(rule, ..)| rules.contains(rule))
+            .flat_map(|(rule, _, bundle)| bundle.held_as(&rule))
+            .filter(|rule| !written.contains(rule))
+            .collect();
+        held.into_iter().collect()
     }
 
     /// The rules left out of the cycles typed twice, of those that pass

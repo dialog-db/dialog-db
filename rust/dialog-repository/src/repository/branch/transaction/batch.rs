@@ -2660,7 +2660,7 @@ where
         Box::pin(without_deduced_retractions(
             reads,
             shared_metadata(from_ref(&view), &operator),
-            shares,
+            (&written, shares),
             asked.as_mut().map(|asked| (asked, durable.as_slice())),
             env,
         ))
@@ -3337,7 +3337,10 @@ async fn refuse_self_test(
 /// is not placed. A retraction of a fact some layer holds written is
 /// kept: that is the what-if a session layer is for. So is one of a fact
 /// the durable layer it names holds, though a session layer hides it from
-/// every read of the composite.
+/// every read of the composite. And so is one of what the commit itself
+/// writes: into the layer before it ([`without_unsaid`]), or into another one,
+/// the primary by `written` among them, where the retraction hides it as it
+/// would had that been a commit of its own.
 ///
 /// Called for `shares` that [retract](retracts_into_layers) something.
 /// `asked`, with the durable layers, is told what was found of the facts
@@ -3345,13 +3348,14 @@ async fn refuse_self_test(
 async fn without_deduced_retractions(
     composite: &Composite,
     metadata: Ephemeral,
-    shares: Vec<(Entity, Changes)>,
+    (written, mut shares): (&Staged, Vec<(Entity, Changes)>),
     mut asked: Option<(&mut Asked, &[Entity])>,
     env: &Erased<'_>,
 ) -> Result<Vec<(Entity, Changes)>, CommitError> {
     let view = QueryEnv::over(composite.clone(), metadata.clone(), env);
-    let mut kept = Vec::with_capacity(shares.len());
-    for (layer, mut share) in shares {
+    for at in 0..shares.len() {
+        let (layer, share) = &shares[at];
+        let layer = layer.clone();
         let retracted: Vec<(Entity, CorpusRelation, Value)> = share
             .iter()
             .filter_map(|(of, the, change)| match change {
@@ -3376,17 +3380,59 @@ async fn without_deduced_retractions(
             if stands == Stands::Deduced
                 && !stored_in(composite, &layer, &metadata, (&the, &of, &is), env).await?
             {
-                let cell = share
-                    .take_cell(&the, &of)
-                    .into_iter()
-                    .filter(|change| !matches!(change, Change::Retract(value) if *value == is))
-                    .collect();
-                share.put_cell(the, of, cell);
+                let mut others = shares.iter().filter(|(other, _)| *other != layer);
+                if says(written.cell(&the, &of), &is)
+                    || others.any(|(_, share)| says(share.cell(None, &the, &of), &is))
+                {
+                    continue;
+                }
+                let (_, share) = &mut shares[at];
+                let cell = share.take_cell(&the, &of);
+                share.put_cell(the, of, without_unsaid(cell, &is));
             }
         }
-        kept.push((layer, share));
     }
-    Ok(kept)
+    Ok(shares)
+}
+
+/// `cell`, the changes of one cell of a layer that does not store `is`,
+/// without each retraction of `is` that finds nothing to take.
+///
+/// One that follows an assertion of `is` takes what that wrote, so it stays:
+/// the fact would otherwise be left in the layer, though the commit took it
+/// back. The assertion stays with it, since under cardinality one it also
+/// replaces what the layer held. A second retraction finds nothing again,
+/// and neither does one after another value took the place of `is`
+/// ([`says_after`]).
+fn without_unsaid(mut cell: Vec<Change>, is: &Value) -> Vec<Change> {
+    let mut said = false;
+    cell.retain(|change| {
+        let taken = matches!(change, Change::Retract(value) if value == is);
+        let before = said;
+        said = says_after(before, change, is);
+        !taken || before
+    });
+    cell
+}
+
+/// Whether the changes of `cell`, one after another, leave `is` written.
+fn says(cell: &[Change], is: &Value) -> bool {
+    cell.iter()
+        .fold(false, |said, change| says_after(said, change, is))
+}
+
+/// Whether `is` is written once `change` is made, where it was if `said`. A
+/// write under cardinality one takes the place of what is of its own
+/// [stratum](Value::stratum) alone: a number leaves an entity where it is.
+fn says_after(said: bool, change: &Change, is: &Value) -> bool {
+    match change {
+        Change::Retract(value) if value == is => false,
+        Change::Assert(value, _) | Change::AssertThrough(value, _) if value == is => true,
+        Change::Assert(value, Cardinality::One) | Change::AssertThrough(value, _) => {
+            said && value.stratum() != is.stratum()
+        }
+        Change::Assert(..) | Change::Retract(_) | Change::RetractThrough(..) => said,
+    }
 }
 
 /// Whether the durable layer `layer` of `composite` stores `the` of `of` as

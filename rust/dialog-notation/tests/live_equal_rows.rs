@@ -14,6 +14,7 @@ use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{Analyzer, Step};
+use std::collections::BTreeMap;
 
 #[path = "support/session.rs"]
 mod session;
@@ -272,20 +273,24 @@ async fn it_agrees_with_a_read_anew_over_random_writes() -> Result<()> {
         };
         let mut page = Page::open(FACTS).await?;
         for _ in 0..30 {
-            let mut document = String::new();
+            // One entry a place: two forms of one document that say different
+            // values of it are refused.
+            let mut document = BTreeMap::new();
             for _ in 0..1 + below(2) {
                 let of = ["page:1", "page:1", "e:4", "e:5"][below(4)];
                 let how = ["assert", "assert", "retract"][below(3)];
                 let layer = ["", "", " :in :session"][below(3)];
-                document.push_str(&match below(5) {
-                    0 => format!("({how} (e:{} :z/n {}{layer}))", 4 + below(3), 4 + below(3)),
-                    _ => format!(
-                        r#"({how} ({of} :z/log {{"{}" e:{}}}{layer}))"#,
-                        ["a", "b", "c"][below(3)],
-                        4 + below(3)
-                    ),
-                });
+                let (place, value, end) = match below(5) {
+                    0 => (format!("e:{} :z/n", 4 + below(3)), "", ""),
+                    _ => {
+                        let key = ["a", "b", "c"][below(3)];
+                        (format!(r#"{of} :z/log {{"{key}""#), "e:", "}")
+                    }
+                };
+                let form = format!("({how} ({place} {value}{}{end}{layer}))", 4 + below(3));
+                document.insert(place, form);
             }
+            let document = document.into_values().collect::<Vec<_>>().join(" ");
             page.write(&document).await?;
         }
     }

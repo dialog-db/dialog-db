@@ -26,15 +26,19 @@
 use crate::Term;
 use crate::types::Any;
 use std::cmp::Ordering;
+use std::collections::VecDeque;
+use std::future::{Future, poll_fn};
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
 
 use futures_util::StreamExt;
-use futures_util::future::{join, try_join, try_join_all};
+use futures_util::future::try_join_all;
 use futures_util::stream::Peekable;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
 
+use crate::attribute::query::PROBE_LOOKAHEAD;
 use crate::error::EvaluationError;
 use crate::selection::{Match, Selection, one_each};
 use crate::try_stream;
@@ -523,6 +527,90 @@ where
     }
 }
 
+/// A row and its key, or why there is none.
+type Keyed<Key> = Result<(Match, Key), EvaluationError>;
+
+/// The unordered input of [`held_merge_join`], and the rows taken of it that
+/// are not joined yet.
+struct Leading<S: Selection, Key> {
+    stream: Pin<Box<S>>,
+    ahead: VecDeque<Keyed<Key>>,
+    ended: bool,
+    /// How many rows were asked of it.
+    asked: usize,
+}
+
+impl<S: Selection, Key> Leading<S, Key> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream: Box::pin(stream),
+            ahead: VecDeque::new(),
+            ended: false,
+            asked: 0,
+        }
+    }
+
+    /// Takes the rows at hand until `most` are held. True once one is, or
+    /// none is left.
+    fn poll_ahead<K>(&mut self, context: &mut Context<'_>, key_of: &K, most: usize) -> bool
+    where
+        K: Fn(&Match) -> Option<Key>,
+    {
+        while !self.ended && self.ahead.len() < most {
+            match self.stream.as_mut().poll_next(context) {
+                Poll::Ready(Some(Ok(row))) => {
+                    if let Some(key) = key_of(&row) {
+                        self.ahead.push_back(Ok((row, key)));
+                    }
+                }
+                Poll::Ready(Some(Err(error))) => {
+                    self.ahead.push_back(Err(error));
+                    self.ended = true;
+                }
+                Poll::Ready(None) => self.ended = true,
+                Poll::Pending => break,
+            }
+        }
+        self.ended || !self.ahead.is_empty()
+    }
+
+    /// Its next row, once `beside` is done too, or what went wrong with
+    /// `beside`.
+    ///
+    /// The input reads for the rows after the next one, and only while it is
+    /// polled. So while `beside` waits it is polled on, and the rows that
+    /// come of it are held: left at its next row, a read it had begun, whose
+    /// answer says what to fetch, would wait for `beside`, a round trip. As
+    /// many are held as were asked for, so that a reader of a few rows has
+    /// little read for it, and [`PROBE_LOOKAHEAD`] at most.
+    async fn next_beside<K, T>(
+        &mut self,
+        key_of: &K,
+        beside: impl Future<Output = Result<T, EvaluationError>>,
+    ) -> Result<Option<Keyed<Key>>, EvaluationError>
+    where
+        K: Fn(&Match) -> Option<Key>,
+    {
+        self.asked += 1;
+        let most = self.asked.min(PROBE_LOOKAHEAD);
+        let mut beside = pin!(beside);
+        let mut waits = true;
+        poll_fn(|context| {
+            if waits && let Poll::Ready(done) = beside.as_mut().poll(context) {
+                done?;
+                waits = false;
+            }
+            let most = if waits { most } else { 1 };
+            match self.poll_ahead(context, key_of, most) && !waits {
+                true => Poll::Ready(Ok::<_, EvaluationError>(())),
+                false => Poll::Pending,
+            }
+        })
+        .await?;
+        Ok(self.ahead.pop_front())
+    }
+}
+
 /// `rows` of the key `at`, extended by each of `sides` in turn.
 fn extended_by_each<S, Key>(
     mut rows: Vec<Match>,
@@ -568,7 +656,7 @@ where
     Key: Ord + Clone + ConditionalSend + ConditionalSync + 'a,
 {
     try_stream! {
-        let mut leading = Box::pin(inputs.remove(unordered).peekable());
+        let mut leading = Leading::new(inputs.remove(unordered));
         let required = inputs.len();
         let (sides, absent): (Vec<S>, Vec<Missing>) = optional.into_iter().unzip();
         let mut held: Vec<Held<S, Key>> =
@@ -577,23 +665,16 @@ where
         // The first read of each is independent work, and over a cold
         // replica a round trip: they are made together, as is what each step
         // below needs of the ordered inputs and the row after it.
-        let (first, _) = try_join(
-            next_keyed(&mut leading, &key),
-            try_join_all(held.iter_mut().map(|input| input.read_on(&key))),
-        )
-        .await?;
-        let mut current = first;
-        while let Some((row, at)) = current {
+        let opened = try_join_all(held.iter_mut().map(|input| input.read_on(&key)));
+        let mut current = leading.next_beside(&key, opened).await?;
+        // What is wrong with a row is told after the rows before it.
+        while let Some((row, at)) = current.transpose()? {
             // An input that holds nothing has nothing to join with.
             if held[..required].iter().any(|input| input.ended && input.groups.is_empty()) {
                 break;
             }
-            let (next, read) = join(
-                next_keyed(&mut leading, &key),
-                try_join_all(held.iter_mut().map(|input| input.read_past(&key, &at))),
-            )
-            .await;
-            read?;
+            let read = try_join_all(held.iter_mut().map(|input| input.read_past(&key, &at)));
+            let next = leading.next_beside(&key, read).await?;
 
             // The inputs are combined in the order they were given in.
             let mut rows = Vec::new();
@@ -621,8 +702,7 @@ where
             for row in rows {
                 yield row;
             }
-            // What is wrong with the row after is told after this one's.
-            current = next?;
+            current = next;
         }
     }
 }
@@ -756,11 +836,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::{Missing, held_merge_join, left_merge_join, merge_join, multi_merge_join};
+    use crate::error::EvaluationError;
     use crate::selection::{Match, Selection};
     use crate::types::Any;
     use crate::{Term, Value};
-    use futures_util::stream;
-    use futures_util::{StreamExt, TryStreamExt};
+    use futures::channel::oneshot;
+    use futures_util::{StreamExt, TryStreamExt, poll, stream};
     use std::iter;
     use std::pin::Pin;
     use std::sync::Arc;
@@ -1525,6 +1606,91 @@ mod tests {
         }
         assert!(joined.next().await.is_none());
         assert_eq!(normalize_keys(answered), [0, 0, 2, 2, 30, 30]);
+    }
+
+    /// While an ordered input waits for the network, a read that the unordered
+    /// one began for its later rows goes on, and what its answer asks for is
+    /// asked for beside the wait and not after it.
+    #[dialog_common::test]
+    async fn it_reads_on_in_the_unordered_input_while_another_waits() {
+        let (stored, held) = oneshot::channel::<()>();
+        let (answers, answered) = oneshot::channel::<()>();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let asks = asked.clone();
+        let leading = crate::try_stream! {
+            // Its first rows are at hand, and those after them are read in
+            // the store, whose answer says what is to be fetched.
+            for at in 0..4 {
+                yield row(at, "l", at);
+            }
+            held.await.expect("the store answers");
+            asks.fetch_add(1, Ordering::Relaxed);
+            yield row(4, "l", 4);
+        };
+        let other = crate::try_stream! {
+            for at in 0..3 {
+                yield row(at, "r", at);
+            }
+            answered.await.expect("the network answers");
+            for at in 3..5 {
+                yield row(at, "r", at);
+            }
+        };
+        let inputs: Vec<Pin<Box<dyn Selection>>> = vec![Box::pin(leading), Box::pin(other)];
+        let mut joined = Box::pin(held_merge_join(inputs, 0, Vec::new(), key));
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            rows.push(joined.next().await.expect("a row").unwrap());
+        }
+        assert!(poll!(joined.next()).is_pending(), "the other input waits");
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        stored.send(()).expect("the store is read");
+        assert!(poll!(joined.next()).is_pending(), "it waits still");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "asked for beside the wait"
+        );
+        answers.send(()).expect("the network is waited for");
+        while let Some(row) = joined.next().await {
+            rows.push(row.unwrap());
+        }
+        assert_eq!(normalize_keys(rows), [0, 1, 2, 3, 4]);
+    }
+
+    /// What goes wrong in a row that was read while another input waited is
+    /// told after the rows before it.
+    #[dialog_common::test]
+    async fn it_tells_an_error_read_ahead_after_the_rows_before_it() {
+        let (answers, answered) = oneshot::channel::<()>();
+        let leading = stream::iter((0..4).map(|at| Ok(row(at, "l", at))))
+            .chain(stream::iter([Err(EvaluationError::Store("broken".into()))]));
+        let other = crate::try_stream! {
+            for at in 0..3 {
+                yield row(at, "r", at);
+            }
+            answered.await.expect("the network answers");
+            for at in 3..5 {
+                yield row(at, "r", at);
+            }
+        };
+        let inputs: Vec<Pin<Box<dyn Selection>>> = vec![Box::pin(leading), Box::pin(other)];
+        let mut joined = Box::pin(held_merge_join(inputs, 0, Vec::new(), key));
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            rows.push(joined.next().await.expect("a row").unwrap());
+        }
+        assert!(poll!(joined.next()).is_pending(), "the other input waits");
+        answers.send(()).expect("the network is waited for");
+        for _ in 2..4 {
+            rows.push(joined.next().await.expect("a row").unwrap());
+        }
+        assert_eq!(normalize_keys(rows), [0, 1, 2, 3]);
+        assert!(matches!(
+            joined.next().await,
+            Some(Err(EvaluationError::Store(_)))
+        ));
+        assert!(joined.next().await.is_none());
     }
 
     /// With optional sides, over random shapes, each row of what the inputs

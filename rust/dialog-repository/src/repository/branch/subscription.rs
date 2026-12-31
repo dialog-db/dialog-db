@@ -81,10 +81,12 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::{Manifest, nodes};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
-use std::mem::take;
+use std::mem::{replace, take};
 use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::held_nowhere::Listed;
@@ -135,7 +137,11 @@ use crate::{
 
 mod kept;
 use kept::Kept;
+mod pace;
+mod passed;
 mod walked;
+use pace::{Costs, Meter, Way};
+use passed::Passed;
 pub(crate) use walked::Walked;
 
 /// How many touched entities a maintained poll re-derives at once.
@@ -225,9 +231,9 @@ pub struct Demand {
     metadata: Arc<Mutex<BTreeSet<Entity>>>,
     /// The rows that the fact scans of this cover's subscription gave to its
     /// evaluations so far, whichever cover recorded them, when the
-    /// subscription counts them ([`Subscription::counting`]). A
-    /// subscription that does not count wraps no scan.
-    rows: Option<Arc<AtomicUsize>>,
+    /// subscription counts them, and the limit it may set them. A cover of
+    /// something other than a subscription counts none.
+    meter: Option<Arc<Meter>>,
 }
 
 /// The overlay-injected attributes whose values change whenever the
@@ -327,27 +333,26 @@ impl Demand {
     #[cfg(test)]
     pub(crate) fn counting_into(rows: Arc<AtomicUsize>) -> Self {
         Self {
-            rows: Some(rows),
+            meter: Some(Arc::new(Meter::new(rows))),
             ..Self::default()
         }
     }
 
-    /// The count of rows this cover's reads add to, when its subscription
-    /// counts them.
-    pub(crate) fn counter(&self) -> Option<&Arc<AtomicUsize>> {
-        self.rows.as_ref()
+    /// What counts the rows this cover's reads give, when they are counted.
+    ///
+    /// A scan the meter counts gives nothing more once the limit is reached,
+    /// and wakes nobody. It is for work driven by [`Meter::run`], which drops
+    /// it then; awaited any other way it would never end.
+    pub(crate) fn meter(&self) -> Option<&Arc<Meter>> {
+        self.meter.as_ref().filter(|meter| meter.counts())
     }
 
-    /// The rows that a fact scan gave so far, when this cover counts them.
-    pub(crate) fn rows_read(&self) -> Option<usize> {
-        self.rows.as_ref().map(|rows| rows.load(Ordering::Relaxed))
-    }
-
-    /// Takes the count of rows from `earlier`, the cover that this one
-    /// replaces, so that the count goes on across evaluations.
-    fn counting_on(mut self, earlier: &Demand) -> Self {
-        self.rows = earlier.rows.clone();
-        self
+    /// An empty cover whose reads `meter` counts.
+    fn metered(meter: &Arc<Meter>) -> Self {
+        Self {
+            meter: Some(meter.clone()),
+            ..Self::default()
+        }
     }
 
     /// A cover of a read through a stack, if `layered`: one that keeps the
@@ -678,6 +683,8 @@ pub struct Subscription<Q: Application> {
     generation: u64,
     /// The demand cover recorded during the last evaluation.
     demand: Demand,
+    /// What was read before that, and is fetched still.
+    passed: Passed,
     /// The last evaluation's full result, retained to compute the
     /// next delta, indexed by the entity each row is about.
     results: Kept<Q::Conclusion>,
@@ -706,6 +713,16 @@ pub struct Subscription<Q: Application> {
     /// evaluation begins a new one, so a rule left out that is gone since
     /// is no longer said.
     report: Report,
+    /// How many blocks the env had fetched when the last poll that found
+    /// something changed began.
+    began: u64,
+    /// Counts the rows the evaluations read, across covers.
+    meter: Arc<Meter>,
+    /// Whether the count is told ([`counting`](Self::counting)).
+    counting: bool,
+    /// What each way to answer a change that touches every row read when
+    /// it was last taken.
+    costs: Costs,
     /// The rows the retained results miss for a value past a limit.
     missing: Missing,
 }
@@ -751,6 +768,7 @@ impl<Q: Application> Subscription<Q> {
     /// A standing query over `branch`, read through `stack` when there
     /// is one.
     fn over(branch: impl Into<Arc<Branch>>, stack: Option<Stack>, query: Q) -> Self {
+        let meter = Arc::new(Meter::new(Arc::default()));
         Subscription {
             branch: branch.into(),
             query,
@@ -765,7 +783,8 @@ impl<Q: Application> Subscription<Q> {
             believed: false,
             misled: false,
             generation: 0,
-            demand: Demand::new(),
+            demand: Demand::metered(&meter),
+            passed: Passed::default(),
             results: Kept::default(),
             fixpoint: Arc::default(),
             initialized: false,
@@ -776,6 +795,10 @@ impl<Q: Application> Subscription<Q> {
             relaid: false,
             lacking: Arc::default(),
             report: Report::default(),
+            meter,
+            began: 0,
+            counting: false,
+            costs: Costs::default(),
             missing: Missing::default(),
         }
     }
@@ -1392,10 +1415,9 @@ where
     }
 
     /// This subscription, counting the rows that its evaluations read from
-    /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
-    /// that does not count pays nothing for it.
+    /// each fact scan, for [`rows_read`](Self::rows_read).
     pub fn counting(mut self) -> Self {
-        self.demand.rows = Some(Arc::new(AtomicUsize::new(0)));
+        self.counting = true;
         self
     }
 
@@ -1404,7 +1426,7 @@ where
     /// A host can compare it across two polls, to measure what one
     /// evaluation costs. `None` for a subscription that does not count.
     pub fn rows_read(&self) -> Option<usize> {
-        self.demand.rows_read()
+        self.counting.then(|| self.meter.read())
     }
 
     /// Full evaluations performed so far (the first poll plus every
@@ -1419,6 +1441,15 @@ where
     /// whole query.
     pub fn maintenances(&self) -> usize {
         self.maintenances
+    }
+
+    /// Answer the next change that touches every row by the join first, or
+    /// with `whole` by the whole evaluation, and turn to the other where it
+    /// reads more than `most` rows.
+    #[cfg(test)]
+    pub(crate) fn answer_first(&mut self, whole: bool, most: usize) {
+        let way = if whole { Way::Whole } else { Way::Join };
+        self.costs = Costs::beginning_with(way, most, self.results.entities());
     }
 
     /// How many kept rows the comparisons of re-derived entities and
@@ -1504,6 +1535,7 @@ where
         // meanwhile and declares nothing is the next poll's to find, and so
         // is what is written into a memory line: a poll that waited for the
         // head to rest would last as long as its writer.
+        let mut told = false;
         let (current, generation, session, memories) = loop {
             // The head and the lines as they stand together: a write into
             // the branch and a layer is in both or in neither. Taken in
@@ -1518,6 +1550,18 @@ where
                     .iter()
                     .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
                     .collect();
+            }
+            // Taken where the poll first finds something changed: one that
+            // finds nothing asks the env for nothing. What `resolve` fetched
+            // before the head moved under it is not counted.
+            let sequences = memories.iter().map(|(_, memory)| memory.sequence());
+            if !told
+                && (current != self.revision
+                    || session.sequence() != self.overlay_sequence
+                    || sequences.ne(self.memory_sequences.iter().copied()))
+            {
+                self.began = Provider::<Speculation>::execute(env, ()).await.fetched();
+                told = true;
             }
             if let Some(generation) = self.resolve(env, current.as_ref()).await? {
                 break (current, generation, session, memories);
@@ -1631,12 +1675,18 @@ where
                         let reading = self
                             .reading(env, current.as_ref(), &session, &memories)
                             .await?;
-                        let maintained =
-                            self.maintain(env, &reading, &subjects, &asserted, &retracted);
-                        if let Some(delta) = maintained.await? {
-                            self.maintenances += 1;
+                        let whole = self.recomputes;
+                        let answered = self
+                            .answer(env, &reading, &subjects, &asserted, &retracted)
+                            .await?;
+                        if let Some(delta) = answered {
                             self.lacking = lacking;
-                            self.stand(stand);
+                            match (stand, self.recomputes > whole) {
+                                // It read the layers' rules where they stand,
+                                // so nothing is believed of them.
+                                (Some(stand), true) => self.noted = stand.noted,
+                                (stand, _) => self.stand(stand),
+                            }
                             self.revision = current;
                             self.overlay_sequence = sequence;
                             self.memory_sequences = sequences;
@@ -1659,38 +1709,9 @@ where
         let reading = self
             .reading(env, current.as_ref(), &session, &memories)
             .await?;
-        let placed = placed(&reading.durables);
         let noted = self.noted(env, current.as_ref()).await?;
-        let demand = Demand::new()
-            .layered(self.stack.is_some())
-            .counting_on(&self.demand);
-        // A full evaluation says afresh what it leaves out. One that fails, or
-        // is dropped before it ends, leaves the rows as they were, and so what
-        // is said of them: the next poll finds by it that a layer reads since.
-        let report = Report::default();
-        let fixpoint = Continuation::new(self.fixpoint.clone());
-        let (results, missing) = self
-            .evaluate(
-                env,
-                &reading,
-                &demand,
-                &self.query,
-                &report,
-                fixpoint.clone(),
-            )
-            .await?;
-        report.miss(&missing);
-        self.recomputes += 1;
-
-        let delta = self.results.replace(results);
-        fixpoint.settle();
-        self.report = report;
-        self.missing = missing;
-        self.demand = demand;
-        self.placed = placed;
+        let delta = self.recompute(env, &reading, None).await?;
         self.noted = noted;
-        self.believed = false;
-        self.misled = false;
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
@@ -1698,7 +1719,204 @@ where
         self.lacking = lacking;
         self.initialized = true;
         self.relaid = false;
+        Ok(delta)
+    }
+
+    /// Evaluate the query whole and keep what it answers, reading at most
+    /// `most` rows where a limit is given. `None`, with everything kept as
+    /// it was, when it came to the limit.
+    async fn recompute<'a, Env>(
+        &'a mut self,
+        env: &'a Env,
+        reading: &Reading<'_>,
+        most: Option<usize>,
+    ) -> Result<Option<Delta<Q::Conclusion>>, EvaluationError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let placed = placed(&reading.durables);
+        let demand = Demand::metered(&self.meter).layered(self.stack.is_some());
+        // A full evaluation says afresh what it leaves out. One that fails, is
+        // stopped, or is dropped before it ends, leaves the rows as they were,
+        // and so what is said of them: the next poll finds by it that a layer
+        // reads since.
+        let report = Report::default();
+        // One that is stopped does not settle, so no table is held ahead of
+        // the rows.
+        let fixpoint = Continuation::new(self.fixpoint.clone());
+        let start = self.meter.read();
+        self.meter.watch();
+        match most {
+            Some(most) => self.meter.stop_after(most),
+            None => self.meter.free(),
+        }
+        let results = self
+            .meter
+            .run(self.evaluate(
+                env,
+                reading,
+                &demand,
+                &self.query,
+                &report,
+                fixpoint.clone(),
+            ))
+            .await;
+        let Some(results) = results else {
+            return Ok(None);
+        };
+        let (results, missing) = results?;
+        report.miss(&missing);
+        self.recomputes += 1;
+        let rows = self.meter.read() - start;
+        self.costs
+            .answered(Way::Whole, rows, self.results.entities());
+        let delta = self.results.replace(results);
+        fixpoint.settle();
+        self.report = report;
+        self.missing = missing;
+        let last = replace(&mut self.demand, demand);
+        self.placed = placed;
+        self.believed = false;
+        self.misled = false;
+        // An evaluation with no limit is the first, or follows a change that
+        // can point the read at other data altogether.
+        if most.is_some() && last.manifest() == self.demand.manifest() {
+            self.passed
+                .moved(&last.snapshot().0, &self.demand.snapshot().0);
+        } else {
+            self.passed = Passed::default();
+        }
         Ok(Some(delta))
+    }
+
+    /// Answer changed facts: by deriving again the rows they touch, or,
+    /// where they touch every row, by that or a whole evaluation, whichever
+    /// is found to read less (see [`pace`]). `None` where only an
+    /// evaluation with no limit will do.
+    async fn answer<'a, Env>(
+        &'a mut self,
+        env: &'a Env,
+        reading: &Reading<'_>,
+        subjects: &BTreeSet<Entity>,
+        asserted: &[Fact],
+        retracted: &[Fact],
+    ) -> Result<Option<Delta<Q::Conclusion>>, EvaluationError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let meter = self.meter.clone();
+        let kept = self.results.entities();
+        let start = meter.read();
+        meter.free();
+        meter.watch();
+        // Told by the discovery, once it finds that every row is touched.
+        let costs = Mutex::new(self.costs.clone());
+        let begun = OnceLock::new();
+        let weigh = |facts: usize| {
+            let (way, most) =
+                *begun.get_or_init(|| costs.lock().expect("costs lock").begin(facts, kept));
+            if way == Way::Join {
+                meter.stop_after(most);
+            }
+            way == Way::Whole
+        };
+        let joined = meter
+            .run(self.maintain(env, reading, subjects, asserted, retracted, &weigh))
+            .await
+            .transpose()?;
+        self.costs = costs.into_inner().expect("costs lock");
+        let Some((mut way, mut most)) = begun.get().copied() else {
+            // Some rows are touched and not all.
+            let delta = joined.flatten();
+            self.maintenances += usize::from(delta.is_some());
+            return Ok(delta);
+        };
+        if way == Way::Join {
+            match joined {
+                Some(Some(delta)) => {
+                    self.maintenances += 1;
+                    let rows = self.meter.read() - start;
+                    self.costs.answered(Way::Join, rows, kept);
+                    return Ok(Some(delta));
+                }
+                Some(None) => return Ok(None),
+                None => {
+                    self.costs.stopped(way, most, kept);
+                    way = way.other();
+                    most = most.saturating_mul(2);
+                }
+            }
+        }
+        // Each way in turn, with twice the limit of the one before: what is
+        // read in all stays within a few times the cheaper of the two,
+        // however far off what is known of them is.
+        loop {
+            let start = self.meter.read();
+            match way {
+                Way::Whole => {
+                    if let Some(delta) = self.recompute(env, reading, Some(most)).await? {
+                        return Ok(Some(delta));
+                    }
+                }
+                Way::Join => {
+                    let meter = self.meter.clone();
+                    let weigh = |_: usize| {
+                        meter.stop_after(most);
+                        false
+                    };
+                    let joined = meter
+                        .run(self.maintain(env, reading, subjects, asserted, retracted, &weigh))
+                        .await;
+                    match joined.transpose()? {
+                        Some(Some(delta)) => {
+                            self.maintenances += 1;
+                            let rows = self.meter.read() - start;
+                            self.costs.answered(Way::Join, rows, kept);
+                            return Ok(Some(delta));
+                        }
+                        Some(None) => return Ok(None),
+                        None => {}
+                    }
+                }
+            }
+            self.costs.stopped(way, most, kept);
+            way = way.other();
+            most = most.saturating_mul(2);
+        }
     }
 
     /// Where everything this subscription reads stands now: the
@@ -2139,7 +2357,15 @@ where
         if all.is_empty() {
             return Ok(Touched::Nothing);
         }
-        let cover = [&*all];
+        // What was read before is fetched with it, for a window that comes
+        // back there. A change there is not one of this read.
+        let passed = self.passed.watched();
+        let both = [&*all, &*passed];
+        let cover = if passed.is_empty() {
+            &both[..1]
+        } else {
+            &both[..]
+        };
 
         // Read exactly as a select does: a pull replicates tree nodes
         // along changed paths but never spilled value blocks, so the first
@@ -2162,7 +2388,7 @@ where
         let previous = index_at(pinned);
         let next = index_at(target);
 
-        let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
+        let changes = previous.differentiate_covered(&next, cover, &storage, &storage);
         let mut changes = Box::pin(changes);
         let mut subjects = BTreeSet::new();
         let mut asserted = Vec::new();
@@ -2181,6 +2407,9 @@ where
             };
             if decided.contains(entry.key.as_ref()) {
                 return Ok(Touched::Decided);
+            }
+            if cover.len() > 1 && !all.contains(entry.key.as_ref()) {
+                continue;
             }
             // An entry arriving with a datum became readable; an
             // entry leaving with a datum stopped being readable.
@@ -2271,14 +2500,17 @@ where
     /// Returns `Ok(None)` when the affected set cannot be bounded —
     /// the query is not restrictable, the concept is recursive, or
     /// the delta-join discovery hit a shape it does not handle — in
-    /// which case the caller falls back to a full recompute.
-    fn maintain<'a, Env>(
+    /// which case the caller falls back to a full recompute, or `weigh`
+    /// declined the join: it is asked where the changes touch every row,
+    /// with the least facts a row is derived from.
+    fn maintain<'a, Env, Weigh>(
         &'a mut self,
         env: &'a Env,
         reading: &'a Reading<'a>,
         subjects: &'a BTreeSet<Entity>,
         asserted: &'a [Fact],
         retracted: &'a [Fact],
+        weigh: &'a Weigh,
     ) -> EvaluationFuture<'a, Option<Delta<Q::Conclusion>>>
     where
         Env: Provider<BlobRead>
@@ -2299,9 +2531,12 @@ where
             + Holds
             + ConditionalSync
             + 'static,
+        Weigh: Fn(usize) -> bool + ConditionalSync,
     {
         Box::pin(async move {
             self.demand.anchor_metadata(reading.branch.clone());
+            let queue = Provider::<Speculation>::execute(env, ()).await;
+            let began = self.began;
             // For a concept query the affected heads are discovered
             // against the resolved rule set: entity-local rules
             // contribute the changed subjects, non-local rules (assert
@@ -2326,7 +2561,8 @@ where
                 // on `QueryEnv::branches`.
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
-                    .with_demand(self.demand.clone());
+                    .with_demand(self.demand.clone())
+                    .within_poll(queue.clone(), began);
                 // A concept of one field that picks moves for an entity
                 // exactly when the relation it picks from does, so what
                 // a change touches is discovered over that relation, one
@@ -2423,12 +2659,13 @@ where
                 let view = || {
                     Some(
                         QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
-                            .with_demand(self.demand.clone()),
+                            .with_demand(self.demand.clone())
+                            .within_poll(queue.clone(), began),
                     )
                 };
-                let found = affected_entities(&read, asserted, retracted, &query_env, || {
-                    before.get_or_init(view).as_ref()
-                });
+                let before_view = || before.get_or_init(view).as_ref();
+                let found =
+                    affected_entities(&read, asserted, retracted, &query_env, before_view, weigh);
                 let Some(entities) = found.await? else {
                     return Ok(None);
                 };
@@ -2445,7 +2682,8 @@ where
                 // Named env lifetime, as for a concept above.
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
-                    .with_demand(self.demand.clone());
+                    .with_demand(self.demand.clone())
+                    .within_poll(queue.clone(), began);
                 let elected = elected_attributes_of_body(body, &query_env).await?;
                 if !self.missing.is_empty() {
                     let rules = rules_about_the_head(None, Some(body), &query_env).await?;
@@ -2457,12 +2695,13 @@ where
                 let view = || {
                     Some(
                         QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
-                            .with_demand(self.demand.clone()),
+                            .with_demand(self.demand.clone())
+                            .within_poll(queue.clone(), began),
                     )
                 };
-                let found = affected_by_body(body, &asserted, &retracted, &query_env, || {
-                    before.get_or_init(view).as_ref()
-                });
+                let before_view = || before.get_or_init(view).as_ref();
+                let found =
+                    affected_by_body(body, &asserted, &retracted, &query_env, before_view, weigh);
                 let Some(entities) = found.await? else {
                     return Ok(None);
                 };
@@ -2474,6 +2713,12 @@ where
             } else {
                 subjects.clone()
             };
+
+            // The rows are found. Where they are not all the rows kept, no
+            // other way to answer is weighed against what is read from here.
+            if !self.counting {
+                self.meter.rest();
+            }
 
             // Each touched entity is re-derived by its own goal-directed
             // evaluation, recording into the existing cover (the
@@ -2666,8 +2911,11 @@ where
             demand.anchor_metadata(reading.branch.clone());
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let mut query_env: QueryEnv<'a> =
-                reading.environment(env, report).with_demand(demand.clone());
+            let queue = Provider::<Speculation>::execute(env, ()).await;
+            let mut query_env: QueryEnv<'a> = reading
+                .environment(env, report)
+                .with_demand(demand.clone())
+                .within_poll(queue.clone(), self.began);
             // Recursive concept subscriptions retain their fixpoint
             // across polls, and `fixpoint` says how this one is carried
             // on: one with no changes builds it anew.
@@ -2678,7 +2926,6 @@ where
             // queue, so a standing query's cold poll overlaps
             // replication with evaluation exactly as a plain query
             // does (see `crate::repository::fetch`).
-            let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(query.clone().perform(&query_env));
             let rows = Driven::new(
                 results,

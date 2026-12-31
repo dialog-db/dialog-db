@@ -73,6 +73,7 @@
 //! the keys a program's rules name are finitely many.
 
 use super::exit::{Exit, Exiting, Way};
+use super::fixpoint::beside::Allowance;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::memo::Memo;
@@ -305,15 +306,16 @@ pub(crate) struct Descent<'a> {
     unsplit: bool,
     /// See [`in_part`](Self::in_part).
     partly: bool,
+    /// See [`allowed`](Self::allowed).
+    allowance: Option<Arc<Allowance>>,
 }
 
 impl<'a> Descent<'a> {
     /// This descent, or one of its own where there is none yet.
     pub(crate) fn root(self) -> Self {
         Descent {
-            shared: Some(Self::shared(self.shared)),
-            unsplit: self.unsplit,
-            partly: self.partly,
+            shared: Some(Self::shared(self.shared.clone())),
+            ..self
         }
     }
 
@@ -343,13 +345,11 @@ impl<'a> Descent<'a> {
     /// a subscription's, whose cycles are carried from poll to poll, or one of
     /// an environment that remembers nothing.
     pub(crate) fn keeping(self) -> Self {
-        let (partly, unsplit) = (self.partly, self.unsplit);
-        let shared = Self::shared(self.shared);
+        let shared = Self::shared(self.shared.clone());
         lock(&shared).settled.get_or_insert_default();
         Descent {
             shared: Some(shared),
-            unsplit,
-            partly,
+            ..self
         }
     }
 
@@ -399,6 +399,23 @@ impl<'a> Descent<'a> {
         Descent {
             partly: true,
             ..self
+        }
+    }
+
+    /// This descent, for the reads of a rule that is read beside others: the
+    /// rows they collect count in what those may hold together.
+    pub(crate) fn allowed(self, allowance: Arc<Allowance>) -> Self {
+        Descent {
+            allowance: Some(allowance),
+            ..self
+        }
+    }
+
+    /// Counts `row`, which a read of this descent goes on to hold. Does not
+    /// return where that is more than it may ([`allowed`](Self::allowed)).
+    pub(crate) async fn hold(&self, row: &Match) {
+        if let Some(allowance) = &self.allowance {
+            allowance.take(row).await;
         }
     }
 

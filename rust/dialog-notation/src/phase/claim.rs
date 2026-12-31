@@ -523,6 +523,9 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
+            (Type::Word(word), quoted) if super::is_symbol(quoted) => {
+                (word != "symbol").then(|| format!("{value} is a symbol, and no {}", self.form()))
+            }
             // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
             // where any value is.
             (_, quoted)
@@ -537,6 +540,36 @@ impl Type {
             // resolved or refused elsewhere.
             (_, Syntax::Application(..) | Syntax::Reference(_) | Syntax::Said(..)) => None,
         }
+    }
+}
+
+/// The refusal of a name in `value` that stands bare where a value does, and
+/// so is none: the first of them. `kind` is what the claim says the value is.
+pub(super) fn unquoted(kind: Option<&Type>, value: &Syntax) -> Option<Error> {
+    match value {
+        Syntax::Reference(name) if name != crate::pattern::REST => {
+            let entity = match kind {
+                Some(Type::Keyword | Type::Enum(_)) => true,
+                Some(Type::Word(word)) => word == "entity",
+                _ => false,
+            };
+            Some(match entity {
+                true => Error::Uncoloned(name.clone()),
+                false => Error::Unquoted(name.clone()),
+            })
+        }
+        Syntax::Tuple(items) => items.iter().find_map(|item| unquoted(None, item)),
+        Syntax::Map(entries) => entries.iter().find_map(|(key, value)| {
+            let kind = match kind {
+                Some(Type::Record(members)) => member(key)
+                    .and_then(|name| members.iter().find(|(known, _)| known == name))
+                    .map(|(_, field)| &field.kind),
+                Some(Type::Keyed { value, .. }) => Some(&**value),
+                _ => None,
+            };
+            unquoted(kind, value)
+        }),
+        _ => None,
     }
 }
 
@@ -2201,6 +2234,9 @@ pub struct Relations {
     /// [`derived`](Self::derived), as
     /// [`fresh_definitions`](Self::fresh_definitions) is of the definitions.
     fresh_derived: Uncompared<Vec<(usize, Derivation)>>,
+    /// What each view known by what a branch holds reads
+    /// ([`draw`](Self::draw)): what one of a document may come to read by it.
+    drawn: Uncompared<BTreeMap<String, BTreeSet<String>>>,
     /// The claims of a select's head fold the document last read
     /// declared, by name, with the fold's domain they are answered by:
     /// forgotten when the next document begins, so a session declares
@@ -2411,11 +2447,10 @@ impl Relations {
     /// are named sorted, so the refusal is the same whichever of them came
     /// first.
     ///
-    /// Of those that stand, a claim made before the document is taken back by a
-    /// line anywhere in it. One the document makes again stands after such a line
-    /// unless the line is below it, which is said of it apart; so is a claim that
-    /// one of `retracted`, the entities the document retracts, takes back above
-    /// where it is made.
+    /// Of those that stand, one made before the document is taken back by a line
+    /// in it or before it. One the document makes again is by a line in it alone,
+    /// which is said of it apart; so is one that `retracted`, the entities the
+    /// document retracts, names.
     pub(crate) fn conflicting(
         &self,
         claim: &Claim,
@@ -2907,6 +2942,47 @@ impl Relations {
         derived.view.then(|| format!(":{}", derived.name))
     }
 
+    /// Whether what derives into `from` comes to read `to`, itself or through
+    /// what derives into the relations it reads, or `from` is `to`. A relation
+    /// is read as the document being read defines it, else as its view the
+    /// branch holds is, else as those before it do.
+    pub(crate) fn reads(&self, from: &str, to: &str) -> bool {
+        let named = |read: &String| {
+            let claims = self.claims(read.trim_start_matches(':'));
+            claims.iter().map(|claim| claim.the.clone())
+        };
+        let mut open = vec![from.to_string()];
+        let mut seen = BTreeSet::new();
+        while let Some(attribute) = open.pop() {
+            if attribute == to {
+                return true;
+            }
+            let mut fresh = (self.fresh_derived.iter())
+                .filter(|(_, derivation)| derivation.attribute == attribute)
+                .peekable();
+            if !seen.insert(attribute.clone()) {
+                continue;
+            }
+            if fresh.peek().is_some() {
+                open.extend(
+                    fresh.flat_map(|(_, derivation)| derivation.reads.iter().flat_map(named)),
+                );
+            } else if let Some(reads) = self.drawn.get(&attribute) {
+                open.extend(reads.iter().cloned());
+            } else if let Some(derived) = self.derived.get(&attribute) {
+                open.extend(derived.reads.iter().flat_map(named));
+            }
+        }
+        false
+    }
+
+    /// Know `drawn`, the views a branch holds and the relations each reads,
+    /// for the document being read.
+    #[cfg(feature = "repository")]
+    pub(crate) fn draw(&mut self, drawn: BTreeMap<String, BTreeSet<String>>) {
+        self.drawn.0 = drawn;
+    }
+
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
     /// write instead leaves out a relation that is itself derived.
@@ -3170,6 +3246,12 @@ impl Relations {
         of.iter().for_each(|claim| self.leave(claim));
     }
 
+    /// Whether `claim` is held, as it is or declared again.
+    pub(crate) fn holds(&self, claim: &Claim) -> bool {
+        let known = self.claims.get(&claim.name);
+        known.is_some_and(|known| known.iter().any(|known| known.is_again(claim)))
+    }
+
     fn leave(&mut self, supplied: &Claim) {
         if let Some(claims) = self.claims.get_mut(&supplied.name) {
             Arc::make_mut(claims).retain(|claim| claim != supplied);
@@ -3337,7 +3419,15 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let several = self.claims(name).len() > 1;
+        let claims = self.claims(name);
+        let several = claims.len() > 1;
+        let kind = claims
+            .first()
+            .filter(|_| !several)
+            .map(|claim| &claim.value);
+        if let Some(error) = unquoted(kind, value) {
+            return Err((Some(2), error));
+        }
         // What is retracted is a written claim's before a view's, whichever holds
         // the value, which `fits` does not tell.
         if !(retracts && several)
