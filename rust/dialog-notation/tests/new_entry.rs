@@ -110,13 +110,10 @@ async fn it_finds_an_entry_by_its_message_in_every_layer() -> Result<()> {
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     branch
-        .transaction()
-        .assert(LayerDeclaration::new(
-            "memory:a".parse()?,
-            LayerType::Branch,
-        ))
-        .commit()
-        .publish()
+        .transact(async |transaction| {
+            let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+            Ok::<_, anyhow::Error>(transaction.assert(layer))
+        })
         .perform(&env)
         .await?;
     branch.refresh(&env).await?;
