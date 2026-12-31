@@ -98,6 +98,8 @@ stores and syncs them as data. The examples build on one another; the
   them again. Dialog does not keep the text you wrote and can't print a rule back
   ([#1512](https://github.com/dialog-db/dialog-db/issues/1512)), so keep the text
   yourself. Facts are not touched by that.
+- **The notation is not final.** Some spellings change before 0.6.0, so expect to
+  edit the text you wrote.
 - **There is no way back to 0.5.** This candidate migrates a store that 0.5.0 or
   0.5.1 wrote, and 0.5.1 then refuses the branch with `NewerFormat`. 0.5.0 does
   not make that check on its own disk, so never open a moved store with it.
