@@ -23,7 +23,9 @@ use std::sync::Arc;
 
 use dialog_corpus::tree::{APPROVED_WITH, is_answered};
 use dialog_corpus::{Entity, Relation, Value};
-use dialog_query::definition::{Definition as Defines, Lowered};
+use dialog_query::definition::{
+    Definition as Defines, Lowered, Member, Premise as Whether, The as Reads,
+};
 use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 
@@ -421,10 +423,32 @@ fn gathering<R: Whole>(
         && let Some(written) = rule.definition.take()
     {
         let whole = written.gathering(folds);
+        split(&whole)?;
         rule.rule = R::of(&whole)?;
         rule.definition = Some(whole);
     }
     Ok(())
+}
+
+/// Refuse `rule` where it still reads a fold that is stored nowhere, so that
+/// it would find nothing for good.
+fn split(rule: &Defines) -> Result<(), Error> {
+    let when = match rule {
+        Defines::Deduce(rule) => &rule.when,
+        Defines::Induce(rule) => &rule.when,
+    };
+    let folded = |premise: &Whether| {
+        matches!(premise, Whether::Fact(fact)
+            if matches!(&fact.the, Reads::Relation(the) if super::fold::is_folded(&the.to_string())))
+    };
+    match when.iter().flat_map(Member::premises).any(folded) {
+        true => Err(Error::Unsupported(
+            "what a condition names of all that others find is read in a way that no one rule \
+             says: conclude it in a rule of its own, and read what that concludes"
+                .into(),
+        )),
+        false => Ok(()),
+    }
 }
 
 /// Refuse the rule `entity` where `read`, what the body a branch would store

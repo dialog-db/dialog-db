@@ -4533,6 +4533,9 @@ fn told(
                 || parts[at].gather.is_some()
                     && matches!(&parts[at].row, Shape::Hole(of) if of == name)
         };
+        // The key comes last: rows at one key stand by what they are of, and by
+        // whose entries they are after that.
+        pending.sort_by_key(|name| order.contains(name));
         let mut identity: Vec<String> = Vec::new();
         let mut known = fixed.clone();
         loop {
@@ -4555,7 +4558,7 @@ fn told(
         for name in identity.clone() {
             let others: BTreeSet<String> = identity
                 .iter()
-                .filter(|other| **other != name)
+                .filter(|other| **other != name && !order.contains(other))
                 .chain(&fixed)
                 .cloned()
                 .collect();
@@ -4604,6 +4607,18 @@ fn rooted(
         // A row is of something too. A count is of the values alone.
         if part.gather.is_none() {
             names.extend(given[at].tells.iter().cloned());
+            // Of the entry too, where it shows no more than its key and that
+            // says which one it is.
+            let above = (0..=at).filter(|other| *other == at || above(parts, *other, at));
+            let known = above.flat_map(|other| &parts[other].holes).chain(subject);
+            let known = determined(&known.cloned().collect(), premises);
+            let held = premises.iter().filter_map(entry).filter(|(_, key)| {
+                at > 0 && !key.is_empty() && key.iter().all(|key| part.holes.contains(key))
+            });
+            names.extend(
+                held.flat_map(|(held, _)| held)
+                    .filter(|name| known.contains(name)),
+            );
         }
         if at == 0 {
             names.extend(subject.iter().cloned());

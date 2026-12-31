@@ -217,7 +217,10 @@ impl Branches<'_> {
         }
         let mut stops = self.names(&read);
         stops.extend(ends);
-        let others: Names = gathered.difference(shows).cloned().collect();
+        // What stands on the way is this one's too, though another one shows it:
+        // what is said of nothing else holds here as well.
+        let mut others: Names = gathered.difference(shows).cloned().collect();
+        others.retain(|name| !stops.contains(name));
         let of_it = {
             let start = all.iter().filter(|premise| {
                 let mut names = self.read[**premise].iter();
