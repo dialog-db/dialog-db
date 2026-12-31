@@ -880,21 +880,15 @@ What this changes for you:
 
 Why: no everyday step should take more round trips than in 0.5.1.
 
-### A command invoked again after another one is the one that holds
+### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
 
-Of several commands to one entity in a submission the last holds. That was
-not so where the entity is the one a command derives from its payload: "a",
-then "b", then "a" again left "b", since the second "a" was taken for a
-repeat of the first and dropped.
-
 What this changes for you:
 
-- `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
-  `(:n/say! "a")` derives, leaves "a", whichever way the one between writes
-  the attribute. `(:n/say! "a")` written again, or as its `assert`, with no
-  other command to its entity between is still one invocation and one step.
+- `(:n/say! "a")` written again, or as its `assert`, is one invocation and one
+  step. Another command to the entity it derives, in the same text, is refused:
+  see "the forms of one text have no order" below.
 - `(retract (?t :n/say! "x"))` and `(retract (:n/say! "x"))` are refused with
   `Error::Unsupported`, as the retract is with its entity written out: what
   retracting a command means is not decided. They were `Error::Refused` and
@@ -907,8 +901,7 @@ What this changes for you:
 
 Nothing stored or synced changes its form.
 
-Why: a repeat was told by its form alone, whatever came between, so the
-answer was the one before last with nothing said.
+Why: what a text says twice it says once.
 
 ### A new message in a long list no longer reads the whole list
 
@@ -1019,6 +1012,131 @@ Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
 - A symbol stored under a relation of entities by a forgotten colon is still
   there, and still no read of an entity finds it. `(retract (list:1
   :shop/store 'shop/corner))` takes it back.
+### Breaking: a rule writes a name with no star with one value
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+A name with no star says one value and a name with one says every value. A
+`deduce` was held to that and a rule that writes was not:
+
+```clj
+(rule (_ :c/go! {:p ?p})
+  (?p :p/tag* ?t)
+  (assert (?p :o/t ?t)))        ; stored every tag, and a read showed one
+```
+
+What this changes for you:
+
+- Such a rule is refused with `Error::SeveralWritten`, which names the star to
+  write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
+  condition gives it, directly, by a formula or by what it finds, and where the
+  command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
+  or a pick, `(?p :p/tag* (max ?t))`, is one.
+- Two constants of one entity under a plain name are refused with
+  `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
+  or in one. They were refused by the engine, in its own terms.
+- A command sent to an entity is held to the same, `(assert (?p :c/told! {:t ?t}))`:
+  of several to one entity the last alone holds. `:c/told*!` sends each.
+- What is read without a star is taken for one, also of any entity,
+  `(_ :grocery/user ?who :in :session)`, and of one found by its value.
+- A stored macro keeps the rule it writes as it was typed. One that writes such a
+  rule is refused where it is used, with the same message, until it is written
+  again.
+
+Why: the values beyond the last were left in people's data, and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A rule of this shape
+  that a replica holds, from an older build or a peer, stays in force and writes
+  what it did. It is refused only when its text is applied again.
+
+### Breaking: an `assert` that names no entity says where its fact goes
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+`(assert (:todo/add {:title "a"}))`, a command with its `!` forgotten, was stored
+for good, of an entity made of what it says, and no rule heard it.
+
+What this changes for you:
+
+- It is refused with `Error::PlaceUnsaid`, at the top level, in a rule and where a
+  macro is used, and so is `(:todo/add {:title "a"})` on its own. Write
+  `:todo/add!`, say the layer with `:in`, any layer, or write the entity.
+- `(assert (:todo/add {:title "a"} :in :memory))` stores what it did.
+- A `deduce` with no entity is as it was: it stores nothing.
+
+Why: the mistake is easy to make and nothing showed it.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A stored rule that writes
+  such a fact stays in force and writes what it did. It is refused only when its text
+  is applied again.
+
+### Breaking: the forms of one text have no order
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+The parts of a rule never had an order. The forms of a text did, for facts and for
+`uninstall`: of two values the later won, and a `retract` took back what was asserted
+above it and not what was asserted below. Now a text is taken as a rule is. What it
+retracts goes first, found as it was before the text, and what it asserts, defines
+and sends stands.
+
+What this changes for you:
+
+- `(assert F) (retract F)` leaves F, as `(retract F) (assert F)` did, and `apply`
+  gives a warning at the `retract`. To store a fact and take it back, send two texts.
+- `(retract (p:1 :p/tag* _))` takes what was there before the text, and never what
+  the text asserts, so it may stand beside an `assert` in one form too.
+- Two values of one entity under a name with no star are refused with
+  `Error::TwoWritten`, wherever in the text the two are. So are two commands that say
+  different things to one entity. The same value twice is one, a name with a star
+  keeps each, and commands that name no entity, `(:todo/add! {:title "a"})`, are
+  each sent.
+- A value under a plain name and another under the same name with its star get the
+  warning a rule that writes both gets, and read alike in either order.
+- A definition a text writes and uninstalls stands, in either order, with a warning at
+  the `uninstall`. A use of it anywhere in the text is taken. `Error::RetractedPart`
+  is gone, as an `uninstall` of one of several rules a form came to leaves them all.
+- A concept taken back in the text that declares the one in its place gives way
+  wherever the line that takes it back stands.
+- `Step::Write` is a retraction by pattern alone, and its field `retract` is gone. An
+  embedder that applies steps itself stages every retraction, and reads every
+  pattern, before anything the text writes.
+- Texts sent one after another have an order as before, and so do the calls on a
+  transaction in Rust.
+
+Why: a reader of a text should not have to know that its rules are read in no order
+and its facts from top to bottom.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A text an app applies at
+  each start has to be read once for a value it says twice.
+
+### A retraction of a part of a record says which record is there
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+A read of a record is open, `{:a "x"}` finds `{:a "x" :n 1}`, and a retraction is
+of the whole record. So `(retract (p:1 :p/any {:a "x"}))` took nothing, and the
+report said no more than that.
+
+What this changes for you:
+
+- `apply` gives a warning at the form that shows the record that holds more. It is
+  said of a relation written with no star, whose values the commit reads anyway.
+  Through a starred name the commit looks for the one fact, and nothing is said.
+- `Retraction` has a new field, `beside`: what the relation held of the entity where
+  the commit read it and the fact was not there. A `Retraction` built by hand has to
+  give it.
+
+Why: what matches is as it was. A retraction that took more than it names would lose
+data, and one that takes nothing should say why.
+
+Nothing stored changes, and no commit reads more than before.
 
 ### A page's script keeps what it set on an element until the data says otherwise
 

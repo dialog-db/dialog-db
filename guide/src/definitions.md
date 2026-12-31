@@ -48,7 +48,17 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 (assert (item:1 :grocery/tag* "dairy"))   ; dairy is added beside the others
 ```
 
-A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag.
+
+A rule that writes is held to the same. The values one rule writes are written at once, so none of them is the last, and a name with no star would show one of them and leave the others stored behind it. What is read with a star is written with a star:
+
+```clojure
+(rule (_ :grocery/copy! {:from ?from :to ?to})
+  (?from :grocery/tag* ?tag)
+  (assert (?to :grocery/tag* ?tag)))       ; :grocery/tag here is an error
+```
+
+What the command brings is one value each time, and so is what is read without a star of what it names. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 

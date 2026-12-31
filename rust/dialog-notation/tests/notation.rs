@@ -2490,7 +2490,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
              (rule (deduce (?t :todo/moving* {{:to ?to :from ?from}}))
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
-             (induce {{:when   #{{(?t :todo/moving* {{:to ?to}})}}
+             (induce {{:when   #{{(?t :todo/moving {{:to ?to}})}}
                       :assert #{{(?t :todo/list ?to)}}}})
              (induce {{:when    #{{(?t :todo/moving* {{:from ?from}})}}
                       :retract #{{(?t :todo/list ?from)}}}})

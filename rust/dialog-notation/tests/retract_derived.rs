@@ -314,33 +314,29 @@ async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
         true => ("S", "T"),
         false => ("T", "S"),
     };
-    let two = |retracted: [&str; 2]| {
-        let mut text = String::new();
-        for (word, name, [one, two]) in [
-            ("assert", "loud*", ["S", "T"]),
-            ("retract", "loud", retracted),
-        ] {
-            for loud in [one, two] {
-                text += &format!(r#"({word} (todo:6 :todo/{name} "{loud}" :in session:a)) "#);
-            }
-        }
-        text
+    let two = |word: &str, name: &str, [one, two]: [&str; 2]| {
+        [one, two]
+            .map(|loud| format!(r#"({word} (todo:6 :todo/{name} "{loud}" :in session:a))"#))
+            .join(" ")
     };
     for (text, expected) in [
-        (two([last, first]).as_str(), "++--"),
-        (two([first, last]).as_str(), "++~-"),
+        (two("assert", "loud*", ["S", "T"]).as_str(), "++"),
+        (two("retract", "loud", [last, first]).as_str(), "--"),
+        (two("assert", "loud*", ["S", "T"]).as_str(), "++"),
+        (two("retract", "loud", [first, last]).as_str(), "~-"),
         (r#"(assert (todo:1 :todo/loud "S" :in session:a))"#, "+"),
         (r#"(retract (todo:1 :todo/loud "S"))"#, "0"),
         // It reads the primary alone, and names no fact there.
         ("(retract (todo:1 :todo/loud _))", ""),
         (r#"(retract (todo:1 :todo/loud "S" :in session:a))"#, "-"),
         (r#"(retract (todo:1 :todo/loud "S" :in session:a))"#, "0"),
-        // It hides what the form before wrote beneath, and leaves what one
-        // wrote into another session layer.
+        // It finds what an earlier text wrote beneath, which it hides, and
+        // neither what its own text writes nor what is in another session layer.
         (
             r#"(assert (todo:1 :todo/loud "P")) (retract (todo:1 :todo/loud "P" :in session:a))"#,
-            "+-",
+            "+0",
         ),
+        (r#"(retract (todo:1 :todo/loud "P" :in session:c))"#, "-"),
         (
             r#"(assert (todo:1 :todo/loud "B" :in session:b))
                (retract (todo:1 :todo/loud "B" :in session:a))"#,
@@ -374,10 +370,10 @@ async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
     Ok(())
 }
 
-/// A form is told by what the forms before it left of the fact: a value
-/// another took the place of is not there, one asserted again is.
+/// A retraction is told by what its text found, whatever the text asserts and
+/// wherever: a fact there is taken once, though it stands after.
 #[dialog_common::test]
-async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
+async fn it_reads_what_the_text_found() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -386,20 +382,15 @@ async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
     did(&mut analyzer, &branch, env, CLAIMS).await?;
     for (text, expected) in [
         (
-            r#"(assert (todo:3 :todo/title "x")) (assert (todo:3 :todo/title "y"))
-               (retract (todo:3 :todo/title "x")) (retract (todo:3 :todo/title "y"))"#,
-            "++0-",
-        ),
-        (
             r#"(retract (todo:3 :todo/title "x")) (assert (todo:3 :todo/title "x"))
                (retract (todo:3 :todo/title "x"))"#,
-            "0+-",
+            "0+0",
         ),
         // `todo:1` is titled "A" by the setup.
         (
             r#"(retract (todo:1 :todo/title "A")) (assert (todo:1 :todo/title "A"))
-               (retract (todo:1 :todo/title "A")) (retract (todo:1 :todo/title "A"))"#,
-            "-+-0",
+               (retract (todo:1 :todo/title "A"))"#,
+            "-+0",
         ),
     ] {
         assert_eq!(
@@ -408,8 +399,7 @@ async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
             "{text}"
         );
     }
-    // A value the branch stored, whose place a form takes, is not there,
-    // also where a rule derives the relation.
+    // Also where a rule derives the relation.
     let rule = "(rule (deduce (?t :todo/title ?x)) (?t :todo/loud ?x))";
     for (setup, stored, new) in [("", "A", "B"), (rule, "C", "D")] {
         let held = format!(r#"{setup} (assert (todo:1 :todo/title "{stored}"))"#);
@@ -419,7 +409,7 @@ async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
         );
         assert_eq!(
             did(&mut analyzer, &branch, env, &text).await?,
-            "+0",
+            "+-",
             "{text}"
         );
     }
@@ -451,5 +441,53 @@ async fn it_says_so_of_what_a_peers_rule_derives() -> Result<()> {
     let retract = r#"(retract (todo:9 :todo/loud "P"))"#;
     assert_eq!(did(&mut fresh, &branch, env, retract).await?, "0");
     assert_eq!(loud(&mut fresh, &branch, env).await?.len(), 2);
+    Ok(())
+}
+
+/// A retraction of a part of a record takes nothing, and says which record is
+/// there. It is said of a relation of one value, whose cell the commit reads,
+/// and of no value that is another altogether.
+#[dialog_common::test]
+async fn it_says_which_record_holds_more_than_the_one_retracted() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let stored = r#"(concept :todo/any :the xyz.todo/any :as any)
+        (concept :todo/card :the xyz.todo/card :as {:a text :b (option text)})
+        (assert (todo:1 :todo/any {:a "x" :n 1}))
+        (assert (todo:1 :todo/card {:a "y" :b "z"}))"#;
+    did(&mut analyzer, &branch, &operator, stored).await?;
+    for (retract, larger) in [
+        (r#"(todo:1 :todo/any {:a "x"})"#, Some(r#"{:a "x" :n 1}"#)),
+        (
+            r#"(todo:1 :todo/card {:a "y"})"#,
+            Some(r#"{:a "y" :b "z"}"#),
+        ),
+        (r#"(todo:1 :todo/any {:a "y"})"#, None),
+        (r#"(todo:1 :todo/any {:a "x" :n 1 :m 2})"#, None),
+        (r#"(todo:1 :todo/any "x")"#, None),
+        (r#"(todo:2 :todo/any {:a "x"})"#, None),
+    ] {
+        let checked = check(&analyzer, &format!("(retract {retract})"));
+        let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+        assert_eq!(facts(&applied.report), "0", "{retract}");
+        let said: Vec<&str> = (applied.diagnostics.iter())
+            .map(|said| said.message.as_str())
+            .collect();
+        match larger {
+            Some(larger) => assert!(
+                matches!(said.as_slice(), [said]
+                    if said.starts_with("nothing is retracted") && said.contains(larger)),
+                "{retract}: {said:?}"
+            ),
+            None => assert!(said.is_empty(), "{retract}: {said:?}"),
+        }
+    }
+    // The whole of it is taken, and nothing is said.
+    let checked = check(&analyzer, r#"(retract (todo:1 :todo/any {:a "x" :n 1}))"#);
+    let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+    assert_eq!(facts(&applied.report), "-");
+    assert!(applied.diagnostics.is_empty());
     Ok(())
 }

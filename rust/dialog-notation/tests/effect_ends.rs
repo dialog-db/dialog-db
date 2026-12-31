@@ -303,7 +303,7 @@ where
         (rule (?m :g/note ?text) (assert (?m :g/queue ?text)) (retract (?m :g/note ?text)) (retract (?m :g/inbox ?text)))"#;
     let guards =
         r#"(rule (?m :g/inbox ?text) (unless (?m :g/queue ?text)) (assert (?m :g/queue ?text)))"#;
-    let twice = r#"(rule (?m :g/inbox* ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
+    let twice = r#"(rule (?m :g/inbox ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
     for (rules, left) in [(moves, 0), (steps, 0), (guards, 1), (twice, 0)] {
         let mut desk = replica(&operator, &repository, rules).await?;
         for text in ["a", "b"] {

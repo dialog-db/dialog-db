@@ -154,38 +154,32 @@ async fn it_shows_a_value_held_already_once_it_is_written_as_the_one() -> Result
     Ok(())
 }
 
-/// Two writes in one document do what they do in two: each reads what the
-/// one before it left.
+/// Two writes in one document have no order, and two documents do: in one, the
+/// plain name's value takes the place of what was shown and the starred one's
+/// is beside it; of two, each reads what the one before it left.
 #[dialog_common::test]
-async fn it_writes_through_both_names_in_one_document_as_in_two() -> Result<()> {
+async fn it_writes_through_both_names_in_one_document() -> Result<()> {
     let plain = r#"(assert (item:1 :grocery/tag "breakfast"))"#;
     let starred = r#"(assert (item:1 :grocery/tag* "vegan"))"#;
-    for (first, second, all, shown) in [
-        // breakfast takes the place of organic, and vegan is added.
-        (plain, starred, ["breakfast", "dairy", "vegan"], "vegan"),
+    let beside = (["breakfast", "dairy", "vegan"], "vegan");
+    let last = (["breakfast", "dairy", "organic"], "breakfast");
+    for (documents, (all, shown)) in [
+        (vec![format!("{plain} {starred}")], beside),
+        (vec![format!("{starred} {plain}")], beside),
+        (vec![plain.to_string(), starred.to_string()], beside),
         // vegan is added, and breakfast takes its place.
-        (
-            starred,
-            plain,
-            ["breakfast", "dairy", "organic"],
-            "breakfast",
-        ),
+        (vec![starred.to_string(), plain.to_string()], last),
     ] {
-        for documents in [
-            vec![format!("{first} {second}")],
-            vec![first.to_string(), second.to_string()],
-        ] {
-            let mut notebook = tagged().await?;
-            for document in &documents {
-                notebook.submit(document).await?;
-            }
-            assert_eq!(values(&mut notebook, ALL).await?, all, "{documents:?}");
-            assert_eq!(
-                values(&mut notebook, SHOWN).await?,
-                [shown],
-                "{documents:?}"
-            );
+        let mut notebook = tagged().await?;
+        for document in &documents {
+            notebook.submit(document).await?;
         }
+        assert_eq!(values(&mut notebook, ALL).await?, all, "{documents:?}");
+        assert_eq!(
+            values(&mut notebook, SHOWN).await?,
+            [shown],
+            "{documents:?}"
+        );
     }
     Ok(())
 }
