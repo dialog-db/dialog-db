@@ -570,6 +570,38 @@ mod devices {
         Ok(())
     }
 
+    /// A device whose rules ran on 0.5.0 and that finds the space migrated, with
+    /// nothing of its own to add, writes nothing: one that may only read has
+    /// nothing to push then, and is not kept waiting for good.
+    #[dialog_common::test]
+    async fn it_mints_nothing_where_another_migrated_all_it_holds() -> Result<()> {
+        let devices = Devices::open().await?;
+        let session = &devices.store.session;
+        let main = &devices.main;
+        main.migrate().sync(QUERIED).perform(session).await?;
+        main.refresh(session).await?;
+        let head = main.revision();
+        let late = devices.store.branch(SHARED).await?;
+        assert_eq!(late.revision(), head);
+        assert!(
+            late.needs_migration(session).await?,
+            "its own rules did not run"
+        );
+        late.set_upstream(main).perform(session).await?;
+
+        let migrated = late.migrate().sync(QUERIED).perform(session).await?;
+        assert_eq!(migrated.revision, None);
+        late.refresh(session).await?;
+        main.refresh(session).await?;
+        assert_eq!((late.revision(), main.revision()), (head.clone(), head));
+        assert!(!late.needs_migration(session).await?);
+        devices
+            .store
+            .writes(&late, "plain/note", "id:late", text("after"))
+            .await?;
+        Ok(())
+    }
+
     /// A branch with no upstream has nothing to push to, and is left as it was.
     #[dialog_common::test]
     async fn it_asks_for_an_upstream() -> Result<()> {
@@ -737,6 +769,241 @@ mod devices {
             if !right { println!("R S2 seed {seed} WRONG {x}"); }
         }
         println!("R S2 of {RUNS}: level {good}, not {unlevel}; calls that failed: {failed:?}");
+        Ok(())
+    }
+}
+
+/// Devices that share a space 0.5.0 wrote through a remote.
+#[cfg(not(target_arch = "wasm32"))]
+mod remote {
+    use super::*;
+    use dialog_capability::Subject;
+    use dialog_corpus::{Changes, Fact, Selector, Update as _, Value};
+    use dialog_credentials::{Ed25519Signer, SignerCredential};
+    use dialog_effects::MethodExt as _;
+    use dialog_effects::archive::ArchiveError;
+    use dialog_effects::storage::Location;
+    use dialog_peer::helpers::Seed;
+    use dialog_peer::{Peer, Session};
+    use dialog_remote_fs::FsAddress;
+
+    use dialog_repository::{
+        Branch, ConnectedBranch, PullError, Repository, RepositoryExt as _, SiteAddress,
+        UploadError, contact,
+    };
+    use dialog_storage::provider::storage::VolatileSpace;
+    use dialog_varsig::Principal as _;
+    use futures_util::TryStreamExt as _;
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+
+    use super::replica::unpack;
+
+    const SHARED: &[u8] =
+        include_bytes!("../src/repository/branch/transaction/fixtures/v0.5.0-shared-20.json.zst");
+
+    /// The directory the space is shared in.
+    fn shared() -> Result<TempDir> {
+        let shared = tempfile::tempdir()?;
+        unpack(SHARED, shared.path())?;
+        Ok(shared)
+    }
+
+    /// Every file under `at`, with what it holds.
+    fn files(at: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+        let mut found = BTreeMap::new();
+        for entry in fs::read_dir(at)? {
+            let path = entry?.path();
+            match path.is_dir() {
+                true => found.extend(files(&path)?),
+                false => drop(found.insert(path.clone(), fs::read(&path)?)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// What a device may do in the space.
+    enum May {
+        Write,
+        Read,
+    }
+
+    struct Device {
+        session: Peer<VolatileSpace, Session>,
+        branch: Branch,
+        tracked: ConnectedBranch,
+    }
+
+    impl Device {
+        /// A device that holds nothing of the space yet.
+        async fn join(shared: &Path, seed: u64, may: May) -> Result<Self> {
+            let keys = Seed::new(seed);
+            let (session, peer) = keys.session_with_peer().await;
+            let owner = Ed25519Signer::import(&[7; 32]).await?;
+            let owner: Repository<SignerCredential> = SignerCredential::from(owner).into();
+            let grant = match may {
+                May::Write => {
+                    let all = owner.access().claim(&owner).delegate(peer.did());
+                    all.perform(&session).await?
+                }
+                May::Read => {
+                    let reads = Subject::from(owner.did()).reader();
+                    let reads = owner.access().claim(reads).delegate(peer.did());
+                    reads.perform(&session).await?
+                }
+            };
+            peer.access().save(grant).perform(&session).await?;
+            let replica = peer
+                .space(keys.name("replica"))
+                .create()
+                .with_credential(keys.signer("replica").await?)
+                .perform(&session)
+                .await?;
+            let site = Location::at(shared.join("site").to_string_lossy().to_string());
+            let address = SiteAddress::Fs(FsAddress::new(site));
+            let host = Ed25519Signer::import(&[9; 32]).await?;
+            let named = contact(host.did()).add_address(address).name("origin");
+            named.perform(&session).await?;
+            let origin = contact("origin").connect().repository(owner.did());
+            let origin = origin.open().perform(&session).await?;
+            let branch = replica.branch("main").open().perform(&session).await?;
+            let tracked = origin.branch("main").open().perform(&session).await?;
+            branch
+                .set_upstream(tracked.clone())
+                .perform(&session)
+                .await?;
+            Ok(Self {
+                session,
+                branch,
+                tracked,
+            })
+        }
+
+        async fn sync(&self) -> Result<(), SyncError> {
+            let synced = self.branch.migrate().sync(Download::Everything);
+            let synced = synced.perform(&self.session).await;
+            self.branch.refresh(&self.session).await.expect("it reads");
+            synced.map(drop)
+        }
+
+        async fn note(&self) -> Result<Vec<Value>> {
+            let note = Selector::new()
+                .of("id:one".parse()?)
+                .the("plain/note".parse()?);
+            let facts = self.branch.claims().select(note).to_owned();
+            let facts: Vec<Fact> = facts.perform(&self.session).await?.try_collect().await?;
+            Ok(facts.into_iter().map(|fact| fact.is).collect())
+        }
+
+        async fn writes(&self, is: &str) -> Result<(), CommitError> {
+            let mut changes = Changes::new();
+            let (the, of) = ("plain/note".parse(), "id:one".parse());
+            let (the, of) = (the.expect("a relation"), of.expect("an entity"));
+            changes.associate(the, of, Value::String(is.into()), Cardinality::One);
+            let written = self.branch.transaction().assert(changes).commit().publish();
+            written.perform(&self.session).await?;
+            Ok(())
+        }
+
+        /// It reads what it held, and a save is refused.
+        async fn waits(&self) -> Result<()> {
+            assert!(self.branch.needs_migration(&self.session).await?);
+            assert_eq!(self.note().await?, [Value::String("first".into())]);
+            let refused = self.writes("second").await;
+            assert!(
+                matches!(refused, Err(CommitError::NeedsMigration(_))),
+                "{refused:?}"
+            );
+            assert_eq!(self.note().await?, [Value::String("first".into())]);
+            Ok(())
+        }
+    }
+
+    /// A space nobody shares migrates by itself: it has no upstream to ask.
+    #[dialog_common::test]
+    async fn it_migrates_a_space_without_a_remote_alone() -> Result<()> {
+        let shared = shared()?;
+        let device = Device::join(shared.path(), 1, May::Write).await?;
+        let pull = device.branch.pull(Download::Everything);
+        pull.perform(&device.session).await?;
+        let unset = device.branch.unset_upstream(device.tracked.clone());
+        unset.perform(&device.session).await?;
+        drop(shared);
+        device.waits().await?;
+        device.branch.migrate().perform(&device.session).await?;
+        device.branch.refresh(&device.session).await?;
+        assert!(!device.branch.needs_migration(&device.session).await?);
+        device.writes("second").await?;
+        assert_eq!(device.note().await?, [Value::String("second".into())]);
+        Ok(())
+    }
+
+    /// Where the remote is out of reach the call says so, and not that a
+    /// migration is due. The device reads on, and migrates once it is back.
+    #[dialog_common::test]
+    async fn it_waits_for_a_remote_out_of_reach() -> Result<()> {
+        let shared = shared()?;
+        let device = Device::join(shared.path(), 1, May::Write).await?;
+        let pull = device.branch.pull(Download::Everything);
+        pull.perform(&device.session).await?;
+        let head = device.branch.revision();
+        let (site, away) = (shared.path().join("site"), shared.path().join("away"));
+        fs::rename(&site, &away)?;
+        let refused = device.sync().await;
+        assert!(
+            matches!(
+                refused,
+                Err(SyncError::Pull(PullError::FetchRemoteBranch(_)))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(device.branch.revision(), head);
+        device.waits().await?;
+
+        if site.exists() {
+            fs::remove_dir_all(&site)?;
+        }
+        fs::rename(&away, &site)?;
+        device.sync().await?;
+        device.writes("second").await?;
+        device.sync().await?;
+        let other = Device::join(shared.path(), 2, May::Write).await?;
+        other.sync().await?;
+        assert_eq!(other.note().await?, [Value::String("second".into())]);
+        Ok(())
+    }
+
+    /// One who may only read cannot migrate the space: its push is refused,
+    /// nothing is written to the remote, and it reads on in the earlier form.
+    /// Once somebody who may write migrated the space, it takes that.
+    #[dialog_common::test]
+    async fn it_takes_the_migration_of_another_where_it_may_only_read() -> Result<()> {
+        let shared = shared()?;
+        let reader = Device::join(shared.path(), 1, May::Read).await?;
+        let before = files(shared.path())?;
+        let refused = reader.sync().await;
+        assert!(
+            matches!(
+                refused,
+                Err(SyncError::Push(PushError::Upload(
+                    UploadError::RemoteWrite(ArchiveError::Authorization(_))
+                )))
+            ),
+            "{refused:?}"
+        );
+        reader.waits().await?;
+        assert_eq!(files(shared.path())?, before, "nothing is written");
+
+        let writer = Device::join(shared.path(), 2, May::Write).await?;
+        writer.sync().await?;
+        writer.writes("second").await?;
+        writer.sync().await?;
+        reader.sync().await?;
+        assert!(!reader.branch.needs_migration(&reader.session).await?);
+        assert_eq!(reader.note().await?, [Value::String("second".into())]);
+        assert_eq!(reader.branch.revision(), writer.branch.revision());
         Ok(())
     }
 }
