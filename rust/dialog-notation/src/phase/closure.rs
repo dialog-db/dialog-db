@@ -622,7 +622,7 @@ fn clash(a: &Syntax, b: &Syntax) -> bool {
 /// Whether `a` and `b`, two numbers, are one number, whichever of
 /// natural, integer, float or decimal each was written as; `None` where
 /// either is no number.
-fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
+pub(crate) fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
     (a.data_type().is_number() && b.data_type().is_number()).then(|| a.same_number(b))
 }
 

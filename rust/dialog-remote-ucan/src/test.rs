@@ -1768,6 +1768,20 @@ mod layer {
         Fx: Effect + Clone,
         Capability<Fx>: Ability,
     {
+        addressed_to(signer, signer, capability, issued_at).await
+    }
+
+    /// The same, with the invocation addressed to `audience`.
+    async fn addressed_to<Fx>(
+        audience: &Ed25519Signer,
+        signer: &Ed25519Signer,
+        capability: &Capability<Fx>,
+        issued_at: Option<u64>,
+    ) -> String
+    where
+        Fx: Effect + Clone,
+        Capability<Fx>: Ability,
+    {
         let minted = issued(signer, capability).await;
         let arguments = minted.invocation().chain().arguments().clone();
         let command = capability
@@ -1778,7 +1792,7 @@ mod layer {
             .collect();
         let builder = InvocationBuilder::new()
             .issuer(Signer::from(signer.clone()))
-            .audience(signer)
+            .audience(audience)
             .subject(signer)
             .command(command)
             .arguments(arguments)
@@ -1801,6 +1815,44 @@ mod layer {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    /// The service answers for the subject, not as itself: an invocation
+    /// addressed to anyone else, the service's own key say, is refused
+    /// though its authority holds, and writes nothing.
+    #[dialog_common::test]
+    async fn it_refuses_an_invocation_addressed_to_another_than_its_subject() {
+        let (signer, subject) = owner().await;
+        let (service, _) = owner().await;
+        let access = Access::new(MemoryStore::default());
+        let cell = CellScope::new(subject, "local", "head");
+        let content = b"mine".to_vec();
+        let publish = cell.clone().publish(content.clone(), None);
+
+        let value = addressed_to(&service, &signer, &publish, Some(now_s())).await;
+        let answer = access
+            .handle(Request::new(Some(&value)).payload(content.clone()))
+            .await;
+        let reason = refused(answer);
+        assert!(
+            matches!(
+                &reason,
+                AuthorizeError::InvalidAudience { claimed, authorized }
+                    if *claimed == service.did() && *authorized == signer.did()
+            ),
+            "{reason:?}"
+        );
+
+        // The cell is still empty, so the same write addressed to its
+        // subject, which expects no version there, lands.
+        let value = addressed_to(&signer, &signer, &publish, Some(now_s())).await;
+        let (status, _) = performed(
+            access
+                .handle(Request::new(Some(&value)).payload(content))
+                .await,
+        )
+        .await;
+        assert_eq!(status, 200);
     }
 
     /// Every invocation the client mints says when it was issued.

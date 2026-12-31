@@ -167,6 +167,22 @@ where
     Fx::Of: dialog_capability::Constraint,
     Capability<Fx>: Ability,
 {
+    request_to(&subject.did(), subject, operator, capability, blocks).await
+}
+
+/// [`request`], with the invocation addressed to `audience`.
+async fn request_to<Fx>(
+    audience: &Did,
+    subject: &Ed25519Signer,
+    operator: &Ed25519Signer,
+    capability: &Capability<Fx>,
+    blocks: Vec<Vec<u8>>,
+) -> Vec<u8>
+where
+    Fx: dialog_capability::Effect + Clone,
+    Fx::Of: dialog_capability::Constraint,
+    Capability<Fx>: Ability,
+{
     let subject_did = subject.did();
     // `Scope::invoke`, never `Scope::from`: the former projects payload
     // fields through `Attenuate`, so a block becomes a digest and a
@@ -187,7 +203,7 @@ where
 
     let invocation = InvocationBuilder::new()
         .issuer(operator.clone())
-        .audience(&subject_did)
+        .audience(audience)
         .subject(&subject_did)
         .command(command)
         .arguments(scope.parameters.args())
@@ -317,6 +333,54 @@ async fn an_unproven_invocation_is_refused() {
             .expect("not poisoned")
             .is_empty(),
         "a refused invocation must not have stored anything"
+    );
+}
+
+/// A peer answers for the subject whose replica it holds, so an invocation
+/// addressed to anyone else is refused, the peer itself included, though
+/// its authority holds.
+#[dialog_common::test]
+async fn an_invocation_addressed_to_another_than_its_subject_is_refused() {
+    let (subject, operator) = signers().await;
+    let peer = Ed25519Signer::import(&[3u8; 32]).await.expect("peer key");
+    let bytes = b"a block".to_vec();
+    let capability = put_of(&subject, &bytes);
+    let responder = responder(Recording::default());
+
+    for audience in [peer.did(), operator.did()] {
+        let container = request_to(
+            &audience,
+            &subject,
+            &operator,
+            &capability,
+            vec![bytes.clone()],
+        )
+        .await;
+        let response = responder.answer(&container).await.without_stream();
+        let Response::Refused(Refusal::Unauthorized(reason)) = response else {
+            panic!("expected a refusal, got {response:?}");
+        };
+        assert!(
+            reason.contains(audience.as_str()) && reason.contains(subject.did().as_str()),
+            "the refusal names both parties: {reason}"
+        );
+        assert!(
+            responder
+                .store
+                .inner()
+                .blocks
+                .lock()
+                .expect("not poisoned")
+                .is_empty(),
+            "a refused invocation must not have stored anything"
+        );
+    }
+
+    let container = request(&subject, &operator, &capability, vec![bytes]).await;
+    let response = responder.answer(&container).await.without_stream();
+    assert!(
+        matches!(response, Response::Performed(_)),
+        "the same invocation addressed to its subject runs, got {response:?}"
     );
 }
 
