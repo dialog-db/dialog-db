@@ -285,7 +285,7 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises
             super::answer::head(tree).is_some(),
         ))),
         WHILE | "deduce" | "induce"
-            if matches!(operand.items.first(), Some(Syntax::Map(_)))
+            if matches!(operand.items.first(), Some(head @ Syntax::Map(_)) if !crate::select::is_set(head))
                 || operand.terms.contains_key("when") =>
         {
             Some(Premises::When)

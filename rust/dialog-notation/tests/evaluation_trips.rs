@@ -243,6 +243,8 @@ enum Claims {
     All,
     /// All of them, and beside them a [`TREE`] of [`NODES`] entities.
     AndTree,
+    /// All of them, and beside them the [`CARD`].
+    AndCard,
 }
 
 /// What two rules conclude of who is whose parent: the ancestors of an entity,
@@ -253,6 +255,11 @@ const TREE: &str = "(concept :g/parent :the app.g/parent :as entity)
     (rule (deduce (?a :g/anc* ?b)) (?a :g/parent ?b))
     (rule (deduce (?a :g/anc* ?c)) (?a :g/parent ?b) (?b :g/anc* ?c))
     (rule (deduce (?t :g/size (count ?x))) (?x :g/parent ?t))\n";
+
+/// A record that a rule puts together from a fact of its subject.
+const CARD: &str = "(concept :g/title :the app.g/title :as text)
+    (concept :g/card :the app.g/card :as {:title text})
+    (rule (deduce (?t :g/card {:title ?title})) (?t :g/title ?title))\n";
 
 /// How many entities the tree has, each a child of the one a quarter as far.
 const NODES: usize = 6000;
@@ -330,9 +337,12 @@ async fn device_with(
     if stored == Claims::AndTree {
         claims.push_str(TREE);
     }
+    if stored == Claims::AndCard {
+        claims.push_str(CARD);
+    }
     let mut held = match stored {
         Claims::None => String::new(),
-        Claims::All | Claims::AndTree => claims.clone(),
+        Claims::All | Claims::AndTree | Claims::AndCard => claims.clone(),
     };
     held.push_str("(assert (id:0 :k0/v \"first\"))");
     held.extend(
@@ -1913,6 +1923,39 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
     let mut said = applied.diagnostics.iter();
     assert!(
         said.any(|said| said.message.contains("(count ")),
+        "{:?}",
+        applied.diagnostics
+    );
+    Ok(())
+}
+
+/// As with [`TREE`], of a record stored whole where a rule puts it together
+/// ([`CARD`]).
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_tell_of_a_record_a_rule_puts_together() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let text = "(assert (g:17 :g/card {:title \"seven\"}))";
+    let mut wrong = Vec::new();
+    let waits = [[3, 4], [3, 4], [6, 7]];
+    for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
+        for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
+            let cost = cost_of(Claims::AndCard, Before::Nothing, text, names, layers, ahead);
+            let cost = cost.await?;
+            // Seen with `--nocapture`.
+            println!("{layers} layers, ahead {ahead}, {names:?}: {cost:?}");
+            if cost.trips != expected {
+                wrong.push((layers, ahead, names, cost.trips, expected));
+            }
+        }
+    }
+    assert_eq!(wrong, []);
+    let device = device_of(Claims::AndCard, Before::Nothing, text, 1, false).await?;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, &device.branch, text, &device.session).await?;
+    let applied = apply(&mut analyzer, &device.branch, &checked, &device.session).await?;
+    let mut said = applied.diagnostics.iter();
+    assert!(
+        said.any(|said| said.message.contains("stores a whole `:g/card`")),
         "{:?}",
         applied.diagnostics
     );

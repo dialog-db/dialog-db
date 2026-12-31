@@ -4,7 +4,9 @@
 //! concatenation, length calculation, case conversion, and basic string processing.
 
 pub use crate::Formula;
+use crate::corpus::Value;
 use crate::formula::Input;
+use crate::formula::number::{Number, Numeric};
 
 /// Concatenate formula that joins two strings
 #[derive(Debug, Clone, Formula)]
@@ -122,6 +124,92 @@ impl Like {
     }
 }
 
+/// Suffix formula: the last `length` characters of a text, or all of it
+/// when it is shorter. Registered as `text/suffix`.
+///
+/// A character is a Unicode scalar value, as [`CommonSuffixLength`] counts
+/// them. [`Length`] counts bytes, so the two agree on ASCII text alone.
+///
+/// The length is a number of any type: `2` and `2.0` keep two characters. No
+/// rows for one that counts nothing, below zero or with a fraction.
+#[derive(Debug, Clone, Formula)]
+pub struct Suffix<N: Number = Numeric> {
+    /// The text to cut
+    pub of: String,
+    /// How many characters to keep, from the end
+    pub length: N,
+    /// The last `length` characters of `of`
+    #[output]
+    pub is: String,
+}
+
+impl<N: Number> Suffix<N> {
+    /// Cut `of` to its last `length` characters
+    pub fn compute(input: SuffixInput<N>) -> Vec<Self> {
+        let Some(length) = counted(input.length.clone()) else {
+            return vec![];
+        };
+        let count = input.of.chars().count();
+        // A length past what a text can have keeps all of it.
+        let keep = usize::try_from(length).unwrap_or(usize::MAX);
+        let skip = count.saturating_sub(keep);
+        let start = input
+            .of
+            .char_indices()
+            .nth(skip)
+            .map_or(input.of.len(), |(at, _)| at);
+        vec![Suffix {
+            is: input.of[start..].to_string(),
+            of: input.of,
+            length: input.length,
+        }]
+    }
+}
+
+/// `number` as how many there are of something: `None` below zero, and where
+/// it has a fraction.
+fn counted<N: Number>(number: N) -> Option<u128> {
+    let value: Value = number.clone().into();
+    if let Value::UnsignedInt(count) = value {
+        return Some(count);
+    }
+    let whole = number.floor()?;
+    value
+        .same_number(&Value::SignedInt(whole))
+        .then(|| u128::try_from(whole).ok())?
+}
+
+/// Common suffix length formula: the number of characters at the end
+/// that two texts share. Registered as `text/common-suffix-length`.
+#[derive(Debug, Clone, Formula)]
+pub struct CommonSuffixLength {
+    /// The first text
+    pub of: String,
+    /// The second text
+    pub with: String,
+    /// The number of characters at the end of both
+    #[output]
+    pub is: u32,
+}
+
+impl CommonSuffixLength {
+    /// Count the characters that `of` and `with` share at their ends
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let shared = input
+            .of
+            .chars()
+            .rev()
+            .zip(input.with.chars().rev())
+            .take_while(|(left, right)| left == right)
+            .count();
+        vec![CommonSuffixLength {
+            of: input.of.clone(),
+            with: input.with.clone(),
+            is: u32::try_from(shared).unwrap_or(u32::MAX),
+        }]
+    }
+}
+
 /// Matches a string against a simple glob pattern.
 ///
 /// `*` matches zero or more characters, `?` matches exactly one character.
@@ -194,6 +282,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Value;
 
     use crate::formula::query::FormulaQuery;
     use crate::{Parameters, Query, Term, selection::Match};
@@ -330,6 +419,78 @@ mod tests {
                 .and_then(|v| u32::try_from(v).ok()),
             Some(0)
         );
+    }
+
+    /// Each row `formula` gives for `inputs`, as the value of its `is`.
+    fn is_of(name: &str, inputs: &[(&str, Value)]) -> Vec<Value> {
+        let mut terms = Parameters::new();
+        for (cell, value) in inputs {
+            terms.insert(cell.to_string(), Term::Constant(value.clone()));
+        }
+        terms.insert("is".to_string(), Term::var("is"));
+        let formula = FormulaQuery::named(name, terms)
+            .expect("the formula is registered")
+            .expect("its cells fit");
+        let rows = formula.compute(Match::new()).expect("the formula runs");
+        rows.iter()
+            .map(|row| row.lookup(&Term::var("is")).unwrap().content().unwrap())
+            .collect()
+    }
+
+    fn text(value: &str) -> Value {
+        Value::String(value.to_string())
+    }
+
+    /// A suffix is cut by characters, not bytes, and one as long as the text
+    /// or longer is the text, whatever number the length is.
+    #[dialog_common::test]
+    fn it_cuts_a_suffix() {
+        let cases: &[(&str, u128, &str)] = &[
+            ("did:key:z6Mkabc\u{E9}", 4, "abc\u{E9}"),
+            ("\u{E9}\u{1F600}b", 2, "\u{1F600}b"),
+            ("abc", 0, ""),
+            ("", 3, ""),
+            ("abc", 3, "abc"),
+            ("abc", 4, "abc"),
+            ("abc", u128::MAX, "abc"),
+        ];
+        for (of, length, is) in cases {
+            assert_eq!(
+                is_of(
+                    "text/suffix",
+                    &[("of", text(of)), ("length", Value::UnsignedInt(*length))]
+                ),
+                [text(is)],
+                "{of:?} {length}"
+            );
+        }
+    }
+
+    /// A common suffix is counted in the characters a suffix is cut by.
+    #[dialog_common::test]
+    fn it_counts_a_common_suffix() {
+        let cases: &[(&str, &str, u128)] = &[
+            ("x2doK", "y2doK", 4),
+            ("abc", "abd", 0),
+            ("", "abc", 0),
+            ("abc", "abc", 3),
+            ("bc", "abc", 2),
+            ("a\u{E9}\u{1F600}", "b\u{E9}\u{1F600}", 2),
+            // One last byte in common, and no character.
+            ("\u{E9}", "\u{129}", 0),
+        ];
+        for (of, with, is) in cases {
+            for (of, with) in [(of, with), (with, of)] {
+                assert_eq!(
+                    is_of(
+                        "text/common-suffix-length",
+                        &[("of", text(of)), ("with", text(with))]
+                    ),
+                    [Value::UnsignedInt(*is)],
+                    "{of:?} {with:?}"
+                );
+            }
+        }
     }
 
     #[dialog_common::test]

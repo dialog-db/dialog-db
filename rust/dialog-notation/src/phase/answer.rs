@@ -678,6 +678,10 @@ fn columns(head: &Syntax) -> Vec<String> {
 /// read back crossed, and equal rows are one. Where `apart`, as a query
 /// asked with no rule takes them, each variable is a field instead.
 ///
+/// A row is of a thing it shows, where a premise reads one ([`shows`]). A
+/// change of one thing then moves the rows of that thing alone, and a select
+/// kept live does not read the others again.
+///
 /// `None` where `tree` has no head.
 pub(crate) fn row(tree: &Syntax, apart: bool) -> Option<Syntax> {
     let (head, premises) = head(tree)?;
@@ -698,13 +702,31 @@ pub(crate) fn row(tree: &Syntax, apart: bool) -> Option<Syntax> {
             [(ROW_FIELD.to_string(), Syntax::Map(members.collect()))].into()
         }
     };
+    let subject = shows(head, premises, &missing).filter(|_| !apart);
     Some(Syntax::Application(
         Box::new(Syntax::Reference(crate::select::ROW.into())),
         Parameters {
-            items: vec![own("answer")],
+            items: vec![subject.unwrap_or_else(|| own("answer"))],
             terms,
         },
     ))
+}
+
+/// The first variable of `head` that a fact of `premises` reads as its subject,
+/// and so is an entity wherever they hold.
+fn shows(head: &Syntax, premises: &[Syntax], missing: &BTreeSet<String>) -> Option<Syntax> {
+    let subject = |premise: &Syntax| match fact_parts(premise)?.0 {
+        Some(Syntax::Variable(name)) => Some(name.clone()),
+        _ => None,
+    };
+    let held = premises
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"));
+    let subjects: Vec<String> = held.filter_map(subject).collect();
+    let mut names = named(head).into_iter();
+    names
+        .find(|name| subjects.contains(name) && !missing.contains(name))
+        .map(Syntax::Variable)
 }
 
 /// The member of a row that says it holds, whatever else may be missing.

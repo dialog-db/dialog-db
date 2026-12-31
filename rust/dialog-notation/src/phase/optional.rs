@@ -495,7 +495,7 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
 }
 
 /// The member of a record that holds a page.
-const PAGE: &str = "html";
+pub(super) const PAGE: &str = "html";
 
 /// The refusal of the list `written` of `items`, for its first part that is a
 /// plain variable that may be missing.

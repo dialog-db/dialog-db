@@ -80,6 +80,10 @@ pub async fn check_written<E: Reader>(
     env: &E,
 ) -> Result<Checked, Error> {
     let mut parsed = parse_document(text);
+    let marked = compiler::marked(&parsed);
+    if !marked.is_empty() {
+        return Ok(compiler::refused_marks(analyzer, parsed, marked));
+    }
     let taken = crate::rule::take(&mut parsed);
     let Some(mut checked) = check_beside(analyzer, parsed, env).await? else {
         return Ok(compiler::check(analyzer, text));
@@ -270,6 +274,10 @@ pub async fn check<'a, E: Reader>(
     env: &E,
 ) -> Result<Checked, Error> {
     let (stored, parsed) = (stored.into(), parse_document(text));
+    let marked = compiler::marked(&parsed);
+    if !marked.is_empty() {
+        return Ok(compiler::refused_marks(analyzer, parsed, marked));
+    }
     check_drawn(analyzer, stored, parsed, env, By::Whole).await
 }
 
@@ -321,28 +329,7 @@ async fn check_drawn<E: Reader>(
     by: By,
 ) -> Result<Checked, Error> {
     let taken = crate::rule::take(&mut parsed);
-    // The refusals of a rule of several conclusions, which is refused with any
-    // of them, and its forms: they are read again as if it was not written.
-    let mut said: Vec<Diagnostic> = Vec::new();
-    let mut gone: BTreeSet<usize> = BTreeSet::new();
-    let mut checked = loop {
-        let mut checked = check_taken(analyzer, from_branch, parsed.clone(), env, by).await?;
-        checked.leave_out(&gone);
-        let refused = checked.refused_forms();
-        let beside = taken.beside(&refused);
-        if by == By::Whole || beside.is_empty() {
-            break checked;
-        }
-        let of = beside.iter().map(|at| taken.form(*at)).collect();
-        let of = taken.of(&of);
-        let theirs = |said: &Diagnostic| refused_at(said).is_some_and(|at| of.contains(&at));
-        said.extend(checked.diagnostics.into_iter().filter(theirs));
-        for at in &of {
-            parsed.trees[*at] = Syntax::Blank;
-        }
-        gone.extend(of);
-    };
-    checked.diagnostics.extend(said);
+    let mut checked = check_taken(analyzer, from_branch, parsed, env, by).await?;
     checked.of_text(taken);
     Ok(checked)
 }
@@ -502,8 +489,20 @@ pub async fn check_forms<'a, E: Reader>(
     text: &str,
     env: &E,
 ) -> Result<Checked, Error> {
-    let (stored, parsed) = (stored.into(), parse_document(text));
-    check_drawn(analyzer, stored, parsed, env, By::Form).await
+    let (stored, mut parsed) = (stored.into(), parse_document(text));
+    let marked = compiler::marked(&parsed);
+    let gone: BTreeSet<usize> = marked.iter().map(|(at, _)| *at).collect();
+    // The others are read as if these were not written.
+    for at in &gone {
+        parsed.trees[*at] = Syntax::Blank;
+    }
+    let mut checked = check_drawn(analyzer, stored, parsed, env, By::Form).await?;
+    let left_out = |said: &Diagnostic| matches!(said.path.first(), Some(Segment::Item(at)) if gone.contains(at));
+    checked.diagnostics.retain(|said| !left_out(said));
+    for (at, said) in marked {
+        checked.say(said, at);
+    }
+    Ok(checked)
 }
 
 async fn check_by_form<E: Reader>(

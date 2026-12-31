@@ -416,11 +416,18 @@ const KEYED: &str = "
     (concept :o/open :the fit.o/open :as {:key any :value text})
     (concept :o/top :the fit.o/top :as keyword)
     (concept :o/words :the fit.o/words :as text)
-    (concept :o/count :the fit.o/count :as natural)";
+    (concept :o/count :the fit.o/count :as natural)
+    (concept :k/size :the fit.k/size :as natural)
+    (concept :k/part :the fit.k/part :as float)
+    (concept :o/small :the fit.o/small :as natural8)
+    (concept :o/whole :the fit.o/whole :as integer)
+    (concept :o/part :the fit.o/part :as float)
+    (concept :o/sum :the fit.o/sum :as {:least integer :size natural})";
 
 const ENTRIES: &str = "(assert (t:1 :k/entry* {:p \"a\"})) (assert (t:1 :k/entry* {:p \"c\"}))
     (assert (t:1 :k/named* {\"p\" \"a\"})) (assert (t:1 :k/named* {\"p\" \"c\"}))
-    (assert (t:1 :k/number 3)) (assert (t:1 :k/word :p))
+    (assert (t:1 :k/number 3)) (assert (t:1 :k/word :p)) (assert (t:1 :k/size 300))
+    (assert (t:1 :k/part* 2.9)) (assert (t:1 :k/part* -2.9))
     (assert (t:1 :k/text* \"a\")) (assert (t:1 :k/text* \"c\"))";
 
 /// A rule of which nothing picked fits its claim is refused as the same rule
@@ -510,8 +517,8 @@ async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
 
 /// What fits, or may, is taken and concluded: a key written as text or as
 /// `any`, of a collection that declares its keys `keyword` too, with a pick and
-/// with none, a keyword read as one, and a number read as another type of
-/// number.
+/// with none, a keyword read as one, and a number read as a type its claim
+/// holds.
 #[dialog_common::test]
 async fn it_takes_a_pick_of_what_fits() -> Result<()> {
     for (rule, relation, concluded) in [
@@ -541,9 +548,24 @@ async fn it_takes_a_pick_of_what_fits() -> Result<()> {
             "{:key :p :value \"c\"}",
         ),
         (
-            "(rule (deduce (?x :o/count (max ?n))) (?x :k/number* ?n))",
-            ":o/count",
+            "(rule (deduce (?x :o/whole (max ?n))) (?x :k/size* ?n))",
+            ":o/whole",
+            "300",
+        ),
+        (
+            "(rule (deduce (?x :o/part (min ?n))) (?x :k/part* ?n))",
+            ":o/part",
+            "-2.9",
+        ),
+        (
+            "(rule (deduce (?x :o/whole (max ?n))) (?x :k/part* ?p) (?p math-round ?n))",
+            ":o/whole",
             "3",
+        ),
+        (
+            "(rule (deduce (?x :o/sum {:least (min ?n) :size ?s})) (?x :k/number* ?n) (?x :k/size ?s))",
+            ":o/sum",
+            "{:least 3 :size 300}",
         ),
     ] {
         let mut book = Notebook::open().await?;
@@ -567,6 +589,65 @@ async fn it_looks_an_entry_up_by_a_keyword() -> Result<()> {
         let select = format!("(select [?k ?v] (t:1 :k/entry* {{?k ?v}}) {premises})");
         let (rows, _) = book.submit(&select).await.context(select.clone())?;
         assert_eq!(rows, ["[:q \"d\"]"], "{select}");
+    }
+    Ok(())
+}
+
+/// A number of a type the claim does not hold is refused where it is picked, by
+/// a `max` or a `min`, alone, by another value or in a record, as where it is
+/// not: the same variable, types and words. Each was taken, and concluded
+/// another number than the one it picked, 2 of 2.9 and -3 of -2.9 (#2758).
+#[dialog_common::test]
+async fn it_refuses_a_picked_number_as_one_not_picked() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    book.submit(KEYED).await?;
+    book.submit(ENTRIES).await?;
+    let mut refusal = async |rule: String| match book.submit(&rule).await {
+        Err(error) => match error.downcast_ref::<Error>() {
+            Some(Error::Mistyped(mistyped)) => Ok((**mistyped).clone()),
+            _ => Err(anyhow::anyhow!("{rule}: {error:#}")),
+        },
+        Ok(taken) => Err(anyhow::anyhow!("{rule} is taken: {taken:?}")),
+    };
+    for (into, read, bound, declared) in [
+        (":o/whole", ":k/part", "float", "integer"),
+        (":o/count", ":k/part", "float", "natural"),
+        (":o/count", ":k/number", "integer", "natural"),
+        (":o/small", ":k/size", "natural", "natural8"),
+        (":o/part", ":k/number", "integer", "float"),
+    ] {
+        let plain = refusal(format!("(rule (deduce (?x {into}* ?n)) (?x {read}* ?n))")).await?;
+        assert_eq!(
+            (plain.bound.as_str(), plain.declared.as_str()),
+            (bound, declared)
+        );
+        for pick in ["(max ?n)", "(min ?n)", "(max ?n :by ?s)"] {
+            let picked = refusal(format!(
+                "(rule (deduce (?x {into} {pick})) (?x {read}* ?n) (?x :k/size ?s))"
+            ))
+            .await?;
+            let said = |mistyped: &dialog_notation::Mistyped| {
+                let said = Error::Mistyped(Box::new(mistyped.clone())).to_string();
+                said.replace(&mistyped.write, "")
+            };
+            assert_eq!(picked.variable, "?n", "{pick} of {read} into {into}");
+            assert_eq!(said(&picked), said(&plain), "{pick} of {read} into {into}");
+        }
+    }
+    for (member, variable) in [
+        ("{:least (min ?n) :size ?s}", "?n"),
+        ("{:least (max ?s) :size ?n}", "?n"),
+        ("(max {:least ?n :size ?s} :by ?s)", "?n"),
+    ] {
+        let picked = refusal(format!(
+            "(rule (deduce (?x :o/sum {member})) (?x :k/part* ?n) (?x :k/size ?s))"
+        ))
+        .await?;
+        assert_eq!(picked.variable, variable, "{member}");
+        assert_eq!(picked.bound, "float", "{member}");
+    }
+    for relation in [":o/whole", ":o/count", ":o/small", ":o/part", ":o/sum"] {
+        assert_eq!(said(&mut book, relation).await?, "", "{relation}");
     }
     Ok(())
 }
@@ -624,6 +705,62 @@ async fn it_takes_such_a_rule_from_a_peer() -> Result<()> {
             .await?;
         each.submit("(assert (t:1 :k/text* \"d\"))").await?;
         assert_eq!(said(each, ":o/words").await?, "\"d\"");
+    }
+    Ok(())
+}
+
+/// The refusal is of a rule being saved. One stored before it, by this space or
+/// a peer, that picks a `float` into an `integer`, arrives by a pull and
+/// concludes what it did, the number its concept reads the pick as, and the
+/// space goes on (#2758).
+#[dialog_common::test]
+async fn it_goes_on_with_a_stored_rule_that_picks_another_number() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, KEYED);
+    analyzer.applied(&claims);
+    let checked = check(
+        &analyzer,
+        "(rule (deduce (?x :o/part (max ?n))) (?x :k/part* ?n))",
+    );
+    let body = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.encode()),
+            _ => None,
+        })
+        .context("a stored rule")?;
+    // No document writes it any more: the body of the one taken, with
+    // what the pick has to be an integer in place of a float.
+    let at = |body: &[u8], word: &[u8]| body.windows(word.len()).position(|part| part == word);
+    let fits = at(&body, b"\x64fits").context("a pick says what fits")?;
+    let kind = fits + at(&body[fits..], b"\x65float").context("a float picked")?;
+    let body = [&body[..kind], b"\x63int", &body[kind + 6..]].concat();
+    let rule = DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
+
+    let branches = Notebook::open_branches(&["main", "peer"]).await?;
+    let [mut book, mut peer]: [Notebook; 2] = branches.try_into().ok().expect("two");
+    let declared = KEYED.replace(":the fit.o/part :as float", ":the fit.o/part :as integer");
+    peer.submit(&declared).await?;
+    peer.submit(ENTRIES).await?;
+    peer.branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(&peer.operator)
+        .await?;
+    book.submit(&declared).await?;
+    book.branch
+        .pull(Download::MinimalRanges)
+        .from(&peer.branch)
+        .perform(&book.operator)
+        .await?;
+    for each in [&mut book, &mut peer] {
+        assert_eq!(said(each, ":o/part").await?, "2");
+        each.submit("(assert (t:1 :k/part* 4.5))").await?;
+        assert_eq!(said(each, ":o/part").await?, "4");
+        assert_eq!(said(each, ":k/number").await?, "3");
     }
     Ok(())
 }

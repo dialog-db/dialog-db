@@ -2804,6 +2804,12 @@ fn shape_as(
             // the claim of the record gives.
             Syntax::Application(..) if crate::phase::option(node).is_some() => {
                 let inner = crate::phase::option(node).unwrap_or(node);
+                // A constant a rule about syntax put in for a variable is
+                // there. An author's own is refused before
+                // ([`crate::phase::marked`]).
+                if crate::phase::marked::is_constant(inner) {
+                    return walk(inner, name, open);
+                }
                 // A record a query reports its row as holds a column only
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of
@@ -3069,7 +3075,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3083,6 +3089,8 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
     ("text-upper-case", &["of"]),
     ("text-lower-case", &["of"]),
     ("text-like", &["text", "pattern"]),
+    ("text-suffix", &["of", "length"]),
+    ("text-common-suffix-length", &["of", "with"]),
     ("text-from", &["value"]),
     ("boolean-and", &["left", "right"]),
     ("boolean-or", &["left", "right"]),
@@ -4958,6 +4966,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             });
             let written = match key.or(field.map(|field| &field.term)) {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                _ if variable.starts_with('?') => variable,
                 _ => format!("what the head gives `{variable}:`"),
             };
             Error::Refused(format!(

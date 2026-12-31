@@ -266,84 +266,6 @@ pub(crate) fn resolve_written_whole(
     Ok(resolved)
 }
 
-/// The rules `core` is stored as: one for each group of its conclusions that
-/// are concluded of the same body.
-///
-/// Each conclusion of a `deduce` answers what it does in a rule of its own
-/// (#2365). What a conclusion takes a value as types the body it is concluded
-/// of: a read of `any`, and with it what the body compares and joins, or the
-/// cases it may be. So where two ask unlike of one body, no one body is both,
-/// and each is a rule of its own. Those that agree stay one rule, the one they
-/// always were, and any other form is one rule.
-///
-/// A conclusion that is refused alone is a rule of its own here, so it is
-/// refused for itself and not for what stands beside it.
-pub(crate) fn apart(core: &Core, relations: &Relations, judged: Judged) -> Vec<Core> {
-    if core.kind != Kind::Deduce || core.assert.len() < 2 {
-        return vec![core.clone()];
-    }
-    let given = super::subject::given(&super::optional::present(core)).core;
-    let mut groups: Vec<(Option<Body>, Core)> = Vec::new();
-    for (written, conclusion) in core.assert.iter().zip(&given.assert) {
-        let alone = Core {
-            assert: vec![conclusion.clone()],
-            ..given.clone()
-        };
-        let body =
-            resolve_given(&alone, relations, judged)
-                .ok()
-                .map(|Resolved { primitive, .. }| {
-                    let (mut read, mut seen) = (Vec::new(), Vec::new());
-                    for premise in &primitive.when {
-                        if let Premise::Fact(fact) = premise {
-                            numbers_seen(&fact.is, &mut read);
-                        }
-                    }
-                    for fact in &primitive.assert {
-                        numbers_seen(&fact.is, &mut seen);
-                    }
-                    // What a premise reads as the type is one already.
-                    seen.retain(|number| !read.contains(number));
-                    (primitive.when, primitive.unless, seen)
-                });
-        let same = groups
-            .iter_mut()
-            .find(|(other, _)| body.is_some() && *other == body);
-        match same {
-            Some((_, group)) => group.assert.push(written.clone()),
-            None => {
-                let group = Core {
-                    assert: vec![written.clone()],
-                    ..core.clone()
-                };
-                groups.push((body, group));
-            }
-        }
-    }
-    groups.into_iter().map(|(_, group)| group).collect()
-}
-
-/// What a conclusion is concluded of: its premises, those under `unless`, and
-/// each number they meet in that it sees as a type of its own
-/// ([`typed_head`]), of which a row that is not one concludes nothing.
-type Body = (Vec<Premise>, Vec<Vec<Premise>>, Vec<Syntax>);
-
-/// The parts of `is`, what a fact holds, that see a variable as a number of a
-/// type, `(natural8 ?n)`.
-fn numbers_seen(is: &Syntax, found: &mut Vec<Syntax>) {
-    match is {
-        Syntax::Map(entries) => (entries.iter()).for_each(|(_, value)| numbers_seen(value, found)),
-        Syntax::Tuple(items) => items.iter().for_each(|item| numbers_seen(item, found)),
-        Syntax::Application(_, operand) => match (is.applies(), operand.items.as_slice()) {
-            (Some(word), [Syntax::Variable(_)]) if super::claim::number(word) => {
-                found.push(is.clone());
-            }
-            _ => (operand.items.iter()).for_each(|item| numbers_seen(item, found)),
-        },
-        _ => {}
-    }
-}
-
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Resolved, Refusals> {
     let narrowed = narrowed_records(core, relations);
@@ -470,6 +392,13 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         },
         false => Vec::new(),
     };
+    // Of a rule that writes, each fact says the type itself.
+    if core.kind == Kind::Deduce && core.assert.len() > 1 {
+        match demanded.met.typed(&demanded.always) {
+            Ok(typed) => primitive.when.extend(typed),
+            Err(error) => refused.push((Vec::new(), error)),
+        }
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -1642,11 +1571,14 @@ fn mistyped(
 /// The refusal of `write`, whose value picks one of several, `(max ?v)` or
 /// `(max {:key ?k :value ?v} :by ?v)`, where `types` binds a variable of it to
 /// what its claim holds none of: whichever is picked is dropped, so the rule
-/// would conclude nothing (#2460).
+/// would conclude nothing (#2460). A number of another type is refused as the
+/// rule with no pick refuses it: the claim reads what is picked as its own
+/// type, 2.9 as the `integer` 2, so the rule would conclude another number
+/// (#2758).
 ///
-/// Only what never fits is refused. The type is asked of the one picked
-/// ([`picking`]), so a value that may fit, a number read as another type of
-/// number or one of the cases of a listing, is concluded where it does.
+/// The type is asked of the one picked ([`picking`]), so a value that may fit,
+/// one read as `any` or one of the cases of a listing, is concluded where it
+/// does.
 fn mispicked(
     write: &str,
     value: &Syntax,
@@ -1660,11 +1592,7 @@ fn mispicked(
             return None;
         };
         let bound = super::view::unfit(&declared, types.get(name)?)?;
-        let number = |word: &str| super::claim::number(word) || word == "a number";
         let declared = declared.form().to_string();
-        if number(&bound) && number(&declared) {
-            return None;
-        }
         let misfit = crate::Mistyped {
             write: write.to_string(),
             variable: format!("?{name}"),
@@ -1867,6 +1795,25 @@ impl Met {
             self.left.borrow_mut().insert(class.clone());
             true
         })
+    }
+
+    /// The type of each number a read was left as it is stored of, as a
+    /// premise, `(natural ?n)`, and none left for a head to type. In a rule of
+    /// several facts the type is of the body, which holds for all of them or for
+    /// none.
+    fn typed(&self, always: &Asks) -> Result<Vec<Premise>, Error> {
+        let mut typed = Vec::new();
+        for class in std::mem::take(&mut *self.left.borrow_mut()) {
+            let names = self.classes.iter().filter(|(_, of)| **of == class);
+            for (name, _) in names {
+                if let Some(kind) = narrowing(name, always)? {
+                    let of = Syntax::Variable(name.clone());
+                    typed.push(Premise::Type { kind, of });
+                    break;
+                }
+            }
+        }
+        Ok(typed)
     }
 
     /// Whether a read that gives `name` was left as it is stored.

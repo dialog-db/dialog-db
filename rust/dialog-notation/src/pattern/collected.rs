@@ -35,8 +35,9 @@
 //! nothing, and what the others gave would line up with the wrong ones.
 //! A blank there says only that the key may be there.
 //!
-//! In a rule about syntax a variable under `(option …)` outside any part
-//! holds one form or nothing. What the rule concludes writes it only by the
+//! In a rule about syntax the last part of a call or of a list may be left out
+//! as a key may, `(app/log ?p (option ?note))`, and a variable under
+//! `(option …)` outside any part holds one form or nothing. What the rule concludes writes it only by the
 //! same mark, as the value of a key it asserts, `:app/nick (option ?nick)`,
 //! and the key is left out where there is nothing ([`optional`]). A variable
 //! that something that must hold names as well is always something, and is
@@ -53,7 +54,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use super::optional::Place;
-use super::{dots, optional, rest_of};
+use super::{dots, optional, optional_last, rest_of};
+use crate::primitive::QUASIQUOTE;
 use crate::syntax::Syntax;
 
 /// Why a rule's use of a variable of `... PATTERN` is refused.
@@ -187,7 +189,7 @@ pub enum CollectedError {
     /// say so.
     #[error(
         "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it as if it were \
-         always there: where the form leaves the key out there is nothing to write. Write \
+         always there: where the form leaves it out there is nothing to write. Write \
          `:{key} (option ?{name})`, which leaves `:{key}` out there"
     )]
     MayBeNothing {
@@ -206,7 +208,7 @@ pub enum CollectedError {
         "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it where nothing can \
          be left out: `(option ?{name})` stands only as the value of a key, in what is asserted, \
          as in `(assert (?p :app/name ?label :app/nick (option ?{name})))`, or in the named \
-         parts of another form, as in `(app/log ?p {{:nick (option ?{name})}})`. Write the key of the pattern without `(option …)` in a rule of its own, for the forms \
+         parts of another form, as in `(app/log ?p {{:nick (option ?{name})}})`. Write the pattern without `(option …)` in a rule of its own, for the forms \
          that have it"
     )]
     NothingLeftOut {
@@ -217,12 +219,25 @@ pub enum CollectedError {
         /// The conclusion that writes it.
         conclusion: Box<str>,
     },
+    /// A pattern of a rule about syntax marks a part that a form cannot leave
+    /// out.
+    #[error(
+        "`{option}` stands in `{within}` where a form can leave nothing out: the value of a key \
+         may be missing, `{{:key {option}}}`, and so may the last part of a call or of a list, \
+         with no `...` before it. For a form that says `{option}` itself, quote it: `'{option}`"
+    )]
+    NotLast {
+        /// The mark, as written.
+        option: Box<str>,
+        /// What it stands in, as written.
+        within: Box<str>,
+    },
     /// Every fact a rule about syntax asserts may be left out, so a form may
     /// come to an assertion of nothing.
     #[error(
         "`{conclusion}` asserts only what `(option …)` may leave out: a form that gives none of \
          it comes to an assertion of nothing. Assert something that is always there beside it, \
-         or write the key of the pattern without `(option …)`, for the forms that have it"
+         or write the pattern without `(option …)`, for the forms that have it"
     )]
     NothingAsserted {
         /// The conclusion.
@@ -314,6 +329,12 @@ struct Premises {
     option: Option<String>,
     /// The first variable found under such a key inside a part.
     unaligned: Option<CollectedError>,
+    /// Whether it is of a rule about syntax, where the last part of a call or
+    /// of a list in a pattern may be left out as a key may
+    /// ([`optional_last`]). Over data the engine reads a list so.
+    syntax: bool,
+    /// Whether it stands in a pattern, after a backtick.
+    pattern: bool,
 }
 
 fn is_set(node: &Syntax) -> bool {
@@ -366,7 +387,7 @@ impl Premises {
                 .collected
                 .push((name.clone(), Site(self.within.clone()))),
             Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
-            Syntax::Tuple(items) => items.iter().for_each(|item| self.read(item, false, named)),
+            Syntax::Tuple(items) => self.run(items, named),
             Syntax::Map(entries) if is_set(node) => entries
                 .iter()
                 .for_each(|(_, member)| self.read(member, true, named)),
@@ -374,16 +395,22 @@ impl Premises {
                 self.read(key, false, named);
                 self.under_key(value, named);
             }),
+            // `'(option x)` in a pattern is that form.
+            _ if self.pattern && crate::phase::quoted_option(node).is_some() => {
+                if let Some(form) = crate::phase::quoted_option(node) {
+                    self.read(form, unordered, named);
+                }
+            }
             Syntax::Application(operator, operand) => {
+                let outer = self.pattern;
+                self.pattern |= self.syntax && node.applies() == Some(QUASIQUOTE);
                 self.read(operator, false, named);
-                operand
-                    .items
-                    .iter()
-                    .for_each(|item| self.read(item, false, named));
+                self.run(&operand.items, named);
                 operand
                     .terms
                     .values()
                     .for_each(|item| self.under_key(item, named));
+                self.pattern = outer;
             }
             Syntax::Said(form, said) => {
                 self.read(form, unordered, named);
@@ -391,6 +418,18 @@ impl Premises {
                     .flat_map(|said| &said.values)
                     .for_each(|value| self.read(value, false, named));
             }
+        }
+    }
+
+    /// Read the parts of a call or of a list, the last of which a form may
+    /// leave out.
+    fn run(&mut self, parts: &[Syntax], named: &mut Named) {
+        match optional_last(parts).filter(|_| self.pattern) {
+            Some((before, _)) => {
+                before.iter().for_each(|item| self.read(item, false, named));
+                self.under_key(&parts[before.len()], named);
+            }
+            None => parts.iter().for_each(|item| self.read(item, false, named)),
         }
     }
 
@@ -640,7 +679,10 @@ fn unrequired<'a>(named: impl Iterator<Item = &'a Named> + Clone) -> BTreeMap<St
 /// rule holds: those under `(option …)` that nothing else in `when`,
 /// what must hold, names.
 pub(crate) fn may_be_nothing<'a>(when: impl Iterator<Item = &'a Syntax>) -> BTreeSet<String> {
-    let mut walk = Premises::default();
+    let mut walk = Premises {
+        syntax: true,
+        ..Premises::default()
+    };
     let read: Vec<Named> = when
         .map(|form| {
             let mut named = Named::default();
@@ -661,7 +703,10 @@ pub(crate) fn check<'a>(
     unless: impl Iterator<Item = &'a Syntax>,
     conclusions: impl Iterator<Item = &'a Syntax>,
 ) -> Result<(), CollectedError> {
-    let mut walk = Premises::default();
+    let mut walk = Premises {
+        syntax: over == Over::Syntax,
+        ..Premises::default()
+    };
     let mut must = 0;
     let read: Vec<(&Syntax, Named)> = when
         .inspect(|_| must += 1)

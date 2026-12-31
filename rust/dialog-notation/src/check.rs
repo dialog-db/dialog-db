@@ -202,41 +202,9 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    /// The forms refused.
-    pub(crate) fn refused_forms(&self) -> BTreeSet<usize> {
-        let at = |said: &Diagnostic| match said.path.first() {
-            Some(Segment::Item(at)) => Some(*at),
-            _ => None,
-        };
-        self.refusals().filter_map(at).collect()
-    }
-
-    /// Leave out what is said of the forms at `gone`.
-    #[cfg(feature = "repository")]
-    pub(crate) fn leave_out(&mut self, gone: &BTreeSet<usize>) {
-        let of = |said: &Diagnostic| matches!(said.path.first(), Some(Segment::Item(at)) if gone.contains(at));
-        self.diagnostics.retain(|said| !of(said));
-    }
-
     /// Say of the text what this says of the forms [`crate::rule::take`] made of
     /// it.
     pub(crate) fn of_text(&mut self, taken: crate::rule::Taken) {
-        for at in (self.step_forms.iter_mut())
-            .chain(&mut self.analyzed_forms)
-            .chain(&mut self.declaration_forms)
-        {
-            *at = taken.form(*at);
-        }
-        for declaration in &mut self.declarations {
-            let source = match declaration {
-                Declaration::Claim(claim) => &mut claim.source,
-                Declaration::Concept(concept) => &mut concept.source,
-            };
-            source.index = taken.form(source.index);
-        }
-        for (again, first) in &mut self.repeats {
-            (*again, *first) = (taken.form(*again), taken.form(*first));
-        }
         for said in &mut self.diagnostics {
             said.path = taken.way(&said.path);
         }
@@ -244,16 +212,6 @@ impl Checked {
             return;
         };
         self.written = written;
-        // What is wrong with a condition is wrong for each conclusion, and is
-        // said once.
-        let mut said: Vec<Diagnostic> = Vec::with_capacity(self.diagnostics.len());
-        for one in std::mem::take(&mut self.diagnostics) {
-            let again = |it: &Diagnostic| it.path == one.path && it.message == one.message;
-            if !said.iter().any(again) {
-                said.push(one);
-            }
-        }
-        self.diagnostics = said;
     }
 
     fn of(
@@ -374,9 +332,14 @@ impl Checked {
             if tree.applies() != Some(WHILE) || refused.contains(&at) {
                 continue;
             }
-            match declare::concept(tree, at, &self.written, analyzer) {
-                Ok(Some(concept)) => declared.push((at, Declaration::Concept(concept))),
-                Ok(None) => {}
+            match declare::concepts(tree, at, &self.written, analyzer) {
+                Ok(concepts) => {
+                    declared.extend(
+                        concepts
+                            .into_iter()
+                            .map(|it| (at, Declaration::Concept(it))),
+                    );
+                }
                 Err(error) => {
                     failed.insert(at);
                     self.diagnostics.push(Diagnostic::refused(
@@ -498,7 +461,7 @@ impl Checked {
 
     /// Say `diagnostic`, a refusal of the form `at`, before what is said of
     /// a form after it.
-    fn say(&mut self, diagnostic: Diagnostic, at: usize) {
+    pub(crate) fn say(&mut self, diagnostic: Diagnostic, at: usize) {
         let place = self.diagnostics.iter().position(|said| {
             said.severity() != Severity::Error
                 || matches!(said.path.first(), Some(Segment::Item(other)) if *other > at)
@@ -576,7 +539,41 @@ impl Checked {
 /// nothing, and defines nothing. To check it form by form, see
 /// [`check_forms`].
 pub fn check(analyzer: &Analyzer, text: &str) -> Checked {
-    check_parsed(analyzer, parse_document(text))
+    let parsed = parse_document(text);
+    match marked(&parsed) {
+        said if said.is_empty() => check_parsed(analyzer, parsed),
+        said => refused_marks(analyzer, parsed, said),
+    }
+}
+
+/// What a text is refused for before it is read as anything: each constant it
+/// marks as one that may be missing ([`crate::phase::marked`]). It is asked
+/// here, of what an author wrote, and not of the forms a rule about syntax or
+/// a page makes.
+pub(crate) fn marked(parsed: &crate::parse::Parsed) -> Vec<(usize, Diagnostic)> {
+    let refused = |(at, tree): (usize, &Syntax)| {
+        let found = crate::phase::marked::constants(tree).into_iter();
+        let said = found.map(|(way, error)| {
+            let mut path = vec![Segment::Item(at)];
+            path.extend(way);
+            let mut said = Diagnostic::refused(Some(tree.clone()), path, error);
+            said.span = said.place(&parsed.written);
+            (at, said)
+        });
+        said.collect::<Vec<_>>()
+    };
+    parsed.trees.iter().enumerate().flat_map(refused).collect()
+}
+
+/// What a text comes to that is refused whole for `said` ([`marked`]).
+pub(crate) fn refused_marks(
+    analyzer: &Analyzer,
+    mut parsed: crate::parse::Parsed,
+    said: Vec<(usize, Diagnostic)>,
+) -> Checked {
+    let said = said.into_iter().map(|(_, said)| said);
+    parsed.diagnostics.extend(said);
+    Checked::of(analyzer, parsed).0
 }
 
 /// [`check`] of `trees`, forms already built rather than read from text:
@@ -1440,7 +1437,14 @@ fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> 
 /// counted from where it would have been.
 #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
 pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
-    check_forms_parsed(analyzer, &parse_document(text), &BTreeSet::new())
+    let parsed = parse_document(text);
+    let said = marked(&parsed);
+    let without = said.iter().map(|(at, _)| *at).collect();
+    let mut checked = check_forms_parsed(analyzer, &parsed, &without);
+    for (at, said) in said {
+        checked.say(said, at);
+    }
+    checked
 }
 
 /// [`check_forms`] of a text already parsed, read as if its forms `without`
@@ -1452,19 +1456,9 @@ pub(crate) fn check_forms_parsed(
 ) -> Checked {
     let mut parsed = parsed.clone();
     let taken = crate::rule::take(&mut parsed);
-    let mut without = taken.of(without);
-    loop {
-        let mut checked = check_forms_taken(analyzer, &parsed, &without);
-        // A rule of several conclusions is refused with any of them.
-        let refused = checked.refused_forms();
-        let mut beside = taken.beside(&refused);
-        beside.retain(|at| !without.contains(at));
-        if beside.is_empty() {
-            checked.of_text(taken);
-            return checked;
-        }
-        without.extend(beside);
-    }
+    let mut checked = check_forms_taken(analyzer, &parsed, without);
+    checked.of_text(taken);
+    checked
 }
 
 /// [`check_forms_parsed`], each rule among the forms read.
@@ -2161,6 +2155,7 @@ mod tests {
             Error::OnlyOptional(..) => "only-optional",
             Error::SharedOptional(..) => "shared-optional",
             Error::WritesOptional(..) => "writes-optional",
+            Error::MarksConstant(..) => "marks-constant",
             Error::PartMissing(..) => "part-missing",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
