@@ -398,7 +398,7 @@ async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
 /// How many history records a migration of `device` reads for what another
 /// device's did not know of.
 async fn looked_through(device: &Joined) -> Result<usize> {
-    let batch = TransactionBatch::migrating(&device.branch, &device.env).await?;
+    let batch = TransactionBatch::migrating(&device.branch, None, &device.env).await?;
     let migrating = batch.and_then(|batch| batch.migrating).expect("a head");
     Ok(migrating.records.len())
 }
