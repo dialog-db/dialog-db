@@ -714,7 +714,7 @@ mod remote {
             let site = Location::at(shared.join("site").to_string_lossy().to_string());
             let address = SiteAddress::Fs(FsAddress::new(site));
             let host = Ed25519Signer::import(&[9; 32]).await?;
-            let named = contact(&host.did()).add_address(address).name("origin");
+            let named = contact(host.did()).add_address(address).name("origin");
             named.perform(&session).await?;
             let origin = contact("origin").connect().repository(owner.did());
             let origin = origin.open().perform(&session).await?;
