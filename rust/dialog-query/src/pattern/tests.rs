@@ -3268,3 +3268,39 @@ fn it_says_how_deep_each_variable_of_a_pattern_stands() {
         [leaf("a", 2, 1), leaf("b", 1, 0)]
     );
 }
+
+/// A pattern shares what it holds with its clones, the variable standing for
+/// its whole among it once that is asked for. One made from it by any of the
+/// ways there are is another pattern with a whole of its own, and leaves it as
+/// it was; and two of one content are one, whether their wholes were asked for.
+#[dialog_common::test]
+fn it_names_the_whole_of_what_a_pattern_is_now() {
+    let whole = |pattern: Pattern| {
+        let named = Shape::whole_of(&pattern);
+        assert_eq!(named, Term::var(format!("{pattern}")));
+        assert_eq!(Shape::whole_of(&pattern.clone()), named);
+        named
+    };
+    let list = ListPattern::new([var("a")]);
+    let first = whole(Pattern::List(list.clone()));
+    let made = [
+        Pattern::List(ListPattern::tuple([var("a")])),
+        Pattern::List(list.clone().with_run(Term::var("b"))),
+        Pattern::List(list.clone().with_each(Pattern::tuple([var("b")]))),
+        Pattern::List(list.clone().with_after([var("b")])),
+        Pattern::List(list.clone()).map_terms(&|_| Term::var("b")),
+    ];
+    for pattern in made {
+        assert_ne!(Pattern::List(list.clone()), pattern);
+        assert_ne!(whole(pattern), first);
+    }
+    assert_eq!(whole(Pattern::List(list.clone())), first);
+    assert_eq!(list, ListPattern::new([var("a")]));
+
+    let map = shape(&[("title", var("a"))]);
+    let first = whole(Pattern::Map(map.clone()));
+    let rest = Pattern::Map(map.clone().with_rest(Term::var("rest")));
+    assert_ne!(whole(rest), first);
+    assert_eq!(whole(Pattern::Map(map.clone())), first);
+    assert_eq!(map, shape(&[("title", var("a"))]));
+}

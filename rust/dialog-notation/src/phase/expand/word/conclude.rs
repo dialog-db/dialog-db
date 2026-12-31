@@ -98,8 +98,8 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
     match is_fact(head) {
         true => Err(wrong(
             head,
-            "is no head of a rule written with `assert`: it is one relation of one subject, `(?t :todo/card {:title \
-             ?x})`",
+            "is no fact a rule concludes: that is a subject and, for each relation, the relation \
+             and its value, `(?t :todo/card {:title ?x})`",
         )),
         false => Ok(None),
     }

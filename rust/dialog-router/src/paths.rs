@@ -25,7 +25,7 @@ use dialog_notation::Syntax;
 use dialog_notation::live::Reader;
 use dialog_repository::{Branch, StackEnv};
 use futures_util::StreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{join, try_join_all};
 
 use crate::RouterError;
 use crate::matching::{Route, Table, Take, Term};
@@ -225,8 +225,9 @@ where
 }
 
 /// The page called `name`, where `branch` declares one. A view was taken away
-/// where no rule concludes it any more, and its paths stay behind. A page that
-/// is a concept with a view of its own beside it may never have had a rule.
+/// where no rule concludes it any more and no markup is stored as it, and its
+/// paths stay behind. A page that is a concept with a view of its own beside it
+/// may never have had a rule.
 async fn page<E>(branch: &Branch, name: &Entity, env: &E) -> Result<Option<Page>, RouterError>
 where
     E: Reader + StackEnv,
@@ -251,7 +252,9 @@ where
     if view {
         let rules = Selector::new().the(relation(CONCLUDES)?);
         let rules = rules.is(Value::Entity(concluded));
-        if kept(branch, rules, env).await?.is_empty() {
+        let markup = Selector::new().the(the.clone());
+        let (rules, markup) = join(kept(branch, rules, env), stored(branch, markup, env)).await;
+        if rules?.is_empty() && !markup {
             return Ok(None);
         }
     }
@@ -260,6 +263,19 @@ where
         concept: is,
         view,
     }))
+}
+
+/// Whether `branch` stores one of `facts`. One that can't be read, as a long
+/// text that no remote holds, counts as stored: it costs its own page, which
+/// says why when it is drawn, and none of the others.
+async fn stored<E>(branch: &Branch, facts: Selector<Constrained>, env: &E) -> bool
+where
+    E: Reader + StackEnv,
+{
+    match branch.claims().select(facts).perform(env).await {
+        Ok(facts) => pin!(facts).next().await.is_some(),
+        Err(_) => true,
+    }
 }
 
 /// The routes `path` says, each with the path it is: more than one where a
