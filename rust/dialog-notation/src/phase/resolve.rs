@@ -4076,6 +4076,13 @@ pub(crate) fn premise(
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
     if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
+        if let Some((input, _, output)) = formula_parts(&member.form)
+            && let Some(error) = [input, output]
+                .into_iter()
+                .find_map(|side| super::claim::unquoted(None, side))
+        {
+            return Err((member.written(&[]), error));
+        }
         let premise = Premise::read(&member.form).map_err(|error| (member.written(&[]), error))?;
         if let Premise::Constraint { name, right, .. } = &premise
             && name == "coalesce"

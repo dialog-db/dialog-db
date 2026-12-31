@@ -454,6 +454,8 @@ mod primitive_writes;
 mod query;
 #[path = "query_word.rs"]
 mod query_word;
+#[path = "quoted_symbols.rs"]
+mod quoted_symbols;
 #[path = "quotient.rs"]
 mod quotient;
 #[path = "record_reads.rs"]
