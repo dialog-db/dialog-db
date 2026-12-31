@@ -18,6 +18,8 @@
 //! the tab's shop and its name have to be there, and the items need not. Two
 //! that something else ties already are one end of a way, not two: that each is
 //! there is said, and what else leads from one to the other is the branch's.
+//! What stands on a way that has to hold is there, whether or not it is named:
+//! what is said of the tab's shop, and leads to no item, has to hold as well.
 //!
 //! Each gather has a branch of its own. What forks off before the gathered
 //! thing and leads to another one is the other's: a project with items and no
@@ -50,7 +52,7 @@ struct Branch {
 impl Branches<'_> {
     /// Move each premise that only a gather of a part needs from the part to
     /// that gather. `given` holds what each of `parts` reads, `named` what each
-    /// names plainly, and `branches` says whether a part may be empty with the
+    /// names plainly or its rows are of, and `branches` says whether a part may be empty with the
     /// one it stands in there all the same.
     pub fn give_out(
         &self,
@@ -110,24 +112,44 @@ impl Branches<'_> {
             for part in (at + 1..parts.len()).filter(inside) {
                 all.extend(&given[part]);
             }
-            let shows: Vec<Names> = held.iter().map(|held| held.shows.clone()).collect();
-            let above = (0..at).filter(|part| above(parts, *part, at));
-            let known: Premises = above.flat_map(|part| given[part].clone()).collect();
+            let mut shows: Vec<Names> = held.iter().map(|held| held.shows.clone()).collect();
+            let outer = (0..at).filter(|part| above(parts, *part, at));
+            let known: Premises = outer.flat_map(|part| given[part].clone()).collect();
+            // What a list's rows are of and do not show is no part of the list
+            // where it has to be there anyway: whose entries they are.
+            let shown = |name: &String| parts.iter().any(|part| part.holes.contains(name));
+            let written = |shows: &Names| -> Names {
+                let written: Names = shows.iter().filter(|name| shown(name)).cloned().collect();
+                if written.is_empty() {
+                    return shows.clone();
+                }
+                written
+            };
+            let written: Vec<Names> = shows.iter().map(written).collect();
+            let there = self.names(&self.holding(&all, &known, &root, &written).0);
+            for (shows, written) in shows.iter_mut().zip(&written) {
+                shows.retain(|name| written.contains(name) || !there.contains(name));
+            }
             let (moved, reads) = self.apart(&given[at], &all, &known, &root, &shows);
             given[at].retain(|premise| !moved.contains(premise));
             // One on the way between two it names has to hold, though only
             // what it gathers was given it.
-            let ends = Ends::of(&root, self.tied(&all, &known, &root, &shows));
+            let (holds, ends) = self.holding(&all, &known, &root, &shows);
             optional.extend(known);
             let between = all.iter().filter(|premise| {
-                !optional.contains(premise) && self.is_between(**premise, &all, &ends, &ends)
+                !optional.contains(premise)
+                    && (holds.contains(premise) || self.is_between(**premise, &all, &ends, &ends))
             });
             given[at].extend(between);
             for (branch, read) in held.iter().zip(&reads) {
                 // What another one reads and this one does not is the other's.
-                given[branch.part].retain(|premise| {
-                    read.contains(premise) || !reads.iter().any(|read| read.contains(premise))
-                });
+                let within =
+                    |part: &usize| *part == branch.part || above(parts, branch.part, *part);
+                for part in (branch.part..parts.len()).filter(within) {
+                    given[part].retain(|premise| {
+                        read.contains(premise) || !reads.iter().any(|read| read.contains(premise))
+                    });
+                }
                 given[branch.part].extend(moved.intersection(read));
             }
         }
@@ -144,13 +166,15 @@ impl Branches<'_> {
         shows: &[Names],
     ) -> (Premises, Vec<Premises>) {
         let gathered: Names = shows.iter().flatten().cloned().collect();
-        let ends = Ends::of(root, self.tied(all, known, root, shows));
+        let (holds, ends) = self.holding(all, known, root, shows);
         let moves = |premise: &usize| {
             let (_, names) = self.piece(*premise, all, root);
-            !names.is_disjoint(&gathered) && !self.is_between(*premise, all, &ends, &ends)
+            !names.is_disjoint(&gathered)
+                && !holds.contains(premise)
+                && !self.is_between(*premise, all, &ends, &ends)
         };
         let mut moved: Premises = from.iter().copied().filter(moves).collect();
-        let read = |shows| self.read_by(shows, all, root, &gathered);
+        let read = |shows| self.read_by(shows, all, root, &ends, &gathered);
         let reads: Vec<Premises> = shows.iter().map(read).collect();
         // None is dropped, whatever leads to it.
         moved.retain(|premise| reads.iter().any(|read| read.contains(premise)));
@@ -158,14 +182,22 @@ impl Branches<'_> {
     }
 
     /// The premises among `all` the gather that shows `shows` reads.
-    fn read_by(&self, shows: &Names, all: &Premises, root: &Names, gathered: &Names) -> Premises {
+    /// `named` are the names of `root` as ends: another way between two that are
+    /// one is not this gather's for being that.
+    fn read_by(
+        &self,
+        shows: &Names,
+        all: &Premises,
+        root: &Names,
+        named: &Ends,
+        gathered: &Names,
+    ) -> Premises {
         let mut read = Premises::new();
         // What it goes through from what is named to what it shows.
-        let named = Ends::of(root, Vec::new());
         let ends: Names = root.union(shows).cloned().collect();
-        let to = Ends::of(&ends, Vec::new());
+        let to = named.and(shows);
         for premise in all {
-            if self.is_between(*premise, all, &named, &to) {
+            if self.is_between(*premise, all, named, &to) {
                 read.insert(*premise);
             }
         }
@@ -220,16 +252,99 @@ impl Branches<'_> {
         }
     }
 
-    /// The names of `root` that hang together by what holds whatever is gathered,
-    /// `known` and those of `all` that lead to nothing `shows` shows.
-    fn tied(&self, all: &Premises, known: &Premises, root: &Names, shows: &[Names]) -> Vec<Names> {
+    /// Which of `all` have to hold whatever `shows` shows, `known` beside them,
+    /// and the names of `root` as the ends that leaves: those are one that hang
+    /// together by what holds.
+    fn holding(
+        &self,
+        all: &Premises,
+        known: &Premises,
+        root: &Names,
+        shows: &[Names],
+    ) -> (Premises, Ends) {
         let gathered: Names = shows.iter().flatten().cloned().collect();
-        let holds = |premise: &usize| {
-            self.binds[*premise]
-                && (known.contains(premise)
-                    || self.piece(*premise, all, root).1.is_disjoint(&gathered))
+        // What leads to nothing that is gathered from what is there.
+        let apart = |there: &Names| -> Premises {
+            let leads = |at: &usize| !self.piece(*at, all, there).1.is_disjoint(&gathered);
+            all.iter().copied().filter(|at| !leads(at)).collect()
         };
-        let mut left: Premises = all.union(known).copied().filter(holds).collect();
+        let mut holds = apart(root);
+        holds.extend(known);
+        // A way that needs nothing gathered ties the two, and another one that
+        // does is not asked: at best none of what leads there alone, then as
+        // little of that as ties them, else none of the gathered things.
+        let mut avoided = self.stands_for(&gathered, all, root);
+        loop {
+            holds.extend(self.ways(all, &holds, root, &avoided));
+            let spared = avoided.difference(&gathered).filter(|name| {
+                let mut without = avoided.clone();
+                without.remove(*name);
+                !self.ways(all, &holds, root, &without).is_empty()
+            });
+            let spared: Names = spared.cloned().collect();
+            if spared.is_empty() {
+                break;
+            }
+            avoided.retain(|name| !spared.contains(name));
+        }
+        holds.extend(self.ways(all, &holds, root, &gathered));
+        // Of what does go through a gathered thing, one that names two itself
+        // ties them.
+        let ends = Ends::of(root, self.tied(&holds));
+        let direct = |at: &&usize| {
+            let named = self.read[**at].iter().filter(|name| ends.contains(name));
+            let named: Names = named.map(|name| ends.end(name)).collect();
+            self.binds[**at] && named.len() > 1
+        };
+        holds.extend(all.iter().filter(direct));
+        // What those find is there, and what is said of it holds as well.
+        loop {
+            let mut there = self.names(&holds);
+            there.extend(root.iter().cloned());
+            let before = holds.len();
+            holds.extend(apart(&there));
+            if holds.len() == before {
+                break;
+            }
+        }
+        let ends = Ends::of(root, self.tied(&holds));
+        holds.retain(|at| all.contains(at));
+        (holds, ends)
+    }
+
+    /// Which of `all` tie two of `root` that `holds` does not, by ways that go
+    /// through none of `avoided`.
+    fn ways(&self, all: &Premises, holds: &Premises, root: &Names, avoided: &Names) -> Premises {
+        let ends = Ends::of(root, self.tied(holds));
+        let without = |at: &usize| !self.read[*at].iter().any(|name| avoided.contains(name));
+        let without: Premises = all.iter().copied().filter(without).collect();
+        let between = |at: &&usize| self.is_between(**at, &without, &ends, &ends);
+        without.iter().filter(between).copied().collect()
+    }
+
+    /// `gathered`, with each thing that all ways from one to `root` go through:
+    /// whose name a name is.
+    fn stands_for(&self, gathered: &Names, all: &Premises, root: &Names) -> Names {
+        let mut stands: Names = gathered.difference(root).cloned().collect();
+        let held = stands.clone();
+        let through = |thing: &String, one: &String| {
+            let mut cut = root.clone();
+            cut.insert(thing.clone());
+            let mut of_it = all.iter().filter(|at| self.read[**at].contains(one));
+            of_it.all(|at| self.piece(*at, all, &cut).1.is_disjoint(root))
+        };
+        for thing in self.names(all) {
+            let lies = |one: &String| *one != thing && through(&thing, one);
+            if !root.contains(&thing) && held.iter().any(lies) {
+                stands.insert(thing);
+            }
+        }
+        stands
+    }
+
+    /// The names that hang together by `holds`, each group of them.
+    fn tied(&self, holds: &Premises) -> Vec<Names> {
+        let mut left: Premises = holds.iter().copied().filter(|at| self.binds[*at]).collect();
         let mut tied = Vec::new();
         while let Some(first) = left.first().copied() {
             let (piece, names) = self.piece(first, &left, &Names::new());
@@ -328,6 +443,15 @@ impl Ends {
             (name.clone(), first.unwrap_or(name).clone())
         };
         Self(names.iter().map(first).collect())
+    }
+
+    /// These and each of `names`.
+    fn and(&self, names: &Names) -> Self {
+        let mut all = self.0.clone();
+        for name in names {
+            all.entry(name.clone()).or_insert_with(|| name.clone());
+        }
+        Self(all)
     }
 
     fn contains(&self, name: &String) -> bool {

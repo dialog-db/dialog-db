@@ -212,62 +212,32 @@ say which rows there are:
 3. **What stands beside it changes nothing.** The rooms of the last example
    beside a list of the messages, `[:ul ... (distinct [:p ?n])] [:ul ... (distinct [:li
    ?x])]`, are those that have a message.
-4. **What the page, or a row, determines is asked by that page or row, unless
-   a list inside it shows what it leads to.** *Determines* is told from
-   the name read (§3.1): `?c` of `(?p :p/one ?c)`, which reads the last
-   value, and never of `(?p :p/has* ?c)`, which reads every one, whatever is
-   stored. The entry at a key is determined by the key and whose entry it is,
-   where the read gives one at each, so a row that shows only the key asks
-   what is said of the entry.
-   *Shows* is a list inside at any depth, and a count or another fold as well
-   as the thing itself or a text it has one of, a name. One of many, a tag or
-   a message, is something the thing has and does not stand for it: a page
-   whose one author has no name, `(?p :p/by ?a) (?a :a/name _)`, is not there,
-   whether its list is of the author's tags or of their messages. So over
-   `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member* ?q)` a page with
-   `... (distinct [:li ?m])` is there where the channel has a member, as a
-   filter; with `... (distinct [:li ?q])` beside it the page stands with the
-   messages, and the members are empty. `(unless (?c :c/closed _))` is asked
-   by the page. It is the same for a row: of many rooms, `(?p :p/has* ?r)
-   (?r :r/by ?o)`, each determines its owner.
-   One more way to what a list goes through leads to what the list shows, so
-   it is the list's and no such filter: with `(?c :c/by ?p)`, a page that its
-   channel is not of stands with an empty list of messages, and so does each
-   of two lists. What a row determines counts as the row here, so `(?o :o/by
-   ?m) (?o :o/to* ?m)` are both the list's where the row shows a room, `?o` is
-   its owner and the list goes on from `?m`. What ties the row to another
-   thing stays the row's: over `(?p :p/has* ?m) (?m :m/by ?o) (?p :p/by ?o)`
-   the messages are those of the page's author, whatever list inside goes on
-   from `?o`.
+4. **What leads only to what a list shows is that list's, and everything else
+   holds for the page or the row.** Since 2026-12-31 (the maintainer) this is
+   the rule for a count, a set and a list in every head, and a page is a rule
+   like another (`guide/src/definitions.md`). It is told from the variables
+   alone, and not from whether a relation holds one value or many. It
+   replaces the older fourth sentence, that a page asks what is said of a thing
+   it *determines*, `?c` of `(?p :p/one ?c)`. Over `(?p :p/one ?c)
+   (?c :c/has* ?m) (unless (?c :c/closed _))` a page with `... (distinct [:li
+   ?m])` that does not show `?c` stands with an empty list where the channel
+   is closed, or where there is none. With the channel or its name shown, that
+   has to be there, and what is said of it has to hold: a page of a closed
+   channel is not there.
+   Each list has its own: with `(?c :c/member* ?q)` and `... (distinct [:li
+   ?q])` beside it, the messages do not ask for a member, and the members not
+   for a message. Without that second list the messages do.
+   Two things that the page or the row shows, and that hang together without
+   what a list shows, are not asked for a second way between them that the list
+   goes through: over `(?p :p/one ?r) (?p :p/by ?a) (?r :r/by ?a)
+   (?a :a/tag* ?t)` a page that shows its room and lists `?t` stands with an
+   empty list where the room is another's. Where that way is the only one, it
+   has to hold: over `(?l :l/todo* ?t) (?t :t/owner ?o)` a row for each `?l`
+   and `?o` is there for those who own a todo of the list.
 
-Which part asks which premise is one definition (#1362), and `ways.rs` has no
-other:
-
-- **A part's own ways.** It asks the premises that tie a thing it shows to
-  another that it shows or to the rows it stands in, and the nearest way to
-  what is determined on those. What the page or a row determines is one thing
-  with it, so a way between those two ties nothing. What a list inside shows
-  is on no way of the row around it, as long as the row holds together, and
-  to the row it stands in, without.
-- **Each other premise is asked once on a line**, the page, the lists around
-  a part, the part, and what is inside it. One that *hangs on one thing*, `(?a
-  :a/name _)` or an `unless`, is asked by the outermost part that has the
-  thing: a part has what it shows and what that determines, but what leads
-  there through a thing that a list inside shows, and what its own ways find.
-  One that is *one more way* between things had already is asked by the
-  innermost part that goes through one of them, or by the page or row where
-  no list does.
-
-So two things hold that no sentence says. *A condition that holds takes nothing
-away*: that the page asks one premise of `?c` moves no other. A condition needs
-its thing, so `(unless (?a :a/hidden _))` of the page's author leaves out a
-page with no author; and a list that nothing ties to the page is found by what
-is said of what it shows, so there a premise more, or a thing more that a row
-writes, can change which rows are found. And *writing one more thing takes no row away*:
-nothing above asks whether a determined thing is written. Over `(?p :p/one ?c)
-(?p :p/has* ?c) (?c :c/has* ?m)`, a page that has no `?c` stands with an empty
-list of the messages, whether it writes `?c` or not. Where two ways to a thing
-are equally near, both are asked.
+Which part asks which premise is one definition (#1362): `ways.rs` gives each
+premise to the parts, and `branches.rs` then takes from each what only a list
+inside it needs.
 
 Whether a list shows an entity or a text it has one of makes no difference to any
 of the four (`tests/view.rs`,
