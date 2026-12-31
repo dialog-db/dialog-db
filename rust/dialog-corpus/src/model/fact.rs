@@ -330,6 +330,18 @@ impl FactView {
         }
     }
 
+    /// This row, of `fact`, standing at `standing` in the place of its own: as a
+    /// read sees a claim that stands for an earlier one. It has no key then.
+    pub fn standing_at(self, fact: Fact, standing: (Edition, [u8; 32])) -> Self {
+        Self {
+            backing: Backing::Owned {
+                fact: Box::new(fact),
+                standing: Some(standing),
+                layer: self.layer().cloned(),
+            },
+        }
+    }
+
     /// This row as read from `layer`: a read naming no layer reads every
     /// layer as one stream, and a row of a layer other than the primary
     /// says which it came from, so what is deduced from it can lie in

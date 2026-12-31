@@ -45,6 +45,7 @@ use dialog_search_tree::{Change, Prefetch};
 use futures_util::future::{try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
+use super::overruled::Age;
 use super::{MigrateEnv, holds_many};
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::context::full_context;
@@ -68,8 +69,8 @@ type Taken = Vec<(Version, Vec<Version>)>;
 pub(super) struct Settled {
     /// The carried references that go.
     pub(super) withdrawn: Vec<Fact>,
-    /// The values written again.
-    pub(super) again: Vec<Fact>,
+    /// The values written again, each with how new it is by what it stands for.
+    pub(super) again: Vec<(Fact, Option<Age>)>,
 }
 
 /// What was called one thing, and is called another now. One name may have
@@ -115,7 +116,7 @@ impl Names {
     }
 
     /// Whether a carried fact that says `now` may have said `was`.
-    fn says(&self, was: &Value, now: &Value) -> bool {
+    pub(super) fn says(&self, was: &Value, now: &Value) -> bool {
         match (was, now) {
             (Value::Entity(was), Value::Entity(now)) => self.value_now(was).any(|to| to == now),
             _ => false,
@@ -124,7 +125,7 @@ impl Names {
 
     /// The cells that a fact in `cell` may have been carried from: it, and the
     /// same relation of what its entity was called.
-    fn sources(&self, cell: &Cell) -> Vec<Cell> {
+    pub(super) fn sources(&self, cell: &Cell) -> Vec<Cell> {
         let of = self.was.get(&cell.1).into_iter().flatten();
         let of = of.map(|from| (cell.0.clone(), from.clone()));
         [cell.clone()].into_iter().chain(of).collect()
@@ -207,7 +208,7 @@ pub(super) async fn settle<Env: MigrateEnv>(
             && latest.2 > read.2
             && !holds_many(view, &cell.0, env).await?
         {
-            settled.again.push(fact(latest.0));
+            settled.again.push((fact(latest.0), latest.2));
         }
         Ok::<_, CommitError>(settled)
     });
@@ -372,7 +373,7 @@ pub(super) async fn held<Env: MigrateEnv>(
 /// The claims that one written at `versions` was carried from: those of a value
 /// that is `earlier` in one of the cells `was`, which the same commits withdrew.
 /// `None` where a person wrote any of it.
-async fn carried_from<Env: MigrateEnv>(
+pub(super) async fn carried_from<Env: MigrateEnv>(
     view: &Snapshot,
     was: &[Cell],
     earlier: impl Fn(&Cell, &Value) -> bool,

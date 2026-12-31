@@ -18,13 +18,13 @@ use futures_util::stream;
 use super::*;
 use crate::repository::branch::upgrade::{Decoded, moved};
 
-const VIEW: (&str, &str) = ("view/over", "id:view");
+pub(super) const VIEW: (&str, &str) = ("view/over", "id:view");
 const NAME: &str = "dialog.meta/name";
 const ABOUT: &str = "app.about/rule";
 
 /// How the device with the edit meets the one that migrates.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     /// It pulls what that one migrated.
     Pulls,
     /// What it wrote is pulled by that one, which had migrated.
@@ -33,7 +33,7 @@ enum Way {
 
 /// Every way, each where the two stand level and where the one that migrates
 /// wrote more.
-const MEETINGS: [(Way, usize); 4] = [
+pub(super) const MEETINGS: [(Way, usize); 4] = [
     (Way::Pulls, 0),
     (Way::Pulls, 3),
     (Way::IsPulled, 0),
@@ -43,7 +43,7 @@ const MEETINGS: [(Way, usize); 4] = [
 /// Says that `branch` is on 0.5.0 and its rules ran over all it holds. What a
 /// test lands there is minted by this release, so the mark is given the format
 /// 0.5.0 gives one, that of `wrote`.
-async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
+pub(super) async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
     let cell = branch.induction_cell();
     cell.resolve().perform(&store.session).await?;
     let head = branch.revision().expect("a head");
@@ -55,20 +55,20 @@ async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
 
 /// Two devices on 0.5.0 that are level: `a` migrates, and a person writes on
 /// `b`.
-struct Two {
-    store: Store,
-    a: Branch,
-    b: Branch,
+pub(super) struct Two {
+    pub(super) store: Store,
+    pub(super) a: Branch,
+    pub(super) b: Branch,
     /// What the view names, as 0.5.0 calls it.
     was: Value,
     /// The entity 0.5.0 stored a rule under.
     rule: String,
     /// A head 0.5.0 wrote.
-    wrote: Revision,
+    pub(super) wrote: Revision,
 }
 
 impl Two {
-    async fn open(more: usize) -> Result<Self> {
+    pub(super) async fn open(more: usize) -> Result<Self> {
         let store = Store::open(DEVICES).await?;
         let (a, b) = (store.branch("main").await?, store.branch("joined").await?);
         let rule = store.stored(&a).await?[0].to_string();
@@ -99,7 +99,7 @@ impl Two {
     }
 
     /// Writes `is` on `branch` as a person does on 0.5.0.
-    async fn says(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
+    pub(super) async fn says(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
         let said = [(the, of, is, Cardinality::One)];
         self.store.land(branch, &said).await?;
         ran(&self.store, branch, &self.wrote).await
@@ -177,7 +177,7 @@ impl Two {
 
     /// Syncs the two until neither has anything new, each asking after every
     /// pull whether it has to migrate, as an application does.
-    async fn meet(&self, way: Way) -> Result<()> {
+    pub(super) async fn meet(&self, way: Way) -> Result<()> {
         let (a, b) = (&self.a, &self.b);
         let turns = match way {
             Way::IsPulled => [(a, b), (b, a), (a, b), (b, a)],
