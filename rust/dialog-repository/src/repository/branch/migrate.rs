@@ -51,6 +51,34 @@
 //! what a person wrote since stands. A rule that is to fire over what holds is
 //! installed in a commit after it.
 //!
+//! # Two devices at once
+//!
+//! Two devices that migrate the same branch apart each write anew what an
+//! earlier release stored, and the one that pushes second merges both: what a
+//! person wrote on one can then be outvoted by what the other wrote anew. So a
+//! branch that has a remote is migrated by one call that pulls, migrates and
+//! pushes, and in which the branch goes forward only once the push is taken:
+//!
+//! ```no_run
+//! # use dialog_repository::{Branch, Download, SyncEnv, SyncError};
+//! # async fn example<Env: SyncEnv>(branch: Branch, env: &Env) -> Result<(), SyncError> {
+//! branch.migrate().sync(Download::QueriedRanges).perform(env).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Where another device came first the push is refused, the migration given up
+//! as if it had not been, and the next one starts from what that device
+//! pushed. An application that brings rules of its own does the same with
+//! [`BeginMigration::to_push`] and [`EndMigration::push`].
+//!
+//! It needs the remote, so a device that is offline does not migrate this way.
+//! It stays in the earlier form until it has a connection: it reads and
+//! answers, and a commit on it is refused with
+//! [`CommitError::NeedsMigration`].
+//!
+//! # What had arrived
+//!
 //! What had arrived may have come with an edit of what a rule writes for it, or
 //! have been run over by a device that migrated before. So a rule written with
 //! no trigger, as an earlier release stores every one, replaces no value there
@@ -99,6 +127,7 @@ use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
+use crate::repository::branch::push::Pushed;
 use crate::repository::branch::transaction::{Replacing, awaits_migration};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
@@ -106,8 +135,9 @@ use crate::rules::{is_rule_attribute, on_attr, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
 use crate::untyped::Untyped;
 use crate::{
-    Branch, CommitError, Entry, Index, PublishError, REGISTRY, RemoteSite, Report, Revision,
-    RulesUpgraded, TransactionBatch, TreeReference,
+    Branch, CommitError, Download, Entry, Index, PublishError, PullError, PushError, REGISTRY,
+    RemoteSite, Report, Revision, RulesUpgraded, SyncEnv, SyncError, TransactionBatch,
+    TreeReference, origin_of,
 };
 
 /// What a migration runs with: every capability a commit needs.
@@ -442,7 +472,10 @@ impl Branch {
     /// # }
     /// ```
     pub fn migration(&self) -> BeginMigration<'_> {
-        BeginMigration { branch: self }
+        BeginMigration {
+            branch: self,
+            ahead: false,
+        }
     }
 }
 
@@ -529,7 +562,17 @@ pub struct Migrate<'a> {
     branch: &'a Branch,
 }
 
-impl Migrate<'_> {
+impl<'a> Migrate<'a> {
+    /// Pull first, and push the migration before the branch goes forward to
+    /// it: for a branch that has a remote. See [`SyncMigration::perform`].
+    /// The pull brings local what `download` names, as [`Branch::pull`]'s does.
+    pub fn sync(self, download: Download) -> SyncMigration<'a> {
+        SyncMigration {
+            branch: self.branch,
+            download,
+        }
+    }
+
     /// Migrate the branch and publish. Writes nothing where nothing is left to
     /// migrate.
     ///
@@ -566,12 +609,107 @@ impl Migrate<'_> {
     }
 }
 
+/// Command created by [`Migrate::sync`].
+pub struct SyncMigration<'a> {
+    branch: &'a Branch,
+    download: Download,
+}
+
+impl SyncMigration<'_> {
+    /// Pull, migrate and push, as one step: every upstream the branch pushes to
+    /// either gets the whole migration or the branch is not migrated.
+    ///
+    /// The branch goes forward once an upstream took the migration, and nothing
+    /// is due after it: neither another migration nor a push. Until then it is
+    /// as the pull left it, in the earlier form. So where this fails, or the
+    /// process ends at any point of it, call it again:
+    ///
+    /// - Refused, as another device pushed meanwhile: what that one pushed is
+    ///   pulled and it is tried again, eight times at most, and then this fails
+    ///   with [`PushError::NonFastForward`] under [`SyncError::Push`].
+    /// - The remote does not answer: the pull or the push fails, and the branch
+    ///   stays in the earlier form until a call that reaches it.
+    /// - The remote took the migration and its answer was lost, or the process
+    ///   ended before the branch went forward: the pull of the next call brings
+    ///   it.
+    ///
+    /// With several upstreams of which some took it, the branch goes forward,
+    /// and the rest are reported as a push reports them, with
+    /// [`PushError::Partial`].
+    ///
+    /// A commit another handle makes on the branch meanwhile is refused with
+    /// [`CommitError::NeedsMigration`], as it is until any migration ran: make
+    /// it again after.
+    ///
+    /// Where nothing is to be migrated this is a pull and a push.
+    pub async fn perform<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
+        for _ in 1..ATTEMPTS {
+            match self.attempt(env).await {
+                // An upstream that is a branch of this replica refuses in the
+                // second way where it moved as it was written.
+                Err(SyncError::Push(
+                    PushError::NonFastForward { .. }
+                    | PushError::Publish(PublishError::VersionMismatch { .. }),
+                )) => {}
+                Err(
+                    SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch {
+                        ..
+                    }))
+                    | SyncError::Pull(PullError::Publish(PublishError::VersionMismatch { .. })),
+                ) => {
+                    let caught_up = self.branch.catch_up(env).await;
+                    caught_up.map_err(CommitError::from)?;
+                }
+                done => return done,
+            }
+        }
+        self.attempt(env).await
+    }
+
+    async fn attempt<Env: SyncEnv>(&self, env: &Env) -> Result<Migrated, SyncError> {
+        let branch = self.branch;
+        Box::pin(branch.pull(self.download.clone()).perform(env)).await?;
+        let due = branch.needs_migration(env).await?;
+        let begun = match due {
+            true => Box::pin(branch.migration().to_push().perform(env)).await?,
+            false => None,
+        };
+        let Some(Migration {
+            batch,
+            rules,
+            layers,
+        }) = begun
+        else {
+            Box::pin(branch.push().perform(env)).await?;
+            return Ok(Migrated::default());
+        };
+        let migrated = Box::pin(batch.migrate().push(branch).perform(env)).await?;
+        Ok(Migrated {
+            stored: rules,
+            layers,
+            ..migrated
+        })
+    }
+}
+
 /// Command created by [`Branch::migration`].
 pub struct BeginMigration<'a> {
     branch: &'a Branch,
+    ahead: bool,
 }
 
 impl BeginMigration<'_> {
+    /// Begin a migration that ends with [`EndMigration::push`]. Pull first.
+    ///
+    /// Its commits are minted on a line of their own and not as the branch's
+    /// next ones: an upstream can hold them while the branch does not, and the
+    /// branch must never mint another revision under the version of one that is
+    /// out there.
+    pub fn to_push(mut self) -> Self {
+        self.ahead = true;
+        self
+    }
+
     /// Read what there is to migrate, and stage a tree of an older layout
     /// anew. `None` where the branch has no head. Publishes nothing.
     pub async fn perform<Env: MigrateEnv>(
@@ -586,7 +724,18 @@ impl BeginMigration<'_> {
         let branch = self.branch;
         let head = branch.revision();
         let operator = Identify.perform(env).await?;
-        let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, env)).await? else {
+        // Random, as a snapshot's is: no two that are given up may share one.
+        let line = self.ahead.then(Entity::new).transpose()?;
+        let origin = match &line {
+            Some(line) => origin_of(line, &operator.did()),
+            None => {
+                branch
+                    .commit_identity(operator.profile(), &operator.did())
+                    .1
+            }
+        };
+        let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, line, env)).await?
+        else {
             return Ok(None);
         };
         let store = erased(env);
@@ -626,7 +775,6 @@ impl BeginMigration<'_> {
         // waits for nothing in them.
         let count = async {
             if let Some(head) = &head {
-                let (_, origin) = branch.commit_identity(operator.profile(), &operator.did());
                 begin_successor(head, &origin, &branch.contexts(), &branch.subject(), &store).await;
             }
         };
@@ -862,6 +1010,16 @@ pub struct EndMigration {
 }
 
 impl EndMigration {
+    /// Push the migration to every branch `branch` pushes to, and have
+    /// `branch`, the one it was begun on, go forward to it only once it is
+    /// taken: see [`PushMigration::perform`].
+    pub fn push(self, branch: &Branch) -> PushMigration<'_> {
+        PushMigration {
+            batch: self.batch,
+            branch,
+        }
+    }
+
     /// Convert the rules that are left, run the rules once over what had
     /// arrived before the migration, and publish the chain.
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
@@ -870,7 +1028,24 @@ impl EndMigration {
     }
 
     async fn end<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
-        let Self { batch } = self;
+        let (migrated, _) = Box::pin(Ended::of(self.batch, env))
+            .await?
+            .publish(None, env)
+            .await?;
+        Ok(migrated)
+    }
+}
+
+/// A migration with everything in it, not published yet.
+struct Ended {
+    batch: TransactionBatch,
+    migrated: Migrated,
+    report: Report,
+}
+
+impl Ended {
+    /// Convert the rules that are left in `batch`, and run the rules.
+    async fn of<Env: MigrateEnv>(batch: TransactionBatch, env: &Env) -> Result<Self, CommitError> {
         if batch.migrating.is_none() {
             return Err(CommitError::NeedsMigration(
                 "this chain is no migration: begin one with `Branch::migration`".to_string(),
@@ -881,7 +1056,7 @@ impl EndMigration {
         let wrote = batch.migrating.iter().flat_map(|held| held.touched.iter());
         let own = wrote.filter(|(the, _)| *the == source_attr());
         let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
-        let (batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
+        let (batch, rules, concepts) = Box::pin(convert(batch, env)).await?;
         let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
         // A rule whose entity held several names none of them by itself: what
         // names that entity is left as it is.
@@ -914,11 +1089,34 @@ impl EndMigration {
         let mut set_aside: Vec<RuleSetAside> = aside.collect();
         // Stable: by rule and reason within each kind.
         set_aside.sort_by_key(|aside| !aside.installed);
+        Ok(Self {
+            batch,
+            migrated: Migrated {
+                rules,
+                set_aside,
+                ..Migrated::default()
+            },
+            report,
+        })
+    }
+
+    /// Move the branch's head to it, where `first` answers yes (see
+    /// `BatchPublish::perform_if`). The answer says whether the head is there.
+    async fn publish<Env: MigrateEnv>(
+        self,
+        first: Option<Untyped<'_, bool>>,
+        env: &Env,
+    ) -> Result<(Migrated, bool), CommitError> {
+        let Self {
+            batch,
+            mut migrated,
+            report,
+        } = self;
         let unchanged = batch.is_unchanged();
-        let revision = Box::pin(batch.publish().perform(env)).await?;
-        let revision = (!unchanged).then_some(revision);
-        rules.revision = revision.clone();
-        rules.unsettled = report
+        let (revision, there) = Box::pin(batch.publish().perform_if(first, env)).await?;
+        migrated.revision = (!unchanged).then_some(revision);
+        migrated.rules.revision = migrated.revision.clone();
+        migrated.rules.unsettled = report
             .entries()
             .into_iter()
             .filter_map(|entry| match entry {
@@ -926,13 +1124,64 @@ impl EndMigration {
                 _ => None,
             })
             .collect();
-        Ok(Migrated {
-            rules,
-            stored: Vec::new(),
-            layers: Vec::new(),
-            set_aside,
-            revision,
-        })
+        Ok((migrated, there))
+    }
+}
+
+/// Command created by [`EndMigration::push`].
+pub struct PushMigration<'a> {
+    batch: TransactionBatch,
+    branch: &'a Branch,
+}
+
+impl PushMigration<'_> {
+    /// End the migration as [`EndMigration::perform`] does, push it, and move
+    /// the branch to it once an upstream took it. Nothing is left to push then.
+    ///
+    /// Where every upstream refused it the branch is as it was, and the
+    /// migration is given up. [`PushError::NonFastForward`] says that another
+    /// device pushed since the pull before it: pull, ask
+    /// [`Branch::needs_migration`] again, and begin another if it says so. So
+    /// it is with every other error: one may have been met after an upstream
+    /// took the migration, and the pull then brings it.
+    ///
+    /// The migration is one begun with [`BeginMigration::to_push`] on `branch`:
+    /// any other is refused with [`CommitError::NeedsMigration`], nothing sent.
+    pub async fn perform<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
+        let step: Untyped<'_, _> = Box::pin(self.end(env));
+        step.await
+    }
+
+    async fn end<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
+        let Self { batch, branch } = self;
+        if !batch.migrating.as_ref().is_some_and(|held| held.ahead) || !batch.is_of(branch) {
+            return Err(CommitError::NeedsMigration(
+                "this chain is no migration to push: begin one on the branch with \
+                 `Branch::migration` and `to_push`"
+                    .to_string(),
+            )
+            .into());
+        }
+        let ended = Box::pin(Ended::of(batch, env)).await?;
+        if ended.batch.is_unchanged() {
+            let (migrated, _) = ended.publish(None, env).await?;
+            Box::pin(branch.push().perform(env)).await?;
+            return Ok(migrated);
+        }
+        let push = branch.push().ahead(ended.batch.revision());
+        let mut answer = None;
+        let first: Untyped<'_, bool> = Box::pin(async {
+            let sent = Box::pin(push.send(env)).await;
+            let landed = sent.as_ref().is_ok_and(Pushed::landed);
+            answer = Some(sent);
+            landed
+        });
+        let (migrated, _) = ended.publish(Some(first), env).await?;
+        // Noted once the branch is there: a sync base is what a head holds.
+        if let Some(sent) = answer {
+            sent?.record(branch, env).await?;
+        }
+        Ok(migrated)
     }
 }
 

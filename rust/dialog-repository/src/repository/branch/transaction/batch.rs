@@ -243,6 +243,9 @@ pub struct TransactionBatch {
 pub(crate) struct Migrating {
     /// Whether this replica's rules last ran on the release before this one.
     pub(crate) needed: bool,
+    /// Whether its links are minted on a line used once, so that they can be
+    /// pushed before the branch has them.
+    pub(crate) ahead: bool,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
     /// The rules that came since they did and that never ran here.
@@ -260,9 +263,11 @@ pub(crate) struct Migrating {
 
 impl TransactionBatch {
     /// A migration of `branch`, with nothing in it yet: `None` where the
-    /// branch has no head. No rule runs in its links.
+    /// branch has no head. No rule runs in its links, and they are minted on
+    /// `line`, or on the branch's own.
     pub(crate) async fn migrating<Env>(
         branch: &Branch,
+        line: Option<Entity>,
         env: &Env,
     ) -> Result<Option<Self>, CommitError>
     where
@@ -295,8 +300,15 @@ impl TransactionBatch {
             .beside(branch.induction_cell(), Some(&tip), env);
         let mark = mark.await?.map(|(mark, _)| mark);
         let needed = awaits_migration(branch, mark.as_ref(), &tip);
-        let authority = Identify.perform(env).await?;
-        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
+        let ahead = line.is_some();
+        let line = match line {
+            Some(line) => line,
+            None => {
+                let authority = Identify.perform(env).await?;
+                let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
+                line
+            }
+        };
         let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the
@@ -343,6 +355,7 @@ impl TransactionBatch {
             declared: Vec::new(),
             migrating: Some(Box::new(Migrating {
                 needed,
+                ahead,
                 arrived: arrived
                     .rows
                     .into_iter()
@@ -369,6 +382,11 @@ impl TransactionBatch {
             self.chain.push((version, record.as_ref().clone()));
             self.commits.push(0);
         }
+    }
+
+    /// Whether it publishes to `branch`, through this handle or another.
+    pub(crate) fn is_of(&self, branch: &Branch) -> bool {
+        self.cell.is(&branch.revision)
     }
 
     /// Whether anything is staged.
@@ -810,6 +828,25 @@ impl BatchPublish {
     where
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
     {
+        let (tip, _) = self.perform_if(None, env).await?;
+        Ok(tip)
+    }
+
+    /// Publish as [`perform`](Self::perform) does, where `first` answers that
+    /// it is to go on: it is run once everything the head needs beside it is
+    /// written, so that whoever finds the chain's tip as a head, and be it in
+    /// another replica's hands, finds what is noted for it here. Where it
+    /// answers no, the chain is given up as one whose head was not won is.
+    /// Not asked for a chain that holds nothing. The answer is the tip, and
+    /// whether the branch is there.
+    pub(crate) async fn perform_if<Env>(
+        self,
+        first: Option<Untyped<'_, bool>>,
+        env: &Env,
+    ) -> Result<(Revision, bool), CommitError>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+    {
         let TransactionBatch {
             snapshot,
             head,
@@ -968,7 +1005,7 @@ impl BatchPublish {
             if let Some(stack) = &stack {
                 schedule(stack, false, wrote);
             }
-            return Ok(tip);
+            return Ok((tip, true));
         }
 
         // The head the chain built on, by the first parent of its first
@@ -996,6 +1033,11 @@ impl BatchPublish {
             owed.note(Alone::installing(alone.installed.clone()), env),
         )
         .await?;
+        if let Some(first) = first
+            && !first.await
+        {
+            return Ok((tip, false));
+        }
         let write = shown.wait(tip.clone(), Box::new(show));
         let mut write = Some(write);
         let answer = head
@@ -1035,7 +1077,7 @@ impl BatchPublish {
         owed.note(alone, env).await?;
         advance_watermark(&induction, &tip, base, env).await?;
         landed?;
-        Ok(tip)
+        Ok((tip, true))
     }
 }
 
