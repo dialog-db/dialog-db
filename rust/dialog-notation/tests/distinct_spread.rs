@@ -477,7 +477,7 @@ async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
 fn it_refuses_a_spread_that_says_no_rows_or_no_order() {
     for key in ["m", "a", "zz", "y"] {
         let refused = steps(&format!(
-            "(?p :t/a ?a) (?p :t/log {{?k ?m}}) (unless (?m :t/a ?y)) (?v = [:ul ... {{?{key} [:li {{:of ?m}}]}}])"
+            "(?p :t/a _) (?p :t/a ?a) (?p :t/log {{?k ?m}}) (unless (?m :t/a ?y)) (?v = [:ul ... {{?{key} [:li {{:of ?m}}]}}])"
         ));
         assert!(
             matches!(&refused, Err(Error::Shape(ShapeError::Unkeyed(_, given))) if given == key),

@@ -52,8 +52,9 @@ const ITEMS: &str = "(?l :list/item* ?i) (?i :item/title ?t) (?i :item/at ?at)";
 
 /// Each rule, and what it says of `l:1`.
 fn cases() -> Vec<(String, &'static str)> {
-    let any =
-        |value: &str, more: &str| format!("(rule (deduce (?l :out/any {value})) {NAME} {ITEMS} {more})");
+    let any = |value: &str, more: &str| {
+        format!("(rule (deduce (?l :out/any {value})) {NAME} {ITEMS} {more})")
+    };
     let n = |value: &str, more: &str| {
         format!("(rule (deduce (?l :out/n {{:n {value}}})) {NAME} {ITEMS} {more})")
     };

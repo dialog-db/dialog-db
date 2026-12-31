@@ -99,11 +99,7 @@ async fn it_gives_zero_and_the_empty_set_where_nothing_is_found() -> Result<()> 
 #[dialog_common::test]
 async fn it_counts_nothing_for_a_constant() -> Result<()> {
     assert_eq!(
-        answers(
-            "(p:1 :out/one (count ?t))",
-            "(p:9 :post/tag* ?t)"
-        )
-        .await?,
+        answers("(p:1 :out/one (count ?t))", "(p:9 :post/tag* ?t)").await?,
         ["0", "-"]
     );
     Ok(())
@@ -133,7 +129,11 @@ fn it_refuses_a_count_for_what_nothing_else_names() -> Result<()> {
         assert!(refused[0].message.contains(line), "{head}");
         // The line it shows is all that is missing.
         let cured = text.replace(body, &format!("{body} {line}"));
-        assert_eq!(check(&Analyzer::new()?, &cured).refusals().count(), 0, "{cured}");
+        assert_eq!(
+            check(&Analyzer::new()?, &cured).refusals().count(),
+            0,
+            "{cured}"
+        );
     }
     Ok(())
 }
@@ -147,16 +147,36 @@ async fn it_names_a_count_in_a_premise() -> Result<()> {
     let linked = format!("{TITLE} (?p :post/link* ?q) (?q :post/title ?x) (?q :post/tag* ?t)");
     for (head, body, wanted) in [
         ("(?p :out/one ?n)", counted.clone(), ["2", "0"]),
-        ("(?p :out/one {:n ?n})", counted.clone(), ["{:n 2}", "{:n 0}"]),
-        ("(?p :out/one ?n)", format!("{counted} (?n > 0)"), ["2", "-"]),
-        ("(?p :out/one ?n)", format!("{counted} (?n < 2)"), ["-", "0"]),
+        (
+            "(?p :out/one {:n ?n})",
+            counted.clone(),
+            ["{:n 2}", "{:n 0}"],
+        ),
+        (
+            "(?p :out/one ?n)",
+            format!("{counted} (?n > 0)"),
+            ["2", "-"],
+        ),
+        (
+            "(?p :out/one ?n)",
+            format!("{counted} (?n < 2)"),
+            ["-", "0"],
+        ),
         (
             "(?p :out/one ?m)",
             format!("{counted} ({{:of ?n :with 1}} math-sum ?m)"),
             ["3", "1"],
         ),
-        ("(?p :out/one ?s)", gathered.clone(), [r##"#{"x" "y"}"##, "#{}"]),
-        ("(?p :out/one ?x)", format!("{gathered} (?s = #{{}})"), ["-", "\"b\""]),
+        (
+            "(?p :out/one ?s)",
+            gathered.clone(),
+            [r##"#{"x" "y"}"##, "#{}"],
+        ),
+        (
+            "(?p :out/one ?x)",
+            format!("{gathered} (?s = #{{}})"),
+            ["-", "\"b\""],
+        ),
         // Through a post that nothing else names, and each count its own
         // branch: a title is there though no tag is.
         (
@@ -175,11 +195,12 @@ async fn it_names_a_count_in_a_premise() -> Result<()> {
             format!("{TAG} (?p :post/mark* ?n) (?n = (count ?t))"),
             ["-", "-"],
         ),
-        // An entry at its title is on a way between the two the head names.
+        // The post and its title are tied by the first condition: an entry at the
+        // title leads to what is counted alone.
         (
             "(?p :out/one {:x ?x :n ?n})",
             format!("(?p :post/title ?x) (?p :post/entry* {{?x ?e}}) (?n = (count ?e)) (?n < 9)"),
-            ["{:n 1 :x \"a\"}", "-"],
+            ["{:n 1 :x \"a\"}", "{:n 0 :x \"b\"}"],
         ),
         // One for each value of what the head names beside it.
         (
@@ -203,7 +224,9 @@ fn it_stores_a_named_count_as_one_in_the_head() -> Result<()> {
             Step::Deduce(rule) => Some(rule.this().to_string()),
             _ => None,
         });
-        rules.next().ok_or_else(|| anyhow::anyhow!("{text}: {:?}", checked.refusals().count()))
+        rules
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("{text}: {:?}", checked.refusals().count()))
     };
     for word in ["count", "distinct"] {
         let said = stored(&format!("({word} ?t)"), "")?;
@@ -219,8 +242,12 @@ fn it_refuses_a_count_that_is_not_of_its_own() -> Result<()> {
     let refused = |body: &str| -> Result<Error> {
         let text = format!("{CLAIMED}\n(rule (deduce (?p :out/one ?n)) {TITLE} {body})");
         let checked = check(&Analyzer::new()?, &text);
-        let mut refused = checked.refusals().filter_map(|refused| refused.refusal.clone());
-        refused.next().ok_or_else(|| anyhow::anyhow!("taken: {text}"))
+        let mut refused = checked
+            .refusals()
+            .filter_map(|refused| refused.refusal.clone());
+        refused
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("taken: {text}"))
     };
     // A read names what is read, never what that comes to.
     let error = refused("(?p :post/tag* (count ?n))")?;
@@ -239,7 +266,10 @@ fn it_refuses_a_count_that_is_not_of_its_own() -> Result<()> {
     // Of a post that nothing else says there is.
     let text = format!("{CLAIMED}\n(rule (deduce (?p :out/one ?n)) {marks} (?n > 1))");
     let checked = check(&Analyzer::new()?, &text);
-    let error = checked.refusals().next().and_then(|refused| refused.refusal.clone());
+    let error = checked
+        .refusals()
+        .next()
+        .and_then(|refused| refused.refusal.clone());
     assert!(
         matches!(&error, Some(Error::Shape(ShapeError::Unrooted { free, line }))
             if free == "p" && line == "(?p :post/mark* _)"),

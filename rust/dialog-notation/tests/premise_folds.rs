@@ -137,7 +137,8 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
              (concept :p/again :the app.p/again :as {{:n any}})"
         ))
         .await?;
-    let select = "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
+    let select =
+        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let busy = ["(b:1 :board/name \"Home\")"];
     // Two selects of one fold, while nothing stores it.
     let answers = replica
@@ -150,8 +151,7 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
         [busy.to_vec(), vec!["(b:2 :board/name \"Away\")"]],
         "each select is laid the fold"
     );
-    let tally =
-        "(rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
+    let tally = "(rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
     // The select first, then the concept.
     let answers = replica.write(&format!("{select}\n{tally}")).await?;
     assert_eq!(answers, [busy.to_vec()], "the select answers");
@@ -161,8 +161,7 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
         "the concept the select's fold was laid beside is stored with it"
     );
     // The concept first, then the select.
-    let again =
-        "(rule (deduce (?b :p/again {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))";
+    let again = "(rule (deduce (?b :p/again {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))";
     let answers = replica.write(&format!("{again}\n{select}")).await?;
     assert_eq!(answers, [busy.to_vec()], "the select answers");
     assert_eq!(
@@ -195,7 +194,8 @@ async fn it_shares_a_fold_between_forms_on_a_filesystem_branch() -> Result<()> {
 /// each lay it.
 #[dialog_common::test]
 fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
-    let select = "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
+    let select =
+        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let tally = "(concept :p/tally :the app.p/tally :as {:n any})\n\
                  (rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
     // Each query's laid rules, and the rules stored, by entity.
@@ -278,7 +278,8 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
 (rule (deduce (?b :p/pts {{:n ?n}})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))"
         ))
         .await?;
-    let ones = "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 1))";
+    let ones =
+        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 1))";
     async fn answers<E: Writer>(
         replica: &Replica<E>,
         concept: &str,
@@ -1402,8 +1403,11 @@ async fn it_keeps_folds_of_one_attribute_at_two_types_apart() -> Result<()> {
 (concept :w/{kind} :the app.w/{kind} :as {{:n any}})"
             )
         };
-        let concept =
-            |kind: &str| format!("(rule (deduce (?x :w/{kind} {{:n ?n}})) (?x :w/v* _) (?x :w/v* ?each) (?n = (count ?each)))");
+        let concept = |kind: &str| {
+            format!(
+                "(rule (deduce (?x :w/{kind} {{:n ?n}})) (?x :w/v* _) (?x :w/v* ?each) (?n = (count ?each)))"
+            )
+        };
         let mut any = Replica::new(operator.clone(), branch.clone())?;
         any.write(&claims("any")).await?;
         any.write("(assert (x:1 :w/v* \"a\")) (assert (x:1 :w/v* 3))")
@@ -1510,8 +1514,9 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
             let named = format!("(?v = ({word} ?each)) (unless (?v = 99))");
             here.write(&format!("(concept :{name} :the app.{name} :as {{:v any}})"))
                 .await?;
-            let text =
-                format!("(rule (deduce (?n :{name} {{:v ?v}})) (?n :nb/rank _) (?n {read}) {named})");
+            let text = format!(
+                "(rule (deduce (?n :{name} {{:v ?v}})) (?n :nb/rank _) (?n {read}) {named})"
+            );
             let stored = rules_of(&here.analyzer, &text)?;
             let [rule] = stored.as_slice() else {
                 bail!("{read}: one rule: {stored:?}");

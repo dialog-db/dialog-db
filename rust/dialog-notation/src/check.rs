@@ -2726,9 +2726,11 @@ mod tests {
         let claims = "(concept :b/n :the xyz.b/n :as text)
                       (concept :b/m :the xyz.b/m :as text)
                       (concept :b/o :the xyz.b/o :as text)";
-        let counts = "(rule (deduce (?t :app.c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
+        let counts =
+            "(rule (deduce (?t :app.c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
         // Two rules, the second of which the compiler refuses.
-        let refused = "(select (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
+        let refused =
+            "(select (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :app.c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.

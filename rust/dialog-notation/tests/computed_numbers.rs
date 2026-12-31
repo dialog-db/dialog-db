@@ -248,7 +248,8 @@ async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
     for (read, seven) in [("n", "7"), ("i", "7"), ("f", "7.0"), ("a", "7")] {
         let mut notebook = Notebook::open_with(renderers()).await?;
         notebook.submit(FACTS).await?;
-        let premises = format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* ?each) (?n = (count ?each))");
+        let premises =
+            format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* ?each) (?n = (count ?each))");
         notebook
             .submit(&format!(
                 "(concept :out/d :the fm.out/d :as text) (rule (deduce (?c :out/d ?l)) {premises})"

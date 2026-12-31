@@ -488,15 +488,30 @@ const WHOLE: &[Case] = &[
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?s))) %)",
-                &["(?t :c/other* _)", "(?t :c/k ?k)", "(?t :c/other* ?s)", "(?k = :tui)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/k ?k)",
+                    "(?t :c/other* ?s)",
+                    "(?k = :tui)",
+                ],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?s))}})",
-                &["(?t :c/other* _)", "(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/k ?k)",
+                    "(?t :c/other* ?s)",
+                    "(:tui = ?k)",
+                ],
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?s))) %)",
-                &["(?t :c/other* _)", "(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/k ?k)",
+                    "(?t :c/other* ?s)",
+                    "(:tui = ?k)",
+                ],
             ),
         ],
     ),
@@ -513,7 +528,12 @@ const WHOLE: &[Case] = &[
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?p))) %)",
-                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(\"a\" = ?o)", "(?o = ?p)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/other* ?o)",
+                    "(\"a\" = ?o)",
+                    "(?o = ?p)",
+                ],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o))}})",
@@ -707,6 +727,8 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
             "(select (?t :k/all ?r))",
             &[
                 r#"(t:1 :k/all {:all #{"x"} :k "x"})"#,
+                r#"(t:2 :k/all {:all #{} :k "x"})"#,
+                r#"(t:3 :k/all {:all #{} :k "q"})"#,
             ],
         ),
         (
@@ -714,6 +736,8 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
             "(select (?t :k/all ?r))",
             &[
                 r#"(t:1 :k/all {:all 1 :k "x"})"#,
+                r#"(t:2 :k/all {:all 0 :k "x"})"#,
+                r#"(t:3 :k/all {:all 0 :k "q"})"#,
             ],
         ),
         (tied.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),

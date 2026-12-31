@@ -907,6 +907,7 @@ What this changes for you:
 
   ```clj
   (rule (deduce (?l :list/titles [... {?at ?t}]))
+    (?l :list/name _)
     (?i :item/list ?l)
     (?i :item/title ?t)
     (?i :item/position ?at))
@@ -924,8 +925,8 @@ What this changes for you:
   hold. So `(count ?x)` is `0`, `(distinct ?x)` is `#{}` and a list is empty where
   nothing is found, in a head, in a record, in a page and in each of its rows.
   Which conditions may find nothing follows from the variables alone: those that
-  lead from what the head names to `?x`, and to nothing else the head names. Each
-  count has its own, so a project with items and no members has its items counted.
+  lead from what the head names to `?x`, and to nothing else the head names, or
+  only to what another condition ties to it already. Each count has its own, so a project with items and no members has its items counted.
   Something other than what is counted has to say what it is counted for:
 
   ```clj

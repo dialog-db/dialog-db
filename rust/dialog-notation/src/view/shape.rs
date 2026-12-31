@@ -2723,6 +2723,12 @@ fn spoken(premise: &Syntax) -> String {
     else {
         return premise.to_string();
     };
+    // An entry is read by its key in the collection it is of.
+    if let Some(domain) = relation.strip_suffix("/entry")
+        && let Some((held, key)) = keyed(premise)
+    {
+        return format!("({subject} :{domain} {{{key} {}}})", closed(&held));
+    }
     let whole = premise
         .operand()
         .and_then(|read| read.terms.values().next());
@@ -3992,6 +3998,22 @@ pub(super) fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
         if label == "entry" {
             let key = inner.terms.get("key").map(names).unwrap_or_default();
             return Some((names(held), key));
+        }
+        term = held;
+    }
+    None
+}
+
+/// What the read `premise` of an entry reads of it, and its key.
+fn keyed(premise: &Syntax) -> Option<(Syntax, Syntax)> {
+    let (_, _, mut term) = read_parts(premise)?;
+    while let Some((label, held, inner)) = wrapper(term) {
+        if label == "entry" {
+            let mut held = held;
+            while let Some((_, within, _)) = wrapper(held) {
+                held = within;
+            }
+            return Some((held.clone(), inner.terms.get("key")?.clone()));
         }
         term = held;
     }

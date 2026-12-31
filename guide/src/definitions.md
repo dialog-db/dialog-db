@@ -234,6 +234,7 @@ A rule can gather what it finds into one value. `(count ?item)` in a head is how
 ```clj
 ; The things to get at a shop, the oldest first.
 (rule (deduce (?shop :grocery/names [... {?at ?name}]))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop)
   (?item :grocery/name ?name)
   (?item :grocery/added ?at))

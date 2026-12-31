@@ -2579,7 +2579,8 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
     let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
     page.poll(&replica).await?;
-    let select = "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
+    let select =
+        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let query = check(&replica.analyzer, select)
         .steps()
         .iter()

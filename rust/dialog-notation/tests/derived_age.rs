@@ -34,7 +34,7 @@ const COUNT: &str = "
 (assert (item:a :grocery/shop shop:x))
 (assert (item:b :grocery/shop shop:x))
 (assert (item:c :grocery/shop shop:x))
-(deduce {:when #{(?i :grocery/shop ?s)} :assert #{(?s :grocery/total (count ?i))}})";
+(deduce {:when #{(_ :grocery/shop ?s) (?i :grocery/shop ?s)} :assert #{(?s :grocery/total (count ?i))}})";
 
 /// The same, of the items that have a tag, whatever it is.
 const TAGGED: &str = r#"
@@ -43,7 +43,7 @@ const TAGGED: &str = r#"
 (concept :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x)) (assert (item:a :grocery/tag* "m"))
 (assert (item:b :grocery/shop shop:x)) (assert (item:b :grocery/tag* "m"))
-(deduce {:when #{(?i :grocery/shop ?s) (?i :grocery/tag* _)}
+(deduce {:when #{(_ :grocery/shop ?s) (?i :grocery/shop ?s) (?i :grocery/tag* _)}
          :assert #{(?s :grocery/total (count ?i))}})"#;
 
 const TOTAL: &str = "(select (shop:x :grocery/total ?t))";

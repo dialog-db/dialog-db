@@ -149,7 +149,7 @@ pub(super) fn told(
         read: &names,
         binds: &binds,
     };
-    let (moved, reads) = branches.apart(&of, &of, &root, &shows);
+    let (moved, reads) = branches.apart(&of, &of, &Premises::new(), &root, &shows);
     let holds: Premises = of.difference(&moved).copied().collect();
     let kept: Premises = reads[asked.len()..].iter().flatten().copied().collect();
     let mut premises: Vec<(usize, Syntax)> = Vec::new();
@@ -272,7 +272,11 @@ impl Asked<'_> {
                 && fact.is_some_and(|(.., value)| super::super::option(&value).is_none())
                 && formula_parts(self.written[*at]).is_none()
         };
-        let mut holds = self.holds.iter().copied().chain((0..self.written.len()).filter(reads));
+        let mut holds = self
+            .holds
+            .iter()
+            .copied()
+            .chain((0..self.written.len()).filter(reads));
         if !holds.any(|at| gives(&&at)) {
             let first = hung.iter().find(gives).expect("the group is of these");
             let others = self.names[*first].iter().filter(|held| *held != subject);
@@ -514,13 +518,15 @@ pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
 /// The refusal of the first read of `rule`, a rule about syntax as a document
 /// writes it, that says a count or a set as [`as_stored`] does.
 pub(crate) fn misspelled(rule: &Syntax) -> Option<Error> {
-    premises_in(rule.bare().operand()?).iter().find_map(|premise| {
-        let negated = match (premise.applies(), premise.operand()) {
-            (Some("unless"), Some(negated)) => negated.items.as_slice(),
-            _ => std::slice::from_ref(premise),
-        };
-        negated.iter().find_map(super::unnamed_gather)
-    })
+    premises_in(rule.bare().operand()?)
+        .iter()
+        .find_map(|premise| {
+            let negated = match (premise.applies(), premise.operand()) {
+                (Some("unless"), Some(negated)) => negated.items.as_slice(),
+                _ => std::slice::from_ref(premise),
+            };
+            negated.iter().find_map(super::unnamed_gather)
+        })
 }
 
 /// The premises of the rule `operand` is of, with the heads of one that is
@@ -548,13 +554,14 @@ pub(crate) fn as_authored(premises: Vec<Syntax>) -> Vec<Syntax> {
     written
 }
 
-/// `rule`, a rule about syntax lowered to one over data, with what a read
-/// gathers said by the word no author writes ([`said`]).
+/// `rule`, a rule about syntax lowered to one over data and held head first,
+/// with what a read gathers said by the word no author writes ([`said`]).
 pub(crate) fn as_lowered(rule: Syntax) -> Syntax {
     let Syntax::Application(operator, mut operand) = rule else {
         return rule;
     };
-    for premise in &mut operand.items {
+    // The first is the head, where the word means what it always does.
+    for premise in operand.items.iter_mut().skip(1) {
         for word in ["count", "distinct"] {
             let gathers = fact_parts(premise)
                 .filter(|(_, _, value)| wrapped(value, word).is_some())
@@ -608,8 +615,9 @@ fn shows_in(tree: &Syntax, name: &str) -> bool {
     match tree {
         Syntax::Variable(_) => true,
         Syntax::Tuple(items) => items.iter().all(|item| shows_in(item, name)),
-        Syntax::Map(entries) => (entries.iter())
-            .all(|(key, value)| !names_it(key, name) && shows_in(value, name)),
+        Syntax::Map(entries) => {
+            (entries.iter()).all(|(key, value)| !names_it(key, name) && shows_in(value, name))
+        }
         // The rows of a spread.
         _ => match wrapped(tree, "distinct") {
             Some(row @ (Syntax::Tuple(_) | Syntax::Map(_))) => shows_in(row, name),

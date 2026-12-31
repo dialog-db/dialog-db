@@ -8,14 +8,16 @@
 //! Which premises are the branch follows from the variables alone. Premises
 //! that share a variable the value does not name hang together. Where such a
 //! group leads to what is gathered, it is the branch, but for the premises on
-//! the way between two things the value names. So in
+//! the way between two things the value names that nothing else ties. So in
 //!
 //! ```clj
 //! (rule (deduce (?tab :tab/left {:shop ?name :left (count ?item)}))
 //!   (?tab :tab/shop ?shop) (?shop :shop/name ?name) (?shop :shop/item* ?item))
 //! ```
 //!
-//! the tab's shop and its name have to be there, and the items need not.
+//! the tab's shop and its name have to be there, and the items need not. Two
+//! that something else ties already are one end of a way, not two: that each is
+//! there is said, and what else leads from one to the other is the branch's.
 //!
 //! Each gather has a branch of its own. What forks off before the gathered
 //! thing and leads to another one is the other's: a project with items and no
@@ -109,15 +111,16 @@ impl Branches<'_> {
                 all.extend(&given[part]);
             }
             let shows: Vec<Names> = held.iter().map(|held| held.shows.clone()).collect();
-            let (moved, reads) = self.apart(&given[at], &all, &root, &shows);
+            let above = (0..at).filter(|part| above(parts, *part, at));
+            let known: Premises = above.flat_map(|part| given[part].clone()).collect();
+            let (moved, reads) = self.apart(&given[at], &all, &known, &root, &shows);
             given[at].retain(|premise| !moved.contains(premise));
             // One on the way between two it names has to hold, though only
             // what it gathers was given it.
-            let above = (0..at).filter(|part| above(parts, *part, at));
-            let known: Premises = above.flat_map(|part| given[part].clone()).collect();
+            let ends = Ends::of(&root, self.tied(&all, &known, &root, &shows));
             optional.extend(known);
             let between = all.iter().filter(|premise| {
-                !optional.contains(premise) && self.is_between(**premise, &all, &root, &root)
+                !optional.contains(premise) && self.is_between(**premise, &all, &ends, &ends)
             });
             given[at].extend(between);
             for (branch, read) in held.iter().zip(&reads) {
@@ -131,18 +134,20 @@ impl Branches<'_> {
     }
 
     /// Which of `from` need not hold for what names `root`, and which of `all`
-    /// each of the gathers reads that show `shows`.
+    /// each of the gathers reads that show `shows`. `known` hold beside them.
     pub fn apart(
         &self,
         from: &Premises,
         all: &Premises,
+        known: &Premises,
         root: &Names,
         shows: &[Names],
     ) -> (Premises, Vec<Premises>) {
         let gathered: Names = shows.iter().flatten().cloned().collect();
+        let ends = Ends::of(root, self.tied(all, known, root, shows));
         let moves = |premise: &usize| {
             let (_, names) = self.piece(*premise, all, root);
-            !names.is_disjoint(&gathered) && !self.is_between(*premise, all, root, root)
+            !names.is_disjoint(&gathered) && !self.is_between(*premise, all, &ends, &ends)
         };
         let mut moved: Premises = from.iter().copied().filter(moves).collect();
         let read = |shows| self.read_by(shows, all, root, &gathered);
@@ -156,9 +161,11 @@ impl Branches<'_> {
     fn read_by(&self, shows: &Names, all: &Premises, root: &Names, gathered: &Names) -> Premises {
         let mut read = Premises::new();
         // What it goes through from what is named to what it shows.
+        let named = Ends::of(root, Vec::new());
         let ends: Names = root.union(shows).cloned().collect();
+        let to = Ends::of(&ends, Vec::new());
         for premise in all {
-            if self.is_between(*premise, all, root, &ends) {
+            if self.is_between(*premise, all, &named, &to) {
                 read.insert(*premise);
             }
         }
@@ -213,10 +220,29 @@ impl Branches<'_> {
         }
     }
 
+    /// The names of `root` that hang together by what holds whatever is gathered,
+    /// `known` and those of `all` that lead to nothing `shows` shows.
+    fn tied(&self, all: &Premises, known: &Premises, root: &Names, shows: &[Names]) -> Vec<Names> {
+        let gathered: Names = shows.iter().flatten().cloned().collect();
+        let holds = |premise: &usize| {
+            self.binds[*premise]
+                && (known.contains(premise)
+                    || self.piece(*premise, all, root).1.is_disjoint(&gathered))
+        };
+        let mut left: Premises = all.union(known).copied().filter(holds).collect();
+        let mut tied = Vec::new();
+        while let Some(first) = left.first().copied() {
+            let (piece, names) = self.piece(first, &left, &Names::new());
+            left.retain(|premise| !piece.contains(premise));
+            tied.push(names);
+        }
+        tied
+    }
+
     /// Whether `premise` is on a way between two of `ends`, one at least of
     /// `root`, that goes through none of them: no one thing stands between it
     /// and all of them.
-    fn is_between(&self, premise: usize, all: &Premises, root: &Names, ends: &Names) -> bool {
+    fn is_between(&self, premise: usize, all: &Premises, root: &Ends, ends: &Ends) -> bool {
         if !self.binds[premise] {
             return false;
         }
@@ -234,7 +260,7 @@ impl Branches<'_> {
         &self,
         premise: usize,
         all: &Premises,
-        ends: &Names,
+        ends: &Ends,
         without: Option<&Stop>,
     ) -> Option<Vec<Stop>> {
         let mut came: BTreeMap<Stop, Stop> = BTreeMap::new();
@@ -243,7 +269,7 @@ impl Branches<'_> {
         while !edge.is_empty() {
             let mut next = Vec::new();
             for stop in edge {
-                for beside in self.beside(&stop, all) {
+                for beside in self.beside(&stop, all, ends) {
                     if beside == start || without == Some(&beside) || came.contains_key(&beside) {
                         continue;
                     }
@@ -266,12 +292,18 @@ impl Branches<'_> {
         None
     }
 
-    fn beside(&self, stop: &Stop, all: &Premises) -> Vec<Stop> {
+    fn beside(&self, stop: &Stop, all: &Premises, ends: &Ends) -> Vec<Stop> {
         match stop {
-            Stop::Premise(at) => self.read[*at].iter().cloned().map(Stop::Name).collect(),
+            Stop::Premise(at) => {
+                let names = self.read[*at].iter();
+                names.map(|name| Stop::Name(ends.end(name))).collect()
+            }
             Stop::Name(name) => all
                 .iter()
-                .filter(|at| self.binds[**at] && self.read[**at].contains(name))
+                .filter(|at| {
+                    let mut names = self.read[**at].iter();
+                    self.binds[**at] && names.any(|held| ends.end(held) == *name)
+                })
                 .map(|at| Stop::Premise(*at))
                 .collect(),
         }
@@ -281,6 +313,30 @@ impl Branches<'_> {
     fn names(&self, premises: &Premises) -> Names {
         let names = premises.iter().flat_map(|premise| &self.read[*premise]);
         names.cloned().collect()
+    }
+}
+
+/// The names a way ends at, each by the first of those tied to it: they are one
+/// end.
+struct Ends(BTreeMap<String, String>);
+
+impl Ends {
+    fn of(names: &Names, tied: Vec<Names>) -> Self {
+        let first = |name: &String| {
+            let group = tied.iter().find(|group| group.contains(name));
+            let first = group.and_then(|group| group.intersection(names).next());
+            (name.clone(), first.unwrap_or(name).clone())
+        };
+        Self(names.iter().map(first).collect())
+    }
+
+    fn contains(&self, name: &String) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// `name`, or the end it is.
+    fn end(&self, name: &String) -> String {
+        self.0.get(name).unwrap_or(name).clone()
     }
 }
 

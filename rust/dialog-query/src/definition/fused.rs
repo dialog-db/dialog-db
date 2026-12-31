@@ -12,8 +12,8 @@ use dialog_corpus::Relation;
 
 use super::settle::terms;
 use super::{
-    Collected, Collection, Comparison, Constraint, Deduce, Definition, Fact, Fold, Kind, Member, Premise,
-    Shape, Term, The, Write, Written,
+    Collected, Collection, Comparison, Constraint, Deduce, Definition, Fact, Fold, Kind, Member,
+    Premise, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Type as ValueType, Value};
 

@@ -2676,9 +2676,9 @@ in_parts! {
         it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show_first,
         it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show_second,
     ],
-    leaves_out_a_page_whose_list_shows_one_of_many_of_its_author: [
-        it_leaves_out_a_page_whose_list_shows_one_of_many_of_its_author_first,
-        it_leaves_out_a_page_whose_list_shows_one_of_many_of_its_author_second,
+    draws_an_empty_list_where_its_author_has_no_name: [
+        it_draws_an_empty_list_where_its_author_has_no_name_first,
+        it_draws_an_empty_list_where_its_author_has_no_name_second,
     ],
 }
 
@@ -5464,7 +5464,7 @@ async fn it_asks_the_same_where_the_page_writes_what_it_determines() -> Result<(
 /// A condition of the page's author that holds takes nothing away: a second
 /// way to them, straight or through something hidden, is of the list that
 /// goes on from them all the same, and the page stands with it empty. One
-/// that does not hold leaves the page out.
+/// that does not hold empties the list too, since the page shows no author.
 async fn takes_nothing_away_for_a_condition_that_holds(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one r:1))
         (assert (page:1 :s/by a:1)) (assert (a:1 :s/tag* "t")) (assert (a:1 :s/to* g:1))
@@ -5492,15 +5492,9 @@ async fn takes_nothing_away_for_a_condition_that_holds(mut part: Part) -> Result
                 (&["(?a :s/block* _)"], false),
             ] {
                 let body = [&body[..], asks, &[&view]].concat();
-                let expected = |drawn: &str| {
-                    if holds {
-                        drawn.to_string()
-                    } else {
-                        String::new()
-                    }
-                };
-                part.finds_in(facts, &body, &expected(&empty)).await?;
-                part.finds_in(&met, &body, &expected(&drawn)).await?;
+                part.finds_in(facts, &body, &empty).await?;
+                let expected = if holds { &drawn } else { &empty };
+                part.finds_in(&met, &body, expected).await?;
             }
         }
     }
@@ -5547,12 +5541,10 @@ async fn it_takes_no_row_away_for_a_second_way_of_the_list_inside_it() -> Result
     Ok(())
 }
 
-/// A name stands for who has it, and one of many does not: a page whose one
-/// author has no name is not there, whether its list is of the author's tags
-/// or of their messages. A list of what the name is lifts that.
-async fn leaves_out_a_page_whose_list_shows_one_of_many_of_its_author(
-    mut part: Part,
-) -> Result<()> {
+/// What a page asks of its author leads to the list alone: one whose author has
+/// no name draws the list empty, whether it is of the author's tags or of their
+/// messages. A list of what the name is asks for it alone.
+async fn draws_an_empty_list_where_its_author_has_no_name(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
         (assert (a:1 :s/tag* "t")) (assert (a:1 :s/has* m:1))"#;
     let named = format!("{facts} (assert (a:1 :s/name \"ann\"))");
@@ -5571,7 +5563,8 @@ async fn leaves_out_a_page_whose_list_shows_one_of_many_of_its_author(
     ] {
         let alone = format!("(?view = [:main {list}])");
         let body = [&author[..], &[many, &alone]].concat();
-        part.finds_in(facts, &body, "").await?;
+        part.finds_in(facts, &body, "<main><div></div></main>")
+            .await?;
         let page = format!("<main><div>{row}</div></main>");
         part.finds_in(&named, &body, &page).await?;
         let beside = format!("(?view = [:main {list} [:div ... (distinct [:b ?n])]])");

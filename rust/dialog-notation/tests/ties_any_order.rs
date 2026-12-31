@@ -389,7 +389,12 @@ fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
     let deduce = "(rule (deduce (?c :out/i ?n)) %)".to_string();
     for premises in [
         &["(?c :c/s* ?each)", "(?n = (count ?each))", "(?c :c/i ?n)"][..],
-        &["(?c :c/s* ?each)", "(?n = (count ?each))", "(?c :c/i ?b)", "(?n = ?b)"],
+        &[
+            "(?c :c/s* ?each)",
+            "(?n = (count ?each))",
+            "(?c :c/i ?b)",
+            "(?n = ?b)",
+        ],
     ] {
         for form in [&deduce, &send("n")] {
             assert_accepted(&analyzer, form, premises)?;
@@ -404,7 +409,13 @@ fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
         "(?c :c/m ?b)",
         "(?c :c/a (integer ?b))",
     ] {
-        let chain = ["(?c :c/s* ?each)", "(?a = (count ?each))", "(?n = ?a)", read, "(?n = ?b)"];
+        let chain = [
+            "(?c :c/s* ?each)",
+            "(?a = (count ?each))",
+            "(?n = ?a)",
+            read,
+            "(?n = ?b)",
+        ];
         for form in [&any, &send("a")] {
             assert_accepted(&analyzer, form, &chain)?;
         }
@@ -653,7 +664,10 @@ const GIVEN: [(&str, &str); 10] = [
     ("natural", "(?c :c/label ?p) (?p text-length %)"),
     ("text", "(?c :c/label ?q) (?q text-upper-case %)"),
     ("natural", "(?c :c/n ?r) ({:of ?r :with 1} math-sum %)"),
-    ("natural", "(?c :c/label _) (?c :c/s* ?each) (% = (count ?each))"),
+    (
+        "natural",
+        "(?c :c/label _) (?c :c/s* ?each) (% = (count ?each))",
+    ),
     ("text", "(% = \"a\")"),
     ("natural", "(% = 1)"),
     ("boolean", "(% = true)"),
@@ -717,7 +731,10 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
         ),
         ("(?n = \"a\")", "(?n = \"a\") gives it as text", false),
     ] {
-        let document = SELECT.replace('%', &format!("(?c :c/s* ?each) (?n = (count ?each)) {gives}"));
+        let document = SELECT.replace(
+            '%',
+            &format!("(?c :c/s* ?each) (?n = (count ?each)) {gives}"),
+        );
         let found = refusal(&analyzer, &document)?;
         assert!(
             matches!(&found, Some((Error::Refused(why), _))

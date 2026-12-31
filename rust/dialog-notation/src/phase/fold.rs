@@ -1024,7 +1024,9 @@ fn lift_head(
     }) {
         return Err(blocking(found, "is none of these", "are none of these"));
     }
-    if let Some((premises, several)) = blocked(rest, |premise| folds(premise) || names_a_gather(premise).is_some()) {
+    if let Some((premises, several)) = blocked(rest, |premise| {
+        folds(premise) || names_a_gather(premise).is_some()
+    }) {
         let (the, fold, read) = match several {
             false => ("the premise ", "folds", "the premise's read"),
             true => ("", "fold", "each premise's read"),
