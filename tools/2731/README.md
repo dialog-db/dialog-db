@@ -57,3 +57,8 @@ written again for what else it holds is asked about too.
 - `o1`, seeds 8071 and 8461 with `REVIEW_DEVICES=4 REVIEW_AFFIRM=1`: the same.
 - The library tests don't build on 16 GB with all test modules in. Those that have nothing to do with this were left out by
   putting `#[cfg(any())]` on them.
+
+`REVIEW_CURE8=1` is at the end of `carried_in` in `migrate/carried.rs`, and in `settle`: a value written over several claims
+is as new as the newest of what they stand for, not as what the newest of them stands for. Seed 10880 (3 devices,
+`REVIEW_AFFIRM=1`) is wrong without it. With this and `REVIEW_CURE7=1`, seeds 11000 to 11999 on 3 and 4 devices go wrong in
+pulls of devices that had moved alone (#2767).

@@ -1,12 +1,12 @@
 diff --git a/rust/dialog-repository/src/repository/branch/migrate/carried.rs b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
-index c34cb0743d..a6823c233b 100644
+index c34cb0743d..e259cd590f 100644
 --- a/rust/dialog-repository/src/repository/branch/migrate/carried.rs
 +++ b/rust/dialog-repository/src/repository/branch/migrate/carried.rs
 @@ -212,6 +212,7 @@ pub(super) async fn settle<Env: MigrateEnv>(
                  continue;
              }
              let since = match &from {
-+                Some(_) if std::env::var_os("REVIEW_CURE").is_some() && again.get(&cell).is_some() => ages.of(&fact(value), &ages_of(versions)),
++                Some(_) if std::env::var_os("REVIEW_CURE8").is_some() && again.get(&cell).is_some() => ages.of(&fact(value), &ages_of(versions)),
                  Some(from) => standing(from),
                  None => ages.of(&fact(value), &ages_of(versions)),
              };
@@ -19,7 +19,36 @@ index c34cb0743d..a6823c233b 100644
          }
      }
      let mut carried = Carried::default();
-@@ -526,6 +527,8 @@ pub(in crate::repository::branch) async fn unsent(
+@@ -369,6 +370,28 @@ pub(super) fn carried_in(records: &[Came], names: &Names) -> Carried {
+             }
+         }
+     }
++    if std::env::var_os("REVIEW_CURE8").is_some() {
++        // What a value was written over may be another migration's: each claim is
++        // as new as what it stands for, and the value as the newest of them.
++        carried.dated.sort_by_key(|dated| dated.at);
++        let mut known: Vec<(super::overruled::Told, Age, Age)> = Vec::new();
++        for dated in &mut carried.dated {
++            let told = super::overruled::told(&dated.fact);
++            let held = carried.again.get(&(dated.fact.the.clone(), dated.fact.of.clone()));
++            let over = held.into_iter().flatten().find(|(is, by, _)| {
++                *is == dated.fact.is && standing(from_ref(by)) == Some(dated.at)
++            });
++            let ages = over.map(|(.., over)| ages_of(over)).unwrap_or_default();
++            let ages = ages.into_iter().map(|age| {
++                let earlier = known.iter().find(|(is, at, _)| *is == told && *at == age);
++                earlier.map_or(age, |(.., since)| *since)
++            });
++            if let Some(since) = ages.max() {
++                dated.since = since;
++            }
++            known.push((told, dated.at, dated.since));
++        }
++    }
+     carried
+ }
+ 
+@@ -526,6 +549,8 @@ pub(in crate::repository::branch) async fn unsent(
      let Some(own) = merged else {
          return Ok(Some(Vec::new()));
      };
@@ -29,7 +58,7 @@ index c34cb0743d..a6823c233b 100644
      let root = tip.tree.hash();
      let history = TreeHistory::from_root(subject, root, store).with_record_cache(branch.records());
 diff --git a/rust/dialog-repository/src/repository/branch/migrate/overruled.rs b/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
-index 2a89e89d14..41165701ea 100644
+index 2a89e89d14..46b03f3bd3 100644
 --- a/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
 +++ b/rust/dialog-repository/src/repository/branch/migrate/overruled.rs
 @@ -204,6 +204,10 @@ impl<'a> Moves<'a> {
@@ -58,6 +87,15 @@ index 2a89e89d14..41165701ea 100644
          let cells = cells.into_iter().map(async |cell| {
              let held = try_join(held(view, &cell, env), holds_many(view, &cell.0, env));
              let (held, many) = held.await?;
+@@ -383,7 +393,7 @@ impl Beside<'_> {
+ }
+ 
+ /// A fact to tell from others by.
+-type Told = (Relation, Entity, (u8, Vec<u8>));
++pub(super) type Told = (Relation, Entity, (u8, Vec<u8>));
+ 
+ /// `fact`, to tell it from others by.
+ pub(super) fn told(Fact { the, of, is }: &Fact) -> Told {
 @@ -410,6 +420,7 @@ pub(super) async fn overrule<Env: MigrateEnv>(
      mut done: BTreeSet<Told>,
      env: &Env,
