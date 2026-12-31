@@ -100,7 +100,7 @@ use std::slice;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 mod carried;
-mod reused;
+pub mod reused;
 use carried::Carried;
 use reused::{Reused, Room};
 

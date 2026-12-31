@@ -1,0 +1,384 @@
+//! Scratch: random recursions against a plain fixpoint worked out here, live over commits and cold, and the time of large ones.
+#![cfg(not(target_arch = "wasm32"))]
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use anyhow::{Result, ensure};
+use dialog_capability::Provider;
+use dialog_corpus::{Cardinality, Changes, Entity, FetchBudget, Speculation, Statement as _, Update as _, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_query::concept::descriptor::ConceptConclusion;
+use dialog_query::concept::query::{ConceptQuery, ZB_OFF};
+use dialog_query::query::Output as _;
+use dialog_query::rule::DeduceDescriptor;
+use dialog_query::{InductiveRule, Parameters, Term};
+use dialog_repository::{HeldCaches, RepositoryExt as _};
+use dialog_repository::helpers::{Counting, Order};
+use serde_json::{Value as Json, json};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 { self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb); z ^ (z >> 31) }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[self.below(of.len())] }
+    fn one_in(&mut self, n: usize) -> bool { self.below(n) == 0 }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Is { Var(&'static str), Blank, Text(usize), Thing(usize) }
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Cond { the: &'static str, of: &'static str, is: Is, concept: bool }
+#[derive(Clone, Debug)]
+struct Rule { head: &'static str, when: Vec<Cond>, unless: Vec<Cond> }
+
+type Pair = (String, String);
+type World = BTreeMap<&'static str, BTreeSet<Pair>>;
+
+const LINKS: [&str; 2] = ["g/link0", "g/link1"];
+const TEXTS: [&str; 2] = ["g/kind", "g/text"];
+
+fn textual(the: &str) -> bool { TEXTS.contains(&the) }
+fn var(name: &str) -> Json { json!({ "?": { "name": name } }) }
+fn thing(at: usize) -> String { format!("t:{at}") }
+fn kind(at: usize) -> String { format!("kind{at}") }
+
+fn card(the: &str) -> &'static str { if the.starts_with("g/") && std::env::var_os("ZONE").is_some() { "one" } else { "many" } }
+fn spelled(cond: &Cond) -> Json {
+    let is = match cond.is { Is::Var(name) => var(name), Is::Blank => json!({ "?": {} }), Is::Text(at) => json!(kind(at)), Is::Thing(at) => json!({ "entity:": thing(at) }) };
+    match cond.concept {
+        true => json!({ "assert": { "with": { "v": { "the": cond.the, "as": if textual(cond.the) { "text:" } else { "entity:" }, "cardinality": card(cond.the) } } }, "where": { "this": var(cond.of), "v": is } }),
+        false => json!({ "assert": { "the": { "symbol:": cond.the }, "cardinality": card(cond.the) }, "where": { "of": var(cond.of), "is": is } }),
+    }
+}
+fn deduced(rule: &Rule) -> Json {
+    let mut json = json!({
+        "deduce": [{ "attribute": { "the": rule.head, "as": "entity:", "cardinality": "many" }, "of": var("a"), "is": var("z") }],
+        "when": rule.when.iter().map(spelled).collect::<Vec<_>>()
+    });
+    if !rule.unless.is_empty() { json["unless"] = rule.unless.iter().map(spelled).collect::<Vec<_>>().into(); }
+    json
+}
+fn every(the: &str, of: Option<usize>, is: Option<usize>) -> Result<ConceptQuery> {
+    let predicate = serde_json::from_value(json!({ "with": { "v": { "the": the, "as": "entity:", "cardinality": "many" } } }))?;
+    let mut terms = Parameters::new();
+    let term = |at: Option<usize>, name: &str| -> Result<Term<dialog_query::types::Any>> { Ok(match at { Some(at) => Term::Constant(Value::Entity(thing(at).parse()?)), None => Term::var(name) }) };
+    terms.insert("this".into(), term(of, "this")?);
+    terms.insert("v".into(), term(is, "v")?);
+    Ok(ConceptQuery { predicate, terms })
+}
+
+fn matches(world: &World, conds: &[Cond], bound: &BTreeMap<&'static str, String>, found: &mut dyn FnMut(&BTreeMap<&'static str, String>)) {
+    let Some((cond, rest)) = conds.split_first() else { return found(bound) };
+    let Some(pairs) = world.get(cond.the) else { return };
+    for (of, is) in pairs {
+        if bound.get(cond.of).is_some_and(|held| held != of) { continue }
+        let mut next = bound.clone();
+        next.insert(cond.of, of.clone());
+        match cond.is {
+            Is::Blank => {}
+            Is::Text(at) => if *is != kind(at) { continue },
+            Is::Thing(at) => if *is != thing(at) { continue },
+            Is::Var(name) => { if next.get(name).is_some_and(|held| held != is) { continue } next.insert(name, is.clone()); }
+        }
+        matches(world, rest, &next, found);
+    }
+}
+/// The plain fixpoint: `d/n` first, which is not recursive, then the others until nothing is new.
+fn fixpoint(base: &World, rules: &[Rule]) -> World {
+    let mut world = base.clone();
+    for only in [true, false] {
+        loop {
+            let mut new = Vec::new();
+            for rule in rules.iter().filter(|rule| (rule.head == "d/n") == only) {
+                matches(&world, &rule.when, &BTreeMap::new(), &mut |bound| {
+                    let kept = !rule.unless.iter().any(|cond| {
+                        let mut any = false;
+                        matches(&world, std::slice::from_ref(cond), bound, &mut |_| any = true);
+                        any
+                    });
+                    if kept { new.push((rule.head, (bound["a"].clone(), bound["z"].clone()))); }
+                });
+            }
+            let mut grew = false;
+            for (the, pair) in new { grew |= world.entry(the).or_default().insert(pair); }
+            if !grew { break }
+        }
+    }
+    world
+}
+
+fn program(rng: &mut Rng) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    let concept = |rng: &mut Rng, form: usize| match form { 0 => false, 1 => true, _ => rng.one_in(2) };
+    let form = rng.below(3);
+    let link = |rng: &mut Rng, of, is| Cond { the: rng.pick(&LINKS), of, is: Is::Var(is), concept: concept(rng, form) };
+    let side = |rng: &mut Rng, of| match rng.below(6) {
+        0 | 1 => Cond { the: "g/kind", of, is: Is::Text(rng.below(3)), concept: concept(rng, form) },
+        2 => Cond { the: "g/text", of, is: Is::Blank, concept: concept(rng, form) },
+        3 => Cond { the: "g/kind", of, is: Is::Var("k"), concept: concept(rng, form) },
+        4 => Cond { the: rng.pick(&LINKS), of, is: Is::Blank, concept: concept(rng, form) },
+        _ => Cond { the: rng.pick(&LINKS), of, is: Is::Thing(rng.below(6)), concept: concept(rng, form) },
+    };
+    let derived = |rng: &mut Rng, the, of, is| Cond { the, of, is: Is::Var(is), concept: concept(rng, form) };
+    if rng.one_in(2) { let when = vec![link(rng, "a", "z"), side(rng, "z")]; rules.push(Rule { head: "d/n", when, unless: vec![] }); }
+    let mutual = rng.one_in(2);
+    let heads: &[&'static str] = if mutual { &["d/p", "d/q"] } else { &["d/p"] };
+    for (at, head) in heads.iter().enumerate() {
+        let other = heads[(at + 1) % heads.len()];
+        let mut when = vec![link(rng, "a", "z")];
+        if rng.one_in(2) { when.push(side(rng, "a")); }
+        rules.push(Rule { head, when, unless: vec![] });
+        for _ in 0..1 + rng.below(2) {
+            let mut when = match rng.below(6) {
+                0 => vec![link(rng, "a", "y"), derived(rng, other, "y", "z")],
+                1 => vec![derived(rng, other, "a", "y"), link(rng, "y", "z")],
+                2 => vec![derived(rng, head, "a", "y"), derived(rng, other, "y", "z")],
+                3 => vec![link(rng, "a", "z"), derived(rng, other, "z", "y")],
+                4 => vec![derived(rng, other, "z", "a")],
+                _ => vec![link(rng, "a", "y"), derived(rng, other, "y", "w"), derived(rng, head, "w", "z")],
+            };
+            for _ in 0..rng.below(4) { let names: &[&'static str] = if when.iter().any(|it| it.of == "y" || it.is == Is::Var("y")) { &["a", "z", "y"] } else { &["a", "z"] }; let of = rng.pick(names); when.push(side(rng, of)); }
+            if rng.one_in(4) { when.push(link(rng, "a", "z")); }
+            for at in (1..when.len()).rev() { let to = rng.below(at + 1); when.swap(at, to); }
+            let mut unless = Vec::new();
+            if rng.one_in(3) { let of = rng.pick(&["a", "z"]); unless.push(side(rng, of)); if unless[0].is == Is::Var("k") { unless[0].is = Is::Text(0); } }
+            if rules[0].head == "d/n" && rng.one_in(2) { unless.push(derived(rng, "d/n", "a", "z")); }
+            rules.push(Rule { head, when, unless });
+        }
+    }
+    rules
+}
+
+fn change(changes: &mut Changes, the: &str, (of, is): &Pair, add: bool) -> Result<()> {
+    let is = if textual(the) { Value::String(is.clone()) } else { Value::Entity(is.parse()?) };
+    match add { true => changes.associate(the.parse()?, of.parse()?, is, Cardinality::Many), false => changes.dissociate(the.parse()?, of.parse()?, is) }
+    Ok(())
+}
+fn draw(rng: &mut Rng, things: usize) -> (&'static str, Pair) {
+    let the = match rng.below(12) { 0..=3 => "g/link0", 4..=6 => "g/link1", 7..=8 => "g/kind", 9..=10 => "g/text", _ => "d/p" };
+    let of = thing(rng.below(things));
+    (the, (of, if the == "g/kind" { kind(rng.below(3)) } else if the == "g/text" { format!("text{}", rng.below(4)) } else { thing(rng.below(things)) }))
+}
+fn pairs(rows: &[ConceptConclusion]) -> Vec<Pair> {
+    rows.iter().map(|row| (row.entity().to_string(), match row.source().value_of("v") { Some(Value::Entity(is)) => is.to_string(), other => format!("{other:?}") })).collect()
+}
+
+async fn random(seed: u64) -> Result<()> {
+    let mut rng = Rng(seed.wrapping_mul(7919) + 5);
+    let big = std::env::var("ZBIG").is_ok();
+    let things = if big { rng.pick(&[300, 800, 2000]) } else { rng.pick(&[4, 8, 14, 40]) };
+    let rules = program(&mut rng);
+    let (session, peer) = test_session_with_peer().await;
+    let repo = peer.space(dialog_peer::helpers::unique_name("rec")).open().perform(&session).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let mut world = World::new();
+    let mut changes = Changes::new();
+    for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
+    for _ in 0..things * if big { rng.pick(&[1, 2]) } else { rng.pick(&[2, 4, 6]) } { let (the, pair) = draw(&mut rng, things); change(&mut changes, the, &pair, true)?; world.entry(the).or_default().insert(pair); }
+    if rng.one_in(2) { for at in 0..1500 { changes.associate("b/fill".parse()?, thing(at).parse()?, Value::String(format!("{at:0>80}")), Cardinality::Many); } }
+    branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+    let mut live = Vec::new();
+    for the in ["d/p", "d/q"] { for off in [true, false] { live.push((the, off, branch.subscribe(every(the, None, None)?), BTreeSet::new())); } }
+    let mut wrong = 0; let mut rows = 0;
+    for turn in 0..if big { 0 } else { 6 } {
+        if turn > 0 {
+            let mut changes = Changes::new();
+            for _ in 0..rng.pick(&[1, 1, 2, 5]) {
+                let held: Vec<(&'static str, Pair)> = world.iter().flat_map(|(the, held)| held.iter().map(move |pair| (*the, pair.clone()))).collect();
+                if rng.one_in(2) && !held.is_empty() { let (the, pair) = held[rng.below(held.len())].clone(); change(&mut changes, the, &pair, false)?; world.get_mut(the).expect("held").remove(&pair); }
+                else { let (the, pair) = draw(&mut rng, things); change(&mut changes, the, &pair, true)?; world.entry(the).or_default().insert(pair); }
+            }
+            branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+        }
+        let mut whole = fixpoint(&world, &rules);
+        if std::env::var_os("ZONE").is_some() {
+            ZB_OFF.store(true, Ordering::SeqCst);
+            for the in ["d/p", "d/q"] { let source = branch.query(); let found = source.select(every(the, None, None)?).perform(&session).try_vec().await?; whole.insert(the, pairs(&found).into_iter().collect()); }
+            ZB_OFF.store(false, Ordering::SeqCst);
+        }
+        for (the, off, live, held) in &mut live {
+            let expected = whole.get(*the).cloned().unwrap_or_default();
+            rows = rows.max(expected.len());
+            ZB_OFF.store(*off, Ordering::SeqCst);
+            if let Some(delta) = live.poll(&session).await? {
+                for gone in pairs(&delta.retracted) { held.remove(&gone); }
+                held.extend(pairs(&delta.asserted));
+            }
+            if *held != expected { wrong += 1; println!("ZR-WRONG {seed} live off={off} turn {turn} {the}: {} for {}", held.len(), expected.len()); }
+            let (of, is) = (rng.below(things), rng.below(things));
+            for (what, query, kept) in [("all", every(the, None, None)?, None), ("of", every(the, Some(of), None)?, Some((true, thing(of)))), ("is", every(the, None, Some(is))?, Some((false, thing(is))))] {
+                let source = branch.query();
+                let found = source.select(query).perform(&session).try_vec().await?;
+                let count = found.len();
+                let mut found: BTreeSet<Pair> = found.iter().map(|row| (row.entity().to_string(), match row.source().value_of("v") { Some(Value::Entity(it)) => it.to_string(), _ => thing(is) })).collect();
+                let expected: BTreeSet<Pair> = expected.iter().filter(|(a, b)| kept.as_ref().is_none_or(|(first, it)| if *first { a == it } else { b == it })).cloned().collect();
+                if found != expected || count != expected.len() { wrong += 1; println!("ZR-WRONG {seed} {what} off={off} turn {turn} {the}: {count} for {}", expected.len()); }
+                found.clear();
+            }
+        }
+    }
+    ZB_OFF.store(false, Ordering::SeqCst);
+    println!("ZR {seed} things={things} rules={} rows={rows} wrong={wrong}", rules.len());
+    if wrong > 0 || std::env::var("ZSHOW").is_ok() { for rule in &rules { println!("ZR-RULE {rule:?}"); } }
+    if std::env::var_os("ZNOTRIPS").is_some() { return Ok(()); }
+    let head = branch.revision().expect("a head");
+    let queue = Provider::<Speculation>::execute(&session, ()).await;
+    for ahead in [true, false] {
+        queue.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
+        for op in if big { vec!["all", "of", "save"] } else { vec!["all", "of", "is", "poll", "save"] } { for order in if big { vec![Order::Together] } else { vec![Order::Together, Order::Alone] } {
+            let mut line = Vec::new();
+            for off in [true, false] {
+                let name = format!("{op}-{ahead}-{order:?}-{off}");
+                let plain = repo.branch(name.as_str()).open().perform(&session).await?;
+                plain.reset(head.clone()).perform(&session).await?;
+                if op == "save" {
+                    let seen = |the: &str| json!({ "with": { "v": { "the": the, "as": "entity:", "cardinality": "many" } } });
+                    let effect: InductiveRule = serde_json::from_value(json!({
+                        "assert!": seen("log/seen"),
+                        "when": [{ "assert": seen("d/p"), "where": { "this": var("this"), "v": var("v") } }],
+                        "unless": [{ "assert": seen("log/seen"), "where": { "this": var("this"), "v": var("v") } }]
+                    }))?;
+                    let mut changes = Changes::new();
+                    effect.assert(&mut changes);
+                    plain.transaction().integrate(changes).commit().publish().perform(&session).await?;
+                }
+                let env = Counting::new(session.clone()).as_remote();
+                HeldCaches::of(&session).clear();
+                let branch = repo.branch(name.as_str()).open().perform(&env).await?;
+                ZB_OFF.store(off, Ordering::SeqCst);
+                let trips = match op {
+                    "poll" => { let mut live = branch.subscribe(every("d/p", None, None)?); let (done, trips) = env.rounds(order, live.poll(&env)).await; done?; trips }
+                    "save" => { let mut changes = Changes::new(); change(&mut changes, "g/link0", &(thing(1), thing(2)), true)?; change(&mut changes, "g/link1", &(thing(2), thing(3)), true)?; let (done, trips) = env.rounds(order, branch.transaction().integrate(changes).commit().publish().perform(&env)).await; done?; trips }
+                    _ => { let query = every("d/p", (op == "of").then_some(1), (op == "is").then_some(1))?; let source = branch.query(); let (done, trips) = env.rounds(order, source.select(query).perform(&env).try_vec()).await; done?; trips }
+                };
+                ZB_OFF.store(false, Ordering::SeqCst);
+                line.push(format!("{} {} {trips:?}", trips.len(), trips.iter().sum::<usize>()));
+            }
+            println!("ZT {seed} {} {op} {order:?} things={things} | {}", if ahead { "ahead" } else { "demand" }, line.join(" | "));
+        } }
+    }
+    Ok(())
+}
+
+/// Few things of the kind, which very many link to.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_hub() -> Result<()> {
+    use dialog_query::concept::query::fixpoint::reused::{ZAMONG, ZTIED};
+    for concept in [false, true] { for first in [false, true] { for (things, hubs, begun) in [(3000, 2, 300), (3000, 5, 200), (3000, 5, 3000), (3000, 40, 100), (3000, 300, 60), (20000, 5, 200), (20000, 5, 2000), (20000, 60, 300)] {
+        let c = |the, of, is| Cond { the, of, is, concept };
+        let v = Is::Var;
+        let step = match first {
+            false => vec![c("d/p", "a", v("y")), c("g/link0", "y", v("z")), c("g/kind", "z", Is::Text(1))],
+            true => vec![c("g/link0", "a", v("y")), c("g/kind", "y", Is::Text(1)), c("d/p", "y", v("z"))],
+        };
+        let rules = vec![Rule { head: "d/p", when: vec![c("g/link1", "a", v("z"))], unless: vec![] }, Rule { head: "d/p", when: step, unless: vec![] }];
+        let (session, peer) = test_session_with_peer().await;
+        let repo = peer.space(dialog_peer::helpers::unique_name("hub")).open().perform(&session).await?;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let mut changes = Changes::new();
+        for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
+        for one in 0..things {
+            change(&mut changes, "g/link0", &(thing(one), thing(one * 7919 % things % hubs)), true)?;
+            if one < hubs { change(&mut changes, "g/kind", &(thing(one), kind(1)), true)?; }
+            if one % (things / begun) == 0 { change(&mut changes, "g/link1", &(thing(one), thing((one * 31 + 7) % things)), true)?; }
+            changes.associate("b/fill".parse()?, thing(one).parse()?, Value::String(format!("{one:0>200}")), Cardinality::Many);
+        }
+        branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+        let head = branch.revision().expect("a head");
+        let mut line = Vec::new();
+        for ahead in [true, false] { let queue = Provider::<Speculation>::execute(&session, ()).await; queue.set_budget(if ahead { FetchBudget::default() } else { FetchBudget::ZERO });
+          for off in [true, false] {
+            let name = format!("x{ahead}{off}");
+            let plain = repo.branch(name.as_str()).open().perform(&session).await?;
+            plain.reset(head.clone()).perform(&session).await?;
+            let env = Counting::new(session.clone()).as_remote();
+            HeldCaches::of(&session).clear();
+            let cold = repo.branch(name.as_str()).open().perform(&env).await?;
+            ZB_OFF.store(off, Ordering::SeqCst);
+            let before = (ZTIED.load(Ordering::SeqCst), ZAMONG.load(Ordering::SeqCst));
+            let source = cold.query();
+            let began = Instant::now();
+            let (rows, trips) = env.rounds(Order::Together, source.select(every("d/p", None, None)?).perform(&env).try_vec()).await;
+            let took = began.elapsed().as_millis(); let rows = rows?.len();
+            let began = Instant::now(); let source = cold.query(); source.select(every("d/p", None, None)?).perform(&session).try_vec().await?; let warm = began.elapsed().as_millis();
+            ZB_OFF.store(false, Ordering::SeqCst);
+            line.push(format!("{}{} rows={rows} trips={} blocks={} {took}ms warm={warm} tied={} among={}", if ahead { "ahead " } else { "" }, if off { "off" } else { "on" }, trips.len(), trips.iter().sum::<usize>(), ZTIED.load(Ordering::SeqCst) - before.0, ZAMONG.load(Ordering::SeqCst) - before.1));
+        } }
+        println!("ZH {} first={first} things={things} hubs={hubs} begun={begun} | {}", if concept { "concept" } else { "fact" }, line.join(" | "));
+    } } }
+    Ok(())
+}
+
+fn at(name: &str, or: u64) -> u64 { std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or) }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_random() -> Result<()> {
+    for seed in at("ZFROM", 0)..at("ZTO", 20) { if let Err(error) = random(seed).await { println!("ZR-ERR {seed} {error:#}"); } }
+    Ok(())
+}
+
+/// The recursions the time is taken of, by name.
+fn shapes(concept: bool) -> Vec<(&'static str, Vec<Rule>)> {
+    let c = |the, of, is| Cond { the, of, is, concept };
+    let v = Is::Var;
+    let rule = |head, when| Rule { head, when, unless: vec![] };
+    vec![
+        ("issue", vec![rule("d/p", vec![c("g/text", "a", Is::Blank), c("g/link1", "a", v("z")), c("g/link0", "z", Is::Blank)]), rule("d/p", vec![c("g/kind", "a", Is::Text(1)), c("g/link1", "a", v("z")), c("g/link0", "a", v("z")), c("d/p", "z", Is::Blank)])]),
+        ("through", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), rule("d/p", vec![c("g/link1", "a", v("y")), c("g/kind", "a", Is::Text(1)), c("d/p", "y", v("z"))])]),
+        ("right", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("g/up", "a", v("y")), c("d/p", "y", v("z"))])]),
+        ("left", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/up", "y", v("z")), c("g/kind", "z", Is::Text(1))])]),
+        ("both", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("d/p", "y", v("z"))])]),
+        ("mutual", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), rule("d/q", vec![c("g/kind", "a", Is::Text(1)), c("g/link0", "a", v("y")), c("d/p", "y", v("z"))]), rule("d/p", vec![c("g/kind", "a", Is::Text(2)), c("g/link1", "a", v("y")), c("d/q", "y", v("z"))])]),
+        ("unless", vec![rule("d/p", vec![c("g/link1", "a", v("z"))]), Rule { head: "d/p", when: vec![c("g/link1", "a", v("y")), c("g/kind", "a", Is::Text(1)), c("d/p", "y", v("z"))], unless: vec![c("g/kind", "z", Is::Text(3))] }]),
+        ("rare", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/kind", "y", v("k")), c("g/kind", "z", v("k")), c("g/text", "z", Is::Text(777))])]),
+        ("folder", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("d/p", "a", v("y")), c("g/hub", "z", v("y")), c("g/text", "z", Is::Text(777))])]),
+        ("rarest", vec![rule("d/p", vec![c("g/up", "a", v("z"))]), rule("d/p", vec![c("g/hub", "a", v("y")), c("g/text", "z", Is::Text(777)), c("g/hub", "z", v("y")), c("d/p", "z", v("w"))])]),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_time() -> Result<()> {
+    let sizes = std::env::var("ZSIZES").unwrap_or("300,1000".into());
+    let only = std::env::var("ZONLY").unwrap_or_default();
+    for size in sizes.split(',') { let size: usize = size.parse()?;
+        for concept in [false, true] { for (name, rules) in shapes(concept) {
+            if !only.is_empty() && !only.split(',').any(|it| it == name) { continue }
+            let mut rng = Rng(11);
+            let (session, peer) = test_session_with_peer().await;
+            let repo = peer.space(dialog_peer::helpers::unique_name("rec")).open().perform(&session).await?;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let mut changes = Changes::new();
+            for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
+            for one in 0..size {
+                let up = one / 2;
+                for (the, is) in [("g/kind", kind(rng.below(5))), ("g/text", if one == 5 { kind(777) } else { format!("text {one}") }), ("g/link0", thing(rng.below(size))), ("g/link1", thing(rng.below(size))), ("g/up", thing(up)), ("g/hub", thing(one % 3))] {
+                    if the == "g/up" && one == 0 { continue }
+                    change(&mut changes, the, &(thing(one), is), true)?;
+                }
+            }
+            branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+            let mut line = Vec::new();
+            for off in [true, false] {
+                if off && std::env::var("ZNEW").is_ok() { continue }
+                ZB_OFF.store(off, Ordering::SeqCst);
+                let mut times = Vec::new(); let mut count = 0;
+                for _ in 0..at("ZREPS", 1) { let began = Instant::now(); let source = branch.query(); count = source.select(every("d/p", None, None)?).perform(&session).try_vec().await?.len(); times.push(began.elapsed().as_millis()); }
+                let mut live = branch.subscribe(every("d/p", None, None)?);
+                let began = Instant::now(); let first = live.poll(&session).await?.map_or(0, |it| it.asserted.len()); let poll = began.elapsed().as_millis();
+                ensure!(first == count, "{name}: {first} live, {count} asked");
+                let mut changes = Changes::new(); change(&mut changes, "g/link1", &(thing(1), thing(7)), true)?; change(&mut changes, "g/up", &(thing(1), thing(7)), true)?;
+                branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+                let began = Instant::now(); live.poll(&session).await?; let later = began.elapsed().as_millis();
+                let mut changes = Changes::new(); change(&mut changes, "g/link1", &(thing(1), thing(7)), false)?; change(&mut changes, "g/up", &(thing(1), thing(7)), false)?;
+                branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+                ZB_OFF.store(false, Ordering::SeqCst);
+                line.push(format!("{} rows={count} asked={times:?} poll={poll} later={later}", if off { "off" } else { "on" }));
+            }
+            println!("ZM {size} {} {name} | {}", if concept { "concept" } else { "attribute" }, line.join(" | "));
+        } }
+    }
+    Ok(())
+}
+#[allow(dead_code)]
+fn _unused(_: Entity) {}

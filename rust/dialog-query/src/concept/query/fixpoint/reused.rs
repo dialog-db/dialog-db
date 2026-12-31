@@ -157,6 +157,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) || std::env::var_os("ZOFF").is_some() { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -206,7 +207,7 @@ impl Reused {
             by,
             asked: 0,
             finds: None,
-            again: AGAIN,
+            again: if std::env::var_os("ZFORCE").is_some() { 0 } else { AGAIN },
             way: Way::Planned,
         })
     }
@@ -269,7 +270,7 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
-        if self.asked < ASKED {
+        if self.asked < ASKED && std::env::var_os("ZFORCE").is_none() {
             return Ok(());
         }
         let finds = match self.finds {
@@ -292,7 +293,18 @@ impl Reused {
             let by = Term::var(variable);
             let found = self.keep(&same, &by, None, room, env, descent);
             self.way = match found.await? {
-                Some(Found::Rows(rows, _)) => Way::Among(first, by, rows),
+                Some(Found::Rows(rows, _)) => { ZAMONG.fetch_add(1, std::sync::atomic::Ordering::Relaxed); Way::Among(first, by, rows) }
+                _ => Way::AsPlanned,
+            };
+            return Ok(());
+        }
+        if std::env::var_os("ZTIE").is_some() && let Some(shared) = self.found_by_the_row() {
+            let (same, others) = self.premises.split_at(self.tie);
+            let first = plan_stage(split, others.to_vec(), &self.scope)?;
+            let same = plan_stage(split, same.to_vec(), &nothing)?;
+            let found = self.keep(&same, &shared, None, room, env, descent);
+            self.way = match found.await? {
+                Some(Found::Rows(rows, _)) => { ZAMONG.fetch_add(1, std::sync::atomic::Ordering::Relaxed); Way::Among(first, shared, rows) }
                 _ => Way::AsPlanned,
             };
             return Ok(());
@@ -307,7 +319,7 @@ impl Reused {
         }
         let found = self.keep(&tied, &self.by, Some(done), room, env, descent);
         self.way = match found.await? {
-            Some(Found::Rows(rows, binds)) => Way::Tied(rows, self.rest(split, &binds)?),
+            Some(Found::Rows(rows, binds)) => { ZTIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed); Way::Tied(rows, self.rest(split, &binds)?) }
             Some(Found::MoreThanDone) => {
                 self.again = done.saturating_mul(2);
                 Way::Planned
@@ -315,6 +327,22 @@ impl Reused {
             None => Way::AsPlanned,
         };
         Ok(())
+    }
+
+    /// The variable the tie finds, where the row holds its subject.
+    fn found_by_the_row(&self) -> Option<Term<Any>> {
+        let (of, is) = match &self.premises[self.tie] {
+            Premise::Assert(Proposition::Attribute(query)) => (query.of().name()?.to_string(), query.is().clone()),
+            Premise::Assert(Proposition::Concept(query)) => {
+                let (name, _) = query.predicate.attribute_field()?;
+                (query.terms.get("this")?.name()?.to_string(), query.terms.get(name)?.clone())
+            }
+            _ => return None,
+        };
+        let holds = self.by.name() == Some(of.as_str());
+        let name = is.name()?;
+        let shared = self.premises[..self.tie].iter().any(|it| Needs::of(it).joins().any(|joins| joins == name));
+        (holds && shared).then_some(is)
     }
 
     /// The plan of what the stage reads after the premise at `tie`, once
@@ -382,7 +410,7 @@ impl Reused {
             if count > left.rows || weight > left.weight {
                 return Ok(None);
             }
-            if most.is_some_and(|most| count > most) {
+            if std::env::var_os("ZFORCE").is_none() && most.is_some_and(|most| count > most) {
                 return Ok(Some(Found::MoreThanDone));
             }
             let Ok(Binding::Present(Value::Entity(entity))) = row.lookup(by) else {
@@ -394,3 +422,6 @@ impl Reused {
         Ok(Some(Found::Rows(kept, binds)))
     }
 }
+
+pub static ZAMONG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static ZTIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
