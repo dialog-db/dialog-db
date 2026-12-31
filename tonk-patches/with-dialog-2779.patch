@@ -1,0 +1,29 @@
+From 02f63c09a6f1deb58a065dd68091f0b5337150e9 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 16:36:11 +0000
+Subject: [PATCH 2/2] fix(tonk-migration): a conversion that nothing is sent of
+ says that it is alone
+
+Dialog refuses it on a branch with a server from dialog-db#2779 on. It is for an
+account whose address isn't confirmed yet, and for a branch of this release that
+comes back in an earlier layout. A shared space is converted by its push.
+---
+ rust/tonk-migration/src/migrate.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/rust/tonk-migration/src/migrate.rs b/rust/tonk-migration/src/migrate.rs
+index db6cd7a22..4a6f5cc16 100644
+--- a/rust/tonk-migration/src/migrate.rs
++++ b/rust/tonk-migration/src/migrate.rs
+@@ -664,7 +664,7 @@ async fn chain<E: MigrateEnv + Reader>(
+     loop {
+         let begin = match to_push {
+             true => branch.migration().to_push(),
+-            false => branch.migration(),
++            false => branch.migration().alone(),
+         };
+         let Some(begun) = Box::pin(begin.perform(env)).await? else {
+             return Ok(None);
+-- 
+2.43.0
+

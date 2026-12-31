@@ -1,0 +1,63 @@
+From 5d68179cfa4b3667160cc0487eeca88f50e4768d Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 16:36:11 +0000
+Subject: [PATCH 1/2] test: a branch with a server that a test converts by
+ itself says so
+
+Dialog refuses `migrate()` there from dialog-db#2778 on.
+---
+ rust/dialog-reactor/tests/moves.rs | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 5bf46b9ea..0d21798f5 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -973,7 +973,7 @@ async fn it_leaves_a_space_that_is_here_in_part_as_it_is() -> Result<()> {
+ /// of most of it.
+ async fn write_many(garden: &Garden, branch: &Branch) -> Result<()> {
+     let env = &garden.session;
+-    branch.migrate().perform(env).await?;
++    branch.migrate().alone().perform(env).await?;
+     let mut write = branch.transaction();
+     for at in 0..20_000 {
+         let said = format!("{at} {}", "said ".repeat(20));
+@@ -1017,7 +1017,7 @@ async fn it_asks_before_a_paused_space_is_sent() -> Result<()> {
+     let main = garden.serve("main", &server.endpoint).await?;
+     let env = &garden.session;
+     let replica = tonk_schema::Replica::new(garden.peer.did(), main.of().clone());
+-    main.migrate().perform(env).await?;
++    main.migrate().alone().perform(env).await?;
+     let paused = Fact {
+         the: "xyz.tonk.sync/enabled".parse()?,
+         of: replica.this().clone(),
+@@ -1178,7 +1178,7 @@ async fn write_all_earlier(
+     facts: impl IntoIterator<Item = Raw>,
+ ) -> Result<()> {
+     let env = &garden.session;
+-    branch.migrate().perform(env).await?;
++    branch.migrate().alone().perform(env).await?;
+     let mut write = branch.transaction();
+     for fact in facts {
+         write = write.assert(fact);
+@@ -1866,7 +1866,7 @@ async fn it_converts_in_full_whatever_a_peer_says_of_a_space() -> Result<()> {
+         let main = garden.branch("main").await?;
+         write_earlier(&garden, &main, "Far").await?;
+         if forged {
+-            main.migrate().perform(env).await?;
++            main.migrate().alone().perform(env).await?;
+             let mut write = Changes::new();
+             text(RAN, "tonk:migration", "0.6")?.assert(&mut write);
+             text(CONCEPT, "tonk/member:", "nothing")?.assert(&mut write);
+@@ -1936,7 +1936,7 @@ async fn it_converts_the_rest_of_a_space_that_a_member_wrote_into() -> Result<()
+         let main = garden.branch("main").await?;
+         let head = main.revision().context("a head")?;
+         far.reset(head).perform(env).await?;
+-        far.migrate().perform(env).await?;
++        far.migrate().alone().perform(env).await?;
+         let note = "(concept :note/title :the com.example.note/title :as text)
+                     (assert (id:note :note/title \"Milk\"))";
+         says(&garden, &far, note).await?;
+-- 
+2.43.0
+
