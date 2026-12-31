@@ -373,3 +373,82 @@ async fn it_waits_for_no_more_than_saying_or_taking_back_alone() -> Result<()> {
     }
     Ok(())
 }
+
+/// Prints, for shapes the cases above leave out, what is left where the steps
+/// land in one commit and where each lands in its own.
+#[dialog_common::test]
+async fn zz_shapes() -> Result<()> {
+    type Step = (char, &'static str, Value, Cardinality);
+    let a = value('a')?;
+    let b = value('b')?;
+    let (one, many) = (Cardinality::One, Cardinality::Many);
+    let number = Value::UnsignedInt(4);
+    let text = Value::String("x".into());
+    let mut shapes: Vec<(String, Vec<Step>)> = Vec::new();
+    for layer in LAYERS {
+        for other in [&number, &text] {
+            shapes.push((
+                format!("{layer} +a1 +{other:?}1 -a"),
+                vec![
+                    ('+', layer, a.clone(), one),
+                    ('+', layer, other.clone(), one),
+                    ('-', layer, a.clone(), one),
+                ],
+            ));
+        }
+        for (first, second) in [(many, one), (one, many), (many, many), (one, one)] {
+            shapes.push((
+                format!("{layer} +a{first:?} +b{second:?} -a"),
+                vec![
+                    ('+', layer, a.clone(), first),
+                    ('+', layer, b.clone(), second),
+                    ('-', layer, a.clone(), one),
+                ],
+            ));
+        }
+        for other in LAYERS {
+            if other != layer {
+                shapes.push((
+                    format!("+a in {layer}, -a in {other}"),
+                    vec![('+', layer, a.clone(), many), ('-', other, a.clone(), many)],
+                ));
+            }
+        }
+    }
+    for (name, steps) in shapes {
+        for ruled in [true, false] {
+            let mut said = Vec::new();
+            for together in [true, false] {
+                let rules = if ruled { rule(many)? } else { Changes::new() };
+                let (session, _branch, stack) = opened(rules).await?;
+                let mut batch = Changes::new();
+                for (sign, layer, is, cardinality) in &steps {
+                    let (the, of) = ("site/leads".parse()?, page()?);
+                    let into: Entity = layer.parse()?;
+                    match sign {
+                        '+' => batch.associate_in(into, the, of, is.clone(), *cardinality),
+                        _ => batch.dissociate_in(into, the, of, is.clone()),
+                    }
+                    if !together {
+                        commit(&stack, &session, std::mem::take(&mut batch)).await?;
+                    }
+                }
+                if together {
+                    commit(&stack, &session, batch).await?;
+                }
+                close(&stack, &session).await?;
+                let left = led(&stack, &session).await?;
+                // Whether a later write into the primary is hidden.
+                commit(&stack, &session, writes("+a", many, "memory:")?).await?;
+                let later = led(&stack, &session).await?;
+                said.push(format!("{left:?} later {later:?}"));
+            }
+            let mark = if said[0] == said[1] { "  " } else { "!!" };
+            println!(
+                "{mark} {name} | rule {ruled} | one commit {} | apart {}",
+                said[0], said[1]
+            );
+        }
+    }
+    Ok(())
+}
