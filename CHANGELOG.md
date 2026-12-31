@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### What `max` and `min` pick is read together with the reads beside it
 
-[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), from [#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
 
 A read of the greatest or least value of each entity was looked up beside the
 other reads of a query, a group of entities at a time. The planner now merges
@@ -37,7 +37,7 @@ which a merge has beside each other too.
 
 ### A sum or a comparison beside the reads of a rule costs no wave of fetches
 
-[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), from [#2178](https://github.com/dialog-db/dialog-db/pull/2178), for [#2048](https://github.com/dialog-db/dialog-db/issues/2048).
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2178](https://github.com/dialog-db/dialog-db/pull/2178), for [#2048](https://github.com/dialog-db/dialog-db/issues/2048).
 
 A rule that reads two relations of one thing and computes of what they hold
 reads each relation once and in order, as the two reads alone do. It looked the
