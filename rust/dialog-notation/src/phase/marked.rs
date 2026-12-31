@@ -15,7 +15,7 @@
 //! `'(option 1)`, the pattern of a rule about syntax, and what a page holds
 //! under `:html`.
 
-use super::{is_data, member, option, typed_number};
+use super::{is_data, member, option, recorded, typed_number};
 use crate::Error;
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::Syntax;
@@ -34,10 +34,11 @@ pub(crate) fn constants(form: &Syntax) -> Vec<super::Refusal> {
     found
 }
 
-/// Whether `held`, what a mark holds, says one value, whatever a row binds.
+/// Whether `held`, what a mark holds, says one value, whatever a row binds. A
+/// bare name, `(option text)`, is no value: it is refused as one everywhere.
 pub(crate) fn is_constant(held: &Syntax) -> bool {
     match held {
-        Syntax::Constant(_) | Syntax::Reference(_) => true,
+        Syntax::Constant(_) => true,
         Syntax::Tuple(items) => items.iter().all(is_constant),
         Syntax::Map(entries) => entries.iter().all(|(_, value)| is_constant(value)),
         _ if held.applies() == Some(QUOTE) => true,
@@ -91,6 +92,9 @@ fn value(node: &Syntax, at: &mut Path, found: &mut Vec<super::Refusal>) {
     }
     match node {
         _ if is_data(node) => {}
+        // `({:a text :b (option natural)} ?r)`: a type, which says of a member
+        // that it may be missing, and the variable it is of.
+        _ if recorded(node).is_some() => {}
         // A call of a rule about syntax, whose parts are what it takes.
         Syntax::Application(..) if node.applies().is_some_and(|word| word.contains('/')) => {}
         Syntax::Application(..) | Syntax::Tuple(_) | Syntax::Map(_) => each(node, at, found, value),

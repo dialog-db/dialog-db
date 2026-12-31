@@ -618,6 +618,12 @@ async fn it_takes_a_mark_that_is_no_constants() -> Result<()> {
         .submit("(select (?p :app/name ?n) (?p :app/nick (option _)))")
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
+    // A type says of a member that it may be missing, by a type.
+    for kind in ["{:a (option natural)}", "{:a (option [:x :y])}"] {
+        let text = format!("(select (?p :app/name _) (?p :app/any ({kind} ?r)))");
+        let (rows, _) = notebook.submit(&text).await.context(text)?;
+        assert!(rows.is_empty(), "{rows:?}");
+    }
     for text in [
         "(assert (person:ada :app/any '(f (option 1))))",
         "(assert (person:ada :app/any `(f (option 1))))",
