@@ -1,10 +1,10 @@
 use super::*;
 use crate::attribute::{self, AttributeStatement};
 use crate::corpus::{CorpusRelation, Entity};
-use crate::definition::Lowered;
 use crate::definition::named::definition_of;
 use crate::definition::tests::value;
 use crate::definition::write::spelled_shape;
+use crate::definition::{Lowered, ReadError};
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
@@ -321,12 +321,33 @@ fn it_refuses_a_gather_it_does_not_know() {
     assert!(gather("count", "").is_ok());
     let refused = gather("count", ":within 5");
     assert!(
-        matches!(&refused, Err(crate::definition::ReadError::UnknownKey { key, .. }) if key.contains("within")),
+        matches!(&refused, Err(ReadError::UnknownKey { key, .. }) if key.contains("within")),
         "{refused:?}"
     );
-    let refused = gather("median", "").map(|read| read.lower());
+    let refused = gather("median", "");
     assert!(
-        matches!(&refused, Ok(Err(LowerError::UnknownFormula(word))) if word.contains("median")),
+        matches!(&refused, Err(ReadError::UnknownGather(word)) if word == "dialog/median"),
         "{refused:?}"
     );
+}
+
+/// A gather within a gather, and one within that, is a step a level.
+#[dialog_common::test]
+fn it_makes_a_step_for_each_level() {
+    fn nested(at: usize, depth: usize) -> String {
+        let (of, item) = (at * 2, at * 2 + 2);
+        let read = read("item", &format!("?{of}"), &format!("?{item}"));
+        let (row, within) = match at + 1 < depth {
+            true => (format!("?{}", item + 1), nested(at + 1, depth)),
+            false => (format!("?{item}"), String::new()),
+        };
+        format!(
+            "({{:of {row} :per [?{of}] :when #{{{read} {within}}}}} dialog/count ?{})",
+            of + 1
+        )
+    }
+    for depth in [1, 4, 12] {
+        let rule = rule(&over(&nested(0, depth), "{:n ?1}"));
+        assert_eq!(rule.steps().len(), depth, "{depth}");
+    }
 }

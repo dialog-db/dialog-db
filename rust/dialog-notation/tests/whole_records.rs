@@ -238,6 +238,44 @@ fn it_stores_each_as_one_record() -> Result<()> {
     Ok(())
 }
 
+/// The form a program gives of the rule `entity` it holds.
+async fn printed(notebook: &mut Notebook, entity: &Entity) -> Result<String> {
+    let (forms, _) = notebook.submit("(select (?def :syntax ?form))").await?;
+    let prefix = format!("({entity} :syntax '");
+    let mut found = forms
+        .iter()
+        .filter_map(|row| row.strip_prefix(&prefix)?.strip_suffix(')'));
+    let form = found.next().with_context(|| {
+        let rules = forms.iter().filter(|form| form.contains(":1:"));
+        format!("no form of {entity} in {:#?}", rules.collect::<Vec<_>>())
+    })?;
+    Ok(form.to_string())
+}
+
+/// A rule that writes what it counts is one record too, and what is printed of
+/// it is the rule.
+#[dialog_common::test]
+async fn it_prints_a_rule_that_writes_what_it_counts() -> Result<()> {
+    for (gather, answer) in [("count", "3"), ("distinct", "#{i:1 i:2 i:3}")] {
+        let rule = format!(
+            "(induce {{:when #{{(?l :list/name \"One\") (?l :list/item* ({gather} ?n))}}
+                      :assert #{{(?l :out/any ?n)}}}})"
+        );
+        let records = stored(&rule)?;
+        ensure!(records.len() == 1, "{records:?}");
+        let mut notebook = Notebook::open().await?;
+        for text in [CLAIMS, FACTS, &rule] {
+            notebook.submit(text).await?;
+        }
+        notebook.reopen(&[CLAIMS])?;
+        let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+        assert_eq!(rows, [format!("(l:1 :out/any {answer})")]);
+        let printed = printed(&mut notebook, &records[0].0).await?;
+        assert_eq!(stored(&printed)?, records, "{printed}");
+    }
+    Ok(())
+}
+
 /// A program that never read a rule answers what it says, prints it, and what
 /// it prints is the rule: written again it is stored under the same name, and
 /// uninstalled it leaves nothing behind.
@@ -264,15 +302,8 @@ async fn it_answers_prints_and_uninstalls_each() -> Result<()> {
             if rows != [expected.clone()] {
                 said.push(format!("answers {rows:?}, not {expected}"));
             }
-            let (forms, _) = other.submit("(select (?def :syntax ?form))").await?;
-            let prefix = format!("({entity} :syntax '");
-            let printed = forms.iter().find_map(|row| row.strip_prefix(&prefix));
-            let printed = printed
-                .and_then(|form| form.strip_suffix(')'))
-                .with_context(|| {
-                    let rules = forms.iter().filter(|form| form.contains("deduce:1:"));
-                    format!("no form of {entity} in {:#?}", rules.collect::<Vec<_>>())
-                })?;
+            let printed = printed(&mut other, entity).await?;
+            let printed = printed.as_str();
             let written = ["(rule ", "(view/html "];
             if !written.iter().any(|word| printed.starts_with(word)) {
                 said.push(format!("prints {printed}"));

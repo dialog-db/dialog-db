@@ -94,6 +94,10 @@ pub enum ReadError {
         /// The key.
         key: String,
     },
+    /// What a query of its own finds is gathered in a way that this release
+    /// does not know: a later one's.
+    #[error("{0} is no way to gather what a query finds that this release knows")]
+    UnknownGather(String),
     /// A struct of the grammar, or a record, holds a key with two values.
     #[error("{form} has the key {key} more than once")]
     Twice {

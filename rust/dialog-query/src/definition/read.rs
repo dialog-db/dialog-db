@@ -270,8 +270,15 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                     false => expected(Part::Premise, value),
                 };
             }
+            let input = shape(left).map_err(|error| {
+                // A query with a word that is no gather's here.
+                match fields(GATHER, Part::Premise, left, COLLECTED) {
+                    Ok([.., Some(_)]) => ReadError::UnknownGather(name.to_string()),
+                    _ => error,
+                }
+            })?;
             Ok(Premise::Formula(Formula {
-                input: shape(left)?,
+                input,
                 name: name.to_string(),
                 output: shape(right)?,
             }))
@@ -282,6 +289,9 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
 
 const GATHER: &str = "a gather";
 
+/// The keys of a gather.
+const COLLECTED: [&str; 5] = ["of", "per", "order", "once", "when"];
+
 /// `({:of … :per … :order … :once … :when …} dialog/list ?0)`, which `value` is.
 fn collected(
     value: &Value,
@@ -289,12 +299,7 @@ fn collected(
     into: Collection,
     gives: &Value,
 ) -> Result<Premise, ReadError> {
-    let [of, per, order, once, when] = fields(
-        GATHER,
-        Part::Premise,
-        body,
-        ["of", "per", "order", "once", "when"],
-    )?;
+    let [of, per, order, once, when] = fields(GATHER, Part::Premise, body, COLLECTED)?;
     let ordered = matches!(into, Collection::List | Collection::First);
     if ordered != order.is_some() || (once.is_some() && into != Collection::List) {
         return expected(Part::Premise, value);
