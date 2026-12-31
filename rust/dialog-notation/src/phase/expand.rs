@@ -560,7 +560,7 @@ fn place_made(core: &mut Core, placed: &[(Syntax, Path)]) {
         .iter_mut()
         .chain(retract.iter_mut())
         .chain(when.iter_mut())
-        .chain(unless.iter_mut())
+        .chain(unless.iter_mut().flatten())
         .filter(|member| member.made);
     for member in members {
         let digest = digests(&nodes_of(&member.form), true)[0];
@@ -936,7 +936,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
         .iter_mut()
         .chain(retract.iter_mut())
         .chain(when.iter_mut())
-        .chain(unless.iter_mut())
+        .chain(unless.iter_mut().flatten())
         .collect();
     let places: Vec<Option<usize>> = members
         .iter()
@@ -1773,7 +1773,7 @@ impl Words {
                 && let Err(error) = crate::pattern::collected::check(
                     crate::pattern::collected::Over::Data,
                     core.when.iter().map(|member| &member.form),
-                    core.unless.iter().map(|member| &member.form),
+                    core.unless.iter().flatten().map(|member| &member.form),
                     core.assert
                         .iter()
                         .chain(&core.retract)
