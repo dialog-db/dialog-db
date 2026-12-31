@@ -736,6 +736,29 @@ Why: the values beyond the last were left in people's data, and nothing said so.
   that a replica holds, from an older build or a peer, stays in force and writes
   what it did. It is refused only when its text is applied again.
 
+### Breaking: an `assert` that names no entity says where its fact goes
+
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+
+`(assert (:todo/add {:title "a"}))`, a command with its `!` forgotten, was stored
+for good, of an entity made of what it says, and no rule heard it.
+
+What this changes for you:
+
+- It is refused with `Error::PlaceUnsaid`, at the top level, in a rule and where a
+  macro is used, and so is `(:todo/add {:title "a"})` on its own. Write
+  `:todo/add!`, say the layer with `:in`, any layer, or write the entity.
+- `(assert (:todo/add {:title "a"} :in :memory))` stores what it did.
+- A `deduce` with no entity is as it was: it stores nothing.
+
+Why: the mistake is easy to make and nothing showed it.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. A stored rule that writes
+  such a fact stays in force and writes what it did. It is refused only when its text
+  is applied again.
+
 ### A retraction of a part of a record says which record is there
 
 [#2744](https://github.com/dialog-db/dialog-db/pull/2744).

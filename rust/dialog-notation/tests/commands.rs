@@ -600,9 +600,9 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
 {
     let claims = claims(TODO)?;
     for text in [
-        r#"(assert (:todo/title "x"))"#,
+        r#"(assert (:todo/title "x" :in :memory))"#,
         r#"(induce {:when   #{(?l :list/name "Home")}
-                    :assert #{(:todo/title "x")}})"#,
+                    :assert #{(:todo/title "x" :in :memory)}})"#,
     ] {
         let refused = refusals(&claims, text)?;
         assert!(refused.is_empty(), "{text}: {refused:?}");
@@ -628,7 +628,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
     notebook.submit(&accepted(true)?).await?;
     let before = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
     notebook
-        .submit(r#"(assert (:todo/title "Derived"))"#)
+        .submit(r#"(assert (:todo/title "Derived" :in :memory))"#)
         .await?;
     let derived = rows(
         &mut notebook,
@@ -1323,7 +1323,7 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
 }
 
 /// A fact or a premise written with no subject is of any claim, not
-/// only a command's: `(assert (:note/text "x"))` writes the fact of the
+/// only a command's: `(assert (:note/text "x" :in :memory))` writes the fact of the
 /// entity its relation and its value derive, as a send's is, and read,
 /// `(:note/text ?t)` reads it of any subject, `(_ :note/text ?t)`.
 #[dialog_common::test]
@@ -1339,7 +1339,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let (_, said) = notebook.submit(claims).await?;
     assert!(said.is_empty(), "{said:?}");
     notebook
-        .submit(r#"(assert (:note/text "x")) (assert (:note/card {:title "a"}))"#)
+        .submit(r#"(assert (:note/text "x" :in :memory)) (assert (:note/card {:title "a"} :in :memory))"#)
         .await?;
     let derived = rows(&mut notebook, "(select (?e :note/derived ?d))").await?;
     let [row] = derived.as_slice() else {
@@ -1367,7 +1367,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
         )
         .await?;
     notebook
-        .submit(r#"(assert (:note/card {:title "b"}))"#)
+        .submit(r#"(assert (:note/card {:title "b"} :in :memory))"#)
         .await?;
     let mut seen = rows(&mut notebook, "(select (s:1 :note/seen* ?t))").await?;
     seen.sort();

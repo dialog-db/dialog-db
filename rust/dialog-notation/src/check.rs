@@ -2109,6 +2109,7 @@ mod tests {
             Error::Forged(_) => "forged",
             Error::Concluded(_) => "concluded",
             Error::Subjectless(_) => "subjectless",
+            Error::PlaceUnsaid(..) => "place-unsaid",
             Error::Refused(_) => "refused",
             Error::SetPattern(..) => "set-pattern",
             Error::Collected(_) => "collected-variable",

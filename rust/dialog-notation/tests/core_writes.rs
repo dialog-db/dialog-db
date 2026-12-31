@@ -84,8 +84,8 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         ),
         (
             r#"(:n/note {:x "x"})"#,
-            |error| matches!(error, Error::Bare(..)),
-            r#"say `(assert (:n/note {:x "x"}))`"#,
+            |error| matches!(error, Error::PlaceUnsaid(..)),
+            "write `:n/note!` to send it as a command",
         ),
         // A command on its own names no entity: one of an entity is
         // written with its word.
@@ -269,7 +269,9 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
 #[dialog_common::test]
 async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     let mut notebook = notebook().await?;
-    notebook.submit(r#"(assert (:n/note {:x "v"}))"#).await?;
+    notebook
+        .submit(r#"(assert (:n/note {:x "v"} :in :memory))"#)
+        .await?;
     let notes = "(select (?e :n/note {:x ?x}))";
     // The entity is the one the engine's own formula derives.
     let expected = rows(
@@ -282,7 +284,7 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     assert_eq!(rows(&mut notebook, notes).await?, expected, "assert");
     for (rule, form) in [
         (
-            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x} :in :memory)}})",
             "an inductive head",
         ),
         (
@@ -447,10 +449,10 @@ fn it_gives_one_rule_whatever_the_order_and_the_names() -> Result<()> {
     for spellings in [
         // Two facts with no subject.
         &[
-            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x}) (:n/copy {:x ?x})}})",
-            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/copy {:x ?x}) (:n/note {:x ?x})}})",
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x} :in :memory) (:n/copy {:x ?x} :in :memory)}})",
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/copy {:x ?x} :in :memory) (:n/note {:x ?x} :in :memory)}})",
             "(induce {:when #{(?invocation :n/a ?invocation-2)}
-                      :assert #{(:n/copy {:x ?invocation-2}) (:n/note {:x ?invocation-2})}})",
+                      :assert #{(:n/copy {:x ?invocation-2} :in :memory) (:n/note {:x ?invocation-2} :in :memory)}})",
         ][..],
         // What must not hold, before, between and after what must, one
         // form each or together.
@@ -471,8 +473,8 @@ fn it_gives_one_rule_whatever_the_order_and_the_names() -> Result<()> {
     }
     // A refusal says what is wrong alike, whatever the order.
     for text in [
-        r#"(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:y ?x}) (:n/a "x")}})"#,
-        r#"(induce {:when #{(?n :n/a ?x)} :assert #{(:n/a "x") (:n/note {:y ?x})}})"#,
+        r#"(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:y ?x} :in :memory) (:n/a "x" :in :memory)}})"#,
+        r#"(induce {:when #{(?n :n/a ?x)} :assert #{(:n/a "x" :in :memory) (:n/note {:y ?x} :in :memory)}})"#,
     ] {
         let found = refusals(text)?;
         assert!(

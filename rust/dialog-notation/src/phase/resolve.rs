@@ -212,6 +212,14 @@ pub(crate) fn resolve_whole(
             if core.kind.once() {
                 super::subject::settle(&mut resolved.primitive, core)?;
             }
+            // What a rule deduces is stored nowhere, so it has no place to say.
+            if judged == Judged::Whole && core.kind != Kind::Deduce {
+                let unplaced = core.assert.iter().filter_map(|member| {
+                    let error = super::core::unplaced(&member.form)?;
+                    Some((member.written(&[]), error))
+                });
+                Refusals::gathered(unplaced.collect())?;
+            }
             Ok(resolved)
         })
         .map_err(|refusals| refusals.said(&|error| given.said(error)))

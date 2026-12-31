@@ -410,6 +410,7 @@ fn word(error: &Error) -> &str {
         Error::Forged(_) => "forged",
         Error::Concluded(_) => "concluded",
         Error::Subjectless(_) => "subjectless",
+        Error::PlaceUnsaid(..) => "place-unsaid",
         Error::SizedFloat(_) => "sized-float",
         Error::Refused(_) => "refused",
         Error::SetPattern(..) => "set-pattern",

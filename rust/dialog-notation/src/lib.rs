@@ -399,6 +399,7 @@ impl Error {
             Error::Forged(a) => Error::Forged(a),
             Error::Concluded(a) => Error::Concluded(say(&a)),
             Error::Subjectless(a) => Error::Subjectless(a),
+            Error::PlaceUnsaid(a, b) => Error::PlaceUnsaid(a, b),
             // The word is shown as written.
             Error::SizedFloat(a) => Error::SizedFloat(a),
             Error::Refused(a) => Error::Refused(say(&a)),
@@ -1196,6 +1197,16 @@ pub enum Error {
          `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
+    /// A fact asserted that names no entity and does not say where it goes, by
+    /// a `!` or an `:in`: the fact as written, and its relation. Most likely a
+    /// command whose `!` was forgotten, and it would be stored for good, of an
+    /// entity made of what it says.
+    #[error(
+        "{0} names no entity and does not say where it goes: write `{1}!` to send it as a command, \
+         name the channel or the layer it is for, `:in channel:outbox`, or write the entity it is \
+         about, `(todo:1 {1} …)`"
+    )]
+    PlaceUnsaid(String, String),
     /// A sized float written where a type is, the word as written,
     /// `float32` or `float64`: there is one type of floats, `float`.
     #[error(
