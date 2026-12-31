@@ -131,12 +131,21 @@ fn stated((head, when, unless): &Rule) -> Result<DeduceDescriptor> {
 }
 
 fn every() -> Result<ConceptQuery> {
+    linked("way/on", None)
+}
+
+/// The things linked to `to`, or all that are linked, by `the`.
+fn linked(the: &str, to: Option<&str>) -> Result<ConceptQuery> {
     let predicate = serde_json::from_value(json!({
-        "with": { "on": { "the": "way/on", "as": "entity:", "cardinality": "many" } }
+        "with": { "on": { "the": the, "as": "entity:", "cardinality": "many" } }
     }))?;
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
-    terms.insert("on".into(), Term::var("on"));
+    let on = match to {
+        Some(to) => Term::Constant(Value::Entity(to.parse()?)),
+        None => Term::var("on"),
+    };
+    terms.insert("on".into(), on);
     Ok(ConceptQuery { predicate, terms })
 }
 
@@ -347,8 +356,10 @@ const MANY: usize = 20_000;
 
 /// The round trips a replica that holds none of the tree waits for, one after
 /// another, and the blocks they bring, to go on from `begun` of [`MANY`] things to the one of `few` of the
-/// kind that each is linked with: `from` it to that, or from that to it.
-async fn trips(from: bool, few: usize, begun: usize) -> Result<(usize, usize)> {
+/// kind that each is linked with: `from` it to that, or from that to it. It has
+/// asked for `part` of the begun before, each by what links to it, so it holds a
+/// part of what the short way from a row takes.
+async fn trips(from: bool, few: usize, begun: usize, part: usize) -> Result<(usize, usize)> {
     let (this, link) = if from { ("y", "?z") } else { ("z", "?y") };
     let rules: [Rule; 2] = [
         ("way/on", vec![("thing/begun", "a", "?z")], vec![]),
@@ -388,6 +399,10 @@ async fn trips(from: bool, few: usize, begun: usize) -> Result<(usize, usize)> {
     })
     .await?;
     let source = branch.query();
+    for at in 0..part {
+        let held = linked("thing/up", Some(&entity(at * 61)))?;
+        source.select(held).perform(&env).try_vec().await?;
+    }
     let read = source.select(every()?).perform(&env).try_vec();
     let (rows, trips) = env.rounds(Order::Together, read).await;
     assert_eq!(rows?.len(), 2 * begun, "each begun, and what it leads to");
@@ -398,19 +413,25 @@ async fn trips(from: bool, few: usize, begun: usize) -> Result<(usize, usize)> {
 /// plan does not read for any: all that lead to a thing, where a row asks for
 /// one. It is read only where the replica holds it, so a cold read waits for no
 /// more round trips, and brings no more blocks, than when each row is read by
-/// itself, which is what is counted here.
+/// itself, which is what is counted here. So it is where the replica holds a
+/// part of the index that the short way from a row takes (#2734): the rows it
+/// lacks any of that for are read as planned.
 #[dialog_common::test]
 async fn it_waits_for_no_block_that_the_rows_do_not_ask_for() -> Result<()> {
-    for (from, few, begun, most) in [
-        (true, 60, 300, (26, 26)),
-        (true, 1_000, 2, (10, 12)),
-        (false, 60, 300, (37, 79)),
-        (false, 1_000, 2, (13, 75)),
+    for (from, few, begun, part, most) in [
+        (true, 60, 300, 0, (26, 26)),
+        (true, 1_000, 2, 0, (10, 12)),
+        (false, 60, 300, 0, (37, 79)),
+        (false, 1_000, 2, 0, (13, 75)),
+        (false, 60, 300, 40, (24, 66)),
+        (false, 1_000, 2, 1, (10, 72)),
+        (false, 1_000, 5, 3, (11, 73)),
     ] {
-        let (trips, blocks) = trips(from, few, begun).await?;
+        let (trips, blocks) = trips(from, few, begun, part).await?;
         assert!(
             trips <= most.0 && blocks <= most.1,
-            "{trips} trips and {blocks} blocks for {begun} to {few}, from them: {from}"
+            "{trips} trips and {blocks} blocks for {begun} to {few}, from them: {from}, \
+             {part} of them held"
         );
     }
     Ok(())
