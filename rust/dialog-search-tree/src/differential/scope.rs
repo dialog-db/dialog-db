@@ -192,6 +192,22 @@ impl<K: Key> KeyRanges<K> {
         true
     }
 
+    /// Add every range of `other`, as [`insert`](Self::insert)ing each does.
+    /// Returns whether the set changed.
+    pub fn merge(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for range in other.runs().iter().flatten() {
+            changed |= self.insert(range.clone());
+        }
+        changed
+    }
+
+    /// Whether every range of `other` is in one held here.
+    pub fn contains_all(&self, other: &Self) -> bool {
+        let mut ranges = other.runs().iter().flatten();
+        ranges.all(|range| self.contains_range(range))
+    }
+
     /// The runs the ranges lie in: a few are one, which may be empty.
     fn runs(&self) -> &[Vec<RangeInclusive<K>>] {
         match &self.held {
@@ -481,6 +497,38 @@ mod tests {
                     "span {lower}..{upper}"
                 );
             }
+        }
+    }
+
+    /// Merging a set adds what inserting each of its ranges does, whichever
+    /// of the two the ranges are in, and says whether it changed anything.
+    #[dialog_common::test]
+    fn it_merges_a_set_as_inserting_each_of_its_ranges() {
+        let mut state = 7u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % n
+        };
+        for _ in 0..200 {
+            let mut set = || {
+                let mut set = KeyRanges::new();
+                for _ in 0..below(12) {
+                    let start = below(100);
+                    set.insert(key(start)..=key(start + below(8)));
+                }
+                set
+            };
+            let (one, other) = (set(), set());
+            let mut inserted = one.clone();
+            for (start, end) in other.iter() {
+                inserted.insert(*start..=*end);
+            }
+            let mut merged = one.clone();
+            let changed = merged.merge(&other);
+            assert!(merged.iter().eq(inserted.iter()), "{one:?} and {other:?}");
+            assert_eq!(changed, !merged.iter().eq(one.iter()));
+            assert!(merged.contains_all(&one) && merged.contains_all(&other));
+            assert!(!merged.merge(&other), "all of it is held already");
         }
     }
 

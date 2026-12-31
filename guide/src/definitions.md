@@ -334,6 +334,8 @@ The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last 
 
 A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
 
+A constant is never missing, so `(option 2)` is refused wherever you write it, and the refusal says to write `2`. `(option _)` is taken: it asks for some value or none.
+
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms
@@ -361,6 +363,9 @@ list       ::= ( value … ) | ( value … ... term )
 tuple      ::= [ value … ] | [ value … ... term ]
 term       ::= ?0 | _ | (type ?0) | (type _) | constant
             |  (type number)               ; (integer 4)
+constant   ::= "text" | number | true | false
+            |  todo:1 | :open              ; an entity
+            |  'demo.grocery/done          ; a symbol
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
             |  [ keyword … ]               ; one of these, [:done :todo]

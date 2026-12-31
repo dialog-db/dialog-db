@@ -389,6 +389,8 @@ impl Error {
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            // Both are shown as written.
+            Error::MarksConstant(a, b) => Error::MarksConstant(a, b),
             Error::PartMissing(a, b, record) => {
                 Error::PartMissing(say(&a), b, record.map(|record| say(&record)))
             }
@@ -417,6 +419,8 @@ impl Error {
             // The field name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
+            Error::Unquoted(name) => Error::Unquoted(name),
+            Error::Uncoloned(name) => Error::Uncoloned(name),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
             Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
@@ -1159,6 +1163,13 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A text marks a constant as one that may be missing, the first, `(option
+    /// "ad")`. The second is the constant.
+    #[error(
+        "`{0}`: `option` marks a variable that may be missing, and a constant can't be: write \
+         `{1}`"
+    )]
+    MarksConstant(String, String),
     /// A list a rule writes, the first, has a part, the second, that may be
     /// missing and isn't its last. What stands behind it would stand in its
     /// place where it is missing. The third is the record to write instead,
@@ -1290,6 +1301,17 @@ pub enum Error {
          or a variable bound to one"
     )]
     Unpositioned(String, String),
+    /// A name where a value stands, `foo/bar`: a name refers to something, a
+    /// relation, a formula or a constraint, and is no value of its own.
+    #[error(
+        "`{0}` is a name, not a value: a symbol has a quote before it, `'{0}`, an entity a \
+         colon, `:{0}`, and text stands in quotes, `\"{0}\"`"
+    )]
+    Unquoted(String),
+    /// A name where the claim says an entity stands, `foo/bar` for
+    /// `:foo/bar`.
+    #[error("`{0}` is a name, not a value: an entity has a colon before it, `:{0}`")]
+    Uncoloned(String),
     /// A fold no field takes where a value stands: `(sum ?x)`, `(avg
     /// ?x)`, `(count-distinct ?x)`, `(list ?x)` or `(collect ?x)`, as
     /// written. A concept's field gathers `(distinct ?x)` or `(count ?x)`

@@ -1496,9 +1496,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
                 .map(|byte| Syntax::Constant(Value::UnsignedInt(u64::from(*byte).into())))
                 .collect(),
         ),
-        // A symbol is written as the name that says it, `/todo` where
-        // it has no domain.
-        Value::Symbol(symbol) => Syntax::Reference(symbol.to_string()),
+        // A symbol is written with its quote, `'app.todo/text`. One whose name
+        // reads as another word, `1` or `_`, keeps the `/` of no domain.
+        Value::Symbol(symbol) => quoted(value).unwrap_or_else(|| {
+            crate::phase::apply(QUOTE, vec![Syntax::Reference(symbol.to_string())])
+        }),
         other => Syntax::Constant(other.clone()),
     }
 }
@@ -2768,6 +2770,12 @@ fn shape_as(
             // the claim of the record gives.
             Syntax::Application(..) if crate::phase::option(node).is_some() => {
                 let inner = crate::phase::option(node).unwrap_or(node);
+                // A constant a rule about syntax put in for a variable is
+                // there. An author's own is refused before
+                // ([`crate::phase::marked`]).
+                if crate::phase::marked::is_constant(inner) {
+                    return walk(inner, name, open);
+                }
                 // A record a query reports its row as holds a column only
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of
@@ -2868,19 +2876,7 @@ fn shape_as(
                      backtick before it, `` `(todo ?t) ``"
                 )));
             }
-            // A name with a `/` in it is the symbol it says, as it is
-            // where a field's value is one: `xyz.todo/text`, and `/todo`
-            // for a symbol of no domain, which is how one is printed.
-            Syntax::Reference(symbol) if symbol.contains('/') => symbol
-                .parse::<Relation>()
-                .map(Value::Symbol)
-                .map_err(|error| refused("the symbol", error))?
-                .into(),
-            Syntax::Reference(symbol) => {
-                return Err(Error::Refused(format!(
-                    "{symbol} is a name, not a value: text is quoted, an entity has a `:`"
-                )));
-            }
+            Syntax::Reference(name) => return Err(Error::Unquoted(name.clone())),
         })
     }
     walk(form, name, open)
@@ -3045,7 +3041,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3059,6 +3055,8 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
     ("text-upper-case", &["of"]),
     ("text-lower-case", &["of"]),
     ("text-like", &["text", "pattern"]),
+    ("text-suffix", &["of", "length"]),
+    ("text-common-suffix-length", &["of", "with"]),
     ("text-from", &["value"]),
     ("boolean-and", &["left", "right"]),
     ("boolean-or", &["left", "right"]),
@@ -3158,12 +3156,7 @@ fn constant(term: &Term, kind: Option<&str>) -> Result<Option<Json>, Error> {
         Term::Number(text) => number(text, kind)?,
         Term::Entity(uri) => json!({ "entity:": uri }),
         Term::Symbol(name) if name == "true" || name == "false" => json!(name == "true"),
-        Term::Symbol(name) if name.contains('/') => json!({ "symbol:": name }),
-        Term::Symbol(name) => {
-            return Err(Error::Refused(format!(
-                "{name} is a name, not a value: text is quoted, an entity has a `:`"
-            )));
-        }
+        Term::Symbol(name) => return Err(Error::Unquoted(name.clone())),
         Term::Variable(_)
         | Term::Blank
         | Term::Formula(_)

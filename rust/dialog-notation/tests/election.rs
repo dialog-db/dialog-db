@@ -12,6 +12,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_corpus::Changes;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
@@ -20,7 +21,7 @@ use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
-use dialog_query::{ConceptConclusion, ConceptQuery};
+use dialog_query::{ConceptConclusion, ConceptQuery, Statement};
 use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -99,6 +100,27 @@ impl Replica {
             .perform(&self.operator)
             .await?;
         self.branch.refresh(&self.operator).await?;
+        Ok(())
+    }
+
+    /// The rule `text`, which a commit here refuses, as it arrives from a peer.
+    async fn receive(&mut self, text: &str) -> Result<()> {
+        let refused = self.write(text).await.expect_err("a commit refuses it");
+        assert!(
+            format!("{refused:#}").contains("closes-cycle: "),
+            "{refused:#}"
+        );
+        let checked = check(&self.analyzer, text);
+        let mut arriving = Changes::new();
+        for step in checked.steps() {
+            match step {
+                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                _ => bail!("{text}: only a rule arrives here"),
+            }
+        }
+        dialog_repository::arrive(&self.branch, &self.operator, arriving).await?;
+        self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
         Ok(())
     }
 
@@ -1474,7 +1496,9 @@ async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Res
         .write("(rule (deduce (?x :app/top {:mark ?m :best (max ?v)})) (?x :c/mark ?m) (?x :c/many* ?v))")
         .await?;
     replica
-        .write("(rule (deduce (?x :c/mark ?m)) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))")
+        .receive(
+            "(rule (deduce (?x :c/mark ?m)) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))",
+        )
         .await?;
     let mut kept = Kept::open(&replica, "(select (?x :c/mark ?m))").await?;
     let (rows, warned) = replica.warned(&kept.select).await?;
@@ -3411,8 +3435,8 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
     Ok(())
 }
 
-/// A rule that closes a cycle is set aside, and a live query says so at the
-/// poll after the commit, as a query asked anew does (#2119): also where no
+/// A peer's rule that closes a cycle is set aside, and a live query says so at
+/// the poll after it arrived, as a query asked anew does (#2119): also where no
 /// fact matches, so that it never read the relation the rule concludes. The
 /// rows are the same and are not told again. Taken back, the rule is no longer
 /// named.
@@ -3441,7 +3465,7 @@ async fn a_live_query_names_a_rule_set_aside_before_any_fact_matches() -> Result
         assert_eq!(kept.standing.left_out().len(), 0, "{select}");
 
         replica
-            .write("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
+            .receive("(rule (deduce (?a :t/above* ?z)) (?a :t/val ?z) (?z :t/parent* _))")
             .await?;
         let told = kept.standing.poll(&replica.operator).await?;
         assert!(told.is_none(), "{select}: no row moved: {told:?}");
