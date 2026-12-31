@@ -201,7 +201,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: a macro's pattern says `(option ?x)` of a last part that may be missing
 
-NUMBER, for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+[#2750](https://github.com/dialog-db/dialog-db/pull/2750), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
 
 A rule about syntax takes a form with or without its last part:
 
@@ -26324,7 +26324,7 @@ and names the rule.
 
 ### Compatibility and migration
 
-- **A macro whose pattern says `(option …)` of a part** (NUMBER). Nothing is
+- **A macro whose pattern says `(option …)` of a part** (#2750). Nothing is
   rewritten, and no rule gets another identity. A stored macro that says it of
   the last part of a call or a list now takes forms without that part too. One
   that says it of another part is set aside with a warning at each use of its
