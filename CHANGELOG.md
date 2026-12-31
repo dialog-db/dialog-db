@@ -155,7 +155,7 @@ Dialog names a rule that it set aside: read `dialog.rule/quarantined`, and
 `dialog.rule/set-aside` with `:in :session`, which also names a rule that was
 left out for one fact.
 
-What is stored can be lost, or come out short:
+What is stored can be lost, come out short, or be wrong:
 
 | What happens | What to do instead |
 |---|---|
@@ -164,6 +164,7 @@ What is stored can be lost, or come out short:
 | An effect written as `(induce …)` with no `:on` writes over an edit that a pull brings together with the fact it reads ([#2380](https://github.com/dialog-db/dialog-db/issues/2380)) | Write it as `(rule …)` |
 | An effect that 0.5 stored, with no `unless`, writes again, once, what somebody took back on a device that moved earlier ([#2295](https://github.com/dialog-db/dialog-db/issues/2295)) | Move all devices before anybody takes back what it wrote |
 | `(retract (e:1 :app/size* 4))` through a concept of `integer` also takes away a stored 4.3 ([#1510](https://github.com/dialog-db/dialog-db/issues/1510)) | Retract through a concept of `any` |
+| Several commits staged as one chain write into a channel, and an effect stores the revision that a later one reads of it (`dialog.layer/revision`). It stores one the channel never stands at, and nothing says so ([#1263](https://github.com/dialog-db/dialog-db/issues/1263)) | Publish each commit by itself |
 
 A rule from 0.5 can stop answering after the move; the facts stay:
 
@@ -6901,6 +6902,30 @@ replica.
 #### Compatibility and migration
 
 - Nothing stored or synced changes.
+
+### A live query that watches very many ranges adds one quickly
+
+[#2629](https://github.com/dialog-db/dialog-db/pull/2629).
+
+A live query keeps the ranges it read, to know which changes concern it. Since
+0.5 they lay in one sorted list, and adding a range moved all that came after
+it. A query that looks up very many things, out of order, spent nearly all its
+time on that. Past 256 ranges the list is now kept in runs of at most 256, and
+adding a range moves those of its run alone.
+
+What this changes for you:
+
+- The first answer of a live query over two recursive rules and 1,000 things came
+  after 26 s in an unreleased build of 0.6, and comes after about 2.4 s, native
+  and optimized. No release had the slow list.
+- One that watches few ranges takes about what it took, and no answer changes.
+
+Why: what a live query costs should follow from what it reads, not from how much
+it already watches.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and no signature does.
 
 ### A set pattern parts a set
 
