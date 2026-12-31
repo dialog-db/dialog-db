@@ -45,7 +45,7 @@ pub(crate) enum Exiting {
 impl Exiting {
     /// What leaves of `rows`, every candidate of `concept`: of each layer on
     /// its own, where the concept binds the layer of a row.
-    fn take(
+    pub(super) fn take(
         &self,
         rows: Vec<Answer>,
         concept: &ConceptDescriptor,
@@ -108,6 +108,7 @@ impl Exiting {
                 if let Some((name, field)) = concept.attribute_field() {
                     let election = Election::of(field);
                     if election.elects() {
+                        rows.retain(|answer| !answer.passed_over);
                         // What the type does not read is a value of another
                         // attribute, and is no candidate.
                         if let Some(lens) = lens {
