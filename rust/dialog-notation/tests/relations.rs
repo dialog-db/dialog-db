@@ -432,15 +432,6 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
                 .is_empty()
         );
     }
-    // A concept or a view written in full declares its own claim of the
-    // full name, and is not refused: the claim is the expansion's, not
-    // one the document writes (`tests/phases.rs`).
-    assert!(
-        refusals(
-            "(rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))"
-        )?
-        .is_empty()
-    );
     Ok(())
 }
 

@@ -201,7 +201,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is (option ?r)}))\n  \
+const RETIRED: &str = "(concept :app-account/retired :the app.account/retired :as {:is (option any)}) (rule (deduce (?a :app-account/retired {:is (option ?r)}))\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 
@@ -214,12 +214,12 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit(&format!("{RETIRED}\n(select (?a :app.account/retired ?v))"))
+            .submit(&format!("{RETIRED}\n(select (?a :app-account/retired ?v))"))
             .await?
             .0,
         vec![
-            r#"(account:alice :app.account/retired {:is "2026"})"#,
-            "(account:bob :app.account/retired {})",
+            r#"(account:alice :app-account/retired {:is "2026"})"#,
+            "(account:bob :app-account/retired {})",
         ]
     );
     assert_eq!(
@@ -249,8 +249,8 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(rule (deduce (?a :app.account/old ?a)) (?a :app.account/retired {:is \"1999\"}))\n\
-                 (select (?a :app.account/old ?a))"
+                "(concept :account/old :the app.account/old :as any) (rule (deduce (?a :account/old ?a)) (?a :app-account/retired {:is \"1999\"}))\n\
+                 (select (?a :account/old ?a))"
             )
             .await?
             .0,
@@ -259,22 +259,22 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(rule (deduce (?a :app.account/then ?a)) (?a :app.account/retired {:is \"2026\"}))\n\
-                 (select (?a :app.account/then ?a))"
+                "(concept :account/then :the app.account/then :as any) (rule (deduce (?a :account/then ?a)) (?a :app-account/retired {:is \"2026\"}))\n\
+                 (select (?a :account/then ?a))"
             )
             .await?
             .0,
-        vec!["(account:alice :app.account/then account:alice)"]
+        vec!["(account:alice :account/then account:alice)"]
     );
     assert_eq!(
         notebook
             .submit(
-                "(rule (deduce (?a :app.account/match ?l)) (?a :account/label ?l) (?a :app.account/retired {:is ?l}))\n\
-                 (select (?a :app.account/match ?l))"
+                "(concept :account/match :the app.account/match :as any) (rule (deduce (?a :account/match ?l)) (?a :account/label ?l) (?a :app-account/retired {:is (option ?l)}))\n\
+                 (select (?a :account/match ?l))"
             )
             .await?
             .0,
-        vec![r#"(account:alice :app.account/match "2026")"#]
+        vec![r#"(account:alice :account/match "2026")"#]
     );
     Ok(())
 }

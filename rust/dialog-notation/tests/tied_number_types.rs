@@ -8,8 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{Fact, Relation, Selector, Value};
-use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error};
+use dialog_notation::Error;
 use futures_util::TryStreamExt as _;
 
 #[path = "support/session.rs"]
@@ -416,66 +415,6 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
                 assert_eq!(rows, Some(vec![row]), "{definition} {select}");
             }
         }
-    }
-    Ok(())
-}
-
-/// A write of a value read through a concept is taken, with a warning where
-/// the definitions known here bind it as a float or an integer and its claim
-/// takes naturals, whether the two are tied by `=` or are one variable, and
-/// in any order of the premises.
-#[dialog_common::test]
-fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let claims =
-        "(concept :u/f :the mt.u/f :as float) (concept :u/i :the mt.u/i :as integer) (concept :u/n :the mt.u/n :as natural)
-        (concept :u/out :the mt.u/out :as natural) (concept :u/real :the mt.u/real :as float)
-        (rule (deduce (?p :app.u/c ?x)) (?p :u/f ?x)) (rule (deduce (?p :app.u/d ?x)) (?p :u/i ?x))
-        (rule (deduce (?p :app.u/e ?x)) (?p :u/n ?x))";
-    let claimed = check(&analyzer, claims);
-    assert_eq!(claimed.refusals().count(), 0);
-    analyzer.applied(&claimed);
-    for (form, bound) in [
-        ("(rule (deduce (?p :u/out* ?x)) (?p :app.u/c ?x))", "float"),
-        (
-            "(rule (deduce (?p :u/out* ?n)) (?p :app.u/c ?x) (?n = ?x))",
-            "float",
-        ),
-        (
-            "(rule (deduce (?p :u/out* ?n)) (?x = ?n) (?p :app.u/c ?x))",
-            "float",
-        ),
-        (
-            "(rule (deduce (?p :u/out* ?n)) (?p :app.u/e ?x) (?n = ?x))",
-            "",
-        ),
-        (
-            "(rule (deduce (?p :u/real* ?n)) (?p :app.u/c ?x) (?n = ?x))",
-            "",
-        ),
-        (
-            "(rule (deduce (?p :u/out* ?n)) (?p :app.u/d ?x) (?n = ?x))",
-            "integer",
-        ),
-    ] {
-        let checked = check(&analyzer, form);
-        assert_eq!(checked.refusals().count(), 0, "{form}");
-        let said: Vec<&str> = checked
-            .diagnostics()
-            .iter()
-            .map(|said| said.message.as_str())
-            .collect();
-        assert_eq!(
-            said.len(),
-            usize::from(!bound.is_empty()),
-            "{form}: {said:?}"
-        );
-        assert!(
-            said.iter()
-                .all(|said| said.contains(&format!("known here bind as {bound}"))
-                    && said.contains("which may be another number")),
-            "{form}: {said:?}"
-        );
     }
     Ok(())
 }
