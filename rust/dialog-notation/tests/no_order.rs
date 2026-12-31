@@ -134,6 +134,10 @@ async fn it_refuses_two_values_where_one_is_kept() -> Result<()> {
             r#"(assert (t:1 :t/add! {:title "x"})) (assert (t:1 :t/add! {:title "z"}))"#,
             ":t/add!",
         ),
+        (
+            r#"(assert (t:1 :t/at {"k" "x"})) (assert (t:1 :t/at {"k" "z"}))"#,
+            ":t/at",
+        ),
     ] {
         let (rows, refused, _) = after(text).await?;
         assert!(
@@ -192,6 +196,10 @@ async fn it_takes_one_value_and_several_under_a_star() -> Result<()> {
         (
             r#"(assert (t:1 :t/tag* "x")) (assert (t:1 :t/tag* "y"))"#,
             &[r#"(t:1 :t/tag* "x")"#, r#"(t:1 :t/tag* "y")"#],
+        ),
+        (
+            r#"(assert (t:1 :t/at* {"k" "x"})) (assert (t:1 :t/at* {"k" "y"}))"#,
+            &[],
         ),
         (
             r#"(assert (t:1 :t/name "x")) (assert (t:1 :t/name "y" :in :session))"#,

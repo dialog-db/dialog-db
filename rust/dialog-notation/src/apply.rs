@@ -297,11 +297,27 @@ impl DocumentReport {
                 ((cell, fact.is), told)
             })
             .collect();
-        // How many retractions of each fact the forms before made.
-        let mut made: HashMap<(Cell, Value), usize> = HashMap::new();
+        // How many retractions of each fact the forms before made, under a
+        // star and under none.
+        let mut made: HashMap<((Cell, Value), bool), usize> = HashMap::new();
         // What the forms before took.
         let mut gone: HashSet<(Cell, Value)> = HashSet::new();
         let layer = |fact: &Attribution| fact.layer.clone().unwrap_or_else(memory_layer);
+        // Those under a name that keeps one value were made before the others,
+        // each value once ([`at_once`]).
+        let retracted = self.forms.iter().flat_map(|form| &form.did);
+        let once: HashSet<(Cell, Value)> = retracted
+            .filter_map(|did| match did {
+                Did::Retracted(facts) => Some(facts),
+                _ => None,
+            })
+            .flat_map(|facts| facts.with.iter().map(|fact| (&facts.this, fact)))
+            .filter(|(_, fact)| fact.cardinality == Cardinality::One)
+            .map(|(this, fact)| {
+                let cell = (layer(fact), fact.the.clone(), this.clone());
+                (cell, fact.is.clone())
+            })
+            .collect();
         for form in &mut self.forms {
             let mut did = Vec::with_capacity(form.did.len());
             for done in std::mem::take(&mut form.did) {
@@ -314,8 +330,21 @@ impl DocumentReport {
                             let cell = (layer.clone(), fact.the.clone(), this.clone());
                             let at = (cell, fact.is.clone());
                             let told = found.get(&at);
-                            let made = made.entry(at.clone()).or_default();
-                            let said = told.and_then(|told| *told.each.get(*made)?);
+                            let starred = fact.cardinality == Cardinality::Many;
+                            let made = made.entry((at.clone(), starred)).or_default();
+                            let place = match starred {
+                                true => *made + usize::from(once.contains(&at)),
+                                false => 0,
+                            };
+                            let said = told.and_then(|told| *told.each.get(place)?);
+                            // One said again takes nothing more.
+                            let again = !starred && *made > 0;
+                            let said = match said {
+                                Some(RetractionOutcome::Taken) if again => {
+                                    Some(RetractionOutcome::Absent)
+                                }
+                                said => said,
+                            };
                             *made += 1;
                             let took = said.map(|said| said == RetractionOutcome::Taken);
                             let took = took.or_else(|| gone.contains(&at).then_some(false));
@@ -625,6 +654,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     // What goes is found on the branch as the document finds it, all of it
     // together, and is taken before anything the document writes.
     let found = join_all(steps().map(|(step, _)| find(step, &transaction, env))).await;
+    let mut retracted = Vec::new();
     for ((step, at), found) in steps().zip(found) {
         let mut did = Vec::new();
         transaction = match (step, found?) {
@@ -647,7 +677,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 for row in &read.rows {
                     let statement = write.statement(row)?;
                     did.push(Did::Retracted(statement.clone()));
-                    transaction = transaction.retract(statement);
+                    retracted.push(statement);
                 }
                 transaction
             }
@@ -657,7 +687,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     left.push(stands(*at, "retract", "asserts"));
                 }
                 did.push(Did::Retracted(statement.clone()));
-                transaction.retract(statement.clone())
+                retracted.push(statement.clone());
+                transaction
             }
             (Step::Unrule(rule), Found::Stored { facts, claims }) => 'step: {
                 // Said apart from what is found, since it is there afterwards.
@@ -750,6 +781,9 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         if let Some(report) = forms.get_mut(*at) {
             report.did.extend(did);
         }
+    }
+    for statement in at_once(retracted, &transaction, env).await? {
+        transaction = transaction.retract(statement);
     }
     for (at, stored) in claims(checked) {
         if let Some(report) = forms.get_mut(at)
@@ -956,6 +990,97 @@ async fn find<T: Read<E>, E: Reader>(
         }
         _ => Ok(Found::Named),
     }
+}
+
+/// The facts of `retracted` so that a transaction, which takes one after the
+/// other, takes what each of them finds in `transaction` by itself.
+///
+/// Under a name that keeps one value a retraction takes the last, and one
+/// after it what that left last. So of a cell the one that names the last goes
+/// after those that name another, which take nothing, and each value goes once.
+/// Those under a star go after all of these ([`DocumentReport::told`] counts on
+/// it).
+async fn at_once<T: Read<E>, E: Reader>(
+    retracted: Vec<ConceptStatement>,
+    transaction: &T,
+    env: &E,
+) -> Result<Vec<ConceptStatement>, ApplyError> {
+    let mut cells: BTreeMap<Cell, Vec<Attribution>> = BTreeMap::new();
+    let mut starred = Vec::new();
+    for ConceptStatement { this, with } in retracted {
+        for fact in with {
+            if fact.cardinality == Cardinality::Many {
+                let with = vec![fact];
+                let this = this.clone();
+                starred.push(ConceptStatement { this, with });
+                continue;
+            }
+            let layer = fact.layer.clone().unwrap_or_else(memory_layer);
+            let cell = cells.entry((layer, fact.the.clone(), this.clone()));
+            let named = cell.or_default();
+            if !named.iter().any(|other| other.is == fact.is) {
+                named.push(fact);
+            }
+        }
+    }
+    let ordered = cells.into_iter().map(async |(cell, mut named)| {
+        if named.len() > 1 {
+            let last = last_of(&cell, &named, transaction, env).await?;
+            named.sort_by_key(|fact| {
+                last.iter()
+                    .any(|last| last.reads_through(&fact.is, fact.lens))
+            });
+        }
+        let (_, _, this) = cell;
+        Ok::<_, ApplyError>(named.into_iter().map(move |fact| ConceptStatement {
+            this: this.clone(),
+            with: vec![fact],
+        }))
+    });
+    let ordered = join_all(ordered).await;
+    let ordered: Vec<_> = ordered.into_iter().collect::<Result<_, _>>()?;
+    Ok(ordered.into_iter().flatten().chain(starred).collect())
+}
+
+/// The value a retraction from `cell` under a name that keeps one may take, for
+/// each type the facts `named` are of: the last its layer holds, or where that
+/// is a session layer that holds none the last beneath it.
+async fn last_of<T: Read<E>, E: Reader>(
+    (layer, the, of): &Cell,
+    named: &[Attribution],
+    transaction: &T,
+    env: &E,
+) -> Result<Vec<Value>, ApplyError> {
+    use dialog_query::Term;
+    use dialog_query::attribute::query::only::AttributeQueryOnly;
+    let mut last = Vec::new();
+    let mut lenses: Vec<_> = named.iter().map(|fact| fact.lens).collect();
+    lenses.dedup();
+    for lens in lenses {
+        let is = match lens {
+            Some(lens) => Term::typed_var("is", lens.into()),
+            None => Term::var("is"),
+        };
+        let any = AttributeQueryOnly::new(
+            Term::from(dialog_query::Relation::from(the.clone())),
+            Term::from(of.clone()),
+            is,
+            Term::var("cause"),
+        )
+        .with_deduced(Term::from(false));
+        let own = any.clone().with_layer(Term::from(layer.clone()));
+        let (own, any) = try_join(
+            transaction.read(own, &[], env),
+            transaction.read(any, &[], env),
+        )
+        .await?;
+        let rows = match own.rows.is_empty() {
+            true => any.rows,
+            false => own.rows,
+        };
+        last.extend(rows.into_iter().map(|claim| claim.is));
+    }
+    Ok(last)
 }
 
 /// The warning on the form at `at`, `(retract …)` or `(uninstall …)` by

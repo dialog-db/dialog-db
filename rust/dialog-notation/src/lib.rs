@@ -1486,8 +1486,12 @@ pub enum Error {
     /// once, so neither is the later.
     #[error(
         "{0} is written as one value, and two are written of one entity, {1} and {2}: write \
-         {star} in both to keep both, or leave one out",
-        star = with_star(.0)
+         {star} in both{heard} to keep both, or leave one out",
+        star = with_star(.0),
+        heard = match .0.ends_with('!') {
+            true => ", and in the rules that hear it,",
+            false => "",
+        }
     )]
     TwoWritten(String, String, String),
     /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation

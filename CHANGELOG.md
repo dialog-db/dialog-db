@@ -768,6 +768,11 @@ What this changes for you:
   gives a warning at the `retract`. To store a fact and take it back, send two texts.
 - `(retract (p:1 :p/tag* _))` takes what was there before the text, and never what
   the text asserts, so it may stand beside an `assert` in one form too.
+- A retraction under a name with no star takes the last value there was before the
+  text. Two of them, `(retract (p:1 :p/tag "a")) (retract (p:1 :p/tag "b"))`, took the
+  one before it too in one order and not in the other. Now one goes, as in a rule.
+- `(retract (_ :p/tag _))` takes the last value of each entity. Where an entity holds
+  several it could take ones before the last as well, by the order they were read in.
 - Two values of one entity under a name with no star are refused with
   `Error::TwoWritten`, wherever in the text the two are. So are two commands that say
   different things to one entity. The same value twice is one, a name with a star

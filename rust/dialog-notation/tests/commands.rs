@@ -1196,10 +1196,9 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
 /// of one command with different payloads in one turn are two
 /// invocations, each its own entity derived from the relation and its
 /// payload, and a rule reading the command receives both; two identical
-/// sends are one invocation. A send under a subject written out, two
-/// payloads of one subject in one document, is a relation of one value
-/// a subject as any unstarred one: the later payload is what the
-/// subject holds, and the rule receives that one.
+/// sends are one invocation. A send under a subject written out is a
+/// relation of one value a subject as any unstarred one: two payloads of one
+/// subject in one document are refused.
 #[dialog_common::test]
 async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -1233,12 +1232,18 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
     let heard = rows(&mut notebook, r#"(select (?task :demo/heard* "c"))"#).await?;
     assert_eq!(heard.len(), 1, "two identical sends are one: {heard:?}");
 
-    notebook
-        .submit(r#"(assert (task:1 :demo/ping! {:n "x"})) (assert (task:1 :demo/ping! {:n "y"}))"#)
-        .await?;
-    assert_eq!(
-        rows(&mut notebook, "(select (task:1 :demo/heard* ?n))").await?,
-        [r#"(task:1 :demo/heard* "y")"#]
+    let two = r#"(assert (task:1 :demo/ping! {:n "x"})) (assert (task:1 :demo/ping! {:n "y"}))"#;
+    let refused = notebook.submit(two).await.expect_err("two of one subject");
+    assert!(
+        matches!(refused.downcast_ref::<Error>(), Some(Error::TwoWritten(of, ..)) if of == ":demo/ping!"),
+        "{refused:?}"
+    );
+    let read = "(select (task:1 :demo/heard* ?n))";
+    assert!(rows(&mut notebook, read).await?.is_empty());
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("write :demo/ping*! in both, and in the rules that hear it, to keep both"),
+        "{said}"
     );
     Ok(())
 }
