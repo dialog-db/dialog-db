@@ -175,11 +175,11 @@ async fn it_names_a_count_in_a_premise() -> Result<()> {
             format!("{TAG} (?p :post/mark* ?n) (?n = (count ?t))"),
             ["-", "-"],
         ),
-        // What is counted is of the one title each post has.
+        // An entry at its title is on a way between the two the head names.
         (
             "(?p :out/one {:x ?x :n ?n})",
             format!("(?p :post/title ?x) (?p :post/entry* {{?x ?e}}) (?n = (count ?e)) (?n < 9)"),
-            ["{:n 1 :x \"a\"}", "{:n 0 :x \"b\"}"],
+            ["{:n 1 :x \"a\"}", "-"],
         ),
         // One for each value of what the head names beside it.
         (

@@ -749,7 +749,7 @@ const CARD_REMOVED: &str = "a card removed with what is under it";
 
 /// The edits of each step of [`BOARD_STEPS`], in the change notation
 /// (`Shaped::said`): a change touches the rows it changes and no other;
-/// an entry put under another key is another row; a card
+/// an item put under another key moves, and is the row it was; a card
 /// that goes, or moves, takes what is under it with it in one edit.
 const BOARD_EDITS: [&[&str]; 10] = [
     &[
@@ -763,16 +763,16 @@ const BOARD_EDITS: [&[&str]; 10] = [
         r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])] {:text "eggs" :done false} :after [i:1 "b"])"#,
     ],
     &[
-        r#"(remove [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "b"])])"#,
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])] {:text "milk 2 L" :done false} :after [i:2 "c"])"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "b"])] [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])] :after [i:2 "c"])"#,
+        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"]) :text] "milk 2 L")"#,
     ],
     &[r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"]) :done] true)"#],
     &[
-        r#"(remove [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])])"#,
-        r#"(remove [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])])"#,
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "a"])] {:text "a milk" :done true} :after nil)"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])] [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "a"])] :after nil)"#,
+        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])] [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"])] :after [i:1 "a"])"#,
         r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:3 "m"])] {:text "m tea" :done false} :after [i:1 "a"])"#,
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"])] {:text "z eggs" :done false} :after [i:3 "m"])"#,
+        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "a"]) :text] "a milk")"#,
+        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"]) :text] "z eggs")"#,
     ],
     &[r#"(remove [:lists (... "To do") :cards (... "Milk") :tags (... "shop")])"#],
     &[r#"(add [:lists (... "Done")] {:name "Done"} :after nil)"#],

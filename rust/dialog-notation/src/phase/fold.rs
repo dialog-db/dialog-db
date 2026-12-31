@@ -1019,7 +1019,9 @@ fn lift_head(
             "ask a supplied formula",
         ));
     }
-    if let Some(found) = blocked(rest, |premise| !plain(premise)) {
+    if let Some(found) = blocked(rest, |premise| {
+        !plain(premise) && names_a_gather(premise).is_none()
+    }) {
         return Err(blocking(found, "is none of these", "are none of these"));
     }
     if let Some((premises, several)) = blocked(rest, |premise| folds(premise) || names_a_gather(premise).is_some()) {

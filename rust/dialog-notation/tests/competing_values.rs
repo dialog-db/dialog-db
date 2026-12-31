@@ -176,7 +176,7 @@ async fn it_warns_of_a_rule_it_only_finds_stored() -> Result<()> {
     notebook.reopen(&[CONCEPTS])?;
     let said = told(&notebook.submit(STORE).await?.1);
     assert!(
-        matches!(said.as_slice(), [one] if one.contains("`(?0 :shop/size (count ?1))`")
+        matches!(said.as_slice(), [one] if one.contains(" :shop/size (count ?")
             && one.contains("`(retract (shop:corner :shop/size 7))`")),
         "{said:?}"
     );

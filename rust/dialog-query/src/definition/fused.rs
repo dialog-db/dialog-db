@@ -12,7 +12,7 @@ use dialog_corpus::Relation;
 
 use super::settle::terms;
 use super::{
-    Collected, Collection, Comparison, Deduce, Definition, Fact, Fold, Kind, Member, Premise,
+    Collected, Collection, Comparison, Constraint, Deduce, Definition, Fact, Fold, Kind, Member, Premise,
     Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Type as ValueType, Value};
@@ -178,7 +178,22 @@ fn gather(
             };
             let gives = match gives {
                 Term::Variable { name, .. } => Term::Variable { name, kind: None },
-                other => other,
+                // A gather gives a variable, and one written out is what that is.
+                other => {
+                    let name = (0..)
+                        .map(|at| format!("gathered{at}"))
+                        .find(|name| taken.insert(name.clone()))
+                        .unwrap_or_default();
+                    let gives = Term::Variable { name, kind: None };
+                    if !matches!(other, Term::Blank { .. }) {
+                        when.push(Member::Holds(Premise::Constraint(Constraint {
+                            left: Shape::Term(gives.clone()),
+                            is: Comparison::Equal,
+                            right: Shape::Term(other),
+                        })));
+                    }
+                    gives
+                }
             };
             let natural = matches!(&kind, Some(Kind::Type(word)) if word.value_type() == ValueType::UnsignedInt);
             if kind.is_some() && (folded.into != Collection::Count || !natural) {

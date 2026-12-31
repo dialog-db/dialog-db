@@ -245,6 +245,16 @@ impl Asked<'_> {
             dropped.extend(self.names[at].iter().cloned());
             hung.insert(at);
         }
+        // Of one thing written out there is no group to find: `(l:1 :list/item*
+        // ?i)`.
+        if group.is_empty()
+            && let [only] = Vec::from_iter(&hung).as_slice()
+            && let read = self.written[**only]
+            && matches!(fact_parts(read), Some((Some(Syntax::Constant(_)), ..)))
+            && let Some(read) = of_one_read(read, self.one, &said(word))
+        {
+            return Ok(vec![read]);
+        }
         let mut group = group.iter();
         let (Some(subject), None) = (group.next(), group.next()) else {
             return Err(Error::Unsupported(format!(

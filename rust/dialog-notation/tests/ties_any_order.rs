@@ -653,7 +653,7 @@ const GIVEN: [(&str, &str); 10] = [
     ("natural", "(?c :c/label ?p) (?p text-length %)"),
     ("text", "(?c :c/label ?q) (?q text-upper-case %)"),
     ("natural", "(?c :c/n ?r) ({:of ?r :with 1} math-sum %)"),
-    ("natural", "(?c :c/s* (count %))"),
+    ("natural", "(?c :c/label _) (?c :c/s* ?each) (% = (count ?each))"),
     ("text", "(% = \"a\")"),
     ("natural", "(% = 1)"),
     ("boolean", "(% = true)"),

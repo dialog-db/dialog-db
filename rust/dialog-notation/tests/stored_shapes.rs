@@ -579,7 +579,8 @@ fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
 
 /// What stands beside rows says what it says alone: a count, a set or rows of
 /// a variable that the rows beside show with another, which ties both to the
-/// list. Read without what ties them, it is of every list.
+/// list. Read without what ties them, it is of every list. What the rows alone
+/// lead to is theirs, and an item without a tag is counted beside its tags.
 #[dialog_common::test]
 async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
     let priced = format!("{ITEMS} (?i :item/price ?p)");
@@ -621,9 +622,11 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
         let branch = branch.await?;
         let mut author = Program::open(&branch, &env).await?;
         author.write(FACTS).await?;
+        let theirs = rows.contains(":tags") || rows.contains(":parts");
+        let own = if theirs { ITEMS } else { premises };
         for rule in [
             format!("(rule (deduce (?l :list/shape {{:rows {rows} :x {field}}})) {premises})"),
-            format!("(rule (deduce (?l :list/read {{:x {field}}})) {premises})"),
+            format!("(rule (deduce (?l :list/read {{:x {field}}})) {own})"),
         ] {
             author.write(&rule).await?;
         }
