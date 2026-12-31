@@ -435,13 +435,15 @@ type Others = (usize, usize, [(u64, u64); 2]);
 
 /// The layers of a stack, the rules of other relations each holds, and the
 /// most round trips and requests a cold read of what a rule derives takes of
-/// it, reading what it asks for alone and reading ahead. Asked in turn it took
-/// as many requests, and 33 where it takes 25.
+/// it, reading what it asks for alone and reading ahead. Counted with no room
+/// on top.
 const OTHERS: [Others; 4] = [
-    (1, 60, [(3, 3), (3, 4)]),
-    (2, 10, [(3, 4), (3, 4)]),
-    (8, 10, [(3, 14), (4, 16)]),
-    (8, 60, [(4, 18), (5, 25)]),
+    // Reading ahead, the leaf a rule lies in by its entity is asked for beside
+    // its body and waited for by nothing.
+    (1, 60, [(2, 3), (2, 7)]),
+    (2, 10, [(1, 4), (1, 4)]),
+    (8, 10, [(1, 13), (1, 13)]),
+    (8, 60, [(2, 16), (2, 19)]),
 ];
 
 /// The round trips of a cold read do not follow how many layers the stack
