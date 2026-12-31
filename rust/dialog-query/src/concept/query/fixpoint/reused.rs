@@ -141,6 +141,8 @@ struct Nearby {
     /// were last: what a row lacks the next is likely to lack.
     pass: usize,
     passed: usize,
+    /// Whether the last row lacked something that takes a wait.
+    lacks: bool,
 }
 
 /// The reads of a stage in the order that begins with what the row holds.
@@ -359,7 +361,7 @@ impl Reused {
         let mut next = Vec::new();
         for partial in partials {
             if matches!(self.way, Way::Planned) {
-                let choice = self.choose(split, plan, room, env, descent);
+                let choice = self.choose(split, plan, false, room, env, descent);
                 if let Some(way) = Box::pin(choice).await? {
                     self.way = way;
                 }
@@ -367,7 +369,19 @@ impl Reused {
             // Each is on the heap: a stage may read a recursion that reads another,
             // and what is polled for one is on the stack under the next.
             let run = |plan, partials| Box::pin(evaluate_stage(plan, partials, env, descent));
+            self.near.lacks = false;
+            let mut near = false;
+            if matches!(self.way, Way::Planned) {
+                near = Box::pin(self.near(split, plan, &partial, env, descent)).await?.is_some();
+                if !near && self.near.lacks && std::env::var("ZNOCURE").is_err() {
+                    let choice = self.choose(split, plan, true, room, env, descent);
+                    if let Some(way) = Box::pin(choice).await? {
+                        self.way = way;
+                    }
+                }
+            }
             let joined = match self.way {
+                Way::Planned if !near => None,
                 Way::Planned => Box::pin(self.near(split, plan, &partial, env, descent)).await?,
                 _ => Box::pin(self.reuse(plan, &partial, env, descent)).await?,
             };
@@ -461,7 +475,10 @@ impl Reused {
         for step in steps {
             let found = match at_hand(step, rows.iter(), env).await {
                 Some(true) => up_to(step, rows, FEW, env, descent).await?,
-                Some(false) => None,
+                Some(false) => {
+                    self.near.lacks = true;
+                    None
+                }
                 // A rule derives it, for this row as for each.
                 None => {
                     self.near.plans = Some(None);
@@ -524,6 +541,7 @@ impl Reused {
         &mut self,
         split: &SplitRule,
         plan: &Conjunction,
+        lacks: bool,
         room: &Room,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -531,9 +549,11 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
-        if self.asked < self.ask && self.near.done < self.near.ask {
+        if !lacks && self.asked < self.ask && self.near.done < self.near.ask {
             return Ok(None);
         }
+        // The row that lacks something is about to be joined as planned.
+        let asked = self.asked + usize::from(lacks);
         // Tried again once there are twice the rows.
         self.ask = self.asked.saturating_mul(2).max(ASKED);
         self.near.ask = self.near.done.saturating_mul(2).max(AGAIN);
@@ -553,7 +573,7 @@ impl Reused {
         // The rows joined as planned have read all of it. Where there were none
         // it is read for this alone, and no further than what was done by then.
         let left = room.left().rows;
-        let most = match self.asked {
+        let most = match asked {
             0 => self.near.done.min(left),
             _ => left,
         };
@@ -561,8 +581,8 @@ impl Reused {
             return Ok((most == left).then_some(Way::AsPlanned));
         };
         let finds = rows.len();
-        let done = self.asked.saturating_mul(finds);
-        let done = done.saturating_add(self.near.done).max(tuned("ZDONE", 0));
+        let done = asked.saturating_mul(finds);
+        let done = done.saturating_add(self.near.done).max(tuned("ZDONE", 0)).max(if lacks { AGAIN } else { 0 });
         if done < tuned("ZAGAIN", AGAIN) {
             // As soon as it is that much.
             self.ask = tuned("ZAGAIN", AGAIN).div_ceil(finds.max(1)).max(self.ask);

@@ -16,7 +16,7 @@ use dialog_storage::resource::Resource as _;
 use dialog_remote_fs::FsAddress;
 use anyhow::Context as _;
 use dialog_query::concept::descriptor::ConceptConclusion;
-use dialog_query::concept::query::{ConceptQuery, ZB_OFF};
+use dialog_query::concept::query::{ConceptQuery, ZB_FAR, ZB_NEARS, ZB_OFF};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{InductiveRule, Parameters, Term};
@@ -509,17 +509,67 @@ async fn zz_hubs() -> Result<()> {
             let up = Upstream::of(changes).await?; let _ = &branch;
             for ahead in [true, false] {
                 let mut line = Vec::new();
-                for off in [true, false, true] {
+                for how in ["off", "far", "on", "far"] { let off = how == "off"; ZB_FAR.store(how == "far", Ordering::SeqCst);
                     let (env, branch) = up.cold(ahead).await?;
-                    ZB_OFF.store(off, Ordering::SeqCst);
+                    hold(&env, &branch, store, at("ZPART", 0) as usize, size, begins).await?; env.reset(); ZB_OFF.store(off, Ordering::SeqCst); let nears = ZB_NEARS.load(Ordering::SeqCst);
                     let source = branch.query();
                     let (done, trips) = env.rounds(Order::Together, source.select(every("d/p", at_opt("ZOF"), at_opt("ZIS"))?).perform(&env).try_vec()).await;
-                    let rows = done?.len(); let began = Instant::now(); let again = branch.query(); again.select(every("d/p", None, None)?).perform(&env).try_vec().await?; let warm = began.elapsed().as_millis();
-                    line.push(format!("{} rows={rows} trips={} blocks={} warm={warm}ms", if off { "off" } else { "on" }, trips.len(), trips.iter().sum::<usize>()));
+                    let rows = done?.len(); let nears = ZB_NEARS.load(Ordering::SeqCst) - nears; let began = Instant::now(); let again = branch.query(); again.select(every("d/p", None, None)?).perform(&env).try_vec().await?; let warm = began.elapsed().as_millis();
+                    line.push(format!("{how} rows={rows} near={nears} trips={} blocks={} warm={warm}ms", trips.len(), trips.iter().sum::<usize>()));
                 }
                 println!("ZC {store} {} {name} {} | {}", if concept { "concept" } else { "attribute" }, if ahead { "ahead" } else { "demand" }, line.join(" | "));
             }
-            ZB_OFF.store(false, Ordering::SeqCst);
+            ZB_OFF.store(false, Ordering::SeqCst); ZB_FAR.store(false, Ordering::SeqCst);
+        } } }
+    }
+    Ok(())
+}
+
+/// Reads by which a replica comes to hold a part of the index.
+async fn hold(env: &Counting<Vol>, branch: &dialog_repository::Branch, seed: u64, part: usize, size: usize, begins: usize) -> Result<()> {
+    let mut rng = Rng(seed * 31 + 7);
+    let only = at_opt("ZPKIND");
+    for _ in 0..part {
+        let near = rng.below(begins.max(1)); let any = rng.below(size); let of = if rng.one_in(2) { near } else { any };
+        let source = branch.query();
+        let query = match only.unwrap_or_else(|| rng.below(6)) {
+            0 => every("g/link0", Some(of), None)?, 1 => every("g/link0", None, Some(of))?, 2 => every("g/up", Some(near), None)?,
+            3 => kinds(Some(of), None)?, 4 if rng.one_in(4) => kinds(None, Some(1))?, _ => every("d/p", Some(near), None)?,
+        };
+        source.select(query).perform(env).try_vec().await?;
+    }
+    Ok(())
+}
+fn kinds(of: Option<usize>, is: Option<usize>) -> Result<ConceptQuery> {
+    let predicate = serde_json::from_value(json!({ "with": { "v": { "the": "g/kind", "as": "text:", "cardinality": "many" } } }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), match of { Some(at) => Term::Constant(Value::Entity(thing(at).parse()?)), None => Term::var("this") });
+    terms.insert("v".into(), match is { Some(at) => Term::Constant(Value::String(kind(at))), None => Term::var("v") });
+    Ok(ConceptQuery { predicate, terms })
+}
+/// Random programs, cold, with a part of the index held.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_part() -> Result<()> {
+    for seed in at("ZFROM", 0)..at("ZTO", 20) {
+        let mut rng = Rng(seed.wrapping_mul(7919) + 5);
+        let things = rng.pick(&[300, 800, 2000]);
+        let rules = program(&mut rng);
+        let mut changes = Changes::new();
+        for rule in &rules { serde_json::from_value::<DeduceDescriptor>(deduced(rule))?.compile()?.assert(&mut changes); }
+        for _ in 0..things * rng.pick(&[1, 2]) { let (the, pair) = draw(&mut rng, things); change(&mut changes, the, &pair, true)?; }
+        let up = Upstream::of(changes).await?;
+        for part in [3, 12] { for ahead in [true, false] { for op in ["all", "of"] {
+            let mut line = Vec::new();
+            for how in ["off", "far", "on", "far"] {
+                ZB_FAR.store(how == "far", Ordering::SeqCst); ZB_OFF.store(how == "off", Ordering::SeqCst);
+                let (env, branch) = up.cold(ahead).await?;
+                hold(&env, &branch, seed + part, part as usize, things, 40).await?; env.reset();
+                let nears = ZB_NEARS.load(Ordering::SeqCst);
+                let source = branch.query();
+                let (done, trips) = env.rounds(Order::Alone, source.select(every("d/p", (op == "of").then_some(1), None)?).perform(&env).try_vec()).await;
+                line.push(format!("{how} rows={} near={} trips={} blocks={}", done?.len(), ZB_NEARS.load(Ordering::SeqCst) - nears, trips.len(), trips.iter().sum::<usize>()));
+            }
+            println!("ZC {seed} part={part} {} {op} | {}", if ahead { "ahead" } else { "demand" }, line.join(" | "));
         } } }
     }
     Ok(())

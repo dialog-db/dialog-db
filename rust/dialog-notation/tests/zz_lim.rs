@@ -100,3 +100,40 @@ async fn zz_live() -> Result<()> {
     } } }
     Ok(())
 }
+
+/// Equal numbers stored as other types, on both sides of a tie.
+#[tokio::test]
+async fn zz_num() -> Result<()> {
+    use dialog_query::concept::query::{ZB_FAR, ZB_NEARS};
+    let head = |the: &str, of: &str, is: &str, kind: Option<&str>| { let mut attribute = json!({ "the": the, "cardinality": "many" }); if let Some(kind) = kind { attribute["as"] = json!(kind); } json!([{ "attribute": attribute, "of": var(of), "is": var(is) }]) };
+    let number = std::env::var("ZAS").ok(); let number = number.as_deref();
+    let rules = [
+        json!({ "deduce": head("d/p", "a", "z", Some("entity:")), "when": [rel("g/up", "a", var("z"))] }),
+        json!({ "deduce": head("d/p", "a", "z", Some("entity:")), "when": [rel("d/p", "a", var("y")), rel("g/size", "y", var("n")), rel("g/num", "z", var("n")), rel("g/kind", "z", json!("open"))] }),
+        json!({ "deduce": head("d/v", "a", "n", number), "when": [rel("d/p", "a", var("y")), rel("g/size", "y", var("n")), rel("g/num", "z", var("n")), rel("g/kind", "z", json!("open"))] }),
+        json!({ "deduce": head("d/p", "a", "z", Some("entity:")), "when": [rel("d/v", "a", var("n")), rel("g/num", "z", var("n")), rel("g/kind", "z", json!("shut"))] }),
+    ];
+    let (session, peer) = test_session_with_peer().await;
+    let repo = peer.space(unique_name("num")).open().perform(&session).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let mut changes = Changes::new();
+    for rule in &rules { serde_json::from_value::<DeduceDescriptor>(rule.clone())?.compile()?.assert(&mut changes); }
+    let stored = |n: usize, how: usize| match how % 3 { 0 => Value::UnsignedInt(n as u128), 1 => Value::SignedInt(n as i128), _ => Value::Float(n as f64) };
+    for one in 0..200usize {
+        changes.associate("g/kind".parse()?, thing(one).parse()?, Value::String(if one % 3 == 0 { "shut" } else { "open" }.into()), Cardinality::Many);
+        changes.associate("g/num".parse()?, thing(one).parse()?, stored(one % 60, one / 60), Cardinality::Many);
+        changes.associate("g/size".parse()?, thing(one).parse()?, stored((one * 7 + 1) % 60, one % 3), Cardinality::Many);
+        if one < 3 { changes.associate("g/up".parse()?, thing(one).parse()?, Value::Entity(thing(one + 9).parse()?), Cardinality::Many); }
+    }
+    branch.transaction().integrate(changes).commit().publish().perform(&session).await?;
+    for the in ["d/v", "d/p"] { let mut before: Option<Vec<String>> = None; for how in ["off", "far", "on"] {
+        ZB_OFF.store(how == "off", Ordering::SeqCst); ZB_FAR.store(how == "far", Ordering::SeqCst); let nears = ZB_NEARS.load(Ordering::SeqCst);
+        let mut v = json!({ "the": the, "cardinality": "many" }); if the == "d/p" { v["as"] = json!("entity:"); } else if let Some(kind) = number { v["as"] = json!(kind); }
+        let mut terms = Parameters::new(); terms.insert("this".into(), Term::var("this")); terms.insert("v".into(), Term::var("v"));
+        let query = ConceptQuery { predicate: serde_json::from_value(json!({ "with": { "v": v } }))?, terms };
+        let mut rows: Vec<String> = branch.query().select(query).perform(&session).try_vec().await?.iter().map(|row| format!("{} {:?}", row.entity(), row.source().value_of("v"))).collect(); rows.sort();
+        println!("ZN {the} {how} near={} rows={} {}", ZB_NEARS.load(Ordering::SeqCst) - nears, rows.len(), match &before { Some(before) if *before != rows => { let gone: Vec<_> = before.iter().filter(|it| !rows.contains(it)).take(3).collect(); let new: Vec<_> = rows.iter().filter(|it| !before.contains(it)).take(3).collect(); format!("DIFFERS: not {gone:?}, but {new:?}") } _ => format!("{:?}", rows.iter().take(4).collect::<Vec<_>>()) });
+        if before.is_none() { before = Some(rows); }
+    } }
+    Ok(())
+}
