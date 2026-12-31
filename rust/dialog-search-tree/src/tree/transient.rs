@@ -14208,6 +14208,7 @@ mod replay_tests {
 
     use super::run_work;
     use crate::helpers::{Blocks, Holding, ObservingBlocks};
+    use crate::hitchhiker::flush_work;
     use crate::{
         Change, Delta, DialogSearchTreeError, Entry, HitchhikerTree, Manifest, NoveltyEntry,
         NoveltyOp, PersistentNode, PersistentTree, Reading, TransientTree,
@@ -15139,9 +15140,12 @@ mod replay_tests {
     /// the tree give the roots they always gave, waiting ops and all. Two
     /// replicas that write the same commits come to one root only while that
     /// holds. Flushed whole, the tree is the one its facts make in one build.
+    ///
+    /// The last format is one whose buffers fill by number before they do by
+    /// bytes, as the default's do with small facts.
     #[dialog_common::test]
     async fn it_commits_past_the_end_of_a_tree_to_the_roots_it_always_had() -> Result<()> {
-        const ROOTS: [&str; 7] = [
+        const ROOTS: [&str; 8] = [
             "blake3#9dj87msBfuWvzjpKc3N83HDNn61hEKiTw3BpzmueUFBT",
             "blake3#8Kb95sj1hBKrRpQmmBubiMgmWx7wqrgfNn8XP9PyzuqM",
             "blake3#Cvn22XiogzpmgE2wY1DfmCkCTQQBfLrAN7wG17b5EuqR",
@@ -15149,10 +15153,19 @@ mod replay_tests {
             "blake3#AKPpvLVUEGusHrTnUNxaNn3B6SDRNLqypPaB7Z4FfgVr",
             "blake3#FFYh44Jv6cBKnmUjhcCsBmUM2S9QNPfJDKpZ1dpbFMaY",
             "blake3#Hf27NYJureZ9LcoDq5ffAqLpMgycpxd3AXfNMM1jSv5M",
+            "blake3#GCKZQqznJHUTzBaE282oyXdKE2XmX7hURtBkUV7ExrMZ",
         ];
         let storage = Blocks::new();
         let mut found = Vec::new();
-        for manifest in manifests() {
+        let by_number = Manifest {
+            fanout_n: 4,
+            max_separator: 8,
+            max_segment: 12288,
+            ..Manifest::default()
+        };
+        let mut flushed_by_number = 0;
+        for manifest in manifests().into_iter().chain([by_number]) {
+            let flushes = flush_work::count();
             let mut roots = Vec::new();
             let (mut waited, mut flushed) = (0, 0);
             for seed in 0..4u64 {
@@ -15206,7 +15219,9 @@ mod replay_tests {
             }
             assert!(waited > 0 && flushed > 0, "{waited} {flushed}");
             found.push(Blake3Hash::hash(&roots).to_string());
+            flushed_by_number = flush_work::count() - flushes;
         }
+        assert!(flushed_by_number > 0, "every flush was over its bytes too");
         assert_eq!(found, ROOTS);
         Ok(())
     }
