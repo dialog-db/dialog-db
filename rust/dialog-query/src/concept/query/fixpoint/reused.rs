@@ -20,7 +20,12 @@
 //! Until there are rows enough for that, a row is read from its own end where the
 //! replica holds what that takes ([`Near`]): the tie first, and then the others
 //! by what it found. A few rows take what they are tied to, however much there is
-//! of the kind. Where a row lacks some of that, what is the same for each is
+//! of the kind.
+//!
+//! The plan would have read all of the kind for such a row, and a rule after this
+//! one may count on finding it here. So it is only done where that is at hand too:
+//! the first row that finds it is not is joined as planned, which brings it. And
+//! where a row lacks some of what its own end takes, what is the same for each is
 //! kept at once if it is at hand: a row read out of what is kept waits for less
 //! than one read as planned.
 //!
@@ -132,6 +137,9 @@ struct Nearby {
     /// Its plans, once a row was there to join. `None` within where it is never
     /// joined so.
     plans: Option<Option<Near>>,
+    /// Whether what the plan reads first, the same for each row, was found to be
+    /// at hand.
+    begun: bool,
     /// How many rows were joined so.
     rows: usize,
     /// How much was done so, in rows of the read that is the same for each, and
@@ -147,6 +155,12 @@ struct Nearby {
 }
 
 impl Nearby {
+    /// Lets rows pass before it is tried again, twice as many as the last time.
+    fn pass_over(&mut self) {
+        self.passed = (self.passed * 2).max(1);
+        self.pass = self.passed;
+    }
+
     /// The plan of what is left to read for a row that was joined so.
     fn rest(&self) -> Option<&Conjunction> {
         self.plans.as_ref()?.as_ref()?.rest.as_ref()
@@ -470,6 +484,18 @@ impl Reused {
         let Some(Some(Near { steps, .. })) = &self.near.plans else {
             return Ok(None);
         };
+        if !self.near.begun {
+            // What the plan would have brought is looked for by the rules after
+            // this one. So it is brought, once, by a row joined as planned.
+            let first = plan_stage(split, vec![self.premises[0].clone()], &Environment::new())?;
+            let seed = Match::eager();
+            let held = at_hand(&first.as_planned(), iter::once(&seed), env).await;
+            if held == Some(false) {
+                self.near.pass_over();
+                return Ok(None);
+            }
+            self.near.begun = true;
+        }
         let mut rows = vec![partial.clone()];
         let mut work = NEAR;
         for step in steps {
@@ -485,8 +511,7 @@ impl Reused {
                 }
             };
             let Some(found) = found else {
-                self.near.passed = (self.near.passed * 2).max(1);
-                self.near.pass = self.near.passed;
+                self.near.pass_over();
                 return Ok(None);
             };
             work += found.len();
