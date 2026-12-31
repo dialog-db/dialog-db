@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
+use std::ptr;
 use std::slice::from_ref;
 
 use serde::de::Error as _;
@@ -102,6 +103,11 @@ pub(crate) struct Canonical {
     /// as given, to its name in the identity. What a rule's source map
     /// is read from ([`SourceMap::of_labels`](crate::rule::source::SourceMap::of_labels)).
     pub labels: Rename,
+    /// The locals the working spelling renames, each to its name there, where
+    /// its premises are the given ones with these renamed and nothing else
+    /// changed. `None` where one was turned, dropped or had a variable made a
+    /// blank.
+    pub renames: Option<Rename>,
 }
 
 /// A rule in its canonical spelling.
@@ -323,6 +329,7 @@ pub(crate) fn canonicalize(
     reduce: &[(String, ReduceSpec)],
 ) -> Result<Canonical, TypeError> {
     reserved(conclusion)?;
+    let given = premises;
     let premises = &*self::oriented(premises, true)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
@@ -531,7 +538,9 @@ pub(crate) fn canonicalize(
         .filter(|(from, _)| !heads.contains(from))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(respelled.as_deref().unwrap_or(read), &working)?;
+    let spelled = respelled.as_deref().unwrap_or(read);
+    let as_given = ptr::eq(spelled, given);
+    let premises = rename_premises(spelled, &working)?;
     let reduce = rule
         .reduce
         .iter()
@@ -554,6 +563,7 @@ pub(crate) fn canonicalize(
         reduce,
         identity,
         labels: names,
+        renames: as_given.then_some(working),
     })
 }
 
@@ -617,6 +627,7 @@ fn respell(
     // here, and keeps the name.
     let subject = writes.subject().map(String::from);
     let this = subject.as_deref() == Some("this");
+    let given = premises;
     let premises = &*self::oriented(premises, this)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling; a layered field
@@ -676,7 +687,7 @@ fn respell(
         .map(|name| (name.clone(), HOLE.to_string()))
         .collect();
 
-    let given = premises;
+    let spelled = premises;
     let mut unnamed: Vec<Premise> = Vec::with_capacity(premises.len());
     // Left empty, as in `canonicalize`, unless a premise has fields or
     // slots only their variables tell apart.
@@ -802,7 +813,7 @@ fn respell(
         .filter(|(from, _)| !in_head.contains(from.as_str()))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(given, &working)?;
+    let premises = rename_premises(spelled, &working)?;
     Ok((
         encoded,
         Canonical {
@@ -810,6 +821,7 @@ fn respell(
             reduce: Vec::new(),
             identity,
             labels: names,
+            renames: ptr::eq(spelled, given).then_some(working),
         },
     ))
 }

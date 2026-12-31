@@ -44,6 +44,7 @@ use crate::resolver::ResolverQuery;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label, Trigger};
+use crate::rule::deductive::rename::{Rename, rename_term};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
@@ -195,6 +196,21 @@ impl DependencyGraph {
 
         Self { usage, requires }
     }
+
+    /// The graph of a body that is this one's with its variables renamed, all
+    /// at once, as `names` says.
+    fn respelled(&self, names: &Rename) -> Self {
+        let name = |of: &String| names.get(of).unwrap_or(of).clone();
+        let named = |vars: &BTreeSet<String>| vars.iter().map(name).collect();
+        let usage = self.usage.iter().map(|vars| PremiseVars {
+            binds: named(&vars.binds),
+            needs: named(&vars.needs),
+        });
+        Self {
+            usage: usage.collect(),
+            requires: self.requires.clone(),
+        }
+    }
 }
 
 /// A rule that has passed analysis. Carries the conclusion, the
@@ -278,6 +294,44 @@ impl AnalyzedRule {
     /// it differently ([`Self::several`]).
     pub(crate) fn writes_differently(&self, name: &str) -> bool {
         (self.several.as_ref()).is_some_and(|several| several.contains(name))
+    }
+
+    /// The analysis of the rule that concludes `conclusion` from `premises`,
+    /// where both are this rule's with the variables renamed, all at once, as
+    /// `names` says: what analyzing it anew would find. The types and the
+    /// dependencies of a body say nothing of what its variables are called.
+    pub(crate) fn respelled(
+        &self,
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+        names: &Rename,
+    ) -> Self {
+        AnalyzedRule {
+            conclusion,
+            premises,
+            types: Arc::new(self.types.respelled(names)),
+            graph: self.graph.respelled(names),
+            reduce: self.folds_as(names),
+            authored: None,
+            canonical: None,
+            writes: None,
+            shaped: self.shaped,
+            unheld: None,
+            several: None,
+        }
+    }
+
+    /// The folds of this rule, its variables renamed as `names` says.
+    pub(crate) fn folds_as(&self, names: &Rename) -> Vec<ReduceEntry> {
+        let term = |term: &Term<Any>| rename_term(term, names);
+        let entries = self.reduce.iter().map(|entry| ReduceEntry {
+            field: names.get(&entry.field).unwrap_or(&entry.field).clone(),
+            input: term(&entry.input),
+            by: entry.by.as_ref().map(term),
+            with: entry.with.iter().map(term).collect(),
+            ..entry.clone()
+        });
+        entries.collect()
     }
 
     /// The relations this rule needs derived (see
