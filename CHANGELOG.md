@@ -16279,6 +16279,31 @@ What this changes for you:
 
 Why: a rule that loses rows with no error is a wrong answer nothing reports.
 
+### A read of several fields by a number goes on fetching while one field waits
+
+[#2763](https://github.com/dialog-db/dialog-db/pull/2763).
+
+A concept asked for by a number reads its fields side by side and joins their
+rows. Once one field had its next row, it stood still until the others had
+theirs. A block it had begun to look for on the device was then not asked of the
+remote until they had, though nothing in it depends on them.
+
+What this changes for you:
+
+- Such a read no longer waits a round trip more now and then on a device that
+  holds none of the database, most often on a busy one. Over 1,000 things it took
+  6 trips where it takes 5, in 38 of 1,280 reads on a loaded machine and in none
+  of 2,560 now.
+- While one field waits, more rows of the other are read: as many as you have
+  taken so far, and 256 at most. The rows, and their order, are the same.
+
+Why: how long a read waits for the network should not depend on how fast the
+device answers beside it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and no API does.
+
 ### A browser's requests to an access service go on while large blobs lie unread
 
 [#1555](https://github.com/dialog-db/dialog-db/pull/1555), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
