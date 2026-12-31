@@ -156,6 +156,18 @@ impl World {
         Ok(())
     }
 
+    /// The first migration: by itself, or, with `REVIEW_CALL=1`, as #2676's call
+    /// makes it: pull, migrate and push are one step that no other device comes
+    /// into, as a push that lost the race leaves nothing behind.
+    async fn moves(&mut self, at: usize) -> Result<()> {
+        if std::env::var_os("REVIEW_CALL").is_none() { return self.migrate(at).await }
+        self.store.pull(&self.devices[at], &self.hub).await?;
+        self.migrate(at).await?;
+        self.store.pull(&self.hub, &self.devices[at]).await?;
+        self.hub_moved = true;
+        Ok(())
+    }
+
     async fn sync(&mut self, at: usize) -> Result<()> {
         let session = self.store.session.clone();
         self.store.pull(&self.devices[at], &self.hub).await?;
@@ -229,14 +241,14 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
             }
             _ if !world.moved[at] => {
                 world.trace.push(format!("{step}: device {at} migrates by itself"));
-                world.migrate(at).await?;
+                world.moves(at).await?;
             }
             _ => {}
         }
     }
     world.show("the steps are over").await?;
     for at in 0..devices {
-        if !world.moved[at] && rng.below(2) == 0 { world.trace.push(format!("end: device {at} migrates by itself")); world.migrate(at).await?; }
+        if !world.moved[at] && rng.below(2) == 0 { world.trace.push(format!("end: device {at} migrates by itself")); world.moves(at).await?; }
     }
     for round in 0..4 {
         for at in 0..devices {
@@ -244,7 +256,7 @@ async fn one(seed: u64, devices: usize) -> Result<(Vec<String>, Vec<String>, usi
             if round == 0 { world.trace.push(format!("end: device {at} (moved {}) syncs", world.moved[at])); }
             world.sync(at).await?;
             if round < 2 { world.show(&format!("end: round {round}: device {at} synced")).await?; }
-            if !world.moved[at] { world.migrate(at).await?; }
+            if !world.moved[at] { world.moves(at).await?; }
             if round == 3 && world.due != due { world.trace.push("IT DOES NOT END".into()); }
         }
     }
@@ -354,6 +366,36 @@ async fn c3_an_edit_that_names_a_renamed_concept() -> Result<()> {
                 let says = if read == [to.clone()] { "right" } else if read == [from.clone()] { "WRONG, the EARLIER name of it" } else if read == [now()?] { "WRONG, what the migration carried" } else { "WRONG" };
                 println!("C3 {way:?} {name} both={both}: {at} reads {says}");
             }
+        }
+    }
+    Ok(())
+}
+
+/// A fact that somebody writes on this release and that says a concept by the name
+/// 0.5.0 gave it, on purpose: a link by its old name. Both devices moved apart, and
+/// nobody edited anything of 0.5.0. What the migration that is due then makes of it.
+#[dialog_common::test]
+async fn c4_an_old_name_that_is_meant() -> Result<()> {
+    for on_a in [true, false] {
+        for noted in [false, true] {
+            let two = Two::open(0).await?;
+            two.says(&two.b, "plain/note", "id:own", text("own")).await?;
+            two.migrate(Way::Apart).await?;
+            let by = if on_a { &two.a } else { &two.b };
+            let session = &two.store.session;
+            if noted {
+                let mut changes = Changes::new();
+                changes.associate("link/referent".parse()?, "id:link".parse()?, two.was.clone(), Cardinality::One);
+                by.transaction().assert(changes).commit().publish().perform(session).await?;
+                by.refresh(session).await?;
+            }
+            two.store.pull(&two.b, &two.a).await?;
+            let due = two.b.needs_migration(session).await?;
+            let head = two.b.revision();
+            if due { two.store.migrate(&two.b).await?; }
+            let holds = two.store.values(&two.b, "link/referent", "id:link").await?;
+            println!("C4 written on {} link={noted}: due {due}, a head minted {}, the link says {}", if on_a { "a" } else { "b" }, head != two.b.revision(),
+                if holds == [two.was.clone()] { "the 0.5 name still" } else if holds == [now()?] { "the NEW name" } else if holds.is_empty() { "nothing" } else { "other" });
         }
     }
     Ok(())

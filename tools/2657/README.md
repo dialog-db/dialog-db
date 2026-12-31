@@ -12,3 +12,6 @@ At `ca9ed4a89`:
 - `REVIEW_RULE=1` with `c1`: devices remove a rule and install it again, beside a plain fact. `REVIEW_TRACE=1`: what
   each device holds of the cells after each step. Seeds named in the review: 1295 (`REVIEW_Y=1`), 2214, 2302
   (`REVIEW_RULE=1`), 2120 (`REVIEW_RULE=1 REVIEW_DEVICES=3`).
+- `c4`: a link that says a 0.5 name on purpose, written after both devices moved apart.
+- `REVIEW_CALL=1` with `c1`: a device's move as the call of #2676 would make it, pull, move and push in one step.
+- `trips.rs` goes to `migrate_once_tests/joined/review.rs`; `review::t1` prints the blocks of each round trip.
