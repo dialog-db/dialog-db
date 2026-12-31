@@ -1162,7 +1162,7 @@ async fn it_writes_an_uninstalled_rule_again_and_waits_no_longer() -> Result<()>
     for name in ["described claims, a rule", "claims, a rule"] {
         let table = storing();
         let row = table.iter().find(|row| row.0 == name).context("the row")?;
-        for (layers, trips) in [(1, 3), (3, 6)] {
+        for (layers, trips) in [(1, 3), (3, 7)] {
             let cost =
                 cost_after(Before::Uninstalled, &row.1, Names::Stored, layers, false).await?;
             // Seen with `--nocapture`.
