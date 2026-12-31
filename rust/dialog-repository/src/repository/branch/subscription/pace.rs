@@ -288,6 +288,27 @@ mod tests {
         }
     }
 
+    /// What is read once the rows to derive again are found is counted where
+    /// it is weighed against the other way, also after the limit was lifted,
+    /// and nowhere else.
+    #[dialog_common::test]
+    fn it_counts_the_reads_that_are_weighed() {
+        let meter = Meter::new(Arc::default());
+        assert!(meter.counts(), "whoever makes a meter wants a count");
+        meter.watch();
+        assert!(meter.counts());
+        meter.rest();
+        assert!(!meter.counts(), "no limit was set");
+        meter.watch();
+        meter.stop_after(10);
+        meter.free();
+        meter.rest();
+        assert!(meter.counts(), "the join was weighed");
+        meter.watch();
+        meter.rest();
+        assert!(!meter.counts(), "each poll begins anew");
+    }
+
     /// Whatever the two ways cost, and however far off what is known of
     /// them is, a poll reads a few times the cheaper at most, or what the
     /// join alone reads: where the whole evaluation is taken for dearer
