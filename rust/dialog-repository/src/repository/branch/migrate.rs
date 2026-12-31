@@ -616,12 +616,16 @@ impl<'a> Migrate<'a> {
     /// meanwhile it goes on from that head: see [`Branch::migrate`].
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
         let branch = self.branch;
-        if branch.has_remote() && branch.needs_migration(env).await? {
+        let due: Untyped<'_, _> = Box::pin(branch.needs_migration(env));
+        if branch.has_remote() && due.await? {
             return Err(CommitError::MigratesWithRemote {
                 branch: branch.name().to_string(),
             });
         }
-        self.alone().perform(env).await
+        // Erased, so that a host has as much room above this as above the call
+        // it makes (see `tests/spawned_depth.rs`).
+        let step: Untyped<'_, _> = Box::pin(self.alone().perform(env));
+        step.await
     }
 }
 
