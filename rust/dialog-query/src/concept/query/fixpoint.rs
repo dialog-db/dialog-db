@@ -2473,6 +2473,7 @@ where
                 true => None,
                 false => Reused::of(&plan, &scope).map(Box::new),
             };
+            if std::env::var("ZWAY").is_ok() { println!("ZPLAN rows={} {:?}", partials.len(), plan.steps.iter().map(|it| format!("{}", it.as_premise())).collect::<Vec<_>>()); }
             partials = match &mut reused {
                 None => evaluate_stage(&plan, partials, env, descent).await?,
                 Some(reused) => {
@@ -3079,6 +3080,16 @@ fn finds(members: &HashMap<Entity, Member>) -> Finds {
     finds
 }
 
+fn walked(members: &HashMap<Entity, Member>) -> Vec<&Member> {
+    let mut all: Vec<_> = members.iter().collect();
+    match std::env::var("ZORDER").as_deref() {
+        Ok("up") => all.sort_by(|a, b| a.0.cmp(b.0)),
+        Ok("down") => all.sort_by(|a, b| b.0.cmp(a.0)),
+        _ => {}
+    }
+    all.into_iter().map(|(_, member)| member).collect()
+}
+
 /// Run semi-naive delta rounds to convergence: per rule and per
 /// recursive occurrence, that occurrence reads the previous round's
 /// delta while its siblings read the running total.
@@ -3160,7 +3171,7 @@ where
             break;
         }
 
-        for member in members.values() {
+        for member in walked(members) {
             let node = ProgramAnalysis::node(&member.descriptor);
             for (at, split) in member.rules.iter().enumerate() {
                 if split.occurrences.is_empty() {

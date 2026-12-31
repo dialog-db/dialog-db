@@ -60,11 +60,11 @@ use std::sync::{Arc, Mutex};
 
 /// How many rows a stage joins as it is planned before it asks how many the
 /// read that is the same for each finds.
-const ASKED: usize = 1;
+fn zb(name: &str, or: usize) -> usize { std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or) }
 
 /// How much a stage does again, in rows times what that read finds, before it
 /// keeps any of it. It is some milliseconds.
-const AGAIN: usize = 512;
+static LIE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// What it takes to join a row from its own end, in rows of the read that is the
 /// same for each: it is asked what is at hand, and read in steps.
@@ -89,7 +89,7 @@ impl Default for Room {
     fn default() -> Self {
         let Limit { joined, weight, .. } = Limit::kept();
         Room(Arc::new(Mutex::new(Left {
-            rows: joined,
+            rows: zb("ZROOM", joined),
             weight,
         })))
     }
@@ -291,6 +291,7 @@ impl Reused {
     /// `scope`: `None` where it begins with what the row holds, or where
     /// nothing in it is tied to the row by one variable.
     pub(super) fn of(plan: &Conjunction, scope: &Environment) -> Option<Self> {
+        if super::super::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) { return None; }
         let mut left = plan.steps.iter().map(|step| step.as_premise());
         // The reads that are the same for each row, and those of the row alone
         // among them. Each of the first shares a variable with one before it:
@@ -339,10 +340,10 @@ impl Reused {
             scope: scope.clone(),
             by,
             asked: 0,
-            ask: ASKED,
+            ask: zb("ZASKED", 1),
             way: Way::Planned,
             near: Nearby {
-                ask: AGAIN,
+                ask: zb("ZAGAIN", 512),
                 ..Nearby::default()
             },
         })
@@ -363,11 +364,14 @@ impl Reused {
         Env: crate::Scope<'a>,
     {
         let mut next = Vec::new();
+        if std::env::var("ZWAY").is_ok() { println!("ZJOIN rows={}", partials.len()); }
         for partial in partials {
             if matches!(self.way, Way::Planned) {
                 let choice = self.choose(split, plan, false, room, env, descent);
                 if let Some(way) = Box::pin(choice).await? {
                     self.way = way;
+                    let way = match &self.way { Way::Planned => 0, Way::AsPlanned => 1, Way::Tied(..) => 2, Way::Among(..) => 3 };
+                    if way > 0 { super::super::ZB_WAYS[way].fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
                 }
             }
             let mut near = None;
@@ -460,6 +464,7 @@ impl Reused {
     where
         Env: crate::Scope<'a>,
     {
+        if std::env::var("ZNONEAR").is_ok() { return Ok(None); }
         if self.near.pass > 0 {
             self.near.pass -= 1;
             return Ok(None);
@@ -467,16 +472,24 @@ impl Reused {
         if self.near.plans.is_none() {
             self.near.plans = Some(self.nearby(split)?);
         }
+        if std::env::var("ZKIND").is_ok() {
+            let first = plan_stage(split, vec![self.premises[0].clone()], &Environment::new())?.as_planned();
+            if at_hand(&first, iter::once(&Match::eager()), env).await == Some(false) {
+                self.near.lacks = false;
+                return Ok(None);
+            }
+        }
         let Some(Some(Near { steps, .. })) = &self.near.plans else {
             return Ok(None);
         };
         let mut rows = vec![partial.clone()];
         let mut work = NEAR;
         for step in steps {
-            let held = at_hand(step, rows.iter(), env).await;
+            let lie = zb("ZLIE", 0) > 0 && LIE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 7 % zb("ZLIE", 0) == 1;
+            let held = match at_hand(step, rows.iter(), env).await { Some(true) if lie => Some(false), held => held };
             self.near.lacks = held == Some(false);
             let found = match held {
-                Some(true) => up_to(step, rows, FEW, env, descent).await?,
+                Some(true) => up_to(step, rows, zb("ZFEW", FEW), env, descent).await?,
                 Some(false) => None,
                 // A rule derives it, for this row as for each.
                 None => {
@@ -497,6 +510,7 @@ impl Reused {
         }
         self.near.passed = 0;
         self.near.rows += 1;
+        super::super::ZB_WAYS[4].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.near.done = self.near.done.saturating_add(work);
         // As where it is kept.
         if !rows.is_empty() && self.near.rest().is_some() && plan.merges(partial, env).await {
@@ -549,7 +563,7 @@ impl Reused {
     {
         // The rows joined from their own end count as those that were planned.
         let (asked, floor) = match lacks {
-            true => (self.asked + self.near.rows, AGAIN),
+            true => (self.asked + self.near.rows, zb("ZAGAIN", 512)),
             false => (self.asked, 0),
         };
         // None is passed over yet at the row that was tried and found to lack it.
@@ -558,8 +572,8 @@ impl Reused {
             return Ok(None);
         }
         // Tried again once there are twice the rows.
-        self.ask = asked.saturating_mul(2).max(ASKED);
-        self.near.ask = self.near.done.saturating_mul(2).max(AGAIN);
+        self.ask = asked.saturating_mul(2).max(1);
+        self.near.ask = self.near.done.saturating_mul(2).max(zb("ZAGAIN", 512).max(1));
         let nothing = Environment::new();
         let one = |at: usize, scope: &Environment| {
             plan_stage(split, vec![self.premises[at].clone()], scope).map(Conjunction::as_planned)
@@ -592,9 +606,9 @@ impl Reused {
         let finds = rows.len();
         let done = asked.saturating_mul(finds).max(floor);
         let done = done.saturating_add(self.near.done);
-        if done < AGAIN {
+        if done < zb("ZAGAIN", 512) {
             // As soon as it is that much.
-            self.ask = AGAIN.div_ceil(finds.max(1)).max(self.ask);
+            self.ask = zb("ZAGAIN", 512).div_ceil(finds.max(1)).max(self.ask);
             return Ok(None);
         }
         let most = done.min(left);
