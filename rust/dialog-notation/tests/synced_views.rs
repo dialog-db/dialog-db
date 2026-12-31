@@ -30,9 +30,10 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::stream::TryStreamExt as _;
+use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{Counting, Order, arrive, fail_recursion, levels};
 use dialog_repository::{
@@ -43,6 +44,7 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Did as Principal;
+use serde_json::json;
 use session::Notebook;
 
 #[path = "support/session.rs"]
@@ -3791,6 +3793,129 @@ async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
             }
         }
         last = item;
+    }
+    Ok(())
+}
+
+/// A rule that reads the entries of `app.part` by a key and derives `the` of
+/// it, and an effect that writes `app.sent/key` of it where `app.sent/go` is.
+fn keyed(the: &str) -> Result<(DeductiveRule, InductiveRule)> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let key = json!({ "?": { "name": "k", "type": { "type": { "text": {} } } } });
+    let entry = json!({
+        "assert": { "the": { "domain": "app.part", "keyed": "dictionary" }, "cardinality": "many" },
+        "where": { "of": var("e"), "is": var("v"), "key": key }
+    });
+    let go = json!({
+        "assert": { "the": { "symbol:": "app.sent/go" }, "cardinality": "one" },
+        "where": { "of": var("e"), "is": var("g") }
+    });
+    let head = |the: &str| {
+        json!([{
+            "attribute": { "the": the, "cardinality": "one" }, "of": var("e"), "is": var("k")
+        }])
+    };
+    let deduced: DeduceDescriptor =
+        serde_json::from_value(json!({ "deduce": head(the), "when": [entry] }))?;
+    let induced: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "assert": head("app.sent/key") }, "when": [entry, go]
+    }))?;
+    Ok((deduced.compile()?, induced.compile()?))
+}
+
+/// `body` with the one type in it, a text, made an entity: what no release
+/// writes, and a peer can.
+fn of_an_entity(body: &[u8]) -> Result<Vec<u8>> {
+    let text = b"dtext";
+    let found: Vec<usize> = (0..body.len())
+        .filter(|at| body[*at..].starts_with(text))
+        .collect();
+    let [at] = found[..] else {
+        bail!("one type in the body, not {found:?}");
+    };
+    Ok([&body[..at], b"fentity", &body[at + text.len()..]].concat())
+}
+
+/// A peer stores a rule, an effect or a rule for a view whose named key says
+/// it is an entity (#2712), and another replica pulls it. That replica reads,
+/// draws and writes as it did, what the bad rule would derive or write is not
+/// there, the write the effect waits on lands, and `dialog.rule/invalid` names
+/// the rule. The same rule and effect whose key says it is a text work, so
+/// what is missing is missing for the key alone.
+#[dialog_common::test]
+async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Result<()> {
+    const MORE: &str = "(concept :part/key :the app.part-key/is :as text)
+        (concept :sent/go :the app.sent/go :as text)
+        (concept :sent/key :the app.sent/key :as text)
+        (concept :rule/invalid :the dialog.rule/invalid :as text)";
+    const ITEMS: &str = "(select (?i :item/view {:html ?html}))";
+    const DERIVED: &str = "(select (l:1 :part/key ?key))";
+    const SENT: &str = "(select (l:1 :sent/key ?key))";
+
+    let (rule, effect) = keyed("app.part-key/is")?;
+    let (view, _) = keyed("app.item/view")?;
+    for (what, bad) in [
+        ("rule", true),
+        ("effect", true),
+        ("view", true),
+        ("rule", false),
+        ("effect", false),
+    ] {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        author.write(VIEWS).await?;
+        author.write(FACTS).await?;
+        let (list, items) = (author.ask(SHOWN).await?.0, author.ask(ITEMS).await?.0);
+        assert_eq!((list.len(), items.len()), (1, 2));
+
+        let mut stored = Changes::new();
+        let (of, body) = match what {
+            "effect" => {
+                effect.clone().assert(&mut stored);
+                (effect.this(), effect.encode())
+            }
+            _ => {
+                let rule = if what == "view" { &view } else { &rule };
+                rule.clone().assert(&mut stored);
+                (rule.this(), rule.encode())
+            }
+        };
+        if bad {
+            let body = Value::Bytes(of_an_entity(&body)?);
+            stored.associate(source_attr(), of.clone(), body, Cardinality::One);
+        }
+        let part = Value::String("one".into());
+        let first: Relation = "app.part/first".parse()?;
+        stored.associate(first, "l:1".parse()?, part, Cardinality::One);
+        arrive(&origin.branch, &origin.writer, stored).await?;
+
+        let (env, branch) = origin.replica().await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(MORE).await?;
+        let named = reader.ask("(select (?rule :rule/invalid* ?why))").await?.0;
+        match (bad, named.as_slice()) {
+            (true, [named]) => assert!(named.contains(&of.to_string()), "{what}: {named}"),
+            (false, []) => {}
+            _ => bail!("{what}, bad: {bad}: {named:?}"),
+        }
+        for (text, shown) in [(SHOWN, &list), (ITEMS, &items)] {
+            let (rows, drawn, said) = reader.ask(text).await?;
+            assert!(drawn, "{what}: {said:?}");
+            assert_eq!(&rows, shown, "{what}");
+        }
+        let derived = reader.ask(DERIVED).await?.0;
+        let derives = what == "rule" && !bad;
+        assert_eq!(derived.len(), usize::from(derives), "{what}: {derived:?}");
+
+        reader.write(r#"(assert (l:2 :list/name "Other"))"#).await?;
+        reader.write(r#"(assert (l:1 :sent/go "now"))"#).await?;
+        let names = reader.ask("(select (?list :list/name ?name))").await?.0;
+        assert_eq!(names.len(), 2, "{what}: {names:?}");
+        let went = reader.ask("(select (?list :sent/go ?go))").await?.0;
+        assert_eq!(went, [r#"(l:1 :sent/go "now")"#], "{what}");
+        let sent = reader.ask(SENT).await?.0;
+        let sends = what == "effect" && !bad;
+        assert_eq!(sent.len(), usize::from(sends), "{what}: {sent:?}");
     }
     Ok(())
 }

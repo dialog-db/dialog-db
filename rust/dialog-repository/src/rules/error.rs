@@ -30,7 +30,9 @@ use dialog_query::definition::{NamedError, VERSION, names_definition};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::Write;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{
+    Absence, Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason, SelfTest, Tested,
+};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -157,8 +159,8 @@ pub enum RuleError {
     /// those it is read from is not looked at. One a peer wrote is set aside
     /// as any rule of a cycle is ([`RuleError::Cycle`]).
     ///
-    /// A cycle that makes no value deeper is not refused, and one through
-    /// a formula is not either: reads set a rule of it aside.
+    /// A cycle that makes no value deeper, or does through a formula, is
+    /// refused as any other is ([`RuleError::Closes`]).
     Deepens {
         /// The concept the rule concludes.
         concept: Entity,
@@ -172,6 +174,34 @@ pub enum RuleError {
         /// such as an earlier version of a view. None where the rules
         /// written close it among themselves.
         by: Vec<Entity>,
+    },
+    /// The rule closes a cycle through an absence test, with the other rules
+    /// the branch holds or by itself: a rule of the cycle reads what the
+    /// cycle concludes under an `unless`, if it is there, in a fold, or for
+    /// the one value it decides on. A commit writing it is refused, for the
+    /// first of its rules, by identity, over which reads would set a rule
+    /// aside that they do not already. One a peer wrote is set aside
+    /// ([`RuleError::Cycle`]).
+    Closes {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The concepts of the cycle, sorted.
+        cycle: Vec<Entity>,
+        /// The plainest absence test of the cycle.
+        tested: Option<Tested>,
+    },
+    /// The rule tests, under `unless`, for what it concludes itself, so what
+    /// it concludes of `relation` would take away what it just gave: every
+    /// program sets its head of it aside, whatever other rules it holds
+    /// ([`ProgramAnalysis::tests_itself`](dialog_query::session::ProgramAnalysis::tests_itself)).
+    /// A commit writing one is refused. One a peer wrote is set aside as any
+    /// rule of a cycle is ([`RuleError::Cycle`]), and writing it again
+    /// refuses nothing.
+    TestsItself {
+        /// The relation it concludes and tests for.
+        relation: String,
+        /// The relations its `unless` reads.
+        unless: Vec<String>,
     },
     /// The rule compiles, and a read went round a cycle through it and
     /// the other rules the branch holds that the program analysis did
@@ -412,6 +442,7 @@ impl RuleError {
         match self {
             RuleError::Older { .. } => "older",
             RuleError::Deepens { .. } => "deepens",
+            RuleError::Closes { .. } => "closes-cycle",
             RuleError::Newer { .. } => "newer",
             RuleError::Forged => "forged",
             RuleError::Beside { .. } => "beside",
@@ -424,6 +455,7 @@ impl RuleError {
             RuleError::NeedsUnread { .. } => "needs-unread",
             RuleError::NeedsUnlisted { .. } => "needs-unlisted",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::TestsItself { .. } => "tests-itself",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::Unsettled { .. } => "unsettled",
             RuleError::TypedRecursion { .. } => "typed-recursion",
@@ -454,6 +486,7 @@ impl RuleError {
             self,
             RuleError::Cycle { .. }
                 | RuleError::Deepens { .. }
+                | RuleError::Closes { .. }
                 | RuleError::ReadsItself { .. }
                 | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
@@ -491,6 +524,23 @@ impl RuleError {
             cycle,
             by,
         }
+    }
+
+    /// Why `rule`, written, is refused: it closes `cycle`, which `tested`
+    /// reads for absence.
+    pub(crate) fn closes(rule: &DeductiveRule, cycle: Vec<Entity>, tested: Option<Tested>) -> Self {
+        RuleError::Closes {
+            concept: Self::concluded_on(rule, &cycle),
+            cycle,
+            tested,
+        }
+    }
+
+    /// Why `rule`, written, is refused where it tests for what it concludes
+    /// itself, if it does.
+    pub(crate) fn tests_itself(rule: &DeductiveRule) -> Option<Self> {
+        let SelfTest { relation, unless } = ProgramAnalysis::tests_itself(rule)?;
+        Some(RuleError::TestsItself { relation, unless })
     }
 
     /// Why `rule`, written, is refused: over it `aside` is set aside, for
@@ -591,6 +641,7 @@ impl RuleError {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
             RuleError::Cycle { .. }
             | RuleError::Deepens { .. }
+            | RuleError::Closes { .. }
             | RuleError::ReadsItself { .. }
             | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
@@ -680,6 +731,20 @@ impl RuleError {
             }
             _ => self.to_string(),
         }
+    }
+}
+
+/// `concept` as a message names it: a relation by its own name, and a keyed
+/// collection, `on:<domain>/_symbol`, as every relation of its domain.
+fn named(concept: &Entity) -> String {
+    let name = concept.to_string();
+    let Some(relation) = name.strip_prefix("on:") else {
+        return name;
+    };
+    let mut halves = ["/_symbol", "/_position"].into_iter();
+    match halves.find_map(|half| relation.strip_suffix(half)) {
+        Some(domain) => format!("{domain}/*"),
+        None => relation.to_string(),
     }
 }
 
@@ -816,10 +881,6 @@ impl Display for RuleError {
                 cycle,
                 by,
             } => {
-                let named = |concept: &Entity| {
-                    let name = concept.to_string();
-                    name.strip_prefix("on:").map(str::to_string).unwrap_or(name)
-                };
                 let (concept, relation) = (named(concept), named(relation));
                 write!(
                     f,
@@ -842,6 +903,75 @@ impl Display for RuleError {
                 }
                 f.write_str(
                     "conclude it under another name, or read it from a relation of another name",
+                )
+            }
+            RuleError::Closes {
+                concept,
+                cycle,
+                tested,
+            } => {
+                write!(f, "concluding {} closes a cycle through", named(concept))?;
+                for concept in cycle {
+                    write!(f, " {}", named(concept))?;
+                }
+                match tested {
+                    Some(tested) => {
+                        let target = named(&tested.target);
+                        match tested.absence {
+                            Absence::Negated => {
+                                write!(f, ", a rule of which reads {target} under `unless`")
+                            }
+                            Absence::Optional => {
+                                write!(f, ", a rule of which reads {target} if it is there")
+                            }
+                            Absence::Decided => {
+                                write!(f, ", a rule of which decides on the one value of {target}")
+                            }
+                            Absence::Folded => {
+                                write!(f, ", a rule of which gathers all of {target}")
+                            }
+                            Absence::Opaque => write!(
+                                f,
+                                ", a rule of which reads {target} by the name of an entry"
+                            ),
+                            Absence::Unkept => write!(
+                                f,
+                                ", a rule of which asks of {target} what the cycle does not keep"
+                            ),
+                        }?;
+                    }
+                    None => f.write_str(" with an absence test")?,
+                }
+                f.write_str(
+                    ": what the cycle concludes would depend on what it does not, so no read \
+                     answers it in full. ",
+                )?;
+                match tested {
+                    Some(Tested {
+                        absence: Absence::Decided,
+                        target,
+                        ..
+                    }) => write!(
+                        f,
+                        "Write `*` after the name of {} wherever it is read or concluded, so it \
+                         holds several values. Or, where the cycle only hands the value on and each \
+                         step goes over relations of one value, read it into a variable and \
+                         conclude that variable",
+                        named(target)
+                    ),
+                    Some(_) | None => {
+                        f.write_str("Test there for a relation that no rule of the cycle concludes")
+                    }
+                }
+            }
+            RuleError::TestsItself { relation, unless } => {
+                write!(
+                    f,
+                    "it concludes {relation} unless what it reads of {} holds, and so tests for \
+                     what it concludes itself: what it says of {relation} never answers. \
+                     Conclude that under another name, or test for a relation the rule does not \
+                     conclude; what else it concludes goes in a rule of its own",
+                    unless.join(" and ")
                 )
             }
             RuleError::ReadsItself { concept, cycle } => {
