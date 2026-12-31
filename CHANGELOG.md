@@ -982,7 +982,7 @@ into its place. A row was lost and nothing said so.
 
 ### Breaking: a constant tied by `=` is the constant written in its place, a symbol and a number too
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for #2796.
+[#2811](https://github.com/dialog-db/dialog-db/pull/2811), for #2796.
 
 `(?t :task/sort ?s) (?s = 'task/due)` is the same rule as
 `(?t :task/sort 'task/due)`, as it already was for a text, a name, an entity
