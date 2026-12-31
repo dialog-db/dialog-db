@@ -1,0 +1,601 @@
+From 5c2411410eb05121b2f4d9a86e527099a621843f Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 21:58:54 +0000
+Subject: [PATCH 1/2] feat: an account that waits for its server is read
+ meanwhile
+
+---
+ rust/dialog-reactor/src/branch/reference.rs |   8 +-
+ rust/dialog-reactor/tests/moves.rs          |   6 +-
+ rust/tonk-host/src/waits.rs                 |   8 +-
+ rust/tonk-portal/src/site.rs                |  62 ++++++++++
+ rust/tonk-portal/src/site/boot.rs           |  12 ++
+ rust/tonk-worker/src/router/account.rs      |  25 +++--
+ rust/tonk-worker/src/router/command.rs      |  12 +-
+ rust/tonk-worker/src/router/query.rs        | 118 +++++++++++++++++++-
+ rust/tonk-worker/src/router/repository.rs   |   2 +-
+ rust/tonk-worker/src/router/session.rs      |   6 +-
+ rust/tonk-worker/src/router/transact.rs     |  12 +-
+ 11 files changed, 242 insertions(+), 29 deletions(-)
+
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index 34ddfa924..0efa225ac 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -533,9 +533,11 @@ impl<'a> BranchReference<'a> {
+     /// upstream and takes no commit, and this branch stays as it was: what it
+     /// has not sent is moved and sent with it once it can be.
+     ///
+-    /// The whole branch has to be here, as the move lays its tree out anew:
+-    /// what this device never read is fetched first where the server gives
+-    /// it. A device that is refused and holds a part can't be shown it.
++    /// What this device never read is fetched first where the server gives it.
++    /// Where it doesn't, the move needs only the parts of the tree it writes
++    /// to, so a device that holds a part is shown that part, unless one of
++    /// those is what is away. A tree laid out before dialog 0.3 is written
++    /// anew and has to be here whole.
+     ///
+     /// # Errors
+     ///
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index b93033958..090adfdbf 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -1065,9 +1065,9 @@ async fn it_shows_a_reader_what_a_writer_has_still_to_move() -> Result<()> {
+     Ok(())
+ }
+ 
+-/// Converting lays the whole tree out anew, so a device that holds what it
+-/// read and no more, and is refused the rest, can't be shown it by this
+-/// release. It is told so, and the space stays as it was.
++/// A tree laid out before dialog 0.3 is written anew as a whole, so a device
++/// that holds what it read of one and no more, and is refused the rest, can't
++/// be shown it by this release. It is told so, and the space stays as it was.
+ #[tokio::test]
+ async fn it_leaves_a_space_that_is_here_in_part_as_it_is() -> Result<()> {
+     let garden = Garden::open().await?;
+diff --git a/rust/tonk-host/src/waits.rs b/rust/tonk-host/src/waits.rs
+index 91874f25e..f25fe022a 100644
+--- a/rust/tonk-host/src/waits.rs
++++ b/rust/tonk-host/src/waits.rs
+@@ -97,7 +97,9 @@ pub const ACCOUNT_NO_SERVER: Waits = Waits {
+               you have not sent yet. It goes on by itself once you are connected. You can also \
+               sign out and use Tonk without this account: what is here stays on this device, and \
+               is back when you sign in again.",
+-    reading: "",
++    reading: "You can open your spaces and read them now. Making, joining, renaming or removing one \
++              has to wait until Tonk has connected once, as an update has to be finished first. \
++              It goes on by itself once you are connected, and nothing you have not sent is lost.",
+     choices: NO_SERVER.choices,
+     signs_out: true,
+ };
+@@ -110,7 +112,9 @@ pub const ACCOUNT_NO_ACCESS: Waits = Waits {
+               you have not sent yet. The server does not let this device read your account now. \
+               It goes on by itself once there is access. Sign out and in again to ask for access: \
+               what is here stays on this device, and is back then.",
+-    reading: "",
++    reading: "You can open your spaces and read them now, as they were when this device last \
++              connected. The server does not let this device read your account now. Sign out and in \
++              again to ask for access: what is here stays on this device, and is back then.",
+     choices: NO_ACCESS.choices,
+     signs_out: true,
+ };
+diff --git a/rust/tonk-portal/src/site.rs b/rust/tonk-portal/src/site.rs
+index acfa06f49..95d33aca8 100644
+--- a/rust/tonk-portal/src/site.rs
++++ b/rust/tonk-portal/src/site.rs
+@@ -173,6 +173,7 @@ impl CustomElement for TonkSite {
+             _ => false,
+         };
+         if re_route {
++            leave_word_to_space(this);
+             self.schedule(this, Trigger::Navigation);
+         }
+     }
+@@ -530,6 +531,25 @@ fn start_reading(host: &HtmlElement, cell: &StateCell, slot: &Slot, name: &str)
+     });
+ }
+ 
++/// Whether the site is the account's and opens the page of a space.
++fn opens_space(host: &Element) -> bool {
++    let of_account = host
++        .get_attribute("with")
++        .and_then(|with| with.parse::<Location>().ok())
++        .is_some_and(|with| with.profile());
++    let path = host.get_attribute("path").unwrap_or_default();
++    of_account && path.trim_start_matches('/').starts_with("space/")
++}
++
++/// While the account is read from, its page of a space doesn't say what the
++/// account waits for: the space says what it waits for itself, and one that
++/// waits for nothing can be written to.
++fn leave_word_to_space(host: &Element) {
++    if host.has_attribute(READS_ATTR) {
++        boot::hide_failure(host, opens_space(host));
++    }
++}
++
+ /// Return to the branch the site names. `false` where it is there already.
+ fn stop_reading(host: &HtmlElement) -> bool {
+     let read = host.has_attribute(READS_ATTR);
+@@ -658,6 +678,7 @@ fn install_self_heal(this: &HtmlElement, cell: StateCell, slot: Slot) {
+                                 boot::read(&host_for_notice, waits, move || {
+                                     watch_again(&host, cell.clone(), slot.clone());
+                                 });
++                                leave_word_to_space(&host_for_notice);
+                             }
+                             (Some(waits), None) => {
+                                 let (host, cell) = (host_for_notice.clone(), cell.clone());
+@@ -1288,6 +1309,47 @@ mod tests {
+         fake.container.remove();
+     }
+ 
++    /// While the account waits and is read from, its list of spaces says so,
++    /// and its page of a space leaves that to the space.
++    #[dialog_common::test]
++    async fn it_leaves_the_word_to_the_space_it_opens() {
++        register();
++        let fake = FakeHost::install();
++        let host = site("main@profile:tonk");
++        host.set_attribute("path", "/").unwrap();
++        fake.container.append_child(&host).expect("attach site");
++        flush().await;
++        let probe = host.query_selector(":scope > [data-site-heal]").unwrap();
++        let probe: JsValue = probe.expect("the site watches its stamp").into();
++        let said = Object::new();
++        Reflect::set(&said, &"control".into(), &"waits-for-connection".into()).unwrap();
++        Reflect::set(&said, &"reads".into(), &"tonk-reading-1".into()).unwrap();
++        let notice: Function = Reflect::get(&probe, &"notice".into()).unwrap().into();
++        let hears = || {
++            notice.call2(&probe, &said, &JsValue::NULL).unwrap();
++        };
++        let says = || {
++            let notice = host.query_selector(":scope > [data-site-failure]").unwrap();
++            let notice = notice.expect("it is said");
++            let text = notice.text_content().unwrap();
++            assert!(text.contains(waits::ACCOUNT_NO_SERVER.reading), "{text}");
++            !notice.has_attribute("hidden")
++        };
++        hears();
++        flush().await;
++        assert!(says());
++        host.set_attribute("path", "/space/did:key:zOther").unwrap();
++        flush().await;
++        assert!(!says(), "the page of a space");
++        hears();
++        flush().await;
++        assert!(!says(), "said again there");
++        host.set_attribute("path", "/").unwrap();
++        flush().await;
++        assert!(says(), "the list again");
++        fake.container.remove();
++    }
++
+     /// The profile's page waits for its account with the settings shut, so it
+     /// offers to sign out itself, and says so where that fails.
+     #[dialog_common::test]
+diff --git a/rust/tonk-portal/src/site/boot.rs b/rust/tonk-portal/src/site/boot.rs
+index 68768d368..79818d589 100644
+--- a/rust/tonk-portal/src/site/boot.rs
++++ b/rust/tonk-portal/src/site/boot.rs
+@@ -321,6 +321,18 @@ pub(super) fn remove_failure(host: &HtmlElement) {
+     }
+ }
+ 
++/// Hide the word above the guest, or show it again.
++pub(super) fn hide_failure(host: &Element, hides: bool) {
++    if let Ok(Some(notice)) = host.query_selector(&format!(":scope > [{FAILURE_ATTR}]")) {
++        let _ = notice.toggle_attribute_with_force("hidden", hides);
++        // Its own style would show it.
++        if let Some(notice) = notice.dyn_ref::<HtmlElement>() {
++            let display = if hides { "none" } else { "flex" };
++            let _ = notice.style().set_property("display", display);
++        }
++    }
++}
++
+ fn current_frame(cell: &StateCell) -> Option<Element> {
+     let state = cell.borrow().clone()?;
+     let frame = state.borrow().iframe.clone()?;
+diff --git a/rust/tonk-worker/src/router/account.rs b/rust/tonk-worker/src/router/account.rs
+index d6b3d3719..2199b6dd7 100644
+--- a/rust/tonk-worker/src/router/account.rs
++++ b/rust/tonk-worker/src/router/account.rs
+@@ -177,10 +177,9 @@ async fn linked(state: &crate::worker::TonkState) -> bool {
+ /// that links on top of this fixture is then an upgrade — the same account
+ /// gaining its descriptor — rather than a second account arriving, which
+ /// `persist_link` refuses.
+-#[cfg(all(
+-    any(test, feature = "helpers"),
+-    target_arch = "wasm32",
+-    target_os = "unknown"
++#[cfg(any(
++    test,
++    all(feature = "helpers", target_arch = "wasm32", target_os = "unknown")
+ ))]
+ pub(crate) async fn attach_test_account(
+     state: &crate::worker::TonkState,
+@@ -346,14 +345,21 @@ pub(crate) async fn persist_link(
+ /// only tell a linked branch by this row: asserted while a link exists,
+ /// retracted otherwise, and re-published whenever a state boots.
+ pub(crate) async fn publish_link(state: &crate::worker::TonkState) {
+-    let Some(branch) = write_link_row(state).await else {
++    publish_link_on(state, &state.active_branch).await;
++}
++
++/// [`publish_link`] on the branch `name` of the profile: the active one, or
++/// the one that shows what is here of it while it waits for its server.
++pub(crate) async fn publish_link_on(state: &crate::worker::TonkState, name: &str) {
++    let Some(branch) = write_link_row(state, name).await else {
+         return;
+     };
+     state.reactor.schedule_poll(branch);
+     state.reactor.run_scheduled_polls(&state.operator).await;
+ }
+ 
+-/// Assert or retract the link row, answering the branch it went on.
++/// Assert or retract the link row on the branch `name` of the profile,
++/// answering that branch.
+ ///
+ /// Writing the row bumps the branch's overlay epoch, so the poll that
+ /// delivers it re-evaluates every subscription on the branch, and some
+@@ -361,6 +367,7 @@ pub(crate) async fn publish_link(state: &crate::worker::TonkState) {
+ /// now; a caller about to replace the state leaves it.
+ async fn write_link_row(
+     state: &crate::worker::TonkState,
++    name: &str,
+ ) -> Option<std::sync::Arc<dialog_reactor::BranchState>> {
+     use tonk_schema::{AccountLink, prelude::DidExt as _};
+ 
+@@ -369,13 +376,13 @@ async fn write_link_row(
+     let main = match state
+         .reactor
+         .profile_repository()
+-        .branch(&state.active_branch)
++        .branch(name)
+         .acquire(&state.operator)
+         .await
+     {
+         Ok(main) => main,
+         Err(error) => {
+-            log!("account link row: open the active branch: {error}");
++            log!("account link row: open {name}: {error}");
+             return None;
+         }
+     };
+@@ -494,7 +501,7 @@ pub(crate) async fn disconnect(
+     // row. On a real account that poll re-evaluated every subscription on
+     // the branch, and held a sign-out for half a minute.
+     timing.next("retract-link-row");
+-    let _ = write_link_row(state).await;
++    let _ = write_link_row(state, &state.active_branch).await;
+     timing.next("read-status");
+     status(state).await
+ }
+diff --git a/rust/tonk-worker/src/router/command.rs b/rust/tonk-worker/src/router/command.rs
+index 533f69775..b60015771 100644
+--- a/rust/tonk-worker/src/router/command.rs
++++ b/rust/tonk-worker/src/router/command.rs
+@@ -972,12 +972,22 @@ fn report_effect(origin: &CommandOrigin, report: &EffectReport) {
+ /// provider; the provider takes the origin from the tick
+ /// ([`CommandOrigin::of_tick`]), so it acts on the branch the command
+ /// was sent for.
++///
++/// The stack is the account's, or, while the account waits to be moved to this
++/// release and its own can take nothing, that of the branch the profile keeps
++/// for itself.
+ pub async fn relay_commands(state: &AppState, origin: CommandOrigin, commands: Changes) {
+     let profile = {
+         let tonk = state.read().await;
++        let account = tonk.reactor.profile_repository();
++        let account = account.branch(&tonk.active_branch);
++        let waits = account.migration_pending(&tonk.operator).await;
+         CommandOrigin {
+             repo: String::new(),
+-            branch: tonk.active_branch.clone(),
++            branch: match waits.unwrap_or(false) {
++                true => super::repository::META_BRANCH.to_owned(),
++                false => tonk.active_branch.clone(),
++            },
+             client: origin.client.clone(),
+         }
+     };
+diff --git a/rust/tonk-worker/src/router/query.rs b/rust/tonk-worker/src/router/query.rs
+index 3b8ade887..082121ab6 100644
+--- a/rust/tonk-worker/src/router/query.rs
++++ b/rust/tonk-worker/src/router/query.rs
+@@ -429,7 +429,7 @@ async fn tell(
+ ) {
+     let shows = matches!(waits, Waiting::Server | Waiting::Proof | Waiting::Paused);
+     let reads = match target {
+-        QueryTarget::Space { .. } if shows => {
++        _ if shows => {
+             let tonk = state.read().await.clone();
+             let aside = target.branch(&tonk);
+             let mut aside = std::pin::pin!(aside.read_aside(&tonk.operator));
+@@ -448,10 +448,19 @@ async fn tell(
+                     aside.await
+                 }
+             };
+-            aside.unwrap_or_else(|error| {
++            let aside = aside.unwrap_or_else(|error| {
+                 tonk_common::log!("what is here is not shown while it waits: {error}");
+                 None
+-            })
++            });
++            // Whether someone is signed in is said in the session of a branch,
++            // which the one to read from does not share.
++            let named = told.as_ref().and_then(|(_, reads)| reads.as_ref());
++            if let (QueryTarget::Profile { .. }, Some(aside)) = (target, &aside)
++                && named != Some(aside)
++            {
++                super::account::publish_link_on(&tonk, aside).await;
++            }
++            aside
+         }
+         _ => None,
+     };
+@@ -1198,7 +1207,7 @@ mod tests {
+         let space = space_of_an_earlier_release(&state).await;
+         let repo = space.to_string();
+         crate::router::library::convert_space(&space);
+-        crate::router::transact::tests::serve_out_of_reach(&state, &space).await;
++        crate::router::transact::tests::serve_out_of_reach(&state, &space, "main").await;
+         let target = QueryTarget::Space {
+             repo: repo.clone(),
+             branch: "main".to_owned(),
+@@ -1272,6 +1281,107 @@ mod tests {
+         }
+     }
+ 
++    /// An account whose server is out of reach is read from a branch beside
++    /// it as well. That one says who is signed in, a page of the account opens
++    /// there as one of the profile's, and nothing is written to either.
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    #[dialog_common::test]
++    async fn it_names_a_branch_to_read_while_the_account_waits() {
++        use crate::router::transact::tests::{serve_out_of_reach, transact};
++        use dialog_query::{Output as _, Query, Term};
++        use tonk_schema::AccountLink;
++
++        let state = crate::router::command::tests::native::test_state().await;
++        let (profile, active) = {
++            let tonk = state.read().await;
++            (tonk.profile.did(), tonk.active_branch.clone())
++        };
++        {
++            let tonk = state.read().await;
++            let root = dialog_credentials::Ed25519Signer::generate().await;
++            let grant = tonk_identity::delegation::mint_device_delegation(root.unwrap(), &profile);
++            let root = tonk_worker_api::SaveRootRequest {
++                credential_id: "test".to_owned(),
++                delegation_hex: hex::encode(grant.await.unwrap().to_bytes().unwrap()),
++                passkey: None,
++                encryption_key: None,
++            };
++            let kept = crate::router::identity::persist_root(&tonk, root).await;
++            kept.expect("the account's grant is kept");
++            let attached = crate::router::account::attach_test_account(&tonk).await;
++            attached.expect("somebody is signed in");
++        }
++        serve_out_of_reach(&state, &profile, &active).await;
++        {
++            let tonk = state.read().await;
++            let main = tonk.reactor.profile_repository().branch(&active);
++            let session = main.acquire(&tonk.operator).await.expect("it opens");
++            let handle = session.handle();
++            let disowned = tonk_migration::helpers::disown(handle, &tonk.operator).await;
++            disowned.expect("nothing says that it is of this release");
++            let earlier = handle.rekey_storage(0).perform(&tonk.operator).await;
++            earlier.expect("it is laid out the earlier way");
++        }
++        crate::router::library::convert_space(&profile);
++
++        let target = QueryTarget::Profile {
++            branch: active.clone(),
++        };
++        let (page, mut frames) = tokio::sync::mpsc::unbounded_channel();
++        let waits = {
++            let state = state.clone();
++            tokio::spawn(async move { move_when_reached(&state, &target, &page).await })
++        };
++        let mut said = serde_json::Value::Null;
++        while said["reads"].is_null() {
++            let frame = frames.recv().await.expect("it says what it waits for");
++            said = serde_json::from_slice(&frame).expect("a frame is JSON");
++        }
++        let aside = said["reads"].as_str().expect("a name").to_owned();
++        drop(frames);
++        waits.await.expect("it ends").expect("the page is gone");
++
++        let heads = async || {
++            let tonk = state.read().await;
++            let mut heads = Vec::new();
++            for name in [&active, &aside] {
++                let branch = tonk.reactor.profile_repository().branch(name);
++                let session = branch.acquire(&tonk.operator).await.expect("it opens");
++                heads.push(session.handle().revision());
++            }
++            heads
++        };
++        let before = heads().await;
++        let key = {
++            let tonk = state.read().await;
++            let branch = tonk.reactor.profile_repository().branch(&aside);
++            let session = branch.acquire(&tonk.operator).await.expect("it opens");
++            let rows = session.state.stack().query();
++            let rows = rows.select(Query::<AccountLink> {
++                this: Term::var("this"),
++                account: Term::var("account"),
++            });
++            let rows: Vec<AccountLink> = rows.perform(&tonk.operator).try_vec().await.unwrap();
++            assert_eq!(rows.len(), 1, "it says that somebody is signed in");
++            tonk.reactor.profile_key().to_owned()
++        };
++
++        let at = format!("{key}/branch/{aside}");
++        let load = serde_json::json!({ "invoke": {
++            "command": ":tonk/load", "record": { "path": "/" }, "this": "site:reader"
++        } });
++        let (status, answer) = transact(&state, &at, load).await;
++        assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
++        let (app, _lsp) = crate::api_router_from_state(state.clone());
++        let field = async |name| {
++            crate::router::branch::tests::site_field(&app, &at, "site:reader", name).await
++        };
++        assert_eq!(field("path").await, Some("/".to_owned()));
++        let repo = field("repo").await.expect("it says whose it is");
++        assert!(repo.starts_with("profile:"), "{repo}");
++        assert_eq!(heads().await, before, "nothing was committed");
++    }
++
+     /// The first read of a branch laid out the way an earlier dialog release
+     /// wrote moves its storage; a second read finds it moved and moves
+     /// nothing. What such a release stored that dialog no longer commits,
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 029d2b6da..0dc801e4e 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -9784,7 +9784,7 @@ mod tests {
+         let space = space_of_an_earlier_release(&state).await;
+         let waits = async || super::waits_to_be_moved(&*state.read().await, &space).await;
+         assert!(!waits().await, "it has no server");
+-        serve_out_of_reach(&state, &space).await;
++        serve_out_of_reach(&state, &space, "main").await;
+         assert!(waits().await);
+         let kept = super::remove_space_inner(&state, &space).await;
+         assert!(kept.expect("it is removed"), "it is said to be kept");
+diff --git a/rust/tonk-worker/src/router/session.rs b/rust/tonk-worker/src/router/session.rs
+index 2d115f376..fd97b48d3 100644
+--- a/rust/tonk-worker/src/router/session.rs
++++ b/rust/tonk-worker/src/router/session.rs
+@@ -761,10 +761,12 @@ impl dialog_capability::Provider<tonk_schema::command::Load> for crate::router::
+         let site = command.this.to_string();
+         let path = command.path;
+         // An empty `origin.repo` means the commit landed on the profile
+-        // branch (the profile is outside the named-repo namespace).
++        // branch (the profile is outside the named-repo namespace). A load
++        // that was relayed names the branch it was sent for, the profile's
++        // by its key.
+         let repo = self.origin().repo.clone();
+         let branch = self.origin().branch.clone();
+-        let profile = repo.is_empty();
++        let profile = repo.is_empty() || super::names_profile(self.state(), &repo).await;
+         // The site entity here is page-minted (`site:<uuid>`), so the
+         // commit's origin is what names the client the stamp serves.
+         // An absent client leaves the site unregistered — its facts then
+diff --git a/rust/tonk-worker/src/router/transact.rs b/rust/tonk-worker/src/router/transact.rs
+index b7cf2be23..c0be3b176 100644
+--- a/rust/tonk-worker/src/router/transact.rs
++++ b/rust/tonk-worker/src/router/transact.rs
+@@ -815,17 +815,21 @@ pub(crate) mod tests {
+         space
+     }
+ 
+-    /// Name a server for `space`'s branch that nothing answers at.
++    /// Name a server for `space`'s branch `name` that nothing answers at.
+     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+-    pub(crate) async fn serve_out_of_reach(state: &AppState, space: &dialog_varsig::Did) {
++    pub(crate) async fn serve_out_of_reach(
++        state: &AppState,
++        space: &dialog_varsig::Did,
++        name: &str,
++    ) {
+         let tonk = state.read().await;
+         let key = space.to_string();
+-        let main = tonk.reactor.repository(&key).branch("main");
++        let main = tonk.reactor.repository(&key).branch(name);
+         let main = main.acquire(&tonk.operator).await.expect("it opens");
+         let address = dialog_remote_ucan::UcanAddress::new("http://127.0.0.1:9");
+         let address = dialog_repository::SiteAddress::Ucan(address);
+         let there = tonk_account::peer::connect(address, space.clone(), &tonk.operator).await;
+-        let there = there.expect("it connects").branch("main").open();
++        let there = there.expect("it connects").branch(name).open();
+         let there = there.perform(&tonk.operator).await.expect("it is named");
+         let served = main.handle().set_upstream(there).perform(&tonk.operator);
+         served.await.expect("it is synced there");
+-- 
+2.43.0
+
+
+From 8693f62e26d1ad2a1f1af573765f244555238c23 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Thu, 31 Dec 2026 23:32:48 +0000
+Subject: [PATCH 2/2] fix(worker): an account met before keeps its library when
+ it is taken over
+
+The first sweep after the move withdrew the library that the move had just
+sent, and installed it anew a second or two later. A page that asked for its
+address in between found none, and stayed on the loading dot.
+---
+ rust/tonk-worker/src/router/account_state.rs | 33 +++++++++++++++++---
+ 1 file changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/rust/tonk-worker/src/router/account_state.rs b/rust/tonk-worker/src/router/account_state.rs
+index 063f03472..f2e243aae 100644
+--- a/rust/tonk-worker/src/router/account_state.rs
++++ b/rust/tonk-worker/src/router/account_state.rs
+@@ -736,8 +736,8 @@ async fn take_over_account(
+     session: &dialog_reactor::BranchSession,
+ ) -> Result<(), TonkWorkerError> {
+     // The branch follows the account's replica at the peer serving it.
+-    let remote = match tonk_account::peer::upstream(session.handle()) {
+-        Some(Upstream::Remote { remote, .. }) => remote,
++    let (remote, met) = match tonk_account::peer::upstream(session.handle()) {
++        Some(Upstream::Remote { remote, tree, .. }) => (remote, tree.is_some()),
+         _ => {
+             return Err(TonkWorkerError::Internal(
+                 "the profile branch follows no account remote".to_string(),
+@@ -758,7 +758,12 @@ async fn take_over_account(
+             // The account has content, so it has a library: this
+             // device's own installation must not ride the merge (see
+             // `retract_local_profile_library`).
+-            retract_library_before_first_contact(tonk).await;
++            // One that has synced with the account holds what both agreed on,
++            // as after the move of what an earlier release wrote. The pull
++            // brings nothing of that back.
++            if !met {
++                retract_library_before_first_contact(tonk).await;
++            }
+             // Adopt the head and materialize the OPERATIONAL regions:
+             // the entity/attribute/value indexes and the blob index.
+             // That is every fact the branch holds — every delegation
+@@ -807,7 +812,9 @@ async fn take_over_account(
+                     may_take_account(tonk, session.handle(), &head)?;
+                     // Another device won the genesis race, and its
+                     // content carries its library.
+-                    retract_library_before_first_contact(tonk).await;
++                    if !met {
++                        retract_library_before_first_contact(tonk).await;
++                    }
+                     session
+                         .handle()
+                         .pull(dialog_repository::Download::Everything)
+@@ -2674,6 +2681,24 @@ pub(crate) mod tests {
+         linked_account_state(passkey, true).await
+     }
+ 
++    /// A branch that has synced with its account keeps the library both hold
++    /// when the account is taken over again, as the first sweep does after
++    /// the move of what an earlier release wrote. Withdrawn, it would be gone
++    /// until the sweep installs it anew: the pull brings nothing back.
++    #[cfg(not(target_arch = "wasm32"))]
++    #[dialog_common::test]
++    async fn it_keeps_the_library_of_an_account_it_has_synced_with() {
++        let (tonk, service, _root, _remote) = ready_account_state(None).await;
++        let (_, swept) = ensure_account_state_swept(&tonk).await;
++        swept.expect("the account has the library");
++
++        let taken = hydrate_untrusted(&tonk).await;
++        taken.expect("the account is taken over again");
++        let held = super::super::repository::retract_local_profile_library(&tonk).await;
++        assert_ne!(held.expect("it reads").installations, 0);
++        service.stop().await.unwrap();
++    }
++
+     /// [`ready_account_state`] against an access service started with
+     /// `settings`.
+     #[cfg(not(target_arch = "wasm32"))]
+-- 
+2.43.0
+
