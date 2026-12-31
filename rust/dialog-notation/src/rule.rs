@@ -26,7 +26,9 @@
 //! the same conditions: `(rule (deduce A) (deduce B) C)` and the two rules
 //! `(rule (deduce A) C)` and `(rule (deduce B) C)` are stored as the same
 //! two. So `@name` names each of them, and what is asked of one definition
-//! is asked of each.
+//! is asked of each. A `deduce` of a fact of several relations is one of each:
+//! `(deduce (?item :grocery/urgent true :grocery/tag* "party"))` is `(deduce
+//! (?item :grocery/urgent true)) (deduce (?item :grocery/tag* "party"))`.
 //!
 //! [`read`] gives the form every later phase reads of one that deduces,
 //! [`WHILE`], a word no author can write, ahead of the conclusion. [`Syntax`]
@@ -49,7 +51,7 @@ use crate::written::{Note, Path, Segment, Slot, Written};
 pub(crate) const RULE: &str = "rule";
 
 /// What a rule concludes by, while its conditions hold.
-const DEDUCE: &str = "deduce";
+pub(crate) const DEDUCE: &str = "deduce";
 
 /// A rule of one conclusion as the later phases read it, and where each part of
 /// it was written: the way to it now, and in the form written.
@@ -61,10 +63,14 @@ struct Read {
 /// A part of a rule, and the way to it in the rule as written.
 type Placed<'a> = (Path, &'a Syntax);
 
+/// One conclusion of a rule: the fact, and of it and each of its parts the way
+/// to it in the fact and in the rule as written.
+type Concluded = (Syntax, Vec<(Path, Path)>);
+
 /// The parts of `(rule …)`, by what each is.
 #[derive(Default)]
 struct Parts<'a> {
-    /// The head of each `(deduce HEAD)`.
+    /// The head of each `(deduce HEAD)`, a fact of one relation or of several.
     deduced: Vec<Placed<'a>>,
     /// Each `(assert FACT)` and `(retract FACT)`.
     writes: Vec<Placed<'a>>,
@@ -126,8 +132,10 @@ fn deduced(part: &Syntax) -> Result<&Syntax, Error> {
     match part.operand() {
         Some(Parameters { items, terms }) if terms.is_empty() && items.len() == 1 => Ok(&items[0]),
         _ => Err(Error::Refused(format!(
-            "{part} is no one conclusion: a rule deduces one fact a `(deduce …)`, so write each \
-             in its own, and its conditions beside it"
+            "{part} is no one conclusion: a `(deduce …)` holds one fact, which may say several \
+             relations of its subject, `(deduce (?item :grocery/urgent true :grocery/tag* \
+             \"party\"))`. Write each other fact in a `(deduce …)` of its own, and the \
+             conditions beside them"
         ))),
     }
 }
@@ -190,29 +198,73 @@ fn placed(form: &Syntax) -> Result<Vec<Read>, Error> {
     let Some((_, head)) = deduced.first() else {
         return Ok(Vec::new());
     };
+    (deduced.iter()).try_for_each(|(_, head)| layered(head))?;
     if conditions.is_empty() {
         return Err(Error::Refused(format!(
             "{form} has no condition: a rule holds while something does. What always holds is \
              stored, `(assert {head})`"
         )));
     }
-    let rules = deduced.into_iter().map(|head| {
-        let after = attributes.iter().chain(&conditions).cloned();
-        applied(WHILE, std::iter::once(head).chain(after).collect())
-    });
-    Ok(rules.collect())
+    let after: Vec<Placed> = attributes.into_iter().chain(conditions).collect();
+    let rules = deduced.into_iter().flat_map(concluded);
+    Ok(rules.map(|head| applied(head, &after)).collect())
 }
 
-/// `word` applied to `parts`.
-fn applied(word: &str, parts: Vec<Placed<'_>>) -> Read {
-    let mut from = Vec::with_capacity(parts.len());
-    let mut items = Vec::with_capacity(parts.len());
-    for (at, (was, part)) in parts.into_iter().enumerate() {
-        from.push((vec![Segment::Item(at)], was));
-        items.push(part.clone());
+/// Refuses `head` where it names a layer beside several relations, which no
+/// fact does.
+fn layered(head: &Syntax) -> Result<(), Error> {
+    let facts = crate::phase::read::several(head).unwrap_or_default();
+    let layer = |fact: &&Syntax| {
+        let relation = fact.operand().and_then(|operand| operand.items.first());
+        relation.and_then(Syntax::as_label) == Some("in")
+    };
+    match facts.iter().find(layer) {
+        Some(_) => Err(Error::Refused(format!(
+            "{head} names a layer beside several relations: a layer is said of one, so write each \
+             in a `(deduce …)` of its own, `(deduce (?item :grocery/nearby true :in :session))`"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The conclusions of one `(deduce HEAD)`, the head and the way to it: one a
+/// relation, each about the subject, where the head says several, `(?item
+/// :grocery/urgent true :grocery/tag* "party")`.
+fn concluded((was, head): Placed<'_>) -> Vec<Concluded> {
+    let Some(facts) = crate::phase::read::several(head) else {
+        return vec![(head.clone(), vec![(Path::new(), was)])];
+    };
+    let way = |segment| was.iter().cloned().chain([segment]).collect::<Path>();
+    let facts = facts.into_iter().enumerate().map(|(pair, fact)| {
+        let relation = way(Segment::Item(2 * pair));
+        let from = vec![
+            (vec![Segment::Operator], way(Segment::Operator)),
+            (vec![Segment::Item(0)], relation.clone()),
+            (vec![Segment::Item(1)], way(Segment::Item(2 * pair + 1))),
+            // What is said of the fact is said at its relation, as of any
+            // fact of several.
+            (Path::new(), relation),
+        ];
+        (fact, from)
+    });
+    facts.collect()
+}
+
+/// The rule of one conclusion, `head`, and the parts `after` it.
+fn applied((head, ways): Concluded, after: &[Placed<'_>]) -> Read {
+    let mut from: Vec<(Path, Path)> = (ways.into_iter())
+        .map(|(mut now, was)| {
+            now.insert(0, Segment::Item(0));
+            (now, was)
+        })
+        .collect();
+    let mut items = vec![head];
+    for (was, part) in after {
+        from.push((vec![Segment::Item(items.len())], was.clone()));
+        items.push((*part).clone());
     }
     Read {
-        form: crate::phase::apply(word, items),
+        form: crate::phase::apply(WHILE, items),
         from,
     }
 }
@@ -338,9 +390,8 @@ impl Written {
                     keep(path, &[], note.clone());
                 } else if path.is_empty() {
                     let mut note = note.clone();
-                    note.order = (0..from.len())
-                        .map(|at| Slot::Item { at, of: None })
-                        .collect();
+                    let parts = from.iter().filter(|(now, _)| now.len() == 1).count();
+                    note.order = (0..parts).map(|at| Slot::Item { at, of: None }).collect();
                     keep(path, &[], note);
                 } else {
                     for (now, was) in from.iter().filter(|(_, was)| path.starts_with(was)) {

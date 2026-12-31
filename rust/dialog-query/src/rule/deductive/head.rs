@@ -125,22 +125,32 @@ impl DeductiveRule {
     /// compiled by then holds of each head, so [`heads`](Self::heads) makes
     /// them. It is so where every write is of variables, each operand one of
     /// its own, and none may be missing: a constant, an operand written
-    /// twice, an optional value and a fold each add to the head's body what
-    /// the rule was never asked. A body that reads what may be missing is
-    /// asked too: a head requires fewer variables than the rule does, and
-    /// what is required decides there what is present. So is one that writes a
-    /// number into fields of several types, which the rule reads as none does.
+    /// twice, an optional value and a fold beside other writes each add to
+    /// the head's body what the rule was never asked. A body that reads what
+    /// may be missing is asked too, where the rule writes more than once: a
+    /// head requires fewer variables than the rule does, and what is required
+    /// decides there what is present. The head of a rule's one write requires
+    /// what the rule does, and folds what it folds. Asked too is one that
+    /// writes a number into fields of several types, which the rule reads as
+    /// none does.
     pub(super) fn splits_by_renaming(&self) -> bool {
-        self.is_attribute_headed()
-            || self.reduce().is_empty()
-                && self.analysis().several.is_none()
-                && self.writes().is_some_and(|writes| {
-                    writes
-                        .assert
+        if self.is_attribute_headed() {
+            return true;
+        }
+        if self.analysis().several.is_some() {
+            return false;
+        }
+        match self.writes().map(|writes| writes.assert.as_slice()) {
+            None => false,
+            Some([write]) => !write.optional && write.has_operands_of_its_own(),
+            Some(writes) => {
+                self.reduce().is_empty()
+                    && writes
                         .iter()
                         .all(|write| !write.optional && write.has_operands_of_its_own())
-                })
-                && !self.analysis().premises().any(may_leave_missing)
+                    && !self.analysis().premises().any(may_leave_missing)
+            }
+        }
     }
 
     /// This rule split into one rule per head attribute.
@@ -698,7 +708,8 @@ mod tests {
 
     /// Which rules are compiled without making their heads, each of which
     /// has them all, and which are asked for them: those whose head writes a
-    /// constant, one variable in two places or a value that may be missing.
+    /// constant, one variable in two places or a value that may be missing,
+    /// or, beside another write, a fold.
     /// A constant its relation does not hold is what the asking refuses.
     #[dialog_common::test]
     fn it_makes_the_heads_only_where_one_can_fail() -> anyhow::Result<()> {
@@ -741,13 +752,41 @@ mod tests {
             assert_eq!(rule.heads()?.len(), 2, "{second}");
         }
 
+        // A rule of one write: a value it folds is of the head's own, whatever
+        // is folded, and so is its entity, one the author names too: a rule
+        // that folds binds it to a variable in its body.
+        let folded = |of: Json, is: Json, fold: Json| {
+            let mut write = write(b.clone(), of, is);
+            write["fold"] = fold;
+            write
+        };
+        let (count, listed) = (
+            json!({ "apply": "count" }),
+            json!({ "apply": "list", "by": var("w") }),
+        );
+        for (one, renamed) in [
+            (first.clone(), true),
+            (folded(var("e"), var("v"), count.clone()), true),
+            (folded(var("e"), var("e"), count.clone()), true),
+            (folded(var("e"), var("v"), listed), true),
+            (folded(json!({ "entity:": "doc:1" }), var("v"), count), true),
+            (write(b.clone(), var("e"), var("e")), false),
+            (write(b.clone(), var("e"), json!(1)), false),
+        ] {
+            let rule = compile(vec![one.clone()])??;
+            assert_eq!(rule.splits_by_renaming(), renamed, "{one}");
+            assert_eq!(rule.heads()?.len(), 1, "{one}");
+        }
+
         let mut unheld = write(b, var("e"), json!(-4));
         unheld["attribute"]["as"] = json!("natural:");
-        let refused = compile(vec![first, unheld])?;
-        assert!(
-            matches!(refused, Err(TypeError::TypeInference { .. })),
-            "{refused:?}"
-        );
+        for deduce in [vec![first, unheld.clone()], vec![unheld]] {
+            let refused = compile(deduce)?;
+            assert!(
+                matches!(refused, Err(TypeError::TypeInference { .. })),
+                "{refused:?}"
+            );
+        }
         Ok(())
     }
 
@@ -811,8 +850,10 @@ mod tests {
                 "{deduce:?}: {refused:?}"
             );
         }
-        // Its heads are asked for, though each write is of its own variables.
+        // The heads of several are asked for, though each write is of its own variables.
         assert!(!compile(&[&title, &entity], Some("k"))??.splits_by_renaming());
+        // The head of one write requires what the rule does.
+        assert!(compile(&[&entity], Some("k"))??.splits_by_renaming());
         Ok(())
     }
 

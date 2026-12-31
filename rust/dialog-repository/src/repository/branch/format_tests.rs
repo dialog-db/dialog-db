@@ -9,6 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::fmt::Debug;
 
 use anyhow::Result;
+use dialog_capability::history::HistoryError;
 use dialog_capability::identity::{Fields, MINTS, READS_UP_TO};
 use dialog_corpus::{DialogCorpusError, Fact, Instruction, Value};
 use dialog_effects::authority::Attest;
@@ -535,4 +536,26 @@ async fn it_shows_a_refused_head_to_no_other_handle() -> Result<()> {
     assert_eq!(others, 0, "of {reads} reads");
     assert_eq!(stale.revision(), Some(held));
     Ok(())
+}
+
+/// Every refusal of a head a newer release wrote ends in the same words. An
+/// application that holds only the text of one goes by them, as one on 0.5
+/// does, whose peer keeps no more of it.
+#[dialog_common::test]
+fn it_says_to_upgrade_in_the_same_words_everywhere() {
+    let (level, reads_up_to, code) = (PAST, READS_UP_TO, 0x7f);
+    let refusals = [
+        HistoryError::NewerFormat { level, reads_up_to }.to_string(),
+        HistoryError::UnknownField { code }.to_string(),
+        DialogCorpusError::NewerFormat { level, reads_up_to }.to_string(),
+        DialogCorpusError::UnknownField { code }.to_string(),
+        ResolveError::NewerFormat { level, reads_up_to }.to_string(),
+        ResolveError::UnknownField { code }.to_string(),
+    ];
+    for refusal in refusals {
+        assert!(
+            refusal.ends_with("; upgrade dialog to read it"),
+            "{refusal}"
+        );
+    }
 }

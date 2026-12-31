@@ -748,6 +748,7 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?def :syntax `(rule (deduce _) (retract _) ... _)))",
         "(select (?def :syntax `(view/html ?head ... _)))",
         "(select (?def :syntax `(rule (deduce (_ :item/label _)) (deduce (_ :item/name _)) ... _)))",
+        "(select (?def :syntax `(rule (deduce (_ :item/label _ :item/name _)) ... _)))",
         "(select (?def :syntax `(deduce {:names _ ... _})))",
         "(select (?def :syntax `(rule (deduce _) (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
     ] {

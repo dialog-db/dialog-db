@@ -73,6 +73,30 @@ What this changes for you:
 
 Why: the value says nothing of the row, so what has it is the same for each.
 
+### Breaking: a peer says by its error's type that a newer release wrote its state
+
+For [#2272](https://github.com/dialog-db/dialog-db/issues/2272).
+
+`PeerError::State` held a text, so an application could not tell a state branch
+that only an update reads from a store that cannot be read.
+
+What this changes for you:
+
+- `PeerError::State` holds the `ResolveError` that opening the state branch
+  gave. `ResolveError::NewerFormat` and `ResolveError::UnknownField` say that a
+  newer release wrote it: ask for an update of the application.
+- `PeerError::NoState` (new) is a peer that was given no state branch, which
+  was a `State` too.
+- `PeerError::Open` holds the `StorageError` of mounting the home.
+- Each is the `source()` of the `PeerError`, and the texts are as before.
+
+Why: a device a newer release has moved has to say "update", and its user reads
+"corrupt" where the application cannot tell the two apart.
+
+#### Compatibility and migration
+
+- Nothing stored changes.
+
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
@@ -856,11 +880,14 @@ What this changes for you:
   `const VAULT: Context = Context::new("…")`; elsewhere write `Context<'_>`
   or `Context<'static>`.
 - `Context::as_str` is `Context::as_bytes`, since a label need not be text.
+- A label that spells one of dialog's own is not refused, and reaches the keys
+  dialog uses for that identity. A host that does not want the code it runs to
+  do that keeps such labels apart, by a prefix of its own on every label it is
+  given, say, or uses an identity dialog does not.
 
 Why: Sapling conceals and derives under labels its guests hand it. A seal
 ends its label with `0x00` and a derivation with `0x01`, so a label that
-holds either could stand for another context; it is refused where it is made,
-and not left for each host to check.
+holds either could stand for another context; it is refused where it is made.
 
 #### Compatibility and migration
 
@@ -924,6 +951,27 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
+
+### One `deduce` may conclude several relations of an entity
+
+[#2684](https://github.com/dialog-db/dialog-db/pull/2684).
+
+`(rule (deduce (?t :a/b ?v :a/c ?w)) premise…)` is read as
+`(rule (deduce (?t :a/b ?v)) (deduce (?t :a/c ?w)) premise…)`. It was refused.
+
+What this changes for you:
+
+- Both spellings are stored as the same rules, one for each relation, whichever is
+  written first. An `@name` is said of each, as before.
+- A layer is said of one relation. `(deduce (?t :a/b ?v :a/c ?w :in :session))` is
+  refused: write each in a `(deduce …)` of its own.
+- `(deduce FACT FACT)` stays refused, and the message shows the row.
+- A pattern of `:syntax` that holds such a row is refused, as one with several
+  `deduce`s is: each rule is stored by itself.
+- Nothing stored changes, and an older release reads what this one stores.
+
+Why: a fact names several relations wherever else it is written, in a question, a
+condition, an `assert` and a rule that writes.
 
 ### A page that opens again does not compile its views again
 
@@ -3159,6 +3207,22 @@ Compatibility and migration: nothing stored changes. The next push writes the he
 with its format again. 0.5.0 refuses it as it refuses every head of this release.
 
 Why: the head is whole, but for a field that can be told from its signature.
+
+### The first page after a program starts compiles its views in half the time
+
+[#2695](https://github.com/dialog-db/dialog-db/pull/2695), [#2595](https://github.com/dialog-db/dialog-db/issues/2595).
+
+A view's rules were compiled many times over in the one check that draws it:
+its markup was copied for each question asked of a premise, the rule for each
+relation it concludes was made only to see that it can be, and a rule just
+read from the branch was read again. Each is done once now.
+
+What this changes for you:
+
+- Opening a page whose views no check of this program has drawn takes less
+  time: in a browser with twelve views, about a quarter of a second less where
+  the opening starts the program.
+- No API, stored form, identity, answer or error changes.
 
 ### An import takes back what an export wrote, and says what it leaves out
 
