@@ -228,6 +228,12 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
             "(:c/set! {:p p:1 :to \"a\"})",
             "(p:1 :o/t* \"a\")",
         ),
+        // A count of what a starred condition finds is one.
+        (
+            "(induce {:when #{(_ :c/go! {:p ?p}) (?p :p/tag* (count ?n))} :assert #{(?p :o/n ?n)}})",
+            "(:c/go! {:p p:1})",
+            "(p:1 :o/n* 2)",
+        ),
         (
             "(rule (_ :c/go! {:p ?p}) (?p :p/tag* (max ?t)) (assert (?p :o/t ?t)))",
             "(:c/go! {:p p:1})",

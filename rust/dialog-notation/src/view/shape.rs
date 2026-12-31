@@ -3969,7 +3969,11 @@ pub(crate) fn starred(given: &[&Syntax], value: &Syntax, premises: &[Syntax]) ->
             for premise in premises {
                 let found = names(premise);
                 let rows = match read_parts(premise) {
-                    Some((_, _, term)) => !one(term, &fixed),
+                    // What a read gathers of all its values is one.
+                    Some((_, _, term)) => {
+                        let gathers = |(fold, _)| names(fold) == names(term);
+                        !one(term, &fixed) && !folded(term).is_some_and(gathers)
+                    }
                     None => source(premise),
                 };
                 if rows || !ranks(premise) && found.iter().any(|name| several.contains(name)) {

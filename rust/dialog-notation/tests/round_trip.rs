@@ -101,23 +101,23 @@ const FOLDED: &str = "(concept :list/item :the app.list.item :as {text entity})
 /// blank.
 const RECORDS: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:title (text ?title) :done true}})}
-         :assert #{(:memory claim-one {:the :demo.grocery/title :of ?item :is ?title})}})
+         :assert #{(:memory claim-many {:the :demo.grocery/title :of ?item :is ?title})}})
 (induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:title (text ?title) :done (boolean _) ... _}})}
-         :assert #{(:memory claim-one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
+         :assert #{(:memory claim-many {:the :demo.grocery/name :of ?item :is ?title})}})"#;
 
 /// A sized number type wherever a premise says one: a member of a record,
 /// one that may be missing, and a type alone, which must hold or must not.
 const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:count (natural8 ?count)
                                               :rest (option (integer16 ?rest))}})}
-         :assert #{(:memory claim-one {:the :demo.grocery/pair :of ?item
+         :assert #{(:memory claim-many {:the :demo.grocery/pair :of ?item
                                        :is {:count ?count :rest (option ?rest)}})}})
 (induce {:when   #{(_ claim-many {:the :demo.grocery/count :of ?item :is ?count})
                    (_ claim-many {:the :demo.grocery/price :of ?item :is ?price})
                    (natural8 ?count)
                    (unless (integer8 ?price))}
-         :assert #{(:memory claim-one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
+         :assert #{(:memory claim-many {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
