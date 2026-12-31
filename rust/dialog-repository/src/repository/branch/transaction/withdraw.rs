@@ -74,7 +74,7 @@ use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::definition::{NamedDefinition, NamedError};
 use dialog_query::rule::body::{FORMAT, format_of};
-use dialog_query::rule::source::names_attr;
+use dialog_query::rule::source::{maps_at, names_attr};
 use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
 };
@@ -556,7 +556,7 @@ pub(crate) async fn settle_retracted_rules(
     Ok(())
 }
 
-/// Withdraw every source map stored on the rule at `place`
+/// Withdraw every source map stored of the rule at `place`
 /// ([`dialog_query::rule::source`]), which no body is left at: a map
 /// says how a rule was written, and outlives no rule. A map the commit
 /// retracts itself, as a rule's retraction through its statement
@@ -568,6 +568,7 @@ async fn withdraw_maps(
     place: &Entity,
 ) -> Result<(), CommitError> {
     let names = names_attr();
+    let place = &maps_at(place);
     let held = stored(
         source,
         env,

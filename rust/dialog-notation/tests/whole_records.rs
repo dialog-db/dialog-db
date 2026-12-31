@@ -420,3 +420,31 @@ async fn it_answers_prints_and_uninstalls_each() -> Result<()> {
     ensure!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     Ok(())
 }
+
+/// A program that never read a rule prints it as its author wrote it, what it
+/// gathers with the rest: each name, and each part where it stood.
+#[dialog_common::test]
+async fn it_prints_each_as_it_was_written() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (rule, _) in cases() {
+        let form = |text: &str| -> Result<String> {
+            // The entries of a record have no order as a value.
+            let forms = dialog_notation::parse(text)?;
+            let form = Syntax::try_from(&forms.first().context("a form")?.value()?)?;
+            Ok(form.to_string())
+        };
+        let [(entity, _)] = &stored(&rule)?[..] else {
+            return Err(anyhow!("{rule}: not one record"));
+        };
+        let mut other = Notebook::open().await?;
+        other.submit(CLAIMS).await?;
+        other.submit(&rule).await?;
+        other.reopen(&[CLAIMS])?;
+        let printed = printed(&mut other, entity).await?;
+        if form(&printed)? != form(&rule)? {
+            wrong.push(format!("{}\n  {printed}", form(&rule)?));
+        }
+    }
+    ensure!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    Ok(())
+}

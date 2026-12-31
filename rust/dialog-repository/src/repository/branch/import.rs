@@ -10,6 +10,8 @@
 //!   by, is written afresh from the body, never taken from the file. How the
 //!   rule stands with the others of the branch is not looked at: one that
 //!   closes a cycle is set aside and reported by the branch, as a peer's is.
+//!   How its author wrote it, its source map, goes in beside it where it says so
+//!   of that body.
 //! - A declaration of an attribute, its revocation and the mark of a command go
 //!   in where they read as one, and so does what the author of a definition said
 //!   of it, such as its name: no reader trusts it for more.
@@ -35,12 +37,14 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
+use std::slice;
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::{
     CLAIM_VALUE, CorpusNode, META, is_attribute_storage, is_reserved, is_rule_storage,
+    is_source_storage,
 };
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Fact, Importer, Instruction, Update as _,
@@ -55,11 +59,13 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::attribute::declaration::{revocation, revoked_attr};
 use dialog_query::attribute::{Declaration, DeclarationError};
+use dialog_query::rule::source::{body_variables, mapped};
 use dialog_search_tree::nodes;
 use futures_util::{StreamExt as _, stream};
 
 use crate::placement::{declaration, layer_type_attr};
 use crate::rules::error::install;
+use crate::rules::source::read_against;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
 use dialog_query::rule::statement::index_attrs;
@@ -234,6 +240,11 @@ impl Sorted {
             self.take(fact);
         } else if is_rule_storage(the) {
             self.rules.entry(fact.of.clone()).or_default().push(fact);
+        } else if is_source_storage(the) {
+            match mapped(&fact.of) {
+                Some(rule) => self.rules.entry(rule).or_default().push(fact),
+                None => self.withhold(fact),
+            }
         } else if is_attribute_storage(the) {
             (self.attributes.entry(fact.of.clone()).or_default()).push(fact);
         } else if the.starts_with(META) {
@@ -258,6 +269,8 @@ impl Sorted {
     /// Install the rule stored under `rule` as `facts`, or say why not.
     fn install(&mut self, rule: Entity, facts: Vec<Fact>, cache: &RuleCache) {
         let source = source_attr();
+        let is_map = |fact: &Fact| is_source_storage(fact.the.as_str());
+        let (maps, facts): (Vec<_>, Vec<_>) = facts.into_iter().partition(is_map);
         let (mut bodies, said): (Vec<_>, Vec<_>) =
             facts.into_iter().partition(|fact| fact.the == source);
         // As a branch reads an entity holding several, the least that is a
@@ -271,7 +284,7 @@ impl Sorted {
                 continue;
             }
             match install(&rule, &body.is, cache) {
-                Ok(changes) => installed = Some(changes),
+                Ok(changes) => installed = Some((changes, body.is)),
                 // A body of 0.5 is left out here (`RuleError::Older`). What
                 // rewrites one belongs in this place: it would give the rule
                 // under the entity it has now, installed as any other, and
@@ -279,7 +292,7 @@ impl Sorted {
                 Err(reason) => refused.push((body, reason)),
             }
         }
-        let Some(mut installed) = installed else {
+        let Some((mut installed, body)) = installed else {
             let nearness = |reason: &CommitError| match reason {
                 CommitError::InvalidRule { reason, .. } => reason.nearness(),
                 _ => u8::MAX,
@@ -292,8 +305,8 @@ impl Sorted {
                         reason: Box::new(reason),
                     });
                 }
-                // What a rule is found by, and no rule.
-                None => said.into_iter().for_each(|fact| self.withhold(fact)),
+                // What a rule is found by, or was written as, and no rule.
+                None => (said.into_iter().chain(maps)).for_each(|fact| self.withhold(fact)),
             }
             return;
         };
@@ -313,6 +326,13 @@ impl Sorted {
             }
         }
         self.taken.merge(installed);
+        let variables = body_variables(&body).unwrap_or_default();
+        for map in maps {
+            match read_against(&map.is, Some(slice::from_ref(&variables))) {
+                Ok(_) => self.take(map),
+                Err(_) => self.withhold(map),
+            }
+        }
     }
 
     /// Declare the attribute stored on `attribute` as `facts`, or say why not.

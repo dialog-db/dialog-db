@@ -52,6 +52,7 @@ use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_la
 use dialog_query::attribute::Attribution;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
+use dialog_query::rule::source::Mapped;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
     Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
@@ -598,6 +599,12 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
     staged(transaction, analyzer.owed(), checked, env).await
 }
 
+/// How `checked` says `rule`, whose body is `stored`, was written.
+fn mapped(checked: &Checked, rule: Entity, stored: &Value) -> Option<Mapped> {
+    let map = checked.sources.as_ref()?.map(&rule, stored)?;
+    Some(Mapped { rule, map })
+}
+
 /// [`stage`], of a document known to be current.
 async fn staged<T: Stage + Read<E>, E: Reader>(
     mut transaction: T,
@@ -737,14 +744,20 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(made(Installation::Deduction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert(rule.rule.clone()),
+                    false => match mapped(checked, rule.this(), &rule.rule.stored()) {
+                        Some(map) => transaction.assert(rule.rule.clone()).assert(map),
+                        None => transaction.assert(rule.rule.clone()),
+                    },
                 }
             }
             Step::Induce(rule) => {
                 did.push(made(Installation::Induction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert(rule.rule.clone()),
+                    false => match mapped(checked, rule.this(), &rule.rule.stored()) {
+                        Some(map) => transaction.assert(rule.rule.clone()).assert(map),
+                        None => transaction.assert(rule.rule.clone()),
+                    },
                 }
             }
             Step::Syntax(rule) => {
@@ -785,6 +798,9 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     did.push(made(Installation::Deduction, rule.this()));
                     if !stored_already(&rule.this()) {
                         transaction = transaction.assert(rule.rule.clone());
+                        if let Some(map) = mapped(checked, rule.this(), &rule.rule.stored()) {
+                            transaction = transaction.assert(map);
+                        }
                     }
                 }
                 transaction

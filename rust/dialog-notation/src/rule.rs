@@ -232,6 +232,7 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     }
     let mut forms = Vec::new();
     let mut trees = Vec::new();
+    let mut texts = BTreeMap::new();
     for (at, (tree, rules)) in std::mem::take(&mut parsed.trees)
         .into_iter()
         .zip(rules)
@@ -240,6 +241,8 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
         if rules.is_empty() {
             forms.push((at, Vec::new()));
             trees.push(tree);
+        } else {
+            texts.insert(at, tree);
         }
         for rule in rules {
             forms.push((at, rule.from));
@@ -249,7 +252,11 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     parsed.trees = trees;
     let read = parsed.written.of_rules(&forms);
     let written = std::mem::replace(&mut parsed.written, read);
-    Taken { forms, written }
+    Taken {
+        forms,
+        texts,
+        written,
+    }
 }
 
 /// What [`take`] did to the forms of a text.
@@ -259,6 +266,8 @@ pub(crate) struct Taken {
     /// part of it is now and was written: nothing for one that stands as it is.
     /// Empty where every form does.
     forms: Vec<(usize, Vec<(Path, Path)>)>,
+    /// Each form that was changed, as the text has it, by its place there.
+    texts: BTreeMap<usize, Syntax>,
     /// What the text's own trees left out of it.
     written: Written,
 }
@@ -272,6 +281,12 @@ impl Taken {
     /// The place in the text of the form that the one at `at` came of.
     pub(crate) fn form(&self, at: usize) -> usize {
         self.forms.get(at).map_or(at, |(from, _)| *from)
+    }
+
+    /// The form at `at` of the text, where it was changed.
+    #[cfg(feature = "repository")]
+    pub(crate) fn text(&self, at: usize) -> Option<&Syntax> {
+        self.texts.get(&at)
     }
 
     /// The way in the text to the part that `path` is the way to in the forms.

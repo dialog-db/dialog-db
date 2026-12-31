@@ -3,9 +3,10 @@
 //! stands whole. A text applied again saves nothing (`syntax_rules_synced.rs`).
 
 use anyhow::{Context as _, Result, bail};
-use dialog_corpus::{Entity, Selector};
+use dialog_corpus::{Entity, Fact, Selector};
 use dialog_notation::apply::Writer;
 use dialog_notation::{Analyzer, Step, check, compiler};
+use dialog_query::rule::source::names_attr;
 use dialog_repository::{Download, PullEnv};
 use futures_util::TryStreamExt as _;
 
@@ -48,8 +49,10 @@ const DEFINITIONS: [(&str, &str, &str); 3] = [
 async fn stored<E: Writer>(notebook: &Notebook<E>, of: &Entity) -> Result<usize> {
     let selector = Selector::new().of(of.clone());
     let claims = notebook.branch.claims().select(selector);
-    let found = claims.perform(&notebook.operator).await?;
-    Ok(found.try_collect::<Vec<_>>().await?.len())
+    let found = claims.to_owned().perform(&notebook.operator).await?;
+    // How it was written is taken with it, and a rule built in Rust has none.
+    let found: Vec<Fact> = found.try_collect().await?;
+    Ok(found.iter().filter(|fact| fact.the != names_attr()).count())
 }
 
 async fn pull<E: Writer + PullEnv>(into: &Notebook<E>, from: &Notebook<E>) -> Result<()> {

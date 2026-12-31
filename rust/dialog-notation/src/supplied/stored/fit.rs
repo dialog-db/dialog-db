@@ -566,7 +566,13 @@ fn like(given: &Syntax, pattern: &Syntax, kind: Option<&Type>) -> Syntax {
         (Syntax::Map(entries), Syntax::Map(asked)) if !crate::select::is_set(given) => Syntax::Map(
             (entries.iter())
                 .map(|(key, value)| {
-                    let Some((_, asked)) = asked.iter().find(|(other, _)| other == key) else {
+                    // The one entry of `{?key ?value}` is of any key.
+                    let any = match asked.as_slice() {
+                        [only @ (Syntax::Variable(_), _)] if entries.len() == 1 => Some(only),
+                        _ => None,
+                    };
+                    let same = asked.iter().find(|(other, _)| other == key);
+                    let Some((_, asked)) = same.or(any) else {
                         return (key.clone(), value.clone());
                     };
                     let kind = match (kind, member(key)) {
@@ -670,6 +676,125 @@ pub(super) fn ways(
         }
     }
     Ok(all.ways)
+}
+
+/// The place of a part that no other says as it was written.
+pub(super) const NOWHERE: usize = usize::MAX;
+
+/// Where each of `parts`, a rule as it was written, stands among the
+/// [`parts`](Rule::parts) of `rule`, and what each variable shown there is
+/// called in `parts`. [`NOWHERE`] for a part that is stored as another than it
+/// says, so that none is like it; `None` where the others are not each one,
+/// or where there is such a part and none is let be, as `skips` says.
+pub(super) fn aligned(
+    rule: &Rule,
+    parts: &[Syntax],
+    claims: &Claims,
+    skips: bool,
+) -> Option<(Vec<usize>, BTreeMap<String, String>)> {
+    let members = rule.parts();
+    let may = |part: &Syntax| {
+        let mut may = Vec::new();
+        for (at, member) in members.iter().enumerate() {
+            for tree in member.spelled(part, claims) {
+                let tree = kept(&tree.structured(), true);
+                if matches_in(&tree, part, Bindings::new(), Order::Written).is_some()
+                    && !hides(part, &tree)
+                {
+                    may.push((at, tree));
+                }
+            }
+        }
+        may
+    };
+    let may: Vec<Vec<(usize, Syntax)>> = parts.iter().map(may).collect();
+    if !skips && may.iter().any(Vec::is_empty) {
+        return None;
+    }
+    // Every part that may stand somewhere does, or else as many as come to.
+    let all = |skips| {
+        let mut places = Vec::new();
+        let held = placed(parts, &may, &mut places, Bindings::new(), skips)?;
+        Some((places, held))
+    };
+    let (places, held) = all(false).or_else(|| skips.then(|| all(true))?)?;
+    let mut names = BTreeMap::new();
+    for (written, binding) in held {
+        if let Binding::One(tree) = binding
+            && let Syntax::Variable(shown) = &*tree
+        {
+            // One stored under two names, tied by an `=`, is called the first.
+            names.entry(shown.clone()).or_insert(written);
+        }
+    }
+    Some((places, names))
+}
+
+/// Gives each of `parts` one of the places it `may` have, none twice, after
+/// those in `places`; what the variables take then. One that fits in none is
+/// [`NOWHERE`] where it `skips`, or where it may have none.
+fn placed(
+    parts: &[Syntax],
+    may: &[Vec<(usize, Syntax)>],
+    places: &mut Vec<usize>,
+    held: Bindings<'static>,
+    skips: bool,
+) -> Option<Bindings<'static>> {
+    let Some(part) = parts.get(places.len()) else {
+        return Some(held);
+    };
+    for (at, tree) in &may[places.len()] {
+        if !burn(1) {
+            return None;
+        }
+        if places.contains(at) {
+            continue;
+        }
+        let Some(more) = matches_in(tree, part, held.clone(), Order::Written) else {
+            continue;
+        };
+        // A variable was written, and stands for one or for nothing read.
+        let names = |binding: &Binding| match binding {
+            Binding::One(tree) => matches!(**tree, Syntax::Variable(_) | Syntax::Blank),
+            _ => false,
+        };
+        if !more.values().all(names) {
+            continue;
+        }
+        places.push(*at);
+        if let Some(held) = placed(parts, may, places, owned(more), skips) {
+            return Some(held);
+        }
+        places.pop();
+    }
+    if skips || may[places.len()].is_empty() {
+        places.push(NOWHERE);
+        if let Some(held) = placed(parts, may, places, held, skips) {
+            return Some(held);
+        }
+        places.pop();
+    }
+    None
+}
+
+/// Whether `pattern` has a `_` where `tree` says something.
+fn hides(pattern: &Syntax, tree: &Syntax) -> bool {
+    match (pattern, tree) {
+        (Syntax::Blank, tree) => *tree != Syntax::Blank,
+        (Syntax::Application(operator, operand), Syntax::Application(of, held)) => {
+            hides(operator, of)
+                || (operand.items.iter().zip(&held.items)).any(|(asked, held)| hides(asked, held))
+        }
+        (Syntax::Tuple(asked), Syntax::Tuple(held)) => asked
+            .iter()
+            .zip(held)
+            .any(|(asked, held)| hides(asked, held)),
+        (Syntax::Map(asked), Syntax::Map(held)) => asked.iter().any(|(key, asked)| {
+            let held = held.iter().find(|(other, _)| other == key);
+            held.is_some_and(|(_, held)| hides(asked, held))
+        }),
+        _ => false,
+    }
 }
 
 impl Fitting<'_> {
@@ -963,7 +1088,7 @@ impl Fitting<'_> {
 impl Rule {
     /// The parts of a rule, which stand in any order: what it deduces first, or
     /// what fires it first and what it writes last.
-    fn parts(&self) -> Vec<Member> {
+    pub(super) fn parts(&self) -> Vec<Member> {
         let said = |word, facts: &[Member]| {
             let said = |fact: &Member| Member {
                 word: Some(word),

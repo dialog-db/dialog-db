@@ -58,6 +58,7 @@ use dialog_corpus::{Entity, Fact as Stored, Relation, Selector, Value};
 use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
+use dialog_query::rule::source::{SourceMap, mapped, maps_at, names_attr};
 use dialog_query::rule::statement::{finding_attrs, source_attr};
 use dialog_query::supplied::{Facts, Output, Selected, SyntaxStored};
 use dialog_query::{DeductiveRule, InductiveRule};
@@ -86,7 +87,14 @@ use crate::{Error, data, primitive};
 
 mod fit;
 mod kept;
+pub(crate) mod written;
 use fit::{Member, Rule, Said, Written, ways};
+use written::with_ties;
+
+/// How many forms that source maps give are tried for one rule. Each is
+/// compiled, to tell whether it is that rule, and a peer may write any number
+/// of maps that give another.
+const FORMS_TRIED: usize = 16;
 
 /// `syntax-stored`: the definitions stored, read through the query.
 #[derive(Debug)]
@@ -101,8 +109,20 @@ impl SyntaxStored for Definitions {
     ) -> Selected<'s> {
         Box::pin(async move {
             let wanted = like.map(Wanted::read).transpose()?;
-            let known = || async { facts.select(claims()?).await };
-            let (bodies, claims) = match of {
+            // How each rule was written is asked for beside the claims, which
+            // are waited for anyway. A rule is shown without it: where a map
+            // cannot be read, as offline where it was never fetched, the rule
+            // is given in its stored names.
+            let known = || async {
+                let maps = Selector::new().the(names_attr());
+                let maps = facts.select(match of {
+                    Some(of) => maps.of(maps_at(of)),
+                    None => maps,
+                });
+                let maps = async { Ok(maps.await.unwrap_or_default()) };
+                try_join(facts.select(claims()?), maps).await
+            };
+            let (bodies, (claims, maps)) = match of {
                 None => try_join(in_force(None, facts), known()).await?,
                 Some(of) if claimed::is_claim(of) => (Vec::new(), known().await?),
                 Some(of) => {
@@ -114,8 +134,9 @@ impl SyntaxStored for Definitions {
                     (bodies, known().await?)
                 }
             };
-            let claims =
-                (Claims::of(claims)).map_err(|error| EvaluationError::Store(error.to_string()))?;
+            let claims = (Claims::of(claims))
+                .map_err(|error| EvaluationError::Store(error.to_string()))?
+                .with_maps(maps);
             let mut rows = Vec::new();
             let mut read = BTreeSet::new();
             for body in bodies {
@@ -263,6 +284,7 @@ fn unsaved(stored: Option<Syntax>) -> Syntax {
 }
 
 /// The claims a branch stores.
+#[derive(Clone, Debug)]
 struct Claims {
     /// What each name means by them.
     analyzer: Analyzer,
@@ -274,6 +296,8 @@ struct Claims {
     lines: Vec<Syntax>,
     /// What reads as no claim, by its entity, as a refusal.
     others: BTreeMap<Entity, Syntax>,
+    /// How the authors of each rule wrote it, by its entity.
+    maps: BTreeMap<Entity, Vec<SourceMap>>,
 }
 
 impl Claims {
@@ -318,6 +342,7 @@ impl Claims {
             analyzer.relations_mut().supply(name, claims);
         }
         Ok(Claims {
+            maps: BTreeMap::new(),
             analyzer,
             names,
             lines: stored.values().filter_map(line).collect(),
@@ -326,6 +351,34 @@ impl Claims {
                 .map(|((_, this), claim)| (this, claim))
                 .collect(),
         })
+    }
+
+    /// The claims `analyzer` knows, for what a form of its own means.
+    fn known(analyzer: Analyzer) -> Claims {
+        Claims {
+            analyzer,
+            names: BTreeMap::new(),
+            stored: Vec::new(),
+            lines: Vec::new(),
+            others: BTreeMap::new(),
+            maps: BTreeMap::new(),
+        }
+    }
+
+    /// These, with the source maps that `facts` are. One that does not read is
+    /// passed over here, and the branch reports it.
+    fn with_maps(mut self, mut facts: Vec<Stored>) -> Claims {
+        // Of two, the one whose bytes sort first, on every replica.
+        facts.sort_by(|one, other| match (&one.is, &other.is) {
+            (Value::Bytes(one), Value::Bytes(other)) => one.cmp(other),
+            _ => std::cmp::Ordering::Equal,
+        });
+        for fact in facts {
+            if let (Some(rule), Ok(map)) = (mapped(&fact.of), SourceMap::decode(&fact.is)) {
+                self.maps.entry(rule).or_default().push(map);
+            }
+        }
+        self
     }
 
     /// Each claim as a document writes it, by each name it has. One that does
@@ -395,9 +448,27 @@ impl Claims {
     /// spelling: the first that is saved as the same, one an author writes
     /// before a primitive one.
     fn form(&self, of: &Entity, spelled: &[Definition]) -> Syntax {
-        let written = (spelled.iter())
+        let rules: Vec<Rule> = (spelled.iter())
             .flat_map(|shown| [(shown, Types::Claimed), (shown, Types::Written)])
-            .filter_map(|(shown, types)| self.rule(shown, types).form());
+            .map(|(shown, types)| self.rule(shown, types))
+            .collect();
+        let mut tried = BTreeSet::new();
+        let maps = || self.maps.get(of).into_iter().flatten();
+        // A map that says more than the form can hold is read for the rest of it
+        // after every other, so that no peer's comes before the author's own.
+        let mapped = ([true, false].into_iter())
+            .flat_map(|whole| rules.iter().map(move |rule| (whole, rule)))
+            .flat_map(|(whole, rule)| maps().map(move |map| (whole, rule, map)))
+            .filter_map(|(whole, rule, map)| match (whole, map.ties()) {
+                (true, []) => self.as_written(rule, map),
+                (true, ties) => with_ties(&self.as_written(rule, map)?, ties),
+                (false, []) => None,
+                (false, _) => self.as_written(rule, map),
+            })
+            // Two spellings of the rule often come to one form.
+            .filter(|form| tried.insert(form.to_string()))
+            .take(FORMS_TRIED);
+        let written = mapped.chain(rules.iter().filter_map(Rule::form));
         let viewed = |form: Syntax| [html::view(&form), Some(form)];
         (written.chain(spelled.iter().map(Definition::form)))
             .flat_map(viewed)

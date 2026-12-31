@@ -1205,6 +1205,8 @@ fn views(count: usize) -> String {
 /// about to write beside another read, and waits for one trip more where its
 /// own record then makes a node too full: over three layers that is so at 8, 9
 /// and 18 views of 2 to 20, and else it is 7 or 8.
+/// Over one layer it is 4 for up to 6 views and 5 for 8 to 20: 8 waited for 4
+/// while no rule had a source map, and 10 for 5 then too.
 #[tokio::test(start_paused = true)]
 async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -1216,7 +1218,7 @@ async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
         (1, 3, Before::Nothing, 6, 8),
         (1, 3, Before::Evaluated, 6, 8),
         (1, 3, Before::Again, 0, 0),
-        (8, 1, Before::Nothing, 4, 6),
+        (8, 1, Before::Nothing, 5, 6),
         (8, 1, Before::Evaluated, 3, 6),
         (8, 1, Before::Again, 0, 1),
         (8, 3, Before::Nothing, 9, 9),
