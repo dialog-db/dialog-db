@@ -104,9 +104,10 @@ async fn it_keeps_a_rule_that_passes_a_value_along() -> Result<()> {
 
 /// One that counts up from the one value it reads decides on none, so the three
 /// answer: `a:2` is passed the 7 of `a:3` and counts it to an 8, which `a:1` is
-/// passed beside the 7 of `a:2`. Both come of the same facts, so the greater is
-/// its value, and it counts from the 7. That nothing counts for ever is up to
-/// the facts: one that does is left out (`inherited`).
+/// passed beside the 7 of `a:2`. Both come of the same facts, so its value is
+/// that of the rule saved later, or, of two saved together, of the one whose
+/// entity sorts later (#2424). That nothing counts for ever is up to the facts:
+/// one that does is left out (`inherited`).
 #[dialog_common::test]
 async fn it_counts_up_from_a_value_passed_along() -> Result<()> {
     let counts =
@@ -114,8 +115,10 @@ async fn it_counts_up_from_a_value_passed_along() -> Result<()> {
     let rules = [counts, PASSING[1], PASSING[2]];
     for order in ORDERS {
         for whole in [true, false] {
+            let at = |rule| order.iter().position(|at| *at == rule);
+            let passed = if whole || at(1) > at(2) { 8 } else { 7 };
             for (relation, values) in [
-                (":m/b", &[("a:1", 8), ("a:2", 7), ("a:3", 7)][..]),
+                (":m/b", &[("a:1", passed), ("a:2", 7), ("a:3", 7)][..]),
                 (":k/a", &[("a:1", 8), ("a:2", 8)]),
             ] {
                 let (aside, rows) = saved(order.map(|at| rules[at]), whole, relation).await?;

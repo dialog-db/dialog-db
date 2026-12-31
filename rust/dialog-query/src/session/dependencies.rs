@@ -1028,7 +1028,7 @@ struct Testing {
     /// ([`Polarity::Opaque`]).
     opaque: bool,
     /// A read of it does where a rule of the cycle makes another value of
-    /// what it reads ([`Polarity::Passing`]).
+    /// what it reads ([`Polarity::Passing`]), or a deeper one ([`judged`]).
     passes: bool,
     /// It makes another value of something it reads ([`makes_another`]).
     makes: bool,
@@ -1059,6 +1059,12 @@ impl Testing {
         if let Premise::Assert(Proposition::Attribute(read)) = premise {
             self.opaque |= read.unrewritten_collection_read().is_some();
             self.passes |= read.cardinality() == Cardinality::One && !tests;
+        }
+        // The same read as a stored rule holds it ([`judged`]).
+        if let Premise::Assert(Proposition::Concept(query)) = premise {
+            let read = query.predicate.attribute_field();
+            self.passes |=
+                !tests && read.is_some_and(|(_, field)| field.cardinality() == Cardinality::One);
         }
     }
 }

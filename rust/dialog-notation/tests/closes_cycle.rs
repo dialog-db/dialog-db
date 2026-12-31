@@ -171,38 +171,31 @@ async fn answering(claim: &str, rules: &str, asked: &str) -> Result<usize> {
     Ok(rows.len())
 }
 
-/// The first cure the error names, for a value computed on the way: read and
-/// concluded as several values, the depth of every node answers, and is its own.
+/// A value computed on the way, the depth of a node from that of the one above
+/// it: a rule passes on what it reads, so every node answers its own, whether
+/// its depth is held as one value or as several.
 #[dialog_common::test]
-async fn it_answers_a_depth_held_as_several_values_as_the_error_says() -> Result<()> {
+async fn it_answers_a_depth_computed_on_the_way() -> Result<()> {
     let claim = "(concept :t/depth :the app.t/depth :as natural)";
-    let rules = |depth: &str| {
-        format!(
+    for depth in [":t/depth", ":t/depth*"] {
+        let rules = format!(
             "(rule (deduce (?t {depth} 0)) (?t :t/top true))\n\
              (rule (deduce (?t {depth} ?d)) (?t :t/up ?u) (?u {depth} ?p) \
              ({{:of ?p :with 1}} math-sum ?d))"
-        )
-    };
-    let refused = told(claim, &rules(":t/depth")).await?;
-    let cure = "Write `*` after the name of app.t/depth wherever it is read or concluded";
-    assert!(refused.contains(cure), "{refused}");
-
-    let rules = rules(":t/depth*");
-    let all = answering(claim, &rules, "(select (?t :t/depth* ?d))").await?;
-    assert_eq!(all, 4);
-    for depth in 0..4 {
-        let asked = format!(
-            "(select (t:{} :t/depth* {depth}) (t:1 :t/top ?v))",
-            depth + 1
         );
-        assert_eq!(answering(claim, &rules, &asked).await?, 1, "{asked}");
+        let all = format!("(select (?t {depth} ?d))");
+        assert_eq!(answering(claim, &rules, &all).await?, 4, "{depth}");
+        for at in 0..4 {
+            let asked = format!("(select (t:{} {depth} {at}) (t:1 :t/top ?v))", at + 1);
+            assert_eq!(answering(claim, &rules, &asked).await?, 1, "{asked}");
+        }
     }
     Ok(())
 }
 
-/// The second, for a value only handed on: read into a variable and
-/// concluded, the flag of the top reaches every node beneath it. The first
-/// cure does as well.
+/// The cure the error names for a value only handed on: read into a variable
+/// and concluded, the flag of the top reaches every node beneath it. `*` does
+/// as well.
 #[dialog_common::test]
 async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
     let claim = "(concept :t/hidden :the app.t/hidden :as boolean)";

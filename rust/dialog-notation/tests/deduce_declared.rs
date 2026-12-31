@@ -114,7 +114,7 @@ async fn it_takes_the_concept_the_refusal_names() -> Result<()> {
 async fn it_keeps_a_rule_stored_of_a_relation_nothing_declares() -> Result<()> {
     // The rule `(rule (deduce (?p :t.zork/zork ?n)) (?p :t/name ?n))` was
     // stored as while it was taken.
-    const STORED: &str = "rule:CxBfZG";
+    const STORED: &str = "deduce:1:6WkiAA";
     let core = "(deduce {:when #{(?p :t/name ?n)}
                          :assert #{(_ claim-one {:the :t.zork/zork :of ?p :is ?n})}})";
     let mut notebook = Notebook::open().await?;
@@ -217,7 +217,7 @@ fn it_stores_a_view_named_in_full_as_it_did() -> Result<()> {
     assert_eq!(
         stored,
         [(
-            "rule:HDA9CqCeiWDxMNuZBTvaXdnbzkUJRHYJ48ueZJrMqJ6b".to_string(),
+            "deduce:1:GL3BGWyJZavbZ6eiMADHeAJd7cyM3DKUCsxow9dYj3Z8".to_string(),
             "t.zork/page".to_string()
         )]
     );

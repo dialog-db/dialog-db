@@ -782,11 +782,10 @@ pub(crate) fn stored_form(of: &Entity, body: &Value) -> Result<Syntax, Error> {
         if let (Some("when" | "assert" | "retract"), Syntax::Map(members)) = (member(key), held) {
             for (_, form) in members {
                 *form = match wrapped(form, "unless") {
-                    // Several that must not hold together, which a document
-                    // writes one after another.
+                    // Several that must not hold together.
                     Some(Syntax::Map(facts)) => {
                         let facts = facts.iter().map(|(_, fact)| bare_word(fact));
-                        apply("unless", facts.collect())
+                        apply("unless", vec![crate::phase::set(facts.collect())])
                     }
                     Some(absent) => apply("unless", vec![bare_word(absent)]),
                     None => bare_word(form),

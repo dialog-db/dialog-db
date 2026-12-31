@@ -66,7 +66,7 @@ use futures_util::future::try_join_all;
 use futures_util::{Stream as _, TryStreamExt as _};
 
 use crate::attribute::LayersRead;
-use crate::attribute::{Cardinality, Relation};
+use crate::attribute::{Cardinality, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::concept::query::fixpoint::bind_changed;
@@ -705,9 +705,15 @@ where
         local_heads(body.premises(), &changes, &mut heads);
         return Ok(Some(heads.into_union()));
     }
-    Ok(body_heads(body, &derived, &changes, &affected, &states)
-        .await?
-        .map(Heads::into_union))
+    let heads = body_heads(
+        body,
+        &derived,
+        &changes,
+        &affected,
+        &readings.stored,
+        &states,
+    );
+    Ok(heads.await?.map(Heads::into_union))
 }
 
 /// What evaluating one premise reads, through every rule it reaches.
@@ -923,6 +929,9 @@ struct Readings {
     rules: HashMap<TargetKey, (Vec<Reading>, bool)>,
     /// The concepts, each after every concept its rules apply.
     order: Vec<TargetKey>,
+    /// Those that read what is stored of an entity and nothing else
+    /// ([`is_stored`]).
+    stored: HashSet<TargetKey>,
 }
 
 impl Readings {
@@ -940,6 +949,7 @@ impl Readings {
     {
         let mut rules_of: HashMap<TargetKey, (Vec<Reading>, bool)> = HashMap::new();
         let mut targets_of: HashMap<TargetKey, HashSet<TargetKey>> = HashMap::new();
+        let mut stored = HashSet::new();
         let mut queue = roots;
         while let Some(target) = queue.pop() {
             let key = target.key();
@@ -954,6 +964,7 @@ impl Readings {
                 return Ok(None);
             }
             let bodies: Vec<DeductiveRule> = bundle.rules().cloned().collect();
+            let implicit = bundle.installed().is_empty();
             let mut rules = Vec::with_capacity(bodies.len());
             let mut targets = HashSet::new();
             for rule in bodies {
@@ -981,6 +992,9 @@ impl Readings {
             // is read by no body.
             let derived = rules.len() > 1 || rules.iter().any(|(_, reads)| !reads.is_empty());
             let keeps_one = asked != Some(&key) && (picks || (one_valued && derived));
+            if implicit && !picks && !derived && rules.iter().all(|(rule, _)| is_stored(rule)) {
+                stored.insert(key.clone());
+            }
             targets_of.insert(key.clone(), targets);
             rules_of.insert(key, (rules, keeps_one));
         }
@@ -1003,6 +1017,7 @@ impl Readings {
         Ok(Some(Self {
             rules: rules_of,
             order,
+            stored,
         }))
     }
 
@@ -1113,7 +1128,7 @@ impl Readings {
                     continue;
                 }
                 let body = Body::of(rule);
-                match body_heads(body, derived, changes, &affected, states).await? {
+                match body_heads(body, derived, changes, &affected, &self.stored, states).await? {
                     Some(found) => {
                         heads.before.extend(found.before);
                         heads.after.extend(found.after);
@@ -1415,12 +1430,15 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
 /// per premise, bind what the change can match and join the remaining
 /// premises sideways, on the side the derivation through that premise
 /// holds. Concept premises bind their `this` slot from the target's
-/// already-computed affected heads, side by side.
+/// already-computed affected heads, side by side; one over a concept of
+/// `stored` that an entity has many rows of binds the changed facts
+/// themselves, as the attribute premises it stands for would.
 async fn body_heads<'a, Env, Before>(
     body: Body<'_>,
     derived: &[DerivedRead],
     changes: &[Change<'_>],
     affected: &HashMap<TargetKey, Heads>,
+    stored: &HashSet<TargetKey>,
     states: &States<'a, Env, Before>,
 ) -> Result<Option<Heads>, EvaluationError>
 where
@@ -1490,7 +1508,12 @@ where
         // `this` slot, joins sideways to candidate heads, on the
         // side the target's derivation is on.
         if let Some((query, negated)) = concept_premise(premise) {
-            let Some(target_heads) = affected.get(&Target::of(query).key()) else {
+            let target = Target::of(query).key();
+            if !negated && !query.widens() && holds_many(query) && stored.contains(&target) {
+                bind_stored(query, body.head(), changes, &mut heads, &mut joins);
+                continue;
+            }
+            let Some(target_heads) = affected.get(&target) else {
                 return Ok(None);
             };
             let Some(this) = query.terms.get("this") else {
@@ -1563,6 +1586,76 @@ where
         heads.after.extend(found.after);
         heads
     }))
+}
+
+/// Whether `rule`, a concept's own, reads the facts stored of an entity and
+/// nothing else, each of its fields where the entity has it.
+fn is_stored(rule: &DeductiveRule) -> bool {
+    rule.reduce().is_empty()
+        && rule.analysis().premises().all(|premise| match premise {
+            Premise::Assert(Proposition::Attribute(_)) => true,
+            premise => read_slot(premise).is_none() && matches!(premise, Premise::Assert(_)),
+        })
+}
+
+/// Whether an entity may have many rows of `query`: the entity alone then says
+/// little of which one a change is to.
+fn holds_many(query: &ConceptQuery) -> bool {
+    let mut fields = query.predicate.with().iter();
+    fields.any(|(_, field)| {
+        matches!(field.the(), The::Collection { .. }) || field.cardinality() == Cardinality::Many
+    })
+}
+
+/// What each of `changes` reaches through `query`, a read of facts stored of
+/// one entity: the fact bound to the field it is of, so that the entry of a
+/// list that changed is joined for what it holds and not for the list, whose
+/// every row reads it.
+fn bind_stored(
+    query: &ConceptQuery,
+    head: &str,
+    changes: &[Change<'_>],
+    heads: &mut Heads,
+    joins: &mut Vec<Join>,
+) {
+    let of = query.terms.get("this");
+    for change in changes {
+        let fact = change.fact;
+        let attribute = Value::from(Relation::from(fact.the.clone()));
+        for (name, field) in query.predicate.with().iter() {
+            let the = field.the();
+            if !reads_relation(&the.term(name), &attribute) {
+                continue;
+            }
+            // As of an attribute premise that reads one value of a cell of
+            // the head's own.
+            let own = of.and_then(Term::name) == Some(head);
+            if own && field.cardinality() == Cardinality::One {
+                heads.before.insert(fact.of.clone());
+                heads.after.insert(fact.of.clone());
+                continue;
+            }
+            let mut matched = Match::new();
+            let mut scope = Environment::new();
+            let key = matches!(the, The::Collection { .. })
+                .then(|| query.terms.get(&The::key_operand(name)))
+                .flatten()
+                .map(|key| (key, Value::String(fact.the.name().to_string())));
+            let bound = [
+                of.map(|of| (of, Value::Entity(fact.of.clone()))),
+                key,
+                (query.terms.get(name)).map(|is| (is, fact.is.clone())),
+            ];
+            let mut bound = bound.into_iter().flatten();
+            if bound.all(|(term, value)| bind_changed(&mut matched, &mut scope, term, value)) {
+                joins.push(Join {
+                    side: change.exists.derivation(false),
+                    matched,
+                    scope,
+                });
+            }
+        }
+    }
 }
 
 /// The read of its relation's attribute concept an attribute premise

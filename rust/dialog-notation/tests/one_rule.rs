@@ -723,19 +723,24 @@ fn it_stores_several_facts_as_one_rule_in_every_spelling() -> Result<()> {
 fn it_stores_a_rule_that_writes_several_facts_as_it_did() -> Result<()> {
     let claims = "(concept :c/more :the xyz.c/more :as any)
                   (concept :c/flag :the xyz.c/flag :as boolean)";
+    let mut moved = Vec::new();
     for (writes, stored) in [
         (
             "(assert (?t :c/n ?n)) (retract (?t :c/flag true))",
-            "rule:F6rNHqE2mH8UhvSvG1bpqr7F3uJMDnfHanmN3xjPVcvx",
+            "induce:1:Acfpoq5hPjwg4hqszMa6Qy6K4YxMLaYrxK8evhByKEtC",
         ),
         (
             "(assert (?t :c/n ?n)) (assert (?t :c/flag true))",
-            "rule:5TM4oVwa1DetuWP1HvzEpx63TNkSo7J7JaLonf9PpeKU",
+            "induce:1:9KaY6Sh8iMgT5o6CVFJQjskvb1gJ1UqfokRBPZfB3eWj",
         ),
     ] {
         let text = format!("{claims} (rule (?t :c/other ?n) (?t :c/more ?n) {writes})");
-        assert_eq!(rule(&text)?, stored, "{writes}");
+        let now = rule(&text)?;
+        if now != stored {
+            moved.push(format!("{writes} {now}"));
+        }
     }
+    assert!(moved.is_empty(), "{moved:#?}");
     Ok(())
 }
 

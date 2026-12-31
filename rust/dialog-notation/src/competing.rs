@@ -160,7 +160,15 @@ impl Stored {
                         alone: made.alone,
                     })
                 }
-                None => self.whole(made),
+                // A stored rule holds its premises in no order of its author's.
+                None => {
+                    let mut parts = made.parts.clone();
+                    parts.sort_by(|one, other| one.name.cmp(&other.name));
+                    self.whole(&Made {
+                        parts,
+                        alone: made.alone,
+                    })
+                }
             },
         }
     }

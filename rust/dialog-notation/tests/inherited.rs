@@ -183,7 +183,7 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
         let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
         let aside = usize::from(kind == "integer");
         match notebook.lands(step).await {
-            Ok(told) => assert!(aside == 1 && told.is_none(), "{step} is refused"),
+            Ok(told) => assert!(aside == 1 && told.is_some(), "{step} is refused"),
             Err(refused) => assert!(
                 aside == 0 && format!("{refused:#}").contains("deepens: "),
                 "{step}: {refused:#}"
