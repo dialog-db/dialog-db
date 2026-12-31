@@ -203,3 +203,41 @@ async fn zz_taken_rule() -> Result<()> {
     } } } }
     Ok(())
 }
+
+/// A fact a rule concludes, said and taken back, by layer.
+#[tokio::test]
+async fn zz_taken_layers() -> Result<()> {
+    use dialog_peer::helpers::test_repo; use dialog_repository::{LayerDeclaration, LayerType};
+    let up = || -> Result<Value> { Ok(Value::Entity("t:2".parse()?)) };
+    for fact in ["memory:", "memory:one", "session:"] { for order in ["+-", "-", "+ then -"] { for ruled in [true, false] {
+        let (session, peer) = test_session_with_peer().await;
+        let repo = test_repo(&session, &peer).await;
+        let mut branch = repo.branch("main").open().perform(&session).await?;
+        let mut first = Changes::new();
+        if ruled { serde_json::from_value::<DeduceDescriptor>(rule("d/p", vec![rel("g/up", "a", var("z")), rel("g/kind", "a", json!("open"))]))?.compile()?.assert(&mut first); }
+        LayerDeclaration::new("memory:one".parse()?, LayerType::Branch).assert(&mut first);
+        first.associate("g/up".parse()?, "t:0".parse()?, up()?, Cardinality::Many);
+        first.associate("g/kind".parse()?, "t:0".parse()?, Value::String("open".into()), Cardinality::Many);
+        branch.transaction().assert(first).commit().publish().perform(&session).await?;
+        branch.refresh(&session).await?;
+        let stack = branch.stack().perform(&session).await?;
+        let layer: dialog_corpus::Entity = fact.parse()?;
+        let steps: Vec<&str> = if order == "+ then -" { vec!["+", "-"] } else { vec![order] };
+        for step in steps {
+            let mut both = Changes::new();
+            for sign in step.chars() { let (the, of) = ("d/p".parse()?, "t:0".parse()?); if sign == '+' { both.associate(the, of, up()?, Cardinality::Many) } else { both.dissociate(the, of, up()?) } }
+            stack.transaction().assert(both.at(layer.clone())).commit().publish().perform(&session).await?;
+            branch.refresh(&session).await?;
+        }
+        let rows = || async { let mut terms = Parameters::new(); terms.insert("this".into(), Term::var("this")); terms.insert("v".into(), Term::var("v"));
+            let query = ConceptQuery { predicate: serde_json::from_value(json!({ "with": { "v": { "the": "d/p", "as": "entity:", "cardinality": "many" } } }))?, terms };
+            Ok::<_, anyhow::Error>(stack.query().select(query).perform(&session).try_vec().await?.len()) };
+        let while_ruled = rows().await?;
+        let mut end = Changes::new(); end.dissociate("g/kind".parse()?, "t:0".parse()?, Value::String("open".into()));
+        stack.transaction().assert(end.at("memory:".parse::<dialog_corpus::Entity>()?)).commit().publish().perform(&session).await?;
+        branch.refresh(&session).await?;
+        let after = rows().await?;
+        println!("ZQ rule {ruled}; {order} in {fact}: {while_ruled} rows, {after} once the rule's support is gone{}", if after > 0 { " <- LEFT" } else { "" });
+    } } }
+    Ok(())
+}
