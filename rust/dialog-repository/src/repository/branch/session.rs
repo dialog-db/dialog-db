@@ -5740,7 +5740,7 @@ impl<'a> QueryEnv<'a> {
         for (rules, stored) in try_join_all(each).await? {
             let records = stored
                 .iter()
-                .filter(|fact| matches!(fact.is, Value::Composite(_)));
+                .filter(|fact| matches!(&fact.is, Value::Composite(held) if held.is_map()));
             for record in records {
                 rows.extend(rules.iter().map(|rule| (rule.clone(), record.of.clone())));
             }

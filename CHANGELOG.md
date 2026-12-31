@@ -710,9 +710,9 @@ nothing in the record, since the rule finds no title. Nothing said so.
 What this changes for you:
 
 - Such an `assert` gets a warning, on its own or in a rule. It names what the
-  rule reads and shows the text that saves the fields instead, `(assert (task:1
-  :task/title "Milk" :task/done false))`. The record is stored as before, and
-  nothing is refused.
+  rule reads of the subject, and where these fields are all it asks for, shows
+  the text that saves them instead, `(assert (task:1 :task/title "Milk"
+  :task/done false))`. The record is stored as before, and nothing is refused.
 - A rule that the program never read, a peer's or an earlier session's, is found
   in the database when the record is stored. The warning is then among
   `Applied::diagnostics`, and names the attributes the rule reads, not the

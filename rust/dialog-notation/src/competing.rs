@@ -82,42 +82,55 @@ impl Stored {
         }
     }
 
-    /// Whether each field of the record it is, is one of `parts`.
-    fn held_by(&self, parts: &[Part]) -> bool {
-        self.entries().iter().all(|(key, _)| {
-            let mut labels = parts.iter().filter_map(|part| part.label.as_deref());
-            labels.any(|label| self::label(key) == Some(label))
+    /// The text that saves the fields of the record it is, each by the name
+    /// `made` reads it by, where the rule then finds the same record: it reads
+    /// each field of the record, and needs nothing that the record lacks.
+    fn instead(&self, made: &Made) -> Option<String> {
+        let saved = |part: &Part| {
+            let (_, is) = self
+                .entries()
+                .iter()
+                .find(|(key, _)| self::label(key) == part.label.as_deref())?;
+            Some(format!(":{} {is}", part.name))
+        };
+        let read = |key: &Syntax| {
+            let mut labels = made.parts.iter().map(|part| part.label.as_deref());
+            self::label(key).is_some_and(|key| labels.any(|label| label == Some(key)))
+        };
+        let found = made.alone
+            && !self.entries().is_empty()
+            && self.entries().iter().all(|(key, _)| read(key))
+            && made
+                .parts
+                .iter()
+                .all(|part| part.optional || (part.label.is_some() && saved(part).is_some()));
+        found.then(|| {
+            let fields: Vec<String> = made
+                .parts
+                .iter()
+                .filter(|part| part.label.is_some())
+                .filter_map(saved)
+                .collect();
+            format!("(assert ({} {}))", self.of, fields.join(" "))
         })
     }
 
-    /// What is said of it beside a rule that puts the record together out of
-    /// `parts`.
-    fn whole(&self, parts: &[Part]) -> String {
-        let Stored { name, fact, of, .. } = self;
-        let read: Vec<String> = parts
+    /// What is said of it beside a rule that puts the record together as `made`
+    /// says.
+    fn whole(&self, made: &Made) -> String {
+        let Stored { name, fact, .. } = self;
+        let read: Vec<String> = made
+            .parts
             .iter()
             .map(|part| match part.known {
                 true => format!("`:{}`", part.name),
                 false => format!("`{}`", part.name),
             })
             .collect();
-        let fields: Vec<String> = parts
-            .iter()
-            .filter_map(|part| {
-                let label = part.label.as_deref()?;
-                let (_, is) = self
-                    .entries()
-                    .iter()
-                    .find(|(key, _)| self::label(key) == Some(label))?;
-                Some(format!(":{} {is}", part.name))
-            })
-            .collect();
-        // No text says how to save what is known by its attribute alone, or a
-        // field the rule works out or gives itself.
-        let said = !fields.is_empty() && self.held_by(parts);
-        let instead = match said && parts.iter().all(|part| part.known) {
-            true => format!(": `(assert ({of} {}))`", fields.join(" ")),
-            false => ", each by its own name".to_string(),
+        let known = made.parts.iter().all(|part| part.known);
+        let instead = match self.instead(made).filter(|_| known) {
+            Some(text) => format!(": `{text}`"),
+            None => ", each by its own name, with all that the rule asks for".to_string(),
         };
         format!(
             "{fact} stores a whole `:{name}`, and a rule puts it together from {}. None of \
@@ -135,16 +148,19 @@ impl Stored {
         };
         match rule {
             Rival::Counts(fact) => self.beside(&said(fact, &self.name, named(&self.the, &fact.is))),
-            Rival::Builds(_, parts) => match analyzer {
+            Rival::Builds(_, made) => match analyzer {
                 Some(analyzer) => {
-                    let known = parts.iter().map(|part| Part {
+                    let known = made.parts.iter().map(|part| Part {
                         name: name(analyzer, &part.name),
                         known: !analyzer.relations().kept_under(&part.name).is_empty(),
                         ..part.clone()
                     });
-                    self.whole(&known.collect::<Vec<_>>())
+                    self.whole(&Made {
+                        parts: known.collect(),
+                        alone: made.alone,
+                    })
                 }
-                None => self.whole(parts),
+                None => self.whole(made),
             },
         }
     }
@@ -171,7 +187,7 @@ enum Rival<'r> {
     /// A value worked out of several rows.
     Counts(&'r Fact),
     /// A record, put together from what its subject has.
-    Builds(&'r Fact, Vec<Part>),
+    Builds(&'r Fact, Made),
 }
 
 impl<'r> Rival<'r> {
@@ -182,11 +198,22 @@ impl<'r> Rival<'r> {
     }
 }
 
+/// How a rule puts a record together.
+#[derive(Clone, Debug, PartialEq)]
+struct Made {
+    /// What it reads of the subject.
+    parts: Vec<Part>,
+    /// Whether it asks for nothing else.
+    alone: bool,
+}
+
 /// A relation a rule reads of the subject whose record it puts together.
 #[derive(Clone, Debug, PartialEq)]
 struct Part {
     /// The field of the record it is, where it is one.
     label: Option<String>,
+    /// Whether the subject may have none.
+    optional: bool,
     /// The attribute, or the name it is read by where that is `known`: a rule
     /// the database holds says the attribute, and to look its name up would be
     /// one more wait.
@@ -266,7 +293,8 @@ fn rival<'f>(facts: &BTreeMap<&str, Vec<&'f Fact>>, the: &str, fact: &Fact) -> O
 /// What is said of `stored` beside those of `rivals`, by the attribute each is
 /// of, that it stands beside: a record a rule puts together is stood beside by
 /// another record alone. Of several, the same one is spoken of whatever order
-/// they were told in: a count, then one whose fields hold all of the record.
+/// they were told in: a count, then one that finds the record again in the
+/// fields of the one stored.
 fn beaten(
     rivals: &BTreeMap<&str, Vec<Rival<'_>>>,
     stored: &Stored,
@@ -278,7 +306,7 @@ fn beaten(
         .map(|rival| {
             let after = match rival {
                 Rival::Counts(_) => 0,
-                Rival::Builds(_, parts) if stored.held_by(parts) => 1,
+                Rival::Builds(_, made) if stored.instead(made).is_some() => 1,
                 Rival::Builds(..) => 2,
             };
             (after, stored.against(rival, Some(analyzer)))
@@ -367,9 +395,8 @@ fn takes(value: &Syntax) -> bool {
     matches!(held, Syntax::Variable(_))
 }
 
-/// The records `rule` puts together from facts of the same subject, each with
-/// those facts: every one read into a field, or, of a record that holds
-/// nothing, every one there has to be.
+/// The records `rule` puts together from facts of the same subject: each that
+/// takes a field from one, or that holds nothing and asks for one.
 fn built(rule: &Definition) -> Vec<Rival<'_>> {
     if rule.kind != Kind::Deduce {
         return Vec::new();
@@ -379,26 +406,31 @@ fn built(rule: &Definition) -> Vec<Rival<'_>> {
         let Syntax::Map(entries) = &fact.is else {
             return None;
         };
-        let read = rule.when.iter().filter_map(|premise| match premise {
-            Premise::Fact(read) if read.of == fact.of => match &read.the {
-                The::Attribute(the) => Some((the, variables(&read.is))),
-                _ => None,
-            },
-            _ => None,
-        });
+        let mut alone = rule.unless.is_empty();
         let mut parts: Vec<Part> = Vec::new();
-        for (the, bound) in read {
+        for premise in &rule.when {
+            let read = match premise {
+                Premise::Fact(read) if read.of == fact.of => read,
+                _ => {
+                    alone = false;
+                    continue;
+                }
+            };
+            let The::Attribute(the) = &read.the else {
+                alone = false;
+                continue;
+            };
+            alone &= attribute(read).is_some() && takes(&read.is);
+            let bound = variables(&read.is);
             let label = entries.iter().find_map(|(key, value)| {
                 let taken = bound.len() == 1 && takes(value) && variables(value) == bound;
                 taken
                     .then(|| self::label(key).map(str::to_string))
                     .flatten()
             });
-            if label.is_none() && !entries.is_empty() {
-                continue;
-            }
             let part = Part {
                 label,
+                optional: phase::option(&read.is).is_some(),
                 name: the.clone(),
                 known: false,
             };
@@ -406,7 +438,8 @@ fn built(rule: &Definition) -> Vec<Rival<'_>> {
                 parts.push(part);
             }
         }
-        (!parts.is_empty()).then_some(Rival::Builds(fact, parts))
+        let taken = entries.is_empty() || parts.iter().any(|part| part.label.is_some());
+        (taken && !parts.is_empty()).then_some(Rival::Builds(fact, Made { parts, alone }))
     });
     built.collect()
 }

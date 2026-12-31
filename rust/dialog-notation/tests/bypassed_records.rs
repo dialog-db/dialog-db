@@ -105,18 +105,36 @@ async fn it_warns_wherever_a_record_is_saved_whole() -> Result<()> {
     Ok(())
 }
 
-/// A field the rule gives itself is none of what the record is put together
-/// from, and no text is shown that would leave it out.
+/// Where the rule asks for more than the fields saved, no text is shown: who
+/// saved the fields alone would lose the record. What it reads of the subject
+/// is named.
 #[dialog_common::test]
-async fn it_shows_no_text_that_leaves_a_field_out() -> Result<()> {
-    let rule = "(rule (deduce (?this :old/task {:done true :title ?title}))
-        (?this :task/title ?title))";
+async fn it_shows_no_text_that_would_lose_the_record() -> Result<()> {
+    let head = "(rule (deduce (?this :old/task {:done ?done :title ?title}))
+        (?this :task/title ?title) (?this :task/done ?done)";
+    let given = "(rule (deduce (?this :old/task {:done true :title ?title}))
+        (?this :task/title ?title)";
     let store = r#"(assert (task:1 :old/task {:title "Milk" :done false}))"#;
-    let (_, said) = holding(&[rule]).await?.submit(store).await?;
-    let said = told(&said);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("together from `:task/title`."), "{said:?}");
-    assert!(!said[0].contains("`(assert"), "{said:?}");
+    let loose = "(concept :loose/task :the d.loose/task :as any)
+        (rule (deduce (?this :loose/task {:done ?done :title ?title}))
+          (?this :task/title ?title) (?this :task/done ?done)";
+    let less = r#"(assert (task:1 :loose/task {:title "Milk"}))"#;
+    for (rule, more, store, named) in [
+        (head, r#"(?this :task/note "now")"#, store, "`:task/note`"),
+        (head, "(?this :task/note _)", store, "`:task/note`"),
+        (head, "(?other :task/for ?this)", store, "`:task/done`"),
+        (head, "(unless (?this :task/note _))", store, "`:task/done`"),
+        (head, r#"(?title > "A")"#, store, "`:task/done`"),
+        (given, "", store, "`:task/title`"),
+        (loose, "", less, "`:task/done`"),
+    ] {
+        let rule = format!("{rule} {more})");
+        let (_, said) = holding(&[&rule]).await?.submit(store).await?;
+        let said = told(&said);
+        assert_eq!(said.len(), 1, "{rule}: {said:?}");
+        assert!(said[0].contains(named), "{rule}: {said:?}");
+        assert!(!said[0].contains("`(assert"), "{rule}: {said:?}");
+    }
     Ok(())
 }
 
