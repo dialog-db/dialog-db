@@ -31,3 +31,8 @@ Since the look at c758a6bb1 it has `r9` to `r13`:
 - `r9`, `r10`, `r13` two branches merge while no branch that tracks the remote is open: what a dropped note costs.
 - `REVIEW_BEHIND=1` with `r6`: the part of the tree a save did not look for is absent at the remote, or other
   bytes, for a while: it comes and goes during the schedule, and is there at the end.
+
+`on-60eb5b455.patch`, on 60eb5b4558e77f48d5142f576a33b177be2368e2: `review_random` runs the branch's own
+schedules on the seeds of `REVIEW_SEEDS=from..to`, with values spelled apart and alike, the remote whole and
+behind. `REVIEW_HASH=1` names the settled value by its hash alone, to see that they notice. Set `TMPDIR` to a
+folder of its own and delete that after: each store stays there, about 2 MB, and 400 seeds take many GB.

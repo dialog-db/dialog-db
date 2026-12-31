@@ -1,0 +1,46 @@
+diff --git a/rust/dialog-corpus/src/tree/hidden.rs b/rust/dialog-corpus/src/tree/hidden.rs
+index 884be8e032..93f19b179f 100644
+--- a/rust/dialog-corpus/src/tree/hidden.rs
++++ b/rust/dialog-corpus/src/tree/hidden.rs
+@@ -211,7 +211,8 @@ where
+         record.retraction = true;
+         // A tree that a release of level 0 goes on reading has no such write:
+         // whoever commits to one looks (`Mint::unlooked`).
+-        let covers = coverage_key_of(key, version, CoverageNames::Typed)
++        let names = if std::env::var_os("REVIEW_HASH").is_some() { CoverageNames::HashAlone } else { CoverageNames::Typed };
++        let covers = coverage_key_of(key, version, names)
+             .ok_or_else(|| DialogCorpusError::CorruptEntry(unparsed(key.as_ref())))?;
+         entries.push((covers, State::Added(record.clone())));
+         entries.push((history_key_of(key, version), State::Added(record)));
+diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs
+index 8f3376e71f..cae5da7e3d 100644
+--- a/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs
++++ b/rust/dialog-repository/src/repository/branch/unlooked_tests/schedules.rs
+@@ -377,3 +377,27 @@ async fn it_comes_to_the_same_where_a_part_turns_up_late() -> Result<()> {
+     assert!(aside > 1, "too few saves were set aside: {aside}");
+     Ok(())
+ }
++
++/// `REVIEW_SEEDS=from..to`, each spelled apart and alike, the remote whole and
++/// behind.
++#[dialog_common::test]
++async fn review_random() -> Result<()> {
++    let seeds = std::env::var("REVIEW_SEEDS").unwrap_or("0..2".into());
++    let (from, to) = seeds.split_once("..").expect("from..to");
++    for (remote, spelled) in [
++        (Remote::Whole, Spelled::Alike),
++        (Remote::Behind, Spelled::Alike),
++        (Remote::Whole, Spelled::Apart),
++    ] {
++        let (mut wrong, mut noted) = (0, 0);
++        let name = match remote { Remote::Whole => "whole", _ => "behind" };
++        for seed in from.parse::<u64>()?..to.parse()? {
++            match compare(seed, remote, spelled).await {
++                Ok(more) => noted += more,
++                Err(error) => { wrong += 1; println!("RW {name} {spelled:?} {error:#}"); }
++            }
++        }
++        println!("RW {seeds} {name} {spelled:?}: {wrong} wrong, {noted} noted");
++    }
++    Ok(())
++}
