@@ -142,13 +142,14 @@ impl Names {
 /// Settle the facts that a migration carried, here or on another device, and
 /// the edits that met them in `view`: `arrived` is what came since the rules
 /// here last ran, at `mark`, `records` the history of that, and `names` what
-/// was called otherwise.
+/// was called otherwise. `own` is the writer this device is, where it merged
+/// what came, and `unsent` what whoever wrote that had not seen.
 ///
 /// Reads nothing but `arrived` where no carried fact came whose earlier form
 /// this device did not hold.
 pub(super) async fn settle<Env: MigrateEnv>(
     view: &Snapshot,
-    mark: Option<&Revision>,
+    (mark, own, unsent): (Option<&Revision>, Option<Origin>, Option<&[Unsent]>),
     (arrived, records, Carried { again, .. }): (&[Instruction], &[Came], &Carried),
     names: &Names,
     env: &Env,
@@ -156,13 +157,13 @@ pub(super) async fn settle<Env: MigrateEnv>(
     let Some(mark) = mark else {
         return Ok(Settled::default());
     };
-    // A device that had migrated may hold the reference, and the edit came.
-    let moved = has_moved(mark);
+    let taking = takes(mark, records, &made_here(own, unsent));
     let edits = async {
-        if !moved {
+        if taking.is_empty() {
             return Ok(BTreeMap::new());
         }
-        Box::pin(covered(view, records, names, env)).await
+        let covered = covered(view, &taking, (names, again.keys()), env);
+        Box::pin(covered).await
     };
     let came: BTreeSet<Cell> = came(arrived, names);
     let covered = edits.await?;
@@ -209,7 +210,18 @@ pub(super) async fn settle<Env: MigrateEnv>(
                 settled.withdrawn.push(fact(value));
                 continue;
             }
-            let since = standing(from.as_deref().unwrap_or(versions));
+            let since = match &from {
+                Some(from) => standing(from),
+                // One that a person saved as well stands by their claim too: it
+                // is as new as the newest, each at the age it stands for.
+                None => {
+                    let ages = versions.iter().map(from_ref).map(|by| {
+                        let over = written_over(again.get(&cell), value, by);
+                        standing(over.as_deref().unwrap_or(by))
+                    });
+                    ages.max().flatten()
+                }
+            };
             stay.push((value, standing(versions), since));
         }
         // The one to be read, where another is for having been carried alone.
@@ -383,13 +395,40 @@ fn written_over(
     (!over.is_empty()).then_some(over)
 }
 
+/// The commits this device made that whoever wrote what came last had not seen,
+/// by `unsent`: `own` is the writer it is, where it merged that. None where that
+/// is not known.
+fn made_here(own: Option<Origin>, unsent: Option<&[Unsent]>) -> BTreeSet<Version> {
+    let unsent = unsent.into_iter().flatten().map(|(version, ..)| *version);
+    unsent.filter(|by| own == Some(by.origin)).collect()
+}
+
+/// Those of `records`, the history since `mark`, that may take out what a
+/// migration carried and `mark` does not tell of. `made` are the commits this
+/// device had not sent.
+///
+/// On a device that had migrated by then it is any: it may hold the reference,
+/// and the edit came. Another one knows by what it held at the mark, but for
+/// what it took out itself after that: the rules did not run up to a save where
+/// the process ended right after it (#2794).
+fn takes<'a>(mark: &Revision, records: &'a [Came], made: &BTreeSet<Version>) -> Vec<&'a Came> {
+    let moved = has_moved(mark);
+    let taking = records.iter().filter(|came| {
+        let claim = came.record.claim();
+        let itself = made.contains(&came.version) && !claim.cause.versions().is_empty();
+        moved || itself && (claim.the == source_attr() || !is_reserved(claim.the.as_str()))
+    });
+    taking.collect()
+}
+
 /// The claims that what came, whose history is `records`, took out of each cell
 /// that holds what may be carried, by `names`, or of what that may be carried
-/// from, by the revision that took them.
+/// from, and of the cells `again` that a migration wrote a value of again, by
+/// the revision that took them.
 async fn covered<Env: MigrateEnv>(
     view: &Snapshot,
-    records: &[Came],
-    names: &Names,
+    records: &[&Came],
+    (names, again): (&Names, impl Iterator<Item = &Cell>),
     env: &Env,
 ) -> Result<BTreeMap<Cell, Taken>, CommitError> {
     let named = names.targets().into_iter();
@@ -417,7 +456,7 @@ async fn covered<Env: MigrateEnv>(
         .flatten()
         .filter(|fact| !is_reserved(fact.the.as_str()))
         .map(|fact| (fact.the, fact.of));
-    let cells: BTreeSet<Cell> = cells.collect();
+    let cells: BTreeSet<Cell> = cells.chain(again.cloned()).collect();
     let covered = cells.into_iter().filter_map(|cell| {
         let sources = names.sources(&cell);
         let taken = sources.iter().filter_map(|cell| takes.get(cell)).flatten();
@@ -638,12 +677,14 @@ pub(in crate::repository::branch) struct Strays {
 /// Find what is said of rules that a migration moved, here or on another
 /// device, and was written or taken back where that one did not know of it.
 /// `arrived` is what came since the rules here last ran, at `mark`, `records`
-/// the history of that, and `merged` the writer this device is, where it merged that with what it had written.
+/// the history of that, and `merged` the writer this device is, where it merged
+/// that with what it had written. `unsent` is what whoever wrote that had not
+/// seen.
 pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
     view: &Snapshot,
     mark: Option<&Revision>,
     (arrived, records): (&[Instruction], &[Came]),
-    merged: Option<Origin>,
+    (merged, unsent): (Option<Origin>, Option<&[Unsent]>),
     env: &Env,
 ) -> Result<Strays, CommitError> {
     let Some(mark) = mark else {
@@ -663,10 +704,9 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
         .map(|fact| fact.of.clone())
         .filter(|rule| !moved.iter().any(|moved| moved.to == *rule))
         .collect();
-    let mut covers: &[Came] = &[];
+    let covers = &takes(mark, records, &made_here(merged, unsent))[..];
     if has_moved(mark) {
         moved.extend(moved_here(view, env).await?);
-        covers = records;
     } else if let Some(own) = merged {
         moved.extend(moved_with(&came, records, own));
     }

@@ -1279,6 +1279,9 @@ async fn carry_names<Env: MigrateEnv>(
         Some(held) => (held.mark.as_ref(), &held.arrived[..], &held.records[..]),
         None => (None, &[][..], &[][..]),
     };
+    let own = batch.migrating.as_ref().and_then(|held| held.merged);
+    let unsent = batch.migrating.as_ref();
+    let unsent = unsent.and_then(|held| held.unsent.as_deref());
     let mut known = Names::default();
     let moved = moved.iter().map(|(from, to)| (from, to));
     for (from, to) in renamed.iter().chain(moved) {
@@ -1290,7 +1293,13 @@ async fn carry_names<Env: MigrateEnv>(
     }
     let before = wrote_before(mark, arrived);
     let came = carried_in(records, &known);
-    let settled = Box::pin(settle(&view, mark, (arrived, records, &came), &known, env));
+    let settled = Box::pin(settle(
+        &view,
+        (mark, own, unsent),
+        (arrived, records, &came),
+        &known,
+        env,
+    ));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
             .claims()
@@ -1312,8 +1321,6 @@ async fn carry_names<Env: MigrateEnv>(
     let (tell, hear) = oneshot::channel();
     let touches = batch.migrating.iter().flat_map(|held| held.touched.iter());
     let touches: BTreeSet<Relation> = touches.map(|(the, _)| the.clone()).collect();
-    let unsent = batch.migrating.as_ref();
-    let unsent = unsent.and_then(|held| held.unsent.as_deref());
     let moves = Moves {
         came: &came.dated,
         unsent,

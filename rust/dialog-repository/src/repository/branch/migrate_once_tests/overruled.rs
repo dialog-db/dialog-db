@@ -168,6 +168,48 @@ async fn it_reads_a_value_that_a_person_saved_anew_elsewhere() -> Result<()> {
     Ok(())
 }
 
+/// A value that was taken back or changed does not return where the process ended
+/// right after that save, so that no rule had run up to it. Nor does what the
+/// rule reads. Of a value that the migration wrote again so much is known where
+/// its device pulls that, and not where it is pulled, as for any such edit.
+#[dialog_common::test]
+async fn it_brings_back_no_value_of_a_save_the_rules_did_not_run_up_to() -> Result<()> {
+    let of = "id:later";
+    for (way, more) in MEETINGS {
+        let pulled = matches!(way, Way::IsPulled);
+        for the in [TEXT, VIEW.0, LABEL]
+            .into_iter()
+            .take(3 - usize::from(pulled))
+        {
+            for changes in [false, true] {
+                let two = overruled(more, None).await?;
+                let mark = two.mark(&two.b).await?;
+                let is = match the {
+                    _ if the == VIEW.0 => entity("mine:b"),
+                    _ => text("mine"),
+                };
+                if changes {
+                    two.says(&two.b, the, of, is).await?;
+                } else {
+                    let was = two.store.values(&two.b, the, of).await?.remove(0);
+                    two.takes(&two.b, the, of, was).await?;
+                }
+                let holds = two.store.values(&two.b, the, of).await?;
+                let read = shown(&two, &two.b).await?;
+                two.lags(&two.b, mark).await?;
+                two.store.migrate(&two.a).await?;
+                two.meet(way).await?;
+                for branch in [&two.a, &two.b] {
+                    let case = format!("{way:?}, {more}: {the}, {changes}");
+                    assert_eq!(two.store.values(branch, the, of).await?, holds, "{case}");
+                    assert_eq!(shown(&two, branch).await?, read, "{case}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What makes the rule's the later may be of a third person, whose device saw no
 /// value of the rule's: they changed the text and took the view back, and this
 /// one had chosen another view and not sent it.

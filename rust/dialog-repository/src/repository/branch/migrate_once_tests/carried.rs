@@ -120,6 +120,22 @@ impl Two {
         ran(&self.store, branch, &self.wrote).await
     }
 
+    /// Where the rules of `branch` last ran.
+    pub(super) async fn mark(&self, branch: &Branch) -> Result<Revision> {
+        let cell = branch.induction_cell();
+        cell.resolve().perform(&self.store.session).await?;
+        Ok(cell.content().expect("a mark"))
+    }
+
+    /// Say that the rules of `branch` last ran at `mark`, as where the process
+    /// ended between a save and that.
+    pub(super) async fn lags(&self, branch: &Branch, mark: Revision) -> Result<()> {
+        let cell = branch.induction_cell();
+        cell.resolve().perform(&self.store.session).await?;
+        cell.publish(mark).perform(&self.store.session).await?;
+        Ok(())
+    }
+
     /// Removes the rule, and what is said of it, on `branch`, as a person does
     /// on 0.5.0.
     async fn removes(&self, branch: &Branch) -> Result<()> {
@@ -524,6 +540,47 @@ async fn it_brings_back_no_rule_that_was_removed() -> Result<()> {
             assert_eq!(stored.len(), kept, "{way:?}, {more}");
             assert_eq!(two.said(branch, NAME).await?, (vec![], vec![]), "{way:?}");
             assert_eq!(two.said(branch, ABOUT).await?, (vec![], vec![]), "{way:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Nor does it, or anything a person took back or wrote anew, where the process
+/// ended right after that save, so that no rule had run up to it.
+#[dialog_common::test]
+async fn it_brings_back_nothing_of_a_save_the_rules_did_not_run_up_to() -> Result<()> {
+    for (way, more) in MEETINGS {
+        for edit in ["removes", "takes", "says"] {
+            let two = Two::open(more).await?;
+            let stored = two.store.stored(&two.a).await?.len();
+            let mark = two.mark(&two.b).await?;
+            let (kept, read) = match edit {
+                "removes" => {
+                    two.removes(&two.b).await?;
+                    (stored - 1, None)
+                }
+                "takes" => {
+                    let was = two.was.clone();
+                    two.takes(&two.b, VIEW.0, VIEW.1, was).await?;
+                    (stored, Some(vec![]))
+                }
+                _ => {
+                    let is = entity("mine:");
+                    two.says(&two.b, VIEW.0, VIEW.1, is.clone()).await?;
+                    (stored, Some(vec![is]))
+                }
+            };
+            two.lags(&two.b, mark).await?;
+            two.store.migrate(&two.a).await?;
+            two.meet(way).await?;
+            for branch in [&two.a, &two.b] {
+                let stored = two.store.stored(branch).await?.len();
+                assert_eq!(stored, kept, "{way:?}, {more}, {edit}");
+                if let Some(read) = &read {
+                    let holds = two.store.values(branch, VIEW.0, VIEW.1).await?;
+                    assert_eq!(holds, *read, "{way:?}, {more}, {edit}");
+                }
+            }
         }
     }
     Ok(())
