@@ -325,8 +325,8 @@ fn it_gives_no_labelling_past_its_bound() {
 /// Refinement tells the fields of a premise apart only by the points
 /// they hold, so the rule is the triple system, and it is refused as it
 /// compiles, whatever its points are named and its premises ordered: 117
-/// premises over 27 variables. (The triple systems on up to 25 points
-/// compile, see `it_compiles_a_triple_system_to_one_identity`.)
+/// premises over 27 variables. (The triple system on 9 points
+/// compiles, see `it_compiles_a_triple_system_to_one_identity`.)
 #[dialog_common::test]
 fn it_refuses_a_rule_too_symmetric_to_search() {
     let system = steiner(27, 0x5eed);
@@ -346,19 +346,32 @@ fn it_refuses_a_rule_too_symmetric_to_search() {
     }
 }
 
-/// The triple system on 15 points, 35 premises, was refused: it has more than
-/// a thousand forms. It compiles, to one identity however it is written, and
-/// another system on as many points to another.
+/// The triple system on 9 points, 12 premises, compiles, to one identity
+/// however it is written. There is one such system, so another seed gives it
+/// once more. On 15 points, 35 premises, it takes more than sixteen times the steps
+/// that numbering the variables of a stored rule may take, and is refused as
+/// it compiles, whatever its points are named.
 #[dialog_common::test]
 fn it_compiles_a_triple_system_to_one_identity() {
     let this = |seed: u64, order: &dyn Fn(usize) -> usize, reversed: bool| {
-        let rule = paired_once(&steiner(15, seed), order, reversed);
+        let rule = paired_once(&steiner(9, seed), order, reversed);
         rule.expect("compiles").this()
     };
     let known = this(0x5eed, &|at| at, false);
-    assert_eq!(known, this(0x5eed, &|at| 14 - at, true));
-    assert_eq!(known, this(0x5eed, &|at| (at * 7 + 3) % 15, false));
-    assert_ne!(known, this(7, &|at| at, false));
+    assert_eq!(known, this(0x5eed, &|at| 8 - at, true));
+    assert_eq!(known, this(0x5eed, &|at| (at * 7 + 3) % 9, false));
+    assert_eq!(known, this(7, &|at| at, false));
+
+    let system = steiner(15, 0x5eed);
+    for refused in [
+        paired_once(&system, &|at| at, false),
+        paired_once(&system, &|at| 14 - at, true),
+    ] {
+        assert!(
+            matches!(refused, Err(TypeError::Unnamed { .. })),
+            "{refused:?}"
+        );
+    }
 }
 
 /// The rule of the triples of `system`, its points named after `order`.

@@ -348,6 +348,8 @@ impl AnalyzedRule {
             writes: None,
             shaped: true,
             unheld: None,
+            // A step is a rule of its own, and says nothing by these names.
+            steps: self.steps.clone(),
             several: self.several.as_ref().map(|several| {
                 let named = several.iter().map(|of| names.get(of).unwrap_or(of).clone());
                 Box::new(named.collect())

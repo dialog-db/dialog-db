@@ -595,9 +595,9 @@ wrote again. All on `main`:
 
 1. 0.5.0 writes a note, installs `labels` and `alias`, and names `user:ann`
    `Ann`.
-2. This release, as #2156 leaves it, migrates the branch, installs `later`,
-   and writes `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of
-   `id:one`.
+2. This release, with the rule names of #1630, migrates the branch, installs
+   `later`, which has an `unless` for its own answer, and writes
+   `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of `id:one`.
 3. 0.5.0 installs `noted`, which fires for Ann, and names `user:bob` `Bob`.
 
 ## `tonk-v0.6.17-v0.9.5.json.zst` and `tonk-v0.7.0-v0.9.5.json.zst`
