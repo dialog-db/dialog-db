@@ -9,9 +9,6 @@ use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Checked, Error, Step};
 
-#[path = "support/asking.rs"]
-mod asking;
-use asking::asking;
 
 #[path = "support/session.rs"]
 mod session;
