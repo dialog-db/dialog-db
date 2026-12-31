@@ -120,6 +120,8 @@ mod definition_syntax;
 mod definition_types;
 #[path = "derived_age.rs"]
 mod derived_age;
+#[path = "derived_join_trips.rs"]
+mod derived_join_trips;
 #[path = "derived_layers.rs"]
 mod derived_layers;
 #[path = "descriptions.rs"]

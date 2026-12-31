@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### What a rule derives is looked up for many things at once
+
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), with [#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+A read of a relation that a rule derives answered the rows of a join one after
+another and asked for nothing ahead of the row in hand, so a replica that holds
+none of the tree waited for one leaf at a time. It now asks for what the next
+rows will read meanwhile, as a read of a stored relation does. An optional field
+that a rule derives is answered for up to 256 rows at once: where the rule goes
+through another thing, that thing is known only once the first is read.
+
+What this changes for you:
+
+- A list of 2,500 messages, each beside the derived mood of the one it answers,
+  `(select (?m :l/answers ?p) (?p :d/mood ?x))`, took 43 waves of fetches and
+  takes 6, and 5 where the storage fetches ahead. The wait grew with the list,
+  and no longer does. It fetches the same blocks and answers the same.
+- Of 1,790 random reads of rules over rules 987 wait for fewer waves and 36 for
+  more, 28 of these for one more: 16,409 waves in all, and 6,119 now. The
+  longest is one read of four relations with an optional field, three of them
+  derived: 10 waves over 2,400 things, and 36 now.
+- A cold read over a derived relation whose reader stops at the first rows may
+  fetch more blocks than before, for rows it does not get to. So may one that
+  names the layer it reads, in the other layers, where those hold much of the
+  same things.
+
+Why: a rule between a read and what is stored should not make the read wait for
+each leaf in turn.
+
 ### What `max` and `min` pick is read together with the reads beside it
 
 [#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
@@ -72,16 +101,6 @@ What this changes for you:
   looked up for the 12.
 - Of 9,584 random reads 6,580 wait for fewer waves and 39 for more: 35 of them
   for one more, two for two and two for three.
-- Of 1,790 random reads of rules over rules 817 wait for fewer waves and 80 for
-  more, 52 of these for one more.
-- **Two kinds of read wait longer, and the more the larger the database is.**
-  Both look up one row after another what a rule derives
-  ([#1842](https://github.com/dialog-db/dialog-db/issues/1842)), and the plan
-  taken before had fetched the blocks for it. One reads an optional field that a
-  rule derives through another thing, `(?p :v/l ?q) (?q :v/f ?x)`: over 2,400
-  things it took 10 waves and takes 40. The other reads what a rule computes
-  twice of one thing under `unless` of a stored fact: 13 to 69 over 2,400
-  things, 23 to 134 over 4,800.
 - A rule that compares with a constant, `(?x < 4000)`, reads as before.
 - The rows are the same, and may come in another order.
 

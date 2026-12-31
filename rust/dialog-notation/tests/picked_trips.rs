@@ -43,6 +43,9 @@ const CLAIMS: &str = "
 (concept :p/few :the app.p/few :as natural)
 (concept :p/below :the app.p/below :as natural)
 (rule (deduce (?c :p/below* ?x)) (?c :p/both* ?x) (?c :p/m ?y) (?x < ?y))
+(concept :p/next :the app.p/next :as entity)
+(concept :p/over :the app.p/over :as natural)
+(rule (deduce (?c :p/over* ?x)) (?c :p/next ?d) (?d :p/n ?x))
 (rule (deduce (?c :p/sum* ?z)) (?c :p/n ?x) (?c :p/m ?y) ({:of ?x :with ?y} math-sum ?z))
 (rule (deduce (?c :p/both* ?x)) (?c :p/n ?x) (?c :p/m ?y))
 (rule (deduce (?c :p/filled* ?z)) (?c :p/sum* ?x) (?c :p/n (option ?y)) ({:source ?y :fallback 0} coalesce ?z))
@@ -94,6 +97,13 @@ async fn costs(selects: &[&str], ahead: bool) -> Result<Vec<(u64, usize)>> {
     let mut facts = Changes::new();
     for at in 0..ENTITIES {
         let of: dialog_corpus::Entity = format!("p:{at:05}").parse()?;
+        let next = format!("p:{:05}", at * 7_919 % ENTITIES).parse()?;
+        facts.record(
+            "app.p/next".parse()?,
+            of.clone(),
+            Value::Entity(next),
+            Cardinality::Many,
+        );
         let mut hold = |the: &str, is: u128| -> Result<()> {
             let is = Value::UnsignedInt(is);
             facts.record(the.parse()?, of.clone(), is, Cardinality::Many);
@@ -263,6 +273,33 @@ async fn it_asks_a_rule_for_the_few_entities_that_hold_a_field() -> Result<()> {
             assert!(*rows >= FEW, "ahead {ahead}: {costs:?}");
             // One for each of them, and those to the first.
             assert!(*trips <= FEW as u64 + 6, "ahead {ahead}: {costs:?}");
+        }
+    }
+    Ok(())
+}
+
+/// What a rule derives is looked up for many entities at once: where it reads
+/// another thing, which is known only once the first is read, and where a rule
+/// that computes is read twice of one thing. One after another each took a wave
+/// for nearly every leaf, 22 to 30.
+#[tokio::test(start_paused = true)]
+async fn it_looks_up_what_a_rule_derives_for_many_entities_at_once() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for ahead in [false, true] {
+        let costs = costs(
+            &[
+                "(select (?c :p/sum* ?x) (?c :p/over (option ?o)))",
+                "(select (?c :p/n ?x) (?c :p/over (option ?o)))",
+                "(select (?c :p/n ?x) (?c :p/over (option ?o)) (unless (?c :p/few _)))",
+                "(select (?c :p/sum* ?x) (?c :p/sum* ?y) (unless (?c :p/few _)))",
+            ],
+            ahead,
+        )
+        .await?;
+        println!("ahead {ahead}: {costs:?}");
+        for (trips, rows) in &costs {
+            assert!(*rows >= ENTITIES - FEW, "ahead {ahead}: {costs:?}");
+            assert!(*trips <= 12, "ahead {ahead}: {costs:?}");
         }
     }
     Ok(())

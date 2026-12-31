@@ -11,10 +11,11 @@ use crate::{
     Cardinality, Claim, Entity, EvaluationError, Parameters, Premise, Proposition, Requirement,
     Schema, Term, try_stream,
 };
-use core::pin::Pin;
+use core::pin::pin;
 use dialog_corpus::Selector;
 use dialog_corpus::selector::Constrained;
 use futures_util::StreamExt as _;
+use futures_util::stream::FuturesOrdered;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 
@@ -189,75 +190,120 @@ impl OptionalAttributeQuery {
         let hinted = selector.clone();
         let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
         try_stream! {
-            while let Some(mut base) = selection.next().await? {
-                // Every row this one extends into shares its bindings.
-                base.share();
-
-                // Structural invariant: the schema hard-requires the
-                // entity, so the planner only schedules this step once
-                // the entity is determined. A violation is a planner
-                // bug, surfaced as an error instead of a phantom row.
-                let entity_known = selector.query.of().resolve(&base).is_constant();
-                if !entity_known {
-                    Err(EvaluationError::UnboundVariable {
-                        variable_name: selector
-                            .query
-                            .of()
-                            .name()
-                            .unwrap_or("of")
-                            .to_string(),
-                    })?;
-                }
-
-                let is_term = selector.query.is().clone();
-                let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
-                let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
-                let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
-                let Held { compared, claimed_absent } = selector.held(&base);
-
-                let mut produced = false;
-                if claimed_absent {
-                    // A value this read finds for the entity in the layer read
-                    // contradicts that claim. Where the row binds what is
-                    // compared, one found contradicts it and none found is a
-                    // mismatch, so nothing is asked.
-                    if compared {
+            // What a rule derives for a row may be read of another entity,
+            // which nobody knows before the row is answered. So where one does,
+            // the rows at hand are answered beside one another. Asked once the
+            // first is answered, which reads the rules.
+            let mut derived: Option<bool> = None;
+            let mut under_way = FuturesOrdered::new();
+            loop {
+                if under_way.is_empty() {
+                    let Some(base) = selection.next().await? else {
+                        break;
+                    };
+                    if derived != Some(true) {
+                        let rows = selector.clone().answered(env, base, descent.clone());
+                        let mut rows = pin!(rows);
+                        while let Some(row) = selection.during(rows.next()).await {
+                            yield row?;
+                        }
+                        if derived.is_none() {
+                            derived = Some(selector.query.may_be_derived(env).await?);
+                        }
                         continue;
                     }
-                    let probe = selector.contradiction(&is_term, &base);
-                    let mut inner: Pin<Box<dyn Selection + 'a>> =
-                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
-                    if let Some(extension) = selection.during(inner.next()).await {
-                        extension?;
-                        produced = true;
+                    let rows = selector.clone().answered(env, base, descent.clone());
+                    under_way.push_back(rows.collect::<Vec<_>>());
+                }
+                let count = under_way.len();
+                match selection.during_or_more(under_way.next(), count).await {
+                    Some(rows) => {
+                        for row in rows.into_iter().flatten() {
+                            yield row?;
+                        }
                     }
-                } else {
-                    let mut inner: Pin<Box<dyn Selection + 'a>> = selector
-                        .query
-                        .clone()
-                        .evaluate_within(env, base.clone().seed(), descent.clone());
-                    while let Some(extension) = selection.during(inner.next()).await {
-                        let extension = extension?;
-                        produced = true;
-                        yield extension;
+                    None => {
+                        if let Some(base) = selection.next().await? {
+                            let rows = selector.clone().answered(env, base, descent.clone());
+                            under_way.push_back(rows.collect::<Vec<_>>());
+                        }
                     }
                 }
+            }
+        }
+    }
 
-                // Set-widening: the entity has no such fact, and nothing
-                // the row binds was compared with one (a bound value with
-                // no matching fact is a mismatch, not absence).
-                if !produced && !compared {
-                    let mut fallback = base;
-                    fallback.bind_absent(&is_term)?;
-                    fallback.bind_absent(&cause_term)?;
-                    // A layer an earlier premise bound is the layer read,
-                    // which found nothing there: it stays as it was bound.
-                    if !fallback.contains(&layer_term) {
-                        fallback.bind_absent(&layer_term)?;
-                    }
-                    fallback.bind_absent(&deduced_term)?;
-                    yield fallback;
+    /// The rows `base` extends into: one for each fact this read finds for it,
+    /// or one that says there is none.
+    fn answered<'a, Env>(
+        self,
+        env: &'a Env,
+        mut base: Match,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
+        let selector = self;
+        try_stream! {
+            // Every row this one extends into shares its bindings.
+            base.share();
+
+            // Structural invariant: the schema hard-requires the
+            // entity, so the planner only schedules this step once
+            // the entity is determined. A violation is a planner
+            // bug, surfaced as an error instead of a phantom row.
+            let entity_known = selector.query.of().resolve(&base).is_constant();
+            if !entity_known {
+                Err(EvaluationError::UnboundVariable {
+                    variable_name: selector.query.of().name().unwrap_or("of").to_string(),
+                })?;
+            }
+
+            let is_term = selector.query.is().clone();
+            let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
+            let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
+            let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
+            let Held { compared, claimed_absent } = selector.held(&base);
+
+            let mut produced = false;
+            if claimed_absent {
+                // A value this read finds for the entity in the layer read
+                // contradicts that claim. Where the row binds what is
+                // compared, one found contradicts it and none found is a
+                // mismatch, so nothing is asked.
+                if compared {
+                    return;
                 }
+                let probe = selector.contradiction(&is_term, &base);
+                let mut inner = probe.evaluate_within(env, base.clone().seed(), descent);
+                if let Some(extension) = inner.next().await {
+                    extension?;
+                    produced = true;
+                }
+            } else {
+                let mut inner = selector.query.evaluate_within(env, base.clone().seed(), descent);
+                while let Some(extension) = inner.next().await {
+                    let extension = extension?;
+                    produced = true;
+                    yield extension;
+                }
+            }
+
+            // Set-widening: the entity has no such fact, and nothing
+            // the row binds was compared with one (a bound value with
+            // no matching fact is a mismatch, not absence).
+            if !produced && !compared {
+                let mut fallback = base;
+                fallback.bind_absent(&is_term)?;
+                fallback.bind_absent(&cause_term)?;
+                // A layer an earlier premise bound is the layer read,
+                // which found nothing there: it stays as it was bound.
+                if !fallback.contains(&layer_term) {
+                    fallback.bind_absent(&layer_term)?;
+                }
+                fallback.bind_absent(&deduced_term)?;
+                yield fallback;
             }
         }
     }
