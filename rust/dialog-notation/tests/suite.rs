@@ -348,6 +348,8 @@ mod natural_and_integer;
 mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "new_entry.rs"]
+mod new_entry;
 #[path = "node_chain.rs"]
 mod node_chain;
 #[path = "node_commands.rs"]

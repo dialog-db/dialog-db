@@ -431,6 +431,15 @@ impl AttributeQueryAll {
             .is_some_and(|within| within.lower.is_some() && within.lower == within.upper)
     }
 
+    /// Whether this scan asks under which attributes of one entity another
+    /// entity stands. Only of an entity: a number is stored in more forms than
+    /// one, and what holds a text or a truth value is seldom few.
+    pub(crate) fn finds_a_member(&self) -> bool {
+        self.of.is_constant()
+            && !self.the.is_constant()
+            && matches!(self.is.as_constant(), Some(Value::Entity(_)))
+    }
+
     /// Return a copy with the `the`/`of` variable terms carrying
     /// the given kinds. The planner stamps what rule-level
     /// inference proved about the attribute and entity variables —
