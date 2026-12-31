@@ -479,18 +479,23 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
 /// own.
 #[dialog_common::test]
 async fn it_refuses_a_bare_fact_at_the_top_level() -> Result<()> {
-    for case in [r#"(todo:1 :todo/title "milk")"#, r#"(:todo/title "milk")"#] {
-        let refusal = refused(case, TITLES).await?;
-        assert!(
-            matches!(&refusal, Error::Bare(form, _) if form == case),
-            "{refusal:?}"
-        );
-        assert!(
-            refusal
-                .to_string()
-                .contains(&format!("say `(assert {case})`")),
-            "{refusal}"
-        );
-    }
+    // An `assert` of one that names no entity is refused too.
+    let refusal = refused(r#"(:todo/title "milk")"#, TITLES).await?;
+    assert!(
+        matches!(&refusal, Error::PlaceUnsaid(_, relation) if relation == ":todo/title"),
+        "{refusal:?}"
+    );
+    let case = r#"(todo:1 :todo/title "milk")"#;
+    let refusal = refused(case, TITLES).await?;
+    assert!(
+        matches!(&refusal, Error::Bare(form, _) if form == case),
+        "{refusal:?}"
+    );
+    assert!(
+        refusal
+            .to_string()
+            .contains(&format!("say `(assert {case})`")),
+        "{refusal}"
+    );
     Ok(())
 }

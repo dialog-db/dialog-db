@@ -612,12 +612,10 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         "{tagged:?} {todos:?}"
     );
 
-    notebook
-        .submit(
-            r#"(assert (todo:9 :todo/add! {:list list:home :text "first"}))
-               (assert (todo:9 :todo/add! {:list list:home :text "second"}))"#,
-        )
-        .await?;
+    for text in ["first", "second"] {
+        let sent = format!(r#"(assert (todo:9 :todo/add! {{:list list:home :text "{text}"}}))"#);
+        notebook.submit(&sent).await?;
+    }
     assert_eq!(
         report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
         [r#"(todo:9 :todo/text "second")"#]
@@ -1780,11 +1778,11 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
     assert_eq!(labelled, vec![r#"(list:1 :list/label {:name "real"})"#]);
     for (text, name) in [
         (
-            r#"(rule (deduce (?l :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is "forged")) (?l :list/name ?n))"#,
+            r#"(concept :abcdefghijklmnopqrstuvwxyz/is :the dialog.n.c.abcdefghijklmnopqrstuvwxyz/is :as any) (rule (deduce (?l :abcdefghijklmnopqrstuvwxyz/is "forged")) (?l :list/name ?n))"#,
             "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is",
         ),
         (
-            r#"(rule (deduce (?l :dialog.n/x "forged")) (?l :list/name ?n))"#,
+            r#"(concept :dialog-n/x :the dialog.n/x :as any) (rule (deduce (?l :dialog-n/x "forged")) (?l :list/name ?n))"#,
             "dialog.n/x",
         ),
         (
@@ -2490,7 +2488,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
              (rule (deduce (?t :todo/moving* {{:to ?to :from ?from}}))
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
-             (induce {{:when   #{{(?t :todo/moving* {{:to ?to}})}}
+             (induce {{:when   #{{(?t :todo/moving {{:to ?to}})}}
                       :assert #{{(?t :todo/list ?to)}}}})
              (induce {{:when    #{{(?t :todo/moving* {{:from ?from}})}}
                       :retract #{{(?t :todo/list ?from)}}}})

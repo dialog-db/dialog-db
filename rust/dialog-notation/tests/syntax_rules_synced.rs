@@ -1573,8 +1573,10 @@ async fn it_takes_a_rule_for_a_word_of_any_namespace() -> Result<()> {
     assert!(refused.is_empty(), "{refused:?}");
 
     let (reader, branch) = origin.replica().await?;
-    let uses = words.map(|word| format!("({word} person:1 \"{word}\")"));
-    let text = format!("{NAMES}\n{}", uses.join("\n"));
+    // One person each, as a person has one greeting.
+    let uses =
+        (words.iter().enumerate()).map(|(at, word)| format!("({word} person:{at} \"{word}\")"));
+    let text = format!("{NAMES}\n{}", uses.collect::<Vec<_>>().join("\n"));
     let (checked, _) = run(&mut Analyzer::new()?, &branch, &text, &reader).await?;
     let said = checked.diagnostics();
     assert!(said.is_empty(), "{said:?}");

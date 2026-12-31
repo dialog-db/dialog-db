@@ -1,7 +1,5 @@
 //! What a read through a transaction answers of the writes staged in
-//! it, against what committing them makes true: the ground the crate's
-//! driver stands on when a write's premises reads what earlier forms of
-//! its document wrote.
+//! it, against what committing them makes true.
 
 #![allow(deprecated)]
 
@@ -134,7 +132,7 @@ async fn it_reads_through_a_transaction_what_its_commit_holds() -> Result<()> {
         (r#"(assert (x:1 :r/o "B"))"#, "(x:1 :r/o ?v)"),
         (r#"(retract (x:1 :r/o "A"))"#, "(x:1 :r/o ?v)"),
         (
-            r#"(assert (x:2 :r/o "A")) (assert (x:2 :r/o "B"))"#,
+            r#"(assert (x:2 :r/o "A")) (assert (x:2 :r/o* "B"))"#,
             "(x:2 :r/o ?v)",
         ),
         (

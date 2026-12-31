@@ -1399,28 +1399,25 @@ async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() ->
     Ok(())
 }
 
-/// No implicit winner applies to a deduction's head, which is read; an
-/// `induce`'s head writes, once a match, and is not refused for a value
-/// its body leaves several of: two matches writing one unstarred cell in
-/// one commit are settled by that commit's election, so the cell holds
-/// one value, the same on every replica that holds the commit.
+/// A rule writes several values of one subject under a starred name. A read of
+/// the name with no star takes one of them, the same on every replica that
+/// holds the commit.
 #[dialog_common::test]
-async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result<()> {
+async fn several_values_a_rule_writes_are_read_as_one_on_every_replica() -> Result<()> {
     let text = r#"
 (concept :board/score :the app.board/score :as integer)
 (concept :board/best :the app.board/best :as integer)
 (concept :board/pick :the app.board/pick :as {:board entity})
 (induce {:when   #{(_ :board/pick! {:board ?b}) (?b :board/score* ?x)}
-         :assert #{(?b :board/best ?x)}})
+         :assert #{(?b :board/best* ?x)}})
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))"#;
     let mut replicas = Replica::open_many(&["here", "there"], text).await?;
     let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
         bail!("two replicas");
     };
-    // Each replica picks on its own, unsynced: the commit's election of
-    // the two writes, the greater value hash at one version, is the same
-    // on both, and lands 3.
+    // Each replica picks on its own, unsynced: of the two values, written at
+    // one version, the greater value hash is the same on both.
     here.write("(:board/pick! {:board b:1})").await?;
     there.write("(:board/pick! {:board b:1})").await?;
     let landed = ["(b:1 :board/best 3)"];

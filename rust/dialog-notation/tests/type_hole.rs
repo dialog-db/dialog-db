@@ -869,9 +869,11 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
             }
         }
         let mut notebook = notebook(&facts).await?;
-        let concept = format!("(rule (deduce (?p :app.c/z {{:x ?x}})) {body})");
+        let concept = format!(
+            "(concept :app-c/z :the app.c/z :as {{:x any}}) (rule (deduce (?p :app-c/z {{:x ?x}})) {body})"
+        );
         answered(&mut notebook, &concept).await?;
-        let rows = answered(&mut notebook, "(select (?p :app.c/z ?v))").await?;
+        let rows = answered(&mut notebook, "(select (?p :app-c/z ?v))").await?;
         if named(&rows) != set(&["x:1", "x:2"]) {
             wrong.push(format!("{concept}: {rows:?}"));
         }

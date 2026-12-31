@@ -185,23 +185,23 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
     let mut notebook = held().await?;
     for (select, written, rows) in [
         (
-            "(select (?i :g/name ?n) (?i :g/tag* ?t))",
+            "(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))",
             "(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(select (?i :out/most (max ?t)) (?i :g/tag* ?t))",
+            "(select {:i ?i :most (max ?t)} (?i :g/tag* ?t))",
             "(select {:i ?i :most (max ?t)} (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(select (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
+            "(select {:i ?i :n ?n :t (option ?t)} (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
             "(select {:i ?i :n ?n :t (option ?t)} \
              (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
             5,
         ),
         (
-            r#"(select (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
+            r#"(select {:found true} (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
             r#"(select {:found true} (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
             1,
         ),
@@ -324,7 +324,7 @@ async fn it_refuses_a_select_a_macro_writes_without_a_head() -> Result<()> {
                (?f :syntax-form `(app/tagged ?n ?tag)))"
         )
     };
-    let old = macros("(select (?i :g/name ?n) (?i :g/tag* ?tag))");
+    let old = macros("(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?tag))");
     let mut notebook = held().await?;
     let why = refused(&mut notebook, &old).await?;
     assert!(matches!(why, Error::Conditioned(..)), "{why:?}");

@@ -89,9 +89,9 @@ async fn an_unless_reading_a_bound_field_reads_the_list() -> Result<()> {
 #[dialog_common::test]
 async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
     let concept = dialog_notation::parse(
-        "(rule (deduce (?p :demo.app/screen {:tui ?h})) (?p :demo.app/title ?t) (?h = [:h1 ?t]))",
+        "(concept :demo-app/screen :the demo.app/screen :as {:tui any}) (rule (deduce (?p :demo-app/screen {:tui ?h})) (?p :demo.app/title ?t) (?h = [:h1 ?t]))",
     )?
-    .remove(0);
+    .remove(1);
     let core = dialog_notation::phase::expand(&concept)
         .map_err(|(_, error)| error)?
         .expect("a concept expands to a rule");

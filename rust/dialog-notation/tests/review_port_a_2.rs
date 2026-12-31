@@ -164,7 +164,7 @@ async fn an_author_cannot_conclude_a_report_relation() -> Result<()> {
     let mut notebook = holding().await?;
     let before = notebook.branch.revision();
     for written in [
-        "(rule (deduce (?x :dialog.n.query.row/r0 ?a)) (?x :t/name ?a))",
+        "(concept :row/r0 :the dialog.n.query.row/r0 :as any) (rule (deduce (?x :row/r0 ?a)) (?x :t/name ?a))",
         "(assert (x:1 :dialog.n.query.row/r0 \"Z\"))",
     ] {
         let result = notebook.submit(written).await;

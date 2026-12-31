@@ -573,7 +573,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
         "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
         "(deduce {:when #{(?p :src/f ?x) (?p :src/g ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})",
-        "(rule (deduce (?p :xyz.c/w {:x ?x})) (?p :src/any ?x) (?x = 0.1))",
+        "(concept :c/w :the xyz.c/w :as {:x any}) (rule (deduce (?p :c/w {:x ?x})) (?p :src/any ?x) (?x = 0.1))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {

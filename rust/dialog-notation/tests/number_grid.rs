@@ -918,7 +918,8 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
             format!(
                 "(concept :o/{word} :the xyz.o/{word} :as {{:n any :v (option {word})}})\n\
                  (rule (deduce (?p :o/{word} {{:n ?n :v (option ?v)}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
-                 (rule (deduce (?p :app.u/{word} {{:n ?n :v (option ?v)}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                 (concept :u/{word} :the app.u/{word} :as {{:n any :v (option any)}})\n\
+                 (rule (deduce (?p :u/{word} {{:n ?n :v (option ?v)}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();
@@ -927,18 +928,14 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut questions = Vec::new();
     for (left, one) in CLAIMS {
         for (right, other) in CLAIMS {
-            // The claim says the type of `o`'s member, and none of `u`'s.
-            for concept in [":o", ":app.u"] {
+            // The concept says the type of `o`'s member, and `any` of `u`'s.
+            for concept in [":o", ":u"] {
                 let pairs = (0..grid.numbers.len())
                     .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
                     .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
                     .collect::<BTreeSet<_>>();
                 let first = format!("(?p :g/{left} ?v)");
-                let member = match concept {
-                    ":o" => "(option ?v)",
-                    _ => "?v",
-                };
-                let second = format!("(?q {concept}/{right} {{:n ?n :v {member}}})");
+                let second = format!("(?q {concept}/{right} {{:n ?n :v (option ?v)}})");
                 for (body, subject) in [
                     (format!("{first} {second}"), Subject::Left),
                     (format!("{second} {first}"), Subject::Right),

@@ -144,12 +144,12 @@ async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
     Ok(())
 }
 
-/// A rule that names its relation in full is judged by no claim of it, and what
-/// it concludes of another type than a claim gives is no match of a read
+/// A rule that concludes through one concept is judged by no other of the same
+/// attribute, and what it concludes of another type than a claim gives is no match of a read
 /// through that claim, whole, by its members, of one subject or of a listing
 /// (#2159). What the claim describes is.
 #[dialog_common::test]
-async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result<()> {
+async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
     const MORE: &str = "(concept :s/n :the x.s/n :as natural)
         (concept :s/c :the x.s/c :as [:a :b])
         (concept :s/n-every :the x.s/n :as any)
@@ -166,7 +166,7 @@ async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result
     ] {
         let mut notebook = notebook().await?;
         let written = format!(
-            "(rule (deduce (?s :x.s/pick {head})) {from})
+            "(rule (deduce (?s :s/any {head})) {from})
              (assert (s:1 :s/in {{:rank {rank} :state {state}}}))"
         );
         let (_, refused) = notebook
@@ -206,7 +206,7 @@ async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result
         let mut notebook = notebook().await?;
         notebook.submit(MORE).await?;
         let written = format!(
-            "(rule (deduce (?s :x.s/{relation} {value})) {from})
+            "(rule (deduce (?s :s/{relation}-every {value})) {from})
              (assert (s:1 :s/in {{:rank \"p\" :state :a}}))"
         );
         notebook

@@ -664,7 +664,10 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
 #[dialog_common::test]
 fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    analyzer.applied(&check(&analyzer, "(concept :c/i :the app.c/i :as integer)"));
+    analyzer.applied(&check(
+        &analyzer,
+        "(concept :c/i :the app.c/i :as integer) (concept :k/w :the app.k/w :as any)",
+    ));
     let refused = "(rule (deduce (?x :k/u {:l ?v})) (?x :k/s* {:n ?v}))";
     let write = "(assert (x:1 :k/u 1))";
     let forms = [
@@ -702,7 +705,7 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
         later.applied(&checked);
         assert_eq!(check(&later, write).refusals().count(), 0, "{text}");
     }
-    let reads = "(rule (deduce (?x :app.k/w ?v)) (?x :k/u {:l ?v}))";
+    let reads = "(rule (deduce (?x :k/w ?v)) (?x :k/u {:l ?v}))";
     for order in [[1, 2, 4], [4, 2, 1], [2, 4, 1]] {
         let text = order.map(|at| if at == 4 { reads } else { forms[at] });
         let text = text.join("\n");
@@ -717,27 +720,32 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
     Ok(())
 }
 
-/// Each of a chain of concepts is refused for the one before it, whose
+/// Each of a chain of views is refused for the one before it, whose
 /// relation it reads, and says so of that one alone. A form that reads the
 /// chain goes with it, one that reads none of it stands, and one whose
 /// relation another definition still gives stands too.
 #[dialog_common::test]
-fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
+fn it_refuses_a_chain_of_views_link_by_link() -> Result<()> {
     let length = 200;
     let mut text = String::from(
         "(concept :c/base :the xyz.c/base :as text)
-         (rule (deduce (?x :xyz.c/two ?v)) (?x :xyz.c/link0 ?v))
-         (rule (deduce (?x :xyz.c/two ?v)) (?x :c/base ?v))
-         (rule (deduce (?x :xyz.c/reader ?v)) (?x :xyz.c/two ?v))
-         (rule (deduce (?x :xyz.c/link0 ?v)) (?x :c/nowhere ?v))",
+         (concept :c/two :the xyz.c/two :as any)
+         (rule (deduce (?x :c/two ?v)) (?x :c/link0 {:html ?v}))
+         (rule (deduce (?x :c/two ?v)) (?x :c/base ?v))
+         (concept :c/reader :the xyz.c/reader :as any)
+         (rule (deduce (?x :c/reader ?v)) (?x :c/two ?v))
+         (view/html (?x :c/link0 [:p ?v]) (?x :c/nowhere ?v))",
     );
     for at in 1..length {
         text += &format!(
-            " (rule (deduce (?x :xyz.c/link{at} ?v)) (?x :xyz.c/link{} ?v))",
+            " (view/html (?x :c/link{at} [:p ?v]) (?x :c/link{} {{:html ?v}}))",
             at - 1
         );
     }
-    let checked = check_forms(&Analyzer::new()?, &text);
+    let checked = check_forms(
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+        &text,
+    );
     let refused: Vec<(Vec<Segment>, String)> = checked
         .refusals()
         .map(|refusal| {
@@ -750,15 +758,11 @@ fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
         })
         .collect();
     let mut expected = vec![
-        (vec![Segment::Item(1)], ":xyz.c/link0".to_string()),
-        (vec![Segment::Item(4)], ":c/nowhere".to_string()),
+        (vec![Segment::Item(2)], ":c/link0".to_string()),
+        (vec![Segment::Item(6)], ":c/nowhere".to_string()),
     ];
-    expected.extend((1..length).map(|at| {
-        (
-            vec![Segment::Item(at + 4)],
-            format!(":xyz.c/link{}", at - 1),
-        )
-    }));
+    expected
+        .extend((1..length).map(|at| (vec![Segment::Item(at + 6)], format!(":c/link{}", at - 1))));
     assert_eq!(refused, expected);
     assert_eq!(checked.steps().len(), 2, "the second `two` and its reader");
     Ok(())

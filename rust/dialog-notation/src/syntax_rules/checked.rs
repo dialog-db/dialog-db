@@ -22,9 +22,10 @@ use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
+use crate::phase::primitive::Definition;
 use crate::syntax::{Said, WHILE};
 use crate::view::policy::UI;
-use crate::view::shape::ShapeError;
+use crate::view::shape::{ShapeError, is_passed};
 use crate::view::synced;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
@@ -358,8 +359,20 @@ async fn check_taken<E: Reader>(
     let mut by = analyzer;
     if let Some(with) = &known.analyzer {
         let by_view = check_as(with, from_branch, parsed, env, how).await?;
-        // A view of a peer's refuses nothing the document said without it.
-        if by_view.refusals().count() <= checked.refusals().count() {
+        // A view of a peer's refuses nothing the document said without it, but
+        // a new one that would come to pass itself on: its author can act on
+        // that. One the branch holds already is the peer's circle, not theirs.
+        let circles = by_view.refusals().any(|refused| {
+            let recursive = matches!(
+                refused.refusal,
+                Some(Error::Shape(ShapeError::Recursive { .. }))
+            );
+            match refused.path.first() {
+                Some(Segment::Item(at)) if recursive => passes_on_anew(&checked, *at, &known.held),
+                _ => false,
+            }
+        });
+        if circles || by_view.refusals().count() <= checked.refusals().count() {
             checked = by_view;
             by = with;
         }
@@ -370,6 +383,23 @@ async fn check_taken<E: Reader>(
         checked.diagnostics.push(said);
     }
     Ok(checked)
+}
+
+/// Whether the form `at` of `checked` is a view that passes another on and is
+/// none of the rules `held`.
+fn passes_on_anew(checked: &Checked, at: usize, held: &BTreeSet<Entity>) -> bool {
+    let mut trees = checked.analyzed.iter().zip(&checked.analyzed_forms);
+    let passes = trees.any(|(tree, form)| {
+        let definition = (*form == at).then(|| Definition::read(tree).ok()).flatten();
+        definition.is_some_and(|definition| {
+            let mut facts = definition.assert.iter();
+            facts.any(|fact| is_passed(&fact.is))
+        })
+    });
+    let steps = checked.steps.iter().zip(&checked.step_forms);
+    let of_form = steps.filter(|(_, form)| **form == at);
+    let steps: Vec<Step> = of_form.map(|(step, _)| step.clone()).collect();
+    passes && crate::relate::rules(&steps).any(|rule| !held.contains(&rule))
 }
 
 /// A tag is a call, but where no rule knows it the author needs the
@@ -597,42 +627,11 @@ fn refused_at(said: &Diagnostic) -> Option<usize> {
 
 /// Have `checked` store `own`, the rules about syntax the text defines, and
 /// `facts`, what is said of them, each with its place.
-///
-/// One the text uninstalls after it writes it is stored before that. One it
-/// writes again after an uninstall stands: the uninstall takes effect where the
-/// rule was not written before it, and is left out where it was.
 fn store(checked: &mut Checked, own: Vec<(usize, SyntaxRule)>, facts: Vec<(usize, Step)>) {
     let mut stored = BTreeMap::new();
-    let mut places: BTreeMap<Entity, (usize, usize)> = BTreeMap::new();
-    for (at, rule) in &own {
-        let place = places.entry(rule.entity().clone()).or_insert((*at, *at));
-        *place = (place.0.min(*at), place.1.max(*at));
-    }
-    let steps = std::mem::take(&mut checked.steps);
-    let forms = std::mem::take(&mut checked.step_forms);
-    for (step, at) in steps.into_iter().zip(forms) {
-        if let Step::Unrule(rule) = &step
-            && let Some((first, last)) = places.get(rule)
-        {
-            if *first < at && at < *last {
-                continue;
-            }
-            if *last < at
-                && !stored.contains_key(rule)
-                && let Some((_, own)) = own.iter().find(|(_, own)| own.entity() == rule)
-            {
-                stored.insert(rule.clone(), *first);
-                checked.steps.push(Step::Syntax(Box::new(own.clone())));
-                checked.step_forms.push(*first);
-            }
-        }
-        checked.steps.push(step);
-        checked.step_forms.push(at);
-    }
     for (at, rule) in own {
         // One rule written twice is stored once, where it is first written.
         match stored.get(rule.entity()) {
-            Some(first) if *first == at => {}
             Some(first) => checked.repeats.push((at, *first)),
             None => {
                 stored.insert(rule.entity().clone(), at);
@@ -692,7 +691,7 @@ struct Own {
     others: Vec<usize>,
     /// Each rule, with its place.
     rules: Vec<(usize, SyntaxRule)>,
-    /// The definitions the text uninstalls and does not write after, so that
+    /// The definitions the text uninstalls and does not write, so that
     /// no form of it is expanded by one.
     gone: BTreeSet<Entity>,
     /// What is said of the rules, each fact with the place of its rule.
@@ -840,10 +839,8 @@ impl Own {
                 Err(error) => own.refused.push(refusal(at, error)),
             }
         }
-        for (at, rule) in &own.rules {
-            if uninstalls(trees).all(|(gone, of)| of != rule.entity() || gone < *at) {
-                own.gone.remove(rule.entity());
-            }
+        for (_, rule) in &own.rules {
+            own.gone.remove(rule.entity());
         }
         let (facts, refused) = said_of(analyzer, trees, &beside, &own.rules);
         own.facts = facts;

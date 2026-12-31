@@ -149,6 +149,8 @@ Here the second assert added a value and replaced none. Without the star the sam
 
 The eggs are for breakfast only again. A retraction without the star takes a value back only where it is the last one. `(retract (item:2 :grocery/tag "breakfast"))` would have taken nothing while baking was the last tag, and the report of what the text did would have said so.
 
+The forms of one text have no order, like the conditions of a rule. What a text retracts goes first, and what it asserts stands after it, wherever each is written. Two names for one item in one text are refused, since neither is the later. Texts sent one after another do have an order: each finds what the one before it left.
+
 ## An entity as a value
 
 Bob shops in two places, and a list that says where each thing is bought saves him a second trip. He could write the shop's name on every item. Then renaming the shop would mean rewriting every item, and two spellings of one shop would be two shops.
@@ -214,7 +216,7 @@ The rule's relation is asked for like any other:
 (item:3 :grocery/item {:done false :name "Bread" :shop "Bakery"})
 ```
 
-A question can name the members it cares about and leave the rest. `(select (?item :grocery/item {:shop "Market" :done false}))` answers with the eggs.
+A question can name the members it cares about and leave the rest. `(select (?item :grocery/item {:shop "Market" :done false}))` answers with the eggs. Only a read is open like this. `(retract …)` takes the record it writes out, member for member, and `(?line = {…})` holds for that record alone.
 
 An asserted fact is stored, and holds until it is retracted. A deduced fact holds *while its conditions are met*, and is stored nowhere. It is worked out from the stored facts when someone asks. Bob puts the eggs in the basket:
 

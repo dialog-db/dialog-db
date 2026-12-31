@@ -100,6 +100,8 @@ mod cycle_pick;
 mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
+#[path = "deduce_declared.rs"]
+mod deduce_declared;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -238,8 +240,6 @@ mod imported_library;
 mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
-#[path = "inferred.rs"]
-mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
 #[path = "inner_forms.rs"]
@@ -358,6 +358,8 @@ mod negated_patterns;
 mod never_holds;
 #[path = "new_entry.rs"]
 mod new_entry;
+#[path = "no_order.rs"]
+mod no_order;
 #[path = "node_chain.rs"]
 mod node_chain;
 #[path = "node_commands.rs"]
@@ -439,6 +441,8 @@ mod pick_fits_its_claim;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plain_is_one.rs"]
+mod plain_is_one;
 #[path = "plan_order.rs"]
 mod plan_order;
 #[path = "policy.rs"]
@@ -514,6 +518,8 @@ mod round_trip;
 mod rule_identities;
 #[path = "rule_relations.rs"]
 mod rule_relations;
+#[path = "said_and_taken_back.rs"]
+mod said_and_taken_back;
 #[path = "said_of_definitions.rs"]
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
@@ -630,6 +636,8 @@ mod unless_number_types;
 mod unless_parts;
 #[path = "unless_trips.rs"]
 mod unless_trips;
+#[path = "unplaced.rs"]
+mod unplaced;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]
