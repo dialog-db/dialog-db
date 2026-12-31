@@ -1,0 +1,43 @@
+finished: 4 of 4
+    5036 a reference is left by the old name, its rule removed
+   18102 a save between a pull and its move: refused, then made after it
+   20582 a save between a pull and its move: taken
+   43211 no edit contradicted
+    5182 no edit contradicted: wrong
+      10 nobody edited
+    2261 two people changed the same thing
+rounds until nothing changes: {0: 418, 1: 26250, 2: 18814}  rows with no result: 0
+
+no edit contradicted:
+     682 an edit is lost: name, rule.name, reads old name
+           69: 0.5.1 [B:e:rule.name] 0.6 [ A:f:AB]
+     652 an edit is lost: ref, ref.change, reads X
+           3: 0.5.1 [B:e:ref.change] 0.6 [ A:f:AB]
+     652 an edit is lost: list, list.change, reads X
+           36: 0.5.1 [B:e:list.change] 0.6 [ A:f:AB]
+     652 what was removed is back: list, list.remove, reads X
+           47: 0.5.1 [B:e:list.remove] 0.6 [ A:f:AB]
+     652 what was removed is back: ref, ref.remove, reads X
+           14: 0.5.1 [B:e:ref.remove] 0.6 [ A:f:AB]
+     626 an edit is lost: comment, rule.comment, reads old comment
+           80: 0.5.1 [B:e:rule.comment] 0.6 [ A:f:AB]
+     626 what was removed is back: comment, rule.uncomment, reads old comment
+           91: 0.5.1 [B:e:rule.uncomment] 0.6 [ A:f:AB]
+     600 what was removed is back: rule, rule.remove, reads on
+           102: 0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]
+     590 what was removed is back: name, rule.remove, reads old name
+           102: 0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]
+     580 what was removed is back: comment, rule.remove, reads old comment
+           102: 0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]
+      10 what was removed is back: name, rule.remove, reads name
+           20659: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.remove] 0.6 [ A:f:AB]
+      10 an edit is lost: name, rule.name, reads name
+           20593: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.name] 0.6 [ A:f:AB]
+      10 what was removed is back: comment, rule.uncomment, reads comment
+           23836: 0.5.1 [A:e:rule.comment A:s B:s B:e:rule.uncomment] 0.6 [ A:f:AB]
+      10 an edit is lost: comment, rule.comment, reads comment
+           23814: 0.5.1 [A:e:rule.comment A:s B:s B:e:rule.comment] 0.6 [ A:f:AB]
+      10 what was removed is back: comment, rule.remove, reads comment
+           23858: 0.5.1 [A:e:rule.comment A:s B:s B:e:rule.remove] 0.6 [ A:f:AB]
+      10 an edit is lost: comment, rule.comment, reads None
+           27013: 0.5.1 [A:e:rule.uncomment A:s B:s B:e:rule.comment] 0.6 [ A:f:AB]

@@ -1,0 +1,151 @@
+   31264 a reference is left by the old name, its rule removed
+   16944 a save between a pull and its move: refused, then made after it
+   12048 a save between a pull and its move: taken
+   81198 no edit contradicted
+   15819 no edit contradicted: wrong
+     114 nobody edited
+   13842 two people changed the same thing
+     328 two people changed the same thing: wrong
+rounds until nothing changes: {0: 798, 1: 48876, 2: 45480}  rows with no result: 0
+
+no edit contradicted:
+    6516 what was removed is back: rule, rule.remove, reads on
+           72326: 0.5.1 [A:e:rule.remove] 0.6 [ A:f:CAB]
+    6516 what was removed is back: comment, rule.remove, reads old comment
+           72326: 0.5.1 [A:e:rule.remove] 0.6 [ A:f:CAB]
+    5724 what was removed is back: name, rule.remove, reads old name
+           72326: 0.5.1 [A:e:rule.remove] 0.6 [ A:f:CAB]
+    4338 what was removed is back: ref, ref.remove, reads X
+           26666: 0.5.1 [A:e:ref.remove] 0.6 [ A:f:CAB]
+    2988 an edit is lost: name, rule.name, reads old name
+           49496: 0.5.1 [A:e:rule.name] 0.6 [ A:f:CAB]
+    2765 an edit is lost: ref, ref.change, reads X
+           3836: 0.5.1 [A:e:ref.change] 0.6 [ A:f:CAB]
+     792 what was removed is back: name, rule.remove, reads name
+           54195: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.remove] 0.6 [ A:f:ABC]
+     456 an edit is lost: name, rule.name, reads name
+           53580: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.name] 0.6 [ A:f:ABC]
+     105 an edit is lost: ref, ref.remove, reads X
+           26843: 0.5.1 [A:e:ref.remove B:e:ref.remove] 0.6 [ A:f:CAB]
+     105 an edit is lost: rule, rule.remove, reads on
+           72797: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [ A:f:CAB]
+     105 an edit is lost: comment, rule.remove, reads old comment
+           72797: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [ A:f:CAB]
+     105 an edit is lost: name, rule.remove, reads old name
+           72797: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [ A:f:CAB]
+
+two people changed the same thing:
+     164 an edit is lost: name, rule.name, reads old name
+           49820: 0.5.1 [A:e:rule.name B:e:rule.name] 0.6 [ A:f:CAB]
+     126 an edit is lost: ref, ref.change/ref.remove, reads X
+           4013: 0.5.1 [A:e:ref.change B:e:ref.remove] 0.6 [ A:f:CAB]
+      38 an edit is lost: ref, ref.change, reads X
+           3866: 0.5.1 [A:e:ref.change B:e:ref.change] 0.6 [ A:f:CAB]
+| rows | | wrong: int | wrong: back | of these with an edit never sent on 0.5 | rows where a move was thrown away |
+|---|---|---|---|---|---|
+| blind | 40,008 | 24,455 | 5,272 | 2,372 | 38,952 |
+| crosses, nothing written before the push | 34,355 | 11,744 | 5,786 | 5,786 | 34,355 |
+| crosses, written before the push | 13,808 | 5,633 | 4,005 | 1,451 | 10,742 |
+| pulls | 6,983 | 1,084 | 1,084 | 1,084 | 0 |
+| all | 95,154 | 42,916 | 16,147 | 10,693 | 84,049 |
+right before and wrong now: 1178
+   333 B:e:rule.name | B:m A:f:ABC ['no edit contradicted|an edit is lost: name, rule.name, reads old name']
+   334 B:e:rule.name | B:m A:f:ACB ['no edit contradicted|an edit is lost: name, rule.name, reads old name']
+   335 B:e:rule.name | B:m A:f:CAB ['no edit contradicted|an edit is lost: name, rule.name, reads old name']
+   50114 A:e:rule.name | A:m A:f:CAB ['no edit contradicted|an edit is lost: name, rule.name, reads old name']
+wrong in back with no edit on 0.5 at all (an edit of 0.6 is lost):
+   int 4720 Counter({'crosses, written before the push': 2584, 'crosses, nothing written before the push': 2136})
+   back 1674 Counter({'crosses, written before the push': 1674})
+    1054 no edit contradicted|what was removed is back: rule, rule.remove, reads on
+         561: B:m B:e:rule.remove A:f:ABC
+    1054 no edit contradicted|what was removed is back: comment, rule.remove, reads old comment
+         561: B:m B:e:rule.remove A:f:ABC
+    1036 no edit contradicted|what was removed is back: ref, ref.remove, reads X
+         268: B:m B:e:ref.remove A:f:ACB
+    1036 no edit contradicted|what was removed is back: name, rule.remove, reads old name
+         561: B:m B:e:rule.remove A:f:ABC
+      18 no edit contradicted|what was removed is back: name, rule.remove, reads name
+         88184: C:m C:s A:m A:e:rule.remove A:s B:l:rule.name A:f:CAB
+      17 no edit contradicted|an edit is lost: ref, ref.remove, reads X
+         41273: A:m A:e:ref.remove B:m B:e:ref.remove A:f:CAB
+      17 no edit contradicted|an edit is lost: rule, rule.remove, reads on
+         87227: A:m A:e:rule.remove B:m B:e:rule.remove A:f:CAB
+      17 no edit contradicted|an edit is lost: comment, rule.remove, reads old comment
+         87227: A:m A:e:rule.remove B:m B:e:rule.remove A:f:CAB
+      17 no edit contradicted|an edit is lost: name, rule.remove, reads old name
+         87227: A:m A:e:rule.remove B:m B:e:rule.remove A:f:CAB
+wrong now, everything sent on 0.5 or nothing written there, by group: Counter({'blind': 2900, 'crosses, written before the push': 2554})
+   blind | 18528 0.5.1 [ B:e:rule.name B:s ] 0.6 [ A:m A:e:ref.change A:f:ABC ] no edit contradicted|an edit is lost: name, rule.name, reads old name
+   blind | 18529 0.5.1 [ B:e:rule.name B:s ] 0.6 [ A:m A:e:ref.change A:f:ACB ] no edit contradicted|an edit is lost: name, rule.name, reads old name
+   blind | 18530 0.5.1 [ B:e:rule.name B:s ] 0.6 [ A:m A:e:ref.change A:f:CAB ] no edit contradicted|an edit is lost: ref, ref.change, reads X
+   crosses, written before the push | 267 0.5.1 [  ] 0.6 [ B:m B:e:ref.remove A:f:ABC ] no edit contradicted|what was removed is back: ref, ref.remove, reads X
+   crosses, written before the push | 268 0.5.1 [  ] 0.6 [ B:m B:e:ref.remove A:f:ACB ] no edit contradicted|what was removed is back: ref, ref.remove, reads X
+   crosses, written before the push | 269 0.5.1 [  ] 0.6 [ B:m B:e:ref.remove A:f:CAB ] no edit contradicted|what was removed is back: ref, ref.remove, reads X
+int
+   14730 ('nothing written before the push', 'unsent on 0.5') ('B:e:rule.name', ' A:f:ABC')
+   18032 ('nothing written before the push', 'all sent on 0.5') ('', 'B:l:ref.remove C:m A:f:ACB')
+   1697 ('written before the push', 'unsent on 0.5') ('A:e:ref.change', 'B:m B:e:rule.name A:f:ABC')
+   8457 ('written before the push', 'all sent on 0.5') ('', 'B:m B:e:ref.remove A:f:ACB')
+back
+   9178 ('nothing written before the push', 'unsent on 0.5') ('B:e:rule.name', ' A:f:ABC')
+   1515 ('written before the push', 'unsent on 0.5') ('A:e:ref.change', 'B:m B:e:rule.name A:f:ABC')
+   5454 ('written before the push', 'all sent on 0.5') ('', 'B:m B:e:ref.remove A:f:ACB')
+edit after the own push, another moved by itself, nothing written on 0.5: 3960
+int 1632
+    B:m B:s B:e:ref.remove C:m A:f:ABC ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+    B:m B:s B:e:ref.remove C:m A:f:ACB ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+    B:m B:s B:e:ref.remove C:m A:f:CAB ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+    B:m B:s A:m B:e:ref.remove A:f:ABC ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+back 354
+    B:m B:s A:m A:e:ref.remove B:e:rule.name A:f:ABC ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+    B:m B:s A:m A:e:ref.remove B:e:rule.name A:f:ACB ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+    B:m B:s A:m A:e:ref.remove B:e:rule.name A:f:CAB ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+    A:m A:s A:e:ref.remove B:m B:e:rule.name A:f:ABC ['no edit contradicted|what was removed is back: ref, ref.remove, reads X']
+| edit | on 0.5, unsent | on 0.5, sent | 0.6, after the move | 0.6, right after a pull |
+|---|---|---|---|---|
+| ref.change | 1980 of 5316 | 672 of 11076 | 113 of 7200 | 0 of 6504 |
+| ref.remove | 2106 of 6402 | 672 of 13236 | 1554 of 8244 | 216 of 6828 |
+| rule.name | 3172 of 4632 | 272 of 11076 | 0 of 6036 | 0 of 5184 |
+| rule.remove | 3416 of 5898 | 672 of 18852 | 2422 of 7260 | 216 of 5868 |
+5369 ('no edit contradicted', ('rule.remove',), True, 'rule derives')
+       472 0.5.1 [ B:e:rule.remove ] 0.6 [  A:f:ACB ]
+       473 0.5.1 [ B:e:rule.remove ] 0.6 [  A:f:CAB ]
+3242 ('no edit contradicted', ('rule.name',), False, 'rule derives')
+       324 0.5.1 [ B:e:rule.name ] 0.6 [  A:f:ABC ]
+       49496 0.5.1 [ A:e:rule.name ] 0.6 [  A:f:CAB ]
+2967 ('no edit contradicted', ('ref.remove',), False, 'rule derives')
+       177 0.5.1 [ B:e:ref.remove ] 0.6 [  A:f:ABC ]
+       178 0.5.1 [ B:e:ref.remove ] 0.6 [  A:f:ACB ]
+1857 ('no edit contradicted', ('ref.change',), False, 'rule derives')
+       32 0.5.1 [ B:e:ref.change ] 0.6 [  A:f:CAB ]
+       3836 0.5.1 [ A:e:ref.change ] 0.6 [  A:f:CAB ]
+876 ('no edit contradicted', ('ref.remove', 'rule.remove'), True, 'rule derives')
+       27137 0.5.1 [ A:e:ref.remove B:e:rule.remove ] 0.6 [  A:f:CAB ]
+       72503 0.5.1 [ A:e:rule.remove B:e:ref.remove ] 0.6 [  A:f:CAB ]
+474 ('no edit contradicted', ('ref.remove',), True, 'rule gone')
+       27260 0.5.1 [ A:e:ref.remove ] 0.6 [ B:l:rule.remove A:f:CAB ]
+       90092 0.5.1 [ B:e:ref.remove ] 0.6 [ A:l:rule.remove A:f:CAB ]
+456 ('no edit contradicted', ('ref.change',), True, 'rule gone')
+       4428 0.5.1 [ A:e:ref.change ] 0.6 [ B:l:rule.remove A:f:ABC ]
+       89796 0.5.1 [ B:e:ref.change ] 0.6 [ A:l:rule.remove A:f:ABC ]
+376 ('no edit contradicted', ('ref.change', 'rule.remove'), True, 'rule derives')
+       72356 0.5.1 [ A:e:rule.remove B:e:ref.change ] 0.6 [  A:f:CAB ]
+       4307 0.5.1 [ A:e:ref.change B:e:rule.remove ] 0.6 [  A:f:CAB ]
+126 ('no edit contradicted', ('ref.remove', 'rule.name'), False, 'rule derives')
+       49673 0.5.1 [ A:e:rule.name B:e:ref.remove ] 0.6 [  A:f:CAB ]
+       26990 0.5.1 [ A:e:ref.remove B:e:rule.name ] 0.6 [  A:f:CAB ]
+126 ('two people changed t', ('ref.change/ref.remove',), False, 'rule derives')
+       26696 0.5.1 [ A:e:ref.remove B:e:ref.change ] 0.6 [  A:f:CAB ]
+       4013 0.5.1 [ A:e:ref.change B:e:ref.remove ] 0.6 [  A:f:CAB ]
+126 ('two people changed t', ('rule.name',), True, 'rule derives')
+       72650 0.5.1 [ A:e:rule.remove B:e:rule.name ] 0.6 [  A:f:CAB ]
+       49967 0.5.1 [ A:e:rule.name B:e:rule.remove ] 0.6 [  A:f:CAB ]
+76 ('no edit contradicted', ('ref.change', 'rule.name'), False, 'rule derives')
+       4160 0.5.1 [ A:e:ref.change B:e:rule.name ] 0.6 [  A:f:CAB ]
+       49526 0.5.1 [ A:e:rule.name B:e:ref.change ] 0.6 [  A:f:CAB ]
+38 ('two people changed t', ('ref.change',), False, 'rule derives')
+       3866 0.5.1 [ A:e:ref.change B:e:ref.change ] 0.6 [  A:f:CAB ]
+       4484 0.5.1 [ A:e:ref.change B:e:ref.change ] 0.6 [ A:m A:f:CAB ]
+38 ('two people changed t', ('rule.name',), False, 'rule derives')
+       49820 0.5.1 [ A:e:rule.name B:e:rule.name ] 0.6 [  A:f:CAB ]
+       49829 0.5.1 [ A:e:rule.name B:e:rule.name ] 0.6 [ B:m A:f:CAB ]
