@@ -1,0 +1,300 @@
+diff --git a/rust/tonk-host/src/consumer.rs b/rust/tonk-host/src/consumer.rs
+index d5a49a0e..bd1d8de4 100644
+--- a/rust/tonk-host/src/consumer.rs
++++ b/rust/tonk-host/src/consumer.rs
+@@ -199,6 +199,13 @@ pub async fn move_space(consumer: &Element, choice: Move) -> Result<(), ErrorDet
+     moved.map(|_| ()).map_err(|e| js_to_error(&e))
+ }
+ 
++/// Leave the account this page is signed in to. The page loads anew after it.
++pub async fn sign_out(consumer: &Element) -> Result<(), ErrorDetail> {
++    let left = dispatch_one_shot(consumer, events::SIGN_OUT, &Object::new())?;
++    let left = JsFuture::from(left).await;
++    left.map(|_| ()).map_err(|e| js_to_error(&e))
++}
++
+ /// Leave `events` of the view `consumer` draws to be posted should the page go
+ /// before it sends them, in place of what `key` left before. None take it back.
+ pub fn leave(consumer: &Element, key: &str, events: &[JsValue]) {
+diff --git a/rust/tonk-host/src/lib.rs b/rust/tonk-host/src/lib.rs
+index f9d3385e..0682df1f 100644
+--- a/rust/tonk-host/src/lib.rs
++++ b/rust/tonk-host/src/lib.rs
+@@ -59,6 +59,9 @@ pub mod events {
+     /// Have the worker move what an earlier release wrote: `detail.choice`
+     /// says how. A person's choice, never the page's.
+     pub const MOVE: &str = "tonk-move";
++    /// Leave the account, as a person chose where it waits. No operation: the
++    /// page serves it and no bridge carries it, so no guest can sign out.
++    pub const SIGN_OUT: &str = "tonk-sign-out";
+     /// Leave events of a drawn view to be sent should the page go before it
+     /// sends them: `detail.events`, in place of what `detail.key` left before.
+     pub const LEAVE: &str = "tonk-leave";
+diff --git a/rust/tonk-host/src/waits.rs b/rust/tonk-host/src/waits.rs
+index b36df8ea..4820a0a4 100644
+--- a/rust/tonk-host/src/waits.rs
++++ b/rust/tonk-host/src/waits.rs
+@@ -20,11 +20,17 @@ pub struct Waits {
+     /// Its buttons, each with the move it chooses, or with none for asking
+     /// the worker again.
+     pub choices: &'static [(&'static str, Option<Move>)],
++    /// Whether the person can sign out where it is said. An account that
++    /// waits keeps its settings shut, and with them the way out there.
++    pub signs_out: bool,
+ }
+ 
+ /// What the button says that sends the move of a paused space.
+ pub const SEND: &str = "Update and send once";
+ 
++/// What the button says that leaves an account that waits.
++pub const SIGN_OUT: &str = "Sign out";
++
+ /// The space has to be pulled before it is moved, and its server can't be
+ /// reached. What is said of the data holds: the worker writes nothing before.
+ pub const NO_SERVER: Waits = Waits {
+@@ -37,6 +43,7 @@ pub const NO_SERVER: Waits = Waits {
+               update has to be finished first. It goes on by itself once you are connected, and \
+               nothing you have not sent is lost.",
+     choices: &[("Try again", None)],
++    signs_out: false,
+ };
+ 
+ /// The server doesn't let this device send the update: its access ended, or it
+@@ -54,6 +61,7 @@ pub const NO_ACCESS: Waits = Waits {
+               ask the space's owner for access. What you wrote and had not sent is kept on this \
+               device, and is sent once you have access again.",
+     choices: &[("Try again", None)],
++    signs_out: false,
+ };
+ 
+ /// The space can be read here while it waits, once all of it is on this device.
+@@ -64,6 +72,7 @@ pub const FETCHING: Waits = Waits {
+               that takes a while.",
+     reading: "",
+     choices: &[],
++    signs_out: false,
+ };
+ 
+ /// The person paused the space, and its update has to be sent.
+@@ -76,6 +85,7 @@ pub const PAUSED: Waits = Waits {
+               space has to send once, with everything you changed and have not sent yet. It \
+               stays paused after that.",
+     choices: &[(SEND, Some(Move::Send))],
++    signs_out: false,
+ };
+ 
+ /// [`NO_SERVER`] of an account, which holds the person's spaces and settings:
+@@ -84,9 +94,12 @@ pub const ACCOUNT_NO_SERVER: Waits = Waits {
+     icon: "plug",
+     title: "Tonk has to connect once to finish an update",
+     message: "Nothing is lost: your account and your spaces are on this device, with the changes \
+-              you have not sent yet. It goes on by itself once you are connected.",
++              you have not sent yet. It goes on by itself once you are connected. You can also \
++              sign out and use Tonk without this account: what is here stays on this device, and \
++              is back when you sign in again.",
+     reading: "",
+     choices: NO_SERVER.choices,
++    signs_out: true,
+ };
+ 
+ /// [`NO_ACCESS`] of an account.
+@@ -95,9 +108,11 @@ pub const ACCOUNT_NO_ACCESS: Waits = Waits {
+     title: "Tonk has to connect once to finish an update",
+     message: "Nothing is lost: your account and your spaces are on this device, with the changes \
+               you have not sent yet. The server does not let this device read your account now. \
+-              It goes on by itself once there is access.",
++              It goes on by itself once there is access. Sign out and in again to ask for access: \
++              what is here stays on this device, and is back then.",
+     reading: "",
+     choices: NO_ACCESS.choices,
++    signs_out: true,
+ };
+ 
+ /// This build is a trial, which moves only what a person asks it to.
+@@ -109,6 +124,7 @@ pub const EARLIER_RELEASE: Waits = Waits {
+               everyone it is shared with. Try it on a copy first.",
+     reading: "",
+     choices: &[("Convert this space", Some(Move::Convert))],
++    signs_out: false,
+ };
+ 
+ /// A later version of tonk moved what the space's server holds, so it can be
+@@ -121,6 +137,7 @@ pub const OUTDATED: Waits = Waits {
+               this device, with the changes you have not sent yet. Update the app to open it.",
+     reading: "",
+     choices: &[],
++    signs_out: false,
+ };
+ 
+ /// Whether this page may choose a move: tonk's own, or the profile's in its
+@@ -172,6 +189,8 @@ mod tests {
+             assert!(space.title.contains("This space"));
+             assert!(!account.title.contains("space") && !account.message.contains("This space"));
+             assert_eq!(account.choices.len(), space.choices.len());
++            assert!(account.signs_out && account.message.contains("ign out"));
++            assert!(!space.signs_out, "a space's page signs nobody out");
+         }
+         let held = of_account("earlier-release").unwrap();
+         assert_eq!(held.title, EARLIER_RELEASE.title);
+diff --git a/rust/tonk-portal/src/site.rs b/rust/tonk-portal/src/site.rs
+index 543f98fe..acfa06f4 100644
+--- a/rust/tonk-portal/src/site.rs
++++ b/rust/tonk-portal/src/site.rs
+@@ -1288,6 +1288,60 @@ mod tests {
+         fake.container.remove();
+     }
+ 
++    /// The profile's page waits for its account with the settings shut, so it
++    /// offers to sign out itself, and says so where that fails.
++    #[dialog_common::test]
++    async fn it_offers_to_sign_out_where_the_account_waits() {
++        register();
++        let fake = FakeHost::install();
++        fake.refuse_claims.set(true);
++        let (profile, space) = (site("main@profile:tonk"), site("main@did:key:zWaits"));
++        for host in [&profile, &space] {
++            fake.container.append_child(host).expect("attach site");
++        }
++        flush().await;
++        let waits_for = |host: &HtmlElement, control: &str| {
++            let probe = host.query_selector(":scope > [data-site-heal]").unwrap();
++            let probe: JsValue = probe.expect("the site watches its stamp").into();
++            let said = Object::new();
++            Reflect::set(&said, &"control".into(), &control.into()).unwrap();
++            let notice: Function = Reflect::get(&probe, &"notice".into()).unwrap().into();
++            notice.call2(&probe, &said, &JsValue::NULL).unwrap();
++        };
++        let button = |host: &HtmlElement| -> Option<HtmlElement> {
++            let buttons = host.query_selector_all("[data-site-failure] > button");
++            let buttons = buttons.unwrap();
++            let mut buttons = (0..buttons.length()).map(|at| buttons.get(at).unwrap());
++            let found =
++                buttons.find(|button| button.text_content().as_deref() == Some(waits::SIGN_OUT));
++            found.map(|button| button.dyn_into().unwrap())
++        };
++        let asked: Rc<Cell<u32>> = Rc::default();
++        let count = asked.clone();
++        let left: Closure<dyn FnMut(CustomEvent)> = Closure::new(move |event: CustomEvent| {
++            event.prevent_default();
++            count.set(count.get() + 1);
++            let refused = Promise::reject(&js_sys::Error::new("not now"));
++            Reflect::set(&event.detail(), &"result".into(), &refused).unwrap();
++        });
++        let left = left.into_js_value();
++        fake.container
++            .add_event_listener_with_callback("tonk-sign-out", left.unchecked_ref())
++            .unwrap();
++        for control in ["waits-for-access", "waits-for-connection"] {
++            waits_for(&space, control);
++            assert!(button(&space).is_none(), "a space signs nobody out");
++            waits_for(&profile, control);
++            button(&profile).expect("a way out").click();
++            flush().await;
++            let said = profile.query_selector("[data-site-failure]").unwrap();
++            let said = said.expect("a notice").text_content().unwrap();
++            assert!(said.contains("Signing out did not work"), "{said}");
++        }
++        assert_eq!(asked.get(), 2);
++        fake.container.remove();
++    }
++
+     /// A page that is loaded after all takes back that it could not be.
+     #[dialog_common::test]
+     async fn it_takes_back_that_a_page_could_not_be_loaded() {
+diff --git a/rust/tonk-portal/src/site/boot.rs b/rust/tonk-portal/src/site/boot.rs
+index 5a0cd9c6..68768d36 100644
+--- a/rust/tonk-portal/src/site/boot.rs
++++ b/rust/tonk-portal/src/site/boot.rs
+@@ -22,12 +22,12 @@
+ //! `failed`, `waiting`) so an embedder can style it.
+ 
+ use js_sys::{Function, Reflect};
+-use tonk_host::waits::Waits;
++use tonk_host::waits::{self, Waits};
+ use wasm_bindgen::closure::Closure;
+ use wasm_bindgen::{JsCast, JsValue};
+ use web_sys::{Element, HtmlElement, window};
+ 
+-use tonk_host::consumer;
++use tonk_host::{bridge, consumer};
+ use wasm_bindgen_futures::spawn_local;
+ 
+ use super::{StateCell, Trigger, resolve_and_render, teardown};
+@@ -56,6 +56,9 @@ pub(super) const DID_NOT_START: &str = "This page did not start.";
+ /// Words for a space that a person had moved, and that could not be.
+ const NOT_MOVED: &str = "This space could not be converted";
+ 
++/// Words for a person who chose to sign out and could not.
++const NOT_SIGNED_OUT: &str = "Signing out did not work.";
++
+ /// Words for a `:tonk/load` claim that failed.
+ pub(super) const DID_NOT_LOAD: &str = "This page could not be loaded.";
+ 
+@@ -178,6 +181,22 @@ fn add_choices(
+             });
+         });
+     }
++    // A site in a guest is of a page that may be anybody's.
++    if waits.signs_out && bridge::context_field("origin").is_none() {
++        let (host, shown) = (host.clone(), notice.clone());
++        add_button(notice, waits::SIGN_OUT, move || {
++            let (host, failed) = (host.clone(), failed.clone());
++            set_busy(&shown);
++            spawn_local(async move {
++                if let Err(error) = consumer::sign_out(&host).await {
++                    tonk_common::log!("tonk-site: signing out failed: {error:?}");
++                    if host.is_connected() {
++                        failed(&host, NOT_SIGNED_OUT);
++                    }
++                }
++            });
++        });
++    }
+ }
+ 
+ /// Say above the guest, which shows what is here, why it can't be changed and
+diff --git a/rust/tonk-ui/src/update_notice.rs b/rust/tonk-ui/src/update_notice.rs
+index e6476341..7cbd9819 100644
+--- a/rust/tonk-ui/src/update_notice.rs
++++ b/rust/tonk-ui/src/update_notice.rs
+@@ -16,9 +16,12 @@ use std::cell::RefCell;
+ use std::collections::BTreeMap;
+ 
+ use serde::Deserialize;
++use tonk_host::events;
+ use wasm_bindgen::prelude::*;
+-use wasm_bindgen_futures::{JsFuture, spawn_local};
+-use web_sys::{Document, Element, HtmlButtonElement, MessageEvent, ServiceWorkerRegistration};
++use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
++use web_sys::{
++    CustomEvent, Document, Element, HtmlButtonElement, MessageEvent, ServiceWorkerRegistration,
++};
+ 
+ const NOTICE_ID: &str = "tonk-update-notice";
+ 
+@@ -168,6 +171,25 @@ pub fn install() {
+     let moved = Closure::<dyn FnMut()>::new(draw);
+     let _ = window.add_event_listener_with_callback("popstate", moved.as_ref().unchecked_ref());
+     moved.forget();
++
++    // An account that waits to be moved is left where the page says so.
++    let left = Closure::<dyn FnMut(CustomEvent)>::new(leave);
++    let _ =
++        window.add_event_listener_with_callback(events::SIGN_OUT, left.as_ref().unchecked_ref());
++    left.forget();
++}
++
++/// Serve [`events::SIGN_OUT`]: leave the account, and load the page without it.
++fn leave(event: CustomEvent) {
++    event.stop_propagation();
++    event.prevent_default();
++    let left = future_to_promise(async {
++        let left = crate::api::sign_out().await;
++        left.map_err(|error| JsValue::from(js_sys::Error::new(&error.to_string())))?;
++        tonk_host::reload_page();
++        Ok(JsValue::UNDEFINED)
++    });
++    let _ = js_sys::Reflect::set(&event.detail(), &"result".into(), &left);
+ }
+ 
+ fn receive(data: JsValue) {

@@ -1,0 +1,265 @@
+diff --git a/rust/dialog-reactor/Cargo.toml b/rust/dialog-reactor/Cargo.toml
+index 05ebf706..629f0910 100644
+--- a/rust/dialog-reactor/Cargo.toml
++++ b/rust/dialog-reactor/Cargo.toml
+@@ -63,7 +63,7 @@ dialog-remote-ucan = { workspace = true, features = ["helpers"] }
+ dialog-varsig = { workspace = true }
+ ruzstd = { workspace = true }
+ tempfile = { workspace = true }
+-tokio = { workspace = true, features = ["io-util", "net"] }
++tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+ tonk-migration = { workspace = true, features = ["helpers"] }
+ 
+ [lints.rust]
+diff --git a/rust/dialog-reactor/src/branch/reference.rs b/rust/dialog-reactor/src/branch/reference.rs
+index 4544f81b..22fc6959 100644
+--- a/rust/dialog-reactor/src/branch/reference.rs
++++ b/rust/dialog-reactor/src/branch/reference.rs
+@@ -379,7 +379,15 @@ impl<'a> BranchReference<'a> {
+         for round in 1.. {
+             let mut served = shared;
+             if shared {
+-                match self.pull(Download::QueriedRanges).perform(env).await {
++                let pulled = async {
++                    self.may_sync(env).await?;
++                    let mut pull = self.pull(Download::QueriedRanges);
++                    if moving::ask_upstream(branch, env).await? {
++                        pull = pull.assuming_upstream();
++                    }
++                    pull.perform(env).await
++                };
++                match pulled.await {
+                     Ok(_) => state.miss_aside(None),
+                     Err(error) if moving::serves_nothing_yet(&error) => served = false,
+                     // Something else that has the branch open moved its head,
+diff --git a/rust/dialog-reactor/src/moving.rs b/rust/dialog-reactor/src/moving.rs
+index ffcc623e..5058cac5 100644
+--- a/rust/dialog-reactor/src/moving.rs
++++ b/rust/dialog-reactor/src/moving.rs
+@@ -8,16 +8,19 @@ use crate::refusal::Newer;
+ use crate::trial::{Asked, admitted};
+ use dialog_capability::Did;
+ use std::collections::HashSet;
+-use std::pin::Pin;
++use std::pin::{Pin, pin};
+ 
+ use async_trait::async_trait;
++use dialog_common::time::{Duration, sleep};
+ use dialog_common::{ConditionalSend, ConditionalSync};
+ use dialog_corpus::{DialogCorpusError, Entity, Fact, Instruction, Relation, Selector, Value};
+ use dialog_notation::Analyzer;
+ use dialog_repository::{
+-    Branch, CommitError, Download, PublishError, PullError, PushError, Revision, SyncError,
++    Branch, CommitError, Download, FetchError, FetchRemoteBranchError, PublishError, PullError,
++    PushError, Revision, SyncError,
+ };
+ use futures_util::StreamExt as _;
++use futures_util::future::{Either, select};
+ use tonk_account::customer::awaits_activation;
+ use tonk_migration::{
+     Install, Library, MigrationError, Report, is_unconverted, migrate, migrate_and_push, needed,
+@@ -533,18 +536,52 @@ impl<'a> Shipped<'a> {
+     }
+ }
+ 
++/// How long the server may take to say where it stands before a branch that has
++/// to be moved is said to wait for it. Long enough for a slow connection: what
++/// the server has is fetched after that, without a limit.
++const SERVER_WAIT: Duration = Duration::from_secs(20);
++
++/// Ask the upstream of `branch` where it stands, ahead of a pull. Whether the
++/// pull can take that answer
++/// ([`Pull::assuming_upstream`](crate::pull::Pull::assuming_upstream)) and
++/// need not ask again.
++///
++/// It is the first thing a pull asks, asked by itself so that it can be given
++/// up: a server may take the connection and never answer, and what waits for
++/// the move would never be told why.
++///
++/// A head that no release can use is no answer, and no reason to wait: any
++/// peer can put one there, and the pull sets it aside.
++pub(crate) async fn ask_upstream<Env: MoveProvider>(
++    branch: &Branch,
++    env: &Env,
++) -> Result<bool, ReactorError> {
++    let asked = pin!(branch.fetch().perform(env));
++    let limit = pin!(sleep(SERVER_WAIT));
++    match select(asked, limit).await {
++        Either::Left((Ok(_), _)) => Ok(true),
++        Either::Left((
++            Err(FetchError::FetchRemoteBranch(FetchRemoteBranchError::Fact(error))),
++            _,
++        )) if Newer::of(&error).is_none() => Ok(false),
++        Either::Left((Err(error), _)) => Err(PullError::from(error).into()),
++        Either::Right(_) => Err(ReactorError::Waits {
++            refused: false,
++            reason: "its server does not answer".to_owned(),
++        }),
++    }
++}
++
+ /// Bring `branch` up to where its upstream stands, before it moves, and send
+ /// nothing. Whether the move that follows is to be sent
+ /// ([`relocate_and_send`]). A rule another device deleted, or an edit it made, is then here
+ /// and not brought back or written over by a move made without it.
+ ///
+-/// A branch with no upstream has nobody to agree with. Nor has one this
+-/// device's access to was revoked: nothing it holds can reach another, and
+-/// waiting would keep the space shut for ever. Nor has one whose account's
+-/// email was never confirmed: its server never took anything of it, and it is
+-/// confirmed from inside tonk. Everything else is waited for
+-/// ([`ReactorError::Waits`]): a server that doesn't answer, and one that has
+-/// no proof for this device, since the proof may still come. Waiting is not
++/// A branch with no upstream has nobody to agree with. Nor has one whose
++/// account's email was never confirmed: its server never took anything of it,
++/// and it is confirmed from inside tonk. Everything else is waited for
++/// ([`ReactorError::Waits`]): a server that doesn't answer, and one that lets
++/// this device do nothing, since access may come back. Waiting is not
+ /// enough where a later release moved the space there: that takes an update
+ /// ([`ReactorError::NewerFormat`]).
+ pub(crate) async fn catch_up<Env: MoveProvider>(
+@@ -556,18 +593,17 @@ pub(crate) async fn catch_up<Env: MoveProvider>(
+         return Ok(false);
+     }
+     let pulled = async {
+-        let prepared = branch.pull(download).prepare(env).await?;
+-        prepared.commit(env).await
++        let mut pull = branch.pull(download);
++        if ask_upstream(branch, env).await? {
++            pull = pull.assuming_upstream();
++        }
++        pull.prepare(env).await?.commit(env).await?;
++        Ok(())
+     };
+     match pulled.await {
+-        Ok(_) => Ok(true),
+-        Err(error) => {
+-            let error = error.into();
+-            match serves_nothing_yet(&error) {
+-                true => Ok(false),
+-                false => Err(waits(branch, error)),
+-            }
+-        }
++        Ok(()) => Ok(true),
++        Err(error) if serves_nothing_yet(&error) => Ok(false),
++        Err(error) => Err(waits(branch, error)),
+     }
+ }
+ 
+@@ -591,6 +627,9 @@ pub(crate) fn waits(branch: &Branch, error: ReactorError) -> ReactorError {
+     if let Some(newer) = Newer::of(&error) {
+         return newer.error(branch);
+     }
++    if matches!(error, ReactorError::Waits { .. }) {
++        return error;
++    }
+     ReactorError::Waits {
+         refused: crate::refusal::authorization_reason(&error).is_some(),
+         reason: error.to_string(),
+diff --git a/rust/dialog-reactor/tests/moves.rs b/rust/dialog-reactor/tests/moves.rs
+index 93838a4b..6731e986 100644
+--- a/rust/dialog-reactor/tests/moves.rs
++++ b/rust/dialog-reactor/tests/moves.rs
+@@ -748,6 +748,67 @@ async fn it_writes_nothing_while_its_server_is_out_of_reach() -> Result<()> {
+     Ok(())
+ }
+ 
++/// Another device put a head at the server that no release can use. One that
++/// synced with that server before sets it aside, as every pull does, and is
++/// not kept waiting for it.
++#[tokio::test]
++async fn it_moves_past_a_damaged_head_at_its_server() -> Result<()> {
++    let garden = Garden::open().await?;
++    let server = UcanServer::start(1 << 24).await?;
++    let other = garden.copy().await?;
++    let main = garden.serve("main", &server.endpoint).await?;
++    let synced = main.revision().context("a head")?.tree;
++    let upstream = main.upstreams().iter().next().cloned();
++    let upstream = upstream.context("an upstream")?.with_tree(synced);
++    let tracking = garden.space().await?.branch("main").tracking();
++    tracking.resolve().perform(&garden.session).await?;
++    let mut synced = tracking.content().unwrap_or_default();
++    synced.record(&upstream);
++    tracking.publish(synced).perform(&garden.session).await?;
++    other.serve("main", &server.endpoint).await?;
++    let reactor = other.reactor().await?;
++    let opened = reactor.repository("garden").branch("main");
++    opened.migrate_once(&other.session).await?;
++    let moved = other.branch("main").await?;
++    let mut head = moved.revision().context("a head")?;
++    head.signature[7] ^= 1;
++    let served = other.served_at(other.peer.did(), &server.endpoint).await?;
++    served.fetch().perform(&other.session).await?;
++    served.publish(head).perform(&other.session).await?;
++
++    let reactor = garden.reactor().await?;
++    let opened = reactor.repository("garden").branch("main");
++    let moved = opened.migrate_once(&garden.session).await;
++    assert!(moved?.is_some());
++    Ok(())
++}
++
++/// Its server takes the connection and never answers. That is said in the end,
++/// as where it is out of reach, and nothing is written.
++#[tokio::test(start_paused = true)]
++async fn it_says_that_its_server_does_not_answer() -> Result<()> {
++    let garden = Garden::open().await?;
++    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
++    let endpoint = format!("http://{}", silent.local_addr()?);
++    let _held = tokio::spawn(async move {
++        let mut held = Vec::new();
++        while let Ok((asked, _)) = silent.accept().await {
++            held.push(asked);
++        }
++    });
++    let before = garden.serve("main", &endpoint).await?.revision();
++    let reactor = garden.reactor().await?;
++    let opened = reactor.repository("garden").branch("main");
++    let refused = opened.migrate_once(&garden.session).await;
++    assert!(
++        matches!(&refused, Err(ReactorError::Waits { refused: false, reason })
++            if reason.contains("does not answer")),
++        "{refused:?}"
++    );
++    assert_eq!(garden.branch("main").await?.revision(), before);
++    Ok(())
++}
++
+ /// Without a proof for its space a device does not move it, as signing in may
+ /// bring one. Once there is one the space is pulled first: here another device
+ /// has moved it by then, and what it had more is there.
+diff --git a/rust/tonk-worker/src/router/sync.rs b/rust/tonk-worker/src/router/sync.rs
+index 21ab9b5b..58504737 100644
+--- a/rust/tonk-worker/src/router/sync.rs
++++ b/rust/tonk-worker/src/router/sync.rs
+@@ -2233,6 +2233,16 @@ pub(super) async fn has_unsent(
+ /// spaces without it.
+ const ACCOUNT_MOVE_WAIT: web_time::Duration = web_time::Duration::from_secs(10);
+ 
++/// Says that the account is being moved until it is dropped, so also where the
++/// move ends by a panic: the account would not be synced again otherwise.
++struct AccountMoving(std::sync::Arc<std::sync::atomic::AtomicBool>);
++
++impl Drop for AccountMoving {
++    fn drop(&mut self) {
++        self.0.store(false, std::sync::atomic::Ordering::Release);
++    }
++}
++
+ /// Move the account where an earlier release left it, and wait `limit` for
+ /// that. Whether the move is still under way then.
+ ///
+@@ -2252,10 +2262,11 @@ async fn move_account_first(state: &AppState, limit: web_time::Duration) -> bool
+         return true;
+     }
+     let (done, moved) = tokio::sync::oneshot::channel::<()>();
+-    let (state, over) = (state.clone(), moving.clone());
++    let over = AccountMoving(moving.clone());
++    let state = state.clone();
+     super::query::spawn_detached(async move {
+         let _ = unless_swapped(&state, super::account_state::move_waiting_account(&tonk)).await;
+-        over.store(false, Ordering::Release);
++        drop(over);
+         let _ = done.send(());
+     });
+     let deadline = crate::sleep(limit);
