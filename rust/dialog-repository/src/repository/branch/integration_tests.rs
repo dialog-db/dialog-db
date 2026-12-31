@@ -8888,6 +8888,7 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
 #[cfg(not(feature = "web-integration-tests"))]
 mod endless_rules;
 mod lost_blocks;
+mod no_connection;
 mod push_costs;
 mod races;
 // Native only: the cross-target job would look for its half in the browser.

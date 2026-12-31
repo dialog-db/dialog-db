@@ -31,9 +31,11 @@ use std::ops::RangeInclusive;
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
 use super::twin::{Verdict, signed_in};
+use super::unlooked::settling::{Settling, settle};
 use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
+use crate::repository::archive::routes;
 use crate::repository::archive::{Served, erased, fill_import};
 use crate::repository::remote::{Examined, Step};
 use crate::stack::durable::{pointer_claim, pointer_claims, unreadable_content};
@@ -218,6 +220,10 @@ impl<'a> Push<'a> {
 impl Branch {
     /// Create a command to push local changes to every branch this one
     /// pushes to.
+    ///
+    /// What was written here with the remote away, where this device could not
+    /// see what stood there, is settled before it leaves the device, in a commit
+    /// of its own on top of the head.
     ///
     /// Chain [`Push::to`] to push to one branch alone instead.
     pub fn push(&self) -> Push<'_> {
@@ -570,9 +576,23 @@ where
             served,
             ahead,
         } = sending;
-        let revision = match ahead.cloned().or_else(|| branch.revision()) {
-            Some(revision) => revision,
-            None => return Ok(Sent::Nothing(None)),
+        // What was written here without a look is settled before it leaves the
+        // device. Another branch of the device steps forward to this head, and
+        // finds in it what is still to be settled. What is pushed ahead of the
+        // branch has none: see `PushMigration::end`.
+        let revision = match ahead {
+            Some(ahead) => Some(ahead.clone()),
+            None if matches!(upstream_state, Upstream::Local { .. }) => branch.revision(),
+            None => {
+                // It may be one the branch does not track, and hold what is needed.
+                let _loan = routes::lend(branch.routes(), branch.of(), &upstream_state.fallback());
+                let settling = settle(branch, Settling::Mints, env).await;
+                let settled = settling.map_err(|error| PushError::Unsettled(Box::new(error)))?;
+                settled.revision
+            }
+        };
+        let Some(revision) = revision else {
+            return Ok(Sent::Nothing(None));
         };
         let base = upstream_state.tree().cloned();
 

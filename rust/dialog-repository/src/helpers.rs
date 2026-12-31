@@ -469,7 +469,7 @@ struct InFlight {
 
 /// Yields to the executor exactly once, so work polled alongside the
 /// caller gets a chance to run before the caller resumes.
-async fn yield_once() {
+pub(crate) async fn yield_once() {
     let mut yielded = false;
     poll_fn(move |context| {
         if yielded {
@@ -1094,6 +1094,7 @@ pub struct Failing<P> {
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
     slow: Arc<Mutex<Option<crate::Routes>>>,
     refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
+    offline: Arc<AtomicBool>,
     /// What this env holds itself, where it is [`cold`](Self::cold).
     handles: Option<Arc<Mutex<HashMap<String, dialog_common::Held>>>>,
 }
@@ -1117,6 +1118,7 @@ impl<P: Clone> Clone for Failing<P> {
             asked: Arc::clone(&self.asked),
             slow: Arc::clone(&self.slow),
             refusing: Arc::clone(&self.refusing),
+            offline: Arc::clone(&self.offline),
             handles: self.handles.clone(),
         }
     }
@@ -1134,6 +1136,7 @@ impl<P> Failing<P> {
             asked: Arc::new(Mutex::new(HashSet::new())),
             slow: Arc::default(),
             refusing: Arc::new(Mutex::new(None)),
+            offline: Arc::default(),
             handles: None,
         }
     }
@@ -1162,6 +1165,13 @@ impl<P> Failing<P> {
         P: dialog_common::Holds,
     {
         *self.slow.lock() = Some(crate::Routes::of(&self.inner));
+    }
+
+    /// Answer every read of a tree node this replica does not hold as a
+    /// remote that does not answer, while `offline`: as where there is no
+    /// network. What it holds is read as ever.
+    pub fn offline(&self, offline: bool) {
+        self.offline.store(offline, Ordering::SeqCst);
     }
 
     /// Fail every read of the tree node `node` from now.
@@ -1255,8 +1265,26 @@ where
     C::Output: ConditionalSend + 'static,
     P: Provider<C> + ConditionalSync,
 {
-    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+    fn execute(&self, mut input: C::Input) -> Resume<'_, C::Output> {
         let read = (&input as &dyn Any).is::<nodes::Read<CorpusNode>>();
+        if self.offline.load(Ordering::SeqCst)
+            && let Some(asked) =
+                (&mut input as &mut dyn Any).downcast_mut::<nodes::Read<CorpusNode>>()
+            && !asked.local
+        {
+            asked.local = true;
+            let name = asked.name.clone();
+            return self.inner.execute(input).map(move |mut held| {
+                type Held = Result<Option<CorpusNode>, DialogSearchTreeError>;
+                if let Some(held) = (&mut held as &mut dyn Any).downcast_mut::<Held>()
+                    && matches!(held, Ok(None))
+                {
+                    let error = dialog_storage::DialogStorageError::Rejected(unanswered(&name));
+                    *held = Err(DialogSearchTreeError::Storage(error));
+                }
+                held
+            });
+        }
         let hit = (&input as &dyn Any)
             .downcast_ref::<nodes::Read<CorpusNode>>()
             .and_then(|read| {

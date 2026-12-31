@@ -52,6 +52,7 @@ use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
+use crate::repository::branch::unlooked::{Unlooked, UnlookedCell};
 use crate::repository::branch::upstream::Bases;
 use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
@@ -103,7 +104,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join, try_join4};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
@@ -164,6 +165,10 @@ pub struct TransactionBatch {
     /// link found them to owe: the links after it build on a staged head,
     /// where nothing arrives.
     owed: OwedCell,
+    /// Where what the chain wrote without a look is noted before its head
+    /// moves, and what that is.
+    notes: UnlookedCell,
+    unlooked: BTreeSet<Unlooked>,
     owing: Outstanding,
     /// The branch's bases cell, which keeps the records of dropped merges.
     bases: Cell<Bases>,
@@ -359,6 +364,8 @@ impl TransactionBatch {
             owed: branch.owed().clone(),
             owing,
             bases: branch.bases().clone(),
+            notes: branch.unlooked().clone(),
+            unlooked: BTreeSet::new(),
             chain: Vec::new(),
             context: None,
             replaced: Replaced::default(),
@@ -886,6 +893,8 @@ impl BatchPublish {
             base_version,
             induction,
             owed,
+            notes,
+            unlooked,
             mut owing,
             bases,
             chain,
@@ -1057,11 +1066,17 @@ impl BatchPublish {
         // its blocks, and writes nothing here.
         let mark = induction.content();
         let standing = mark.map(|mark| mark.edition);
-        try_join3(
+        // What the chain wrote without a look is noted before the head too: a
+        // head without its notes would leave the device short of what stood
+        // there. A chain that looked everywhere has none, and writes nothing.
+        let looked = unlooked.is_empty();
+        try_join4(
             dropped.save::<_, CommitError>(&bases, env),
             owed.record(standing, &tip, owing, woke, env)
                 .map_err(CommitError::from),
             owed.note(Alone::installing(alone.installed.clone()), env),
+            // Boxed: a save that has none pays for no future of this one's size.
+            Box::pin(notes.add(unlooked, env)),
         )
         .await?;
         if let Some(first) = first
@@ -1083,6 +1098,9 @@ impl BatchPublish {
             write.refused();
         }
         answer??;
+        if let Some(base) = root.as_ref().filter(|_| looked) {
+            notes.followed(base, &tip.tree);
+        }
 
         // Only now that the head has actually advanced do the staged
         // records and context enter the branch's shared memos: they are
@@ -1564,6 +1582,7 @@ impl TransactionCommit<&Branch> {
             &earlier,
             self.tell,
             names,
+            true,
             Firing::Lag,
             env,
         ));
@@ -1620,6 +1639,8 @@ impl TransactionCommit<&Branch> {
                 base_version,
                 induction: branch.induction_cell().clone(),
                 owed: branch.owed().clone(),
+                notes: branch.unlooked().clone(),
+                unlooked: BTreeSet::new(),
                 owing,
                 bases: branch.bases().clone(),
                 chain: Vec::new(),
@@ -1650,6 +1671,7 @@ impl TransactionCommit<&Branch> {
                     record,
                     context,
                     replaced,
+                    unlooked,
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
@@ -1668,6 +1690,8 @@ impl TransactionCommit<&Branch> {
                     base_version,
                     induction: branch.induction_cell().clone(),
                     owed: branch.owed().clone(),
+                    notes: branch.unlooked().clone(),
+                    unlooked,
                     owing,
                     bases: branch.bases().clone(),
                     chain: vec![(version, record)],
@@ -1764,6 +1788,9 @@ impl TransactionCommit<TransactionBatch> {
             (None, Some(_)) => Firing::Held,
             (None, None) => Firing::Lag,
         };
+        // What is pushed before the branch has it is settled by no sync first,
+        // so nothing in it is written without a look.
+        let unlooked = !(batch.migrating.as_ref()).is_some_and(|migrating| migrating.ahead);
 
         let minting: Untyped<'_, _> = Box::pin(mint_link(
             View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
@@ -1778,6 +1805,7 @@ impl TransactionCommit<TransactionBatch> {
             &batch.owing,
             self.tell,
             None,
+            unlooked,
             firing,
             env,
         ));
@@ -1826,7 +1854,9 @@ impl TransactionCommit<TransactionBatch> {
                 record,
                 context,
                 replaced,
+                unlooked,
             } = *minted;
+            batch.unlooked.extend(unlooked);
             batch.snapshot.advance(&base, revision.clone(), line)?;
             let version = revision.version();
             batch
@@ -2421,6 +2451,7 @@ pub(super) async fn mint_link<Env>(
     earlier: &Outstanding,
     tell: Option<Retractions>,
     names: Option<&dyn NameHead>,
+    unlooked: bool,
     firing: Firing<'_>,
     env: &Env,
 ) -> Result<Link, CommitError>
@@ -3081,6 +3112,7 @@ where
                         })
                         .collect(),
                 }),
+                unlooked,
             }
             .perform(env, |_, _| line)
         ),

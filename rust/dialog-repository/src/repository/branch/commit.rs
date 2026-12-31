@@ -2,6 +2,7 @@ use super::context::{Successor, successor};
 use super::induction::Before;
 use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
+use super::unlooked::Unlooked;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
 use crate::repository::branch::transaction::succession::Deferred;
@@ -33,6 +34,7 @@ use futures_util::future::try_join;
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
 use futures_util::{Stream, StreamExt as _, TryFutureExt as _, stream};
+use std::collections::BTreeSet;
 use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -462,6 +464,7 @@ where
                 rebuild: self.rebuild,
                 keeps_level: self.keeps_level,
                 entry: None,
+                unlooked: false,
             }
             .perform(env, |profile, issuer| {
                 branch.commit_identity(profile, issuer)
@@ -476,6 +479,7 @@ where
             record,
             context,
             replaced: _,
+            unlooked: _,
         } = match minted {
             // A no-op verdict is only true of the head it was judged
             // against, and this early return never reaches the publish CAS
@@ -597,6 +601,7 @@ where
             rebuild: self.rebuild,
             keeps_level: self.keeps_level,
             entry: None,
+            unlooked: false,
         }
         .perform(env, |_, issuer| {
             (lineage.clone(), origin_of(&lineage, issuer))
@@ -608,6 +613,7 @@ where
             record,
             context,
             replaced: _,
+            unlooked: _,
         } = match minted {
             Outcome::Unchanged(base) => return Ok(base),
             Outcome::Minted(minted) => *minted,
@@ -680,6 +686,9 @@ pub(crate) struct Minted {
     pub(crate) context: Option<Arc<Context>>,
     /// What the commit replaced, for one that amends it.
     pub(crate) replaced: Replaced,
+    /// What it wrote without looking ([`Mint::unlooked`]). Whoever moves a
+    /// head to the revision writes these to the branch's cell first.
+    pub(crate) unlooked: BTreeSet<Unlooked>,
 }
 
 /// How a [`Mint`] came out.
@@ -740,6 +749,10 @@ pub(crate) struct Mint<'a, Changes> {
     /// What says beside the induction watermark that the rules ran up to the
     /// revision this mints, written with its blocks.
     pub(crate) entry: Option<Before<'a>>,
+    /// Whether a fact may be written without looking at what stands there,
+    /// where that is not on this device and the remote does not answer. Only
+    /// for one who writes [`Minted::unlooked`] down before a head moves.
+    pub(crate) unlooked: bool,
 }
 
 /// What a staged revision recorded about itself, for a [`Mint`] amending
@@ -914,6 +927,10 @@ where
             None => Replaced::default(),
         };
         let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+        // The keys written without a look, on the tree the commit builds on:
+        // one that builds on none has all there is to see.
+        let mut keys = Vec::new();
+        let looks = !self.unlooked || at_level_0 || base_revision.is_none();
         // Whether the version stands in the tree already.
         let stamp = match &self.amend {
             Some(_) => Stamp::Amend(version),
@@ -932,6 +949,7 @@ where
                 retracted: self.told,
                 unchanged: deferring.then_some(&mut unchanged),
                 recorded: deferring.then_some(&mut recorded),
+                unlooked: (!looks).then_some(&mut keys),
             },
         )
         .await?;
@@ -1004,6 +1022,13 @@ where
         }
 
         let replaced = batch.take_replaced();
+        let unlooked = base_revision
+            .iter()
+            .flat_map(|base| {
+                keys.iter()
+                    .map(|key| Unlooked::new(&base.tree, key, version))
+            })
+            .collect();
 
         // An amend replaces its base in place: the revision keeps its
         // version, record, and causal context, since none of them depend
@@ -1034,6 +1059,7 @@ where
                 record,
                 context,
                 replaced,
+                unlooked,
             })));
         }
 
@@ -1189,6 +1215,7 @@ where
             record,
             context,
             replaced,
+            unlooked,
         })))
     }
 }

@@ -1678,7 +1678,19 @@ where
                         let whole = self.recomputes;
                         let answered = self
                             .answer(env, &reading, &subjects, &asserted, &retracted)
-                            .await?;
+                            .await;
+                        let answered = match answered {
+                            // An entity written with the remote away can lie
+                            // where the tree is not here, which deriving its
+                            // rows alone reads. The query asked as a whole
+                            // reads its attributes, and may need nothing there.
+                            Err(EvaluationError::Store(_))
+                                if self.is_held(env, &reading).await? =>
+                            {
+                                None
+                            }
+                            answered => answered?,
+                        };
                         if let Some(delta) = answered {
                             self.lacking = lacking;
                             match (stand, self.recomputes > whole) {

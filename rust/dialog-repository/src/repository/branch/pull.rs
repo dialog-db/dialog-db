@@ -45,10 +45,12 @@ use super::repair::repaired;
 use super::resolve::resolve;
 use super::transaction::stored_before;
 use super::twin::{self, Doubted, Doubts, Side, Twins, Verdict};
+use super::unlooked::settling::{Settling, moved, settle};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::repository::remote::Examined;
 use crate::{
     Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
@@ -254,6 +256,13 @@ impl Branch {
     ///
     /// [`Stack::sync`]: crate::Stack::sync
     /// [`Stack::set_aside`]: crate::Stack::set_aside
+    ///
+    /// What was written here with the remote away, where this device could not
+    /// see what stood there, is settled first, in a commit of its own on top of
+    /// the head. A pull from another branch of this device does the same on that
+    /// branch, so it can move the head it takes from. While the remote is still
+    /// away such a pull is refused with [`PullError::Unsettled`] and moves
+    /// nothing, unless it only steps forward.
     ///
     /// Chain [`Pull::from`] to pull from one branch alone instead.
     pub fn pull(&self, download: Download) -> Pull<'_> {
@@ -525,6 +534,7 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
         branch,
         upstream.clone(),
         confirm_upstream,
+        Settling::Mints,
         env,
     ))
     .await?;
@@ -631,6 +641,7 @@ async fn land<'a, Env: ResolveEnv>(
                 branch,
                 upstream.with_tree(tree),
                 confirm_upstream,
+                Settling::Refuses,
                 env,
             ))
             .await?;
@@ -652,24 +663,52 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
     branch: &'a Branch,
     upstream: Upstream,
     confirm_upstream: bool,
+    settling: Settling,
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
     {
-        // Resolve the upstream's current revision and, when the
-        // upstream is at a peer, keep it so the merge can fall back to
-        // the peer's archive for blocks that aren't local.
-        //
-        // The trust boundary: this head was minted elsewhere. Before
-        // adopting its tree (fast-forward) or merging it in, it is checked
-        // that the signature is the named issuer's: a forged or tampered
-        // head (wrong tree root, reattributed issuer, adjusted edition) goes
-        // no further, before any of its blocks are walked.
-        let examined = examine_one(branch, &upstream, confirm_upstream, env).await?;
+        // What was written here without a look is settled before another line
+        // comes in, and in that line too where it is another branch of this
+        // device. Where the pull only steps forward, or brings nothing, there
+        // is nothing merged, and it is left to the sync that will.
+        let beside = matches!(upstream, Upstream::Local { .. });
         // The upstream may be one the branch does not track (a one-off
-        // pull): lend its route for the prepare, so a block of its tree
-        // the walk misses locally hydrates from the peer that holds it.
+        // pull): lend its route for the prepare, so a block the settling or
+        // the walk of its tree misses locally hydrates from the peer that
+        // holds it.
         let _loan = routes::lend(branch.routes(), branch.of(), &upstream.fallback());
-
+        let unsettled = beside && !branch.unlooked().none(env).await?;
+        if unsettled && let Some(step) = stepping(branch, &upstream, env).await? {
+            return Ok(step);
+        }
+        let theirs = match &upstream {
+            Upstream::Local { branch: name, .. } if unsettled => {
+                let source = branch.subject().branch(name.clone()).load();
+                let source = source.perform(env).await.map_err(crate::FetchError::from)?;
+                // Its own handle, and a stale one once another moves the head.
+                loop {
+                    match settle(&source, settling, env).await {
+                        Err(error) if settling == Settling::Mints && lost_publish(&error) => {
+                            source.refresh(env).await?;
+                        }
+                        settled => break settled?.revision,
+                    }
+                }
+            }
+            _ => None,
+        };
+        // Beside asking the upstream for its head, which it needs nothing of.
+        // What was set aside is asked for again here, where no trip waits for it.
+        let first = match settling {
+            Settling::Refuses => Settling::Refuses,
+            Settling::Mints | Settling::Retries => Settling::Retries,
+        };
+        let examining = async {
+            Ok::<_, PullError>(examine_one(branch, &upstream, confirm_upstream, env).await?)
+        };
+        let (_, examined) = try_join(settle(branch, first, env), examining).await?;
+        // Once more, for a save that landed while the upstream was asked.
+        let settled = settle(branch, settling, env).await?;
         // No release can use the head. Anyone who may write to the remote can
         // put such a head there, so it must not stop this branch: the
         // pull goes on as if the upstream had not moved, and says so. One that
@@ -696,7 +735,19 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             }))
         };
         let (upstream_revision, version) = match examined {
-            Examined::Sound { revision, version } => (revision, version),
+            Examined::Sound { revision, version } => {
+                // Somebody wrote to the other branch once it was settled, or
+                // the first note of the space was made since it was looked for.
+                let first = beside && !unsettled && !branch.unlooked().none(env).await?;
+                if first || theirs.is_some_and(|theirs| theirs != revision) {
+                    if settling == Settling::Refuses {
+                        return Err(moved());
+                    }
+                    let again = prepare_upstream(branch, upstream, confirm_upstream, settling, env);
+                    return Box::pin(again).await;
+                }
+                (revision, version)
+            }
             // Upstream has never received a revision yet, nothing to
             // merge in, so the pull is a no-op.
             Examined::Empty => return Ok(PreparedPull::NoOp),
@@ -710,7 +761,19 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         };
 
         let target = upstream.target();
-        let prepared = Box::pin(reconcile(branch, upstream, upstream_revision, None, env)).await;
+        // What was set aside is a write over a part of the tree that no remote
+        // has. To write it into the upstream's tree takes that part; to write
+        // what the upstream changed into this one does not.
+        let again = (!branch.unlooked().aside().is_empty())
+            .then(|| (upstream.clone(), upstream_revision.clone()));
+        let merging = reconcile(branch, upstream, upstream_revision, Onto::Either, None, env);
+        let mut prepared = Box::pin(merging).await;
+        if let Err(PullError::Tree(_) | PullError::Fact(DialogCorpusError::Tree(_))) = &prepared
+            && let Some((upstream, theirs)) = again
+        {
+            let merging = reconcile(branch, upstream, theirs, Onto::Ours, None, env);
+            prepared = Box::pin(merging).await;
+        }
         // What the head says it has seen does not read, and its records do
         // not tell either (see `region_context`). Only an upstream's head is
         // refused for that, never this branch's.
@@ -723,7 +786,15 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             }
             return Ok(aside);
         }
-        let prepared = prepared?;
+        let mut prepared = prepared?;
+        // It lands on the head that was settled, and no other: a save that came
+        // between may have written without a look, and the pull runs again.
+        if let PreparedPull::Merged(merged) = &mut prepared {
+            merged.head = settled.head;
+            // Both lines are settled: this one here, and the other here or by
+            // whoever pushed it.
+            branch.unlooked().passed(&merged.new_revision.tree);
+        }
         // A sound head stands where one was set aside, and brings nothing.
         // One that brings something is recorded as the sync base, which
         // clears what was set aside too.
@@ -744,6 +815,33 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         }
         Ok(prepared)
     }
+}
+
+/// The pull of `upstream`, another branch of this device, where it only steps
+/// forward to the head there or brings nothing: `None` where it merges, or
+/// cannot be told.
+async fn stepping<'a, Env: ResolveEnv>(
+    branch: &'a Branch,
+    upstream: &Upstream,
+    env: &Env,
+) -> Result<Option<PreparedPull<'a>>, PullError> {
+    let Examined::Sound { revision, .. } = examine_one(branch, upstream, true, env).await? else {
+        return Ok(None);
+    };
+    let current = branch.revision().map(|current| current.tree);
+    if upstream.tree() != current.as_ref() && upstream.tree() != Some(&revision.tree) {
+        return Ok(None);
+    }
+    let theirs = revision.clone();
+    let merging = reconcile(branch, upstream.clone(), revision, Onto::Either, None, env);
+    let pull = Box::pin(merging).await;
+    Ok(match pull {
+        Ok(PreparedPull::Merged(merged)) if merged.steps_to(&theirs) => {
+            Some(PreparedPull::Merged(merged))
+        }
+        Ok(PreparedPull::NoOp) => Some(PreparedPull::NoOp),
+        _ => None,
+    })
 }
 
 /// This branch's head with a sound context, minted on top of it, where the
@@ -806,7 +904,15 @@ async fn doubting<'a, Env: ResolveEnv>(
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
     let verdict = Verdict::doubting(doubted.clone());
-    let pull = reconcile(branch, upstream, upstream_revision, Some(doubted), env);
+    let onto = Onto::Ours;
+    let pull = reconcile(
+        branch,
+        upstream,
+        upstream_revision,
+        onto,
+        Some(doubted),
+        env,
+    );
     let mut pull = Box::pin(pull).await?;
     if let PreparedPull::Merged(merged) = &mut pull {
         merged.verdict = Verdict {
@@ -815,6 +921,15 @@ async fn doubting<'a, Env: ResolveEnv>(
         };
     }
     Ok(pull)
+}
+
+/// The tree a merge starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Onto {
+    /// Whichever takes less.
+    Either,
+    /// This branch's own: only what the upstream changed is looked up in it.
+    Ours,
 }
 
 /// Phase one from the upstream's head on: rebase local changes onto
@@ -828,6 +943,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
     branch: &'a Branch,
     upstream: Upstream,
     upstream_revision: Revision,
+    onto: Onto,
     doubts: Option<Doubted>,
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
@@ -1456,7 +1572,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // start from its tree, which one that is doubted does not take part
         // in: its changes are screened onto ours below.
         if let Some(their_context) = &upstream_context
-            && doubts.is_none()
+            && onto == Onto::Either
             && !gave_up
         {
             let theirs: &Context = their_context;
@@ -2768,6 +2884,12 @@ pub struct Merged<'a> {
 }
 
 impl Merged<'_> {
+    /// Whether this takes the head `theirs` as it is, over a branch with
+    /// nothing of its own.
+    fn steps_to(&self, theirs: &Revision) -> bool {
+        self.new_revision == *theirs && self.context.is_none() && self.dropped.is_none()
+    }
+
     /// The revisions `asked` for, or those the upstream head brings, as
     /// [`PreparedPull::recovered`] and [`PreparedPull::novelty`] answer.
     async fn revisions<Env>(
@@ -3093,7 +3215,7 @@ impl PreparedPull<'_> {
 }
 
 /// Move `branch` from the head `head` was taken at to `revision`.
-async fn move_head<Env>(
+pub(super) async fn move_head<Env>(
     branch: &Branch,
     head: Checkpoint<Revision>,
     revision: &Revision,

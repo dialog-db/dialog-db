@@ -673,6 +673,8 @@ impl TransactionCommit<&Snapshot> {
             &Outstanding::default(),
             self.tell,
             None,
+            // A snapshot has nowhere to note what it did not look at.
+            false,
             Firing::Lag,
             env,
         ))
@@ -685,6 +687,7 @@ impl TransactionCommit<&Snapshot> {
                     record,
                     context,
                     replaced: _,
+                    unlooked: _,
                 } = *minted;
                 snapshot.advance(&previous, revision.clone(), lineage)?;
                 // Seed the memos once the head has moved: the next

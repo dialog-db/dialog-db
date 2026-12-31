@@ -1747,6 +1747,85 @@ else.
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
 
+### A fact can be written with the remote away where this device does not hold what stands there
+
+[#2631](https://github.com/dialog-db/dialog-db/pull/2631), for
+[#2322](https://github.com/dialog-db/dialog-db/issues/2322).
+
+A device that holds a part of a branch could not create an entity without a
+network. The save looks at what stands at the new facts' keys, and where that part
+of the tree was not on the device, it failed. Now it lands, and notes on the
+device what it wrote without having looked. The next sync looks first: a value
+that stood there already keeps its earlier writes, and one that was taken out
+since is taken out whole, whoever wrote it before.
+
+What this changes for you:
+
+- A device that holds part of a space can create, edit and retract entities with
+  the remote away: a few dozen saves in a row. Then a save is refused with an error
+  that says it can be tried again, and nothing saved is lost. With the remote there
+  a save looks as before.
+- Some saves are still refused offline:
+  - One on a device that has only joined, and neither saved nor ran a query yet:
+    it needs the branch's rules.
+  - One after a pull that brought facts the rules have yet to run over, where
+    they aren't all on the device
+    ([#2315](https://github.com/dialog-db/dialog-db/issues/2315)).
+  - One into a declared layer that is stored (`memory:<name>`), where the device
+    doesn't hold what stands there. Such a layer always looks.
+  - After many in a row, every further one, with
+    `CommitError::unfetched`: what is saved gathers at the root of the tree, and
+    once the root is full it has to move down into parts that aren't here. In most
+    runs 33 to 92 saves of 200 letters landed, and 61 to 101 of 10 letters. It can
+    be fewer, as what others wrote fills the root too: in one run one of the first
+    20 was refused. The next sync sends what was saved. A sync alone makes no room:
+    the next save with the remote there does, and then more land offline (9 to 185
+    in a row).
+- A field of one value that is written this way keeps an older value it did not see
+  beside the new one, as two devices writing at once do. Reads answer the new one.
+  If that is taken out, the older one stands.
+- With the remote away a query, kept or not, lists what was just saved, where the
+  device holds what the query reads. Asking for one entity by its id can still
+  fail, as the rest of what it says may be in a part that isn't here.
+- A push or pull after such a save can make one more commit on the branch. A pull
+  from another branch of the same device can make it on that branch, and then the
+  next save through a handle of that branch that was open before fails once with
+  `PublishError::VersionMismatch`, until it refreshes.
+- With the remote still away, a pull between two branches of the device that has
+  to merge is refused while one of them holds such a save, with
+  `PullError::Unsettled`. `PullError::unfetched` says that it can be tried again,
+  and neither branch moves. So is one where no open branch of the space tracks a
+  remote, as there is none to ask. One that only steps forward goes through, and so does
+  a push to another branch of the device. The first pull between two branches
+  always merges, so there only the push works. A push to a remote that can't
+  settle answers `PushError::Unsettled`.
+- Where no remote has the part of the tree that a save didn't look at, or one has
+  other bytes for it, that save stays as it is, and syncs go on. What it wrote is
+  not merged with what stood there until a later pull finds that part. Until then
+  a value that was taken out can still stand on a device that held it before. A
+  query can ask for `dialog.fact/unsettled`, which names the fact and why.
+- An effect that fires when a fact is new may fire offline for one that stood
+  there already, as the device can't tell.
+- `Migrate::sync` settles such saves before it migrates. A migration that is pushed
+  by hand (`migration().to_push()`) looks at everything it writes, so a commit in it
+  can fail with the remote away. Where such a save is still open on the branch its
+  push fails with `PushError::UnsettledMigration`, and nothing is sent.
+  `Migrate::sync` then goes through, or a pull and another migration.
+- A sync with nothing written that way takes the waves of fetches it took. One after
+  such saves can take up to two waves more than after the same saves made online: a
+  push 4 or 5 instead of 3, and a pull after a long run of them 3 instead of 1, or 4
+  instead of 2 where the remote has new commits. It can fetch more blocks too.
+
+Compatibility and migration: nothing is rewritten, there is nothing to run, and what
+is synced keeps its form. The notes are in cells of the space on this device. 0.5.1
+opens no branch that 0.6 has migrated, with notes or without. An unreleased build of
+0.6 without this change opens a store with notes, reads it and syncs it. It pushes
+without looking at what the notes name, so where a branch that still holds an older
+write of a fact merges that for the first time, a fact taken out can stay there. Sync
+with this release before going back to such a build.
+
+Why: a page has to take what a person writes, with or without a network.
+
 ### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
 
 [#2404](https://github.com/dialog-db/dialog-db/pull/2404), for [#2249](https://github.com/dialog-db/dialog-db/issues/2249).

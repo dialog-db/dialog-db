@@ -949,6 +949,24 @@ pub enum PullError {
         reason: String,
     },
 
+    /// The branch holds facts that were written with the remote away, over
+    /// whatever may stand there, and what does could not be read. That comes
+    /// before anything is merged into the branch or taken from it. Nothing
+    /// was moved, and the same pull may succeed once the remote answers (see
+    /// [`unfetched`](Self::unfetched)).
+    #[error(
+        "Branch {branch} is not merged: {facts} was written with the remote away, and what stood there before cannot be read yet: {reason}"
+    )]
+    Unsettled {
+        /// The branch that wrote them: the one that pulls, or one of this
+        /// device that it pulls from.
+        branch: String,
+        /// The entities and relations written, the first few.
+        facts: String,
+        /// Why what stood there does not read.
+        reason: DialogCorpusError,
+    },
+
     /// Branch has no configured upstream to pull from.
     #[error("Branch {branch} has no upstream to pull from")]
     BranchHasNoUpstream {
@@ -1189,6 +1207,24 @@ pub enum PushError {
     /// Fetching the upstream revision from the remote failed.
     #[error("Failed to fetch upstream during push: {0}")]
     FetchRemoteBranch(#[from] FetchRemoteBranchError),
+
+    /// What was written with the remote away could not be settled, which comes
+    /// before anything leaves the device. Nothing is pushed.
+    #[error("Failed to settle what was written with the remote away: {0}")]
+    Unsettled(#[source] Box<PullError>),
+
+    /// A migration was to be pushed ahead of the branch, which holds facts that
+    /// were written with the remote away and that no sync has settled since.
+    /// Nothing is sent and the branch stays as it is. A pull settles them, so
+    /// `migrate().sync()` on the [branch](crate::Branch::migrate) goes through, or a pull and
+    /// another migration.
+    #[error(
+        "The migration of branch {branch} is not pushed: the branch holds facts written with the remote away that are not settled yet. Nothing was sent. Sync the migration again, or pull and begin another"
+    )]
+    UnsettledMigration {
+        /// The branch the migration was begun on.
+        branch: String,
+    },
 
     /// Publishing the revision to the remote upstream failed.
     #[error("Failed to publish to remote upstream: {0}")]
@@ -1779,6 +1815,18 @@ impl CommitError {
 impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
+    }
+}
+
+impl PullError {
+    /// Whether the pull was refused because it has to settle what was written
+    /// with the remote away, and the remote still does not answer. Nothing was
+    /// moved, and the same pull may succeed once it does.
+    pub fn unfetched(&self) -> bool {
+        let Self::Unsettled { reason, .. } = self else {
+            return false;
+        };
+        matches!(reason, DialogCorpusError::Rejected(why) if why.is_transient())
     }
 }
 

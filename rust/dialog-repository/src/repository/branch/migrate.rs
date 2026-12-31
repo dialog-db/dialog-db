@@ -135,6 +135,7 @@ use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::push::Pushed;
 use crate::repository::branch::transaction::{Replacing, awaits_migration};
+use crate::repository::branch::unlooked::settling::{self, Settling};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{is_rule_attribute, on_attr, source_attr};
@@ -668,6 +669,7 @@ impl SyncMigration<'_> {
                 // second way where it moved as it was written.
                 Err(SyncError::Push(
                     PushError::NonFastForward { .. }
+                    | PushError::UnsettledMigration { .. }
                     | PushError::Publish(PublishError::VersionMismatch { .. }),
                 )) => {}
                 Err(
@@ -1205,6 +1207,11 @@ impl PushMigration<'_> {
     /// it is with every other error: one may have been met after an upstream
     /// took the migration, and the pull then brings it.
     ///
+    /// Where a fact was written on the branch with the remote away, and no sync
+    /// has looked since at what stood there, nothing is sent: this fails with
+    /// [`PushError::UnsettledMigration`]. The pull looks, so it is the same to
+    /// do.
+    ///
     /// The migration is one begun with [`BeginMigration::to_push`] on `branch`:
     /// any other is refused with [`CommitError::NeedsMigration`], nothing sent.
     pub async fn perform<Env: SyncEnv>(self, env: &Env) -> Result<Migrated, SyncError> {
@@ -1227,6 +1234,18 @@ impl PushMigration<'_> {
             let (migrated, _) = ended.publish(None, env).await?;
             Box::pin(branch.push().perform(env)).await?;
             return Ok(migrated);
+        }
+        // The migration stands on the head of the branch. What is still to be
+        // settled there would leave the device in it, where no push settles it:
+        // the pull that comes before does.
+        match settling::settle(branch, Settling::Refuses, env).await {
+            Ok(_) => {}
+            // How it says that a note is open.
+            Err(PullError::Publish(PublishError::VersionMismatch { .. })) => {
+                let branch = branch.name().to_string();
+                return Err(PushError::UnsettledMigration { branch }.into());
+            }
+            Err(error) => return Err(error.into()),
         }
         let push = branch.push().ahead(ended.batch.revision());
         let mut answer = None;
