@@ -4988,15 +4988,21 @@ pub(super) fn written(shape: &Shape) -> Syntax {
     }
 }
 
+/// Whether `term` is what may be missing, `(option ?x)`, as an author writes it
+/// or as the analyzer does.
+pub(super) fn is_option(term: &Syntax) -> bool {
+    matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some(OPTIONAL)
+        || matches!(&**operator, Syntax::Reference(word) if word == "option"))
+}
+
 /// Whether a read whose term is `term` may find nothing for the variable
 /// `name`: it is optional there, or a member of a record that is.
 pub(super) fn may_miss(term: &Syntax, name: &str) -> bool {
     match term {
         Syntax::Map(entries) => entries.iter().any(|(_, value)| may_miss(value, name)),
         Syntax::Tuple(items) => items.iter().any(|item| may_miss(item, name)),
-        Syntax::Application(operator, operand) => {
-            let absent = operator.as_label() == Some(OPTIONAL)
-                || matches!(&**operator, Syntax::Reference(word) if word == "option");
+        Syntax::Application(_, operand) => {
+            let absent = is_option(term);
             operand.items.iter().any(|item| {
                 may_miss(item, name) || (absent && names(item).iter().any(|held| held == name))
             })

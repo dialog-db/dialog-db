@@ -749,30 +749,30 @@ const CARD_REMOVED: &str = "a card removed with what is under it";
 
 /// The edits of each step of [`BOARD_STEPS`], in the change notation
 /// (`Shaped::said`): a change touches the rows it changes and no other;
-/// a new key moves a row, and sets what changed in it beside; a card
+/// an entry put under another key is another row; a card
 /// that goes, or moves, takes what is under it with it in one edit.
 const BOARD_EDITS: [&[&str]; 10] = [
     &[
         r#"(set [:name] "Home")"#,
         r#"(add [:lists (... "To do")] {:name "To do"} :after nil)"#,
         r#"(add [:lists (... "To do") :cards (... "Milk")] {:title "Milk"} :after nil)"#,
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... i:1)] {:text "2 L" :done false} :after nil)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "b"])] {:text "2 L" :done false} :after nil)"#,
         r#"(add [:lists (... "To do") :cards (... "Milk") :tags (... "shop")] {:tag "shop"} :after nil)"#,
     ],
     &[
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... i:2)] {:text "eggs" :done false} :after i:1)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])] {:text "eggs" :done false} :after [i:1 "b"])"#,
     ],
     &[
-        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... i:1)] :after i:2)"#,
-        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:1) :text] "milk 2 L")"#,
+        r#"(remove [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "b"])])"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])] {:text "milk 2 L" :done false} :after [i:2 "c"])"#,
     ],
-    &[r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:1) :done] true)"#],
+    &[r#"(set [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"]) :done] true)"#],
     &[
-        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... i:1)] :after nil)"#,
-        r#"(move [:lists (... "To do") :cards (... "Milk") :items (... i:2)] :after i:1)"#,
-        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... i:3)] {:text "m tea" :done false} :after i:1)"#,
-        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:1) :text] "a milk")"#,
-        r#"(set [:lists (... "To do") :cards (... "Milk") :items (... i:2) :text] "z eggs")"#,
+        r#"(remove [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "d"])])"#,
+        r#"(remove [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "c"])])"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:1 "a"])] {:text "a milk" :done true} :after nil)"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:3 "m"])] {:text "m tea" :done false} :after [i:1 "a"])"#,
+        r#"(add [:lists (... "To do") :cards (... "Milk") :items (... [i:2 "z"])] {:text "z eggs" :done false} :after [i:3 "m"])"#,
     ],
     &[r#"(remove [:lists (... "To do") :cards (... "Milk") :tags (... "shop")])"#],
     &[r#"(add [:lists (... "Done")] {:name "Done"} :after nil)"#],
@@ -1830,25 +1830,25 @@ const KEYED_STEPS: [(&str, &str, &str, &[&str]); 8] = [
         "a member put under a second key: it is a row at each",
         r#"(assert (app:main :app/items {"zz" i:2}))"#,
         r#"{:items [{:title "z"} {:title "a"} {:title "c"} {:title "z"}]}"#,
-        &[],
+        &[r#"(add [:items (... "zz")] {:title "z"} :after "z")"#],
     ),
     (
         "its first key taken back: the row at the other stays",
         r#"(retract (app:main :app/items {"c" i:2}))"#,
         r#"{:items [{:title "a"} {:title "c"} {:title "z"}]}"#,
-        &["(move [:items (... i:2)] :after i:3)"],
+        &[r#"(remove [:items (... "c")])"#],
     ),
     (
         "a member put under a key before all others: a row more, at the start",
         r#"(assert (app:main :app/items {"b" i:2}))"#,
         r#"{:items [{:title "z"} {:title "a"} {:title "c"} {:title "z"}]}"#,
-        &["(move [:items (... i:2)] :after nil)"],
+        &[r#"(add [:items (... "b")] {:title "z"} :after nil)"#],
     ),
     (
         "a row's entry taken back: the row goes",
         r#"(retract (app:main :app/items {"m" i:1}))"#,
         r#"{:items [{:title "z"} {:title "c"} {:title "z"}]}"#,
-        &["(remove [:items (... i:1)])"],
+        &[r#"(remove [:items (... "m")])"#],
     ),
 ];
 

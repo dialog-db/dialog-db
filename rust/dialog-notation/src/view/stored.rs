@@ -554,13 +554,22 @@ fn names_of(shaped: &Shaped, parts: &[usize]) -> BTreeSet<String> {
     found
 }
 
-/// The variables `premises` bind by reading a fact.
+/// The variables `premises` bind by reading a fact. One that may find none
+/// holds of whatever it is asked of, so it says of nothing which that is.
 fn bound(premises: &[Syntax]) -> BTreeSet<String> {
     premises
         .iter()
-        .filter(|premise| shape::read_parts(premise).is_some())
+        .filter(|premise| shape::read_parts(premise).is_some_and(|(_, _, term)| finds(term)))
         .flat_map(shape::names)
         .collect()
+}
+
+/// Whether a read whose term is `term` holds only where it finds a fact.
+fn finds(term: &Syntax) -> bool {
+    let Syntax::Application(_, operand) = term else {
+        return true;
+    };
+    !shape::is_option(term) && operand.items.iter().all(finds)
 }
 
 /// Whether every value `shaped` comes to is known to be the record `said`, a

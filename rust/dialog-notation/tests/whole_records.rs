@@ -267,6 +267,46 @@ async fn printed(notebook: &mut Notebook, entity: &Entity) -> Result<String> {
     Ok(form.to_string())
 }
 
+/// A rule that reads by `(option …)` what it gathers alone holds of a list
+/// without any: the condition beside it says which lists are meant, and the
+/// result is empty. So it is for the whole value and for each part of a record.
+#[dialog_common::test]
+async fn it_gathers_nothing_of_a_list_whose_items_may_be_missing() -> Result<()> {
+    for (value, some, none) in [
+        ("(count ?i)", "3", "0"),
+        ("(distinct ?i)", "#{i:1 i:2 i:3}", "#{}"),
+        ("[... (distinct (option ?i))]", "[i:1 i:2 i:3]", "[]"),
+        ("{:n (count ?i)}", "{:n 3}", "{:n 0}"),
+        ("{:n (distinct ?i)}", "{:n #{i:1 i:2 i:3}}", "{:n #{}}"),
+        (
+            "{:n (count ?i) :m (distinct ?i) :o ?name}",
+            r#"{:m #{i:1 i:2 i:3} :n 3 :o "One"}"#,
+            r#"{:m #{} :n 0 :o "None"}"#,
+        ),
+        (
+            "{:n [... (distinct (option ?i))]}",
+            "{:n [i:1 i:2 i:3]}",
+            "{:n []}",
+        ),
+    ] {
+        let rule =
+            format!("(rule (deduce (?l :out/any {value})) {NAME} (?l :list/item* (option ?i)))");
+        let records = stored(&rule)?;
+        ensure!(records.len() == 1, "{records:?}");
+        let mut notebook = Notebook::open().await?;
+        for text in [CLAIMS, FACTS, &rule] {
+            notebook.submit(text).await?;
+        }
+        notebook.reopen(&[CLAIMS])?;
+        let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+        let said = [("l:1", some), ("l:2", none)].map(|(l, v)| format!("({l} :out/any {v})"));
+        assert_eq!(rows, said, "{rule}");
+        let printed = printed(&mut notebook, &records[0].0).await?;
+        assert_eq!(stored(&printed)?, records, "{printed}");
+    }
+    Ok(())
+}
+
 /// A rule that writes what it counts, or gathers, is one record too, which
 /// another program that was told the concepts alone acts by.
 #[dialog_common::test]
