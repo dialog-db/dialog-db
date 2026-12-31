@@ -1941,6 +1941,40 @@ where
         }
     }
 
+    /// How many edits from the front are new or changed entries in ascending
+    /// key order, the first of them above `key`.
+    fn ascending(&mut self, key: &Key) -> Result<usize, DialogSearchTreeError> {
+        let mut count = 0;
+        loop {
+            // Read first, so that the two can be looked at side by side.
+            self.get(count)?;
+            let previous = match count.checked_sub(1) {
+                Some(before) => self.read.get(before).map(Edit::key),
+                None => Some(key),
+            };
+            match (previous, self.read.get(count)) {
+                (Some(previous), Some(Edit::Upsert(entry))) if entry.key > *previous => count += 1,
+                _ => return Ok(count),
+            }
+        }
+    }
+
+    /// Puts `edit` before all the others, and takes off the one that was `at`
+    /// places from the front.
+    fn exchange(
+        &mut self,
+        edit: Edit<Key, Value>,
+        at: usize,
+    ) -> Result<Edit<Key, Value>, DialogSearchTreeError> {
+        self.get(at)?;
+        let taken = self
+            .read
+            .remove(at)
+            .ok_or_else(|| DialogSearchTreeError::Node("The edit just read is gone".into()))?;
+        self.read.push_front(edit);
+        Ok(taken)
+    }
+
     /// The edits read so far, front first.
     fn converted(&self) -> impl Iterator<Item = &Edit<Key, Value>> {
         self.read.iter()
@@ -2016,7 +2050,7 @@ where
     /// when, applied on its own to the merged run, it would reach the same
     /// plain re-shape of that run. An empty `ahead` is a single edit.
     async fn apply<Env, D>(
-        self,
+        mut self,
         mut root: TransientNode<Key, Value>,
         env: &Env,
         reading: &Reading,
@@ -2038,7 +2072,6 @@ where
         // Phase one: lift the path to the target leaf, recording the child index
         // chosen at each level. The routing key is borrowed from this edit, so
         // the descent clones no separate key.
-        let key = self.key();
         let mut path = Vec::new();
         loop {
             let node = follow(&mut root, &path)?;
@@ -2053,14 +2086,28 @@ where
                     // leaf is the only place the key lives. Ops ride the link
                     // that routes them, so only the descended link's buffer can
                     // hold one.
-                    let at = child_for::<Key, Value>(&index.children, key)?;
-                    index.novelty.remove_key::<Key>(at, key.as_ref())?;
+                    let at = child_for::<Key, Value>(&index.children, self.key())?;
+                    index.novelty.remove_key::<Key>(at, self.key().as_ref())?;
                     lift(&mut index.children[at], env, reading).await?;
                     path.push(at);
                 }
                 TransientNode::Segment(_) => break,
             }
         }
+
+        // Where this edit and those after it go on past the end of the tree,
+        // the greatest of them is written first (see [`appended`]). Their keys
+        // differ, so any order gives the same tree.
+        if let Some(greatest) = appended::<Key, Value>(&mut root, &path, &self, ahead)? {
+            self = ahead.exchange(self, greatest)?;
+            for depth in 0..path.len() {
+                follow(&mut root, &path[..depth])?
+                    .as_index_mut()?
+                    .novelty
+                    .remove_key::<Key>(path[depth], self.key().as_ref())?;
+            }
+        }
+        let key = self.key();
 
         let height = path.len() as Rank;
 
@@ -4859,6 +4906,47 @@ where
         hi += 1;
     }
     Ok((lo != hi).then_some((lo, hi)))
+}
+
+/// The place in `ahead` of the last of the edits that go on past the end of
+/// the tree in ascending order, where `edit` does and at least one follows it.
+/// `path` leads to the leaf `edit` routes to.
+///
+/// Written in order, each of them is the new end of the tree: its last leaf is
+/// re-cut for every one, and [`run_followers`] counts all that are left each
+/// time to find that the run can take none of them. With the greatest written
+/// first the others land before it, where a leaf takes them in place and a
+/// force-split run takes them together ([`take_run_edits`]).
+///
+/// Only the end of the tree needs it. Elsewhere the first of such edits joins
+/// the leaf on its right, and those after it land inside that leaf.
+fn appended<Key, Value>(
+    root: &mut TransientNode<Key, Value>,
+    path: &[usize],
+    edit: &Edit<Key, Value>,
+    ahead: &mut Upcoming<Key, Value>,
+) -> Result<Option<usize>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    let Edit::Upsert(entry) = edit else {
+        return Ok(None);
+    };
+    match follow(root, path)? {
+        TransientNode::Segment(leaf)
+            if leaf
+                .entries()
+                .last()
+                .is_some_and(|last| entry.key > last.key) => {}
+        _ => return Ok(None),
+    }
+    for (depth, at) in path.iter().enumerate() {
+        if at + 1 < follow(root, &path[..depth])?.as_index()?.children.len() {
+            return Ok(None);
+        }
+    }
+    Ok(ahead.ascending(&entry.key)?.checked_sub(1))
 }
 
 /// How many edits at the front of `ahead` route into the force-split run
@@ -15025,6 +15113,124 @@ mod replay_tests {
             let (first, second) = (stream::iter([first]), stream::iter([second]));
             let refused = empty().integrate_in_turn(first, second, &storage).await;
             assert!(matches!(refused, Err(DialogSearchTreeError::Operation(_))));
+        }
+        Ok(())
+    }
+
+    /// Batches that go on past the end of the tree, in key order: a run that
+    /// goes on, a new run, natural keys, and each of these with an update, a
+    /// delete or a repeat of a key between them. Each makes the tree its edits
+    /// make one at a time, and so does the next on what it left.
+    #[dialog_common::test]
+    async fn it_writes_past_the_end_of_a_tree_as_one_edit_at_a_time() -> Result<()> {
+        let storage = Blocks::new();
+        let seeds: u64 = if cfg!(target_arch = "wasm32") { 4 } else { 16 };
+        for manifest in manifests() {
+            for seed in 0..seeds {
+                let mut rng = 0xA076_1D64_78BD_642Fu64 ^ (seed + 1);
+                let (mut tree, _) = base(&manifest, 1, 60, &mut rng, &storage).await?;
+                let (mut cluster, mut next) = (0u32, 0u32);
+                for round in 0..6 {
+                    let mut ops = Vec::new();
+                    for _ in 0..1 + xorshift(&mut rng) % 160 {
+                        if xorshift(&mut rng).is_multiple_of(40) {
+                            (cluster, next) = (cluster + 1, 0);
+                        }
+                        next += 1 + (xorshift(&mut rng) % 3) as u32;
+                        // Every other cluster shares no long prefix.
+                        let key = match cluster % 2 {
+                            0 => self::key(3, cluster * 1000, next),
+                            _ => self::key(3, cluster * 1000 + next, 0),
+                        };
+                        ops.push(assert_op(key, 1 + (xorshift(&mut rng) % 40) as usize));
+                        match xorshift(&mut rng) % 60 {
+                            0 => ops.push(retract_op(key)),
+                            1 => ops.push(assert_op(key, 5)),
+                            2 => ops.push(retract_op(successor(key))),
+                            _ => {}
+                        }
+                    }
+                    let expected = one_at_a_time(&tree, &ops, &storage).await?;
+                    let mut delta = Delta::zero();
+                    let edit = tree.edit().replay(ops, &storage).await?;
+                    tree = edit.persist(&mut delta)?;
+                    store(&mut delta, &storage);
+                    assert_eq!(
+                        *tree.root(),
+                        expected,
+                        "seed {seed} round {round} under {manifest:?}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Entries written past the end of a tree in one batch re-cut its last
+    /// run once, however many they are, where one at a time re-cuts it for
+    /// each. The rewrite of a tree under another encoding writes nothing
+    /// else (#2787).
+    #[dialog_common::test]
+    async fn it_recuts_the_end_of_a_tree_once_for_a_batch_past_it() -> Result<()> {
+        let storage = Blocks::new();
+        let manifest = Manifest {
+            max_separator: 8,
+            max_segment: 2048,
+            ..Manifest::default()
+        };
+        let mut delta = Delta::zero();
+        let tree = TransientTree::empty_with_manifest(crate::helpers::test_subject(), manifest)
+            .replay(
+                (0..600).map(|n| assert_op(key(1, 7, n), 24)).collect(),
+                &storage,
+            )
+            .await?
+            .persist(&mut delta)?;
+        store(&mut delta, &storage);
+        for n in [16u32, 64, 256] {
+            let edits: Vec<_> = (0..n)
+                .map(|at| assert_op(key(1, 7, 600 + at), 24))
+                .collect();
+            let before = run_work::counts().1;
+            let batched = replayed(&tree, &edits, &storage).await?;
+            let recuts = run_work::counts().1 - before;
+            assert_eq!(batched, one_at_a_time(&tree, &edits, &storage).await?);
+            assert_eq!(recuts, 1, "{n} entries past the end");
+        }
+        Ok(())
+    }
+
+    /// A replica that holds none of the tree reads the same nodes for a batch
+    /// past its end as for its edits one at a time, and none of them twice.
+    #[dialog_common::test]
+    async fn it_reads_no_more_for_a_batch_past_the_end_of_a_tree() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, _) = two_runs(&storage).await?;
+        // Past the natural keys that end the tree, and as a run of their own.
+        for band in [3, 4] {
+            let edits: Vec<_> = (0..64)
+                .map(|at| match band {
+                    3 => assert_op(key(3, 1200 + at, 0), 24),
+                    _ => assert_op(key(4, 1, at), 24),
+                })
+                .collect();
+            let cold = Holding::new(&storage);
+            let mut edit = tree.edit();
+            for op in &edits {
+                let key: TreeKey = op.key.as_slice().try_into()?;
+                edit = edit.insert(key, vec![0; 24], &cold).await?;
+            }
+            let single: HashSet<_> = storage.read_log().into_iter().collect();
+            storage.reset();
+
+            let cold = Holding::new(&storage);
+            tree.edit().replay(edits, &cold).await?;
+            let batch = storage.read_log();
+            storage.reset();
+            let read: HashSet<_> = batch.iter().cloned().collect();
+            assert_eq!(read.len(), batch.len(), "band {band}: a node read twice");
+            assert!(!single.is_empty(), "the replica holds nothing");
+            assert_eq!(read, single, "band {band}");
         }
         Ok(())
     }
