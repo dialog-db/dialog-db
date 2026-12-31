@@ -306,7 +306,7 @@ async fn cost(
     ahead: bool,
 ) -> Result<[Cost; 2]> {
     let (session, stack, analyzer) = joined(site, layers, ahead).await?;
-    let select = asking(&read);
+    let select = asking(read);
     let checked = check(&analyzer, StoredRules::None, &select, &session).await?;
     assert_eq!(checked.refusals().next(), None);
     let mut costs = Vec::new();
@@ -473,7 +473,7 @@ async fn left(
     ahead: bool,
 ) -> Result<[Cost; 2]> {
     let (session, stack, analyzer) = joined(site, layers, ahead).await?;
-    let select = asking(&read);
+    let select = asking(read);
     let checked = check(&analyzer, StoredRules::None, &select, &session).await?;
     let query = checked.steps().iter().find_map(|step| match step {
         Step::Query(query) => Some(query.select.clone()),

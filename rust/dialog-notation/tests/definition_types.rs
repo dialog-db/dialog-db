@@ -598,7 +598,7 @@ async fn it_writes_one_reader_on_two_replicas_in_two_orders() -> Result<()> {
             written.extend(identities(&notebook.check(reader)));
             let mut rows = Vec::new();
             for read in ["(?x :app.k/b ?v)", "(?x :out/a* ?v)", "(?x :out/f* ?v)"] {
-                rows.extend(notebook.submit(&asking(&read)).await?.0);
+                rows.extend(notebook.submit(&asking(read)).await?.0);
             }
             rows.sort();
             answers.push(rows);

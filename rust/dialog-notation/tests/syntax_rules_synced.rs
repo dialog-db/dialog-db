@@ -3248,7 +3248,7 @@ async fn tags_expand_in_facts_rules_and_questions() -> Result<()> {
         ("(?item :grocery/other [3 7])", "item:list"),
         ("(?item :grocery/other {:x 7})", "item:map"),
     ] {
-        let ask = asking(&question);
+        let ask = asking(question);
         let (_, applied) = run(&mut user, &origin.branch, &ask, &origin.writer).await?;
         let rows = applied
             .answers

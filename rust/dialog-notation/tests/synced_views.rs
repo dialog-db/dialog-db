@@ -842,7 +842,7 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
         let typed = format!("(?l :list/free ({kind} ?v))");
         for read in ["(?l :list/read ?v)", "(?l :list/read* ?v)", &typed] {
             for (rule, asked) in [
-                (None, asking(&read)),
+                (None, asking(read)),
                 (None, asking(&read.replace("?l", "l:1"))),
                 (
                     Some(format!(

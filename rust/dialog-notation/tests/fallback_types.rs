@@ -693,7 +693,7 @@ async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
                  (assert (t:3 :c/z 1))"
             ))
             .await?;
-        let held = notebook.submit(&asking(&head)).await?.0;
+        let held = notebook.submit(&asking(head)).await?.0;
         assert_eq!(held.len(), 3, "{held:?}");
         assert!(held.iter().all(|row| !row.contains("text")), "{held:?}");
     }

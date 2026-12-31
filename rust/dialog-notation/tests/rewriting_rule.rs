@@ -43,7 +43,7 @@ async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<Stri
     let (aside, _) = notebook
         .submit("(select (?r :rule/quarantined* ?c))")
         .await?;
-    let (mut rows, _) = notebook.submit(&asking(&pattern)).await?;
+    let (mut rows, _) = notebook.submit(&asking(pattern)).await?;
     rows.sort();
     Ok((aside.len(), rows))
 }

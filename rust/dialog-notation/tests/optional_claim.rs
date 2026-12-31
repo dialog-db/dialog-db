@@ -57,7 +57,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         false => "?n",
     };
     [
-        ("select", asking(&premises)),
+        ("select", asking(premises)),
         (
             "deduce",
             format!("(rule (deduce (?p :app/seen true)) {premises})"),
@@ -146,7 +146,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     let ada = r#"(person:ada :app/card {:name "Ada"})"#;
     let bob = r#"(person:bob :app/card {:name "Bob" :nick "B"})"#;
     let read = "(?p :app/card {:name ?m :nick (option ?n)})";
-    let (rows, _) = notebook.submit(&asking(&read)).await?;
+    let (rows, _) = notebook.submit(&asking(read)).await?;
     assert_eq!(rows, [ada, bob]);
     let (rows, _) = notebook
         .submit(&asking(&format!("{read} (text ?n)")))
@@ -246,7 +246,7 @@ async fn it_gives_a_row_with_the_value_or_with_none() -> Result<()> {
     let ada = r#"(person:ada :app/name "Ada")"#;
     let bob = r#"(person:bob :app/name "Bob" :app/nick "B")"#;
     let read = "(?p :app/name _ :app/nick (option ?n))";
-    let (rows, _) = notebook.submit(&asking(&read)).await?;
+    let (rows, _) = notebook.submit(&asking(read)).await?;
     assert_eq!(rows, [ada, bob]);
     let (rows, _) = notebook
         .submit(&asking(&format!("{read} (text ?n)")))

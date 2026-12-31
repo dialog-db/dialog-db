@@ -390,7 +390,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
         )
         .await?;
     let body = "(?t :c/w ?v) (?v = 1.5) (unless (?t :c/i ?v))";
-    let refused = notebook.submit(&asking(&body)).await;
+    let refused = notebook.submit(&asking(body)).await;
     assert!(
         matches!(
             refused.as_ref().map_err(|error| error.downcast_ref()),

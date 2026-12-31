@@ -423,9 +423,9 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
             let concluded = joins(relation, other, entities, others);
             let stored = joins(base, other, entities, others);
             for (index, (body, against)) in concluded.iter().zip(&stored).enumerate() {
-                let read = asking(&body);
+                let read = asking(body);
                 let found = normalized(&rows(&mut notebook, &read).await?, "");
-                let expected = normalized(&rows(&mut notebook, &asking(&against)).await?, "");
+                let expected = normalized(&rows(&mut notebook, &asking(against)).await?, "");
                 if found != expected {
                     wrong.push(format!(
                         "{read}: {found:?}, where {against} gives {expected:?}"
@@ -495,12 +495,12 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
         let concluded = joins(":dm/v*", other, &["f:1", "f:2"], others);
         let stored = joins(":a/f", other, &["f:1", "f:2"], others);
         for (body, against) in concluded.iter().zip(&stored) {
-            let read = asking(&body);
+            let read = asking(body);
             let found: Vec<String> = normalized(&rows(&mut notebook, &read).await?, "")
                 .into_iter()
                 .map(|row| row.replace(":dm/v* ", ":a/f "))
                 .collect();
-            let expected = normalized(&rows(&mut notebook, &asking(&against)).await?, "");
+            let expected = normalized(&rows(&mut notebook, &asking(against)).await?, "");
             if found != expected {
                 wrong.push(format!(
                     "{read}: {found:?}, where {against} gives {expected:?}"
@@ -589,7 +589,7 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
             .submit(&format!("(concept :o{at}/k :the out.o{at}/k :as entity)"))
             .await?;
         for document in [
-            asking(&body),
+            asking(body),
             format!("(rule (deduce (?q :a/k* ?q)) {body})"),
             format!("(rule (deduce (?q :o{at}/k* ?q)) {body})"),
             format!(
@@ -751,7 +751,7 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
             .submit(&format!("(concept :k{at}/v :the xyz.k{at}/v :as {claim})"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let selected = answered(&mut notebook, &asking(&body)).await?;
+        let selected = answered(&mut notebook, &asking(body)).await?;
         let document = format!("(rule (deduce (?p :k{at}/v ?x)) {body})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
@@ -787,7 +787,7 @@ async fn it_refuses_a_tie_its_negated_read_cannot_hold() -> Result<()> {
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [
-            asking(&body),
+            asking(body),
             format!("(rule (deduce (?p :u/v ?x)) {body})"),
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u/v ?x)}}}})"),
         ] {
@@ -838,7 +838,7 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [
-            asking(&body),
+            asking(body),
             format!("(rule (deduce (?p :d{at}/v ?x)) {body})"),
             format!("(rule (deduce (?p :oc{at}/k {{:x ?x}})) {body})"),
         ] {

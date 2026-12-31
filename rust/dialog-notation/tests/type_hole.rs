@@ -321,7 +321,7 @@ async fn it_computes_arithmetic_of_a_hole_beside_a_float() -> Result<()> {
         "(?p :a/f2 ?x) (?p :a/any ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r)",
         "(?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
     ] {
-        let select = asking(&body);
+        let select = asking(body);
         assert!(
             refusals(&select).is_empty(),
             "{select}: {:?}",
@@ -397,7 +397,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     ];
     for (body, expected) in cases {
         for document in [
-            asking(&body),
+            asking(body),
             format!("(rule (deduce (?p :dst/any ?p)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -798,7 +798,7 @@ fn it_refuses_a_number_tied_to_a_hole_a_whole_number_type_narrows() {
         "(?p :a/any ?v) (?p :a/i ?w) (?w = ?v) (?w = 1.0)",
     ] {
         for document in [
-            asking(&body),
+            asking(body),
             format!("(rule (deduce (?p :dst/any ?v)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -822,7 +822,7 @@ fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
         "(?p :a/f2 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math-sum ?r)",
     ] {
         for document in [
-            asking(&body),
+            asking(body),
             format!("(rule (deduce (?p :dst/any ?r)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -959,7 +959,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
             for form in ["select", "deduce", "concept"] {
                 let mut notebook = mixed_floats(balanced).await?;
                 let rows = match form {
-                    "select" => answered(&mut notebook, &asking(&body)).await?,
+                    "select" => answered(&mut notebook, &asking(body)).await?,
                     "concept" => {
                         let concept = format!(
                             "(concept :c/z :the demo.c/z :as {{:x float}})

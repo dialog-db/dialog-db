@@ -554,7 +554,7 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
     let every = "(?r :k/s* {?i ?x} :in ?l)";
     let mut alone = Vec::new();
     for read in [kept, session, every] {
-        let (rows, _) = notebook.submit(&asking(&read)).await?;
+        let (rows, _) = notebook.submit(&asking(read)).await?;
         alone.push(rows.len());
     }
     assert_eq!(

@@ -178,7 +178,7 @@ async fn stands_apart<E: Writer>(desk: Desk<'_, E>, way: usize, turned: bool) ->
     }
     let mut wrong = Vec::new();
     for (name, read, number) in TYPED {
-        let mut found = as_facts(desk.submit(&asking(&read)).await?);
+        let mut found = as_facts(desk.submit(&asking(read)).await?);
         // A join shows the fact it is joined with too.
         found.retain(|row| row.contains(&format!(" {name} ")));
         if found != rows(name, number) {

@@ -723,7 +723,7 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
         .await?;
 
     for (at, (body, held)) in asked.iter().enumerate() {
-        let selected = main.submit(&asking(&body)).await?.0;
+        let selected = main.submit(&asking(body)).await?.0;
         let ruled = main
             .submit(&format!("(select (?t :out/v* [{at}]))"))
             .await?
@@ -848,7 +848,7 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
             .submit(&format!("(select (?t :k/c{at}* ?c))"))
             .await?
             .0;
-        let select = notebook.submit(&asking(&body)).await?.0;
+        let select = notebook.submit(&asking(body)).await?.0;
         for (form, found) in [
             ("rule", rule),
             ("concept", !concept.is_empty()),

@@ -328,7 +328,7 @@ async fn it_refuses_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()
         (concept :o/a :the nb.o/a :as boolean) (concept :k/c :the nb.k/c :as {:x any})";
     let body = "(?p :x/all ?v) (unless (?p :x/int ?v)) (?v = 4.3)";
     for form in [
-        asking(&body),
+        asking(body),
         format!("(rule (deduce (?p :o/a true)) {body})"),
         format!("(rule (deduce (?p :k/c {{:x ?v}})) {body})"),
     ] {

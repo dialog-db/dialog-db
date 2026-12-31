@@ -30,7 +30,7 @@ const CLAIMS: &str = r#"
 async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTreeSet<String>)>> {
     let mut answers = Vec::new();
     for (form, define, read) in [
-        ("select", String::new(), asking(&premises)),
+        ("select", String::new(), asking(premises)),
         (
             "deduce",
             format!("(rule (deduce (?p :hit/yes true)) {premises})"),

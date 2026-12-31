@@ -515,7 +515,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
             "{written}: {given:?}"
         );
         assert_eq!(
-            notebook.submit(&asking(&read)).await?.0,
+            notebook.submit(&asking(read)).await?.0,
             Vec::<String>::new(),
             "{written}: nothing is written"
         );

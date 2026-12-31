@@ -122,7 +122,7 @@ async fn it_reads_a_sized_type_alike_wherever_it_is_written() -> Result<()> {
             read,
             "{kind}"
         );
-        let (rows, _) = notebook.submit(&asking(&option)).await?;
+        let (rows, _) = notebook.submit(&asking(option)).await?;
         assert!(rows.iter().any(|row| row.contains("t:9")), "{rows:?}");
         assert_eq!(rows.len(), as_read(str::to_string).len() + 1, "{rows:?}");
     }

@@ -128,7 +128,7 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
     for (at, (body, expected)) in reads().into_iter().enumerate() {
         let expected = set(expected);
         let mut notebook = notebook(&facts()).await?;
-        let (rows, _) = notebook.submit(&asking(&body)).await?;
+        let (rows, _) = notebook.submit(&asking(body)).await?;
         let selected = subjects(&rows);
         if selected != expected {
             wrong.push(format!("(select {body}): {selected:?}"));

@@ -154,7 +154,7 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
             }
             continue;
         }
-        let (all, _) = notebook.submit(&asking(&premises)).await?;
+        let (all, _) = notebook.submit(&asking(premises)).await?;
         let (positive, _) = notebook
             .submit(&asking(&format!("{premises} {quotient}")))
             .await?;

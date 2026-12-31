@@ -3,6 +3,7 @@
 //! premises after it is refused, showing the record to write.
 
 use anyhow::{Context as _, Result, anyhow};
+use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::live::Live;
 use dialog_notation::syntax_rules::stored;
 use dialog_notation::{Error, Syntax, read};
@@ -333,8 +334,10 @@ async fn it_refuses_a_select_a_macro_writes_without_a_head() -> Result<()> {
         .filter(|tree| tree.applies() == Some("concept"))
         .collect();
     let rule = trees(&old)?.remove(0);
-    let edit = (notebook.branch.transaction()).assert(stored(&rule, &claims)?);
-    edit.commit().publish().perform(&notebook.operator).await?;
+    let mut arrived = Changes::new();
+    stored(&rule, &claims)?.assert(&mut arrived);
+    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, arrived).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
     let used = r#"(app/tagged ?n "b")"#;
     let why = refused(&mut notebook, used).await?;
     let Error::Refused(said) = &why else {

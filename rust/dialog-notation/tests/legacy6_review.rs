@@ -248,7 +248,7 @@ fn it_refuses_a_number_the_type_does_not_hold_wherever_it_is_written() {
         "(?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 256} math-sum ?r)",
         "(?p :a/f ?x) ({:of ?x} math-floor 2.5)",
     ] {
-        let document = asking(&body);
+        let document = asking(body);
         let refused = refusals(&document);
         if !refused_at_check(&refused) {
             wrong.push(format!("{document}: {refused:?}"));
@@ -309,7 +309,7 @@ async fn it_joins_a_made_variable_with_a_read_of_another_type_exactly_or_refuses
         "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?y = ?s)",
         "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?s = ?y)",
     ] {
-        let read = asking(&body);
+        let read = asking(body);
         let refused = refusals(&read);
         if refused_at_check(&refused) {
             continue;
@@ -390,7 +390,7 @@ async fn it_computes_on_an_integer_difference_of_naturals() -> Result<()> {
         "(?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?d) ({:of ?d :with 1} math-sum ?r)",
         "(?p :r/i ?r) ({:of ?d :with 1} math-sum ?r) ({:of ?x :subtract 5} math-difference ?d) (?p :a/n ?x)",
     ] {
-        let read = asking(&body);
+        let read = asking(body);
         match answer(&mut notebook, &read).await {
             Ok(found) if found == set(&["x:1", "x:3"]) => {}
             other => wrong.push(format!("{read}: {other:?}")),

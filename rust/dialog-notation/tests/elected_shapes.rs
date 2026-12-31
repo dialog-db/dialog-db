@@ -160,7 +160,7 @@ const CASES: &[Case] = &[
 /// an effect that reads several names a command.
 fn forms(read: &str, at: usize) -> (String, Vec<String>) {
     let mut text = String::new();
-    let mut selects = vec![asking(&read)];
+    let mut selects = vec![asking(read)];
     let alone = !read.contains(":k/w");
     for form in ["rule", "effect", "head", "induce"] {
         if form == "head" && !alone {

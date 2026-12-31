@@ -160,7 +160,7 @@ async fn it_joins_two_number_types_alike_in_every_form() -> Result<()> {
     ] {
         let expected: BTreeSet<String> = expected.into_iter().map(str::to_string).collect();
         let mut asked = notebook(claims, &facts).await?;
-        let (rows, said) = asked.submit(&asking(&body)).await?;
+        let (rows, said) = asked.submit(&asking(body)).await?;
         if subjects(&rows) != expected {
             wrong.push(format!("select {body}: {rows:?} {said:?}"));
         }

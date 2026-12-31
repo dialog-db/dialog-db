@@ -182,7 +182,7 @@ fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
         for text in [
             format!("(rule (deduce (?t :out/v* ?v)) {body})"),
             format!("(rule (deduce (?t :k/v {{:v ?v}})) {body})"),
-            asking(&body),
+            asking(body),
         ] {
             let refused = refusal(&text)?;
             assert!(refused.is_none(), "{text}: {refused:?}");

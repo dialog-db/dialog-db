@@ -35,7 +35,7 @@ const CLAIMS: &str = "(concept :k/r :the mx.k/r :as integer)
 /// `?v` of `?x`.
 fn forms(premise: &str) -> Vec<String> {
     vec![
-        asking(&premise),
+        asking(premise),
         format!("(rule (deduce (?x :o/m* ?v)) {premise})"),
         format!(
             "(concept :o/held :the mx.o/held :as {{:v integer}})

@@ -128,7 +128,7 @@ async fn answered(rule: Option<&str>, body: &str) -> Result<Result<BTreeSet<Stri
         &facts,
         &match rule {
             Some(_) => "(select (?p :o/v ?o))".to_string(),
-            None => asking(&body),
+            None => asking(body),
         },
     ] {
         if text.is_empty() {

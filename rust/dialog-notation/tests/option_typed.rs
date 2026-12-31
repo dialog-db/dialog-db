@@ -109,7 +109,7 @@ fn it_refuses_an_option_read_disjoint_from_another_read() {
         ),
     ] {
         for document in [
-            asking(&premises),
+            asking(premises),
             format!("(rule (deduce (?p :dst/any ?t)) {premises})"),
         ] {
             let refused = refusals(&document);

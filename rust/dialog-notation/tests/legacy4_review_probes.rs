@@ -196,7 +196,7 @@ async fn complement(
     formula: &str,
     wrong: &mut Vec<String>,
 ) -> Result<()> {
-    let all = notebook.submit(&asking(&premises)).await?;
+    let all = notebook.submit(&asking(premises)).await?;
     let positive = notebook
         .submit(&asking(&format!("{premises} {formula}")))
         .await;

@@ -217,7 +217,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
             wrong.push(format!("{document}: {refused:?}"));
         }
-        let select = asking(&body);
+        let select = asking(body);
         let refused = refusals(&select);
         if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
             wrong.push(format!("{select}: {refused:?}"));
@@ -282,7 +282,7 @@ async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
         "(?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 2} math-product ?r)",
         "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?s) ({:of ?s :with 1} math-sum 9)",
     ] {
-        let read = asking(&body);
+        let read = asking(body);
         assert!(refusals(&read).is_empty(), "{read}: {:?}", refusals(&read));
         assert_eq!(
             answered(&mut notebook, &read).await?,

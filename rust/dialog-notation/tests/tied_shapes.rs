@@ -172,7 +172,7 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
             (&format!("(?p :a/n ?a) (?r = [{member}])"), String::new()),
             (&format!("(?p :a/n ?a) (_ = [{member}])"), String::new()),
         ] {
-            match notebook.submit(&asking(&read)).await {
+            match notebook.submit(&asking(read)).await {
                 Ok((rows, ..)) if rows.len() == 1 && rows[0].contains(&holds) => {}
                 Ok((rows, ..)) => wrong.push(format!("{member} of {stored}, {read}: {rows:?}")),
                 Err(error) => wrong.push(format!("{member} of {stored}, {read}: {error:#}")),

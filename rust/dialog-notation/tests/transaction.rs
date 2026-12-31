@@ -72,7 +72,7 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
         .await?;
     branch.refresh(&operator).await?;
 
-    let probe = asking(&read);
+    let probe = asking(read);
     let probed = steps(&mut analyzer, &probe);
     let [Step::Query(query)] = probed.as_slice() else {
         panic!("{probe} is no query: {probed:?}");

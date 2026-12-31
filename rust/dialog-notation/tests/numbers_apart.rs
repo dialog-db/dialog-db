@@ -63,7 +63,7 @@ async fn concluded(
     body: &str,
 ) -> Result<BTreeMap<usize, String>> {
     let rows = match head {
-        None => notebook.submitted(&asking(&body)).await?.0,
+        None => notebook.submitted(&asking(body)).await?.0,
         Some(head) => {
             let rule = format!(
                 "(concept :o/x{at} :the fm.o/x{at} :as {head}) (rule (deduce (?b :o/x{at} ?n)) {body})"

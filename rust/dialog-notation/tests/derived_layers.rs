@@ -203,7 +203,7 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
              (rule (deduce (?d :o/held{at}* {{:n ?n}})) {body})\n"
         );
         for select in [
-            asking(&body),
+            asking(body),
             asking(&body.replace("?d", "d:1")),
             format!("(select (?d :o/held{at}* {{:n ?n}}))"),
             format!("(select (?d :o/shown{at}* ?n))"),
@@ -379,7 +379,7 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
         // A layer is no value of a select's row, and the last two are said
         // in a rule alone.
         if at != 1 && at < 7 {
-            selects.push(asking(&read));
+            selects.push(asking(read));
             asked.push((read, expected, false));
         }
     }
@@ -550,7 +550,7 @@ async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) 
     ];
     let selects = selects
         .into_iter()
-        .map(|(read, rows)| (asking(&read), rows))
+        .map(|(read, rows)| (asking(read), rows))
         .collect();
     let facts = [
         "(assert (d:1 :c/next d:2))",
@@ -584,7 +584,7 @@ async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<
     ];
     let selects = selects
         .into_iter()
-        .map(|(read, rows)| (asking(&read), rows))
+        .map(|(read, rows)| (asking(read), rows))
         .collect();
     let facts = [
         r#"(assert (t:1 :s/name "ann")) (assert (t:1 :s/score* 1)) (assert (t:1 :s/score* 2))"#,
@@ -622,7 +622,7 @@ async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()>
         ("(?x :o/ends* ?y :in _)", "1-3 2-3 3-5 4-5"),
         ("(?x :o/ends* ?y :in :session)", "3-5 4-5"),
     ];
-    let selects: Vec<_> = reads.iter().map(|(read, _)| asking(&read)).collect();
+    let selects: Vec<_> = reads.iter().map(|(read, _)| asking(read)).collect();
     let facts = [
         "(assert (n:2 :d/link* n:3)) (assert (n:3 :d/link* n:4 :in :session))",
         "(assert (n:1 :d/link* n:2))",
@@ -665,7 +665,7 @@ async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) 
         ("(?t :k/f 3 :in ?l)", vec!["3", "3"]),
         ("(?t :k/f (integer ?v) :in _)", vec!["3"]),
     ];
-    let selects: Vec<_> = (reads.iter()).map(|(read, _)| asking(&read)).collect();
+    let selects: Vec<_> = (reads.iter()).map(|(read, _)| asking(read)).collect();
     let facts = [
         "(assert (t:1 :k/e 1))",
         "(assert (t:1 :k/e \"x\"))",

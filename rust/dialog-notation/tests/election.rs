@@ -3338,7 +3338,7 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
             }
             replica.write(r#"(:todo/poke! {:item "found"})"#).await?;
             for (select, expected) in [
-                (asking(&find), "t:1"),
+                (asking(find), "t:1"),
                 (
                     asking(&format!("{find} (?t :todo/none (option ?n))")),
                     "t:1",

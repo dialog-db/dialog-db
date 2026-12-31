@@ -727,7 +727,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         let body =
             "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = ?j) (?j = 128)";
         for (form, ask) in [
-            (asking(&body), None),
+            (asking(body), None),
             (
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
                 Some("(select (?p :o/a ?v))"),
@@ -827,7 +827,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         let seed_rows = "(assert (x:1 :z/op 127)) (assert (x:2 :z/op 128))";
         let five_of = |body: &str| -> [(String, Option<&'static str>); 5] {
             [
-                (asking(&body), None),
+                (asking(body), None),
                 (
                     format!("(rule (deduce (?p :o/a ?r)) {body})"),
                     Some("(select (?p :o/a ?v))"),

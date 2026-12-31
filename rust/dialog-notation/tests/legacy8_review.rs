@@ -283,7 +283,7 @@ fn it_refuses_arithmetic_of_a_tie_of_two_number_types() {
         "(?p :a/n ?x) (?p :r/n ?a) (?p :r/i ?b) (?a = ?b) ({:of ?a :with 1} math-sum ?r)",
         "(?p :a/n8 ?x) (?p :a/n ?y) (?x = ?y) ({:of ?x :with 1} math-sum ?r)",
     ] {
-        let document = asking(&body);
+        let document = asking(body);
         let refused = refusals(&document);
         if !refused_at_check(&refused) {
             wrong.push(format!("{document}: {refused:?}"));

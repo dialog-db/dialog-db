@@ -30,7 +30,7 @@ const HELD: &str = r#"
 async fn read(body: &str) -> Result<(Vec<String>, usize)> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HELD).await?;
-    let selected = notebook.submit(&asking(&body)).await?.0;
+    let selected = notebook.submit(&asking(body)).await?.0;
     notebook
         .submit(&format!(
             "(concept :c/read :the demo.c/read :as {{:x any :y (option any)}})

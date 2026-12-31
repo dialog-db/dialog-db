@@ -275,7 +275,7 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
         }
         let mut wrong = Vec::new();
         for (read, answer) in [
-            (asking(&pattern), &held),
+            (asking(pattern), &held),
             ("(select (?p :hit/a ?n))".to_string(), &held),
             ("(select (?p :app/page ?h))".to_string(), &held),
             (

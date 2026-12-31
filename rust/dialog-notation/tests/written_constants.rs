@@ -304,7 +304,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                             "(rule (deduce (?t :out/unless{at}* true)) (?t :c/go ?g) (unless {read}))"
                         );
                     }
-                    selects.push(asking(&read));
+                    selects.push(asking(read));
                     selects.push(format!("(select (?t :k/v{at} {{:t ?u}}))"));
                 }
                 let mut notebook = Notebook::open().await?;
@@ -372,7 +372,7 @@ async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<
         ("(?t :k/x 1)", false),
         ("(?t :k/x \"x\")", true),
     ] {
-        let rows = notebook.submit(&asking(&read)).await?.0;
+        let rows = notebook.submit(&asking(read)).await?.0;
         assert_eq!(!rows.is_empty(), holds, "{read}: {rows:?}");
     }
     Ok(())
@@ -418,7 +418,7 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
     ];
     let mut kept = Vec::new();
     for (read, holds) in &reads {
-        let select = asking(&read);
+        let select = asking(read);
         let query = notebook.select(&select)?;
         let standing = Live::new(notebook.branch.clone()).standing(&query)?;
         kept.push((select, standing, *holds, Vec::new()));
