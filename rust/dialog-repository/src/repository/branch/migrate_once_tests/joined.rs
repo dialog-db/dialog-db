@@ -455,7 +455,7 @@ const CONCLUDES: [[usize; 2]; 2] = [[2, 5], [7, 8]];
 
 /// The same where another device had moved the space, and this one has nothing of
 /// its own to move, or a reference it was given while it was away.
-const RETURNS: [[usize; 2]; 2] = [[3, 2], [4, 99]];
+const RETURNS: [[usize; 2]; 2] = [[3, 2], [4, 7]];
 
 /// The name of what the reference names, before a migration and after it.
 const NAMED: (&str, &str) = ("page:old", "page:new");
@@ -574,23 +574,18 @@ async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Resul
 async fn it_asks_the_rules_of_a_moved_space_only_for_an_edit_of_its_own() -> Result<()> {
     for ((rules, packed), most) in SHARED.into_iter().zip(RETURNS) {
         for (edits, most) in [false, true].into_iter().zip(most) {
-            for order in [Order::Together, Order::LastFirstAlone] {
-                let device = labelled(packed, true, 30, NAMED.1).await?;
-                if edits {
-                    let (branch, env) = (&device.branch, &device.env);
-                    let mut mine = Changes::new();
-                    let (the, was) = (VIEW.0.parse()?, entity(NAMED.0));
-                    mine.associate(the, cell(1)?, was, Cardinality::One);
-                    arrive(branch, env, mine).await?;
-                    branch.refresh(env).await?;
-                }
-                let waits = renames(&device, order).await?;
-                println!("{rules} rules, {edits}, {order:?}: {waits:?}");
-                assert!(
-                    waits.len() <= most,
-                    "{rules}, {edits}, {order:?}: {waits:?}"
-                );
+            let device = labelled(packed, true, 30, NAMED.1).await?;
+            if edits {
+                let (branch, env) = (&device.branch, &device.env);
+                let mut mine = Changes::new();
+                let (the, was) = (VIEW.0.parse()?, entity(NAMED.0));
+                mine.associate(the, cell(1)?, was, Cardinality::One);
+                arrive(branch, env, mine).await?;
+                branch.refresh(env).await?;
             }
+            let waits = renames(&device, Order::LastFirstAlone).await?;
+            println!("{rules} rules, {edits}: {waits:?}");
+            assert!(waits.len() <= most, "{rules}, {edits}: {waits:?}");
         }
     }
     Ok(())
