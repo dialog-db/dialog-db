@@ -199,6 +199,35 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### Breaking: a macro's pattern says `(option ?x)` of a last part that may be missing
+
+[#2750](https://github.com/dialog-db/dialog-db/pull/2750), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+A rule about syntax takes a form with or without its last part:
+
+```clj
+; takes (app/item item:milk "Milk") and (app/item item:milk "Milk" "oat")
+(rule (deduce (?form :syntax-expansion* `(assert (?item :grocery/name ?name :grocery/note (option ?note)))))
+  (?form :syntax-form `(app/item ?item ?name (option ?note))))
+```
+
+What this changes for you:
+
+- `(option ?x)` last in a call or in a list, `[?a (option ?b)]`, at any depth,
+  means what it means under a key and in a stored list. Before, a form without
+  the part was not taken, and one with it wrote `(option "oat")` where `"oat"`
+  was meant. A saved rule that didn't use the part stopped taking any form.
+- What the rule concludes marks the variable too, as with a key. A plain `?note`
+  there is refused with `CollectedError::MayBeNothing`, and one written where
+  nothing can be left out with `CollectedError::NothingLeftOut`.
+- The mark on any other part is refused with the new `CollectedError::NotLast`:
+  before another part, beside `...`, in a set, or straight after `...`.
+- `'(option ?x)` in a pattern is a form that says `(option …)` itself, wherever
+  it stands. Under a key it was that already; elsewhere it took the form with
+  its quote.
+
+Why: `(option ?x)` means one thing wherever it stands.
+
 ### A key that says it is no text is refused
 
 [#2720](https://github.com/dialog-db/dialog-db/pull/2720).
@@ -26551,6 +26580,22 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A macro whose pattern says `(option …)` of a part** (#2750). Nothing is
+  rewritten, and no rule gets another identity. A stored macro that says it of
+  the last part of a call or a list, and marks the variable in what it writes,
+  now takes forms without that part too. These are set aside with a warning at
+  each use of their word, and have to be written again:
+  - one that marks the last part and writes the variable plainly,
+    `(app/field ?p (option ?t))` for `(assert (?p :app/got ?t))`: write
+    `(option ?t)` there too;
+  - one that marks another part than the last: write `'(option ?x)` where the
+    form itself was meant;
+  - one that marks a record or a list as the last part,
+    `(option {:k (option ?k)})`, or a part inside one that `...` repeats,
+    `... [?r (option _)]`: neither is supported yet.
+
+  No release has stored a macro, so only spaces used with a pre-release
+  can hold one.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
   has another form. A space that is migrated already is left as it is.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and
