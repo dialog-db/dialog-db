@@ -3839,7 +3839,7 @@ fn of_an_entity(value: &Value) -> Result<Value> {
                 let value = match key == name {
                     true => {
                         let entity = Value::Symbol("/entity".parse()?);
-                        Value::Composite(Composite::tuple([entity, value])?)
+                        Value::Composite(Composite::list([entity, value])?)
                     }
                     false => of_an_entity(&value)?,
                 };

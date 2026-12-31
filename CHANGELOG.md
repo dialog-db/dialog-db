@@ -4531,6 +4531,9 @@ What this changes for you:
   says a type of numbers, since it finds what is stored by it.
 - An `induce` with no command fires on the value a retraction uncovers, and typed
   reads on a cycle of rules are accepted.
+- Three rules that were refused or set aside are kept and answer: one with a `/` in
+  the name of a variable, one that writes a constant to a `natural` and to an
+  `integer`, and one that writes a fact that may be missing to a relation it reads.
 - A concept with a field over one relation finds what a rule concludes under that
   name in a keyed collection, where no rule in force concludes the relation itself:
   in a rule, in an effect and read by itself, as a premise that names the attribute
