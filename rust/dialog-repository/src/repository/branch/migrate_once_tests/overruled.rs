@@ -146,6 +146,28 @@ async fn it_reads_a_rules_value_that_became_the_later_elsewhere() -> Result<()> 
     Ok(())
 }
 
+/// A person saved the same value anew after changing what the rule reads, and
+/// had not sent either. The value then stands by two claims, the person's and
+/// the one another device's migration wrote, and is as new as the person's.
+#[dialog_common::test]
+async fn it_reads_a_value_that_a_person_saved_anew_elsewhere() -> Result<()> {
+    for (way, more) in MEETINGS {
+        let two = overruled(more, None).await?;
+        let of = "id:later";
+        two.says(&two.b, VIEW.0, of, entity("mine:b")).await?;
+        two.takes(&two.b, LABEL, of, text("hand")).await?;
+        two.says(&two.b, LABEL, of, text("hand")).await?;
+        let read = rows(&[("id:earlier", "the rule's"), (of, "hand")]);
+        assert_eq!(shown(&two, &two.b).await?, read, "before");
+        two.store.migrate(&two.a).await?;
+        two.meet(way).await?;
+        for branch in [&two.a, &two.b] {
+            assert_eq!(shown(&two, branch).await?, read, "{way:?}, {more}");
+        }
+    }
+    Ok(())
+}
+
 /// A reference that a person takes back after the migration and then writes by
 /// hand is as new as that, though the migration had written the same.
 #[dialog_common::test]

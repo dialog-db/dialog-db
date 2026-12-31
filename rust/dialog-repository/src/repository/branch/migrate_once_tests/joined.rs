@@ -450,7 +450,10 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
 
 /// The most a cold device waits for the space of each fixture where a person
 /// stored a value over what a rule concludes from a reference that has a new
-/// name: in few cells, and in many.
+/// name: in few cells, and in many. In many it is one more than where nothing is
+/// written again, 4 and 7: which value stands over a rule's is known once the
+/// cells are read, and only then where that value lies in the index by value,
+/// which a write of it reads.
 const CONCLUDES: [[usize; 2]; 2] = [[2, 5], [7, 8]];
 
 /// The most a device waits that held the space on 0.5.0 and pulled it once
@@ -544,8 +547,8 @@ async fn renames(device: &Joined, order: Order) -> Result<Vec<usize>> {
 }
 
 /// A cold device that gives such a reference its new name asks what the rule
-/// concludes from it before and after. It reads that beside the rest, and in the
-/// first migration of a space waits for none of it alone.
+/// concludes from it before and after. It reads that beside the rest, and waits
+/// alone only for where what it writes again lies.
 #[dialog_common::test]
 async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Result<()> {
     for ((rules, packed), most) in SHARED.into_iter().zip(CONCLUDES) {

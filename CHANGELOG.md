@@ -408,18 +408,19 @@ What this changes for you:
   with `TransactionBatch::carries`.
 - An edit or a removal of such a value that another device had not sent stands,
   and so does a rule's value where that device had since changed what the rule
-  reads. A device that had migrated already and has such a change of its own that
-  it had not sent may still read the stored value once it syncs with one that
-  migrates later.
+  reads. A device that had migrated already and then changed such a value, or what
+  the rule reads, and had not sent it, may still read the earlier stored value
+  once it syncs with one that migrates later
+  ([#2767](https://github.com/dialog-db/dialog-db/issues/2767)).
 - In the history the value is then of the commit that migrated, as the
   references are. Its record names the claims it was written over.
 - A relation that is declared to hold many values is left as it is.
 - A rule that finds its relation by a variable is not known to read the
   reference, and what it concludes may still be read over a stored value.
 - The migration takes longer by what it takes to read each such value: about half
-  a millisecond, so 1.6 s for 3,000. The first migration of a space waits for the
-  remote no more often, and neither does a device that pulls a space which another
-  has migrated.
+  a millisecond, so 1.6 s for 3,000. Where the space is larger than a few hundred
+  such values take, its first migration may wait for the remote once more. A device
+  that pulls a space which another has migrated waits no more often.
 - `HistorySelector` has `Between`, the records of one writer from one version to
   another.
 

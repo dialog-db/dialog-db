@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, Version};
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
     Cardinality, Changes, Entity, Fact, FactView, Relation, Selector, Standing, Value,
@@ -86,14 +86,21 @@ impl Ages {
         held.push(Aged { is, at, since });
     }
 
-    /// The age the claim of `fact` that is as new as `at` is read at, where that
-    /// is not its own.
-    fn of(&self, fact: &Fact, at: Option<Age>) -> Option<Age> {
-        let held = self.0.get(&(fact.the.clone(), fact.of.clone()))?;
-        let mut held = held.iter().filter(|held| held.is == fact.is);
-        let own = held.clone().find(|held| held.at.is_none());
-        let aged = own.or_else(|| held.find(|held| held.at == at))?;
-        Some(aged.since)
+    /// The age `fact` is read at, where `claims` are the ages of what it stands
+    /// by: the newest of them, each at the age it is read at. A person may have
+    /// written what a migration wrote too.
+    fn of(&self, fact: &Fact, claims: &[Age]) -> Option<Age> {
+        let held = self.0.get(&(fact.the.clone(), fact.of.clone()));
+        let held = held.into_iter().flatten();
+        let held: Vec<&Aged> = held.filter(|held| held.is == fact.is).collect();
+        if let Some(own) = held.iter().find(|held| held.at.is_none()) {
+            return Some(own.since);
+        }
+        let each = claims.iter().map(|claim| {
+            let aged = held.iter().find(|held| held.at == Some(*claim));
+            aged.map_or(*claim, |aged| aged.since)
+        });
+        each.max()
     }
 
     /// The relations that hold a fact which is read at another age than its own.
@@ -106,9 +113,14 @@ impl Ages {
         let Ok(fact) = row.to_owned() else {
             return row;
         };
-        match self.of(&fact, row.standing()) {
-            Some(since) => row.standing_at(fact, since),
-            None => row,
+        let own = row.standing();
+        let mut claims = ages_of(row.versions());
+        if claims.is_empty() {
+            claims.extend(own);
+        }
+        match self.of(&fact, &claims) {
+            Some(since) if Some(since) != own => row.standing_at(fact, since),
+            _ => row,
         }
     }
 }
@@ -145,8 +157,16 @@ pub(super) struct Moves<'a> {
     pub(super) unsent: Option<&'a [Unsent]>,
 }
 
-/// Facts and the age each is read at, by relation.
-type Stored = BTreeMap<Relation, Vec<(Fact, Age)>>;
+/// Facts and the ages of the claims each stands by, by relation.
+type Stored = BTreeMap<Relation, Vec<(Fact, Vec<Age>)>>;
+
+/// How new each of the claims `versions` is.
+fn ages_of<'a>(versions: impl IntoIterator<Item = &'a Version>) -> Vec<Age> {
+    let versions = versions.into_iter();
+    versions
+        .filter_map(|version| standing(from_ref(version)))
+        .collect()
+}
 
 /// What a person stored in relations that rules conclude too.
 pub(super) struct Beside<'a> {
@@ -266,16 +286,19 @@ impl Beside<'_> {
         // What moved itself, where a rule concludes it from what did not.
         let unsent = self.moves.unsent.into_iter().flatten();
         let cells = unsent.filter(|(_, the, _)| of(the, &by_aged) && !of(the, &both));
-        let cells: BTreeSet<_> = cells
-            .map(|(_, the, of)| (the.clone(), of.clone()))
-            .collect();
+        let cells = cells.map(|(_, the, of)| (the.clone(), of.clone()));
+        // What is read at another age itself, where what it is concluded from
+        // moved, and is not.
+        let dated = ages.0.keys();
+        let dated = dated.filter(|(the, _)| of(the, &by_moved) && !of(the, &both));
+        let cells: BTreeSet<_> = cells.chain(dated.cloned()).collect();
         let cells = cells.into_iter().map(async |cell| {
             let held = try_join(held(view, &cell, env), holds_many(view, &cell.0, env));
             let (held, many) = held.await?;
             let (the, of) = cell;
-            let facts = held.into_iter().filter_map(|(is, versions)| {
+            let facts = held.into_iter().map(|(is, versions)| {
                 let (the, of) = (the.clone(), of.clone());
-                Some((Fact { the, of, is }, standing(&versions)?))
+                (Fact { the, of, is }, ages_of(&versions))
             });
             Ok::<_, CommitError>((!many).then(|| (the.clone(), facts.collect::<Vec<_>>())))
         });
@@ -290,21 +313,10 @@ impl Beside<'_> {
         for (the, facts) in cells.into_iter().flatten() {
             asked.entry(the).or_default().extend(facts);
         }
-        // What is read at another age itself, where what it is concluded from
-        // moved, and is not.
-        for ((the, at), held) in &ages.0 {
-            if of(the, &by_moved) && !of(the, &both) {
-                let facts = held.iter().map(|held| {
-                    let (the, of, is) = (the.clone(), at.clone(), held.is.clone());
-                    (Fact { the, of, is }, held.at.unwrap_or(held.since))
-                });
-                asked.entry(the.clone()).or_default().extend(facts);
-            }
-        }
         Ok(asked)
     }
 
-    /// What was written at one of the ages `wanted`, by the relation a rule
+    /// What is read as written at one of the ages `wanted`, by the relation a rule
     /// concluded from it, and still stands in `view`.
     async fn read_at<Env: MigrateEnv>(
         &self,
@@ -312,7 +324,7 @@ impl Beside<'_> {
         wanted: &[(Relation, Standing)],
         ages: &Ages,
         env: &Env,
-    ) -> Result<Vec<(Fact, Age)>, CommitError> {
+    ) -> Result<Vec<(Fact, Vec<Age>)>, CommitError> {
         let Some(reads) = &self.reads else {
             return Ok(Vec::new());
         };
@@ -332,23 +344,21 @@ impl Beside<'_> {
             let age = standing(from_ref(version))?;
             read(the, age).then(|| (the.clone(), of.clone(), age))
         });
-        // Of what a migration wrote, the claim is found by its own age.
         let dated = ages.0.iter().flat_map(|((the, of), held)| {
-            let held = held.iter().filter(|held| read(the, held.since));
-            held.filter_map(|held| Some((the.clone(), of.clone(), held.at?)))
+            let held = held.iter().filter(|held| held.at.is_some());
+            let held = held.filter(|held| read(the, held.since));
+            held.map(|held| (the.clone(), of.clone(), held.since))
         });
         let cells: BTreeSet<(Relation, Entity, Age)> = cells.chain(dated).collect();
         let written = cells.into_iter().map(async |(the, of, age)| {
             let cell = (the, of);
             let held = held(view, &cell, env).await?;
             let (the, of) = cell;
-            let facts = held
-                .into_iter()
-                .filter(|(_, held)| standing(held) == Some(age));
-            let facts = facts.map(|(is, _)| {
+            let facts = held.into_iter().map(|(is, versions)| {
                 let (the, of) = (the.clone(), of.clone());
-                (Fact { the, of, is }, age)
+                (Fact { the, of, is }, ages_of(&versions))
             });
+            let facts = facts.filter(|(fact, claims)| ages.of(fact, claims) == Some(age));
             Ok::<_, CommitError>(facts.collect::<Vec<_>>())
         });
         let written = try_join_all(written).await?;
@@ -425,11 +435,11 @@ pub(super) async fn overrule<Env: MigrateEnv>(
         let mut wanted = Vec::new();
         let mut over = BTreeSet::new();
         for (the, facts, mut changed) in each {
-            for (fact, age) in facts {
+            for (fact, claims) in facts {
                 let is = changed.get(&fact.of);
                 if is.is_some_and(|(is, ..)| is.same_number(&fact.is)) {
                     changed.remove(&fact.of);
-                    more.push((fact, age));
+                    more.push((fact, claims));
                 }
             }
             for (of, (_, at, now)) in changed {
@@ -446,9 +456,10 @@ pub(super) async fn overrule<Env: MigrateEnv>(
             return Ok(again);
         }
         moved = more.iter().map(|(fact, _)| fact.the.clone()).collect();
-        for (fact, age) in more {
-            let since = ages.of(&fact, Some(age)).unwrap_or(age);
-            ages.date(&fact, since);
+        for (fact, claims) in more {
+            if let Some(since) = ages.of(&fact, &claims) {
+                ages.date(&fact, since);
+            }
             again.push(fact);
         }
     }
@@ -502,14 +513,14 @@ async fn stored<Env: MigrateEnv>(
     let mut stored = Stored::new();
     for row in rows {
         // One of a peer's that does not read is no value anybody reads.
-        let (Ok(fact), Some(age)) = (row.to_owned(), row.standing()) else {
+        let Ok(fact) = row.to_owned() else {
             continue;
         };
         if Reach::Relation(fact.the.clone()).probes().contains(on) {
             stored
                 .entry(fact.the.clone())
                 .or_default()
-                .push((fact, age));
+                .push((fact, ages_of(row.versions())));
         }
     }
     Ok(stored)
