@@ -4,13 +4,15 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_query::concept::descriptor::ConceptConclusion;
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
+use dialog_query::type_system::Type;
+use dialog_query::types::Type as ValueType;
 use dialog_query::{Parameters, Term};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
@@ -284,22 +286,30 @@ async fn it_finds_the_values_of_the_type_it_asks_with() -> Result<()> {
 /// of it is stored.
 const HELD: usize = 1500;
 
-/// The round trips of `f/hit` on a replica that holds none of its facts, with
-/// `asking` lookups, in the order `order` answers blocks in.
-async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Result<usize> {
+/// The blocks of each round trip `query` takes on a replica that holds none of
+/// its facts, answered in the order `order` says, and how many rows it finds.
+/// `asking` things ask for a value that others of `held` things hold, each
+/// thing named `NAMES:` and a number.
+async fn rounds(
+    (names, held): (&str, usize),
+    (kinds, stored, asking): (usize, bool, usize),
+    query: ConceptQuery,
+    order: Order,
+) -> Result<(Vec<usize>, usize)> {
+    let named = |at: usize| format!("{names}:{at}").parse::<Entity>();
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut changes = installed(given(kinds).into_iter().chain([hit()]))?;
-        for at in 0..HELD {
-            let value = || Value::Entity(thing(10_000 + at));
-            let mut facts = vec![("f/raw", at), ("f/other", HELD + at)];
+        for at in 0..held {
+            let mut facts = vec![("f/raw", at), ("f/other", held + at)];
             if stored {
-                facts.push(("f/big", 2 * HELD + at));
+                facts.push(("f/big", 2 * held + at));
             }
             if at < asking {
-                facts.push(("f/ask", 3 * HELD + at));
+                facts.push(("f/ask", 3 * held + at));
             }
             for (the, of) in facts {
-                changes.associate(the.parse()?, thing(of), value(), Cardinality::Many);
+                let value = Value::Entity(named(10_000 + at)?);
+                changes.associate(the.parse()?, named(of)?, value, Cardinality::Many);
             }
         }
         arrive(upstream, operator, changes).await?;
@@ -307,11 +317,74 @@ async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Resul
     })
     .await?;
     let source = branch.query();
-    let read = source.select(every("f/hit", ENTITY)?).perform(&env);
+    let read = source.select(query).perform(&env);
     let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+    Ok((rounds, rows?.len()))
+}
+
+/// The round trips of `f/hit` over [`HELD`] things.
+async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Result<usize> {
+    let shape = (kinds, stored, asking);
+    let (rounds, rows) = rounds(("f", HELD), shape, every("f/hit", ENTITY)?, order).await?;
     let each = 1 + usize::from(kinds == 1) + usize::from(stored);
-    assert_eq!(rows?.len(), asking * each);
+    assert_eq!(rows, asking * each);
     Ok(rounds.len())
+}
+
+/// A read asks for the first claim stored under its relation beside the rules
+/// of it, not after them, whether its things sort before the stored rules or
+/// after them. Asked for after them, each of these reads took one trip more.
+/// Where the things sort before, the leaf that holds the claim often holds the
+/// rules too. Where they sort after, the rules are in a leaf of their own.
+#[dialog_common::test]
+async fn it_asks_for_what_is_stored_beside_the_rules() -> Result<()> {
+    for (names, expected) in [("f", 32), ("m", 32), ("s", 38), ("z", 39)] {
+        let mut trips = 0;
+        for held in (600..2200).step_by(200) {
+            let query = every("f/hit", ENTITY)?;
+            let (rounds, rows) =
+                rounds((names, held), (0, false, 1), query, Order::Together).await?;
+            assert_eq!(rows, 1);
+            trips += rounds.len();
+        }
+        assert_eq!(trips, expected, "{names}");
+    }
+    Ok(())
+}
+
+/// A read that begins elsewhere than at the first claim of its relation does
+/// not ask for that claim: while it waits for the rules, in its second trip, it
+/// asks for the one block of theirs. So does one of a value written out, one of
+/// values that begin with some text, one of one thing and one of one layer.
+#[dialog_common::test]
+async fn it_asks_for_no_claim_its_read_does_not_begin_at() -> Result<()> {
+    let one = |the: &str| Term::Constant(Value::Entity(the.parse().expect("an entity")));
+    let whole = every("f/big", ENTITY)?;
+    let mut value = whole.clone();
+    value.terms.insert("v".into(), one("z:11000"));
+    let mut begins = whole.clone();
+    let prefixed = Type::from(ValueType::Entity).with_prefix("z:1100");
+    let prefixed = prefixed.context("entities that begin so")?;
+    let term = Term::typed_var("v".to_string(), prefixed);
+    begins.terms.insert("v".into(), term);
+    let mut thing = whole.clone();
+    thing.terms.insert("this".into(), one("z:4000"));
+    let mut layer = whole.clone();
+    let mut attribute = many("f/big", ENTITY);
+    attribute["in"] = "memory:".into();
+    layer.predicate = serde_json::from_value(json!({ "with": { "v": attribute } }))?;
+    for (what, query, found, second) in [
+        ("all", whole, 2 * HELD, 2),
+        ("value", value, 2, 1),
+        ("begins", begins, 2 * 10, 1),
+        ("thing", thing, 1, 1),
+        ("layer", layer, 2 * HELD, 1),
+    ] {
+        let shape = (0, true, 1);
+        let (rounds, rows) = rounds(("z", HELD), shape, query, Order::Together).await?;
+        assert_eq!((rows, rounds[1]), (found, second), "{what}: {rounds:?}");
+    }
+    Ok(())
 }
 
 /// Lookups by value cost no round trip of their own: a read takes those of its
@@ -321,11 +394,11 @@ async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Resul
 #[dialog_common::test]
 async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
     for (kinds, stored, one, many) in [
-        (0, false, 6, 7),
-        (0, true, 6, 7),
-        (1, false, 7, 9),
-        (1, true, 7, 8),
-        (2, false, 10, 14),
+        (0, false, 5, 6),
+        (0, true, 5, 6),
+        (1, false, 6, 8),
+        (1, true, 6, 7),
+        (2, false, 9, 13),
     ] {
         for (asking, expected) in [(1, one), (400, many)] {
             for order in Order::ALL {

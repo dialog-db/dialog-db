@@ -73,7 +73,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
@@ -1169,7 +1169,20 @@ impl ConceptQuery {
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let mut rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            let asking = Provider::<SelectRules>::execute(env, query.predicate.clone());
+            // The claims stored under the relation are read whatever its rules
+            // are, so the first of them is asked for beside the rules.
+            let whole = match descent.rooted() || ranges.is_some() {
+                true => None,
+                false => query.whole_relation(&first, narrowing.as_deref()),
+            };
+            let mut beside = None;
+            let mut rules = match whole {
+                Some(relation) => {
+                    while_waiting(asking, &mut beside, || Box::pin(reach(relation, env))).await?
+                }
+                None => asking.await?,
+            };
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -1251,12 +1264,12 @@ impl ConceptQuery {
                 // it did before a parameter could hold a pattern; a read
                 // with patterns takes each apart first.
                 if app.is_none() {
-                    while let Some(row) = unsorted.next().await {
+                    while let Some(row) = with(&mut beside, unsorted.next()).await {
                         let row = row?;
                         rows.push((key(&row), row));
                     }
                 } else {
-                    while let Some(row) = unsorted.next().await {
+                    while let Some(row) = with(&mut beside, unsorted.next()).await {
                         let taken = app
                             .as_ref()
                             .and_then(|query| pattern::take_apart(&query.terms, row));
@@ -1283,11 +1296,11 @@ impl ConceptQuery {
             // the stream holds no more than it did; the second loop is a
             // second place to resume at, not more to keep.
             if app.is_none() {
-                while let Some(row) = unsorted.next().await {
+                while let Some(row) = with(&mut beside, unsorted.next()).await {
                     yield row?;
                 }
             } else {
-                while let Some(row) = unsorted.next().await {
+                while let Some(row) = with(&mut beside, unsorted.next()).await {
                     let taken = app
                         .as_ref()
                         .and_then(|query| pattern::take_apart(&query.terms, row));
@@ -1297,6 +1310,42 @@ impl ConceptQuery {
                     yield row?;
                 }
             }
+        }
+    }
+
+    /// The relation whose stored claims this reads from the first on,
+    /// whatever rules derive it too: that of an attribute concept in no layer
+    /// by name, or of the one entry it names of a collection by a key written
+    /// out, where `row` leaves the entity and the value free and nothing
+    /// bounds the value or says what it begins with.
+    fn whole_relation(
+        &self,
+        row: &Match,
+        narrowing: Option<&ConceptNarrowing>,
+    ) -> Option<CorpusRelation> {
+        let (name, field) = self.predicate.attribute_field()?;
+        let bounded = |kind: &Kind| {
+            let refinement = kind.refinement();
+            refinement.is_some_and(|it| it.interval.is_some() || it.prefix.is_some())
+        };
+        let free = |name: &str| match self.terms.get(name) {
+            Some(Term::Constant(_)) => false,
+            Some(term) => !row.contains(term) && !term.kind().as_ref().is_some_and(bounded),
+            None => true,
+        };
+        if narrowing.is_some_and(|it| it.fields.iter().any(|(_, kind)| bounded(kind))) {
+            return None;
+        }
+        let whole = field.descriptor().layer().is_none()
+            && !self.terms.has_shapes()
+            && free("this")
+            && free(name);
+        if !whole {
+            return None;
+        }
+        match field.the() {
+            The::Relation(relation) => Some(relation.into()),
+            _ => self.entry_named(name, field),
         }
     }
 
@@ -3651,6 +3700,71 @@ impl ConceptQuery {
             predicate: ConceptDescriptor::try_from(fields)?,
             terms: self.terms.rekeyed(named),
         })
+    }
+}
+
+/// `main`, with what `ahead` makes polled beside it once `main` waits for
+/// something. `main` never waits for it: what is not done by then is left in
+/// `beside`, to be polled on [`with`] what comes next.
+async fn while_waiting<T, Ahead: Future<Output = ()> + Unpin>(
+    main: impl Future<Output = T>,
+    beside: &mut Option<Ahead>,
+    ahead: impl FnOnce() -> Ahead,
+) -> T {
+    let mut main = pin!(main);
+    let mut ahead = Some(ahead);
+    future::poll_fn(|context| {
+        let polled = main.as_mut().poll(context);
+        if polled.is_pending() {
+            if let Some(ahead) = ahead.take() {
+                *beside = Some(ahead());
+            }
+            poll_beside(beside, context);
+        }
+        polled
+    })
+    .await
+}
+
+/// `main`, with `beside` polled whenever `main` waits. Were `beside` dropped
+/// instead, a block it had asked for would be given up on its way, and asked
+/// for again by the first read that needs it.
+async fn with<T, Ahead: Future<Output = ()> + Unpin>(
+    beside: &mut Option<Ahead>,
+    mut main: impl Future<Output = T> + Unpin,
+) -> T {
+    future::poll_fn(|context| {
+        let polled = main.poll_unpin(context);
+        if polled.is_pending() {
+            poll_beside(beside, context);
+        }
+        polled
+    })
+    .await
+}
+
+/// Poll `beside`, and drop it once it is done.
+fn poll_beside<Ahead: Future<Output = ()> + Unpin>(
+    beside: &mut Option<Ahead>,
+    context: &mut Context<'_>,
+) {
+    if let Some(ahead) = beside
+        && ahead.poll_unpin(context).is_ready()
+    {
+        *beside = None;
+    }
+}
+
+/// Read the first claim stored under `relation`, for what it fetches: a
+/// replica that lacks its block asks for it here. What fails is read again,
+/// and reported, by the evaluation.
+async fn reach<'a, Env>(relation: CorpusRelation, env: &'a Env)
+where
+    Env: crate::Scope<'a>,
+{
+    let selector = dialog_corpus::Selector::new().the(relation);
+    if let Ok(mut rows) = Provider::<dialog_corpus::Select<'_>>::execute(env, selector).await {
+        let _ = rows.next().await;
     }
 }
 
