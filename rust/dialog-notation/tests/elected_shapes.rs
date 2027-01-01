@@ -276,12 +276,12 @@ async fn elects_in_every_form(rule: &str, from: &str, to: &str) -> Result<()> {
                 if handed_on {
                     // What was given the first value still finds it.
                     let given = read.replace(":k/e", &format!(":{from}"));
-                    let given = notebook.submit(&format!("(select {given})")).await?.0;
+                    let given = notebook.submit(&asking(&given)).await?.0;
                     if given.is_empty() == expected {
                         wrong.push(format!("{first} then {second}, {given:?} of {from}"));
                     }
                     let alone = read.replace(":k/e", ":k/y");
-                    let alone = notebook.submit(&format!("(select {alone})")).await?.0;
+                    let alone = notebook.submit(&asking(&alone)).await?.0;
                     expected = !alone.is_empty();
                 }
                 // An effect and an `induce` wrote while the first value
