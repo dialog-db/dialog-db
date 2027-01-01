@@ -4621,6 +4621,11 @@ from what the compile had made of it.
   moves each rule with its command marks and what is said of it, and lists what it
   moved. Until then a rule of an earlier release answers nothing and fires nothing,
   and is reported.
+- **A moved rule says what it was stored under.** Its entity holds the earlier one,
+  `rule:…`, in `dialog.meta/moved-from`, which `Branch::migrate` and `Branch::import`
+  write, an export carries and removing the rule takes out. A rule written by this
+  release holds none, so a tool that converts what an application wrote for 0.5
+  can tell the two apart. Only the engine writes it.
 - A rule the upgrade can't carry is left as it is, and the report says why. All 143
   rules in the stores we have from 0.5 are carried.
 - A rule stored by a build of 0.6 between the merge of this change and the tag may
