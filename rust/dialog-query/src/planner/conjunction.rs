@@ -809,7 +809,7 @@ impl Conjunction {
         let mut shared: Option<String> = None;
         let mut required = false;
         let mut computed = Computed::default();
-        for step in &self.steps {
+        for step in &self.steps[self.screens()..] {
             if is_computed(step) {
                 computed.add(step);
                 continue;
@@ -854,14 +854,25 @@ impl Conjunction {
         if required { shared } else { None }
     }
 
-    /// The [computed](is_computed) steps of this conjunction as one of their
-    /// own, each with its checks, in the order they stand. `None` where it
-    /// has none, as most that merge do.
-    fn computed(&self) -> Option<Conjunction> {
+    /// How many steps this plan begins with that compute and bind nothing:
+    /// they tell of an incoming row, before anything is read, whether it is
+    /// one at all. So they say nothing about how many rows a read leaves.
+    fn screens(&self) -> usize {
+        let steps = self.steps.iter();
+        steps
+            .take_while(|step| is_computed(step) && step.binds().is_empty())
+            .count()
+    }
+
+    /// The [computed](is_computed) steps of the first `count` of this
+    /// conjunction as one of their own, each with its checks, in the order
+    /// they stand. `None` where there are none, as in most that merge.
+    fn computed(&self, count: usize) -> Option<Conjunction> {
         let (at, steps): (Vec<usize>, Vec<Plan>) = self
             .steps
             .iter()
             .enumerate()
+            .take(count)
             .filter(|(_, step)| is_computed(step))
             .map(|(index, step)| (index, step.clone()))
             .unzip();
@@ -1761,7 +1772,12 @@ impl Conjunction {
             // Every scan reads each row, so a row one of them cannot read
             // by is no match of any.
             let every = self.checks.as_deref().and_then(|checks| checks.all());
-            let selection = fitting(selection, every);
+            let mut selection = fitting(selection, every);
+            // Nor is a row that the steps before every read leave out. A
+            // merge would read all its inputs for it.
+            if let Some(screen) = self.computed(self.screens()) {
+                selection = screen.fold_within(selection, env, descent.clone());
+            }
             let mut selection = Box::pin(selection.peekable());
 
             // Rows share one binding pattern, so the first says whether the
@@ -1805,7 +1821,7 @@ impl Conjunction {
                 .collect();
 
             // The steps that read nothing, run over what the inputs merge to.
-            let computed = self.computed();
+            let computed = self.computed(self.steps.len());
 
             // What each scan will read given a row's bindings. Every row of
             // a selection shares one binding PATTERN, but the bound VALUES
@@ -4538,6 +4554,58 @@ mod tests {
             assert_eq!(fold.len(), rows, "where ?{name} is given");
             assert_same(&outcomes, &names);
         }
+        Ok(())
+    }
+
+    /// A condition that is known of the incoming row before anything is read
+    /// does not keep the reads apart, as it says nothing of how many rows they
+    /// leave. A row that does not meet it is no match. Behind a read it says
+    /// which rows are left, and the loop looks those up.
+    #[dialog_common::test]
+    async fn it_merges_behind_a_condition_on_the_incoming_row() -> anyhow::Result<()> {
+        let alice: Entity = "id:alice".parse()?;
+        let (operator, branch) = fixture(|tx| {
+            tx.assert(the!("person/name").of(alice.clone()).is("Al".to_string()))
+                .assert(the!("person/role").of(alice.clone()).is("lead".to_string()))
+        })
+        .await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let var = Term::<Any>::var;
+        let text = |text: &str| Value::String(text.to_string());
+        let mut scope = Environment::new();
+        scope.add("kind");
+        let plan = Planner::from(vec![
+            required(Term::from(the!("person/name")), "n", "c1"),
+            required(Term::from(the!("person/role")), "r", "c2"),
+            Premise::from(Constraint::Equality(Equality {
+                this: Pattern::Term(var("kind")),
+                is: Pattern::Term(Term::Constant(text("person"))),
+            })),
+        ])
+        .plan(&scope)?;
+        assert_eq!(plan.screens(), 1, "asked before anything is read");
+        assert_eq!(plan.merge_variable().as_deref(), Some("e"));
+        for (kind, rows) in [("person", 1), ("place", 0)] {
+            let mut given = Match::new();
+            given.bind(&var("kind"), text(kind))?;
+            assert!(plan.scans_balanced_for(&given, &env).await?);
+            let merged = plan.clone().evaluate(given.clone().seed(), &env);
+            let merged: Vec<Match> = merged.try_collect().await?;
+            let fold: Vec<Match> = plan
+                .clone()
+                .into_fold(given.seed(), &env)
+                .try_collect()
+                .await?;
+            assert_eq!(merged.len(), rows, "where ?kind is a {kind}");
+            let names = ["e", "n", "r", "kind"];
+            assert_eq!(shown(&merged, &names), shown(&fold, &names));
+        }
+
+        let mut behind = plan;
+        let condition = behind.steps.remove(0);
+        behind.steps.insert(1, condition);
+        assert_eq!(behind.merge_variable(), None);
         Ok(())
     }
 

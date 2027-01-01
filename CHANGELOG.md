@@ -105,6 +105,8 @@ What this changes for you:
 - So does a rule that puts a record or a list together of what it reads. Two
   conditions that some 1,000 things each meet, and 2 both, take 5 waves where
   they took 9.
+- And so does a rule that concludes of one thing, where the read names that
+  thing: how many of 1,000 meet both conditions takes 5 waves where it took 9.
 - What a rule derives is derived whole beside a computed step, unless the rule
   reads more than 20 times the facts the first read finds. A field that 12 of
   4,800 things have, compared with what a rule derives of all of them, is still
@@ -324,6 +326,30 @@ Only a program that uses the Rust API meets these:
   fraction out ([#2005](https://github.com/dialog-db/dialog-db/issues/2005)).
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
+
+### A live query that a change touches in many entities derives them together
+
+[#2821](https://github.com/dialog-db/dialog-db/pull/2821), for [#2792](https://github.com/dialog-db/dialog-db/issues/2792).
+
+A live query over premises that names its entity (a view of the notation is one)
+derived each entity a change touches by a query of its own. Where more than
+sixteen are touched it now asks for sixteen of them by one query, as long as the
+replica holds what that query reads. Where it doesn't, each is asked for as
+before.
+
+What this changes for you:
+
+- A live view answers sooner after a change of many entities. For 500 tasks
+  changed, natively: 18 ms and not 49 for a view of two fields, 67 and not 131
+  for one of five.
+- Nothing waits longer: the waves of fetches and the blocks are at most those of
+  before, and fewer where a view says `unless`.
+- `Application::restrict_to_each` is new, for a query type of your own. Without it
+  the entities are derived one by one, as before.
+- What is answered and what is reported as left out are the same.
+
+Why: a page that shows 500 tasks took longer to follow a change of them all than
+under 0.5 (#2700).
 
 ### Breaking: a macro's pattern says `(option ?x)` of a last part that may be missing
 

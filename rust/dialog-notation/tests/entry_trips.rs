@@ -52,6 +52,8 @@ const CLAIMS: &str = "
 (rule (deduce (?x :c/by-name* {:b ?b :v ?v})) (?x :m/b* ?b) (?x :m/k7* ?v))
 (concept :c/both :the xyz.c/both :as {:v natural :w natural})
 (rule (deduce (?x :c/both* {:v ?v :w ?w})) (?x :m/k7* ?v) (?x :m/k8* ?w))
+(concept :c/many :the xyz.c/many :as natural)
+(rule (deduce (big:0 :c/many* (count ?v))) (?x :m/k7* ?v) (?x :m/k8* ?w))
 ";
 
 /// The same read by the entry's key and by the relation of its name, of the
@@ -370,6 +372,7 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
             ("{:v ?v} (?x :m/k7* ?v) (?x :m/k8* ?w)", 1, 0),
             ("{:n (count ?v)} (?x :m/k7* ?v) (?x :m/k8* ?w)", 1, 1),
             ("(?x :c/both* {:v ?v :w ?w})", 2, 1),
+            ("(big:0 :c/many* ?n)", 1, 2),
         ] {
             let [both, again] =
                 cost_of(&site, 1, &format!("(select {select})"), rows, ahead).await?;
