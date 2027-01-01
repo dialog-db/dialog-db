@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A page that is opened again reads none of its stored rules anew
 
-PULL, for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
+[#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
 
 A page asks for a view, and the check of that select reads each stored rule the
 view needs and turns it back into the form it compiles. Each rule was compiled
