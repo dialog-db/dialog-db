@@ -1065,3 +1065,70 @@ async fn it_waits_to_weigh_a_migration_only_where_it_has_to() -> Result<()> {
     }
     Ok(())
 }
+
+/// To say which rules replace which costs a device that pulls a moved space no
+/// round trip: neither where it has nothing of its own nor where it has a note.
+#[dialog_common::test]
+async fn it_judges_the_rules_that_replace_others_in_no_more_round_trips() -> Result<()> {
+    for (rules, packed) in SHARED {
+        let first = Joined::open(packed).await?;
+        let ran = first.branch.revision().expect("a head");
+        let mut devices = Vec::new();
+        for (at, own) in [(77, false), (78, true)] {
+            for (at, says) in [(at, false), (at + 10, true)] {
+                let device = Joined::again_as(first.shared.path(), at).await?;
+                devices.push((own, says, device));
+            }
+        }
+        let (branch, env) = (&first.branch, &first.env);
+        let begun = branch.migration().alone().perform(env).await?;
+        let Migration {
+            batch, rules: old, ..
+        } = begun.expect("a head");
+        let mut transaction = batch.transaction();
+        let mut pairs = Vec::new();
+        for (at, rule) in old.into_iter().enumerate() {
+            let by = writer(&format!("app.in/new{at}"), &[&format!("app.out/new{at}")])?;
+            pairs.push((rule.entity().clone(), by.this()));
+            transaction = transaction.retract(rule).assert(by);
+        }
+        let batch = transaction.commit().perform(env).await?;
+        batch.migrate().perform(env).await?;
+        branch.refresh(env).await?;
+        branch.push().perform(env).await?;
+
+        let mut counted = Vec::new();
+        for (own, says, device) in &devices {
+            let (branch, env) = (&device.branch, &device.env);
+            if *own {
+                let mut note = Changes::new();
+                let (the, of) = ("plain/note".parse()?, "id:one".parse()?);
+                note.associate(the, of, text("mine"), Cardinality::One);
+                arrive(branch, env, note).await?;
+                branch.refresh(env).await?;
+            }
+            let head = branch.revision().expect("a head");
+            let format = ran.format.clone();
+            ran_at(branch, Revision { format, ..head }, env).await?;
+            branch.pull(Download::MinimalRanges).perform(env).await?;
+            branch.refresh(env).await?;
+            env.reset();
+            let migrate = async {
+                let begun = branch.migration().alone().perform(env).await?;
+                let mut batch = begun.expect("a head").batch;
+                for (rule, by) in pairs.iter().filter(|_| *says) {
+                    batch = batch.replaces(rule.clone(), by.clone());
+                }
+                batch.migrate().perform(env).await?;
+                anyhow::Ok(())
+            };
+            let (migrated, waits) = env.rounds(Order::LastFirstAlone, migrate).await;
+            migrated?;
+            println!("{rules} rules, own {own}, says {says}: {waits:?}");
+            counted.push(waits);
+        }
+        assert_eq!(counted[0].len(), counted[1].len(), "{rules}, nothing");
+        assert_eq!(counted[2].len(), counted[3].len(), "{rules}, a note");
+    }
+    Ok(())
+}
