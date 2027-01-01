@@ -213,3 +213,69 @@ async fn it_waits_for_a_whole_ring() -> Result<()> {
     assert_eq!(of("d")?, of("b")?, "{depth:?}");
     Ok(())
 }
+
+/// A rule may read its own relation by way of a concept of several fields.
+/// What it concludes from a newer fact stands, and no row of the concept that
+/// holds the value it replaces.
+#[dialog_common::test]
+async fn it_keeps_what_a_rule_concludes_from_a_concept_that_holds_it() -> Result<()> {
+    let mut pair = field("t/from", NATURAL, Cardinality::One);
+    pair["with"]["depth"] = field("t/depth", NATURAL, Cardinality::One)["with"]["v"].clone();
+    let both = |from: &str, held: &str| {
+        let terms = json!({ "this": var("this"), "v": var(from), "depth": var(held) });
+        json!({ "assert": pair, "where": terms })
+    };
+    let rules = || {
+        Ok::<_, anyhow::Error>(vec![
+            depth(vec![both("v", "before")])?,
+            rule(
+                field("t/seen", NATURAL, Cardinality::Many),
+                vec![both("from", "v")],
+            )?,
+            depth(vec![
+                one("t/up", ENTITY, "this", "u"),
+                many("t/seen", "u", "v"),
+            ])?,
+        ])
+    };
+    for (stored, given, c) in [(0, 1, 20), (1, 0, 21)] {
+        let facts = [
+            (stored, "c", "t/depth", Is::Number(21)),
+            (given, "c", "t/from", Is::Number(20)),
+            (2, "d", "t/up", Is::Thing("c")),
+        ];
+        let [depth, seen] = read(rules()?, &facts, [DEPTH, SEEN]).await?;
+        assert_eq!(depth, held(&[("c", c), ("d", c)])?, "the rule's in {given}");
+        assert_eq!(seen, held(&[("c", c)])?, "the rule's in {given}");
+    }
+    Ok(())
+}
+
+/// Two relations may take their value from one another by way of a concept
+/// that holds both. They come to the newest, and not to one each.
+#[dialog_common::test]
+async fn it_brings_two_that_read_each_other_to_the_newest() -> Result<()> {
+    const LEVEL: (&str, Cardinality) = ("t/level", Cardinality::One);
+    let single = |the: &str| field(the, NATURAL, Cardinality::One)["with"]["v"].clone();
+    let both = json!({ "with": { "depth": single("t/depth"), "level": single("t/level") } });
+    let read_of = |taken: &str, left: &str| {
+        let mut terms = json!({ "this": var("this") });
+        terms[taken] = var("v");
+        terms[left] = var("before");
+        json!({ "assert": both, "where": terms })
+    };
+    let level = |when| rule(field("t/level", NATURAL, Cardinality::One), when);
+    let rules = vec![
+        depth(vec![one("t/from", NATURAL, "this", "v")])?,
+        level(vec![read_of("depth", "level")])?,
+        depth(vec![read_of("level", "depth")])?,
+    ];
+    let facts = [
+        (0, "c", "t/level", Is::Number(2)),
+        (1, "c", "t/from", Is::Number(7)),
+    ];
+    let [depth, level] = read(rules, &facts, [DEPTH, LEVEL]).await?;
+    assert_eq!(depth, held(&[("c", 7)])?);
+    assert_eq!(level, depth);
+    Ok(())
+}

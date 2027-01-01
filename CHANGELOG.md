@@ -220,7 +220,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: what a recursion concludes from a relation of one value comes from the value a read gives
 
-[#2799](https://github.com/dialog-db/dialog-db/pull/2799), for [#2769](https://github.com/dialog-db/dialog-db/issues/2769).
+[#2824](https://github.com/dialog-db/dialog-db/pull/2824), for [#2769](https://github.com/dialog-db/dialog-db/issues/2769).
 
 ```clj
 (concept :t/from :the app.t/from :as natural)

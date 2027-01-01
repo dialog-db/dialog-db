@@ -14,6 +14,14 @@
 //! the others, and the rest follows from it. That order is one of the rules and
 //! the facts, and not of how they arrived, so every replica comes to the same.
 //!
+//! What follows may bring a cell of the ring a newer candidate than the one it
+//! was settled by: a rule that reads its own relation by way of another
+//! concept concludes one from facts that are newer. So the ring is worked out
+//! again with that one chosen, and comes to it where every cell then stands by
+//! what an election chooses among all its candidates. Where no such choice is
+//! found, the first one stands. What is concluded outside a ring waits for it
+//! ([`Trial`]).
+//!
 //! A rule that rewrites the value it reads concludes another candidate of the
 //! cell it read, and reads each of them; which one stands is for the election
 //! ([`rank_successions`]).
@@ -223,6 +231,11 @@ struct Order {
     ready: Vec<BTreeSet<usize>>,
     /// The rings that rest on settled cells alone and are not settled.
     open: BTreeSet<usize>,
+    /// The rings in which cells elect that are settled, and what they came to
+    /// is not looked at yet.
+    done: BTreeSet<usize>,
+    /// Whether others may read what a ring came to.
+    released: Vec<bool>,
     /// The candidates to choose among in each ring in which cells elect.
     ranked: Vec<BTreeSet<(Rank, usize)>>,
     rank: Vec<Option<Rank>>,
@@ -247,6 +260,8 @@ impl Order {
             inside: vec![0; cells],
             ready: vec![BTreeSet::new(); rings],
             open: BTreeSet::new(),
+            done: BTreeSet::new(),
+            released: vec![false; rings],
             ranked: vec![BTreeSet::new(); rings],
             rank: vec![None; cells],
             settled: vec![false; cells],
@@ -348,12 +363,50 @@ impl Order {
             return;
         }
         self.open.remove(&ring);
+        match self.elects[ring] {
+            true => {
+                self.done.insert(ring);
+            }
+            false => self.release(ring),
+        }
+    }
+
+    /// Lets others read what `ring` came to.
+    fn release(&mut self, ring: usize) {
+        self.released[ring] = true;
         for reader in &self.readers[ring] {
             self.outside[*reader] -= 1;
             if self.outside[*reader] == 0 {
                 self.open.insert(*reader);
             }
         }
+    }
+
+    /// Whether what `ring` comes to may still be another.
+    fn holds(&self, ring: usize) -> bool {
+        self.elects[ring] && !self.released[ring]
+    }
+
+    /// Takes `ring`, whose cells are `cells`, as one that nothing of is
+    /// settled.
+    fn reopen(&mut self, ring: usize, cells: &[usize], suspects: &Suspects) {
+        self.members[ring] = cells.iter().copied().collect();
+        self.ranked[ring].clear();
+        self.ready[ring].clear();
+        for cell in cells {
+            self.settled[*cell] = false;
+            self.rank[*cell] = None;
+            self.inside[*cell] = 0;
+        }
+        let readers = cells.iter().flat_map(|cell| suspects.readers[*cell].keys());
+        for reader in readers {
+            if self.ring[*reader] == ring {
+                self.inside[*reader] += 1;
+            }
+        }
+        let ready = cells.iter().filter(|cell| self.inside[**cell] == 0);
+        self.ready[ring].extend(ready);
+        self.open.insert(ring);
     }
 }
 
@@ -362,6 +415,80 @@ impl Order {
 struct Fresh {
     rows: BTreeMap<Entity, Vec<Key>>,
     settled: BTreeSet<Cell>,
+}
+
+/// What each way of electing a value of some cells elects.
+type Choice = BTreeMap<(usize, Cell), Vec<Answer>>;
+
+/// How many choices a ring is worked out with before the first one stands.
+/// One that fits is nearly always the second.
+const TRIALS: usize = 8;
+
+/// A ring of cells some of which elect the value of another, while it is
+/// worked out.
+#[derive(Default)]
+struct Trial {
+    /// Its cells.
+    cells: Vec<usize>,
+    /// The candidates that rest on nothing in the ring, and whether a rule
+    /// that reads nothing of the recursion gives them.
+    outside: Vec<(Entity, Answer, bool)>,
+    /// The rows of its cells.
+    rows: BTreeSet<(Entity, Key)>,
+    /// What it came to with nothing chosen beforehand.
+    first: Option<Choice>,
+    /// What was chosen beforehand, now and each time before.
+    chosen: Choice,
+    tried: Vec<BTreeMap<(usize, Cell), BTreeSet<Vec<u8>>>>,
+    /// Whether it is worked out as it was the first time, and for good.
+    last: bool,
+}
+
+impl Trial {
+    /// Whether `held`, a row of `concept`, is there for having been chosen
+    /// beforehand alone: nothing gives it.
+    fn only_supposes(&self, concept: &Entity, held: &Held) -> bool {
+        let row = &held.first.row;
+        held.iter().all(|answer| answer.standing.is_none())
+            && self.chosen.iter().any(|((_, cell), answers)| {
+                cell.0 == *concept && answers.iter().any(|answer| answer.row == *row)
+            })
+            && !self
+                .outside
+                .iter()
+                .any(|(of, answer, _)| of == concept && answer.row == *row)
+    }
+}
+
+/// The names of what `choice` elects.
+fn named(choice: &Choice) -> BTreeMap<(usize, Cell), BTreeSet<Vec<u8>>> {
+    let choice = choice.iter();
+    choice
+        .map(|(read, answers)| (read.clone(), names(answers)))
+        .collect()
+}
+
+/// The names of `answers`, each with the layer it is in.
+fn names(answers: &[Answer]) -> BTreeSet<Vec<u8>> {
+    let name = |answer: &Answer| {
+        let mut name = answer.layer().get().to_be_bytes().to_vec();
+        name.extend(row_key(&answer.row));
+        name
+    };
+    answers.iter().map(name).collect()
+}
+
+/// `answer` as it is chosen before anything gives it: older than whatever
+/// does, so that what is concluded from it stands by what gives it then.
+fn supposed(answer: &Answer) -> Answer {
+    Answer {
+        standing: None,
+        newest: None,
+        fields: vec![None; answer.fields.len()],
+        displaced: BTreeSet::new(),
+        given: false,
+        ..answer.clone()
+    }
 }
 
 /// What the rows of a recursion come to, worked out cell by cell.
@@ -716,6 +843,13 @@ impl<'m> Winners<'m> {
         let members = self.members;
         let mut anew = InMemoryAnswerTable::default();
         let mut fresh = Fresh::default();
+        let mut order = Order::of(suspects);
+        let mut trials: BTreeMap<usize, Trial> = BTreeMap::new();
+        for (cell, ring) in order.ring.iter().enumerate() {
+            if order.elects[*ring] {
+                trials.entry(*ring).or_default().cells.push(cell);
+            }
+        }
         for (concept, rows) in &table.total {
             let kept = anew.total.entry(concept.clone()).or_default();
             for (key, held) in rows {
@@ -738,8 +872,12 @@ impl<'m> Winners<'m> {
             rows.values()
                 .flat_map(move |held| held.iter().map(move |held| (concept, held)))
         }) {
-            if suspects.ids.contains_key(&self.cell(concept, &held.row)) {
+            if let Some(id) = suspects.ids.get(&self.cell(concept, &held.row)) {
                 anew.give(concept, held.clone());
+                if let Some(trial) = trials.get_mut(&order.ring[*id]) {
+                    let given = (concept.clone(), held.clone(), true);
+                    trial.outside.push(given);
+                }
             }
         }
         let mut elected: HashMap<(usize, Cell), Vec<Answer>> = HashMap::new();
@@ -750,7 +888,6 @@ impl<'m> Winners<'m> {
         }
         // The members a suspect is concluded of.
         let concerned: BTreeSet<&Entity> = suspects.cells.iter().map(|(node, _)| node).collect();
-        let mut order = Order::of(suspects);
         loop {
             let more = anew.advance();
             let mut raised: BTreeMap<Cell, Vec<&Held>> = BTreeMap::new();
@@ -760,6 +897,10 @@ impl<'m> Winners<'m> {
                     if self.views.iter().any(|view| view.concept == *concept) {
                         let rows = self.rows.entry(cell.clone()).or_default();
                         rows.insert(key.clone());
+                    }
+                    let id = suspects.ids.get(&cell);
+                    if let Some(trial) = id.and_then(|id| trials.get_mut(&order.ring[*id])) {
+                        trial.rows.insert((concept.clone(), key.clone()));
                     }
                     raised.entry(cell).or_default().push(held);
                     let rows = fresh.rows.entry(concept.clone()).or_default();
@@ -778,7 +919,36 @@ impl<'m> Winners<'m> {
                     fresh.settled.insert(cell);
                 }
             }
-            if !more && fresh.rows.is_empty() && fresh.settled.is_empty() {
+            let quiet = !more && fresh.rows.is_empty() && fresh.settled.is_empty();
+            let done = match quiet {
+                true => mem::take(&mut order.done),
+                false => BTreeSet::new(),
+            };
+            for ring in &done {
+                let Some(mut trial) = trials.remove(ring) else {
+                    continue;
+                };
+                if self.choose(&mut trial, &anew, suspects, &elected)? {
+                    self.try_again(
+                        *ring,
+                        &mut trial,
+                        &mut anew,
+                        suspects,
+                        &mut order,
+                        &mut elected,
+                        &mut fresh,
+                    );
+                    trials.insert(*ring, trial);
+                    continue;
+                }
+                order.release(*ring);
+                for (concept, key) in trial.rows {
+                    fresh.rows.entry(concept).or_default().push(key);
+                }
+                let cells = trial.cells.iter().map(|id| suspects.cells[*id].clone());
+                fresh.settled.extend(cells);
+            }
+            if quiet && done.is_empty() {
                 let next = order.next(suspects);
                 if next.is_empty() {
                     break;
@@ -799,6 +969,7 @@ impl<'m> Winners<'m> {
                         }
                     }
                     let mut derived = Vec::new();
+                    let mut outside = Vec::new();
                     for lead in 0..split.occurrences.len() {
                         let view = self.goes_by[&((*node).clone(), at)][lead];
                         let leads = self.leads(split, lead, view, &now, &anew, suspects, &elected);
@@ -816,11 +987,31 @@ impl<'m> Winners<'m> {
                                     return Ok(());
                                 };
                                 let cell = this.cell(node, &answer.row);
-                                if suspects.ids.contains_key(&cell)
-                                    && this.rests_on_winners(node, at, body, &cell, &elected)
-                                {
-                                    derived.push(answer);
+                                let Some(id) = suspects.ids.get(&cell) else {
+                                    return Ok(());
+                                };
+                                if !this.rests_on_winners(node, at, body, &cell, &elected) {
+                                    return Ok(());
                                 }
+                                if !trials.is_empty() {
+                                    let own = order.ring[*id];
+                                    let mut rests = false;
+                                    for index in 0..split.occurrences.len() {
+                                        let read = this.read_in(split, index, body);
+                                        let Some(read) = suspects.ids.get(&read) else {
+                                            continue;
+                                        };
+                                        match order.ring[*read] {
+                                            ring if ring == own => rests = true,
+                                            ring if order.holds(ring) => return Ok(()),
+                                            _ => {}
+                                        }
+                                    }
+                                    if !rests && order.holds(own) {
+                                        outside.push((own, answer.clone()));
+                                    }
+                                }
+                                derived.push(answer);
                                 Ok(())
                             },
                         )
@@ -828,6 +1019,11 @@ impl<'m> Winners<'m> {
                     }
                     for answer in derived {
                         anew.insert(node, answer);
+                    }
+                    for (ring, answer) in outside {
+                        if let Some(trial) = trials.get_mut(&ring) {
+                            trial.outside.push(((*node).clone(), answer, false));
+                        }
                     }
                 }
             }
@@ -838,6 +1034,118 @@ impl<'m> Winners<'m> {
             }
         }
         Ok(anew)
+    }
+
+    /// Looks at what a ring came to with what `trial` chose: whether every
+    /// cell stands by what an election chooses among its candidates. Where one
+    /// does not, chooses that and answers that the ring is to be worked out
+    /// again.
+    fn choose(
+        &self,
+        trial: &mut Trial,
+        table: &InMemoryAnswerTable,
+        suspects: &Suspects,
+        elected: &HashMap<(usize, Cell), Vec<Answer>>,
+    ) -> Result<bool, EvaluationError> {
+        if trial.last {
+            return Ok(false);
+        }
+        let mut stands = Choice::new();
+        let mut chosen = trial.chosen.clone();
+        let mut fits = true;
+        for cell in trial.cells.iter().map(|id| &suspects.cells[*id]) {
+            let (mut best, mut differs, mut some) = (Choice::new(), false, false);
+            for (at, view) in self.views_of(&cell.0) {
+                let read = (at, cell.clone());
+                let keys = self.rows.get(cell).into_iter().flatten();
+                let held = keys.filter_map(|key| table.total.get(&cell.0)?.get(key));
+                let held = held.filter(|held| !trial.only_supposes(&cell.0, held));
+                let first = view.elect(view.finds(held))?;
+                let now = elected.get(&read).cloned().unwrap_or_default();
+                differs |= names(&first) != names(&now);
+                some |= !first.is_empty();
+                best.insert(read.clone(), first.iter().map(supposed).collect());
+                stands.insert(read, now);
+            }
+            if !differs {
+                continue;
+            }
+            fits = false;
+            for (read, answers) in best {
+                match some {
+                    true => chosen.insert(read, answers),
+                    // Nothing gives what was chosen for it.
+                    false => chosen.remove(&read),
+                };
+            }
+        }
+        let first = trial.first.get_or_insert(stands);
+        if fits {
+            return Ok(false);
+        }
+        if trial.tried.is_empty() {
+            trial.tried.push(named(&trial.chosen));
+        }
+        let names = named(&chosen);
+        if trial.tried.len() == TRIALS || trial.tried.contains(&names) {
+            trial.chosen = first.clone();
+            trial.last = true;
+        } else {
+            trial.tried.push(names);
+            trial.chosen = chosen;
+        }
+        Ok(true)
+    }
+
+    /// Works `ring` out again from what rests on nothing in it, with what
+    /// `trial` chose.
+    #[allow(clippy::too_many_arguments)]
+    fn try_again(
+        &mut self,
+        ring: usize,
+        trial: &mut Trial,
+        table: &mut InMemoryAnswerTable,
+        suspects: &Suspects,
+        order: &mut Order,
+        elected: &mut HashMap<(usize, Cell), Vec<Answer>>,
+        fresh: &mut Fresh,
+    ) {
+        for (concept, key) in mem::take(&mut trial.rows) {
+            let rows = table.total.get(&concept);
+            let held = rows.and_then(|rows| rows.get(&key));
+            if let Some(row) = held.map(|held| held.first.row.clone()) {
+                table.remove(&concept, &row);
+            }
+        }
+        for cell in trial.cells.iter().map(|id| &suspects.cells[*id]) {
+            self.rows.remove(cell);
+            for at in 0..self.views.len() {
+                elected.remove(&(at, cell.clone()));
+            }
+        }
+        for (concept, answer, given) in &trial.outside {
+            match given {
+                true => table.give(concept, answer.clone()),
+                false => {
+                    table.insert(concept, answer.clone());
+                }
+            }
+        }
+        order.reopen(ring, &trial.cells, suspects);
+        let mut chosen = BTreeSet::new();
+        for (read, answers) in &trial.chosen {
+            // What reads it beside another of the ring finds it in the table.
+            for answer in answers {
+                table.insert(&read.1.0, answer.clone());
+            }
+            elected.insert(read.clone(), answers.clone());
+            chosen.insert(&read.1);
+        }
+        for cell in chosen {
+            let id = suspects.ids[cell];
+            order.settle(id, &suspects.readers[id]);
+            fresh.settled.insert(cell.clone());
+        }
     }
 
     /// The ways the cells of `concept` are elected in.
