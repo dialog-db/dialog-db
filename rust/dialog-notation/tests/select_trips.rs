@@ -335,10 +335,11 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
     Ok(())
 }
 
-/// A select that gathers waits for the trips of one that shows the rows it
-/// gathers over: what it gathers is computed from them. One that gathers over
-/// all of them names nothing of theirs beside, and waits for those of a stored
-/// rule that says the same.
+/// A select that gathers waits at most once more than one that shows the rows
+/// it gathers over, which are read side by side: what it gathers for a thing is
+/// asked for once the thing is known. One that gathers over all of them names
+/// nothing of theirs beside, and waits for the trips of a stored rule that says
+/// the same.
 #[tokio::test(start_paused = true)]
 async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -349,19 +350,25 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
         claims()
     );
     let select = |head: &str| format!("(select {head} {premises})");
-    for texts in [
-        [
-            select("[?t ?x ?y]"),
-            select("{:t ?t :most (max ?x)}"),
-            select("{:t ?t :many (count ?x) :all (distinct ?y)}"),
-            select("[?t ?y [... {?x ?x}]]"),
-        ],
-        [
-            format!("{concept} (select (z:1 :z/many ?n))"),
-            select("{:most (max ?x)}"),
-            select("{:many (count ?x) :all (distinct ?y)}"),
-            select("[... {?y [?t ?x]}]"),
-        ],
+    for (more, texts) in [
+        (
+            1,
+            [
+                select("[?t ?x ?y]"),
+                select("{:t ?t :most (max ?x)}"),
+                select("{:t ?t :many (count ?x) :all (distinct ?y)}"),
+                select("[?t ?y [... {?x ?x}]]"),
+            ],
+        ),
+        (
+            0,
+            [
+                format!("{concept} (select (z:1 :z/many ?n))"),
+                select("{:most (max ?x)}"),
+                select("{:many (count ?x) :all (distinct ?y)}"),
+                select("[... {?y [?t ?x]}]"),
+            ],
+        ),
     ] {
         for layers in [1, 3] {
             let runs = texts.each_ref().map(|text| (text.as_str(), 0..0));
@@ -371,7 +378,10 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
                 println!("{layers} layers: {}/{} {text}", cost.trips, cost.requests);
                 assert_eq!(cost.failed, 0, "{text}");
                 assert!(cost.answers.iter().any(|rows| !rows.is_empty()), "{text}");
-                assert!(cost.trips <= costs[0].trips, "{layers} layers: {text}");
+                assert!(
+                    cost.trips <= costs[0].trips + more,
+                    "{layers} layers: {text}"
+                );
                 assert!(
                     cost.requests <= costs[0].requests + layers as u64,
                     "{layers} layers: {text}"
