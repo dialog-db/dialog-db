@@ -849,6 +849,56 @@ mod remote {
         Ok(())
     }
 
+    /// So is a migration the application adds to, where it is begun, and where
+    /// one begun to be pushed is ended without. It is taken once it is pushed,
+    /// or where the application says that it is alone.
+    #[dialog_common::test]
+    async fn it_refuses_an_application_s_migration_past_a_remote() -> Result<()> {
+        let shared = shared()?;
+        let device = Device::join(shared.path(), 1, May::Write).await?;
+        let (branch, session) = (&device.branch, &device.session);
+        let pull = branch.pull(Download::Everything);
+        pull.perform(session).await?;
+        let (head, before) = (branch.revision(), files(shared.path())?);
+
+        let begun = branch.migration().perform(session).await;
+        assert!(
+            matches!(&begun, Err(CommitError::MigratesWithRemote { branch }) if branch == "main"),
+            "{:?}",
+            begun.err()
+        );
+        let begun = branch.migration().to_push().perform(session).await?;
+        let batch = begun.expect("a head").batch;
+        let ended = batch.migrate().perform(session).await;
+        assert!(
+            matches!(&ended, Err(CommitError::MigratesWithRemote { branch }) if branch == "main"),
+            "{ended:?}"
+        );
+        branch.refresh(session).await?;
+        assert_eq!(branch.revision(), head);
+        assert_eq!(files(shared.path())?, before);
+        device.waits().await?;
+
+        let other = Device::join(shared.path(), 2, May::Write).await?;
+        let pull = other.branch.pull(Download::Everything);
+        pull.perform(&other.session).await?;
+        let begun = other.branch.migration().alone().perform(&other.session);
+        let batch = begun.await?.expect("a head").batch;
+        batch.migrate().perform(&other.session).await?;
+        other.branch.refresh(&other.session).await?;
+        assert!(!other.branch.needs_migration(&other.session).await?);
+        assert_eq!(files(shared.path())?, before, "nothing is sent");
+
+        let begun = branch.migration().to_push().perform(session).await?;
+        let batch = begun.expect("a head").batch;
+        let migrated = batch.migrate().push(branch).perform(session).await?;
+        assert_eq!(migrated.revision, branch.revision());
+        assert!(!branch.needs_migration(session).await?);
+        // Nothing is due any more, so there is nothing to refuse.
+        assert!(branch.migration().perform(session).await?.is_some());
+        Ok(())
+    }
+
     /// A device whose remote holds nothing of the branch and takes nothing, as
     /// that of an account whose address is not confirmed yet, says that it is
     /// alone, and saves on. Once the remote takes it, it is pushed as it is.

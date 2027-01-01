@@ -251,6 +251,9 @@ pub(crate) struct Migrating {
     /// Whether its links are minted on a line used once, so that they can be
     /// pushed before the branch has them.
     pub(crate) ahead: bool,
+    /// The branch, by name, where it has a remote that this is to be pushed to
+    /// before the branch goes forward.
+    pub(crate) shared: Option<String>,
     /// Where they did.
     pub(crate) mark: Option<Revision>,
     /// What arrived in the primary since they did.
@@ -383,6 +386,7 @@ impl TransactionBatch {
                 needed,
                 behind,
                 ahead,
+                shared: None,
                 mark,
                 records,
                 merged,
