@@ -12,6 +12,7 @@ use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::rule::statement::Reach;
+use crate::schema::Requirement;
 use crate::selection::{Match, Run, Selection};
 use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
@@ -28,7 +29,7 @@ use dialog_corpus::{
 };
 use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all};
 use futures_util::stream::Fuse;
-use futures_util::{FutureExt, StreamExt, TryStreamExt, ready, stream};
+use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, ready, stream};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::ptr;
@@ -189,7 +190,7 @@ struct Computed<'a> {
 impl<'a> Computed<'a> {
     fn add(&mut self, step: &'a Plan) {
         match step.binds().is_empty() {
-            true => self.selects = true,
+            true => self.selects |= !gives_unasked(step),
             false => self.binds.push(step.binds()),
         }
     }
@@ -206,6 +207,23 @@ impl<'a> Computed<'a> {
                     .filter_map(|(_, term)| term.name())
                     .any(|name| self.binds.iter().any(|binds| binds.contains(name))))
     }
+}
+
+/// Whether `step` is a formula that gives what nothing asks for, a blank, and
+/// so compares nothing: that it binds nothing does not say that it leaves rows
+/// out.
+fn gives_unasked(step: &Plan) -> bool {
+    let Plan::Formula(_, query) = step else {
+        return false;
+    };
+    let (cells, terms) = (query.cells(), query.parameters());
+    let given = terms.iter().filter(|(cell, _)| {
+        let cell = cells.get(cell.as_str());
+        cell.is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional))
+    });
+    let mut given = given.peekable();
+    given.peek().is_some()
+        && given.all(|(_, term)| matches!(term, Term::Variable { name: None, .. }))
 }
 
 /// The terms of a step that can be an input of a merge.
@@ -1228,15 +1246,32 @@ impl Conjunction {
         }
         // Reads through a concept have no range that is estimated as a scan's
         // is: only what they are derived from is weighed. A merge reads them
-        // all, and a loop begins with one of them, so all are read on for it.
+        // all, and a loop begins with one of them, so all are read on for it,
+        // but for those a rule derives: such a read begins the reads of its
+        // rules, which begin those of theirs, so that a chain of rules, each
+        // reading the one before it twice, would begin twice as many a link.
         let reads = || self.steps.iter().filter(|step| !is_computed(step));
         if !picks && reads().all(|step| matches!(step, Plan::Concept(..))) {
             let inputs = reads().map(|step| {
+                let field = match step {
+                    Plan::Concept(_, query) => MergeInput::relation_field(query),
+                    _ => None,
+                };
+                let relation = field.map(|(_, field)| Reach::of(field.the()));
                 let rows = row.clone().seed();
                 let rows = step
                     .clone()
                     .evaluate_boxed_within(rows, env, descent.clone());
-                rows.take(READ_ON)
+                let rows = async move {
+                    let stored = match relation {
+                        Some(relation) => {
+                            !Provider::<DerivesRelation>::execute(env, relation).await?
+                        }
+                        None => false,
+                    };
+                    Ok::<_, EvaluationError>(rows.take(if stored { READ_ON } else { 0 }))
+                };
+                Box::pin(rows.try_flatten_stream())
             });
             let mut reading = stream::select_all(inputs);
             let fetching = async {
@@ -1367,7 +1402,9 @@ impl Conjunction {
     /// not known, but what its rules read is, at any depth.
     ///
     /// A merge derives the whole of each such relation, where the loop asks
-    /// for the entities the first read gives. It is asked only where a step
+    /// for the entities the first read gives. So it does where two of the reads
+    /// are derived from one relation that is itself derived, which each of them
+    /// would derive, whatever it is derived from. It is asked only where a step
     /// computes: a plan of reads alone is merged whatever they are derived
     /// from. One of which it is not known is taken to be derived from more.
     async fn derives_far_more<'a, Env>(
@@ -1436,6 +1473,24 @@ impl Conjunction {
         else {
             return Ok(true);
         };
+        // Two reads derived from one relation that a rule derives would each
+        // derive it: a chain of rules, each reading the one before it twice,
+        // would do twice the work at every link. The loop looks it up.
+        let mut derived = read.clone();
+        let mut twice = BTreeSet::new();
+        for the in others.iter().flatten() {
+            if !derived.insert(the.clone()) {
+                twice.insert(the.clone());
+            }
+        }
+        let twice = twice.into_iter().map(async |the| {
+            Provider::<DerivesRelation>::execute(env, Reach::Relation(the))
+                .await
+                .unwrap_or(true)
+        });
+        if join_all(twice).await.contains(&true) {
+            return Ok(true);
+        }
         // What the first read is of itself makes no other read the larger.
         let others: BTreeSet<_> = others.into_iter().flatten().collect();
         let others: Vec<_> = others
@@ -3023,6 +3078,60 @@ mod tests {
         Ok(())
     }
 
+    /// Two reads of which a rule derives both from one relation loop where a
+    /// step computes of them, if that relation is derived itself: merged, each
+    /// would derive it, and so on down a chain of such rules. So do two reads
+    /// of one derived relation. Two that share only what is stored merge.
+    #[dialog_common::test]
+    async fn it_loops_over_reads_that_would_derive_one_relation_twice() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let mut rules = RuleRegistry::new();
+        for (derived, of) in [
+            ("test/once", "test/a"),
+            ("test/other", "test/a"),
+            ("test/left", "test/once"),
+            ("test/right", "test/once"),
+        ] {
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": { "with": { "is": { "the": derived, "as": "text:" } } },
+                "when": [{
+                    "assert": { "with": { "is": { "the": of, "as": "text:" } } },
+                    "where": { "this": variable("this"), "is": variable("is") }
+                }]
+            }))?;
+            rules.register(rule.compile()?)?;
+        }
+        let env = TestEnv::new(&branch, &operator, rules);
+        for (one, other, merged) in [
+            ("test/left", "test/right", false),
+            ("test/left", "test/once", false),
+            ("test/once", "test/once", false),
+            ("test/once", "test/other", true),
+        ] {
+            let read = |the: &str, is: &str| -> anyhow::Result<Premise> {
+                let read = serde_json::json!({
+                    "assert": { "with": { "is": { "the": the, "as": "text:" } } },
+                    "where": { "this": variable("this"), "is": variable(is) }
+                });
+                Ok(Premise::Assert(serde_json::from_value(read)?))
+            };
+            let computed = serde_json::json!({
+                "assert": "text/upper-case",
+                "where": { "of": variable("x"), "is": variable("upper") }
+            });
+            let plan = Planner::from(vec![
+                read(one, "x")?,
+                read(other, "y")?,
+                Premise::Assert(serde_json::from_value(computed)?),
+            ])
+            .plan(&Environment::new())?;
+            assert_eq!(plan.merge_variable().as_deref(), Some("this"));
+            let balanced = plan.scans_balanced_for(&Match::new(), &env).await?;
+            assert_eq!(balanced, merged, "{one} beside {other}");
+        }
+        Ok(())
+    }
+
     /// The merge-versus-fold choice follows the rows' bound VALUES, not
     /// just the first row: a run of rows pinning a broad value merges, a
     /// run pinning a rare one folds, and either way every row's rows come
@@ -3931,7 +4040,7 @@ mod tests {
 
     /// Reads are not merged where one looks up what a formula makes, nor
     /// where a condition on what one gives says which rows the other is
-    /// looked up for.
+    /// looked up for. Beside a formula whose outcome nothing asks for they are.
     #[dialog_common::test]
     fn it_folds_a_read_that_needs_what_is_computed_before_it() -> anyhow::Result<()> {
         let v = variable;
@@ -3943,7 +4052,12 @@ mod tests {
             "math/sum",
             serde_json::json!({ "of": v("a"), "with": 1, "is": 5 }),
         );
-        for computed in [made, asked] {
+        // What nothing asks for leaves no row out.
+        let unasked = computed_of(
+            "math/sum",
+            serde_json::json!({ "of": v("a"), "with": 1, "is": { "?": {} } }),
+        );
+        for (computed, merged) in [(made, None), (asked, None), (unasked, Some("this"))] {
             let rule = concluding_r(
                 vec![
                     read_of("cell/one", "a"),
@@ -3960,7 +4074,7 @@ mod tests {
                 .expect("a computed step");
             let step = plan.steps.remove(at);
             plan.steps.insert(1, step);
-            assert_eq!(plan.merge_variable(), None, "{computed}");
+            assert_eq!(plan.merge_variable().as_deref(), merged, "{computed}");
         }
         Ok(())
     }

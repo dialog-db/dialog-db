@@ -2394,6 +2394,7 @@ impl ConceptQuery {
                     {
                         Alternative::Passed
                     }
+                    _ if recall.of_another(entity) => Alternative::Passed,
                     _ => Alternative::Recalled(
                         recall
                             .rows_for_within(recall.seeded(entity), env, descent)
