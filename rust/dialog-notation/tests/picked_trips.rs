@@ -204,10 +204,10 @@ async fn it_picks_beside_another_read_within_a_trip_of_reading_both() -> Result<
     for ahead in [false, true] {
         let costs = costs(
             &[
-                "(select (?c :p/n ?k) (?c :p/m* ?v))",
-                "(select (?c :p/n ?k) (?c :p/m* (max ?v)))",
-                "(select (?c :p/m* (max ?v)) (?c :p/n ?k))",
-                "(select (?c :p/n ?k) (?c :p/m* (min ?v)))",
+                "(select [?c ?k ?v] (?c :p/n ?k) (?c :p/m* ?v))",
+                "(select [?c ?k ?v] (?c :p/n ?k) (?c :p/m* ?v-each) (?v = (max ?v-each)))",
+                "(select [?c ?v ?k] (?c :p/m* ?v-each) (?v = (max ?v-each)) (?c :p/n ?k))",
+                "(select [?c ?k ?v] (?c :p/n ?k) (?c :p/m* ?v-each) (?v = (min ?v-each)))",
             ],
             ahead,
         )
@@ -233,9 +233,9 @@ async fn it_reads_an_optional_field_beside_what_a_rule_computes() -> Result<()> 
         let costs = costs(
             &[
                 "(select (?c :p/sum* ?x))",
-                "(select (?c :p/sum* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select [?c ?x ?s (option ?o)] (?c :p/sum* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
                 "(select (?c :p/both* ?x))",
-                "(select (?c :p/both* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select [?c ?x ?s (option ?o)] (?c :p/both* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
                 "(select (?c :p/filled* ?x))",
             ],
             ahead,
@@ -267,8 +267,8 @@ async fn it_asks_a_rule_for_the_few_entities_that_hold_a_field() -> Result<()> {
         let costs = costs(
             &[
                 "(select (?c :p/below* ?x))",
-                "(select (?c :p/below* ?x) (?c :p/few ?y) (?x < ?y))",
-                "(select (?c :p/few ?y) (?c :p/below* ?x) (?x < ?y))",
+                "(select [?c ?x ?y] (?c :p/below* ?x) (?c :p/few ?y) (?x < ?y))",
+                "(select [?c ?y ?x] (?c :p/few ?y) (?c :p/below* ?x) (?x < ?y))",
             ],
             ahead,
         )
@@ -296,10 +296,10 @@ async fn it_looks_up_what_a_rule_derives_for_many_entities_at_once() -> Result<(
     for ahead in [false, true] {
         let costs = costs(
             &[
-                "(select (?c :p/sum* ?x) (?c :p/over (option ?o)))",
-                "(select (?c :p/n ?x) (?c :p/over (option ?o)))",
-                "(select (?c :p/n ?x) (?c :p/over (option ?o)) (unless (?c :p/few _)))",
-                "(select (?c :p/sum* ?x) (?c :p/sum* ?y) (unless (?c :p/few _)))",
+                "(select [?c ?x (option ?o)] (?c :p/sum* ?x) (?c :p/over (option ?o)))",
+                "(select [?c ?x (option ?o)] (?c :p/n ?x) (?c :p/over (option ?o)))",
+                "(select [?c ?x (option ?o)] (?c :p/n ?x) (?c :p/over (option ?o)) (unless (?c :p/few _)))",
+                "(select [?c ?x ?y] (?c :p/sum* ?x) (?c :p/sum* ?y) (unless (?c :p/few _)))",
             ],
             ahead,
         )
@@ -321,8 +321,8 @@ async fn it_waits_no_longer_than_it_did_for_a_required_field_of_another_entity()
     for (ahead, most) in [(false, 26), (true, 19)] {
         let costs = costs(
             &[
-                "(select (?c :p/beyond* ?x) (?c :p/sum* ?y) (?c :p/rest (option ?o)))",
-                "(select (?c :p/beyond* ?x) (?c :p/n ?y) (?c :p/rest (option ?o)))",
+                "(select [?c ?x ?y (option ?o)] (?c :p/beyond* ?x) (?c :p/sum* ?y) (?c :p/rest (option ?o)))",
+                "(select [?c ?x ?y (option ?o)] (?c :p/beyond* ?x) (?c :p/n ?y) (?c :p/rest (option ?o)))",
             ],
             ahead,
         )

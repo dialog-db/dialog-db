@@ -28,7 +28,7 @@ use dialog_corpus::{
 };
 use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all};
 use futures_util::stream::Fuse;
-use futures_util::{FutureExt, StreamExt, TryStreamExt, ready, stream};
+use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, ready, stream};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::ptr;
@@ -1228,15 +1228,32 @@ impl Conjunction {
         }
         // Reads through a concept have no range that is estimated as a scan's
         // is: only what they are derived from is weighed. A merge reads them
-        // all, and a loop begins with one of them, so all are read on for it.
+        // all, and a loop begins with one of them, so all are read on for it,
+        // but for those a rule derives: such a read begins the reads of its
+        // rules, which begin those of theirs, so that a chain of rules, each
+        // reading the one before it twice, would begin twice as many a link.
         let reads = || self.steps.iter().filter(|step| !is_computed(step));
         if !picks && reads().all(|step| matches!(step, Plan::Concept(..))) {
             let inputs = reads().map(|step| {
+                let field = match step {
+                    Plan::Concept(_, query) => MergeInput::relation_field(query),
+                    _ => None,
+                };
+                let relation = field.map(|(_, field)| Reach::of(field.the()));
                 let rows = row.clone().seed();
                 let rows = step
                     .clone()
                     .evaluate_boxed_within(rows, env, descent.clone());
-                rows.take(READ_ON)
+                let rows = async move {
+                    let stored = match relation {
+                        Some(relation) => {
+                            !Provider::<DerivesRelation>::execute(env, relation).await?
+                        }
+                        None => false,
+                    };
+                    Ok::<_, EvaluationError>(rows.take(if stored { READ_ON } else { 0 }))
+                };
+                Box::pin(rows.try_flatten_stream())
             });
             let mut reading = stream::select_all(inputs);
             let fetching = async {
@@ -1367,7 +1384,9 @@ impl Conjunction {
     /// not known, but what its rules read is, at any depth.
     ///
     /// A merge derives the whole of each such relation, where the loop asks
-    /// for the entities the first read gives. It is asked only where a step
+    /// for the entities the first read gives. So it does where two of the reads
+    /// are derived from one relation that is itself derived, which each of them
+    /// would derive, whatever it is derived from. It is asked only where a step
     /// computes: a plan of reads alone is merged whatever they are derived
     /// from. One of which it is not known is taken to be derived from more.
     async fn derives_far_more<'a, Env>(
@@ -1436,6 +1455,24 @@ impl Conjunction {
         else {
             return Ok(true);
         };
+        // Two reads derived from one relation that a rule derives would each
+        // derive it: a chain of rules, each reading the one before it twice,
+        // would do twice the work at every link. The loop looks it up.
+        let mut derived = read.clone();
+        let mut twice = BTreeSet::new();
+        for the in others.iter().flatten() {
+            if !derived.insert(the.clone()) {
+                twice.insert(the.clone());
+            }
+        }
+        let twice = twice.into_iter().map(async |the| {
+            Provider::<DerivesRelation>::execute(env, Reach::Relation(the))
+                .await
+                .unwrap_or(true)
+        });
+        if join_all(twice).await.contains(&true) {
+            return Ok(true);
+        }
         // What the first read is of itself makes no other read the larger.
         let others: BTreeSet<_> = others.into_iter().flatten().collect();
         let others: Vec<_> = others
