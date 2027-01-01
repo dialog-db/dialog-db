@@ -801,7 +801,7 @@ async fn it_keeps_a_label_that_was_saved_again_after_a_migration() -> Result<()>
     }
     for branch in [&two.a, &two.b, &third] {
         let held = two.store.values(branch, LABEL, of).await?;
-        assert_eq!(held, [typed.clone()]);
+        assert_eq!(held, from_ref(&typed));
     }
     Ok(())
 }
