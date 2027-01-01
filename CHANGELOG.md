@@ -218,6 +218,30 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A live query that a change touches in many entities derives them together
+
+[#2821](https://github.com/dialog-db/dialog-db/pull/2821), for [#2792](https://github.com/dialog-db/dialog-db/issues/2792).
+
+A live query over premises that names its entity (a view of the notation is one)
+derived each entity a change touches by a query of its own. Where more than
+sixteen are touched it now asks for sixteen of them by one query, as long as the
+replica holds what that query reads. Where it doesn't, each is asked for as
+before.
+
+What this changes for you:
+
+- A live view answers sooner after a change of many entities. For 500 tasks
+  changed, natively: 18 ms and not 49 for a view of two fields, 67 and not 131
+  for one of five.
+- Nothing waits longer: the waves of fetches and the blocks are at most those of
+  before, and fewer where a view says `unless`.
+- `Application::restrict_to_each` is new, for a query type of your own. Without it
+  the entities are derived one by one, as before.
+- What is answered and what is reported as left out are the same.
+
+Why: a page that shows 500 tasks took longer to follow a change of them all than
+under 0.5 (#2700).
+
 ### Breaking: a macro's pattern says `(option ?x)` of a last part that may be missing
 
 [#2750](https://github.com/dialog-db/dialog-db/pull/2750), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
@@ -504,6 +528,24 @@ What this changes for you:
   subject beside the hash.
 
 Why: whether a block is there is a question about one remote.
+
+### A live query finds what a commit changed in a third of the time
+
+[#2812](https://github.com/dialog-db/dialog-db/pull/2812)
+
+After a commit every live query compares the tree before and after, over what
+it read. It no longer builds the parts of the tree that lie outside of that, and
+each write that waits in a node is looked at once and not once for every child.
+
+What this changes for you:
+
+- With 20,000 facts a comparison takes 0.2 ms where it took 0.6, and with 60,000
+  facts 0.3 where it took 1.5, for a query over a few attributes. One over 40
+  attributes takes about half of what it took.
+- The answers, the blocks fetched and the round trips are the same.
+
+Why: every open live query pays for this at every commit, also where the
+change does not concern it.
 
 ### Breaking: a revision record can gain fields, and this release still reads it
 

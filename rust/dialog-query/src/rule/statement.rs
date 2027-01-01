@@ -66,6 +66,14 @@ pub fn on_attr() -> CorpusRelation {
     THE.clone()
 }
 
+/// The [`META_MOVED_FROM`](dialog_corpus::tree::META_MOVED_FROM) attribute:
+/// the entity an earlier release stored a rule under, a fact of the one it is
+/// stored under since it was moved.
+pub fn moved_from_attr() -> CorpusRelation {
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.meta/moved-from").into());
+    THE.clone()
+}
+
 /// The `dialog.rule/name` attribute: what an effect was called, a symbol,
 /// while its name was part of its body. Nothing writes it now, a name
 /// being a fact of [`META_NAME`](dialog_corpus::tree::META_NAME); it is
