@@ -38,6 +38,7 @@ const MODEL: &str = r#"
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 
@@ -142,7 +143,10 @@ async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
     let left = "(select (?shop :shop/name ?name :shop/left ?left))";
     assert_eq!(
         run(&mut notebook, left).await?,
-        [r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#]
+        [
+            r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#,
+            r#"(shop:market :shop/name "Market" :shop/left 0)"#
+        ]
     );
 
     run(&mut notebook, TAP).await?;
@@ -157,7 +161,10 @@ async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
     );
     assert_eq!(
         run(&mut notebook, left).await?,
-        [r#"(shop:bakery :shop/name "Bakery" :shop/left 1)"#]
+        [
+            r#"(shop:bakery :shop/name "Bakery" :shop/left 1)"#,
+            r#"(shop:market :shop/name "Market" :shop/left 0)"#
+        ]
     );
     assert_eq!(
         run(&mut notebook, "(select (?tap :grocery/toggle ?what))").await?,

@@ -790,7 +790,11 @@ impl Own {
         let mut theirs = theirs;
         for (at, tree) in from.iter().zip(&mut theirs) {
             if about.contains(at) {
-                match one_spelling(tree) {
+                let spelled = match phase::fold::misspelled(tree) {
+                    Some(error) => Err(error),
+                    None => phase::fold::as_stored(tree),
+                };
+                match spelled.and_then(|tree| one_spelling(&tree)) {
                     Ok(rule) => *tree = rule,
                     Err(error) => own.refused.push(refusal(*at, error)),
                 }
@@ -1342,6 +1346,9 @@ fn compiled(
         }
     };
     checked.step_forms.iter_mut().for_each(written_at);
+    if let Some(sources) = &mut checked.sources {
+        Arc::make_mut(sources).of_made(&origin);
+    }
     checked.declaration_forms.iter_mut().for_each(written_at);
     for declaration in &mut checked.declarations {
         if let Declaration::Claim(claim) = declaration

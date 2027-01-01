@@ -8,6 +8,8 @@
 use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "repository")]
+use std::sync::Arc;
 
 use crate::compile::Step;
 use crate::declare::{self, Declaration};
@@ -16,6 +18,8 @@ use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::document::UNINSTALL;
 use crate::primitive::QUOTE;
+#[cfg(feature = "repository")]
+use crate::supplied::stored::written::Sources;
 use crate::syntax::WHILE;
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
@@ -96,6 +100,10 @@ pub struct Checked {
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
+    /// The forms its rules were written as, which say how each was written
+    /// once it is stored. `None` where it stores no rule.
+    #[cfg(feature = "repository")]
+    pub(crate) sources: Option<Arc<Sources>>,
     /// What was in force in the analyzer it was checked by
     /// ([`Analyzer::is_current`]).
     pub(crate) edition: Edition,
@@ -205,9 +213,32 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
+    /// Keep what each rule it stores was written as, of `trees`, and what the
+    /// names there mean to `analyzer`.
+    #[cfg(feature = "repository")]
+    fn source(&mut self, trees: &[Syntax], analyzer: &Analyzer) {
+        let steps = self.steps.iter().zip(&self.step_forms);
+        let forms: BTreeMap<_, _> = steps
+            .filter_map(|(step, at)| {
+                let rule = match step {
+                    Step::Deduce(rule) => rule.this(),
+                    Step::Induce(rule) => rule.this(),
+                    Step::Shaped(view) => view.rule()?.this(),
+                    _ => return None,
+                };
+                Some((rule, (*at, trees.get(*at)?.clone())))
+            })
+            .collect();
+        self.sources = (!forms.is_empty()).then(|| Arc::new(Sources::new(analyzer.clone(), forms)));
+    }
+
     /// Say of the text what this says of the forms [`crate::rule::take`] made of
     /// it.
     pub(crate) fn of_text(&mut self, taken: crate::rule::Taken) {
+        #[cfg(feature = "repository")]
+        if let Some(sources) = &mut self.sources {
+            Arc::make_mut(sources).of_text(&taken);
+        }
         for said in &mut self.diagnostics {
             said.path = taken.way(&said.path);
         }
@@ -253,6 +284,8 @@ impl Checked {
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
                 landing: Landing::default(),
+                #[cfg(feature = "repository")]
+                sources: None,
                 edition: analyzer.edition(),
             },
             parsed.trees,
@@ -531,7 +564,6 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
-    hold_folds(&mut steps, &forms, &mut trial);
     let laid = lay_folds(&mut steps, &mut forms, trial.folded());
     stored.retain(|(origin, _, rules)| {
         !rules
@@ -598,6 +630,8 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
         crate::competing::warn(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
+        #[cfg(feature = "repository")]
+        checked.source(&trees, &trial);
         checked.landing = trial.landing(before, &BTreeSet::new());
     }
     checked
@@ -678,47 +712,6 @@ fn lay_folds(
     *steps = kept_steps;
     *forms = kept_forms;
     entities
-}
-
-/// Give each view of `steps` the rules of the folds it reads, kept in
-/// `analyzer` with it: the rules `steps` install of the same form, which
-/// a view's form installs for its folds alone (`analyze::State::check`). Runs
-/// before [`lay_folds`], which installs a rule two forms store once, so
-/// that a view reading a fold another form also reads is given its rules
-/// too. They stay installed as well, for whatever else reads the fold; a
-/// view lays them while it is watched
-/// ([`Shaped::laid`](crate::view::shape::Shaped)), so a peer that takes
-/// the stored rule away does not change what it shows. A select of a view
-/// compiled before this ran, in the same document, is given them here.
-fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
-    let mut folds: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
-    for (step, origin) in steps.iter().zip(forms) {
-        if let Step::Deduce(rule) = step {
-            folds.entry(*origin).or_default().push(rule.rule.clone());
-        }
-    }
-    if folds.is_empty() {
-        return;
-    }
-    let mut held: BTreeMap<String, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
-    for (step, origin) in steps.iter_mut().zip(forms) {
-        if let Step::Shaped(shaped) = step
-            && let Some(rules) = folds.get(origin)
-        {
-            shaped.laid = rules.clone();
-            held.insert(shaped.name.clone(), rules.clone());
-            if analyzer.shapes().contains_key(&shaped.name) {
-                analyzer.keep_shape(shaped);
-            }
-        }
-    }
-    for step in steps.iter_mut() {
-        if let Step::Subscribed(subscription) = step
-            && let Some(rules) = held.get(&subscription.shaped.name)
-        {
-            subscription.shaped.laid = rules.clone();
-        }
-    }
 }
 
 /// The entities of the rules `steps` install on a branch.
@@ -1189,7 +1182,6 @@ fn compiled_under(
                 .filter(|rule| shaped.stored.iter().all(|own| own.this() != rule.this()))
                 .map(|rule| Box::new(rule.clone()));
         }
-        shaped.source = crate::view::synced::source(tree, shaped);
         foreseen.keep(at, shaped, analyzer);
     }
     Ok(steps)
@@ -1274,10 +1266,17 @@ fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> 
     let kept = relations.kept_under(attribute.trim_start_matches(':'));
     let name = kept
         .iter()
-        .find(|claim| written.contains(&format!(":{} ", claim.name)))
+        .find(|claim| {
+            let says = |star| written.contains(&format!(":{}{star} ", claim.name));
+            says("") || says("*")
+        })
         .or(kept.first());
     match name {
-        Some(claim) => format!("{subject} :{} {rest}", claim.name),
+        Some(claim) => {
+            let several = written.contains(&format!(":{}* ", claim.name));
+            let star = if several { "*" } else { "" };
+            format!("{subject} :{}{star} {rest}", claim.name)
+        }
         None => premise.to_string(),
     }
 }
@@ -1568,7 +1567,6 @@ fn read_forms(
             .extend(std::iter::repeat_n(origin, steps.len()));
         checked.steps.extend(steps);
     }
-    hold_folds(&mut checked.steps, &checked.step_forms, analyzer);
     lay_folds(
         &mut checked.steps,
         &mut checked.step_forms,
@@ -1594,6 +1592,8 @@ fn read_forms(
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
+    #[cfg(feature = "repository")]
+    checked.source(&trees, &trial);
     checked.landing = trial.landing(before, &refused);
     Ok(checked)
 }
@@ -2620,9 +2620,11 @@ mod tests {
                       (concept :c/o :the app.c/o :as any)
                       (concept :app-c/v :the app.c/v :as {:l any})";
         let declared = 6;
-        let counts = "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m (count ?m)))";
+        let counts =
+            "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
         // Two rules, the second of which the compiler refuses.
-        let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
+        let refused =
+            "(select (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.

@@ -388,8 +388,13 @@ fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
     let analyzer = analyzer()?;
     let deduce = "(rule (deduce (?c :out/i ?n)) %)".to_string();
     for premises in [
-        &["(?c :c/s* (count ?n))", "(?c :c/i ?n)"][..],
-        &["(?c :c/s* (count ?n))", "(?c :c/i ?b)", "(?n = ?b)"],
+        &["(?c :c/s* ?each)", "(?n = (count ?each))", "(?c :c/i ?n)"][..],
+        &[
+            "(?c :c/s* ?each)",
+            "(?n = (count ?each))",
+            "(?c :c/i ?b)",
+            "(?n = ?b)",
+        ],
     ] {
         for form in [&deduce, &send("n")] {
             assert_accepted(&analyzer, form, premises)?;
@@ -404,7 +409,13 @@ fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
         "(?c :c/m ?b)",
         "(?c :c/a (integer ?b))",
     ] {
-        let chain = ["(?c :c/s* (count ?a))", "(?n = ?a)", read, "(?n = ?b)"];
+        let chain = [
+            "(?c :c/s* ?each)",
+            "(?a = (count ?each))",
+            "(?n = ?a)",
+            read,
+            "(?n = ?b)",
+        ];
         for form in [&any, &send("a")] {
             assert_accepted(&analyzer, form, &chain)?;
         }
@@ -422,7 +433,7 @@ async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
         (assert (x:2 :c/s* \"p\"))
         (assert (x:1 :c/i 3)) (assert (x:1 :c/g 3.0)) (assert (x:1 :c/a 3))
         (assert (x:2 :c/i 3)) (assert (x:2 :c/g 3.0)) (assert (x:2 :c/a 3))";
-    let chain = "(?c :c/label ?l) (?c :c/s* (count ?a)) (?n = ?a) (?n = ?b)";
+    let chain = "(?c :c/label ?l) (?c :c/s* ?each) (?a = (count ?each)) (?n = ?a) (?n = ?b)";
     for read in ["(?c :c/i ?b)", "(?c :c/g ?b)", "(?c :c/a (integer ?b))"] {
         let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
         notebook.submit(&format!("{} {facts}", claims())).await?;
@@ -653,7 +664,10 @@ const GIVEN: [(&str, &str); 10] = [
     ("natural", "(?c :c/label ?p) (?p text-length %)"),
     ("text", "(?c :c/label ?q) (?q text-upper-case %)"),
     ("natural", "(?c :c/n ?r) ({:of ?r :with 1} math-sum %)"),
-    ("natural", "(?c :c/s* (count %))"),
+    (
+        "natural",
+        "(?c :c/label _) (?c :c/s* ?each) (% = (count ?each))",
+    ),
     ("text", "(% = \"a\")"),
     ("natural", "(% = 1)"),
     ("boolean", "(% = true)"),
@@ -717,7 +731,10 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
         ),
         ("(?n = \"a\")", "(?n = \"a\") gives it as text", false),
     ] {
-        let document = SELECT.replace('%', &format!("(?c :c/s* (count ?n)) {gives}"));
+        let document = SELECT.replace(
+            '%',
+            &format!("(?c :c/s* ?each) (?n = (count ?each)) {gives}"),
+        );
         let found = refusal(&analyzer, &document)?;
         assert!(
             matches!(&found, Some((Error::Refused(why), _))
@@ -739,8 +756,8 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
 fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
     let concept = "(rule (deduce (?c :k/made {:v ?v})) (?c :c/t ?v))";
     let ties = [
-        "(?c :k/made {:v ?a}) (?c :c/s* (count ?b)) (?a = ?b)",
-        "(?c :k/made {:v ?a}) (?c :c/s* (count ?a))",
+        "(?c :k/made {:v ?a}) (?c :c/s* ?each) (?b = (count ?each)) (?a = ?b)",
+        "(?c :k/made {:v ?a}) (?c :c/s* ?each) (?a = (count ?each))",
         "(?c :k/made {:v ?a}) (?c :c/label ?p) (?p text-length ?b) (?a = ?b)",
         "(?c :k/made {:v ?a}) (?a = 1)",
     ];
@@ -784,8 +801,8 @@ const TWO: [&str; 2] = [
 #[dialog_common::test]
 fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
     let ties = [
-        "(?c :d/x ?a) (?c :c/s* (count ?a))",
-        "(?c :d/x ?a) (?c :c/s* (count ?b)) (?a = ?b)",
+        "(?c :d/x ?a) (?c :c/s* ?each) (?a = (count ?each))",
+        "(?c :d/x ?a) (?c :c/s* ?each) (?b = (count ?each)) (?a = ?b)",
         "(?c :d/x ?a) (?c :c/label ?p) (?p text-length ?b) (?a = ?b)",
         "(?c :d/x ?a) (?a = 1)",
     ];
@@ -842,7 +859,7 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     let shared = "(concept :c/tag :the xyz.c/tag :as text) (concept :out/a :the xyz.out/a :as any)";
     here.submit(&format!("{shared} {}", TWO[1])).await?;
     here.submit(
-        "(rule (deduce (?c :out/a* ?b)) (?c :d/x ?a) (?c :c/tag* (count ?b)) (?a = ?b))
+        "(rule (deduce (?c :out/a* ?b)) (?c :d/x ?a) (?c :c/tag* ?each) (?b = (count ?each)) (?a = ?b))
          (assert (c:1 :c/tag* \"p\")) (assert (c:1 :c/tag* \"q\")) (assert (c:1 :d/x 2))
          (assert (c:2 :c/tag* \"p\")) (assert (c:2 :d/x 2))",
     )

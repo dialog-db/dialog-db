@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 
 use crate::attribute::The;
 use crate::corpus::{Entity, Value};
+use crate::notation::is_gathered;
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
@@ -392,13 +393,15 @@ fn premise_trigger_entities<'p>(
 /// an index an older release or a peer wrote decides nothing.
 pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor().induce;
-    premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
+    let on = premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()));
+    gathering(on, rule.steps())
 }
 
 /// The trigger-index entities of the premises an inductive rule reads
 /// where they must hold, `when`: what an effect's trigger is one of.
 pub fn when_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
-    premise_trigger_entities(rule.descriptor().induce.when.iter())
+    let on = premise_trigger_entities(rule.descriptor().induce.when.iter());
+    gathering(on, rule.steps())
 }
 
 /// The head-index entities for an inductive rule: one per relation any
@@ -417,10 +420,28 @@ pub fn induces_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
 /// deductive rules reading it → their conclusions, closing the trigger
 /// footprint over derivation. A direct read whose relation is a
 /// variable has no entry: a write to whatever relation it binds does
-/// not reach the rules reading this one's conclusion.
+/// not reach the rules reading this one's conclusion. What the rule
+/// gathers is read by it, and the relation a step of it concludes, which
+/// no fact is of, has no entry.
 pub fn reads_entities(rule: &DeductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor();
-    premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
+    let read = premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()));
+    gathering(read, rule.steps())
+}
+
+/// `read`, by a rule of the steps `steps`, with what those read in place of
+/// the relations they conclude.
+fn gathering(mut read: BTreeSet<Entity>, steps: &[DeductiveRule]) -> BTreeSet<Entity> {
+    if !steps.is_empty() {
+        read.extend(steps.iter().flat_map(reads_entities));
+        read.retain(|on| !is_step(on));
+    }
+    read
+}
+
+/// Whether `on` is the entity of a relation a step of a rule concludes.
+fn is_step(on: &Entity) -> bool {
+    on.as_str().strip_prefix("on:").is_some_and(is_gathered)
 }
 
 /// The head-index entities for a deductive rule: one per attribute of
@@ -464,8 +485,8 @@ fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
 /// A fact of a rule's source map
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
-/// own too, but asserted as an application's: no rule a commit installs
-/// carries a map, so a map asserted one fact at a time is no rule's. What
+/// own too, but asserted as an application's, which a commit refuses: a map
+/// is written with its rule, or as a [`Mapped`](crate::rule::source::Mapped). What
 /// is said of a definition ([`dialog_corpus::tree::META`]) is written and
 /// withdrawn as the engine's own, so that an upgrade moves it with its
 /// rule. The engine's report of a rule (`dialog.rule/set-aside`), where a

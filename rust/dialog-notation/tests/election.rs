@@ -693,9 +693,7 @@ const SCORES: &str = r#"
 /// into is named too, and accepted where the message is raised: their
 /// count, `(count ?x)`, in every head, and their set, `(distinct ?x)`,
 /// in every head but markup, where a set is refused,
-/// `ShapeError::Unspread`; `(list ?x :by ?k)` is not accepted in any of
-/// these heads, so the message does not name it. A spread is named as each
-/// place takes it, and each is accepted where the message is raised:
+/// `ShapeError::Unspread`. A spread is named as each place takes it, and each is accepted where the message is raised:
 /// in markup an element a row, `[:ul ... (distinct [:li ?x])]` (a spread of the
 /// bare value there is refused, `ShapeError::Unelemented`), and
 /// elsewhere the value, `[... (distinct ?x)]`.
@@ -813,8 +811,8 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 (view/html (?b :board/top-page [:p ?y]) (?b :board/top {{:best ?y}}))
 (concept :board/every :the app.board/every :as {{:best any}})
 (rule (deduce (?b :board/every {{:best [... (distinct ?x)]}})) (?b :board/name _) (?b :board/score* ?x))
-(rule (deduce (?b :board/high {{:best ?x}})) (?b :board/name _) (?b :board/score* (max ?x)))
-(view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* (max ?x)))"
+(rule (deduce (?b :board/high {{:best ?x}})) (?b :board/name _) (?b :board/score* ?x-each) (?x = (max ?x-each)))
+(view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* ?x-each) (?x = (max ?x-each)))"
     ))
     .await?;
     let top = replica
@@ -870,7 +868,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
     Ok(())
 }
 
-/// A read electing in its term, `(?b :board/score* (max ?x))`, asked by
+/// A read electing in its term, `(?b :board/score* ?x-each) (?x = (max ?x-each))`, asked by
 /// a select or read by a rule or a concept rather than a view (V1,
 /// 043dd7687): one value a subject, the greatest or the least of the
 /// relation's values of it, the subject a constant or in the answer; a
@@ -888,9 +886,9 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
 (concept :board/high :the app.board/high :as {:best integer})
 (concept :board/low :the app.board/low :as {:best integer})
 (concept :board/peak :the app.board/peak :as {:best integer})
-(rule (deduce (?b :board/peak {:best ?x})) (?b :board/score* (max ?x)))
-(rule (deduce (?b :board/high {:best ?x})) (?b :board/score* (max ?x)))
-(rule (deduce (?b :board/low {:best ?x})) (?b :board/score* (min ?x)))
+(rule (deduce (?b :board/peak {:best ?x})) (?b :board/score* ?x-each) (?x = (max ?x-each)))
+(rule (deduce (?b :board/high {:best ?x})) (?b :board/score* ?x-each) (?x = (max ?x-each)))
+(rule (deduce (?b :board/low {:best ?x})) (?b :board/score* ?x-each) (?x = (min ?x-each)))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))
 (assert (b:2 :board/score* 2))
@@ -2516,25 +2514,25 @@ const FOLDED: &str = r#"
 (assert (b:2 :board/name "Away"))
 (concept :board/tally :the app.board/tally :as {:n any :all any})
 (rule (deduce (?b :board/tally {:n ?n :all ?s}))
-  (?b :board/name _) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
+  (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?b :board/score* ?each2) (?s = (distinct ?each2)))
 (concept :board/busy :the app.board/busy :as {:n natural})
 (rule (deduce (?b :board/busy {:n ?n}))
-  (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))
+  (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))
 (concept :board/many :the app.board/many :as natural)
-(rule (deduce (?b :board/many ?n)) (?b :board/name _) (?b :board/score* (count ?n)))
+(rule (deduce (?b :board/many ?n)) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))
 (concept :board/set :the app.board/set :as any)
-(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))
+(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))
 (concept :board/peak :the app.board/peak :as integer)
-(rule (deduce (?b :board/peak ?x)) (?b :board/score* (max ?x)))
+(rule (deduce (?b :board/peak ?x)) (?b :board/score* ?x-each) (?x = (max ?x-each)))
 (concept :board/edge :the app.board/edge :as {:low integer})
-(rule (deduce (?b :board/edge {:low ?x})) (?b :board/score* (min ?x)))
+(rule (deduce (?b :board/edge {:low ?x})) (?b :board/score* ?x-each) (?x = (min ?x-each)))
 (concept :board/tally-page :the app.board/tally-page :as {:html any})
 (view/html (?b :board/tally-page ?h)
-  (?b :board/name ?m) (?b :board/score* (count ?n)) (?b :board/score* (max ?x))
+  (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?b :board/score* ?x-each) (?x = (max ?x-each))
   (?h = [:p ?m " " ?n " " ?x]))
 (concept :board/count-page :the app.board/count-page :as {:html any})
 (view/html (?b :board/count-page ?h)
-  (?b :board/name ?m) (?b :board/score* (count ?n))
+  (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each))
   (?h = [:p ?m " " ?n]))"#;
 
 /// An aggregator is a read's term in a premise as an elector is
@@ -2557,11 +2555,11 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
             &["(b:1 :board/score* 2)"],
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))",
+            "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))",
             &["(b:2 :board/name \"Away\")"],
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))",
+            "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))",
             &["(b:1 :board/name \"Home\")"],
         ),
         (
@@ -2607,7 +2605,8 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
     let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
     page.poll(&replica).await?;
-    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let select =
+        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let query = check(&replica.analyzer, select)
         .steps()
         .iter()
@@ -2676,8 +2675,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
     for (text, twofold) in [
         (
             format!(
-                "{SCORES}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) \
-                 (?b :board/name (count ?n)))"
+                "{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) \
+                 (?b :board/name ?each2) (?n = (count ?each2)))"
             ),
             true,
         ),
@@ -2694,7 +2693,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
         match twofold {
             true => assert!(
                 matches!(&refused, Some(Error::Twofold(first, second))
-                    if first.contains(":board/score*") && second.contains(":board/name")),
+                    if first == "(?n = (count ?each))" && second == "(?n = (count ?each2))"),
                 "{refused:?}"
             ),
             false => assert!(refused.is_none(), "{refused:?}"),
@@ -2713,7 +2712,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
 #[dialog_common::test]
 async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
     let rule = "(concept :board/set :the app.board/set :as any)
-(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))";
+(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))";
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{SCORES}\n{rule}"));
     let deduced = checked
@@ -2755,21 +2754,28 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
 async fn it_elects_beside_a_distinct_however_its_write_is_picked() -> Result<()> {
     let concepts = "(concept :board/set :the app.board/set :as any)
 (concept :board/sets :the app.board/sets :as any)";
-    let gathers = "(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))
-(rule (deduce (?b :board/sets* (distinct ?x))) (?b :board/score* ?x))";
+    let gathers =
+        "(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))
+(rule (deduce (?b :board/sets* (distinct ?x))) (?b :board/score* _) (?b :board/score* ?x))";
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{SCORES}\n{concepts}\n{gathers}"));
     let mut rules = 0;
     for step in checked.steps() {
         let Step::Deduce(rule) = step else { continue };
-        let Definition::Deduce(said) = Definition::try_from(&rule.rule)? else {
+        let Definition::Deduce(said) = rule
+            .rule
+            .named_definition()
+            .context("it is stored")?
+            .definition()
+            .clone()
+        else {
             bail!("a deduction");
         };
         let lowered = [Pick::One, Pick::Many].map(|pick| {
             let mut said = said.clone();
             said.assert[0].pick = pick;
             match Definition::Deduce(said).lower() {
-                Ok(Lowered::Deduce(lowered)) => lowered.encode(),
+                Ok(Lowered::Deduce(lowered)) => (lowered.this(), lowered.stored()),
                 other => panic!("{pick:?}: {other:?}"),
             }
         });
@@ -3212,17 +3218,25 @@ async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narro
 }
 
 /// A fold no field takes, `(sum ?x)`, `(avg ?x)`, `(count-distinct
-/// ?x)`, `(list ?x)` or `(collect ?x)`, in a concept's field is refused
-/// at the check as `Error::Unfolded`, naming what a field takes: the set
-/// or the count of the values, or one elected. Nothing is kept of it.
+/// ?x)` or `(collect ?x)`, in a concept's field is refused at the check as
+/// `Error::Unfolded`, naming what a field takes: the set or the count of the
+/// values, or one elected. Nothing is kept of it. A `(list ?x)` says no order,
+/// and is refused with the spread that says one.
 #[dialog_common::test]
 fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
-    for word in ["sum", "avg", "count-distinct", "list", "collect"] {
-        let text = format!(
+    let folded = |word: &str| {
+        refusal(&format!(
             "{SCORES}\n(concept :board/folded :the app.board/folded :as {{:n any}})
                        (rule (deduce (?b :board/folded {{:n ({word} ?x)}})) (?b :board/name _) (?b :board/score* ?x))"
-        );
-        let refused = refusal(&text)?;
+        ))
+    };
+    let list = folded("list")?;
+    assert!(
+        matches!(&list, Some(Error::Refused(why)) if why.contains("[... {?at ?x}]")),
+        "{list:?}"
+    );
+    for word in ["sum", "avg", "count-distinct", "collect"] {
+        let refused = folded(word)?;
         assert!(
             matches!(&refused, Some(Error::Unfolded(fold)) if *fold == format!("({word} ?x)")),
             "{word}: {refused:?}"

@@ -217,7 +217,7 @@ fn it_stores_a_view_named_in_full_as_it_did() -> Result<()> {
     assert_eq!(
         stored,
         [(
-            "deduce:1:GL3BGWyJZavbZ6eiMADHeAJd7cyM3DKUCsxow9dYj3Z8".to_string(),
+            "deduce:1:4HeFwWCJQ42RkmyLKkGTgwXBHqSgNa3frSvHXStFBBQ9".to_string(),
             "t.zork/page".to_string()
         )]
     );

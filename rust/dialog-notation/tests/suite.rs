@@ -92,6 +92,8 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "count_used.rs"]
+mod count_used;
 #[path = "counts_in_layers.rs"]
 mod counts_in_layers;
 #[path = "counts_up.rs"]
@@ -206,6 +208,8 @@ mod formula_names;
 mod fresh;
 #[path = "gaps.rs"]
 mod gaps;
+#[path = "gathered_cycles.rs"]
+mod gathered_cycles;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
 #[path = "guarded_cases.rs"]
@@ -377,6 +381,8 @@ mod node_commands;
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "nothing_counted.rs"]
+mod nothing_counted;
 #[path = "number_bounds.rs"]
 mod number_bounds;
 #[path = "number_grid.rs"]
@@ -406,6 +412,8 @@ mod one_name;
 mod one_rule;
 #[path = "one_text.rs"]
 mod one_text;
+#[path = "one_written_one_stored.rs"]
+mod one_written_one_stored;
 #[path = "opened_again.rs"]
 mod opened_again;
 #[path = "option_select.rs"]
@@ -655,10 +663,14 @@ mod view_shapes;
 mod views;
 #[path = "whole_record.rs"]
 mod whole_record;
+#[path = "whole_records.rs"]
+mod whole_records;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_back.rs"]
+mod written_back;
 #[path = "written_constants.rs"]
 mod written_constants;
 #[path = "written_number_heads.rs"]

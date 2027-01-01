@@ -254,7 +254,7 @@ impl Gather {
 
     /// The node of `(word ?x)` written where a value stands, where `tree`
     /// is one.
-    fn written(tree: &Syntax) -> Option<Syntax> {
+    pub(crate) fn written(tree: &Syntax) -> Option<Syntax> {
         let Syntax::Application(operator, operand) = tree else {
             return None;
         };
@@ -270,6 +270,11 @@ impl Gather {
             )),
             _ => None,
         }
+    }
+
+    /// The node of the gathering `tree` says, in an author's word or as a node.
+    pub(crate) fn node(tree: &Syntax) -> Option<Syntax> {
+        Self::written(tree).or_else(|| Self::of(tree).map(|_| tree.clone()))
     }
 
     /// The name of the hole of the row above that holds what it gathers

@@ -342,6 +342,7 @@ impl Body {
                     Premise::Fact(_)
                     | Premise::Typed(_)
                     | Premise::Gathered(_)
+                    | Premise::Collected(_)
                     | Premise::Node { .. } => {}
                 }
             }
@@ -977,7 +978,9 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
         Premise::Fact(fact) => vec![&mut fact.is],
         Premise::Formula(formula) => vec![&mut formula.input, &mut formula.output],
         Premise::Constraint(constraint) => vec![&mut constraint.left, &mut constraint.right],
-        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => Vec::new(),
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Collected(_) | Premise::Node { .. } => {
+            Vec::new()
+        }
     }
 }
 

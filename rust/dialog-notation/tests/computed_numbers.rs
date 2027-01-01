@@ -33,8 +33,8 @@ const FACTS: &str = r#"
 
 /// What makes a number, into `%`.
 const MADE: [(&str, &[&str]); 3] = [
-    ("count", &["(?c :c/s* (count %))"]),
-    ("greatest", &["(?c :c/m* (max %))"]),
+    ("count", &["(?c :c/s* ?each)", "(% = (count ?each))"]),
+    ("greatest", &["(?c :c/m* ?each)", "(% = (max ?each))"]),
     ("length", &["(?c :c/x ?w)", "(?w text-length %)"]),
 ];
 
@@ -248,7 +248,8 @@ async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
     for (read, seven) in [("n", "7"), ("i", "7"), ("f", "7.0"), ("a", "7")] {
         let mut notebook = Notebook::open_with(renderers()).await?;
         notebook.submit(FACTS).await?;
-        let premises = format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* (count ?n))");
+        let premises =
+            format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* ?each) (?n = (count ?each))");
         notebook
             .submit(&format!(
                 "(concept :out/d :the fm.out/d :as text) (rule (deduce (?c :out/d ?l)) {premises})"
@@ -441,10 +442,12 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                         let mut asked = vec![(format!("(select (?c :c/l ?l) {body})"), None)];
                         asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));
                         // An optional read first is no select yet (#1124).
-                        // A greatest read first is that of the select's rows.
+                        // A greatest read first is that of the select's rows, and one
+                        // that is counted is no row of it.
                         let first = order[0].starts_with("(?c :c/")
                             && !order[0].contains("option")
-                            && !order[0].contains("(max");
+                            && !order[0].contains("(max")
+                            && !order[0].contains("?each");
                         if first {
                             asked.push((format!("(select {body})"), None));
                         }

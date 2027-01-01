@@ -120,7 +120,7 @@ async fn it_meets_numbers_as_stored_whatever_type_they_are_written_into() -> Res
     let mut wrong = Vec::new();
     for makes in [
         vec!["(?b :b/word ?w)", "(?w text-length ?n)"],
-        vec!["(?b :b/s* (count ?n))"],
+        vec!["(?b :b/s* ?each)", "(?n = (count ?each))"],
         vec!["(?b :b/two ?n)"],
         vec!["(?b :b/two ?m)", "(?m = ?n)"],
     ] {
@@ -131,16 +131,20 @@ async fn it_meets_numbers_as_stored_whatever_type_they_are_written_into() -> Res
                 (format!("(unless (?b :b/{of} ?n))"), false),
             ] {
                 let mut premises: Vec<String> = makes.iter().map(|p| p.to_string()).collect();
-                // Nothing says which `?b` is beside an option of `any`, but
-                // what a count is made of.
-                if read.contains("option") && makes[0].contains("count") {
-                    premises.push("(?b :b/word _)".into());
-                }
+                // Nothing says which `?b` is beside an option of `any` or an
+                // `unless`, but what a count is made of. What does stands last
+                // in every order, since it reads no number.
+                let optional = read.contains("option") || read.contains("unless");
+                let counts = makes.iter().any(|makes| makes.contains("count"));
+                let which = match optional && counts {
+                    true => " (?b :b/word _)",
+                    false => "",
+                };
                 premises.push(read);
                 for head in [None, Some("any"), Some("integer"), Some("natural")] {
                     for order in orders(&premises) {
                         at += 1;
-                        let body = order.join(" ");
+                        let body = order.join(" ") + which;
                         let number = head.map(|_| "3").unwrap_or_default();
                         let expected: BTreeMap<usize, String> = (0..STORED.len())
                             .filter(|at| STORED[*at].1 == met)

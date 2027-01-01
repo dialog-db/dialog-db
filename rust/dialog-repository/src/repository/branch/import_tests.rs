@@ -34,6 +34,7 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::migration::concept_identity_v1;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
+use dialog_query::rule::source::{Name, SourceMap, maps_at};
 use dialog_query::rule::statement::index_attrs;
 use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type};
 use futures_util::{TryStreamExt as _, stream};
@@ -922,6 +923,60 @@ async fn it_writes_what_a_rule_is_found_by_from_its_body() -> Result<()> {
         texts(&copy, &session, "doc/label").await?,
         [("doc:1".into(), "One".into())]
     );
+    Ok(())
+}
+
+/// How a rule was written goes in beside it, and stays out where it is no map,
+/// is one of another rule, or stands beside no rule: a commit takes none of
+/// these from an application.
+#[dialog_common::test]
+async fn it_takes_how_a_rule_was_written_beside_the_rule_alone() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let rule = deducing("doc/label", "doc/title")?;
+    let named = |stored: &str| -> Result<Value> {
+        let name = Name {
+            stored: stored.into(),
+            written: "doc".into(),
+        };
+        Ok(SourceMap::new([name])?.encode())
+    };
+    let map = |of: &Entity, is: Value| fact("dialog.source/names", &maps_at(of).to_string(), is);
+    let of = rule.this();
+    let own = map(&of, named("0")?)?;
+    let strays = [
+        map(&of, named("~99")?)?,
+        map(&of, Value::Bytes(b"no map".to_vec()))?,
+        map(&deducing("doc/label", "doc/other")?.this(), named("0")?)?,
+    ];
+    let mut facts = stored(rule);
+    facts.push(own.clone());
+    facts.extend(strays.clone());
+    let imported = import(&copy, &session, facts).await?;
+
+    assert_eq!(imported.left_out.len(), 3, "{:?}", imported.left_out);
+    for stray in &strays {
+        let left = |left: &LeftOut| match left {
+            LeftOut::Fact { fact, reason } => {
+                fact == stray
+                    && matches!(
+                        **reason,
+                        CommitError::Fact(DialogCorpusError::ReservedRelation(_))
+                    )
+            }
+            _ => false,
+        };
+        assert!(imported.left_out.iter().any(left), "{stray:?}");
+    }
+    let maps = copy.claims().select(Selector::new().the(own.the.clone()));
+    let maps: Vec<Fact> = maps
+        .to_owned()
+        .perform(&session)
+        .await?
+        .try_collect()
+        .await?;
+    let held: Vec<_> = maps.iter().map(|map| (&map.of, &map.is)).collect();
+    assert_eq!(held, [(&own.of, &own.is)]);
     Ok(())
 }
 

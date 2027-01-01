@@ -43,8 +43,8 @@ const LIST: &str = r#"
 
 const AMOUNT: &str = r#"
 ; How many to buy: the most anyone asked for.
-(rule (deduce (?item :grocery/amount ?most))
-  (?item :grocery/want* (max ?most)))
+(rule (deduce (?item :grocery/amount (max ?n)))
+  (?item :grocery/want* ?n))
 "#;
 
 async fn run(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
@@ -217,6 +217,7 @@ const SHELF: &str = r#"
 
 const SIZE: &str = r#"
 (rule (deduce (?shop :shop/size (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 "#;
 

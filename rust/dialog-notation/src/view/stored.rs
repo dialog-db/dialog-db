@@ -1,4 +1,4 @@
-//! The rules a shape is stored as.
+//! The rule a shape is stored as.
 //!
 //! A rule whose head holds rows, or gathers them,
 //!
@@ -7,33 +7,24 @@
 //!   (?l :list/name ?n) (?l :list/item* ?i) (?i :item/title ?t))
 //! ```
 //!
-//! says two things of a list: a record of it, and the rows in the record.
-//! Each is an ordinary rule of what the engine already runs, so that is
-//! what the branch stores and a peer receives: one rule for each level of
-//! rows, which folds the rows under one row above into a value, and the
-//! author's rule, which reads that value where the rows stand.
+//! says two things of a list: a record of it, and the rows in the record. It
+//! is one rule all the same, and stored as one: each level of rows is a premise
+//! of it that gathers, a query of its own that says what it reads, what its
+//! rows stand under and the order they stand in
+//! ([`Collected`](dialog_query::definition::Collected)).
 //!
 //! ```clj
-//! (deduce {:when   #{(?l :list/item* ?i) (?i :item/title ?t) (?at = [?i])}
-//!          :assert #{(?l :dialog.n.f.<hash>/list (list ?t :by ?at))}})
 //! (deduce {:when   #{(?l :list/name ?n)
-//!                    (?l :dialog.n.f.<hash>/list (option ?held)) (?none = [])
-//!                    ({:source ?held :fallback ?none} coalesce ?rows)
-//!                    (?value = {:name ?n :items [... ?rows]})}
-//!          :assert #{(?l :grocery/list ?value)}})
+//!                    ({:of ?t :per [?l] :order [?t]
+//!                      :when #{(?l :list/item* ?i) (?i :item/title ?t)}} list ?rows)}
+//!          :assert #{(?l :grocery/list {:name ?n :items [... ?rows]})}})
 //! ```
 //!
-//! A level's rule is a fold as a premise's is ([`crate::phase::fold`]): of
-//! the same family, and named by a hash of the rule itself
-//! ([`dialog_query::notation::fold`]), so two rules holding the same rows
-//! store them once, and a branch takes a rule under such a name only where
-//! the name is made from it.
+//! How the engine works a gather out is its own, and nothing of it is stored
+//! ([`DeductiveRule::steps`]).
 //!
 //! The rows of one level that stand under one row above are told by the
-//! variables the level shares with what is above it. Where that is one
-//! entity, the fold is of that entity; where it is several values, or one
-//! that is no entity, of the entity derived from the record of them; where
-//! it is nothing, of one entity for all.
+//! variables the level shares with what is above it.
 //!
 //! # What this makes is a stored format
 //!
@@ -41,7 +32,7 @@
 //! exactly the rule it stands beside ([`super::synced`]), and a program that
 //! applies its unchanged text again stores nothing new only where it comes to
 //! the same rules. So whatever this module makes of a shape, down to the order
-//! of a record or the name of a level, is what every branch holds from 0.6 on.
+//! of a record or the level a premise is read in, is what every branch holds from 0.6 on.
 //! To make other rules of a shape, keep this way beside the new one, give the
 //! new one a version written with the form, and check a form that has none by
 //! this way. The tests `it_stores_each_shape_as_it_did` and
@@ -52,95 +43,184 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
-use dialog_query::notation::fold;
+use dialog_query::definition::Lowered;
 use dialog_query::rule::TypeEnv;
 
 use crate::Error;
-use crate::compile::{Defined, Kind, Step, Written, kind_of, rule_of};
+use crate::compile::{Defined, kind_of};
 use crate::phase::claim::Type;
-use crate::phase::compile::{engine_absent, engine_premise, engine_read, with_definition};
-use crate::phase::primitive::{Definition, Fact, Premise, Selector, The};
+use crate::phase::compile::engine_premise;
+use crate::phase::defined::{Gathering, gathering};
+use crate::phase::primitive::{Fact, Premise};
 use crate::phase::{self, apply, keyword, member, option};
-use crate::primitive::{self, LIST, QUASIQUOTE};
+use crate::primitive::{LIST, QUASIQUOTE};
 use crate::syntax::{Syntax, tagged};
 
 #[cfg(feature = "repository")]
 use super::kept;
 use super::shape::spread::Gather;
-use super::shape::{self, Part, Shape, Shaped};
+use super::shape::{self, Shape, Shaped};
 
-/// What stands for the hash in a level's relation until the rule it is a
-/// hash of is built.
-const UNNAMED: &str = "unnamed";
+/// The word of a gather that gives the one row there is, where there is one.
+const FIRST: &str = "first";
 
-/// The rules `shaped` is stored as, the author's last: `head` is the fact
-/// the author's rule concludes, its value left to the shape.
-pub(crate) fn rules(shaped: &Shaped, head: &Fact) -> Result<Vec<Defined<DeductiveRule>>, Error> {
-    let mut split = Split {
-        shaped,
-        whole: shaped
-            .premises
-            .iter()
-            .chain([&shaped.value])
-            .cloned()
-            .collect(),
-        entities: entities(shaped),
-        named: BTreeMap::new(),
-        rules: Vec::new(),
+/// The rule `shaped` is stored as: `head` is the fact it concludes, its value
+/// left to the shape.
+pub(crate) fn rule(shaped: &Shaped, head: &Fact) -> Result<Defined<DeductiveRule>, Error> {
+    Split::of(shaped)?.root(head)
+}
+
+/// What a rule reads that counts, or gathers a set of, what its premises
+/// find ([`gathers`]).
+pub(crate) struct Counted {
+    /// Its premises, but for those of what it gathers.
+    pub(crate) when: Vec<Syntax>,
+    /// Those that put what it gives together.
+    pub(crate) beside: Vec<Syntax>,
+    /// The gathers, as a definition says them.
+    pub(crate) within: Vec<Value>,
+    /// What each entry of the value gives, in their order.
+    pub(crate) gives: Vec<Syntax>,
+}
+
+/// The names given in a rule that [`gathers`] is asked for more than once.
+#[derive(Default)]
+pub(crate) struct Given {
+    /// The names no variable made for the rule has.
+    pub(crate) taken: BTreeSet<String>,
+    /// How many were made in its own conditions.
+    made: usize,
+}
+
+/// What `shaped` gathers, a record whose entries are gathers alone.
+pub(crate) fn gathers(shaped: &Shaped, given: &mut Given) -> Result<Counted, Error> {
+    let mut split = Split::of(shaped)?;
+    split.taken.append(&mut given.taken);
+    let part = &shaped.parts[0];
+    let mut body = Body::of(0, part.premises.clone());
+    body.made = given.made;
+    shape::settled(&mut body.premises, &split.whole, &split.told);
+    let written = body.premises.len();
+    let gives = match split.value(&part.row, &mut body)? {
+        Syntax::Map(entries) => entries.into_iter().map(|(_, gives)| gives).collect(),
+        one => vec![one],
     };
-    // A level reads the ones inside it, which stand after it.
-    for part in (1..shaped.parts.len()).rev() {
-        split.level(part)?;
-    }
-    split.root(head)?;
-    Ok(split.rules)
+    given.taken = split.taken;
+    given.made = body.made;
+    let beside = body.premises.split_off(written);
+    Ok(Counted {
+        when: body.premises,
+        beside,
+        within: body.gathers,
+        gives,
+    })
 }
 
-/// The variables of `shaped` some premise reads as a subject, and its own:
-/// each an entity.
-fn entities(shaped: &Shaped) -> BTreeSet<String> {
-    let mut found: BTreeSet<String> = shape::names(&shaped.subject).into_iter().collect();
-    for premise in shaped.parts.iter().flat_map(|part| &part.premises) {
-        if let Some((_, Syntax::Variable(subject), _)) = shape::read_parts(premise) {
-            found.insert(subject.clone());
+/// `definition`, a deduction, as the rule a branch is to hold.
+pub(crate) fn deduced(
+    definition: dialog_query::definition::Definition,
+) -> Result<Defined<DeductiveRule>, Error> {
+    match definition.lower() {
+        Ok(Lowered::Deduce(rule)) => readable(Defined {
+            rule: *rule,
+            definition: Some(definition),
+        }),
+        Ok(Lowered::Induce(_)) => Err(Error::Refused("the rule deduces nothing".into())),
+        Err(error) => Err(Error::Refused(error.to_string())),
+    }
+}
+
+impl<'s> Split<'s> {
+    fn of(shaped: &'s Shaped) -> Result<Self, Error> {
+        let mut split = Split {
+            shaped,
+            whole: shaped
+                .premises
+                .iter()
+                .chain([&shaped.value])
+                .cloned()
+                .collect(),
+            taken: BTreeSet::new(),
+            told: shaped
+                .parts
+                .iter()
+                .flat_map(|part| part.identity.iter().chain(&part.order))
+                .cloned()
+                .collect(),
+            named: BTreeMap::new(),
+        };
+        let mut written = Vec::new();
+        for premise in split.whole.iter().chain([&shaped.subject]) {
+            premise.variables(&mut written);
         }
+        split.taken.extend(written);
+        // A level reads the ones inside it, which stand after it.
+        for part in (1..shaped.parts.len()).rev() {
+            split.level(part)?;
+        }
+        Ok(split)
     }
-    found
 }
 
-/// A level's fold, as the level above reads it.
+/// A level of rows, as the level above reads it.
 #[derive(Clone)]
 struct Level {
-    /// The relation it is derived as.
-    the: String,
+    /// What it gathers by.
+    word: &'static str,
+    /// What each row is.
+    row: Syntax,
     /// The variables its rows share with what is above them.
     under: Vec<String>,
-    /// Whether each row stands beside what tells it apart, and may stand
-    /// more than once.
-    firsts: bool,
+    /// The variables its rows stand in the order of.
+    by: Vec<String>,
+    /// What it reads.
+    body: Body,
 }
 
 struct Split<'s> {
     shaped: &'s Shaped,
     /// Its premises and its value.
     whole: Vec<Syntax>,
-    entities: BTreeSet<String>,
+    /// The names no variable made here has.
+    taken: BTreeSet<String>,
+    /// What tells the rows of a level apart, and what they stand in the order of.
+    told: BTreeSet<String>,
     named: BTreeMap<usize, Level>,
-    rules: Vec<Defined<DeductiveRule>>,
 }
 
-/// The premises of one rule being made, each as the engine reads one.
-#[derive(Default)]
+/// What a gather is, but for the variable of what it gives: its word, its row,
+/// the variables it is of and by, and its premises. Two that are the
+/// same are one, `{:n (count ?i) :of (count ?i)}`.
+type Same = (String, Syntax, [Vec<String>; 2], Vec<Syntax>, Vec<Value>);
+
+/// The premises of one query being made, each as the engine reads one.
+#[derive(Clone)]
 struct Body {
     premises: Vec<Syntax>,
+    /// Those of them that gather, as a definition says them.
+    gathers: Vec<Value>,
+    /// What each of them gives, by what it is.
+    given: Vec<(Same, Syntax)>,
+    /// The part whose rows it reads, which tells its variables from another's.
+    part: usize,
     made: usize,
 }
 
 impl Body {
+    fn of(part: usize, premises: Vec<Syntax>) -> Self {
+        Body {
+            premises,
+            gathers: Vec::new(),
+            given: Vec::new(),
+            part,
+            made: 0,
+        }
+    }
+
     /// A variable of the rule's own, which no document can write.
     fn fresh(&mut self, what: &str) -> Syntax {
         self.made += 1;
-        Syntax::Variable(tagged(what, &format!("level{}", self.made)))
+        Syntax::Variable(tagged(what, &format!("level{}.{}", self.part, self.made)))
     }
 
     fn push(&mut self, premise: &Premise) -> Result<(), Error> {
@@ -155,25 +235,6 @@ impl Body {
             left: variable.clone(),
             name: "=".into(),
             right: value,
-        })?;
-        Ok(variable)
-    }
-
-    /// A variable holding what `source` does, or `fallback` where it holds
-    /// nothing.
-    fn or(&mut self, what: &str, source: Syntax, fallback: Syntax) -> Result<Syntax, Error> {
-        let fallback = match fallback {
-            Syntax::Constant(_) => fallback,
-            composite => self.equal("none", composite)?,
-        };
-        let variable = self.fresh(what);
-        self.push(&Premise::Constraint {
-            left: Syntax::Map(vec![
-                (Syntax::Reference("source".into()), source),
-                (Syntax::Reference("fallback".into()), fallback),
-            ]),
-            name: "coalesce".into(),
-            right: variable.clone(),
         })?;
         Ok(variable)
     }
@@ -198,57 +259,17 @@ impl Body {
         })?;
         Ok(output)
     }
-
-    /// The rule concluding `head` of these premises.
-    fn rule(&self, head: &Fact) -> Result<Defined<DeductiveRule>, Error> {
-        let mut when = Vec::new();
-        let mut unless = Vec::new();
-        for premise in &self.premises {
-            match phase::wrapped(premise, "unless") {
-                Some(absent) => unless.push(primitive::premise(absent)?),
-                None => when.push(primitive::premise(premise)?),
-            }
-        }
-        let steps = rule_of(
-            Kind::Deduce,
-            None,
-            Default::default(),
-            when,
-            unless,
-            vec![Written {
-                retract: false,
-                read: primitive::read(&engine_read(head)?)?,
-            }],
-            &head.form(),
-        )?;
-        let (when, unless) = phase::read_back::premises(&self.premises)?;
-        let written = Definition {
-            kind: phase::core::Kind::Deduce,
-            when,
-            unless,
-            assert: vec![head.clone()],
-            retract: Vec::new(),
-            keys: Vec::new(),
-        };
-        match <[Step; 1]>::try_from(with_definition(steps, &written)?) {
-            Ok([Step::Deduce(rule)]) => Ok(*rule),
-            _ => Err(Error::Refused(format!(
-                "{} is stored as a rule, and no premise of it reads a fact",
-                head.form()
-            ))),
-        }
-    }
 }
 
 /// `rule`, which a branch is to hold: what no replica reads back is refused
 /// where it is written, before the commit would.
 fn readable(rule: Defined<DeductiveRule>) -> Result<Defined<DeductiveRule>, Error> {
-    let stored = rule.stored();
+    let body = rule.stored();
     #[cfg(feature = "repository")]
-    if kept::was_read(&rule.this(), &stored) {
+    if kept::was_read(&rule.this(), &body) {
         return Ok(rule);
     }
-    match DeductiveRule::restore(&stored) {
+    match DeductiveRule::restore(&body) {
         Ok(_) => Ok(rule),
         Err(error) => Err(Error::Refused(format!(
             "the value is nested too deep for a replica to read its rule back: conclude a part of \
@@ -258,7 +279,7 @@ fn readable(rule: Defined<DeductiveRule>) -> Result<Defined<DeductiveRule>, Erro
 }
 
 impl Split<'_> {
-    /// The rule folding the rows of `part` that stand under one row above.
+    /// What gathers the rows of `part` that stand under one row above.
     fn level(&mut self, part: usize) -> Result<(), Error> {
         let shaped = self.shaped;
         let level = &shaped.parts[part];
@@ -292,7 +313,7 @@ impl Split<'_> {
         let mut reads = reads;
         reads.extend(level.premises.iter().cloned());
         let under = shape::placed(under, &told, &reads, &self.whole);
-        let mut body = Body::default();
+        let mut body = Body::of(part, Vec::new());
         // The level is read under what the rows above bind: by its own
         // premises where they bind that, and by the ones above with them
         // where they do not.
@@ -308,39 +329,29 @@ impl Split<'_> {
                 body.premises.push(premise.clone());
             }
         }
-        // A member an entry holds at two keys is one row, where it first
-        // stands: it is listed beside what tells it apart, for the read to
-        // keep the first of.
-        let firsts = level.gather.is_none()
-            && level
-                .premises
-                .iter()
-                .filter_map(shape::entry)
-                .any(|(_, key)| level.order.iter().any(|order| key.contains(order)));
-        let folded = match (level.gather, &level.row) {
-            (Some(gather), Shape::Hole(of)) => {
-                apply(gather.word(), vec![Syntax::Variable(of.clone())])
-            }
-            _ => {
-                let row = self.value(&level.row, &mut body)?;
-                let row = match row {
-                    Syntax::Variable(_) => row,
-                    built => body.equal("row", built)?,
-                };
-                let at = self.position(level, &mut body)?;
-                let row = match firsts {
-                    false => row,
-                    true => {
-                        let member = self.told(&level.identity, &mut body)?;
-                        body.equal("pair", Syntax::Tuple(vec![Syntax::Tuple(member), row]))?
-                    }
-                };
-                apply(LIST, vec![row, keyword("by"), at])
+        shape::settled(&mut body.premises, &self.whole, &self.told);
+        let row = match (level.gather, &level.row) {
+            (Some(_), Shape::Hole(of)) => Syntax::Variable(of.clone()),
+            _ => self.value(&level.row, &mut body)?,
+        };
+        // Where a row stands: the order it is written in, then what tells it
+        // apart, as the rows of a mount stand ([`RowKey`](super::mount::RowKey)).
+        let by = match level.gather {
+            Some(_) => Vec::new(),
+            None => {
+                let told = level.identity.iter();
+                let told = told.filter(|name| !level.order.contains(name));
+                level.order.iter().chain(told).cloned().collect()
             }
         };
-        let word = level.gather.map_or(LIST, Gather::word);
-        let the = self.folded(&under, word, folded, body)?;
-        self.named.insert(part, Level { the, under, firsts });
+        let level = Level {
+            word: level.gather.map_or(LIST, Gather::word),
+            row,
+            under,
+            by,
+            body,
+        };
+        self.named.insert(part, level);
         Ok(())
     }
 
@@ -360,95 +371,12 @@ impl Split<'_> {
         (told, reads)
     }
 
-    /// The relation the rule folding `folded` by `word` over `body` derives,
-    /// of the entity `under` gives, the rule kept among the others.
-    fn folded(
-        &mut self,
-        under: &[String],
-        word: &str,
-        folded: Syntax,
-        mut body: Body,
-    ) -> Result<String, Error> {
-        let of = self.subject(under, &mut body)?;
-        self.negations(&mut body)?;
-        let head = |domain: &str| Fact {
-            layer: Syntax::Blank,
-            selector: Selector::One,
-            the: The::Attribute(format!("{domain}/{word}")),
-            of: of.clone(),
-            is: folded.clone(),
-            deduced: None,
-        };
-        let unnamed = body.rule(&head(&format!(
-            "{}.{UNNAMED}",
-            dialog_query::notation::FOLDED
-        )))?;
-        let the = fold::name(&unnamed)
-            .ok_or_else(|| Error::Refused(format!("{} is no fold", Syntax::to_string(&folded))))?;
-        let domain = the
-            .split_once('/')
-            .map_or(the.as_str(), |(domain, _)| domain);
-        let rule = readable(body.rule(&head(domain))?)?;
-        if !self.rules.iter().any(|held| held.rule == rule.rule) {
-            self.rules.push(rule);
-        }
-        Ok(the)
-    }
-
-    /// Each premise of `body` that must not hold and is more than one to
-    /// the engine, a read of a value by its parts, read as how many rows
-    /// hold it: a rule counts them, and there must be no count.
-    fn negations(&mut self, body: &mut Body) -> Result<(), Error> {
-        for at in 0..body.premises.len() {
-            let Some(absent) = phase::wrapped(&body.premises[at], "unless") else {
-                continue;
-            };
-            if !several(absent) {
-                continue;
-            }
-            let absent = absent.clone();
-            let bound: BTreeSet<String> = body
-                .premises
-                .iter()
-                .filter(|premise| phase::wrapped(premise, "unless").is_none())
-                .flat_map(shape::names)
-                .collect();
-            let under = shape::names(&absent)
-                .into_iter()
-                .filter(|name| bound.contains(name));
-            let under = shape::placed(under, &[], std::slice::from_ref(&absent), &self.whole);
-            let mut counted = Body::default();
-            // What the read is asked by and does not bind itself is a
-            // variable it reads all the same: a part of the value.
-            counted.premises.push(absent);
-            let one = counted.equal("one", Syntax::Constant(Value::Boolean(true)))?;
-            let the = self.folded(&under, "count", apply("count", vec![one]), counted)?;
-            let of = self.subject(&under, body)?;
-            let read = engine_absent(&Fact {
-                layer: Syntax::Blank,
-                selector: Selector::One,
-                the: The::Attribute(the),
-                of,
-                is: Syntax::Blank,
-                deduced: None,
-            })?;
-            body.premises[at] = apply("unless", vec![read]);
-        }
-        Ok(())
-    }
-
-    /// The author's rule.
-    fn root(&mut self, head: &Fact) -> Result<(), Error> {
+    /// The rule.
+    fn root(&mut self, head: &Fact) -> Result<Defined<DeductiveRule>, Error> {
         let part = &self.shaped.parts[0];
-        let mut body = Body {
-            premises: part.premises.clone(),
-            made: 0,
-        };
-        let value = self.value(&part.row, &mut body)?;
-        let is = match value {
-            Syntax::Variable(_) => value,
-            built => body.equal("value", built)?,
-        };
+        let mut body = Body::of(0, part.premises.clone());
+        shape::settled(&mut body.premises, &self.whole, &self.told);
+        let is = self.value(&part.row, &mut body)?;
         // What is concluded of no entity in particular is of one the
         // relation gives: a read by `_` finds it, as it does any other.
         let of = match &head.of {
@@ -459,123 +387,85 @@ impl Split<'_> {
             )?,
             written => written.clone(),
         };
-        self.negations(&mut body)?;
-        let rule = readable(body.rule(&Fact {
+        // One that reads nothing holds, whatever is stored: its value is what
+        // it says.
+        let is = match body.premises.is_empty() && body.gathers.is_empty() {
+            true => body.equal("value", is)?,
+            false => is,
+        };
+        let taken = std::mem::take(&mut self.taken);
+        let head = Fact {
             of,
             is,
             ..head.clone()
-        })?)?;
-        self.rules.push(rule);
-        Ok(())
+        };
+        deduced(gathering(&body.premises, body.gathers, &[head], taken)?)
     }
 
-    /// Where a row of `level` stands: the order it is written in, then what
-    /// tells it apart, as the rows of a mount stand
-    /// ([`RowKey`](super::mount::RowKey)).
-    fn position(&self, level: &Part, body: &mut Body) -> Result<Syntax, Error> {
-        let mut at = self.told(&level.order, body)?;
-        at.extend(self.told(&level.identity, body)?);
-        body.equal("at", Syntax::Tuple(at))
-    }
-
-    /// What tells rows apart by the variables `by`: the value of each, or no
-    /// bytes at all where a read finds none, which is another row and
-    /// stands before any that has one.
-    fn told(&self, by: &[String], body: &mut Body) -> Result<Vec<Syntax>, Error> {
-        by.iter()
-            .map(|name| {
-                let variable = Syntax::Variable(name.clone());
-                match optional(&body.premises, name) {
-                    true => body.or("told", variable, Syntax::Constant(Value::Bytes(Vec::new()))),
-                    false => Ok(variable),
-                }
-            })
-            .collect()
-    }
-
-    /// The entity the rows standing under `under` are folded of.
-    fn subject(&self, under: &[String], body: &mut Body) -> Result<Syntax, Error> {
-        if let [one] = under
-            && self.entities.contains(one)
-        {
-            return Ok(Syntax::Variable(one.clone()));
+    /// The premise of `body` that gathers the rows of `part` by `word`, and
+    /// what it gives.
+    fn gathered(
+        &mut self,
+        part: usize,
+        word: Option<&str>,
+        body: &mut Body,
+    ) -> Result<Syntax, Error> {
+        let level = self.named[&part].clone();
+        // A part that may be left out is a record of its one entry.
+        let row = match (&level.row, word) {
+            (Syntax::Map(entries), Some(FIRST)) if entries.len() == 1 => &entries[0].1,
+            (row, _) => row,
+        };
+        let word = word.unwrap_or(level.word);
+        let same: Same = (
+            word.to_string(),
+            row.clone(),
+            [level.under.clone(), level.by.clone()],
+            level.body.premises.clone(),
+            level.body.gathers.clone(),
+        );
+        if let Some((_, gives)) = body.given.iter().find(|(given, _)| *given == same) {
+            return Ok(gives.clone());
         }
-        let mut record: Vec<(String, Syntax)> = under
-            .iter()
-            .enumerate()
-            .map(|(at, name)| (format!("v{at}"), Syntax::Variable(name.clone())))
-            .collect();
-        // Rows that share nothing with what is above them stand under it
-        // all the same: a record of nothing names no entity.
-        if record.is_empty() {
-            record.push(("all".into(), Syntax::Constant(Value::Boolean(true))));
-        }
-        body.formula("under", "entity-from", record)
-    }
-
-    /// The read of what `level` folds of `of`, `held`, which may be nothing.
-    fn fold(&self, level: &Level, of: Syntax, held: &Syntax) -> Premise {
-        Premise::Fact(Box::new(Fact {
-            layer: Syntax::Blank,
-            selector: Selector::One,
-            the: The::Attribute(level.the.clone()),
-            of,
-            is: apply("option", vec![held.clone()]),
-            deduced: None,
-        }))
+        let gives = body.fresh("rows");
+        let gather = Gathering {
+            word,
+            is: row,
+            of: &level.under,
+            by: &level.by,
+            when: &level.body.premises,
+            within: level.body.gathers,
+            gives: &gives,
+        };
+        body.gathers.push(gather.defined(&mut self.taken)?);
+        body.given.push((same, gives.clone()));
+        Ok(gives)
     }
 
     /// The rows of `part`, as the row above it reads them.
-    fn rows(&self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
-        let level = &self.named[&part];
-        let of = self.subject(&level.under, body)?;
-        let held = body.fresh("held");
-        body.push(&self.fold(level, of, &held))?;
-        let none = match self.shaped.parts[part].gather {
-            None => Syntax::Tuple(Vec::new()),
-            Some(gather) => shape::as_gathered(gather, None),
-        };
-        let rows = body.or("rows", held, none)?;
-        match level.firsts {
-            false => Ok(rows),
-            true => body.formula("firsts", "collection-firsts", vec![("of".into(), rows)]),
-        }
+    fn rows(&mut self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
+        self.gathered(part, None, body)
     }
 
-    /// What the entry `key` of a record holds where it may be left out: the
-    /// variable of the value the one row of `part` holds under that key, and
-    /// of none where there is no row.
-    ///
-    /// The part is a level of rows as any other, `[{:title ["by " ?who]}]` or
-    /// `[]`; a record with no entry stands for none, and is taken apart by an
-    /// entry that may be missing.
-    fn held(&self, key: &Syntax, part: usize, body: &mut Body) -> Result<Syntax, Error> {
-        let level = &self.named[&part];
-        let of = self.subject(&level.under, body)?;
-        let held = body.fresh("held");
-        body.push(&self.fold(level, of, &held))?;
-        let none = Syntax::Tuple(vec![Syntax::Map(Vec::new())]);
-        let rows = body.or("rows", held, none)?;
-        let found = apply("option", vec![body.fresh("part")]);
-        body.push(&Premise::Constraint {
-            left: rows,
-            name: "=".into(),
-            right: Syntax::Tuple(vec![Syntax::Map(vec![(key.clone(), found.clone())])]),
-        })?;
-        Ok(found)
+    /// What the entry of a record holds where it may be left out: the
+    /// variable of what the one row of `part` is, and of none where there is no
+    /// row.
+    fn held(&mut self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
+        let part = self.gathered(part, Some(FIRST), body)?;
+        Ok(apply("option", vec![part]))
     }
 
     /// `event`, a handler's as a template writes it, with the variable of what
     /// each part of it that may be left out holds in its place.
-    fn event(&self, key: &Syntax, event: &Shape, body: &mut Body) -> Result<Syntax, Error> {
+    fn event(&mut self, event: &Shape, body: &mut Body) -> Result<Syntax, Error> {
         if let Some(Shape::Repeat(part)) = shape::optional(event) {
-            return self.held(&attribute(key), *part, body);
+            return self.held(*part, body);
         }
         Ok(match event {
             Shape::Record(entries) => Syntax::Map(
                 entries
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), self.event(key, value, body)?)))
+                    .map(|(key, value)| Ok((key.clone(), self.event(value, body)?)))
                     .collect::<Result<_, Error>>()?,
             ),
             other => shape::written(other),
@@ -584,7 +474,7 @@ impl Split<'_> {
 
     /// The value `shape` is, over what `body` binds, the rows in it read
     /// there.
-    fn value(&self, shape: &Shape, body: &mut Body) -> Result<Syntax, Error> {
+    fn value(&mut self, shape: &Shape, body: &mut Body) -> Result<Syntax, Error> {
         Ok(match shape {
             Shape::Literal(literal) => built(literal),
             Shape::Hole(name) => Syntax::Variable(name.clone()),
@@ -594,7 +484,7 @@ impl Split<'_> {
                 for (key, value) in entries {
                     held.push(match (key, value) {
                         (Syntax::Reference(name), _) if name.starts_with("on/") => {
-                            let event = self.event(key, value, body)?;
+                            let event = self.event(value, body)?;
                             match shape::optional(value) {
                                 // The handler as a whole: the form, or none.
                                 Some(Shape::Repeat(_)) => (attribute(key), event),
@@ -609,7 +499,7 @@ impl Split<'_> {
                             (key.clone(), apply(QUASIQUOTE, vec![send]))
                         }
                         _ if let Some(Shape::Repeat(part)) = shape::optional(value) => {
-                            (key.clone(), self.held(key, *part, body)?)
+                            (key.clone(), self.held(*part, body)?)
                         }
                         _ => (key.clone(), self.value(value, body)?),
                     });
@@ -727,30 +617,22 @@ fn names_of(shaped: &Shaped, parts: &[usize]) -> BTreeSet<String> {
     found
 }
 
-/// The variables `premises` bind by reading a fact.
+/// The variables `premises` bind by reading a fact. One that may find none
+/// holds of whatever it is asked of, so it says of nothing which that is.
 fn bound(premises: &[Syntax]) -> BTreeSet<String> {
     premises
         .iter()
-        .filter(|premise| shape::read_parts(premise).is_some())
+        .filter(|premise| shape::read_parts(premise).is_some_and(|(_, _, term)| finds(term)))
         .flat_map(shape::names)
         .collect()
 }
 
-/// Whether the read `premise` is more than one premise to the engine: it
-/// takes a value apart, or an entry by a key a variable gives.
-fn several(premise: &Syntax) -> bool {
-    fn apart(term: &Syntax) -> bool {
-        match term {
-            Syntax::Map(_) | Syntax::Tuple(_) => true,
-            Syntax::Application(_, operand) => {
-                phase::is_data(term)
-                    || operand.items.iter().any(apart)
-                    || matches!(operand.terms.get("key"), Some(Syntax::Variable(_)))
-            }
-            _ => false,
-        }
-    }
-    shape::read_parts(premise).is_some_and(|(_, _, term)| apart(term))
+/// Whether a read whose term is `term` holds only where it finds a fact.
+fn finds(term: &Syntax) -> bool {
+    let Syntax::Application(_, operand) = term else {
+        return true;
+    };
+    !shape::is_option(term) && operand.items.iter().all(finds)
 }
 
 /// Whether every value `shaped` comes to is known to be the record `said`, a
@@ -790,12 +672,7 @@ pub(crate) fn fits(shaped: &Shaped, said: &Syntax) -> bool {
                 let (Ok(kind), true) = (kind_of(&field.kind), field.optional || !missing) else {
                     return false;
                 };
-                // The engine's rule calls its subject `this`, and any other
-                // variable as an author writes it.
-                let named = match *variable == shaped.entity {
-                    true => "this".to_string(),
-                    false => format!("?{variable}"),
-                };
+                let named = format!("?{variable}");
                 any || inferred
                     .as_ref()
                     .and_then(|inferred| inferred.get(&named))

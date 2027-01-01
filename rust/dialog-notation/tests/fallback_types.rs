@@ -171,10 +171,11 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
 /// count written where a case or a text is held is refused as a natural.
 #[dialog_common::test]
 fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
-    let premises = "(?t :c/text _) (?t :out/any* (count ?v))";
+    let premises = "(?t :c/text _) (?t :out/any* ?each) (?v = (count ?each))";
     let error = refused(&format!("(rule (deduce (?t :out/v* ?v)) {premises})"))?;
     assert!(
-        matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.bound == "natural"),
+        matches!(&error, Some(Error::Mistyped(mistyped))
+            if mistyped.bound == "natural" && mistyped.declared.starts_with('[')),
         "{error:?}"
     );
     let claim = "(concept :out/text :the xyz.out/text :as text)";
@@ -186,6 +187,40 @@ fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
         "{error:?}"
     );
     assert!(refused(&format!("(rule (deduce (?t :out/n* ?v)) {premises})"))?.is_none());
+    // A count another premise reads is held to it too, and one in the head.
+    for rule in [
+        format!("(rule (deduce (?t :out/text* ?v)) {premises} (?v > 1))"),
+        "(rule (deduce (?t :out/text* (count ?each))) (?t :c/text _) (?t :out/any* ?each))".into(),
+    ] {
+        let error = refused(&format!("{claim} {rule}"))?;
+        assert!(
+            matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
+            "{rule}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A set is no value of a concept that takes one of its members.
+#[dialog_common::test]
+fn it_refuses_a_set_where_a_concept_takes_a_member() -> Result<()> {
+    let premises = "(?t :c/text _) (?t :out/any* ?each)";
+    for (kind, takes) in [("integer", false), ("text", false), ("any", true)] {
+        let claim = format!("(concept :out/kept :the xyz.out/kept :as {kind})");
+        for rule in [
+            format!("(rule (deduce (?t :out/kept (distinct ?each))) {premises})"),
+            format!("(rule (deduce (?t :out/kept ?s)) {premises} (?s = (distinct ?each)))"),
+        ] {
+            let error = refused(&format!("{claim} {rule}"))?;
+            match takes {
+                true => assert!(error.is_none(), "{rule}: {error:?}"),
+                false => assert!(
+                    matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.declared == kind),
+                    "{kind}, {rule}: {error:?}"
+                ),
+            }
+        }
+    }
     Ok(())
 }
 

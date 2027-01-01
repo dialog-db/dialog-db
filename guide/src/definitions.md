@@ -251,6 +251,19 @@ The record is one value of one relation. A reader that wants only the name takes
 
 If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
 
+A rule can gather what it finds into one value. `(count ?item)` in a head is how many there are, `(distinct ?item)` the set of them, and `[... {?at ?name}]` a tuple of the names, in the order of `?at`:
+
+```clj
+; The things to get at a shop, the oldest first.
+(rule (deduce (?shop :grocery/names [... {?at ?name}]))
+  (?shop :shop/name _)
+  (?item :grocery/shop ?shop)
+  (?item :grocery/name ?name)
+  (?item :grocery/added ?at))
+```
+
+The gathering is done for each `?shop`, as the head has no other variable. What leads only to the thing counted may be missing, and everything else has to hold. So a shop with nothing left has a `count` of `0`, a `distinct` of `#{}` and an empty tuple, and another condition has to say which shops are meant, `(?shop :shop/name _)`. A rule without one is refused, with the condition to add. `(max ?x)` and `(min ?x)` find no greatest or least of nothing, and conclude nothing then. A condition that needs the result names it, `(?n = (count ?item))`, and `?n` is then a variable like any other: `(?n > 3)`. `(?last = (max ?at))` works the same way. The time orders the names and is not in the tuple. Two names added at one time are both there, and a name added at two times is there twice. The rule is kept as one, whatever it gathers: you list it, change it and uninstall it by its one name.
+
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:
 
 ```clj

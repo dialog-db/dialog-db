@@ -970,10 +970,9 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member"
-        | "collection-concatenate"
-        | "collection-firsts"
-        | "collection-whole" => Some(Bound::Typed(Type::Any)),
+        "collection-member" | "collection-concatenate" | "collection-whole" => {
+            Some(Bound::Typed(Type::Any))
+        }
         _ => None,
     }
 }
@@ -2728,8 +2727,8 @@ pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
 
 /// What each variable among `premises` holds ([`Bound`]): a fact's
 /// value or a record's member by the claim it fits in `relations`, also
-/// where the read elects it, `(?p :board/num* (max ?n))`; what a fold in
-/// a read's term makes, `(count ?n)` a natural and `(distinct ?s)` a set;
+/// where a select's first fact elects it, `(?p :board/num* (max ?n))`; what an
+/// `=` to a gather makes, `(count ?n)` a natural and `(distinct ?s)` a set;
 /// and, for each variable none of these binds, what else does: an `=`
 /// to a value written out, of any kind, `(?n = :foo)`, an `=` to another
 /// variable bound, `(?n = ?m)`, and a formula of Dialog-DB's, whose
@@ -3888,16 +3887,31 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// into the event of [`EVENT_READS`]. Anything else under an `on…`
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.
-fn events(markup: &Syntax) -> Result<Syntax, Error> {
+pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
+    // The row a spread holds, `(distinct ROW)` and `{?at ROW}`.
+    let row = |held: &Syntax| match held {
+        Syntax::Map(entries) => {
+            let entries = entries.iter();
+            let each = entries.map(|(key, row)| Ok((key.clone(), events(row)?)));
+            each.collect::<Result<_, Error>>().map(Syntax::Map)
+        }
+        _ if let Some(row) = super::wrapped(held, "distinct") => {
+            Ok(super::apply("distinct", vec![events(row)?]))
+        }
+        _ => events(held),
+    };
     match markup {
         _ if let Some(held) = super::option(markup) => {
             Ok(super::apply("option", vec![events(held)?]))
+        }
+        _ if let Some(rows) = crate::pattern::rest_of(markup) => {
+            Ok(crate::pattern::rest(row(rows)?))
         }
         Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
                 Parameters {
-                    items: operand.items.iter().map(events).collect::<Result<_, _>>()?,
+                    items: operand.items.iter().map(row).collect::<Result<_, _>>()?,
                     terms: operand.terms.clone(),
                 },
             ))

@@ -326,8 +326,8 @@ async fn draws_a_stored_drawing<E: Writer>(space: Space<'_, E>) -> Result<()> {
         [:mask {:id "m" :maskUnits "userSpaceOnUse" :maskContentUnits "userSpaceOnUse"}]
         [:path {:d "M0 0h9" :pathLength 9}]
         [:text {:textLength 9 :lengthAdjust "spacing"} "a"]]"#;
-    // A stored map has no order: the attributes come by their name.
-    let drawn = r#"<li><svg preserveAspectRatio="none" viewBox="0 0 9 9"><linearGradient gradientTransform="rotate(9)" gradientUnits="userSpaceOnUse" id="g" spreadMethod="pad"></linearGradient><clipPath clipPathUnits="userSpaceOnUse" id="c"></clipPath><mask id="m" maskContentUnits="userSpaceOnUse" maskUnits="userSpaceOnUse"></mask><path d="M0 0h9" pathLength="9"></path><text lengthAdjust="spacing" textLength="9">a</text></svg></li>"#;
+    // A stored map has no order: the attributes come as the record holds them.
+    let drawn = r#"<li><svg preserveAspectRatio="none" viewBox="0 0 9 9"><linearGradient gradientTransform="rotate(9)" gradientUnits="userSpaceOnUse" spreadMethod="pad" id="g"></linearGradient><clipPath clipPathUnits="userSpaceOnUse" id="c"></clipPath><mask maskContentUnits="userSpaceOnUse" maskUnits="userSpaceOnUse" id="m"></mask><path pathLength="9" d="M0 0h9"></path><text lengthAdjust="spacing" textLength="9">a</text></svg></li>"#;
     let view = |shown: &str| format!("(view/html (?t :task/page [:li {shown}]) (?t :task/name _))");
     space.submit(&view(svg)).await?;
     assert_eq!(space.page().await?, drawn);

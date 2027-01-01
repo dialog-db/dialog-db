@@ -260,15 +260,15 @@ const WHOLE: &[Case] = &[
         &[
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o)) (?t :c/k :red)}})",
-                &["(?t :c/other* ?o)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)"],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o)) (?t :c/k ?k)}})",
-                &["(?t :c/other* ?o)", "(?k = :red)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(?k = :red)"],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o)) (?t :c/k ?k)}})",
-                &["(?t :c/other* ?o)", "(:red = ?k)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(:red = ?k)"],
             ),
         ],
     ),
@@ -484,19 +484,34 @@ const WHOLE: &[Case] = &[
         &[
             (
                 "(rule (deduce (?t :out/v* (count ?s))) %)",
-                &["(?t :c/k :tui)", "(?t :c/other* ?s)"],
+                &["(?t :c/other* _)", "(?t :c/k :tui)", "(?t :c/other* ?s)"],
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?s))) %)",
-                &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(?k = :tui)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/k ?k)",
+                    "(?t :c/other* ?s)",
+                    "(?k = :tui)",
+                ],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?s))}})",
-                &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/k ?k)",
+                    "(?t :c/other* ?s)",
+                    "(:tui = ?k)",
+                ],
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?s))) %)",
-                &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/k ?k)",
+                    "(?t :c/other* ?s)",
+                    "(:tui = ?k)",
+                ],
             ),
         ],
     ),
@@ -505,19 +520,24 @@ const WHOLE: &[Case] = &[
         &[
             (
                 "(rule (deduce (?t :out/v* (count ?o))) %)",
-                &["(?t :c/other* ?o)", "(?o = \"a\")"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(?o = \"a\")"],
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?o))) %)",
-                &["(?t :c/other* ?o)", "(\"a\" = ?o)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(\"a\" = ?o)"],
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?p))) %)",
-                &["(?t :c/other* ?o)", "(\"a\" = ?o)", "(?o = ?p)"],
+                &[
+                    "(?t :c/other* _)",
+                    "(?t :c/other* ?o)",
+                    "(\"a\" = ?o)",
+                    "(?o = ?p)",
+                ],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o))}})",
-                &["(?t :c/other* ?o)", "(\"a\" = ?o)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(\"a\" = ?o)"],
             ),
         ],
     ),
@@ -526,15 +546,15 @@ const WHOLE: &[Case] = &[
         &[
             (
                 "(rule (deduce (?t :out/v* (count ?o) :in :session)) %)",
-                &["(?t :c/other* ?o)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)"],
             ),
             (
                 "(rule (deduce (?t :out/v* (count ?o) :in ?l)) %)",
-                &["(?t :c/other* ?o)", "(?l = :session)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(?l = :session)"],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o) :in ?l)}})",
-                &["(?t :c/other* ?o)", "(:session = ?l)"],
+                &["(?t :c/other* _)", "(?t :c/other* ?o)", "(:session = ?l)"],
             ),
         ],
     ),

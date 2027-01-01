@@ -95,6 +95,9 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
 /// its templates write ([`misnamed`]).
 pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     let relations = claimed_by(claims);
+    if let Some(error) = phase::fold::misspelled(rule) {
+        return Err(error);
+    }
     match misnamed(rule, &relations) {
         Some(error) => Err(error),
         None => stored_by(rule, claims, &relations),
@@ -228,7 +231,7 @@ pub(super) fn stored_by(
     claims: &[Syntax],
     relations: &Relations,
 ) -> Result<SyntaxRule, Error> {
-    let rule = &one_spelling(rule)?;
+    let rule = &one_spelling(&phase::fold::as_stored(rule)?)?;
     let read = lower::read(rule, &phase::Words::new())?;
     let read = by_author(read, relations);
     let stored = defined(&read, &attributes(claims)).map_err(|error| match error {

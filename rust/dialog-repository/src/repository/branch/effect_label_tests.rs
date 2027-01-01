@@ -12,6 +12,7 @@ use dialog_corpus::{Changes, Entity, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::source::maps_at;
 use dialog_query::{InductiveRule, TypeError};
 use futures_util::TryStreamExt as _;
 use serde_json::json;
@@ -205,7 +206,9 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         .await?;
     for the in ["dialog.rule/trigger", "dialog.rule/source"] {
         assert!(
-            values(&branch, session, the, &rule).await?.is_empty(),
+            values(&branch, session, the, &said_at(the, &rule))
+                .await?
+                .is_empty(),
             "{the}"
         );
     }
@@ -275,7 +278,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             "dialog.rule/name",
             "dialog.meta/name",
         ] {
-            let left = values(&branch, session, the, from).await?;
+            let left = values(&branch, session, the, &said_at(the, from)).await?;
             assert!(left.is_empty(), "{the} of {from}: {left:?}");
         }
     }
@@ -337,6 +340,14 @@ fn said(the: &str, by: &str) -> Value {
     }
 }
 
+/// The entity `the` is said of `rule` on: its source maps are kept apart.
+fn said_at(the: &str, rule: &Entity) -> Entity {
+    match the {
+        "dialog.source/names" => maps_at(rule),
+        _ => rule.clone(),
+    }
+}
+
 /// All that is said of a rule goes with it to the entity it has now, and a fact
 /// that names the rule names that one. Two rules stored under one entity each
 /// take what was said of it, and a fact that names it, which says neither, is
@@ -356,7 +367,7 @@ async fn said_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     let mut changes = Changes::new();
     let mut record = |the: &str, of: &Entity, is: Value| -> Result<()> {
         let many = dialog_corpus::Cardinality::Many;
-        changes.record(the.parse()?, of.clone(), is, many);
+        changes.record(the.parse()?, said_at(the, of), is, many);
         Ok(())
     };
     let source = "dialog.rule/source";
@@ -383,14 +394,18 @@ async fn said_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     };
     for the in SAID {
         for from in [&one, &two] {
-            assert_eq!(values(&branch, session, the, from).await?, vec![], "{the}");
+            assert_eq!(
+                values(&branch, session, the, &said_at(the, from)).await?,
+                vec![],
+                "{the}"
+            );
         }
         for (rule, by) in [
             (flip.this(), &["one", "two"][..]),
             (plain.this(), &["two"]),
             (stays.this(), &["stays"]),
         ] {
-            let held = sorted(values(&branch, session, the, &rule).await?);
+            let held = sorted(values(&branch, session, the, &said_at(the, &rule)).await?);
             let by = sorted(by.iter().map(|by| said(the, by)).collect());
             assert_eq!(held, by, "{the} of {rule}");
         }

@@ -29,7 +29,7 @@ const LIBRARY: &str = r#"
     (concept :page/tags :the app.page/tags :as natural)
     (concept :page/name :the app.page/name :as {:page entity :title text})
     (rule (deduce (?p :page/loud ?t)) (?p :page/title ?t))
-    (rule (deduce (?p :page/tags (count ?t))) (?p :page/tag ?t))
+    (rule (deduce (?p :page/tags (count ?t))) (?p :page/tag _) (?p :page/tag ?t))
     (induce {:when #{(?p :page/title ?t) (unless (?p :page/seen ?t))}
              :assert #{(?p :page/seen ?t)}})
     (induce {:when #{(:page/name! {:page ?p :title ?t}) (unless (?p :page/title _))}

@@ -61,6 +61,8 @@ pub(crate) mod asked;
 pub(crate) mod html;
 #[cfg(feature = "repository")]
 pub(crate) mod stored;
+#[cfg(feature = "repository")]
+pub(crate) mod ungathered;
 
 use dialog_corpus::{Composite, Value};
 use dialog_query::error::EvaluationError;

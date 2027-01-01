@@ -425,7 +425,7 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
                                      :assert #{(?i :grocery/count ?c)}})",
     )?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a count of rows")),
+        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("say what is counted, `(?l :list/item* ?t) (?n = (count ?t))`")),
         "{refused:?}"
     );
     let refused =

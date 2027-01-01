@@ -572,6 +572,12 @@ fn written_misfits(
     for (members, retracted) in [(&core.assert, false), (&core.retract, true)] {
         for member in members {
             let one = claimed_writes(std::slice::from_ref(member), relations);
+            // Only a deduction gathers. What else does is refused for that, and
+            // no concept is a cure for it.
+            let gathers = |write: &ClaimedWrite| !gathered(&write.value, write.claim).is_empty();
+            if core.kind != Kind::Deduce && one.iter().any(gathers) {
+                continue;
+            }
             let misfit = match retracted {
                 // What is retracted is typed by no guard, so it is judged as
                 // written.
@@ -1562,6 +1568,9 @@ fn mistyped(
         if let Some(error) = mispicked(&write, value, claim, &types).filter(refuses) {
             return Some((member.written(&[]), error));
         }
+        if let Some(error) = misgathered(&write, value, claim).filter(refuses) {
+            return Some((member.written(&[]), error));
+        }
         let mut found = Vec::new();
         typed_parts(value, &claim.value, &mut found);
         for (written, declared) in found {
@@ -1641,6 +1650,50 @@ fn mispicked(
         };
         misfit.never().then(|| Error::Mistyped(Box::new(misfit)))
     })
+}
+
+/// The refusal of `write`, whose value counts or gathers a set, `(count ?v)` or
+/// `(distinct ?v)`, where its claim takes no number or no set: every one is
+/// dropped, so the rule would conclude nothing.
+fn misgathered(write: &str, value: &Syntax, claim: &Claim) -> Option<Error> {
+    let mut gathered = gathered(value, claim).into_iter();
+    gathered.find_map(|(written, word, declared)| {
+        let (bound, given) = match word {
+            "count" => (
+                "natural",
+                "a count is a `natural`; declare the concept `natural`",
+            ),
+            "distinct" => ("a set", "it is a set; declare the concept `any`"),
+            _ => return None,
+        };
+        let holds = match &declared {
+            Type::Word(kind) => word == "count" && super::claim::number(kind),
+            _ => false,
+        };
+        let misfit = || crate::Mistyped {
+            write: write.to_string(),
+            variable: written.to_string(),
+            declared: declared.form().to_string(),
+            bound: bound.to_string(),
+            folds: false,
+            whole: None,
+            given: Some(given.to_string()),
+        };
+        (!holds).then(|| Error::Mistyped(Box::new(misfit())))
+    })
+}
+
+/// What `value` gathers, `(count ?v)`, with the word that says how and the type
+/// `claim` gives it.
+fn gathered<'a>(value: &'a Syntax, claim: &'a Claim) -> Vec<(&'a Syntax, &'static str, Type)> {
+    let mut found = Vec::new();
+    typed_parts(value, &claim.value, &mut found);
+    let each = found.into_iter().filter_map(|(written, declared)| {
+        let gather = crate::view::shape::spread::Gather::written(written)?;
+        let word = crate::view::shape::spread::Gather::of(&gather)?.word();
+        Some((written, word, declared))
+    });
+    each.collect()
 }
 
 /// The claim the fact `premise` fits, where it fits one.
@@ -4187,10 +4240,9 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
         source if crate::compile::cells(source).is_some() => Ok(()),
         "count" => Err(Error::Unsupported(format!(
-            "{tree} counts the rows its premises match: a count of rows is a read's term, \
-             `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
-             rule's head, `(rule (deduce (?l :list/size {{:n (count ?t)}})) (?l :list/item* ?t))`, \
-             grouped by the rest of its record"
+            "{tree} counts the rows its premises match: say what is counted, `(?l :list/item* ?t) \
+             (?n = (count ?t))`, or count it in a rule's head, `(rule (deduce (?l :list/size \
+             (count ?t))) (?l :list/item* ?t))`"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
             "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \
@@ -6057,7 +6109,13 @@ fn meet_values(a: u8, b: u8) -> Option<u8> {
 
 /// `premise` with a `_` where its author wrote one: what a select asks for
 /// first has its blanks named, so that a row can say what they are.
+///
+/// The read of what a gather gives is `(?n = (max …))`, whose relation no
+/// author names.
 fn blanks(premise: &Syntax) -> Syntax {
+    if let Some(gather) = super::fold::told_of(premise) {
+        return gather;
+    }
     let mut names = Vec::new();
     premise.variables(&mut names);
     let named = names

@@ -9,11 +9,18 @@
 //! definition ::= (deduce {:when set :assert set :names names?})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
 //! member     ::= premise | (unless premise) | (unless #{fact fact …})
-//! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
+//! premise    ::= fact | gathered | collected | formula | constraint | (type term)
+//!             |  (node term)
 //! fact       ::= (layer pick {:the relation :of term :is shape :deduced term? :among listed?})
 //! listed     ::= [constant ...]              of a read, under claim-max or claim-min
 //! gathered   ::= (layer pick {:the relation :of term :is (count ?0)})
 //!             |  (layer pick {:the relation :of term :is (distinct ?0)})
+//! collected  ::= ({:of shape :per [?0 ...] :when set} dialog/count ?1)
+//!                                            and distinct, max, min
+//!             |  ({:of shape :per [?0 ...] :order [?2 ...] :when set} dialog/list ?1)
+//!             |  ({:of shape :per [?0 ...] :order [?2 ...] :when set}
+//!                 dialog/list ?1)
+//!             |  ({:of shape :per [?0 ...] :order [?2 ...] :when set} dialog/first ?1)
 //! write      ::= (layer pick {:the relation :of term :is shape :among listed?})
 //!                                            :among in an `induce` alone
 //!             |  (layer pick {:the relation :of term :is fold})    under :assert
@@ -76,6 +83,22 @@
 //! A map there may have one entry whose key is a variable, `{?0 ?1}`: an entry
 //! of any key. After `...` it is every entry not named, each such a one.
 //!
+//! # A gather is a query of its own
+//!
+//! `({:of ?0 :per [?1] :order [?2] :when #{…}} dialog/list ?3)` answers its own
+//! `:when` and gives one result for each value of `:of`: the list of what `:is`
+//! comes to, in the order of `:order`. The rule takes the result for its own
+//! `?1`, and an empty one where there is none: no items, no members, a count of
+//! `0`. A list holds each pair of a place and an item once: an item at two
+//! places stands twice, and two at one place both stand, in the order of what
+//! they are. `dialog/first` gives the first item alone, and may give none.
+//! `dialog/max` and `dialog/min` give the greatest and the least of what `:of`
+//! comes to, and the rule finds nothing where there is none.
+//!
+//! Only a variable of `:of` is the rule's own. Another that a gather and the
+//! rule both name is said by a premise of each, and is one name so that a
+//! reader sees the premise is the same.
+//!
 //! A premise `(keyword ?0)` asks what kind of node of a form a part is, as it
 //! is written, and says nothing of a value: it stands in a rule about syntax.
 //!
@@ -129,8 +152,10 @@ use std::slice::{from_mut, from_ref};
 
 mod built;
 mod canonical;
+mod collected;
 mod divided;
 mod error;
+mod fused;
 mod given;
 mod known;
 mod lower;
@@ -255,6 +280,8 @@ pub enum Premise {
     Typed(Term),
     /// A read of every value at once, `(distinct ?0)` or `(count ?0)`.
     Gathered(Gathered),
+    /// What the matches of premises of its own come to, as one value.
+    Collected(Box<Collected>),
     /// `(keyword ?0)`: the term is a node of a form, of a kind.
     Node {
         /// Which kind.
@@ -301,6 +328,43 @@ pub struct Gathered {
     /// `:is`: what they are gathered into, a [`Fold::Count`] or a
     /// [`Fold::Distinct`].
     pub is: Fold,
+}
+
+/// `({:of … :per … :order … :when …} dialog/list ?0)`: one value of all the
+/// matches of `:when` that agree on `:per`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Collected {
+    /// `:of`: what each match comes to.
+    pub of: Shape,
+    /// `:per`: what the matches of one result agree on, each a variable.
+    pub per: Vec<Term>,
+    /// `:order`: what a list is in the order of, each a variable. Left out of a
+    /// count and of a set.
+    pub order: Vec<Term>,
+    /// `:when`: its own premises.
+    pub when: Vec<Member>,
+    /// What the matches come to.
+    pub into: Collection,
+    /// The variable that is the result.
+    pub gives: Term,
+}
+
+/// What a [`Collected`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collection {
+    /// `dialog/count`: how many there are.
+    Count,
+    /// `dialog/distinct`: the set of them.
+    Distinct,
+    /// `dialog/list`: each, in an order.
+    List,
+    /// `dialog/first`: the one that stands first in that order, or nothing.
+    First,
+    /// `dialog/max`: the greatest of them. The rule finds nothing where there
+    /// is none.
+    Max,
+    /// `dialog/min`: the least of them, as [`Max`](Self::Max).
+    Min,
 }
 
 /// `(layer pick {:the … :of … :is …})`: a fact a rule concludes, asserts or

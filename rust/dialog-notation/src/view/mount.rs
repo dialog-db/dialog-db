@@ -68,18 +68,7 @@ impl RowKey {
         for (field, value) in values {
             match &value {
                 None => bytes.push(0),
-                Some(value) => {
-                    // Each byte of the value escaped and the value
-                    // terminated, so keys order as their values do.
-                    bytes.push(1);
-                    for byte in value.identity_key() {
-                        bytes.push(byte);
-                        if byte == 0 {
-                            bytes.push(0xFF);
-                        }
-                    }
-                    bytes.extend_from_slice(&[0, 0]);
-                }
+                Some(value) => place(value, &mut bytes),
             }
             held.push((field.to_string(), value));
         }
@@ -124,6 +113,30 @@ impl Hash for RowKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.bytes.hash(state);
     }
+}
+
+/// Write where `value` stands among others to `bytes`, which order as the
+/// values do: each byte of a value escaped and the value ended, and a tuple by
+/// its parts, the first first, as the engine places the items of a list.
+fn place(value: &Value, bytes: &mut Vec<u8>) {
+    if let Value::Composite(parts) = value
+        && parts.is_tuple()
+    {
+        bytes.push(2);
+        for part in parts.items() {
+            place(&part, bytes);
+        }
+        bytes.push(0);
+        return;
+    }
+    bytes.push(1);
+    for byte in value.identity_key() {
+        bytes.push(byte);
+        if byte == 0 {
+            bytes.push(0xFF);
+        }
+    }
+    bytes.extend_from_slice(&[0, 0]);
 }
 
 /// Where a chain hangs. Its rows' first `shared` keys are the key path
@@ -341,13 +354,41 @@ pub enum MountError {
     Duplicate(Path),
 }
 
-/// A row's place: the repeat it is of, a level of a chain, and its key.
+/// A row's place: the repeat it is of, a level of a chain, and what it is. That
+/// is its key, but for what it only stands in the order of; a row told apart by
+/// its order alone, an entry of a keyed collection, is what the entry holds. So
+/// a member a spread shows at another key is the row it was.
 type Place = (usize, usize, RowKey);
 
-/// The place of the row at `path`.
-fn place_of(path: &[Step]) -> Option<Place> {
-    path.last()
-        .map(|step| (step.chain, path.len(), step.key.clone()))
+/// The place of the row at `path`, of `chains`, holding `holes`.
+fn place_of(chains: &[Chain], path: &[Step], holes: &Holes) -> Option<Place> {
+    let step = path.last()?;
+    let key = &step.key;
+    let order = chains.get(step.chain)?.order.get(path.len() - 1);
+    let place = |key| Some((step.chain, path.len(), key));
+    let Some(order) = order.filter(|order| key.values().iter().any(|(of, _)| order.contains(of)))
+    else {
+        return place(key.clone());
+    };
+    let told = |values: &mut dyn Iterator<Item = (&String, &Option<Value>)>| -> Vec<_> {
+        let told = values.filter(|(of, _)| !order.contains(of));
+        told.map(|(of, is)| (of.clone(), is.clone())).collect()
+    };
+    let mut is = told(&mut key.values().iter().map(|(of, is)| (of, is)));
+    if is.is_empty() {
+        is = told(&mut holes.iter());
+        // What it shows of an entity may change as it moves.
+        let entity = |is: &Option<Value>| matches!(is, Some(Value::Entity(_)));
+        if is.iter().any(|(_, held)| entity(held)) {
+            is.retain(|(_, held)| entity(held));
+        }
+    }
+    match is.is_empty() {
+        true => place(key.clone()),
+        false => place(RowKey::new(
+            is.iter().map(|(of, is)| (of.as_str(), is.clone())),
+        )),
+    }
 }
 
 /// The rows a receiver holds, and the generation it holds each chain at.
@@ -902,7 +943,7 @@ impl Mount {
                 .collect();
             for held in under {
                 if let Some(holes) = self.rows.remove(&held) {
-                    self.unplace(&held);
+                    self.unplace(&held, &holes);
                     self.orders.remove(&held);
                     gone.insert(held, holes);
                 }
@@ -910,12 +951,17 @@ impl Mount {
         }
         for (path, holes) in &asserted {
             self.rows.insert(path.clone(), holes.clone());
-            self.place(path);
+            self.place(path, holes);
         }
         for (path, holes) in &sets {
-            if let Some(held) = self.rows.get_mut(path) {
-                held.extend(holes.clone());
-            }
+            let Some(held) = self.rows.get_mut(path) else {
+                continue;
+            };
+            let was = held.clone();
+            held.extend(holes.clone());
+            let now = held.clone();
+            self.unplace(path, &was);
+            self.place(path, &now);
         }
         // Each row's order, where its level is ordered. A row held before
         // the frame whose order a set changed moves, and stays the row it
@@ -955,21 +1001,25 @@ impl Mount {
         // looked at.
         let mut left: HashMap<Place, Vec<&Path>> = HashMap::new();
         for from in &retracted {
-            if let Some(place) = place_of(from) {
+            if let Some(place) = gone
+                .get(from)
+                .and_then(|was| place_of(&self.chains, from, was))
+            {
                 left.entry(place).or_default().push(from);
             }
         }
         let mut arrived: HashMap<Place, usize> = HashMap::new();
         if !left.is_empty() {
-            for to in asserted.keys() {
-                if let Some(place) = place_of(to).filter(|place| left.contains_key(place)) {
+            for (to, holes) in &asserted {
+                let place = place_of(&self.chains, to, holes);
+                if let Some(place) = place.filter(|place| left.contains_key(place)) {
                     *arrived.entry(place).or_default() += 1;
                 }
             }
         }
         let mut moves: BTreeMap<Path, Path> = BTreeMap::new();
-        for to in asserted.keys() {
-            let Some(place) = place_of(to) else {
+        for (to, holes) in &asserted {
+            let Some(place) = place_of(&self.chains, to, holes) else {
                 continue;
             };
             let Some(from) = left.get(&place) else {
@@ -1212,15 +1262,15 @@ impl Mount {
     }
 
     /// Count a row held at its place.
-    fn place(&mut self, path: &[Step]) {
-        if let Some(place) = place_of(path) {
+    fn place(&mut self, path: &[Step], holes: &Holes) {
+        if let Some(place) = place_of(&self.chains, path, holes) {
             *self.standing.entry(place).or_default() += 1;
         }
     }
 
     /// Count a row no longer held at its place.
-    fn unplace(&mut self, path: &[Step]) {
-        if let Some(place) = place_of(path)
+    fn unplace(&mut self, path: &[Step], holes: &Holes) {
+        if let Some(place) = place_of(&self.chains, path, holes)
             && let Some(count) = self.standing.get_mut(&place)
         {
             *count -= 1;

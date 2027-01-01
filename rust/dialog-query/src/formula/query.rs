@@ -199,7 +199,6 @@ define_formulas! {
 
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
     "collection/concatenate"  => CollectionConcatenate(super::collection::Concatenate, super::collection::ConcatenateQuery),
-    "collection/firsts"       => CollectionFirsts(super::collection::Firsts, super::collection::FirstsQuery),
     "collection/whole"        => CollectionWhole(super::collection::Whole, super::collection::WholeQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),

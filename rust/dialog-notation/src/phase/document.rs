@@ -988,6 +988,48 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
+/// The first `(?xs = (list ?x))` of the rule `tree`, or with a set of more
+/// than a variable's values, refused: what is on the right of `=` is of the one match the condition is
+/// asked of, and these are of many.
+fn equals_many(tree: &Syntax) -> Option<Refusal> {
+    use crate::primitive::{DISTINCT, LIST, list_in_place};
+    let mut open = vec![(Path::new(), tree)];
+    while let Some((path, node)) = open.pop() {
+        if super::fold::names_a_gather(node).is_some() {
+            continue;
+        }
+        if let Some((left, "=", right)) = super::formula_parts(node) {
+            let why = [left, right].into_iter().find_map(|side| {
+                let word = side.applies()?;
+                match word {
+                    LIST => Some(list_in_place(side)),
+                    DISTINCT => Some(format!(
+                        "{side} is not worked out beside `=`: write it where its value stands in \
+                         the rule's head"
+                    )),
+                    _ => None,
+                }
+            });
+            if let Some(why) = why {
+                return Some((path, Error::Refused(why)));
+            }
+        }
+        if matches!(
+            node.applies(),
+            Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE)
+        ) {
+            continue;
+        }
+        let parts = super::expand::children(node).into_iter().rev();
+        open.extend(parts.map(|(step, part)| {
+            let mut path = path.clone();
+            path.push(step);
+            (path, part)
+        }));
+    }
+    None
+}
+
 /// The first `(quote)` of `tree` with nothing in it, outside what is quoted,
 /// refused: a quote holds one form. The driver of rules about syntax writes
 /// one in the rules it lowers to, for the name a set keeps its members
@@ -1181,7 +1223,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
         } else if !words.is_lowered()
-            && let Some(refusal) = quotes_nothing(tree)
+            && let Some(refusal) = quotes_nothing(tree).or_else(|| equals_many(tree))
         {
             trees[at] = Syntax::Blank;
             refused.push((at, refusal));

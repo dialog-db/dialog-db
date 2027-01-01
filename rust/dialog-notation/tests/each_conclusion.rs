@@ -249,7 +249,7 @@ async fn it_gathers_each_fact_by_itself() -> Result<()> {
         (assert (s:2 :s/item* i:3))
         (assert (i:1 :s/tag \"a\")) (assert (i:2 :s/tag \"b\")) (assert (i:3 :s/tag \"b\"))
         (assert (i:1 :s/size 3)) (assert (i:2 :s/size 5)) (assert (i:3 :s/size 4))";
-    const WHEN: &str = "(?s :s/item* ?i) (?i :s/tag ?t) (?i :s/size ?z)";
+    const WHEN: &str = "(?s :s/item* _) (?s :s/item* ?i) (?i :s/tag ?t) (?i :s/size ?z)";
     let facts = [
         ("tag*", "text", "?t"),
         ("big*", "natural", "?z"),
@@ -258,7 +258,7 @@ async fn it_gathers_each_fact_by_itself() -> Result<()> {
         ("max", "natural", "(max ?z)"),
         ("min", "natural", "(min ?z)"),
         ("set", "any", "(distinct ?t)"),
-        ("list", "any", "(list ?t :by ?z)"),
+        ("list", "any", "[... {?z ?t}]"),
         ("pick", "{:z natural :t text}", "{:z (max ?z) :t ?t}"),
     ];
     let concepts = |domain: &str| -> String {

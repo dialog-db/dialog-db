@@ -80,7 +80,7 @@ impl Kind {
                     Kind::Folding => writeln!(
                         text,
                         "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
-                         (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
+                         (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?each) (?n = (count ?each))
                            (?line = [:li ?n]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),

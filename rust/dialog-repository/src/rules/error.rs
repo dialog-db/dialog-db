@@ -42,7 +42,7 @@ use crate::repository::branch::transaction::Withdrawn;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, is_body, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
-use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
+use dialog_query::rule::source::{SourceMap, body_variables, mapped, maps_at, names_attr};
 use dialog_query::rule::statement::{index_attrs, on_entity, reads_entities};
 
 /// Why a rule a branch holds is not evaluated there.
@@ -1445,44 +1445,60 @@ fn refuse_definition(
     }
 }
 
-/// Refuse every source map a commit's writes `written` assert, bound for
-/// the primary or into a session or durable layer. A map is written only
-/// beside a rule whose head names a layer variable that is no layer
-/// ([`SourceMap`]), and every such rule bound there is refused by [`refuse_body`], which runs
-/// first and reads the map to say its refusal as written: so no commit
-/// that reaches this check installs a rule carrying a map there, and a
-/// map it asserts there is a write into what Dialog-DB keeps, a hand-made
-/// [`RuleFact`](dialog_query::rule::statement::RuleFact) or a batch
-/// recording one, refused as one
-/// ([`DialogCorpusError::ReservedRelation`]). A retraction of a map
-/// passes: a rule's retraction withdraws its own. A channel is passed
-/// over, as [`refuse_invalid_rules`] and [`refuse_reserved_shares`] pass
-/// it over: what is written into one is a dispatch, data for one tick
-/// that runs no rule, and a rule written into one carries the map its
-/// statement writes beside its body. A map a peer writes arrives past
-/// this check and is read as data (`dialog.source/invalid`).
+/// Refuse every source map a commit's writes `written` assert that describes no
+/// rule written beside it, bound for the primary or into a session or durable
+/// layer: one that does not decode, one of a rule whose body the commit does
+/// not write, and one naming a variable that body does not hold. A map is what
+/// Dialog-DB keeps of a rule ([`SourceMap`]), so any other is a hand-made
+/// [`RuleFact`](dialog_query::rule::statement::RuleFact) or a batch recording
+/// one ([`DialogCorpusError::ReservedRelation`]). A retraction of a map
+/// passes: a rule's retraction withdraws its own. A channel is passed over, as
+/// [`refuse_invalid_rules`] and [`refuse_reserved_shares`] pass it over: what is
+/// written into one is a dispatch, data for one tick that runs no rule, and a
+/// rule written into one carries the map its statement writes beside its body. A
+/// map a peer writes arrives past this check and is read as data
+/// (`dialog.source/invalid`).
 fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
     let names = names_attr();
-    let refuse = |of: &Entity| {
-        Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
-            format!("{names} of {of}, which no rule a commit installs carries"),
-        )))
+    let judge = |of: &Entity, map: &Value, bodies: Vec<Value>| {
+        let mut bodies = bodies.iter().filter_map(body_variables);
+        let reads = SourceMap::decode(map)
+            .is_ok_and(|map| bodies.any(|variables| map.check(&variables).is_ok()));
+        match reads {
+            true => Ok(()),
+            false => Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!("{names} of {of}, which describes no rule written beside it"),
+            ))),
+        }
     };
-    if written.holds_attribute(&names)
-        && let Some(fact) = written
-            .scan(&Selector::new().the(names.clone()))
-            .into_iter()
-            .next()
-    {
-        return refuse(&fact.of);
+    if written.holds_attribute(&names) {
+        for map in written.scan(&Selector::new().the(names.clone())) {
+            let bodies = mapped(&map.of).map(|rule| {
+                let bodies = Selector::new().the(source_attr()).of(rule);
+                written.scan(&bodies).into_iter().map(|fact| fact.is)
+            });
+            let bodies = bodies.into_iter().flatten().collect();
+            judge(&map.of, &map.is, bodies)?;
+        }
     }
     for (layer, share) in written.shares() {
         if is_channel(layer) {
             continue;
         }
         for (of, the, change) in share.iter() {
-            if *the == names && matches!(change, Change::Assert(..)) {
-                return refuse(of);
+            if *the == names
+                && let Change::Assert(map, _) = change
+            {
+                let rule = mapped(of);
+                let bodies = share.iter().filter_map(|(at, the, change)| match change {
+                    Change::Assert(body, _)
+                        if rule.as_ref() == Some(at) && *the == source_attr() =>
+                    {
+                        Some(body.clone())
+                    }
+                    _ => None,
+                });
+                judge(of, map, bodies.collect())?;
             }
         }
     }
@@ -1997,10 +2013,10 @@ pub(crate) fn need_unread(rule: &DeductiveRule) -> Option<String> {
 /// the branch held before is not asked.
 fn written_in(written: &Staged, rule: &Entity, body: &Value, name: &str) -> Option<SourceMap> {
     let mut facts = written.scan(&source::maps_of(rule));
-    let names = names_attr();
+    let (names, at) = (names_attr(), maps_at(rule));
     for (_, share) in written.shares() {
         facts.extend(share.iter().filter_map(|(of, the, change)| match change {
-            Change::Assert(is, _) if *the == names && of == rule => Some(Fact {
+            Change::Assert(is, _) if *the == names && *of == at => Some(Fact {
                 the: the.clone(),
                 of: of.clone(),
                 is: is.clone(),

@@ -40,8 +40,8 @@ const CORE_FORM: &str = r#"
 (rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts})))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
   (?f :app-do/writes* true)
-  (?f :app-do/assert* (distinct ?asserts))
-  (?f :app-do/retract* (distinct ?retracts)))
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each))
+  (?f :app-do/retract* ?each2) (?retracts = (distinct ?each2)))
 "#;
 
 /// The rule of the `at`th word: one pattern and one template, to an

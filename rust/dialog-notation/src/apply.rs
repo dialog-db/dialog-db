@@ -52,6 +52,7 @@ use dialog_corpus::{Entity, Relation, Statement, Value, memory_layer};
 use dialog_query::attribute::Attribution;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
+use dialog_query::rule::source::Mapped;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
     Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, StackTransaction,
@@ -560,15 +561,22 @@ fn unending(
     let Some(form) = form else {
         return ApplyError::Commit(CommitError::EffectHolds { effect, held });
     };
-    let facts = held.iter().map(|fact| {
-        let the = fact.the.to_string();
+    // What a step of the rule gathered is no fact its author wrote.
+    let written = held
+        .iter()
+        .map(|fact| (fact, fact.the.to_string()))
+        .filter(|(_, the)| !dialog_query::notation::is_gathered(the));
+    let facts = written.map(|(fact, the)| {
         let claims = analyzer.relations().kept_under(&the);
         let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
         let name = names.min().unwrap_or(&the);
         let is = crate::compile::written(&fact.is);
         format!("`({} :{name} {is})`", fact.of)
     });
-    let facts = facts.collect::<Vec<_>>().join(" and ");
+    let mut facts = facts.collect::<Vec<_>>().join(" and ");
+    if facts.is_empty() {
+        facts = "what it gathers".to_string();
+    }
     let path = vec![crate::Segment::Item(form)];
     let mut refused = Diagnostic::refused(None, path, Error::Unending(facts));
     refused.span = refused.place(&checked.written);
@@ -606,6 +614,12 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
         return Err(ApplyError::Stale);
     }
     staged(transaction, analyzer.owed(), checked, env).await
+}
+
+/// How `checked` says `rule`, whose body is `stored`, was written.
+fn mapped(checked: &Checked, rule: Entity, stored: &Value) -> Option<Mapped> {
+    let map = checked.sources.as_ref()?.map(&rule, stored)?;
+    Some(Mapped { rule, map })
 }
 
 /// [`stage`], of a document known to be current.
@@ -853,14 +867,20 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(made(Installation::Deduction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert(rule.rule.clone()),
+                    false => match mapped(checked, rule.this(), &rule.rule.stored()) {
+                        Some(map) => transaction.assert(rule.rule.clone()).assert(map),
+                        None => transaction.assert(rule.rule.clone()),
+                    },
                 }
             }
             Step::Induce(rule) => {
                 did.push(made(Installation::Induction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert(rule.rule.clone()),
+                    false => match mapped(checked, rule.this(), &rule.rule.stored()) {
+                        Some(map) => transaction.assert(rule.rule.clone()).assert(map),
+                        None => transaction.assert(rule.rule.clone()),
+                    },
                 }
             }
             Step::Syntax(rule) => {
@@ -900,12 +920,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     did.push(made(Installation::Deduction, rule.this()));
                     if !stored_already(&rule.this()) {
                         transaction = transaction.assert(rule.rule.clone());
+                        if let Some(map) = mapped(checked, rule.this(), &rule.rule.stored()) {
+                            transaction = transaction.assert(map);
+                        }
                     }
-                }
-                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source)
-                    && !stored_already(&rule.this())
-                {
-                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
                 }
                 transaction
             }

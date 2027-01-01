@@ -192,7 +192,6 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
                 let stored: Vec<_> = shaped.stored.iter().map(|rule| rule.this()).collect();
                 let mut shape = (**shaped).clone();
                 shape.stored.clear();
-                shape.source = None;
                 Some(format!("shaped {shape:?} stored {stored:?}"))
             }
             _ => None,
@@ -586,7 +585,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     let inside = listing("");
     let refused = refusals(&format!("{MORE}\n{inside}"))?;
     assert!(
-        matches!(refused.as_slice(), [(_, Error::Shape(ShapeError::Unrooted(subject)))]
+        matches!(refused.as_slice(), [(_, Error::Shape(ShapeError::Unrooted { free: subject, .. }))]
             if subject == "item"),
         "{inside}: {refused:?}"
     );

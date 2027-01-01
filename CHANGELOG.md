@@ -1072,6 +1072,62 @@ What this changes for you:
 
 Why: no everyday step should take more round trips than in 0.5.1.
 
+### A stored rule is shown as its author wrote it
+
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
+[#1512](https://github.com/dialog-db/dialog-db/issues/1512)
+
+A rule is stored in one spelling, whoever writes it: its variables are numbered
+and its parts sorted. `(select (?def :syntax ?form))` gave that spelling,
+`(rule (deduce (?1 :task/title ?0)) (?1 :task/name ?0))`. A rule or a view
+submitted as notation now has a source map, `dialog.source/names`, and the
+select gives `(rule (?task :task/name ?name) (deduce (?task :task/title
+?name)))`, as it was written. No text is stored.
+
+What this changes for you:
+
+- The form of a stored rule has its author's names, those of variables used once
+  too, and its parts in the order written, what it counts or lists among them. The
+  members of a `{key value}` are sorted, as in any answer. A pattern finds
+  the rules it found, whatever they were written as.
+- A rule written in two ways is still one rule, shown as it was written first.
+  Where two replicas write it at once it holds a map of each, and one of the two
+  is shown, the same on every replica.
+- The map is no part of what the rule is. The form it gives is shown only where it
+  is a form of that very rule. A map a peer wrote that gives another rule, two
+  variables of one name, or a place there is none of, is passed over, and the rule
+  is shown as before.
+- A map is read only where a rule is shown, never to run a rule or to save. Where
+  it cannot be fetched, the rule is shown as before.
+- Rules stored before, rules built in Rust, and what a rule about syntax expands to
+  have no map and are shown as before. Nor has a rule that says something the
+  stored one does not hold, such as one condition twice or a count that nothing
+  uses, or that names two gathers of the same conditions.
+- A map is kept on an entity of its own, `source:` and the rule's entity,
+  `source:rule:…`.
+- A commit takes a map that it writes with the rule it describes. Any other is
+  refused as before, `CommitError::Fact(ReservedRelation)`. An exported file holds
+  the maps, and an import takes each with its rule.
+- New in `dialog_query::rule::source`: `SourceMap::{named, order, blanks, ties,
+  ordered, blank, tied, is_empty}`, `Tie`, `maps_at` and `mapped`, which give the
+  entity of a rule's maps and back, and `Mapped`, which asserts a rule with a map.
+
+Why: a person who asks what a space holds should read what was written. The names
+an author chose say what a rule is about, and nothing else stored says them.
+
+#### Compatibility and migration
+
+- Each rule submitted as notation takes one fact more. Its value is 30 to 110
+  bytes, and a space on disk grows by 0.8 to 1.0 KB for each rule, 11 to 18% of
+  what the rule takes. No save asks for a map. With 300 rules, a save from a
+  replica that holds nothing yet waits for as many waves of fetches as without the
+  maps, whether of one fact, one rule or a document of 30 names, over 24 sets of
+  names. A file of 8 views waits for one wave more, 5, as one of 10 did before.
+- Nothing stored is rewritten and no rule's identity moves. A release before 0.6
+  ignores the map, and the rule answers there as it did.
+- Embedders: nothing to run. A rule stored before has no map, and gets none when
+  its form is submitted again, since that writes nothing.
+
 ### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -1277,7 +1333,7 @@ What this changes for you:
   write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
   condition gives it, directly, by a formula or by what it finds, and where the
   command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
-  or a pick, `(?p :p/tag* (max ?t))`, is one.
+  or a pick, `(?one = (max ?t))`, is one.
 - Two constants of one entity under a plain name are refused with
   `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
   or in one. They were refused by the engine, in its own terms.
@@ -1539,6 +1595,36 @@ Why: `(option ?x)` means one thing wherever it stands.
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
 
+### A source map of a later release is read in silence
+
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
+[#1512](https://github.com/dialog-db/dialog-db/issues/1512)
+
+A source map (`dialog.source/names`) says how a rule was written. This release
+writes one of names alone, for a rule whose layer is a variable. A later one will
+write maps that say other things, and on other definitions than rules.
+
+What this changes for you:
+
+- `SourceMap::decode` reads a map that has no names, or no `names` key, as a map
+  of no name. It was `SourceMapError::Undecodable`. `SourceMap::new` still makes
+  no such map.
+- `dialog.source/invalid` has no row for such a map, nor for one that decodes and
+  sits on a definition that is no rule of facts: a concept, or a rule about
+  syntax. It said `orphaned` of those. A map whose names do not decode is reported
+  wherever it sits, and so is one on a rule whose body is gone.
+- No commit writes such a map: a local one is refused as before.
+- The names in a map are encoded as a map from each stored name to the written one.
+  They were a list of `{stored, written}` maps, which took 25 bytes a name for 9.
+
+Why: a space shared with a newer release would have shown a report for each map
+that release wrote, though nothing was wrong.
+
+#### Compatibility and migration
+
+- Nothing is rewritten and there is nothing to run. No commit has stored a map yet,
+  so none is in the earlier encoding. A release before 0.6 ignores maps.
+
 ### Breaking: an invocation is addressed to its subject, or refused
 
 [#2672](https://github.com/dialog-db/dialog-db/pull/2672).
@@ -1741,7 +1827,7 @@ What this changes for you:
   `(assert …)` or `(retract …)`, writes each fact as before.
 - Facts that take one variable as types no value has both of, a text and a
   number, are refused where the rule is written.
-- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
+- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and a list of rows give beside
   another fact what they give in a rule of their own.
 - `(select (?def :syntax ?form))` gives such a rule as `(rule (deduce FACT)
   (deduce FACT) condition…)`. It gave the primitive map. A pattern may name
@@ -1938,6 +2024,107 @@ else.
 
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
+
+### Breaking: a rule that counts or gathers is stored as one
+
+[#2803](https://github.com/dialog-db/dialog-db/pull/2803), for [#2715](https://github.com/dialog-db/dialog-db/issues/2715).
+
+It takes the place of the rules a count was stored as beside the rule that reads it, and of the form a view was stored with, which no release has.
+
+A rule with a `(count ?x)`, a `(distinct ?x)`, a list of rows, or a record that
+`(max ?x)` picks inside a row was stored as several: one for each thing it
+gathered, under a name of dialog's own, and the author's reading them. A view was
+stored with its text beside it. Each could be synced, changed or lost without the
+others. Now what is gathered is a condition of the one rule, and the engine makes
+the steps that work it out when it reads the rule.
+
+What this changes for you:
+
+- A rule or a view is one record under one name, whatever it gathers and however
+  deep. `(uninstall deduce:1:…)` leaves nothing behind, and `(select (?def :syntax
+  ?form))` gives the whole of it. So it does for a rule that concludes `(max ?x)`
+  or `(min ?x)` of a name with a type, which it refused.
+- No relation of dialog's own is listed, and no `dialog.meta/shape` is written.
+  Another program draws a view, and changes what it drew, by its rule alone.
+- Two rules that gather the same share the work, as before, and nothing asks for
+  more round trips.
+- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
+
+  ```clj
+  (rule (deduce (?l :list/titles [... {?at ?t}]))
+    (?l :list/name _)
+    (?i :item/list ?l)
+    (?i :item/title ?t)
+    (?i :item/position ?at))
+  ```
+
+  To order by more than one thing, let the key be a tuple of them,
+  `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
+  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
+  message shows this instead.
+- A spread shows an item once for each key it stands at. One that stood under two
+  keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
+  `["a" "b" "b"]`.
+  In a page, an item whose key changes is moved, not drawn anew.
+- What leads only to the thing counted may be missing, and everything else has to
+  hold. So `(count ?x)` is `0`, `(distinct ?x)` is `#{}` and a list is empty where
+  nothing is found, in a head, in a record, in a page and in each of its rows.
+  Which conditions may find nothing follows from the variables alone: those that
+  lead from what the head names to `?x`, and to nothing else the head names, or
+  only to what another condition ties to it already. Each count has its own, so a
+  project with items and no members has its items counted. What is said of the
+  thing counted itself holds for it, also where a list beside it says it.
+  Something other than what is counted has to say what it is counted for:
+
+  ```clj
+  (rule (deduce (?shop :shop/left (count ?item)))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop))
+  ```
+
+  Without `(?shop :shop/name _)` the rule is refused
+  (`ShapeError::Unrooted { free, line }`, which held the subject's name alone), and
+  the message shows the condition to add. It answered for the shops with an item,
+  and gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
+  nothing, as before.
+- Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
+  ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
+  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
+- What a condition reads of a count, a set, the greatest or the least is named by
+  `=`, and the word means the same in a head and in a condition: `?x` is what is
+  counted.
+
+  ```clj
+  (rule (deduce (?shop :shop/busy true))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop)
+    (?n = (count ?item))
+    (?n > 3))
+  ```
+
+  It is grouped by everything else the head names. `(?shop :shop/item* (count
+  ?n))`, where `?n` was the number, means nothing any more, as `(?shop :shop/item*
+  (boo ?n))` does, and neither do `(distinct ?n)`, `(max ?n)` and `(min ?n)` there.
+  The first fact of a `select` still takes them. A rule that
+  writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
+  condition can't set the number beside one of the things counted, `(?n > ?at)`,
+  and one read for several variables at once is concluded by a rule of its own.
+- A count written where a concept takes no number, and a set where it takes one of
+  its members, are refused (`Error::Mistyped`). The rule was taken and concluded
+  nothing.
+- Where a rule that others gather from can't be used, the rule that reads it is set
+  aside whole, and answers nothing. It answered an empty list.
+
+Why: what is written as one thing was several, so half of it could be taken away.
+
+#### Compatibility and migration
+
+- A rule or view that gathers has another name than an unreleased build gave it.
+  What such a build stored still answers. Its views are drawn again once they are
+  saved again, and what they were stored as before is theirs to uninstall.
+- 0.5 has no such rule. An older unreleased build sets the new record aside and says so.
+- A replica refuses a way of gathering it does not know, and says which.
 
 ### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
 

@@ -263,7 +263,15 @@ impl Followed {
         let checked = Box::pin(checking).await?;
         self.said = checked.diagnostics().to_vec();
         let drawn = matches!(checked.steps(), [Step::Subscribed(_)]);
-        if checked.views != self.views || drawn != matches!(self.kept, Kept::View(..)) {
+        // A relation that has no view changes nothing of what is drawn: one
+        // that a view which is not drawn reads is only to be watched.
+        let of = |views: &BTreeMap<String, Option<Entity>>| {
+            let drawn = views.iter().filter(|(_, rule)| rule.is_some());
+            drawn
+                .map(|(on, rule)| (on.clone(), rule.clone()))
+                .collect::<Vec<_>>()
+        };
+        if of(&checked.views) != of(&self.views) || drawn != matches!(self.kept, Kept::View(..)) {
             match kept(&self.live, &self.analyzer, &checked) {
                 Ok(mut kept) => {
                     let mut told = Told::none(&kept);
@@ -281,6 +289,9 @@ impl Followed {
                     format!("the page keeps the view it shows: {error}"),
                 )),
             }
+        } else if checked.views != self.views {
+            self.views = checked.views;
+            self.watch();
         }
         self.stale = false;
         Ok(())
