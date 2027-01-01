@@ -32,6 +32,7 @@ use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all
 use futures_util::stream::Fuse;
 use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, ready, stream};
 use std::collections::{BTreeSet, HashSet};
+use std::mem;
 use std::ops::Range;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -1321,6 +1322,11 @@ impl Conjunction {
                         let found = read_on(begun).await?;
                         reading = None;
                         narrow = found < READ_ON && (found <= LOOKED_AT || !number);
+                        // The estimates may have come with the last of the
+                        // rows, and the choice is made then.
+                        if narrow {
+                            give_way().await;
+                        }
                     }
                     if narrow {
                         let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
@@ -2334,6 +2340,20 @@ impl Begun<'_> {
             self.found.extend(row);
         }
     }
+}
+
+/// Waits for one turn of the task: what is polled beside this is polled before
+/// this goes on.
+async fn give_way() {
+    let mut gave = false;
+    future::poll_fn(move |context| {
+        if mem::replace(&mut gave, true) {
+            return Poll::Ready(());
+        }
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// How many rows are read on for while a plan is chosen: enough to be through
