@@ -441,6 +441,6 @@ So far Bob still invokes them by typing. The next chapter draws the list, and pu
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_commands.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_commands.rs), in the chapter's order. A rule is expanded in `dialog-notation/src/phase/expand/`, and what it becomes is in [Definitions](./definitions.md#expanding).
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_commands.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_commands.rs), in the chapter's order. A rule is expanded in `dialog-notation/src/phase/expand/`, and what it becomes is in [Definitions](./definitions.md#expanding).
 
 </div>

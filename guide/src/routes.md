@@ -173,6 +173,6 @@ So far there is one phone and one person. The next chapter brings in Alice.
 
 <div class="aside">
 
-**Implementations.** The router and the document that defines `view/route` are [`dialog-router`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-router): an app applies the document once, asks `Paths` what an address opens, and writes the fact about the tab. Its README lists all that a path may hold. The examples of this chapter are run by its `tests/guide_routes.rs`, in the chapter's order.
+**Implementations.** The router and the document that defines `view/route` are [`dialog-router`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-router): an app applies the document once, asks `Paths` what an address opens, and writes the fact about the tab. Its README lists all that a path may hold. The examples of this chapter are run by its `tests/guide_routes.rs`, in the chapter's order.
 
 </div>

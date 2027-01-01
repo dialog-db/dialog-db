@@ -247,6 +247,6 @@ So far the app is one page. The next chapter gives it several, each with an addr
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_view.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_view.rs), in the chapter's order. `view/html` is read in `dialog-notation/src/phase/view.rs`. A view kept standing, and its edits, are in `dialog-notation/src/view/`. The page's side is [`dialog-html`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-html): its `policy.rs` says which elements and attributes a view may write, and `event.rs` which paths a handler may read.
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_view.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_view.rs), in the chapter's order. `view/html` is read in `dialog-notation/src/phase/view.rs`. A view kept standing, and its edits, are in `dialog-notation/src/view/`. The page's side is [`dialog-html`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-html): its `policy.rs` says which elements and attributes a view may write, and `event.rs` which paths a handler may read.
 
 </div>

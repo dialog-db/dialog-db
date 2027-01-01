@@ -167,6 +167,6 @@ Until now there was one place a fact could be: the repository, which is stored a
 
 <div class="aside">
 
-**Implementations.** What a pull brings, and what the two replicas come to, are run by [`dialog-notation/tests/guide_sharing.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_sharing.rs). Peers and sessions are in [`dialog-peer`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-peer), and a profile's own type in [`dialog-effects/src/authority.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-effects/src/authority.rs).
+**Implementations.** What a pull brings, and what the two replicas come to, are run by [`dialog-notation/tests/guide_sharing.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_sharing.rs). Peers and sessions are in [`dialog-peer`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-peer), and a profile's own type in [`dialog-effects/src/authority.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-effects/src/authority.rs).
 
 </div>

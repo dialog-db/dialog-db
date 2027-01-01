@@ -40,7 +40,7 @@ tests=rust/dialog-notation/tests
 if git cat-file -e "$tried:$tests/suite.rs" 2>/dev/null; then
   for file in $(git ls-tree --name-only "$tried" "$tests/" | grep '\.rs$'); do
     name=$(basename "$file" .rs)
-    [[ "$name" == suite ]] || git show "$tried:$tests/suite.rs" | grep -qx "mod $name;" \
+    [[ "$name" == suite ]] || git show "$tried:$tests/suite.rs" | grep -x "mod $name;" >/dev/null \
       || fail "$file is not named in $tests/suite.rs, so its tests would never run"
   done
 fi
