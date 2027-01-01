@@ -416,23 +416,41 @@ impl Heads {
     }
 }
 
+/// Where the state before a change comes from.
+///
+/// Each caller hands in a closure, and a closure is a type of its own: a
+/// subscription writes one for every kind of query it answers. The joins read
+/// through this object, so that they are compiled once and not once for each.
+trait Earlier<'a, Env>: ConditionalSync {
+    /// That state, or `None` where the caller has none to offer.
+    fn state(&self) -> Option<&'a Env>;
+}
+
+impl<'a, Env: 'a, Before> Earlier<'a, Env> for Before
+where
+    Before: Fn() -> Option<&'a Env> + ConditionalSync,
+{
+    fn state(&self) -> Option<&'a Env> {
+        self()
+    }
+}
+
 /// The two states around the change, each as an environment to
 /// evaluate against. Rules are resolved from `after`; a change that
 /// touched them makes the caller recompute instead. The state before
 /// is asked for only when a join needs it, since the caller may have
 /// to build it, and may have none to offer.
-struct States<'a, Env, Before> {
-    before: Before,
+struct States<'s, 'a, Env> {
+    before: &'s dyn Earlier<'a, Env>,
     after: &'a Env,
     /// How many heads one join may find before the set counts as not
     /// bounded; `None` for any number.
     most: Option<usize>,
 }
 
-impl<'a, Env, Before> States<'a, Env, Before>
+impl<'a, Env> States<'_, 'a, Env>
 where
     Env: crate::Scope<'a>,
-    Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     /// `heads`, with `fixed` on each side that one of `joins` answers a row
     /// on, or `None` as for [`joined`](Self::joined).
@@ -535,7 +553,7 @@ where
         } in joins
         {
             let env = match side {
-                Side::Before => (self.before)(),
+                Side::Before => self.before.state(),
                 Side::After => Some(self.after),
             };
             let Some(env) = env else {
@@ -635,7 +653,7 @@ where
     let root = Target::of(query);
     let key = root.key();
     let states = States {
-        before,
+        before: &before,
         after,
         most: None,
     };
@@ -675,7 +693,7 @@ where
     Weigh: Fn(usize) -> bool + ConditionalSync,
 {
     let states = States {
-        before,
+        before: &before,
         after,
         most: None,
     };
@@ -819,7 +837,7 @@ where
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     let states = States {
-        before,
+        before: &before,
         after,
         most: Some(most),
     };
@@ -1117,14 +1135,13 @@ impl Readings {
     /// The candidate heads of every concept, or `None` when the set cannot
     /// be bounded. A concept's affected heads feed the premises that apply
     /// it.
-    async fn affected<'a, Env, Before>(
+    async fn affected<'a, Env>(
         &self,
         changes: &[Change<'_>],
-        states: &States<'a, Env, Before>,
+        states: &States<'_, 'a, Env>,
     ) -> Result<Option<HashMap<TargetKey, Heads>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
-        Before: Fn() -> Option<&'a Env> + ConditionalSync,
     {
         let mut affected: HashMap<TargetKey, Heads> = HashMap::new();
         let stored = self.stored();
@@ -1500,16 +1517,15 @@ impl<'p> RelationRead<'p> {
 /// premises sideways, on the side the derivation through that premise
 /// holds. Concept premises bind their `this` slot from the target's
 /// already-computed affected heads, side by side.
-async fn body_heads<'a, Env, Before>(
+async fn body_heads<'a, Env>(
     body: Body<'_>,
     derived: &[DerivedRead],
     changes: &[Change<'_>],
     (affected, stored): (&HashMap<TargetKey, Heads>, &HashSet<TargetKey>),
-    states: &States<'a, Env, Before>,
+    states: &States<'_, 'a, Env>,
 ) -> Result<Option<Heads>, EvaluationError>
 where
     Env: crate::Scope<'a>,
-    Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     let premises = body.premises();
     let mut heads = Heads::default();
@@ -1871,7 +1887,7 @@ where
         HashMap::new()
     } else {
         let states = States {
-            before: || None,
+            before: &|| None,
             after: env,
             most: None,
         };

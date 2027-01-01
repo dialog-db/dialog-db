@@ -1131,6 +1131,26 @@ struct EnqueueConfig {
     settle: Settle,
 }
 
+/// Counts the flushes that a buffer's number of ops alone set off, its bytes
+/// being within their cap. For tests that have to meet that case.
+#[cfg(test)]
+pub(crate) mod flush_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BY_NUMBER: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many there were so far on this thread.
+    pub(crate) fn count() -> usize {
+        BY_NUMBER.with(Cell::get)
+    }
+
+    pub(super) fn by_number() {
+        BY_NUMBER.with(|count| count.set(count.get() + 1));
+    }
+}
+
 /// How many entries the leaves below `node` hold at least, by what is in
 /// memory: those of the leaves that are, and one for each node that is not.
 /// What the buffers above them retract is not taken off.
@@ -1182,11 +1202,18 @@ impl Settle {
 
 /// Puts `ops` after those of `deferred`. Where it has none it takes the list
 /// as it is: the writes of a flush pass through one list a level, and copying
-/// each into the next would cost all of them again at every level.
-fn hand_over<Value>(deferred: &mut Vec<NoveltyEntry<Value>>, ops: Vec<NoveltyEntry<Value>>) {
+/// each into the next would cost all of them again at every level. Where it
+/// has some it makes room for the `following` ops its caller still has to
+/// hand over too, so that it grows once.
+fn hand_over<Value>(
+    deferred: &mut Vec<NoveltyEntry<Value>>,
+    ops: Vec<NoveltyEntry<Value>>,
+    following: usize,
+) {
     if deferred.is_empty() {
         *deferred = ops;
     } else {
+        deferred.reserve_exact(ops.len() + following);
         deferred.extend(ops);
     }
 }
@@ -1232,7 +1259,7 @@ where
         let index = match &mut node {
             // A leaf buffers nothing: defer its ops to the canonical edit path.
             TransientNode::Segment(_) => {
-                hand_over(deferred, msgs);
+                hand_over(deferred, msgs, 0);
                 return Ok(node);
             }
             TransientNode::Index(index) => index,
@@ -1278,6 +1305,10 @@ where
         // Room: the ops stay where routing put them.
         if !over_bytes && !over_count {
             return Ok(node);
+        }
+        #[cfg(test)]
+        if !over_bytes {
+            flush_work::by_number();
         }
 
         // Overflow: shed the HEAVIEST link buffers first and stop once the
@@ -1376,9 +1407,12 @@ where
             });
         }
         // In the order they were shed, whichever is read first.
-        for (at, (updated, landed)) in shed.into_iter().zip(try_join_all(cascades).await?) {
+        let cascaded = try_join_all(cascades).await?;
+        let mut following = cascaded.iter().map(|(_, landed)| landed.len()).sum();
+        for (at, (updated, landed)) in shed.into_iter().zip(cascaded) {
             index.children[at] = Node::Transient(updated);
-            hand_over(deferred, landed);
+            following -= landed.len();
+            hand_over(deferred, landed, following);
         }
 
         Ok(node)
