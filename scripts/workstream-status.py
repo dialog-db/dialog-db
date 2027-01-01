@@ -13,8 +13,9 @@ milestone counts as planned work it delivered.
 The page is the one place a new agent starts from, so it also lists every open
 pull request into integration with its head, its checks, whether it merges,
 the verdict of its review (the newest comment on it that starts with
-`Review:`, matched against the head) and whether it touches the files the macro work owns, and the
-pull requests that landed last.
+`Automated review:`, or with the older `Review:`, matched against the head) and
+whether it touches the files the macro work owns, and the pull requests that
+landed last.
 
 Usage:
     scripts/workstream-status.py                 print the status as markdown
@@ -268,9 +269,9 @@ def open_work(tasks):
             api(f"repos/{REPO}/pulls/{n}")["mergeable_state"], "yes"
         )
         verdicts = [
-            first_line(c["body"])[len("Review:") :].strip()
+            first_line(c["body"]).split(":", 1)[1].strip()
             for c in pages(f"issues/{n}/comments")
-            if (c["body"] or "").startswith("Review:")
+            if (c["body"] or "").startswith(("Automated review:", "Review:"))
         ]
         said = verdicts[-1] if verdicts else ""
         named = re.findall(r"\b[0-9a-f]{7,40}\b", said)
