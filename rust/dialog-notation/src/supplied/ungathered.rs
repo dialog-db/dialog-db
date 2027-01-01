@@ -124,7 +124,7 @@ pub(crate) fn ungathered(form: &Syntax) -> Option<Syntax> {
 }
 
 /// `form`, a definition as it is stored, as what a view is compiled of. `None`
-/// where it holds no gather.
+/// where it is no page and holds no gather.
 pub(crate) fn compiled(form: &Syntax) -> Option<Syntax> {
     written(form, To::Compile)
 }
@@ -165,9 +165,10 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         }
         rows_unquoted(&mut gathers, &mut handles);
     }
-    // One compiles to a page where its value is written, not in a condition.
-    let page_beside = beside && to == To::Compile;
-    if gathers.is_empty() && !handles && !page_beside {
+    // A page is compiled of its value where it is concluded, and of the events
+    // of its template, whatever it holds.
+    let compiles = to == To::Compile && (page || beside);
+    if gathers.is_empty() && !handles && !compiles {
         return None;
     }
     let parts = &parts;
