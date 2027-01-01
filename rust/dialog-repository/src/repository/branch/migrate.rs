@@ -77,7 +77,12 @@
 //! pushed. An application that brings rules of its own does the same with
 //! [`BeginMigration::to_push`] and [`EndMigration::push`].
 //!
-//! It needs the remote, so a device that is offline does not migrate this way.
+//! [`Migrate::perform`] on a branch with a remote is refused with
+//! [`CommitError::MigratesWithRemote`] while a migration is due. Where no other
+//! device has what the branch holds, as before the remote took anything of it,
+//! say so with [`Migrate::alone`].
+//!
+//! The call needs the remote, so a device that is offline does not migrate this way.
 //! It stays in the earlier form until it has a connection: it reads and
 //! answers, and a commit on it is refused with
 //! [`CommitError::NeedsMigration`].
@@ -435,7 +440,10 @@ impl Branch {
     /// This is for a branch that no other device shares. Where one does, use
     /// [`Migrate::sync`]: of two devices that each migrated alone, the one that
     /// syncs later can undo what a person changed on the other since, or changed
-    /// before and had not pushed.
+    /// before and had not pushed. So where the branch has a remote and
+    /// [`needs_migration`](Self::needs_migration) says yes, this is refused with
+    /// [`CommitError::MigratesWithRemote`] and writes nothing, unless the caller
+    /// says that nobody else has the branch, with [`Migrate::alone`].
     ///
     /// Where another process (a second tab) moves the branch meanwhile, this
     /// goes on from the head that one left, and writes nothing if that one has
@@ -588,11 +596,47 @@ impl<'a> Migrate<'a> {
         }
     }
 
+    /// Migrate a branch that has a remote without asking it: for one of which
+    /// no other device holds anything that this one lacks, as where its remote
+    /// has taken nothing of it yet. The next push sends what was migrated.
+    ///
+    /// Where that is not so, a later sync can undo what a person changed on
+    /// another device: use [`sync`](Self::sync).
+    pub fn alone(self) -> LoneMigration<'a> {
+        LoneMigration {
+            branch: self.branch,
+        }
+    }
+
     /// Migrate the branch and publish. Writes nothing where nothing is left to
     /// migrate.
     ///
-    /// Where another writer moved the head meanwhile it goes on from that head:
-    /// see [`Branch::migrate`].
+    /// Refused with [`CommitError::MigratesWithRemote`] where a migration is due
+    /// and the branch has a remote. Where another writer moved the head
+    /// meanwhile it goes on from that head: see [`Branch::migrate`].
+    pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        let branch = self.branch;
+        let due: Untyped<'_, _> = Box::pin(branch.needs_migration(env));
+        if branch.has_remote() && due.await? {
+            return Err(CommitError::MigratesWithRemote {
+                branch: branch.name().to_string(),
+            });
+        }
+        // Erased, so that a host has as much room above this as above the call
+        // it makes (see `tests/spawned_depth.rs`).
+        let step: Untyped<'_, _> = Box::pin(self.alone().perform(env));
+        step.await
+    }
+}
+
+/// Command created by [`Migrate::alone`].
+pub struct LoneMigration<'a> {
+    branch: &'a Branch,
+}
+
+impl LoneMigration<'_> {
+    /// Migrate the branch and publish, whether or not it has a remote: see
+    /// [`Migrate::perform`].
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
         for _ in 1..ATTEMPTS {
             match self.attempt(env).await {
