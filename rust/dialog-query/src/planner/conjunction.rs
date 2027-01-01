@@ -17,7 +17,7 @@ use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
-use crate::{Binding, Environment, EvaluationError, Parameters, Premise, SortOrder, Term};
+use crate::{Binding, Environment, EvaluationError, Parameters, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::{Pending, Provider};
 use dialog_common::ConditionalSync;
@@ -30,6 +30,7 @@ use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all
 use futures_util::stream::Fuse;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, ready, stream};
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
@@ -864,15 +865,15 @@ impl Conjunction {
             .count()
     }
 
-    /// The [computed](is_computed) steps of the first `count` of this
-    /// conjunction as one of their own, each with its checks, in the order
-    /// they stand. `None` where there are none, as in most that merge.
-    fn computed(&self, count: usize) -> Option<Conjunction> {
+    /// The [computed](is_computed) steps among those `at` of this conjunction
+    /// as one of their own, each with its checks, in the order they stand.
+    /// `None` where there are none, as in most that merge.
+    fn computed(&self, at: Range<usize>) -> Option<Conjunction> {
         let (at, steps): (Vec<usize>, Vec<Plan>) = self
             .steps
             .iter()
             .enumerate()
-            .take(count)
+            .filter(|(index, _)| at.contains(index))
             .filter(|(_, step)| is_computed(step))
             .map(|(index, step)| (index, step.clone()))
             .unzip();
@@ -1225,6 +1226,30 @@ impl Conjunction {
         if !self.reads_beside() {
             return Ok(chosen(estimates.await?));
         }
+        // Reads through a concept have no range that is estimated as a scan's
+        // is: only what they are derived from is weighed. A merge reads them
+        // all, and a loop begins with one of them, so all are read on for it.
+        let reads = || self.steps.iter().filter(|step| !is_computed(step));
+        if !picks && reads().all(|step| matches!(step, Plan::Concept(..))) {
+            let inputs = reads().map(|step| {
+                let rows = row.clone().seed();
+                let rows = step
+                    .clone()
+                    .evaluate_boxed_within(rows, env, descent.clone());
+                rows.take(READ_ON)
+            });
+            let mut reading = stream::select_all(inputs);
+            let fetching = async {
+                // The plan that is chosen meets an error again, and reports it.
+                while let Some(Ok(_)) = reading.next().await {}
+                future::pending::<()>().await
+            };
+            let balanced = match future::select(estimates, pin!(fetching)).await {
+                Either::Left((balanced, _)) => balanced?,
+                Either::Right(((), estimates)) => estimates.await?,
+            };
+            return Ok(Choice::Reading(balanced, Box::pin(reading)));
+        }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
         let mut looping: Option<Begun<'a>> = None;
         let balanced = {
@@ -1360,19 +1385,29 @@ impl Conjunction {
             return Ok(false);
         };
         let first = &self.steps[at];
-        let others: Vec<Premise> = self.steps[at + 1..]
+        let others: Vec<&Plan> = self.steps[at + 1..]
             .iter()
             .filter(|step| matches!(step, Plan::Concept(..)))
-            .map(Plan::as_premise)
             .collect();
         if others.is_empty() {
             return Ok(false);
         }
-        let relations = async |premise: Premise| {
-            let reads = reads_of_premise(&premise, env).await?;
+        let relations = async |step: &Plan| {
+            let reads = reads_of_premise(&step.as_premise(), env).await?;
+            // A read of a collection is of any relation of its domain, but for
+            // one of the entry whose key is written out. Where a rule reads
+            // one of its own choice too, that is not known.
+            let any = |the: &&Term<_>| !matches!(the, Term::Constant(Value::Symbol(_)));
+            let mut entry = match step {
+                Plan::Concept(_, query) if reads.attributes().iter().filter(any).count() == 1 => {
+                    MergeInput::relation_field(query)
+                        .and_then(|(name, field)| query.entry_named(name, field))
+                }
+                _ => None,
+            };
             let relations = reads.attributes().iter().map(|the| match the {
                 Term::Constant(Value::Symbol(the)) => Some(the.clone()),
-                _ => None,
+                _ => entry.take(),
             });
             Ok::<Option<BTreeSet<_>>, EvaluationError>(relations.collect())
         };
@@ -1383,7 +1418,7 @@ impl Conjunction {
                     let selector = query.resolved_selector(row).ok();
                     Ok((selector.into_iter().collect(), BTreeSet::new()))
                 }
-                step => relations(step.as_premise()).await.map(|known| {
+                step => relations(step).await.map(|known| {
                     let known = known.unwrap_or_default();
                     let each = known.iter().cloned();
                     (each.map(|the| Selector::new().the(the)).collect(), known)
@@ -1775,7 +1810,7 @@ impl Conjunction {
             let mut selection = fitting(selection, every);
             // Nor is a row that the steps before every read leave out. A
             // merge would read all its inputs for it.
-            if let Some(screen) = self.computed(self.screens()) {
+            if let Some(screen) = self.computed(0..self.screens()) {
                 selection = screen.fold_within(selection, env, descent.clone());
             }
             let mut selection = Box::pin(selection.peekable());
@@ -1820,8 +1855,9 @@ impl Conjunction {
                 })
                 .collect();
 
-            // The steps that read nothing, run over what the inputs merge to.
-            let computed = self.computed(self.steps.len());
+            // The other steps that read nothing, run over what the inputs
+            // merge to.
+            let computed = self.computed(self.screens()..self.steps.len());
 
             // What each scan will read given a row's bindings. Every row of
             // a selection shares one binding PATTERN, but the bound VALUES
