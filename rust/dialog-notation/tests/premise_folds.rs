@@ -481,7 +481,7 @@ async fn retracted_as_a_peer<E: Writer>(
 }
 
 /// A definition reading a fold never answers from a missing fold rule
-/// (C31 item 3). The author's `(uninstall rule:…)` of the rule the
+/// (C31 item 3). The author's `(uninstall deduce:1:…)` of the rule the
 /// notation stored for the fold is refused when it is applied,
 /// `ApplyError::Generated`, and nothing is retracted. A peer can take the
 /// rule away (its facts retracted as data, not through the check): the
@@ -1747,7 +1747,7 @@ fn rules_of(analyzer: &Analyzer, text: &str) -> Result<Vec<dialog_query::Deducti
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .collect())
@@ -1768,7 +1768,7 @@ fn concludes(rule: &dialog_query::DeductiveRule) -> String {
 /// nothing. A peer's arrives already written: the replica that pulls it
 /// answers every count as before, a select's, a stored concept's and a
 /// standing select's, and `dialog.rule/error` says it is set aside. It is
-/// no rule of the notation's, so `(uninstall rule:…)` takes it away, while
+/// no rule of the notation's, so `(uninstall deduce:1:…)` takes it away, while
 /// the fold's own is refused still.
 async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     operator: E,
@@ -2116,7 +2116,7 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
                 if !the.starts_with("dialog.n.f.") {
                     continue;
                 }
-                let stored = dialog_query::DeductiveRule::decode(&rule.encode())
+                let stored = dialog_query::DeductiveRule::restore(&rule.stored())
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
                 assert!(dialog_query::notation::fold::names(&rule), "{read}");
                 assert!(dialog_query::notation::fold::names(&stored), "{read}");

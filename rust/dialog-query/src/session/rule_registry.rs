@@ -77,6 +77,25 @@ fn relation_key(field: &ConceptFieldDescriptor) -> Entity {
         .expect("a relation names an entity")
 }
 
+/// What a read of `field` goes through where rules conclude the relations
+/// `derived` names: the field's own, or else the keyed collection it is an
+/// entry of. `None` where no rule derives either.
+fn through(field: &ConceptFieldDescriptor, derived: &HashSet<Entity>) -> Option<The> {
+    if derived.contains(&relation_key(field)) {
+        return Some(field.the().clone());
+    }
+    let (collection, on) = collection_key(field)?;
+    derived.contains(&on).then_some(collection)
+}
+
+/// The keyed collection `field`'s relation is an entry of, with the entity
+/// it is indexed under.
+fn collection_key(field: &ConceptFieldDescriptor) -> Option<(The, Entity)> {
+    let (collection, _) = The::holding(&field.the().attribute()?)?;
+    let on = Reach::of(&collection).on_entity()?;
+    Some((collection, on))
+}
+
 fn poisoned<E: Display>(error: E) -> EvaluationError {
     EvaluationError::Store(error.to_string())
 }
@@ -238,6 +257,20 @@ impl RuleRegistry {
                 }
             }
             drop(index);
+            // An entry of a keyed collection whose own relation no rule
+            // derives is read through the collection.
+            let collection = through(field, &derived).filter(|it| it != field.the());
+            if bundle.installed().is_empty()
+                && let Some(collection) = collection
+            {
+                let selecting = DeductiveRule::selecting(&canonical, &|_| Some(collection.clone()))
+                    .map_err(|error| EvaluationError::Store(error.to_string()))?;
+                return Ok(ConceptRules::with_implicit(
+                    selecting,
+                    true,
+                    PlanCache::default(),
+                ));
+            }
             match self.exact(&canonical)? {
                 Some(exact) if !every_type => bundle.with_exact(exact),
                 _ => bundle,
@@ -246,8 +279,11 @@ impl RuleRegistry {
             let derived = self.derived()?;
             // A field reads through its attribute concept when a rule
             // derives it: its candidates are gathered and elected.
-            let through = |field: &ConceptFieldDescriptor| derived.contains(&relation_key(field));
-            let reads_derived = predicate.with().iter().any(|(_, field)| through(field));
+            let through = |field: &ConceptFieldDescriptor| through(field, &derived);
+            let reads_derived = predicate
+                .with()
+                .iter()
+                .any(|(_, field)| through(field).is_some());
             if reads_derived {
                 let selecting = DeductiveRule::selecting(predicate, &through)
                     .map_err(|error| EvaluationError::Store(error.to_string()))?;
@@ -275,6 +311,9 @@ impl RuleRegistry {
             let key = relation_key(field);
             let read = field.content_type();
             let Some(heads) = index.get(&key) else {
+                if collection_key(field).is_some_and(|(_, on)| index.contains_key(&on)) {
+                    return Ok(None);
+                }
                 continue;
             };
             if !heads.iter().any(|head| head.concludes_for(read)) {
@@ -850,7 +889,7 @@ mod tests {
                 "unless": [premise(tests)],
             }))?;
             let mut registry = RuleRegistry::new();
-            registry.register(descriptor.compile()?)?;
+            registry.register(descriptor.compile_unstored()?)?;
             for read in [
                 &one[..],
                 &[("a", "d/a"), ("b", "s/b")],

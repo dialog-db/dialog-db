@@ -67,8 +67,13 @@ fn stored_with(
     }
     let descriptor: DeduceDescriptor = serde_json::from_value(written.clone())?;
     let rule = descriptor.compile()?;
-    let read = DeductiveRule::decode(&rule.encode())
-        .unwrap_or_else(|error| panic!("{written} does not read back: {error:?}"));
+    // In the spelling of a rule no branch stores too.
+    let laid = rule.clone().laid();
+    let read = DeductiveRule::read_unstored(&laid.encode())
+        .unwrap_or_else(|| panic!("{written} does not read back"));
+    assert_eq!(read.this(), laid.this(), "{written}");
+    let read = DeductiveRule::restore(&rule.stored())
+        .unwrap_or_else(|error| panic!("{written} is not restored: {error:?}"));
     let kept = rule.canonical_descriptor().expect("a rule of writes");
     Ok((rule.this(), read.this(), kept.deduce.when.len()))
 }

@@ -142,11 +142,11 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
        (assert (?item :grocery/done true)))";
     let older = rules(CLAIMS, older_induce)?;
     assert_eq!(older.len(), 1, "{older:?}");
-    assert!(older[0].starts_with("induce rule:"), "{older:?}");
+    assert!(older[0].starts_with("induce induce:1:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_rule)?, older);
     let labeled = rules(CLAIMS, agreed_effect)?;
     assert!(
-        matches!(labeled.as_slice(), [rule] if rule.starts_with("induce rule:") && *rule != older[0]),
+        matches!(labeled.as_slice(), [rule] if rule.starts_with("induce induce:1:") && *rule != older[0]),
         "{labeled:?}"
     );
 
@@ -156,7 +156,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let agreed_deduce = "(rule (deduce (?i :grocery/tag* \"done\")) (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
-    assert!(older[0].starts_with("deduce rule:"), "{older:?}");
+    assert!(older[0].starts_with("deduce deduce:1:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_deduce)?, older);
     Ok(())
 }

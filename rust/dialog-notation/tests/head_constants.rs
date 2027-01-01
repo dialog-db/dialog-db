@@ -329,7 +329,7 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(&**rule),
+            Step::Deduce(rule) => Some(&rule.rule),
             _ => None,
         })
         .collect();

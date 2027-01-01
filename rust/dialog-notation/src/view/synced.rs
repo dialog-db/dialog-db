@@ -220,10 +220,9 @@ mod from_branch {
     /// hash of. What it concludes is for the caller to ask: the branch finds a
     /// rule by what is written beside it, which a peer may write.
     fn body(entity: &Entity, bodies: &[Read]) -> Option<DeductiveRule> {
-        bodies.iter().find_map(|body| match &body.is {
-            Value::Bytes(bytes) => kept::stored(entity, bytes),
-            _ => None,
-        })
+        bodies
+            .iter()
+            .find_map(|body| kept::stored(entity, &body.is))
     }
 
     /// The rules that a read of each of `relations` runs without, though the
@@ -774,6 +773,7 @@ mod from_branch {
         shaped
             .into_iter()
             .flat_map(|shaped| shaped.stored)
+            .map(|stored| stored.rule)
             .collect()
     }
 

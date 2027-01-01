@@ -292,7 +292,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     assert_eq!(names, expected);
     assert_eq!(
         values(&branch, session, "dialog.rule/source", &to).await?,
-        vec![Value::Bytes(flip.encode())]
+        vec![flip.stored()]
     );
 
     let again = branch.migrate().perform(session).await?.rules;

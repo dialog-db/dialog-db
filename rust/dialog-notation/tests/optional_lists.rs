@@ -629,7 +629,7 @@ async fn it_runs_beside_the_rule_an_older_release_stored() -> Result<()> {
         notebook.submit(CONCEPTS).await?;
         notebook.submit(FACTS).await?;
         let mut changes = Changes::new();
-        (*old).clone().assert(&mut changes);
+        old.rule.clone().assert(&mut changes);
         arrive(&notebook.branch, &notebook.operator, changes).await?;
         if both {
             let checked = check(
@@ -1061,8 +1061,10 @@ fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
     let mut stored = Vec::new();
     for step in compiled(text)? {
         match step {
-            Step::Shaped(shaped) => stored.extend(shaped.stored.iter().cloned()),
-            Step::Deduce(rule) => stored.push(*rule),
+            Step::Shaped(shaped) => {
+                stored.extend(shaped.stored.iter().map(|rule| rule.rule.clone()))
+            }
+            Step::Deduce(rule) => stored.push(rule.rule),
             _ => {}
         }
     }

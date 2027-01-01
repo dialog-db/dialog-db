@@ -48,24 +48,55 @@ pub(super) fn builds(rule: &DeductiveRule) -> bool {
     })
 }
 
+/// Whether a value of `kind` is a map, a list or the like.
+fn is_nested(kind: &ValueType) -> bool {
+    matches!(
+        kind,
+        ValueType::Composite
+            | ValueType::Map
+            | ValueType::Tuple
+            | ValueType::List
+            | ValueType::Record
+            | ValueType::CompositeRecord
+    )
+}
+
+/// Whether `term`, as it is typed where it stands, may hold a map or a list.
+fn nests(term: &Term<Any>) -> bool {
+    term.kind()
+        .is_none_or(|kind| kind.primitive_part().iter().any(|kind| is_nested(&kind)))
+}
+
+/// The variables of `pattern` whose types, as they stand in it, hold no map
+/// and no list.
+fn flat(pattern: &Pattern) -> Vec<&str> {
+    let mut found = Vec::new();
+    match pattern {
+        Pattern::Term(term) if !nests(term) => found.extend(term.name()),
+        Pattern::Term(_) => {}
+        Pattern::Map(map) => {
+            for (_, inner) in map.entries() {
+                found.extend(flat(inner));
+            }
+        }
+        Pattern::List(list) => {
+            for inner in list.items() {
+                found.extend(flat(inner));
+            }
+        }
+        // A variable of a run holds a set, whatever its type says of a member.
+        Pattern::Set(set) => {
+            for part in set.parts().iter().filter(|part| !part.is_run()) {
+                found.extend(flat(part.pattern()));
+            }
+        }
+    }
+    found
+}
+
 /// The variables of `pattern` that may hold a map or a list, each with how
 /// much deeper the pattern's value is, without those of a rest.
 fn depths(pattern: &Pattern) -> Vec<(&str, isize)> {
-    fn nests(term: &Term<Any>) -> bool {
-        term.kind().is_none_or(|kind| {
-            kind.primitive_part().iter().any(|kind| {
-                matches!(
-                    kind,
-                    ValueType::Composite
-                        | ValueType::Map
-                        | ValueType::Tuple
-                        | ValueType::List
-                        | ValueType::Record
-                        | ValueType::CompositeRecord
-                )
-            })
-        })
-    }
     fn collect<'p>(pattern: &'p Pattern, depth: isize, found: &mut Vec<(&'p str, isize)>) {
         match pattern {
             Pattern::Term(term) if nests(term) => {
@@ -179,8 +210,8 @@ impl Moves {
 }
 
 /// Each relation `premise` reads, for certain or if it is there, with the pattern its value is
-/// bound to.
-fn reads(premise: &Premise) -> Vec<(Entity, Pattern)> {
+/// bound to, and whether it reads values of a type that holds no map and no list.
+fn reads(premise: &Premise) -> Vec<(Entity, Pattern, bool)> {
     let query = match premise {
         Premise::Assert(Proposition::Concept(query)) => query.clone(),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
@@ -199,19 +230,23 @@ fn reads(premise: &Premise) -> Vec<(Entity, Pattern)> {
     fields
         .filter_map(|(name, field)| {
             let relation = ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field));
-            Some((relation, query.terms.pattern(name)?))
+            let is_flat = field.content_type().is_some_and(|kind| !is_nested(&kind));
+            Some((relation, query.terms.pattern(name)?, is_flat))
         })
         .collect()
 }
 
 /// The cycles among `rules`, all concluding one of `members` of one
 /// component, that by some way round make a value deeper.
-pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Vec<Deepening> {
+pub(super) fn deepening<'r, 'a: 'r>(
+    members: &[Node],
+    rules: impl IntoIterator<Item = &'r RuleEdges<'a>>,
+) -> Vec<Deepening> {
     let inside: HashSet<&Node> = members.iter().collect();
     // By identity, so that the answer does not follow the order the rules
     // were read in. A concept's own rule only selects its fields.
     let sources: BTreeMap<&Entity, &DeductiveRule> = rules
-        .iter()
+        .into_iter()
         .filter(|rule| inside.contains(&rule.concept))
         .filter_map(|rule| Some((rule.rule()?, rule.source?)))
         .collect();
@@ -222,18 +257,25 @@ pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Vec<Deepen
     let mut moves = Moves::default();
     for (at, rule) in sources.values().enumerate() {
         let variable = |name: &str| Place::Variable(at, name.to_string());
-        let read: Vec<(Entity, Pattern)> = rule.analysis().premises().flat_map(reads).collect();
+        let read: Vec<(Entity, Pattern, bool)> =
+            rule.analysis().premises().flat_map(reads).collect();
         // What facts outside of the cycle hold is finitely many values, and
         // so is what the rule says itself, whatever else binds the variable.
         let mut settled: HashSet<&str> = HashSet::new();
-        for (_, pattern) in read.iter().filter(|(relation, _)| !is_inside(relation)) {
-            settled.extend(pattern.variables());
+        for (relation, pattern, is_flat) in &read {
+            match is_inside(relation) && !is_flat {
+                true => settled.extend(flat(pattern)),
+                false => settled.extend(pattern.variables()),
+            }
         }
         for premise in rule.analysis().premises() {
             if let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) =
                 premise
             {
                 let (this, is) = (&equality.this, &equality.is);
+                // A rule may say the type of a variable in one of the places
+                // the variable stands in, and the variable is of it in all.
+                settled.extend(flat(this).into_iter().chain(flat(is)));
                 for (one, other) in [(this, is), (is, this)] {
                     if one.is_constant() {
                         settled.extend(other.variables());
@@ -242,7 +284,7 @@ pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Vec<Deepen
             }
         }
         let is_open = |name: &str| !settled.contains(name);
-        for (relation, pattern) in read.iter().filter(|(relation, _)| is_inside(relation)) {
+        for (relation, pattern, _) in read.iter().filter(|(relation, ..)| is_inside(relation)) {
             for (name, depth) in depths(pattern) {
                 if is_open(name) {
                     let from = Place::Relation(relation.clone());
@@ -343,12 +385,24 @@ mod tests {
     }
 
     /// The relations the cycle of the rule concluding `is` of `x/v` from
-    /// `from` of it, and from `beside`, makes a value deeper through.
+    /// `from` of it, and from `beside`, makes a value deeper through: the same
+    /// whether the rule reads the relation or its concept.
     fn deepens_beside(is: Json, from: Json, beside: &[Json]) -> Result<Vec<Entity>> {
-        let mut when = vec![json!({
+        let relation = json!({
             "assert": { "the": { "symbol:": "x/v" }, "cardinality": "one" },
             "where": { "of": var("this"), "is": from }
-        })];
+        });
+        let concept = json!({
+            "assert": { "with": { "held": { "the": "x/v", "cardinality": "one" } } },
+            "where": { "this": var("this"), "held": from }
+        });
+        let found = deepens_reading(is.clone(), relation, beside)?;
+        assert_eq!(deepens_reading(is, concept, beside)?, found);
+        Ok(found)
+    }
+
+    fn deepens_reading(is: Json, read: Json, beside: &[Json]) -> Result<Vec<Entity>> {
+        let mut when = vec![read];
         when.extend(beside.iter().cloned());
         let descriptor: DeduceDescriptor = serde_json::from_value(json!({
             "deduce": [{ "attribute": { "the": "x/v" }, "of": var("this"), "is": is }],
@@ -439,6 +493,23 @@ mod tests {
             deepens_beside(left(1, var("v")), var("v"), &[said])?,
             Vec::<Entity>::new()
         );
+        Ok(())
+    }
+
+    /// What is read under a type that is no map and no list is put in one once,
+    /// whatever type the rule says of the variable where it writes it.
+    #[dialog_common::test]
+    fn it_follows_nothing_read_as_a_scalar() -> Result<()> {
+        let read = |kind: Json| {
+            json!({
+                "assert": { "with": { "held": { "the": "x/v", "as": kind } } },
+                "where": { "this": var("this"), "held": var("v") }
+            })
+        };
+        let wrapped = left(1, var("v"));
+        assert!(deepens_reading(wrapped.clone(), read(json!("text:")), &[])?.is_empty());
+        let relation = vec!["on:x/v".parse::<Entity>()?];
+        assert_eq!(deepens_reading(wrapped, read(json!(null)), &[])?, relation);
         Ok(())
     }
 }

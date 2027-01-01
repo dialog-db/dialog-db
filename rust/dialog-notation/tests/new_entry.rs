@@ -91,12 +91,19 @@ async fn reads(listed: usize, shown: usize) -> Result<Vec<usize>> {
 
 /// Before the claims of the message were read beside those of the list, each
 /// new message read every entry of the list: 405 rows for the first of these.
+///
+/// Of a window that is few entries long the list is read, a few rows, and of a
+/// longer one the claims of the message, once so many entries were read: never
+/// more, however long the list or the window.
 #[dialog_common::test]
 async fn it_reads_the_same_rows_for_a_new_entry_whatever_a_live_window_holds() -> Result<()> {
-    let first = reads(400, 2).await?;
-    assert!(first.iter().all(|rows| *rows < 80), "{first:?}");
-    for (listed, shown) in [(400, 100), (1_600, 2)] {
-        assert_eq!(reads(listed, shown).await?, first, "{shown} of {listed}");
+    for (listed, shown, rows) in [
+        (400, 2, [7, 8, 9]),
+        (1_600, 2, [7, 8, 9]),
+        (400, 100, [73, 73, 73]),
+        (400, 300, [73, 73, 73]),
+    ] {
+        assert_eq!(reads(listed, shown).await?, rows, "{shown} of {listed}");
     }
     Ok(())
 }

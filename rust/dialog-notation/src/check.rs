@@ -653,7 +653,7 @@ fn lay_folds(
         match step {
             Step::Deduce(rule) if asking.contains(&origin) => {
                 entities.insert((origin, rule.this()));
-                moved.entry(origin).or_default().push(*rule);
+                moved.entry(origin).or_default().push(rule.rule);
             }
             // A rule two forms store is installed once.
             Step::Deduce(rule) if !installing.insert(rule.this()) => {
@@ -694,7 +694,7 @@ fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
     let mut folds: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
     for (step, origin) in steps.iter().zip(forms) {
         if let Step::Deduce(rule) = step {
-            folds.entry(*origin).or_default().push((**rule).clone());
+            folds.entry(*origin).or_default().push(rule.rule.clone());
         }
     }
     if folds.is_empty() {

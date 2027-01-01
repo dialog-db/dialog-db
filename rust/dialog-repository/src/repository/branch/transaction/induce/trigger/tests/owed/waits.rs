@@ -545,7 +545,7 @@ async fn lacking<S: PeerSpace>(
     Ok(())
 }
 
-/// What `(uninstall rule:…)` writes of a rule `gone` takes back: it takes the
+/// What `(uninstall deduce:1:…)` writes of a rule `gone` takes back: it takes the
 /// facts the rule is found by and leaves its body.
 fn uninstall(gone: &Changes) -> Changes {
     let found_by = index_attrs();
@@ -1250,7 +1250,7 @@ async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
     let before: Entity = "rule:11111111111111111111111111111111".parse()?;
     let rule = effect(None, None)?;
-    let body = Value::Bytes(rule.encode());
+    let body = rule.stored();
     for (case, last) in [("unrelated", note("doc:7")?), ("woken", done(&["doc:2"])?)] {
         let mut fires = Vec::new();
         for (way, away) in [
@@ -1389,7 +1389,7 @@ async fn moves_again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) ->
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
     let before: Entity = "rule:11111111111111111111111111111111".parse()?;
     let rule = effect(None, None)?;
-    let body = Value::Bytes(rule.encode());
+    let body = rule.stored();
     for here in [true, false] {
         for (way, away) in [
             ("there", vec![]),

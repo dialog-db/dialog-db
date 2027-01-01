@@ -619,12 +619,12 @@ async fn read_in_turn<S: PeerSpace>(
 /// holding the same rules, the shared one installed first: one branch
 /// reads `p` then `r`, the other `r` then `p`.
 ///
-/// They set aside the same rule. Every read of `unseen/q` reads both `p`
-/// and `r`, so whichever a read starts from, the cycle it meets names
-/// `p`, `q` and `r`; the choice ([`ProgramAnalysis::set_aside_over`])
-/// depends on the cycle's concepts only, and is `unseen/r`'s rule, the
-/// newest of them. With it aside `unseen/q` has no row, so `p` answers
-/// `doc:1` and `r` nothing, on both.
+/// They set aside the same rule. Every read of `unseen/q` reads `p` first,
+/// as the stored rule has its premises in one order, so whichever relation a
+/// read starts from, it goes round `p` and `q`. The choice
+/// ([`ProgramAnalysis::set_aside_over`]) depends on the cycle's concepts only,
+/// and is `unseen/p`'s rule, the newer of the two. With it aside `p` has no
+/// row and so `q` has none: `r` answers `doc:1` and `p` nothing, on both.
 ///
 /// [`ProgramAnalysis::set_aside_over`]: dialog_query::session::ProgramAnalysis::set_aside_over
 async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
@@ -632,30 +632,25 @@ async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let repo = test_repo(session, peer).await;
-    let r = negating_into("r")?.this();
+    let p = negating()?.this();
     for (name, order) in [("first", ["p", "r"]), ("second", ["r", "p"])] {
         let branch = repo.branch(name).open().perform(session).await?;
         hide_from_analysis(&branch, "unseen/q");
         commit(&branch, session, vec![closing_both()?], Changes::new()).await?;
-        commit(
-            &branch,
-            session,
-            vec![negating()?, negating_into("r")?],
-            base()?,
-        )
-        .await?;
+        commit(&branch, session, vec![negating()?], base()?).await?;
+        commit(&branch, session, vec![negating_into("r")?], Changes::new()).await?;
         let (set, after, quarantined) = read_in_turn(&branch, session, "r", order).await?;
         assert_eq!(
             set,
-            vec![r.clone()],
-            "{name}: `unseen/r`'s rule is set aside"
+            vec![p.clone()],
+            "{name}: `unseen/p`'s rule is set aside"
         );
         assert_eq!(
             after,
-            vec![vec![document()], vec![]],
-            "{name}: `p` answers `doc:1`, `r` nothing"
+            vec![vec![], vec![document()]],
+            "{name}: `r` answers `doc:1`, `p` nothing"
         );
-        assert_eq!(quarantined, vec![r.clone()], "{name}: and is quarantined");
+        assert_eq!(quarantined, vec![p.clone()], "{name}: and is quarantined");
     }
     Ok(())
 }
@@ -708,10 +703,10 @@ async fn crossing<S: PeerSpace>(
 /// concept the read entered by, so both orders meet the same cycle first:
 /// the order of `s`'s rules decides which, not the order of the reads.
 ///
-/// - Named `r`, `s := p` is tried first: every read meets the first
-///   cycle, `q := s` (its newest) is set aside, and that breaks both.
-/// - Named `r3`, `s := r3` is tried first: every read meets the second
-///   cycle, whose newest is `r3`'s rule, set aside; the next read meets
+/// - Where `s := p` is tried first, every read meets the first cycle,
+///   `q := s` (its newest) is set aside, and that breaks both.
+/// - Where `s := {other}` is tried first, every read meets the second cycle,
+///   whose newest is the rule of `{other}`, set aside; the next read meets
 ///   the first and sets `q := s` aside.
 ///
 /// Which cycle is met first, and so what is set aside, can differ
@@ -723,8 +718,26 @@ async fn crossing_cycles_read_in_two_orders<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let shared = link("q", "s")?.this();
-    let [first, second] = crossing(session, peer, "r").await?.try_into().expect("two");
-    assert_eq!(first, second, "named `r`, the orders agree");
+    // The rules of one concept are tried in the order of their identities, and
+    // of the two rules one commit brings, the one of the greater identity
+    // counts as the newer: here the rule of `{other}`.
+    let named = |before: bool| -> Result<String> {
+        let ours = link("s", "p")?.this();
+        for at in 0..32 {
+            let name = format!("r{at}");
+            let linking = link("s", &name)?.this();
+            if (linking < ours) == before && linking < negating_into(&name)?.this() {
+                return Ok(name);
+            }
+        }
+        anyhow::bail!("no name of 32 is tried before `s := p`: {before}")
+    };
+    let late = named(false)?;
+    let [first, second] = crossing(session, peer, &late)
+        .await?
+        .try_into()
+        .expect("two");
+    assert_eq!(first, second, "named `{late}`, the orders agree");
     assert_eq!(
         first,
         (
@@ -732,15 +745,16 @@ async fn crossing_cycles_read_in_two_orders<S: PeerSpace>(
             vec![vec![document()], vec![document()]],
             vec![shared.clone()]
         ),
-        "named `r`, `q := s` is set aside and both answer `doc:1`"
+        "named `{late}`, `q := s` is set aside and both answer `doc:1`"
     );
 
-    let other = negating_into("r3")?.this();
-    let [first, second] = crossing(session, peer, "r3")
+    let early = named(true)?;
+    let other = negating_into(&early)?.this();
+    let [first, second] = crossing(session, peer, &early)
         .await?
         .try_into()
         .expect("two");
-    assert_eq!(first, second, "named `r3`, the orders agree");
+    assert_eq!(first, second, "named `{early}`, the orders agree");
     let mut quarantined = vec![other.clone(), shared.clone()];
     quarantined.sort();
     assert_eq!(
@@ -750,7 +764,7 @@ async fn crossing_cycles_read_in_two_orders<S: PeerSpace>(
             vec![vec![document()], vec![]],
             quarantined
         ),
-        "named `r3`, its rule is set aside, then `q := s`"
+        "named `{early}`, its rule is set aside, then `q := s`"
     );
     Ok(())
 }

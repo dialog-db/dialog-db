@@ -53,7 +53,7 @@ const SHAPES: &[Shape] = &[
             "(rule (?t :n/go! {:x ?x}) @name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
             "(rule (?e :n/go! {:x ?v}) @name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
         ],
-        &["induce rule:5DEXdXVGbdDTxBqPrgMbpj1emCP5tALqcNoJY8MWEb7A"],
+        &["induce induce:1:EYi9wYDEy1DDLfHLmoJtKJCxKxZVJHCN3CqWxCx75BuR"],
     ),
     (
         "an effect that retracts",
@@ -61,7 +61,7 @@ const SHAPES: &[Shape] = &[
             "(rule (?t :n/go! {:x ?x}) @name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
             "(rule (?p :n/go! {:x ?q}) @name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
         ],
-        &["induce rule:3zrSEYHCfn9DasbgDftQdmSveQfRrZRfNcWyp5sVDN2B"],
+        &["induce induce:1:7DdFcR6NJUZua1pq1UPyGUaBMqLTcgXCr2VHnokVCGuB"],
     ),
     (
         "an effect that does both, and negates",
@@ -73,7 +73,7 @@ const SHAPES: &[Shape] = &[
                (assert (?a :n/more ?b)) (unless (?a :n/c ?b)) (assert (?a :n/out ?b))
                (retract (?a :n/a ?b)) (unless (?a :n/b ?b)) (?a :n/a ?b))",
         ],
-        &["induce rule:HV4AemU372g6ptRMyY6bUvxApx25y11qB9wneqzJMwTj"],
+        &["induce induce:1:2daZZWrgbL83y2s848dt9QSgAwoZMZe2umPc1vRAeV5B"],
     ),
     (
         "an effect that sends",
@@ -81,7 +81,7 @@ const SHAPES: &[Shape] = &[
             "(rule (?t :n/a ?x) @name :app/send (assert (:n/go! {:x ?x})))",
             "(rule (?invocation :n/a ?y) @name :app/send (assert (:n/go! {:x ?y})))",
         ],
-        &["induce rule:bYA3MNa9imXNT2udkmgLcwUByM2XELaGtB8V44Crtaw"],
+        &["induce induce:1:Gtu6RovrDWnzc6zYUrCNNB6oui3ykk7mQkNd3mLMrj4v"],
     ),
     (
         "an effect that sends twice",
@@ -89,12 +89,12 @@ const SHAPES: &[Shape] = &[
             "(rule (?t :n/a ?x) @name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
             "(rule (?u :n/a ?y) @name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
         ],
-        &["induce rule:Eomgc8jFjK7uVHiRj4ACKqgmYd6ZbsYMfACrmFRBWfq8"],
+        &["induce induce:1:BhDEBjZQBoeU3PRg7C39x2BN2pDqKCrmNehfZ4qU1rdT"],
     ),
     (
         "an effect that sends a constant",
         &["(rule (?t :n/a ?x) @name :app/hello (assert (:n/say! \"hello\")))"],
-        &["induce rule:CRWxtF8Xs3vFxpgejBvpTgvQh1Gjsx7tRXvhRqkP53EF"],
+        &["induce induce:1:E8qYdsPViY3Xt7nEboQgMvobCDU3uuZkTRmiGisrbDD2"],
     ),
     (
         "a short deduce",
@@ -103,7 +103,7 @@ const SHAPES: &[Shape] = &[
             "(rule (deduce (?u :n/out ?a)) (?u :n/b ?b) (?u :n/a ?a))",
             "(deduce {:when #{(?t :n/a ?x) (?t :n/b ?y)} :assert #{(?t :n/out ?x)}})",
         ],
-        &["deduce rule:5RD1sXx7cinjpwY5xSwpopaNAnug2rCYJgCeA3KSrmzu"],
+        &["deduce deduce:1:CouxpRPbERh9qiYVSefTzisvcYrKH2fpp9K9GMNXYqtb"],
     ),
     (
         "a short deduce that negates",
@@ -113,7 +113,7 @@ const SHAPES: &[Shape] = &[
             "(deduce {:when #{(unless (?t :n/b ?x)) (?t :n/a ?x) (unless (?t :n/c ?x))}
                       :assert #{(?t :n/out ?x)}})",
         ],
-        &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
+        &["deduce deduce:1:ruBSNrf6mm9uH2S1uKedBep7uofNBacDvWh5YXRqTDa"],
     ),
     (
         "one unless of two premises",
@@ -121,7 +121,7 @@ const SHAPES: &[Shape] = &[
             "(rule (deduce (?t :n/out ?x)) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
             "(rule (deduce (?u :n/out ?y)) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
         ],
-        &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
+        &["deduce deduce:1:ruBSNrf6mm9uH2S1uKedBep7uofNBacDvWh5YXRqTDa"],
     ),
     (
         "a deduce of two facts",
@@ -129,7 +129,7 @@ const SHAPES: &[Shape] = &[
             "(deduce {:when #{(?t :n/a ?x) (unless (?t :n/b ?x))} :assert #{(?t :n/out ?x) (?t :n/more ?x)}})",
             "(deduce {:when #{(unless (?u :n/b ?y)) (?u :n/a ?y)} :assert #{(?u :n/more ?y) (?u :n/out ?y)}})",
         ],
-        &["deduce rule:6SrDzjcTVP6YcDf8GDvG2pg2ypxSRNzcWCUYmQT7v9vK"],
+        &["deduce deduce:1:9CowLuJNZoUxV97hu1RjmFkJJWfQPoxi2iwey8AsXa29"],
     ),
     (
         "a deduce of a fact with no subject, its value a record",
@@ -138,7 +138,7 @@ const SHAPES: &[Shape] = &[
             "(deduce {:when #{(?invocation :n/a ?y)} :assert #{(:n/note {:x ?y})}})",
             "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
         ],
-        &["deduce rule:6Ym5WEWba54EXRdXNitAakgfEUKG7r5vCzDZ35qNtziK"],
+        &["deduce deduce:1:DMnqK7anHia7THbsjBBcfUt6hFvcvo116GBqPrfwSsrF"],
     ),
     (
         "a deduce of a fact with no subject, its value a variable",
@@ -146,12 +146,12 @@ const SHAPES: &[Shape] = &[
             "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out ?x)}})",
             "(deduce {:when #{(?invocation :n/a ?y)} :assert #{(:n/out ?y)}})",
         ],
-        &["deduce rule:ypCixAXZXezdTU2cGjdY5AwyM1HEBoDn7vyeML713S6"],
+        &["deduce deduce:1:BkV9XjTZgpwSUGFsknUeKe5MqVUZoSisTqKtY1zHN4Ku"],
     ),
     (
         "a deduce of a fact with no subject, its value a constant",
         &["(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out \"some\")}})"],
-        &["deduce rule:AThyqmfuseXHn78rGELaYEgYAxpnBR5PcQuWTUsRTPDw"],
+        &["deduce deduce:1:GqiiNcR5QBEzU6bciezZd4iXWhYjHoogTSru5JcVbznC"],
     ),
     (
         "a deduce of two facts with no subject",
@@ -159,7 +159,7 @@ const SHAPES: &[Shape] = &[
             "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out ?x) (:n/note {:x ?x})}})",
             "(deduce {:when #{(?t :n/a ?y)} :assert #{(:n/note {:x ?y}) (:n/out ?y)}})",
         ],
-        &["deduce rule:2hPXHPf3DyA2YwMsGrE7X98oicBL7h1SmLG7NyS7L244"],
+        &["deduce deduce:1:8aaNPK4a8rpSB1ktWvfLATUHjaHBxcd6vZJ3M3Zw7xrk"],
     ),
     (
         "an induce that negates",
@@ -169,7 +169,7 @@ const SHAPES: &[Shape] = &[
             "(induce {:retract #{(?u :n/a ?y)} :assert #{(?u :n/out ?y)}
                       :when #{(unless (?u :n/b ?y)) (?u :n/a ?y)}})",
         ],
-        &["induce rule:2xtgiaz7VQbVGA6rWciQ7JjkafWEWW7beenWYLtLzoKq"],
+        &["induce induce:1:2dke3evRo2RVytiyLj4gXeLVZ8QzarytGze9RniU3Jfh"],
     ),
     (
         "an induce that sends",
@@ -177,7 +177,7 @@ const SHAPES: &[Shape] = &[
             "(induce {:when #{(?t :n/a ?x)} :assert #{(:n/go! {:x ?x}) (?t :n/out ?x)}})",
             "(induce {:when #{(?u :n/a ?y)} :assert #{(?u :n/out ?y) (:n/go! {:x ?y})}})",
         ],
-        &["induce rule:8kgYZrHSKLRVQMLmNVov9jhcYJmXAbv3Ej8sKa7ngC9c"],
+        &["induce induce:1:G2LGF6LPTxTTXT68RPr83ZuJAzmTb2hZqDVLu94g66xa"],
     ),
     (
         "a concept of a declared claim",
@@ -185,7 +185,7 @@ const SHAPES: &[Shape] = &[
             "(rule (deduce (?t :n/pair {:x ?x :y ?y})) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
             "(rule (deduce (?u :n/pair {:y ?b :x ?a})) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
         ],
-        &["deduce rule:9ZPyaTj5S5xJntW12tnVEkmMB171Jsj2zyCJFrCyoB5y"],
+        &["deduce deduce:1:AdvL8i3zPTnB5apyWWDsSYo2NuhefZkVcy8aosrtuXMF"],
     ),
     (
         "a concept of an inferred claim",
@@ -193,30 +193,30 @@ const SHAPES: &[Shape] = &[
             "(concept :n/fresh :the concept.n/fresh :as {:x text :y text})
            (rule (deduce (?t :n/fresh {:x ?x :y ?y})) (?t :n/a ?x) (?t :n/b ?y))",
         ],
-        &["deduce rule:B7PVMBG8F2RSgr2E6YsvqCR6yH9XZXRJHfBqFz8649ga"],
+        &["deduce deduce:1:F1NEqaoahf8LyTvWYNWrpfQu31TSdRXz25iqgF3ex8rt"],
     ),
     (
         "a concept named in full",
         &["(concept :n/full :the xyz.n/full :as {:x any}) (rule (deduce (?t :n/full {:x ?x})) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
-        &["deduce rule:FpQG5u12eEMkGXXnTEw6LkZuUARFtVGCW2CLoegSzRnh"],
+        &["deduce deduce:1:BSRM2hZtGJogZgwkzCexvwzH6K9jZf4XqVAnx4QkMboe"],
     ),
     (
         "a concept whose field is bound to a list",
         &["(concept :n/listed :the concept.n/listed :as {:x any})
            (rule (deduce (?t :n/listed {:x ?l})) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
-        &["deduce rule:5MyVi2HuDRPZnNEnuNbyNp4rqEMbrr29Uuce7boU6x4x"],
+        &["deduce deduce:1:Fk6TyHdYdXyw44pP56rZzb9gwMHXEeHATtXAspUAJ4Rs"],
     ),
     (
         "a concept of the greatest",
         &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (max ?r)}))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &["deduce rule:4yNhj63QnWZeNc7cr8YSbEWorNXPHGgBh8CfHyPc41SY"],
+        &["deduce deduce:1:4tfuXkcc3oqMpPECqD9jKzbAFaJi9t2WN6CERBvvAzr3"],
     ),
     (
         "a concept of the least",
         &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (min ?r)}))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &["deduce rule:6sMaXnpHbKdx5mAz4N4SzsbAk42Da7TRPAKLzTgouZnf"],
+        &["deduce deduce:1:DZzUN9hYZRyjwgvkWHzBZ3p1sZY2bsPjLUbaqo55mb3X"],
     ),
 ];
 
@@ -282,6 +282,7 @@ const STORED: &[(&str, &str)] = &[
 
 /// A rule read from the bytes it is stored as.
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Stored {
     Deduces(DeductiveRule),
     Induces(InductiveRule),

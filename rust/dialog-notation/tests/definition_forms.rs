@@ -9,6 +9,11 @@ use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Upda
 use dialog_notation::apply::Writer;
 use dialog_notation::syntax_rules::stored;
 use dialog_notation::{Analyzer, LeftOut, Step, apply, check_on};
+use dialog_query::type_system::{Primitive, Type};
+use dialog_query::{
+    AttributeDescriptor, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Premise,
+    Proposition, Term, the,
+};
 use dialog_repository::{Branch, helpers};
 
 #[cfg(target_arch = "wasm32")]
@@ -247,10 +252,31 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
     Ok(())
 }
 
-/// Under a concept of `any`, a stored `5.0` is under a name of its own, and a
-/// document writes the number `5`. So its form is given as one that can't be
-/// saved, and is found as the others are. Under one of `float` the two are one
-/// rule, which is given as any other.
+/// `:task/rank` is `:task/any` where that is a number of any kind, a rule that
+/// Dialog's own code builds.
+fn of_any_number() -> Result<DeductiveRule> {
+    let number = Type::from(Primitive::NUMBERS);
+    let concept = |the: dialog_query::Relation| {
+        let read = AttributeDescriptor::new(the, "", Cardinality::One, None);
+        ConceptDescriptor::try_from([("is", read)])
+    };
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("is".into(), Term::typed_var("is", number));
+    let read = Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate: concept(the!("demo.task/any"))?,
+        terms,
+    }));
+    Ok(DeductiveRule::new(
+        concept(the!("demo.task/rank"))?,
+        vec![read],
+    )?)
+}
+
+/// Any kind of number is a type Dialog's own code gives, and has a word where
+/// it is stored that no document writes. So the form of a rule that reads one is
+/// given as one that can't be saved, and is found as the others are. A `5.0` is
+/// given as the float it is, and saves to the rule it is given of.
 #[dialog_common::test]
 async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
     let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -260,21 +286,28 @@ async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
         branch: &branch,
         operator: &operator,
     };
-    let written = "(rule (deduce (?t :task/any 5.0)) (?t :task/title ?x))";
+    let float = "(rule (deduce (?t :task/any 5.0)) (?t :task/title ?x))";
     let typed = "(rule (deduce (?t :task/half 5.0)) (?t :task/title ?x))";
-    desk.submit(&format!("{CLAIMS} {written} {typed}")).await?;
-    let found = desk
-        .found("`(rule (deduce (_ :task/half _)) ... _)")
-        .await?;
-    let [(of, form)] = found.as_slice() else {
-        panic!("{found:?}");
-    };
-    assert_eq!(*of, desk.entity(typed).await?.to_string());
-    assert_eq!(*of, desk.entity(form).await?.to_string(), "{form}");
-    let def = desk.entity(written).await?.to_string();
+    desk.submit(&format!("{CLAIMS} {float} {typed}")).await?;
+    for (pattern, rule) in [
+        ("`(rule (deduce (_ :task/any _)) ... _)", float),
+        ("`(rule (deduce (_ :task/half _)) ... _)", typed),
+    ] {
+        let found = desk.found(pattern).await?;
+        let [(of, form)] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!(*of, desk.entity(rule).await?.to_string());
+        assert_eq!(*of, desk.entity(form).await?.to_string(), "{form}");
+    }
+    let rule = of_any_number()?;
+    let def = rule.this().to_string();
+    let mut changes = Changes::new();
+    rule.assert(&mut changes);
+    helpers::arrive(desk.branch, desk.operator, changes).await?;
     for pattern in [
-        "`(rule (deduce (_ :task/any _)) ... _)",
-        &format!("`{written}"),
+        "`(rule (deduce (_ :task/rank _)) ... _)",
+        "`(deduce {:assert #{(_ claim-one {:the :demo.task/rank :of _ :is _})} ... _})",
     ] {
         let found = desk.found(pattern).await?;
         let [(of, form)] = found.as_slice() else {
@@ -356,7 +389,7 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
         panic!("{:?}", checked.steps());
     };
     let mut changes = Changes::new();
-    rule.clone().assert(&mut changes);
+    rule.rule.clone().assert(&mut changes);
     helpers::arrive(desk.branch, desk.operator, changes).await?;
 
     let select = "(select (?def :found/two {:one ?x :other ?y})

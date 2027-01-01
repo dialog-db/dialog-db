@@ -135,13 +135,38 @@ impl Definition {
     /// names of its variables, in the order of its parts, or in a way to say
     /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
+        Ok(self.canonical_parts()?.value()?)
+    }
+
+    /// [`canonical`](Self::canonical), not made yet.
+    pub(super) fn canonical_parts(&self) -> Result<Draft, CanonicalError> {
         let mut parts = settled(self)?.draft()?;
-        let shared = numbered(&mut parts, usize::MAX)?;
-        let value = parts.value()?;
-        if shared {
-            numbered(&mut opened(&value), BOUND)?;
+        if numbered(&mut parts, usize::MAX)? {
+            // Counted over the canonical value, whose sets are in its order.
+            numbered(&mut opened(&parts.value()?), BOUND)?;
         }
-        Ok(value)
+        Ok(parts)
+    }
+
+    /// The number each variable has in [`canonical`](Self::canonical), by its
+    /// name here.
+    pub(crate) fn numbers(&self) -> Result<BTreeMap<String, String>, CanonicalError> {
+        let mut parts = settled(self)?.draft()?;
+        let names = names_in(&mut parts)?;
+        let rule = Rule::new(&mut parts)?;
+        let Numbered { order, .. } = rule.graph.number(usize::MAX)?;
+        let named = order.into_iter().filter(|at| *at < rule.variables);
+        let numbers: BTreeMap<usize, String> = (named.enumerate())
+            .map(|(number, at)| (at, number.to_string()))
+            .collect();
+        Ok((names.into_iter().zip(&rule.places))
+            .filter_map(|(name, at)| Some((name, numbers.get(at)?.clone())))
+            .collect())
+    }
+
+    /// The names of its variables.
+    pub(crate) fn variables(&self) -> Result<BTreeSet<String>, CanonicalError> {
+        Ok(names_in(&mut opened(&self.write()?))?.into_iter().collect())
     }
 
     /// The definition that has `value` as its canonical value, which is how a
@@ -323,6 +348,19 @@ fn variables<'a>(
         }
     }
     Ok(())
+}
+
+/// The name at each place of a definition where a variable stands, in the
+/// order [`members`] and [`variables`] meet them in.
+fn names_in(value: &mut Draft) -> Result<Vec<String>, WriteError> {
+    let mut names = Vec::new();
+    for (_, member) in members(value) {
+        variables(member, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+            names.push(variable(held).unwrap_or_default().to_string());
+            Ok(())
+        })?;
+    }
+    Ok(names)
 }
 
 /// The members of the sets of a definition, each with the key it is under.

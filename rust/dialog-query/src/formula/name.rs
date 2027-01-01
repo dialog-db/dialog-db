@@ -26,15 +26,12 @@ pub const NAMESPACE: &str = "dialog/";
 /// constraint.
 const COALESCE: &str = "coalesce";
 
-/// The engine's name of the partition of a list or a set, a constraint too.
-const PARTITION: &str = "collection/partition";
-
 /// Every name of the engine's, each beside its short one.
 static NAMES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
     FormulaQuery::NAMES
         .iter()
         .chain(ResolverQuery::NAMES.iter())
-        .chain([READ, EXPAND, COALESCE, PARTITION].iter())
+        .chain([READ, EXPAND, COALESCE].iter())
         .map(|name| (*name, short_of(name)))
         .collect()
 });

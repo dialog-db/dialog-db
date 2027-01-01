@@ -1894,6 +1894,13 @@ pub const META: &str = "dialog.meta/";
 /// may be several definitions'.
 pub const META_NAME: &str = "dialog.meta/name";
 
+/// The attribute of the entity an earlier release stored a rule under, on the
+/// one it is stored under since it was moved here, by a migration or an import
+/// ([`META`]). A rule's definition does not show who wrote it, and a converter
+/// of what an application wrote for that release has to tell the two apart. A
+/// rule may hold several: that release could store one rule under two entities.
+pub const META_MOVED_FROM: &str = "dialog.meta/moved-from";
+
 /// The attribute a claim is stored as, on the entity its short name is,
 /// `todo/title:`, and on the one its relation is, `app.todo/title:`: the
 /// relation in full and the type of a value, as one map. The claim itself is the entity the
@@ -1932,7 +1939,7 @@ pub fn is_engine_written(the: &str) -> bool {
 const DECLARED: [&str; 3] = ["dialog.layer/type", "dialog.command/status", APPROVED_WITH];
 
 /// The attribute a member approves two rules about syntax together by,
-/// `rule:A dialog.syntax/approved-with rule:B`: both may expand one form
+/// `deduce:A dialog.syntax/approved-with deduce:B`: both may expand one form
 /// and nobody needs to be warned of it. A member writes it, and no rule
 /// does ([`is_withheld_from_rules`]).
 pub const APPROVED_WITH: &str = "dialog.syntax/approved-with";

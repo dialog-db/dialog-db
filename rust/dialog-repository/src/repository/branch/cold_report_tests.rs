@@ -23,6 +23,7 @@ use serde_json::{Value as Json, json};
 
 use super::cold_lookup_tests::{Env, REPLICA, replica_in, replica_of};
 use super::syntax_rule_tests::expands;
+use super::unsaid::folding;
 use crate::helpers::{Order, arrive};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::rules::operator_attr;
@@ -69,6 +70,19 @@ fn deduce(to: &str, from: &str, unless: Option<&str>) -> Result<DeductiveRule> {
     Ok(serde_json::from_value(rule)?)
 }
 
+/// `to` deduced from `from` where `fold`, the relation of a fold, holds
+/// something of the same thing: it needs that relation derived.
+fn waiting(to: &str, from: &str, fold: &str) -> Result<DeductiveRule> {
+    let rule: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": { "v": { "the": to, "as": "text:" } } },
+        "when": [read(from, var("v")), {
+            "assert": { "the": { "symbol:": fold }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": {} } }
+        }]
+    }))?;
+    Ok(rule.needing(vec![fold.to_string()])?)
+}
+
 /// `to` deduced from `from`, but where `count` is 3.5, which it never is where
 /// it is declared as an integer.
 fn uneven(to: &str, from: &str, count: &str) -> Result<DeductiveRule> {
@@ -91,8 +105,9 @@ fn counted(count: &str, changes: &mut Changes) -> Result<()> {
 }
 
 /// The rules numbered `at` of `layer`, as a peer may have written them: one
-/// that is sound, two that close a cycle through an absence, one whose need
-/// no rule derives and one the index does not list as reading what it needs,
+/// that is sound, two that close a cycle through an absence, one that needs a
+/// fold no rule makes and one the index does not list as reading the fold it
+/// needs, that fold,
 /// one refused for the layer variable its source map names, bound to a text, a body that is
 /// no rule, two source maps that do not read, an effect on a relation that
 /// [`revoked`] puts to sleep, one whose `unless` asks for no value of the
@@ -103,14 +118,13 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
     deduce(&name("sound"), &name("base"), None)?.assert(changes);
     deduce(&name("p"), &name("base"), Some(&name("q")))?.assert(changes);
     deduce(&name("q"), &name("p"), None)?.assert(changes);
-    deduce(&name("needing"), &name("absent"), None)?
-        .needing(vec![name("absent")])?
-        .assert(changes);
+    let absent = format!("dialog.n.f.r{at}.l{layer}/count");
+    waiting(&name("needing"), &name("base"), &absent)?.assert(changes);
 
     let mut unlisted = Changes::new();
-    deduce(&name("unlisted"), &name("sound"), None)?
-        .needing(vec![name("sound")])?
-        .assert(&mut unlisted);
+    let (counts, counted_in) = folding(&name("base"))?;
+    counts.assert(changes);
+    waiting(&name("unlisted"), &name("sound"), &counted_in)?.assert(&mut unlisted);
     for (of, the, change) in unlisted.iter() {
         if let Change::Assert(is, cardinality) = change
             && the.to_string() != "dialog.rule/reads"

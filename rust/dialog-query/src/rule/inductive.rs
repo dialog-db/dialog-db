@@ -16,9 +16,10 @@
 /// Serializable inductive-rule descriptor, of one concept's head.
 pub mod descriptor;
 
-use crate::attribute::Relation;
+use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Entity;
+use crate::definition::{Definition, Lowered, NamedDefinition};
 use crate::error::TypeError;
 use crate::identity;
 use crate::pattern::{self, Pattern};
@@ -26,7 +27,7 @@ use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, Label, Trigger};
+use crate::rule::canonical::{CanonicalSpelling, Identity, Label, Trigger};
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
@@ -35,6 +36,7 @@ use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema
 use crate::unmade::Maker;
 use crate::{Environment, Parameters, Proposition, Term, Value};
 use descriptor::InductiveRuleDescriptor;
+use dialog_corpus::is_channel;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeSet;
@@ -74,7 +76,7 @@ impl InductiveRule {
     /// [`DeductiveRule::new`](crate::rule::DeductiveRule::new) is what
     /// the evaluator does at runtime.
     pub fn new(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Result<Self, TypeError> {
-        <Self as Compile>::compile(conclusion, premises)
+        <Self as Compile>::compile(conclusion, premises)?.defined()
     }
 
     /// Analyze a rule whose firing *retracts* the facts of `conclusion`
@@ -84,14 +86,50 @@ impl InductiveRule {
         conclusion: ConceptDescriptor,
         premises: Vec<Premise>,
     ) -> Result<Self, TypeError> {
-        concluding::<Self>(conclusion, Polarity::Retract, premises)
+        concluding::<Self>(conclusion, Polarity::Retract, premises)?.defined()
     }
 
     /// Analyze a rule making `writes` from `premises`: each write its
     /// own attribute, entity, value and polarity. One match asserts and
     /// retracts all of them in one commit, the retractions first.
     pub fn induce(writes: Writes, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        Self::undefined(writes, premises)?.defined()
+    }
+
+    /// [`induce`](Self::induce), of a rule whose definition is not taken yet.
+    pub(crate) fn undefined(writes: Writes, premises: Vec<Premise>) -> Result<Self, TypeError> {
         compile_writes::<Self>(None, writes, premises)
+    }
+
+    /// This rule under the name of its [definition](crate::definition), which
+    /// is what it is stored as; refused where no definition says it.
+    pub(crate) fn defined(mut self) -> Result<Self, TypeError> {
+        if self.analysis.definition.is_none() {
+            let definition = Definition::try_from(&self);
+            self.analysis.defined(definition)?;
+        }
+        Ok(self)
+    }
+
+    /// This rule as the one `definition` names: read from it, or written of
+    /// the same text. The two are not compared.
+    pub(crate) fn defined_as(mut self, definition: Arc<NamedDefinition>) -> Self {
+        self.analysis.definition = Some(definition);
+        self
+    }
+
+    /// The definition this rule is stored as, with the entity that names it.
+    pub fn named_definition(&self) -> Option<&NamedDefinition> {
+        self.analysis.definition.as_deref()
+    }
+
+    /// The value this rule is stored as under [`this`](Self::this): its
+    /// definition.
+    pub fn stored(&self) -> Value {
+        match self.named_definition() {
+            Some(named) => named.value().clone(),
+            None => Value::Bytes(self.encode()),
+        }
     }
 
     /// The polarity every write of this rule shares, or `None` when it
@@ -164,6 +202,12 @@ impl InductiveRule {
     /// This rule needing each relation `needs` names derived, as
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing) says.
     pub fn needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        self.undefined_needing(needs)?.defined()
+    }
+
+    /// [`needing`](Self::needing), of a rule whose definition is not taken
+    /// yet, or no longer the one it was.
+    pub(crate) fn undefined_needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
         match self.analysis.needing(needs)? {
             None => Ok(self),
             Some(analysis) => Ok(InductiveRule { analysis }),
@@ -181,6 +225,12 @@ impl InductiveRule {
     /// Each relation of the trigger is one the rule reads where it must
     /// hold, `when`.
     pub fn labeled(self, label: Label) -> Result<Self, TypeError> {
+        self.undefined_labeled(label)?.defined()
+    }
+
+    /// [`labeled`](Self::labeled), of a rule whose definition is not taken
+    /// yet, or no longer the one it was.
+    pub(crate) fn undefined_labeled(self, label: Label) -> Result<Self, TypeError> {
         for trigger in label.trigger.iter().flat_map(Trigger::relations) {
             // A relation's name first: a trigger that is none is refused
             // as one, not as one the rule does not read.
@@ -211,7 +261,7 @@ impl InductiveRule {
 
     /// What this rule fires on, where it is written with a trigger.
     pub fn label(&self) -> &Label {
-        &self.spelling().label
+        self.canonical().label()
     }
 
     /// The attributes this rule is listed by: each it fires on, and,
@@ -232,17 +282,34 @@ impl InductiveRule {
         fires.into_iter().chain(others)
     }
 
-    /// The attributes this rule reads on a channel where they must hold.
+    /// The attributes this rule reads on a channel where they must hold, each
+    /// by a premise of its own or as a field of a concept.
     fn commands(&self) -> BTreeSet<&str> {
+        let on_channel = |layer: Option<&Value>| matches!(layer, Some(Value::Entity(layer)) if is_channel(layer));
         let mut commands = BTreeSet::new();
         for premise in &self.analysis.premises {
-            let Premise::Assert(Proposition::Attribute(query)) = premise else {
-                continue;
-            };
-            let on_channel = matches!(query.layer().as_constant(), Some(Value::Entity(layer))
-                if layer.as_str().starts_with("channel:"));
-            if let (true, Some(Value::Symbol(read))) = (on_channel, query.the().as_constant()) {
-                commands.insert(read.as_str());
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    if let Some(Value::Symbol(read)) = query.the().as_constant()
+                        && on_channel(query.layer().as_constant())
+                    {
+                        commands.insert(read.as_str());
+                    }
+                }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    commands.extend(query.predicate.with().iter().filter_map(|(_, field)| {
+                        let layer = field.descriptor().layer()?;
+                        match field.the() {
+                            The::Relation(read)
+                                if !field.is_optional() && on_channel(layer.as_constant()) =>
+                            {
+                                Some(read.as_str())
+                            }
+                            _ => None,
+                        }
+                    }));
+                }
+                _ => {}
             }
         }
         commands
@@ -304,13 +371,15 @@ impl InductiveRule {
             })
     }
 
-    /// The rule's canonical spelling, taken as it compiled: an inductive
-    /// rule is always one its writer compiles.
-    fn spelling(&self) -> &Arc<Identity> {
-        self.analysis
-            .canonical
-            .as_ref()
-            .expect("an inductive rule takes its spelling as it compiles")
+    /// The rule's canonical spelling, and what it holds beside it: an
+    /// inductive rule is always one its writer compiles.
+    fn canonical(&self) -> &CanonicalSpelling {
+        (self.analysis.canonical.as_ref()).expect("an inductive rule is one its writer compiles")
+    }
+
+    /// The rule's canonical spelling.
+    fn spelling(&self) -> &Identity {
+        self.canonical().identity()
     }
 
     /// The canonical writes: every inductive rule has them.
@@ -344,6 +413,24 @@ impl InductiveRule {
         self.this() == *entity
     }
 
+    /// The rule stored as `value`, its definition, under the entity that
+    /// names it.
+    pub fn restore(value: &Value) -> Result<Self, body::BodyError> {
+        let undecodable = |reason: String| body::BodyError::Undecodable(reason);
+        let named = NamedDefinition::of(value).map_err(|error| undecodable(error.to_string()))?;
+        match named.lower() {
+            Ok(Lowered::Induce(rule)) => Ok(*rule),
+            Ok(_) => Err(undecodable("it is not a rule that writes".to_string())),
+            Err(error) => Err(body::BodyError::IllTyped(error.to_string())),
+        }
+    }
+
+    /// The entity the release before this one stored this rule under, beside
+    /// the body [`encode`](Self::encode) gives.
+    pub fn earlier_identity(&self) -> Entity {
+        self.identity()
+    }
+
     /// This rule's stored body: its canonical spelling in the format of
     /// a set of writes. Every rule that compiles has one: each premise
     /// it can hold, a direct attribute read included, has a spelling.
@@ -359,14 +446,16 @@ impl InductiveRule {
         body::encode_writes(&body).expect(SPELLED)
     }
 
-    /// This rule's content-addressed identity: `rule:` and the base58 of
-    /// the merkle reference of its canonical spelling (see
-    /// [`reference`](crate::rule::reference)), the same for every
-    /// spelling of the body and every order of its writes. The head is
-    /// keyed `induce`, so an inductive rule never collides with the
-    /// deductive rule of the same body. Every rule that compiles has one.
+    /// The entity this rule is stored under: the name of its definition,
+    /// `induce:1:` and the base58 of the reference of that value, the same for
+    /// every spelling of the body and every order of its writes. A rule that no
+    /// definition says is stored nowhere, and goes by its
+    /// hash (`rule:…`).
     pub fn this(&self) -> Entity {
-        self.identity()
+        match self.named_definition() {
+            Some(named) => named.entity().clone(),
+            None => self.identity(),
+        }
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an
@@ -389,21 +478,38 @@ impl InductiveRule {
     /// format a concept under `assert!` or `retract!`, which is the set
     /// of writes of its fields.
     pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
+        let defined = |rule: Self| rule.defined();
+        Self::read_undefined(stamp)?
+            .and_then(defined)
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))
+    }
+
+    /// The rule `bytes` hold, whether or not a definition says it, as an
+    /// upgrade asks of one an earlier release stored. `None` where they hold
+    /// none.
+    pub fn read_unstored(bytes: &[u8]) -> Option<Self> {
+        Self::read_undefined(body::Stamp::of(bytes)).ok()?.ok()
+    }
+
+    /// [`read_stamped`](Self::read_stamped), before the rule's definition is
+    /// taken: what decoding failed on, or else what compiling did.
+    fn read_undefined(stamp: body::Stamp<'_>) -> Result<Result<Self, TypeError>, body::BodyError> {
         let compiled = if stamp.format() == Some(body::WRITES_FORMAT) {
             let descriptor: InduceDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_undefined()
         } else {
             let descriptor: InductiveRuleDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
             body::check_shaped(stamp, descriptor.when.iter().chain(&descriptor.unless))
                 .map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_undefined()
         };
-        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
-        body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
-            .map_err(body::BodyError::Undecodable)?;
-        Ok(rule)
+        if let Ok(rule) = &compiled {
+            body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
+                .map_err(body::BodyError::Undecodable)?;
+        }
+        Ok(compiled)
     }
 
     /// This rule's canonical spelling: the variables named as its stored

@@ -183,94 +183,94 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "grocery",
         &[
-            "deduce rule:Gqcyc9GvJrNeoRQkRQqwNsbZkEJJJPKWRyRzkWgpw9Ax",
-            "induce rule:5RRxkBHgZGoyVED2NHLxHkfvG54m1TNdxz2FrVJuBgQS",
+            "deduce deduce:1:Fdnpwkb5VjwBQSQDoNF94WD1NyQgfGBWysKbhXVXLpAN",
+            "induce induce:1:8hmRjVqtzNNW6ZxhV48QbJAxxq2GRFeLFXjZaqLcgx7X",
         ],
     ),
     (
         "haiku-todo",
         &[
-            "deduce rule:538AWFcD26Sqpn4jPiV2NmUvqyM5TPA58uFbnMqPmS6p",
-            "deduce rule:3soJ1sEv9CUncQC3v3uZAJzRRia8LurWvq67X7W1GBYu",
-            "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
-            "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
-            "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
+            "deduce deduce:1:3443CLhSyztt6e8xEXLHb9ibTSLP6fvJ1q9i176h73aF",
+            "deduce deduce:1:2UJHgiDTavg2yz9u5MoW5QGRVcUbMbur7vYofEzjrF73",
+            "induce induce:1:5e4o1LQzhAGJbhmynvgLjPs29jPJ3FH6MhEntaiQegNf",
+            "induce induce:1:CVuQkVJNzkxH2D7qNCjSQcMGduUUDMKWtTNdNFT9B2Jg",
+            "induce induce:1:75aRLwPbAh9LJEwHk2Y7LutQehGbSV8t6dcENZNf85ag",
         ],
     ),
     (
         "haiku-todo, hand-written list",
         &[
-            "deduce rule:538AWFcD26Sqpn4jPiV2NmUvqyM5TPA58uFbnMqPmS6p",
-            "deduce rule:3soJ1sEv9CUncQC3v3uZAJzRRia8LurWvq67X7W1GBYu",
-            "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
-            "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
-            "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
-            "deduce rule:CdF4z1rmP5LAfFttcjE6fdWuFVZ5jc6fQo9Jq44nLQuB",
-            "induce rule:K4AFSGsKjbkMo1QNwoqzyoqK72MwzLjPsCDijtTTpLJ",
+            "deduce deduce:1:3443CLhSyztt6e8xEXLHb9ibTSLP6fvJ1q9i176h73aF",
+            "deduce deduce:1:2UJHgiDTavg2yz9u5MoW5QGRVcUbMbur7vYofEzjrF73",
+            "induce induce:1:5e4o1LQzhAGJbhmynvgLjPs29jPJ3FH6MhEntaiQegNf",
+            "induce induce:1:CVuQkVJNzkxH2D7qNCjSQcMGduUUDMKWtTNdNFT9B2Jg",
+            "induce induce:1:75aRLwPbAh9LJEwHk2Y7LutQehGbSV8t6dcENZNf85ag",
+            "deduce deduce:1:mCZbA9QQyC5b252gT84TLGVCPTdmwYjvVxN9kheM3nV",
+            "induce induce:1:EToFkXXYW96vidPNDTJP4bVZ2hm98x9LMQZKFAdXkJkt",
         ],
     ),
     (
         "todo",
         &[
-            "induce rule:3Vjv4ss4577nsYxko8wL5zok7jqR7HS5CUpH2u1PKUQj",
-            "induce rule:BVty47AmmpJ6KBQgjurbs2qFDzzjzeFYmKNijD6kutBG",
-            "induce rule:Fwz9sy2rGbBTHcXoqRgkeojxZbJj7v1b97makY3FRRsW",
-            "deduce rule:2pBgoBvZFtJ6SwCwbkKQEq6U5f84o4yHjwDTcfsR2h31",
+            "induce induce:1:HwGaqTsozFsRgCP4zXBwQCrpZnNcpFZWjPTd3j84Sj2U",
+            "induce induce:1:3xfJrfq9iwjxqoWfa22GtzjYtJTpMciQaxFYgKECAwz3",
+            "induce induce:1:thbLC74dQ8XAXB5Q541deT68ppBRaefQDF5aDqqMjwr",
+            "deduce deduce:1:3QPY6ZwR3ytmjFTqj63Bti5Zv2duab3SJRSD3PgWEAj4",
         ],
     ),
     (
         "notebook",
         &[
-            "deduce rule:9XkAs7gRMEwZWDBFdsx1FemwuSREh8WbyYw3v3SEXhA7",
-            "deduce rule:GRx7WRaF2oyrw5ntGzydoX3bQWY8e5JQxtrMGXTcJCLt",
-            "deduce rule:6RR7iCA4upRaAhHftGJvfcHnDMSHdJdcVH49gYnnpNqZ",
-            "deduce rule:8pWPrmgR6uyQSFZKeLGwArP7GinEU8pTGBSrz8Kuwihz",
-            "deduce rule:HSWpJVvCek82sH38y9n87aUdJFNCZswffjU2MKzjZrCK",
-            "induce rule:6aLg87FnJAj9sXbdzhv6NtxamhAG6rQipxZvNvEwmBLQ",
-            "induce rule:FA4Viacjry4Tij4nPHQM5jexaChbVJgBGVjEMD8E4At8",
-            "deduce rule:8M7T8WXJvq7RPHC4pWknniHTMXJvqxPjQMNDhaQw12nP",
-            "deduce rule:FkXnp3nehww99HjDQAh1w2ssTdN6kLebPmjQPVReDbJ5",
-            "deduce rule:HQSkEN5fNzXgtxLuAkYtCRmFwkV9oUbQt749SUosejf3",
-            "deduce rule:DUPpTzU4xgbgDq2zU86zZbPdM2q9AcKGUywDWbWDsmur",
-            "deduce rule:CBHrLSjy6GZmGAH8c55Tu5L3P7PqWwsmdqTtDAxAh6oq",
-            "deduce rule:HirY4KPtUgS7pGScoo7DPk3vmS2JLrdNr2YK8jUC6o1J",
-            "deduce rule:F3DDW3tPajoVYX4L6nVZokRm72SZSsMrhZ3TrHPQGjHE",
-            "deduce rule:DXZJ6ktZBnZCXuifiiMS7Z3vsWQ11mZ79G7sgHbS3tKj",
-            "induce rule:E3eYKxTszTcFE3tHixEQbm1qdLwwa1xHjeDDdTpxwFEy",
-            "induce rule:AXTQyCMHGH1NCZZxCWCu5BjLMmXd3JiK5RsRcMFuMfww",
-            "induce rule:4zA6wWm7Pc7RRKEC6guAioV7dn9wMvDnubDSQfjVGNHC",
-            "induce rule:B1buf61mL5K1xvunMoVnYxF3fyCdkEG61K6sr91H1LyZ",
-            "induce rule:2mMXctxGtpDe5m7QFiCvQK67UsGwtQ4dBVPyg2eoZ32n",
-            "induce rule:5X4ThrQEzh8mRCdaAqZqJqT2tKdun4gNMfYZ7uLkAj6s",
-            "induce rule:DGNVQVUyGgoxQjuJWWtkd7wQFBcUP38EJDtJHN4w5gLy",
-            "induce rule:6gWmsfcWhqDwpeAFp1LVq1iVKyemH6wagUiHNG261nTT",
-            "induce rule:3uGyxETPfqsaFh9bLWt8AigsEYX98xqocmieiUuwq1oA",
-            "induce rule:95DTpcQX5jpTqr2uYPLvDZrZnNDwLqiVBZCsV29LN9ZK",
+            "deduce deduce:1:Dkye9gDzxk4xXakDf1oxkDqPZcxV4w7x2szQ3rHgWriq",
+            "deduce deduce:1:31p4Ls31ZbYMdrT5bYAizABPLQwNvpeN95SAdZEe62Mk",
+            "deduce deduce:1:J8mjWdBUmpGPjwLnURAK11tS8Y2mGdmPGpaAZT9rFtS7",
+            "deduce deduce:1:5nuAu4j77Ncg3F34MJkXdnnoj65G8jVuZMbLuTY3bi6Q",
+            "deduce deduce:1:9jA2Pkq7LBvdV4LLPEkTs6pT1LUJZf4XX7ST6UdYeReA",
+            "induce induce:1:CobBPVD1xLJW1DrtrNUxaWvdvtdmcPC8jAfJHfsi9gpF",
+            "induce induce:1:TS9epjvDj2yqxxRC7cYbCqFGX52YvecfRo7XR3T76vd",
+            "deduce deduce:1:8GaijbnbsZrNCgrK5MnButVx2D1httcWAnXz21ZuVcgN",
+            "deduce deduce:1:tmH7rj1KafUsBKDDNxwdovhz7L4vYfehRajpGJ7HVBC",
+            "deduce deduce:1:4z7LXWVAmSRFsDe6jNh9X7d6cqnmhDywBRTKGeGKGRHs",
+            "deduce deduce:1:BtKvHkQUTb4WdH6XjS9k6H1n53jg8MLbFQBt69do25yY",
+            "deduce deduce:1:4kHcj1BoKydQkGQv4xonEdbh5BYAbTYgSGeJLRYNos7y",
+            "deduce deduce:1:DNFKeGVyuk5mwYszcb4VSsBLCSStjF5ERmk33U1Ezn25",
+            "deduce deduce:1:14abFHVAkdt1PDF8H7qrap6tUu6CQFWiYYhi8uZQ28Gy",
+            "deduce deduce:1:Fbt4tBZLxH1Win78GLM2muXrwQTVEVTc56SjruKhyyFF",
+            "induce induce:1:Dc3iN1MWwBfemZEnigtLV7GtvF1gmPivSrri2iSc75Pf",
+            "induce induce:1:GreDEFTJG9LD4pNappMH4fozBB65RDgGJqDpUEbFYrBF",
+            "induce induce:1:EJSVL6M4r6gSPEgSfNWE3tsovCZy5Q2SqPHacBtos3em",
+            "induce induce:1:14ZLuXY2hcsS9A5MczSrxb24kSEUQQSAML6kkKR1gX3B",
+            "induce induce:1:7QXL1LCka819n91sMobVKLWQAAn798QuskBm4Yz3iCzB",
+            "induce induce:1:8X8wKNss1VYAwzJuUewJoKMfSvMkRQhuos593zJKyFid",
+            "induce induce:1:4ooGjhmutTnaZrbc37pSWcTt22ykJ7f85qrcF5ajvqCw",
+            "induce induce:1:3esG9PvroB3knFNXRGHAHSjsaqwsJM3Y7WkPEk6r1G3t",
+            "induce induce:1:3YPK1eXGEX6o3wKnvvSnYYt3qgugJgyTKajjf1HjGxZk",
+            "induce induce:1:4uGghzvwLkSAVqNmazuu2wCiW1e98ZSzxaK7Bw1DG7sH",
         ],
     ),
     (
         "table",
         &[
-            "deduce rule:CUhEKUfF1nB5ZJ31cJ4iZ5e9voDn1iMP32ZGJiguNkJ3",
-            "deduce rule:GMxNo1bquc7DDcK5TWejuPJQyuXTEKkCQgvhAkWBVEeK",
-            "deduce rule:7wfdsvS42uo6qmHtFfL8tNLXVwPwuFpKp9tAJYCLgEaH",
-            "deduce rule:Gq6h2p1Q4uJepTBwrX4dNhYavsR7mFjgLUYvLnRi8dfs",
-            "induce rule:8hNAdu1Uz7UKU2TwDzGpV9RjdSnmiq3TEK6rKaq1Hyk3",
-            "induce rule:8KfuJyBfhHZCQF5sSS5LYxizChxAbiz5vb2oevNFQDZ",
-            "induce rule:BXZCL3A5eTHaBE72NijzMFftw5xUrypkbQ281YNFvP5c",
-            "induce rule:Lf35u4dJDCbJDq5gfBpqbdVb3wYCgDGHSjDUpWuYynC",
-            "induce rule:3guB9SPdjk2vfa1YKMNmp5GRiDudcTg1tLc6bwizWzB2",
-            "induce rule:4viUUUQvndt23UQbjmKYG4uM2AyS6NrRzue51yw1ZJxe",
-            "induce rule:JAUzDfYz8i48SknNBUpgxcKDVTvHVp7rt7dRzzzaNt2v",
-            "induce rule:8FT3DvP5pvd6LTEEH5L5yU61BrTJHoQJ1usKSi3kjsQn",
-            "induce rule:EyJuMXzWafGZUeVXjt7VdTfjmodzxig8QnGKmoKhj1uv",
+            "deduce deduce:1:Ec3sFH26qCXpsMY1qPS5ocvSxp7octcuy7z1DS58DbFS",
+            "deduce deduce:1:9NrCFaRzAziVLUiu712DXywfPRjp8YLAmJNmKscxo3Xc",
+            "deduce deduce:1:12tGLqxj58qdgXTMxdXjtaBV9VuZMcPoiGkLDhuAWhDa",
+            "deduce deduce:1:CrZA75UEtjWQ8FUuWwEN17ZbGvdrdbmmtCstViJN8DiE",
+            "induce induce:1:EoyonTdFBx5jNpLwYjMcwygHzqckFV4ErxDc8CxPm4Kx",
+            "induce induce:1:9bTVRMXP58irJa3L9xwVTgdBP5kARhZonSXJ4Py9rxiR",
+            "induce induce:1:EqB6a6ULeAmVF8BmbvG2BW6s5UkXU7deX3Ay4x1zstsd",
+            "induce induce:1:AP2XrCmjahpmWUNieixbzq1xjEXS9T2wDDbfJeGuW69H",
+            "induce induce:1:61o8VyNJ8CVPqmWsLS8U373d8rFRAR8sHrZPrTq6jxrx",
+            "induce induce:1:2vKA33afSBiHN2rcUTpWy4jBhHiy2MV57jQZP9waQVPr",
+            "induce induce:1:6faT45v24jTvqVMKhvHthbm3M5bAvgtwbzQB3KDBh53B",
+            "induce induce:1:FaEB9X8qvhVNvDnmaUBiWkynnUuwweZRu8terrZpoC2i",
+            "induce induce:1:A9sC53XRiRucQgSZSbCKdxReyxLh1rdcbZzoVzjVNXBn",
         ],
     ),
     (
         "paged-query",
         &[
-            "deduce rule:6fDzhVGhWAhZc6gWa3GXjnUbTa8FoWuLASqS5jPWS7i1",
-            "deduce rule:Dbu43n1YEV34ky31FeTmDDcHktyYCbVX8Y1m1ogGS9MM",
+            "deduce deduce:1:8fchiF51aq1yx1DNHrGKa9FiEozC8BxEybogRfkq39ZK",
+            "deduce deduce:1:A7Khk1S8o2VNPf3o3r35wUBpMPrF5C3o9eBCPCS5iJJ9",
         ],
     ),
 ];
@@ -315,14 +315,14 @@ fn it_keeps_the_identities_of_the_rules_of_forms_that_do_not_repeat() -> Result<
 const UNLABELED: &[(&str, &[&str])] = &[
     (
         "grocery",
-        &["induce rule:66odBM27BfJFSXffWmLA4Y4Urf4qW9Q1zAkTaWQefjyj"],
+        &["induce induce:1:6oH9gNtBBy1JLRNbS9eJczDEG4KCRkomt2FSWHPKre7u"],
     ),
     (
         "haiku-todo",
         &[
-            "induce rule:9yhyuf1eEniJjNso1xkKngUSnWNpwBGBjbd2HQNdYzEp",
-            "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
-            "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
+            "induce induce:1:7mnL3p1e1Nv96XoS7RB1ZRTsHp3qrkDyBbK7RdH6LoF1",
+            "induce induce:1:EGKRLcwSmMpyLahqvMpf5aV33wAAhphUbeY95EYMoriu",
+            "induce induce:1:4Vo737MsbYLU3seBkqsEcvabNqVYSypMqANSJsxoPwVb",
         ],
     ),
 ];
@@ -333,6 +333,7 @@ const UNLABELED: &[(&str, &[&str])] = &[
 #[dialog_common::test]
 fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()> {
     let fixtures = documents();
+    let mut moved = Vec::new();
     for (name, before) in UNLABELED {
         let (_, text) = fixtures
             .iter()
@@ -350,13 +351,17 @@ fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()>
             if let Step::Induce(rule) = step
                 && !rule.label().is_empty()
             {
-                let bare = (**rule)
+                let bare = rule
+                    .rule
                     .clone()
                     .labeled(dialog_query::rule::canonical::Label::default())?;
                 unlabeled.push(format!("induce {}", bare.this()));
             }
         }
-        assert_eq!(unlabeled, before.to_vec(), "{name}");
+        if unlabeled != before.to_vec() {
+            moved.push(format!("{name}: {before:?} is {unlabeled:?}"));
+        }
     }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
     Ok(())
 }

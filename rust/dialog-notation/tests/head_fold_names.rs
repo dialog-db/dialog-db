@@ -149,15 +149,6 @@ const SELECTS: &[(&str, &[&str])] = &[
             "({:of ?f :with 1.0} math-sum ?b)",
         ],
     ),
-    (
-        "(select (?t :out/m (max ?v)) %)",
-        &[
-            "(?t :c/v* ?v)",
-            "(?t :c/tag* ?x) (?t :c/tag* ?y)",
-            "(?x = 1)",
-            "(?y = 1.0)",
-        ],
-    ),
     // The type of one number tells apart the variables beside it.
     (
         "(select (?t :out/m (max ?v)) %)",
@@ -209,6 +200,28 @@ fn it_names_a_head_fold_alike_whichever_side_of_a_tie_is_first() -> Result<()> {
     Ok(())
 }
 
+/// A number tied to a variable is the number written in the variable's place,
+/// and a number read through a type is what the type makes of it, `1` or `1.0`
+/// alike for a float.
+#[dialog_common::test]
+fn it_names_a_head_fold_alike_however_its_number_is_written() -> Result<()> {
+    let analyzer = analyzer()?;
+    let with = |premises: &str| {
+        let select = format!("(select (?t :out/m (max ?v)) (?t :c/v* ?v) {premises})");
+        name(&analyzer, &select)
+    };
+    for (one, other) in [
+        (
+            "(?t :c/tag* 1) (?t :c/tag* 1.0)",
+            "(?t :c/tag* ?x) (?t :c/tag* ?y) (?x = 1) (?y = 1.0)",
+        ),
+        ("(?t :c/f* 1)", "(?t :c/f* 1.0)"),
+    ] {
+        assert_eq!(with(one)?, with(other)?, "{one} and {other}");
+    }
+    Ok(())
+}
+
 /// Where a select stands in its document, and what stands beside it, is
 /// no part of its fold's name.
 #[dialog_common::test]
@@ -232,9 +245,7 @@ fn it_names_a_head_fold_alike_wherever_its_select_stands() -> Result<()> {
 
 /// Selects that answer differently fold different relations: by another
 /// word, into another relation or type, by another subject, over
-/// premises that read, join, compare or hold something else. `1` and
-/// `1.0` are among them, which a rule's identity holds as one though a
-/// read by each answers differently (#1145).
+/// premises that read, join, compare or hold something else.
 #[dialog_common::test]
 fn it_names_head_folds_of_different_meanings_apart() -> Result<()> {
     let analyzer = analyzer()?;
@@ -251,7 +262,6 @@ fn it_names_head_folds_of_different_meanings_apart() -> Result<()> {
         "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v > 1))",
         "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v < 1))",
         "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/f* 1))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/f* 1.0))",
         "(select (?t :out/m (max ?v)) (?t :c/v*! ?v))",
         "(select (c:1 :out/m (max ?v)) (c:1 :c/v* ?v))",
         "(select (c:2 :out/m (max ?v)) (c:2 :c/v* ?v))",

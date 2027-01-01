@@ -37,6 +37,8 @@ pub enum Part {
     Fold,
     /// What stands under `:names`.
     Names,
+    /// What stands under `:among`.
+    Listed,
 }
 
 impl fmt::Display for Part {
@@ -62,6 +64,7 @@ impl fmt::Display for Part {
             }
             Part::Key => "a key of a record, a constant that is no composite, or one variable or `_` under a quasiquote",
             Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
+            Part::Listed => "the values a relation lists, `[:low :high]`: at least one, each a constant, in a read by `dialog/claim-max` or `dialog/claim-min` or in a write of an `induce`",
             Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)`, `(max ?0)`, `(min ?0)`, `(max ?0 \
@@ -299,10 +302,12 @@ pub enum BuildError {
 /// What a rule built in Rust can say and the grammar cannot.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum Unsayable {
-    /// A concept of several facts under `unless`, by their relations.
+    /// A concept under `unless` whose facts are of several entities, or may be
+    /// missing, by their relations.
     #[error(
-        "it is several facts that must not hold together, of {}, and an `unless` holds one. \
-         Conclude them as one relation with a rule of its own, and leave that out",
+        "it says of {} that they do not hold together, and one `unless` says so of facts of one \
+         entity, each with a value that is there. Conclude them as one relation with a rule of \
+         its own, and leave that out",
         .0.join(" and ")
     )]
     Together(Vec<String>),
@@ -338,15 +343,18 @@ pub enum Unsayable {
     /// A blank of another type than its field is declared as.
     #[error("the field `{0}` is declared of one type and left blank under another")]
     TwoTypes(String),
+    /// A type of the fallback of a `coalesce`, where it may be missing.
+    #[error(
+        "it falls back on `?{0}`, which may be missing, and says its type. Say the type where \
+         `?{0}` is read"
+    )]
+    TypeOfMissing(String),
     /// A constant, and a type said of it or of its relation that it is not of.
     #[error("{0} is not of the type {1}")]
     NotOfType(String, String),
     /// An `unless` of what holds in every match.
     #[error("it always holds, so an `unless` of it never does")]
     Always,
-    /// The greatest or the least by an order the attribute lists.
-    #[error("it takes one value by the order its attribute lists them in")]
-    ListedOrder,
     /// A fold but `count`, `distinct`, `list`, `max` and `min` of a variable.
     #[error(
         "it folds with `{0}`, and a rule writes a `count`, a `distinct`, a `list`, a `max` or a `min` \
@@ -363,18 +371,16 @@ pub enum Unsayable {
     /// What has no spelling in a list that holds a variable.
     #[error("{0} is no part of a list")]
     PartOfList(String),
-    /// A pattern of a set, or one that says what each item of a list is or
-    /// what its last items are.
-    #[error("it holds the pattern {0}, and a rule written so has no such pattern yet")]
+    /// A set built by what a premise compares with it, where a set in a premise
+    /// is taken apart.
+    #[error("it builds the set in {0}, and a set in a premise is taken apart")]
     Pattern(String),
     /// Relations a rule needs another to derive.
     #[error("it needs a rule to derive {0}")]
     Needs(String),
-    /// The engine's quotient of numbers that may be whole.
-    #[error(
-        "it divides two whole numbers as whole ones, where a quotient is one of floats: read each \
-         as a float"
-    )]
+    /// The engine's quotient of a number read as a float and one that may be
+    /// whole, or the other way round.
+    #[error("it divides a number read as a float and one that is not: read both as a float")]
     WholeQuotient,
     /// What an effect fires on that is no relation.
     #[error("its `:on` names {0}, which is no relation")]
@@ -396,7 +402,7 @@ pub enum CanonicalError {
     Alike,
     /// It is larger than a definition is stored.
     #[error(
-        "it is {size} bytes, and a definition is at most {}",
+        "it is {size} bytes, and a rule about syntax is at most {}",
         super::named::SIZE
     )]
     Large {

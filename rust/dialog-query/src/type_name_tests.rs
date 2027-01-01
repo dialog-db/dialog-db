@@ -104,7 +104,8 @@ fn demanding_spelled(is: Json) -> DeductiveRule {
         ]
     }))
     .expect("a demanding descriptor");
-    rule.compile().expect("the demanding rule compiles")
+    rule.compile_unstored()
+        .expect("the demanding rule compiles")
 }
 
 /// The toggle's body as the release before this one stored it, format 4,
@@ -270,7 +271,7 @@ fn it_keeps_a_refined_type_through_its_body() {
         let rule = demanding(&kind);
         let bytes = rule.encode();
         assert_named(&bytes);
-        let read = DeductiveRule::decode(&bytes).expect("the body decodes");
+        let read = DeductiveRule::read_unstored(&bytes).expect("the body decodes");
         assert_eq!(read.this(), rule.this(), "{kind}: one identity");
         assert_eq!(read.encode(), bytes, "{kind}: the same bytes");
     }
@@ -353,7 +354,7 @@ fn it_keeps_a_bound_past_64_bits_through_its_body() {
                 bounded,
                 "{spelling} {bound:?}: the body holds the bound"
             );
-            let read = DeductiveRule::decode(&bytes).expect("the body decodes");
+            let read = DeductiveRule::read_unstored(&bytes).expect("the body decodes");
             assert_eq!(
                 read.this(),
                 rule.this(),
@@ -401,7 +402,7 @@ fn demanding_kind(kind: Kind) -> Result<DeductiveRule, TypeError> {
         Term::var("value"),
         kind,
     ))));
-    DeductiveRule::new(head, vec![read.into(), demand])
+    DeductiveRule::unstored(head, vec![read.into(), demand])
 }
 
 /// What a type bounded by an infinity compiles to.
@@ -538,7 +539,7 @@ fn it_reads_back_every_type_but_one() {
             kept = kept.union(Primitive::from(kind));
         }
         let rule = demanding_kind(Kind::from(kept)).expect("compiles");
-        let read = DeductiveRule::decode(&rule.encode()).expect("reads back");
+        let read = DeductiveRule::read_unstored(&rule.encode()).expect("reads back");
         assert_eq!(read.this(), rule.this(), "every type but {without:?}");
         assert!(!seen.contains(&rule.this()), "every type but {without:?}");
         seen.push(rule.this());
@@ -607,7 +608,7 @@ fn it_reads_an_infinity_a_release_before_stored_as_no_bound() {
         assert_eq!(rule.encode(), plain.encode(), "{spelled}: the body of int");
     }
     let far = stored(Some(bound(f64::INFINITY, true)), None);
-    let compiled = demanding_descriptor(far.clone()).compile();
+    let compiled = demanding_descriptor(far.clone()).compile_unstored();
     assert!(
         matches!(
             &compiled,
@@ -742,7 +743,7 @@ fn demanding_or_why(is: Json) -> Result<DeductiveRule, String> {
         ]
     }))
     .map_err(|error| error.to_string())?;
-    rule.compile().map_err(|error| error.to_string())
+    rule.compile_unstored().map_err(|error| error.to_string())
 }
 
 /// Bounds no value of the type lies between are refused when the rule
@@ -860,7 +861,7 @@ fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
             written,
             "{member}: written so"
         );
-        let read = DeductiveRule::decode(&one.encode()).expect("the body reads back");
+        let read = DeductiveRule::read_unstored(&one.encode()).expect("the body reads back");
         assert_eq!(read.this(), one.this(), "{member}: read back as the rule");
         assert_eq!(
             read.encode(),
@@ -965,12 +966,11 @@ fn it_compiles_a_type_exactly_when_its_body_reads_back() {
             // A type that does not read is refused before anything compiles.
             continue;
         };
-        match rule.compile() {
+        match rule.compile_unstored() {
             Ok(rule) => {
                 compiled += 1;
-                let read = DeductiveRule::decode(&rule.encode()).unwrap_or_else(|error| {
-                    panic!("{is}: compiles, but its body does not read back: {error}")
-                });
+                let read = DeductiveRule::read_unstored(&rule.encode())
+                    .unwrap_or_else(|| panic!("{is}: compiles, but its body does not read back"));
                 assert_eq!(read.this(), rule.this(), "{is}: read back as itself");
                 assert_eq!(read.encode(), rule.encode(), "{is}: the same bytes again");
             }
@@ -1030,27 +1030,15 @@ fn reading_constant(other: Json) -> DeductiveRule {
 
 /// A constant written as a whole number and as its float has one
 /// identity, since a rule's identity reads a number by its value, and so
-/// must have one body.
-///
-/// It does not hold yet: the body writes a constant as the `Value` it was
-/// given, `natural:` 5 or `float:` 5.0, while the identity reads both as
-/// the number 5. On a branch, asserting both rules stores two bodies
-/// under the one entity and the rule still derives; retracting either
-/// leaves the other body with no indexes, and the rule derives nothing.
-/// `Branch::migrate` never cleans that up. A comparison against a
-/// constant has the same gap: a `>=` premise `with` 5 and `with` 5.0
-/// share an identity but not a body (a type's bound no longer does, see
-/// `it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling`). Writing one
-/// spelling is a change to how a term's constant is encoded, outside the
-/// type's wire form, so it is pinned here until that change lands
-/// (dialog-db/dialog-db#1006).
+/// it has one body: what is stored is the definition the identity names,
+/// so asserting both rules stores one, and retracting either takes it out
+/// (#1006, #1045).
 #[dialog_common::test]
-#[ignore = "a constant 5 and 5.0 share an identity but not a body; the term encoding writes the Value as given"]
 fn it_identifies_a_constant_written_whole_or_as_a_float_by_one_body() {
     let whole = reading_constant(json!(5));
     let float = reading_constant(json!(5.0));
     assert_eq!(whole.this(), float.this(), "one identity");
-    assert_eq!(whole.encode(), float.encode(), "one body");
+    assert_eq!(whole.stored(), float.stored(), "one body");
 }
 
 /// A type built in code may be bounded by a whole number and a fraction. A
@@ -1072,7 +1060,7 @@ fn it_writes_a_whole_bound_beside_a_fraction_as_a_float() {
         (&json!(5.0), &json!(9.5)),
         "{written}"
     );
-    let read = DeductiveRule::decode(&rule.encode()).expect("the body reads back");
+    let read = DeductiveRule::read_unstored(&rule.encode()).expect("the body reads back");
     assert_eq!(read.this(), rule.this());
     assert_eq!(read.encode(), rule.encode());
 

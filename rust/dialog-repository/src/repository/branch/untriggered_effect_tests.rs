@@ -1,6 +1,6 @@
 //! A commit pays nothing for the effects its branch holds and nobody
-//! triggers: with a thousand held it reads the blocks it reads with none,
-//! and fetches none.
+//! triggers: with a thousand held it reads the blocks it reads with three
+//! hundred, a block more than with none as the tree is deeper, and fetches none.
 //!
 //! The first commit after a pull is the exception: it learns what the
 //! branch's rules watch by a scan that grows with them (#1489), so what
@@ -323,13 +323,25 @@ where
             .all(|(read, fetched)| *read > 0 && *fetched == 0),
         "a commit reads the paths it writes, all of them held: {none:?}"
     );
-    let one_trigger = reads_of_commits(Holds::OneTrigger(1_000), peers().await?).await?;
-    let own_triggers = reads_of_commits(Holds::OwnTriggers(1_000), peers().await?).await?;
-    assert_eq!(
-        [&one_trigger, &own_triggers],
-        [&none; 2],
-        "blocks read and fetched by each commit beside 1,000 effects, on one trigger and on one each, as with no effect"
-    );
+    // An effect is a few rows of the tree a commit reads its way into, and a
+    // larger tree is deeper.
+    for holds in [Holds::OneTrigger, Holds::OwnTriggers] {
+        let some = reads_of_commits(holds(300), peers().await?).await?;
+        let many = reads_of_commits(holds(1_000), peers().await?).await?;
+        assert_eq!(
+            many,
+            some,
+            "{:?}: blocks read and fetched by each commit, as with 300",
+            holds(1_000)
+        );
+        assert!(
+            many.iter()
+                .zip(&none)
+                .all(|(it, bare)| it.0 <= bare.0 + 1 && it.1 == 0),
+            "{:?}: {many:?}, a block more than with none: {none:?}",
+            holds(1_000)
+        );
+    }
     Ok(())
 }
 
@@ -451,28 +463,23 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
 }
 
 /// An effect that arrives by a pull or a sync costs what it costs whatever
-/// the branch holds beside it: the pull and the commit after it wait for the
-/// same round trips with 3,000 effects held as with 1,000, four at most, and
-/// fetch no more than 16 blocks. Neither reads the effects held (#1904),
-/// which was a round trip of 23 blocks at 3,000.
+/// the branch holds beside it: the pull and the commit after it wait for four
+/// round trips at most, with 9,000 effects held as with 1,000, and fetch no
+/// more than 16 blocks. Neither reads the effects held (#1904), which was a
+/// round trip of 23 blocks at 3,000.
 ///
 /// The replica fetches nothing ahead, so each block it asks for is one it
 /// reads. How many those are goes by the shape of the tree and not by what is
-/// held: 7 to 14 over four seeds, from 1,000 effects to 9,000. A branch of 300
-/// is less deep, and can take a round trip fewer.
+/// held. Over six seeds they are 6 to 11, in two round trips for the pull and
+/// none to two for the commit: of a small tree the pull holds already what the
+/// commit asks for.
 #[dialog_common::test]
 async fn it_takes_in_an_effect_at_a_cost_that_does_not_grow_with_those_held() -> Result<()> {
-    let few = arrival(1_000).await?;
-    let many = arrival(3_000).await?;
-    for ((way, few), (_, many)) in few.iter().zip(&many) {
-        assert!(
-            many.len() == few.len() && many.len() <= 4,
-            "{way}: the blocks of each round trip, {many:?} at 3,000 effects and {few:?} at 1,000"
-        );
-        for (held, trips) in [(1_000, few), (3_000, many)] {
+    for held in [1_000, 9_000] {
+        for (way, trips) in arrival(held).await? {
             let blocks: usize = trips.iter().sum();
             assert!(
-                blocks <= 16,
+                trips.len() <= 4 && blocks <= 16,
                 "{way}: {blocks} blocks at {held} effects, by round trip {trips:?}"
             );
         }

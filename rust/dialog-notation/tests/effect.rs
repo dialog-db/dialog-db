@@ -96,7 +96,7 @@ fn induced(text: &str) -> Result<Vec<dialog_query::InductiveRule>> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Induce(rule) => Some((**rule).clone()),
+            Step::Induce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .collect())
@@ -1405,7 +1405,7 @@ const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
 /// until then). Its premise named no layer, stored blank, which a rule
 /// premise writes `:in _` since a premise naming no layer reads
 /// `:in :memory` (decision A', 2026-12-20).
-const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
+const OLD_FLIP_RULE: &str = "induce:1:9b5CSRBpVAMDWP63TxWJFdzCZUQuqZuq98iLLN8t61tm";
 
 /// A top-level `retract` or `retract*` with premises, with or without
 /// `:name` and `:on`, and one a document's own rule about syntax writes, is

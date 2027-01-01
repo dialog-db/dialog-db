@@ -215,7 +215,7 @@ async fn three_spellings_scenario<S: PeerSpace>(
     for rule in [&channel, &any, &memory] {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{}: its own body, and only it",
             rule.this()
         );
@@ -239,7 +239,7 @@ async fn two_readers_scenario<S: PeerSpace>(
     for rule in [&channel, &memory] {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{}: its own body, and only it",
             rule.this()
         );
@@ -329,7 +329,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         );
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{}: its own body, and only it",
             rule.this()
         );
@@ -341,7 +341,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     if beside {
         assert_eq!(
             sources(&repo, session, &shared).await?,
-            vec![Value::Bytes(any.encode())],
+            vec![any.stored()],
             "the reader of any layer keeps its body, and only it"
         );
     } else {
@@ -418,12 +418,12 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &shared).await?,
-        vec![Value::Bytes(any.encode())],
+        vec![any.stored()],
         "the reader of any layer keeps its body, and only it"
     );
     assert_eq!(
         sources(&repo, session, &channel.this()).await?,
-        vec![Value::Bytes(channel.encode())],
+        vec![channel.stored()],
         "the channel: reader under its identity, in the current format"
     );
     assert_eq!(
@@ -460,8 +460,8 @@ async fn it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_filesyste
 
 /// A rule reading `ping` and `pong` of one thing in one layer, whichever
 /// it is: the two slots are bound to `?layer`, which nothing else reads.
-fn pinged_in_one_layer() -> Result<DeductiveRule> {
-    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+fn pinged_in_one_layer() -> Result<DeductiveRuleDescriptor> {
+    Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": {
             "seen": { "the": "log/seen", "as": "entity:" },
             "heard": { "the": "log/heard", "as": "entity:" }
@@ -479,8 +479,7 @@ fn pinged_in_one_layer() -> Result<DeductiveRule> {
                 "b": { "?": { "name": "layer" } }
             }
         }]
-    }))?;
-    Ok(rule.compile()?)
+    }))?)
 }
 
 /// The claim that `of` has `the` as `is`, written into the primary
@@ -551,12 +550,12 @@ async fn one_layer_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
 
-    let rule = pinged_in_one_layer()?;
-    let running = DeductiveRule::new(
+    let rule = pinged_in_one_layer()?.compile()?;
+    let running = DeductiveRule::unstored(
         rule.conclusion().clone(),
         rule.analysis().premises().cloned().collect(),
     )?;
-    let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+    let stored = DeductiveRule::restore(&rule.stored()).map_err(anyhow::Error::msg)?;
     let mut expected = vec![together, primary];
     expected.sort();
     assert_eq!(
@@ -684,12 +683,9 @@ async fn stamp_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let held = sources(&repo, session, &rule.this()).await?;
-    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
-    let Some(Value::Bytes(body)) = held.first() else {
-        panic!("a body: {held:?}");
-    };
+    assert_eq!(held, vec![rule.stored()], "installed");
     assert_eq!(
-        DeductiveRule::decode(body)
+        DeductiveRule::restore(&held[0])
             .map_err(anyhow::Error::msg)?
             .this(),
         rule.this(),
@@ -775,12 +771,9 @@ async fn optional_pong_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let held = sources(&repo, session, &rule.this()).await?;
-    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
-    let Some(Value::Bytes(body)) = held.first() else {
-        panic!("a body: {held:?}");
-    };
+    assert_eq!(held, vec![rule.stored()], "installed");
     assert_eq!(
-        DeductiveRule::decode(body)
+        DeductiveRule::restore(&held[0])
             .map_err(anyhow::Error::msg)?
             .this(),
         rule.this(),
@@ -848,12 +841,9 @@ async fn twice_optional_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let held = sources(&repo, session, &rule.this()).await?;
-    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
-    let Some(Value::Bytes(body)) = held.first() else {
-        panic!("a body: {held:?}");
-    };
+    assert_eq!(held, vec![rule.stored()], "installed");
     assert_eq!(
-        DeductiveRule::decode(body)
+        DeductiveRule::restore(&held[0])
             .map_err(anyhow::Error::msg)?
             .this(),
         rule.this(),
@@ -950,7 +940,7 @@ async fn stamped_in_this_scenario<S: PeerSpace>(
         .await?;
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "installed"
     );
     let stack = branch.stack().perform(session).await?;
@@ -989,6 +979,25 @@ async fn it_reads_a_field_in_the_slot_this_in_any_layer_on_a_filesystem_branch()
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     stamped_in_this_scenario(&session, &peer).await
+}
+
+/// An `unless` binds nothing, so it has no variable for the layer of a slot
+/// that binds none, and no definition says that it asks each layer for what is
+/// stored there. It is refused where the rule is written, and never read as a
+/// layer the value names.
+#[dialog_common::test]
+fn it_refuses_an_unless_of_a_field_read_in_a_slot_that_binds_no_layer() -> Result<()> {
+    for stamp in [Stamp::Blank, Stamp::Marked] {
+        let error = pinged_by_stamp(true, stamp)
+            .err()
+            .and_then(|error| error.downcast::<TypeError>().ok());
+        assert!(
+            matches!(&error, Some(TypeError::NoDefinition { why, .. })
+                if why.to_string().contains("binds no variable to the layer")),
+            "{stamp:?}: {error:?}"
+        );
+    }
+    Ok(())
 }
 
 /// The layer [`hinted`] names in its head.
@@ -1205,8 +1214,9 @@ async fn concluded<S: PeerSpace>(
 /// refused (`BodyError::IllTyped`), and nothing derives from it.
 ///
 /// Two fields in different layers are two cells, and the rule answers each
-/// from its own. One of them in a channel makes the rule no rule: laid over
-/// the query by its caller it is refused, `EvaluationError::RefusedRule`
+/// from its own. One of them in a channel makes the rule no rule: it has no
+/// definition to be stored by, and laid over the query by its caller it is
+/// refused, `EvaluationError::RefusedRule`
 /// (`channel-conclusion`), before the read is asked.
 async fn twice_headed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -1259,8 +1269,18 @@ async fn twice_headed_scenario<S: PeerSpace>(
                 );
                 continue;
             }
-            let rule = descriptor.compile()?;
-            let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+            let compiled = descriptor.clone().compile();
+            if layers.contains(&Some("channel:")) {
+                assert!(
+                    matches!(&compiled, Err(TypeError::NoDefinition { .. })),
+                    "{layers:?} {names:?}: {compiled:?}"
+                );
+            } else {
+                compiled?;
+            }
+            let rule = descriptor.compile_unstored()?;
+            let stored = DeductiveRule::read_unstored(&rule.encode())
+                .ok_or_else(|| anyhow::anyhow!("a body this release reads"))?;
             for (read, rule) in [("written", &rule), ("stored", &stored)] {
                 let answered = concluded(&stack, session, rule).await;
                 if layers.contains(&Some("channel:")) {
@@ -1328,6 +1348,9 @@ async fn it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_
 -> Result<()> {
     for negated in [false, true] {
         for stamp in [Stamp::Blank, Stamp::Marked, Stamp::Joined] {
+            if negated && !matches!(stamp, Stamp::Joined) {
+                continue;
+            }
             let (session, peer) = test_session_with_peer().await;
             stamp_scenario(&session, &peer, negated, stamp).await?;
         }
@@ -1344,6 +1367,9 @@ async fn it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_
 -> Result<()> {
     for negated in [false, true] {
         for stamp in [Stamp::Blank, Stamp::Marked, Stamp::Joined] {
+            if negated && !matches!(stamp, Stamp::Joined) {
+                continue;
+            }
             let root = tempfile::tempdir()?;
             let (session, peer) = filesystem_session_with_peer(root.path()).await?;
             stamp_scenario(&session, &peer, negated, stamp).await?;

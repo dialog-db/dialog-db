@@ -16,11 +16,11 @@ use super::feasibility::Needs;
 use super::{Planner, RelativeBound, compares_key_with};
 use super::{Waits, awaits_relative_bound, compared};
 use super::{keyed_cost, narrowed_cost, relative_cost};
+use crate::attribute::The;
 use crate::error::TypeError;
 use crate::rule::canonical;
 use crate::types::Any;
 use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
-use dialog_corpus::Relation;
 
 /// How many premises a tie looks at, at most, in going on from each of
 /// those tied: enough to plan a body of a dozen to its end from every one,
@@ -215,7 +215,10 @@ struct Rank<'a> {
     /// less later. One by what was just bound finds something else for each,
     /// and nothing for some, which are then not read for again.
     latest: Reverse<usize>,
-    called: (Option<&'a Relation>, Option<&'a str>),
+    /// Whether it reads what the plan
+    /// [begins with](super::Planner::beginning_with).
+    begins: Reverse<bool>,
+    called: (Option<&'a str>, Option<&'a str>),
 }
 
 /// The ordering of a body's premises into a plan.
@@ -620,11 +623,12 @@ impl<'a> Order<'a> {
     /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
-    /// then one that reads by what was bound [latest](Rank::latest). Then by
-    /// what it is called, by its shape, then by where else the variables it
-    /// holds occur. Two still tied swap under a renaming that leaves the body what
-    /// it is, so the plans that go on from each read the same. Nothing asks
-    /// what a variable is called ([`places`](Self::places)).
+    /// then one that reads by what was bound [latest](Rank::latest), then one
+    /// of what the plan [begins with](Rank::begins). Then by what it is called,
+    /// by its shape, then by where else the variables it holds occur. Two
+    /// still tied swap under a renaming that leaves the body what it is, so
+    /// the plans that go on from each read the same. Nothing asks what a
+    /// variable is called ([`places`](Self::places)).
     fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
         let ranks = self.rank(way, one).cmp(&self.rank(way, other));
         ranks.then_with(|| self.stand(one, other))
@@ -634,12 +638,15 @@ impl<'a> Order<'a> {
     fn rank(&self, way: &Way, index: usize) -> Rank<'_> {
         let several = self.several(way, index);
         let since = if several { way.offers[index].since } else { 0 };
+        let called = self.called(index);
+        let begins = self.costs.planner.begins.as_ref();
         Rank {
             any_relation: self.any_relation(index),
             several,
             written: Reverse(self.written(index)),
             latest: Reverse(since),
-            called: self.called(index),
+            begins: Reverse(begins.is_some_and(|the| called.0 == Some(the.as_str()))),
+            called,
         }
     }
 
@@ -654,10 +661,18 @@ impl<'a> Order<'a> {
     /// what a read of one relation does, and reads each entry of its list for
     /// each row it is made for, so it is made last, for the rows that are left.
     fn any_relation(&self, index: usize) -> bool {
-        matches!(
-            &self.costs.premises[index],
-            Premise::Assert(Proposition::Attribute(query)) if query.the().as_constant().is_none()
-        )
+        match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query.the().as_constant().is_none(),
+            Premise::Assert(Proposition::Concept(query)) => {
+                let field = query.predicate.attribute_field();
+                field.is_some_and(|(name, field)| {
+                    matches!(field.the(), The::Collection { .. })
+                        && !(query.terms.get(&The::key_operand(name)))
+                            .is_some_and(Term::is_constant)
+                })
+            }
+            _ => false,
+        }
     }
 
     /// Whether the premise at `index` may give several rows for one it is
@@ -693,12 +708,20 @@ impl<'a> Order<'a> {
     /// a title is taken to find fewer than a status, and a status than a
     /// truth value.
     fn written(&self, index: usize) -> usize {
-        let read = match &self.costs.premises[index] {
-            Premise::Assert(Proposition::Attribute(query)) => query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+        let is = match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query.is(),
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query().is(),
+            // A read of one relation, as a stored rule makes each of its own.
+            Premise::Assert(Proposition::Concept(query)) => {
+                let field = query.predicate.attribute_field();
+                match field.and_then(|(name, _)| query.terms.get(name)) {
+                    Some(is) => is,
+                    None => return 0,
+                }
+            }
             _ => return 0,
         };
-        match read.is() {
+        match is {
             Term::Constant(Value::Boolean(_)) => 1,
             Term::Constant(Value::String(text)) => text.len().max(2),
             Term::Constant(Value::Bytes(bytes)) => bytes.len().max(2),
@@ -715,10 +738,11 @@ impl<'a> Order<'a> {
             && self.places()[one].structure == self.places()[other].structure
     }
 
-    /// What a premise is called: a read by the relation it names, one of a
-    /// concept by its first field, a comparison by its own name. It tells
-    /// most premises apart without encoding them.
-    fn called(&self, index: usize) -> (Option<&Relation>, Option<&str>) {
+    /// What a premise is called: a read by the relation it names, also where it
+    /// is made through a concept of that one relation, one of any other concept
+    /// by its first field, a comparison by its own name. It tells most premises
+    /// apart without encoding them.
+    fn called(&self, index: usize) -> (Option<&str>, Option<&str>) {
         let Premise::Assert(proposition) = &self.costs.premises[index] else {
             return (None, None);
         };
@@ -726,6 +750,11 @@ impl<'a> Order<'a> {
             Proposition::Attribute(query) => query.the(),
             Proposition::OptionalAttribute(query) => query.query().the(),
             Proposition::Concept(query) => {
+                if let Some((_, field)) = query.predicate.attribute_field()
+                    && let The::Relation(relation) = field.the()
+                {
+                    return (Some(relation.as_str()), None);
+                }
                 let field = query.predicate.with().iter().next();
                 return (None, field.map(|(name, _)| name));
             }
@@ -733,7 +762,7 @@ impl<'a> Order<'a> {
             _ => return (None, None),
         };
         match the {
-            Term::Constant(Value::Symbol(relation)) => (Some(relation), None),
+            Term::Constant(Value::Symbol(relation)) => (Some(relation.as_str()), None),
             _ => (None, None),
         }
     }
@@ -1139,6 +1168,22 @@ mod tests {
         Ok(())
     }
 
+    /// The relation `premise` reads, or nothing where it is no read of one.
+    fn relation_of(premise: &Premise) -> String {
+        let read = match premise {
+            Premise::Assert(Proposition::Attribute(query)) => match query.the().as_constant() {
+                Some(Value::Symbol(relation)) => Some(relation.to_string()),
+                _ => None,
+            },
+            Premise::Assert(Proposition::Concept(query)) => {
+                let field = query.predicate.attribute_field();
+                field.map(|(_, field)| field.the().to_string())
+            }
+            _ => None,
+        };
+        read.unwrap_or_default()
+    }
+
     /// The relations `when` reads in the order they are planned, whichever
     /// is listed first, where `scope` is bound.
     fn read_in_turn(when: Vec<Json>, scope: &[&str]) -> Result<Vec<String>> {
@@ -1154,14 +1199,11 @@ mod tests {
         for _ in 0..premises.len() {
             premises.rotate_left(1);
             let plan = Planner::from(premises.clone()).plan(&bound)?;
-            let reads = plan.steps.iter().map(|step| match step.as_premise() {
-                Premise::Assert(Proposition::Attribute(query)) => match query.the().as_constant() {
-                    Some(Value::Symbol(relation)) => Some(relation.to_string()),
-                    _ => None,
-                },
-                _ => None,
-            });
-            plans.push(reads.map(Option::unwrap_or_default).collect::<Vec<_>>());
+            let reads = plan
+                .steps
+                .iter()
+                .map(|step| relation_of(&step.as_premise()));
+            plans.push(reads.collect::<Vec<_>>());
         }
         assert!(plans.iter().all(|plan| *plan == plans[0]), "{plans:?}");
         Ok(plans.swap_remove(0))
@@ -1273,6 +1315,97 @@ mod tests {
             ),
         ];
         assert_eq!(read_in_turn(when, &[])?, ["test/c", "test/b", "test/a"]);
+        Ok(())
+    }
+
+    /// A plan that begins with a relation reads it first of those its names
+    /// alone order, as a relation or through a concept of it, and no sooner
+    /// where something else tells them apart.
+    #[dialog_common::test]
+    fn it_begins_with_the_relation_it_is_told_to_where_only_names_decide() -> Result<()> {
+        let read = |concept: bool, the: &str, is: Json| match concept {
+            true => json!({
+                "assert": { "with": { "field": { "the": the, "as": "text:" } } },
+                "where": { "this": var("this"), "field": is }
+            }),
+            false => reading(the, "one", is),
+        };
+        let first = |one: Json, other: Json, begins: Option<&str>| -> Result<String> {
+            let mut reads = [one, other];
+            let mut found = Vec::new();
+            for _ in 0..2 {
+                reads.reverse();
+                let premises = reads
+                    .iter()
+                    .map(|read| Ok(Premise::Assert(serde_json::from_value(read.clone())?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut planner = Planner::from(premises);
+                if let Some(the) = begins {
+                    planner = planner.beginning_with(the.parse()?);
+                }
+                let mut bound = Environment::new();
+                bound.add("this");
+                let plan = planner.plan(&bound)?;
+                found.push(relation_of(&plan.steps[0].as_premise()));
+            }
+            assert_eq!(found[0], found[1]);
+            Ok(found.swap_remove(0))
+        };
+        for way in [false, true] {
+            let begun = |begins, a: Json| {
+                first(
+                    read(way, "test/a", a),
+                    read(way, "test/b", var("b")),
+                    begins,
+                )
+            };
+            assert_eq!(begun(None, var("a"))?, "test/a", "a concept: {way}");
+            assert_eq!(
+                begun(Some("test/b"), var("a"))?,
+                "test/b",
+                "a concept: {way}"
+            );
+            assert_eq!(
+                begun(Some("test/c"), var("a"))?,
+                "test/a",
+                "a concept: {way}"
+            );
+            let written = begun(Some("test/b"), json!("a title"))?;
+            assert_eq!(written, "test/a", "a concept: {way}");
+        }
+        Ok(())
+    }
+
+    /// A read of a concept of one relation, as a stored rule makes each of its
+    /// own, stands where a read of the relation does: the one by the longer
+    /// value first, and of two by values as long the same one, whatever the
+    /// fields are called.
+    #[dialog_common::test]
+    fn it_orders_reads_of_a_concept_of_one_relation_as_reads_of_the_relation() -> Result<()> {
+        let through = |field: &str, the: &str, is: Json| {
+            json!({
+                "assert": { "with": { field: { "the": the, "as": "text:" } } },
+                "where": { "this": var("this"), field: is }
+            })
+        };
+        for (one, other, first) in [
+            ("open", "the title of a document", "test/b"),
+            ("the title of a document", "open", "test/a"),
+            ("open", "done", "test/a"),
+        ] {
+            let relations = vec![
+                reading("test/a", "one", json!(one)),
+                reading("test/b", "one", json!(other)),
+            ];
+            assert_eq!(read_in_turn(relations, &[])?[0], first);
+            for (named, renamed) in [("m", "n"), ("n", "m")] {
+                let concepts = vec![
+                    through(named, "test/a", json!(one)),
+                    through(renamed, "test/b", json!(other)),
+                ];
+                assert_eq!(read_in_turn(concepts, &[])?[0], first, "{named}, {renamed}");
+            }
+        }
         Ok(())
     }
 

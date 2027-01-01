@@ -65,6 +65,14 @@ pub fn on_attr() -> CorpusRelation {
     THE.clone()
 }
 
+/// The [`META_MOVED_FROM`](dialog_corpus::tree::META_MOVED_FROM) attribute:
+/// the entity an earlier release stored a rule under, a fact of the one it is
+/// stored under since it was moved.
+pub fn moved_from_attr() -> CorpusRelation {
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.meta/moved-from").into());
+    THE.clone()
+}
+
 /// The `dialog.rule/name` attribute: what an effect was called, a symbol,
 /// while its name was part of its body. Nothing writes it now, a name
 /// being a fact of [`META_NAME`](dialog_corpus::tree::META_NAME); it is
@@ -123,7 +131,7 @@ pub fn finding_attrs() -> [CorpusRelation; 3] {
 }
 
 /// The attributes a stored rule is indexed by: every fact a rule is stored as
-/// but its body. A document's `(uninstall rule:…)` takes these alone. The body
+/// but its body. A document's `(uninstall deduce:1:…)` takes these alone. The body
 /// stays to be read, and no read, dispatch or compile comes to it.
 pub fn index_attrs() -> [CorpusRelation; 7] {
     [
@@ -526,7 +534,7 @@ impl Statement for &DeductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            self.stored(),
             dialog_corpus::Cardinality::Many,
         );
         for reads in reads_entities(self) {
@@ -557,11 +565,7 @@ impl Statement for &DeductiveRule {
             rule_entity.clone(),
             Value::Entity(self.conclusion().this()),
         );
-        update.unrecord(
-            source_attr(),
-            rule_entity.clone(),
-            Value::Bytes(self.encode()),
-        );
+        update.unrecord(source_attr(), rule_entity.clone(), self.stored());
         for reads in reads_entities(self) {
             update.unrecord(reads_attr(), rule_entity.clone(), Value::Entity(reads));
         }
@@ -597,7 +601,7 @@ impl Statement for &InductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            self.stored(),
             dialog_corpus::Cardinality::Many,
         );
         for induces in induces_entities(self) {
@@ -628,11 +632,7 @@ impl Statement for &InductiveRule {
 
     fn retract(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.unrecord(
-            source_attr(),
-            rule_entity.clone(),
-            Value::Bytes(self.encode()),
-        );
+        update.unrecord(source_attr(), rule_entity.clone(), self.stored());
         for induces in induces_entities(self) {
             update.unrecord(induces_attr(), rule_entity.clone(), Value::Entity(induces));
         }
@@ -800,7 +800,7 @@ mod tests {
             ["on:thing/blocked", "on:thing/color", "on:thing/size"]
         );
 
-        let variable = DeductiveRule::new(
+        let variable = DeductiveRule::unstored(
             probe(),
             vec![
                 read(Term::from(the!("thing/kind")), Term::var("the")).into(),

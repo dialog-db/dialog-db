@@ -66,8 +66,8 @@ use crate::{
 /// other form, with [`Error::Reserved`].
 ///
 /// Two rules that conclude different forms of one form are not warned of
-/// where the text approves them together, `(assert (rule:A
-/// :syntax-approved-with* rule:B))`. A form a rule makes that approves two
+/// where the text approves them together, `(assert (deduce:A
+/// :syntax-approved-with* deduce:B))`. A form a rule makes that approves two
 /// is refused, [`Error::Approves`], unless the author asserts the same two
 /// in the form the rule takes.
 ///

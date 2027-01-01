@@ -91,8 +91,10 @@ async fn arriving_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A peer's rule that types its own cycle twice is left out by itself, and
-/// stops no commit of another type.
+/// A peer's rule of two heads that type its own cycle twice, an integer and
+/// text: the head taken second is left out and the other answers. The one
+/// left out counts for nothing, so a rule of integers beside it is accepted.
+/// A float is a second type beside the head that answers, and is refused.
 async fn alone_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -100,29 +102,20 @@ async fn alone_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let (alice, _) = entities()?;
-    let premise = |as_: Option<&str>, value: &str| {
-        serde_json::json!({
-            "assert": { "with": { "value": field("x/v", as_) } },
-            "where": {
-                "this": { "?": { "name": "this" } },
-                "value": { "?": { "name": value } }
-            }
-        })
-    };
-    let itself = order.rule(serde_json::json!({
-        "deduce": { "with": { "v": field("x/v", Some("integer:")) } },
-        "when": [premise(None, "v"), premise(Some("text:"), "other")]
-    }))?;
+    let itself = both_in(order)?;
     let branch = seeded(&repo, operator, "main").await?;
     plant(&branch, operator, &[&itself]).await?;
     assert_eq!(set_aside(&branch, operator).await?.0, vec![itself.this()]);
-    let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
-    install(&branch, operator, &[&float]).await?;
+    let integer = copy(order, "x/v", Some("integer:"), "x/n", Some("integer:"))?;
+    install(&branch, operator, &[&integer]).await?;
     assert_eq!(set_aside(&branch, operator).await?.0, vec![itself.this()]);
-    assert_eq!(
-        read(&branch, operator, "x/v", None).await?,
-        vec![row(&alice, "float:2.5")]
-    );
+    let answers = read(&branch, operator, "x/v", None).await?;
+    assert_eq!(answers, vec![row(&alice, "integer:1")]);
+    let head = branch.revision();
+    let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
+    let committed = install(&branch, operator, &[&float]).await;
+    assert_eq!(refused_for("a float", &committed), float.this());
+    assert_eq!(branch.revision(), head, "nothing is written");
     Ok(())
 }
 
@@ -140,7 +133,7 @@ async fn waiting_scenario<S: PeerSpace>(
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let waiting = waiting_copy(order, "x/v", "x/s")?;
     let apart = waiting_copy(order, "z/b", "x/m")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     for (name, together) in [("apart", false), ("together", true)] {
         let branch = seeded(&repo, operator, name).await?;
         install(&branch, operator, &[&i1, &i2, &r]).await?;
@@ -255,7 +248,7 @@ async fn stored_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let itself = copy(order, "x/v", Some("integer:"), "x/v", Some("integer:"))?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let mut later = [0; 2];
     for at in 0..12 {
         let from = format!("x/q{at}");
@@ -408,7 +401,9 @@ async fn by_itself_scenario<S: PeerSpace>(
     let other = repo.branch("reaching").open().perform(operator).await?;
     let reaching = copy(order, "z/o", None, "x/v", None)?;
     plant(&other, operator, &[&reaching]).await?;
-    let unread = copy(order, "x/v", None, "x/f", None)?.needing(vec!["q/d".to_string()])?;
+    let unread = copy(order, "x/v", None, "x/f", None)?
+        .laid()
+        .needing(vec![needed()?.1])?;
     let laid = [&i1, &t, &closing, &unread];
     let mut subscription = branch.subscribe(query("z/o", None, None)?);
     for rule in laid {
@@ -485,7 +480,7 @@ async fn answering_scenario<S: PeerSpace>(
     let float = copy(order, "x/f", Some("float:"), "x/g", Some("float:"))?;
     let saved = copy(order, "x/f", integer, "y/w", integer)?;
     for (name, held, reading) in [
-        ("typed", &[&typed][..], &typed),
+        ("typed", &[&typed, &float][..], &typed),
         ("untyped", &[&untyped, &float][..], &untyped),
     ] {
         let branch = seeded(&repo, operator, name).await?;
@@ -506,6 +501,20 @@ async fn answering_scenario<S: PeerSpace>(
             reading.this()
         );
         assert_eq!(branch.revision(), head, "{name}: nothing is written");
+    }
+    // Without the rule that concludes `x/f` a float, its one type is the
+    // integer of the rule saved. That one reads 2.5 as 2, which is handed on
+    // as the float 2, and that is read as 2 again.
+    let branch = seeded(&repo, operator, "read").await?;
+    install(&branch, operator, &[&typed]).await?;
+    install(&branch, operator, &[&saved]).await?;
+    assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+    for (the, rows) in [
+        ("y/w", ["float:2", "float:2.5"]),
+        ("x/f", ["float:2.5", "integer:2"]),
+    ] {
+        let rows = rows.map(|value| row(&alice, value));
+        assert_eq!(read(&branch, operator, the, None).await?, rows, "{the}");
     }
     Ok(())
 }
@@ -553,7 +562,7 @@ macro_rules! providers {
 
 providers!({
     it_counts_a_peers_rule_left_out_for_nothing => arriving_scenario,
-    it_counts_a_rule_typing_its_own_cycle_twice_for_nothing => alone_scenario,
+    it_leaves_out_the_head_that_types_its_own_cycle_twice => alone_scenario,
     it_names_the_waiting_rule_a_commit_is_refused_for => waiting_scenario,
     it_names_the_rule_left_out_for_an_absence_a_commit_is_refused_for => absent_scenario,
     it_orders_the_rules_of_one_revision_by_the_identity_stored => stored_scenario,

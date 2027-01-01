@@ -14,14 +14,14 @@
 //! asked says nothing of what a form compiles to. What a page's policy takes of
 //! its markup is no part of that, and is asked each time.
 //!
-//! The rule stored beside a view is read from its bytes as often, so that rule
-//! is kept too, found by those bytes and by the entity it is stored under.
+//! The rule stored beside a view is read from its definition as often, so that
+//! rule is kept too, found by that value and by the entity it is stored under.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::{self, Debug, Write};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use dialog_corpus::Entity;
+use dialog_corpus::{Entity, Value};
 use dialog_query::DeductiveRule;
 
 use crate::phase::compile::Shapes;
@@ -42,31 +42,31 @@ const RULES_HELD: usize = 2 << 20;
 
 static FORMS: Mutex<Kept<Entry>> = Mutex::new(Kept::new(FORMS_HELD));
 
-static RULES: Mutex<Kept<(Vec<u8>, DeductiveRule)>> = Mutex::new(Kept::new(RULES_HELD));
+static RULES: Mutex<Kept<(Value, DeductiveRule)>> = Mutex::new(Kept::new(RULES_HELD));
 
-/// The rule that `bytes` store under `entity`: `None` where they hold none, or
+/// The rule that `body` stores under `entity`: `None` where it holds none, or
 /// another.
-pub(crate) fn stored(entity: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
-    let same = |(held, rule): &(Vec<u8>, DeductiveRule)| held == bytes && rule.stored_as(entity);
+pub(crate) fn stored(entity: &Entity, body: &Value) -> Option<DeductiveRule> {
+    let same = |(held, rule): &(Value, DeductiveRule)| held == body && rule.stored_as(entity);
     if let Some((_, rule)) = open(&RULES).find(same) {
         return Some(rule.clone());
     }
-    let rule = DeductiveRule::decode(bytes).ok()?;
+    let rule = DeductiveRule::restore(body).ok()?;
     if !rule.stored_as(entity) {
         return None;
     }
-    let entry = (bytes.to_vec(), rule.clone());
+    let entry = (body.clone(), rule.clone());
     let weight = weight(&entry);
     open(&RULES).keep(entry, weight);
     Some(rule)
 }
 
-/// Whether `bytes` were read as the rule stored under `entity`, which is still
+/// Whether `body` was read as the rule stored under `entity`, which is still
 /// kept: a view drawn from a branch has its rule read before its form is
 /// compiled, and what its form comes to need not be read a second time.
-pub(crate) fn was_read(entity: &Entity, bytes: &[u8]) -> bool {
+pub(crate) fn was_read(entity: &Entity, body: &Value) -> bool {
     open(&RULES)
-        .find(|(held, rule)| held == bytes && rule.stored_as(entity))
+        .find(|(held, rule)| held == body && rule.stored_as(entity))
         .is_some()
 }
 
@@ -210,7 +210,7 @@ impl<T> Kept<T> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use dialog_corpus::Entity;
+    use dialog_corpus::{Entity, Value};
 
     use super::{Entry, FORMS_HELD, Kept, MOST, stored, was_read, weight};
     use crate::phase::compile::Shapes;
@@ -398,36 +398,38 @@ mod tests {
     }
 
     #[test]
-    fn it_finds_a_stored_rule_by_its_bytes_and_entity() -> Result<(), Error> {
+    fn it_finds_a_stored_rule_by_its_definition_and_entity() -> Result<(), Error> {
         let (_, shapes) = forms("?ct")?;
         let rule = |of: &str| shapes[of].rule().expect("a rule").clone();
         let (card, list) = (rule("app.card/view"), rule("app.list/view"));
-        let bytes = card.encode();
+        let body = card.stored();
+        let none = Value::String("no rule".into());
         for _ in 0..2 {
-            let found = stored(&card.this(), &bytes).map(|rule| rule.this());
+            let found = stored(&card.this(), &body).map(|rule| rule.this());
             assert_eq!(found, Some(card.this()));
-            // The same bytes beside another entity are no rule of its.
-            assert!(stored(&list.this(), &bytes).is_none());
-            assert!(stored(&card.this(), b"no rule").is_none());
+            // The same definition beside another entity are no rule of its.
+            assert!(stored(&list.this(), &body).is_none());
+            assert!(stored(&card.this(), &none).is_none());
         }
         Ok(())
     }
 
-    /// What a form comes to is read back from its bytes unless those were read
-    /// already, as the rule of that entity: never for bytes nobody read, as a
-    /// commit's are, nor for bytes that hold no rule.
+    /// What a form comes to is read back from its definition unless that was
+    /// read already, as the rule of that entity: never for one nobody read, as
+    /// a commit's is, nor for a value that is no rule.
     #[test]
-    fn it_takes_only_bytes_it_read_for_read() -> Result<(), Error> {
+    fn it_takes_only_what_it_read_for_read() -> Result<(), Error> {
         let (_, shapes) = forms("[:em ?ct]")?;
         let rule = |of: &str| shapes[of].rule().expect("a rule").clone();
         let (card, list) = (rule("app.card/view"), rule("app.list/view"));
-        let bytes = card.encode();
-        assert!(!was_read(&card.this(), &bytes));
-        assert!(stored(&card.this(), &bytes).is_some());
-        assert!(was_read(&card.this(), &bytes));
-        assert!(!was_read(&list.this(), &bytes));
-        assert!(stored(&card.this(), b"no rule").is_none());
-        assert!(!was_read(&card.this(), b"no rule"));
+        let body = card.stored();
+        let none = Value::String("no rule".into());
+        assert!(!was_read(&card.this(), &body));
+        assert!(stored(&card.this(), &body).is_some());
+        assert!(was_read(&card.this(), &body));
+        assert!(!was_read(&list.this(), &body));
+        assert!(stored(&card.this(), &none).is_none());
+        assert!(!was_read(&card.this(), &none));
         Ok(())
     }
 

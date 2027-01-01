@@ -46,6 +46,7 @@ use std::iter;
 use std::mem;
 use std::ptr;
 use std::slice::from_ref;
+use std::sync::{Arc, OnceLock};
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -98,11 +99,7 @@ pub(crate) struct Canonical {
     /// given head field, in head-field order.
     pub reduce: Vec<(String, ReduceSpec)>,
     /// The canonical spelling, which the identity hashes.
-    pub identity: Identity,
-    /// The labelling the canonical spelling was made by: each variable
-    /// as given, to its name in the identity. What a rule's source map
-    /// is read from ([`SourceMap::of_labels`](crate::rule::source::SourceMap::of_labels)).
-    pub labels: Rename,
+    pub spelled: CanonicalSpelling,
     /// The locals the working spelling renames, each to its name there, where
     /// its premises are the given ones with these renamed and nothing else
     /// changed. `None` where one was turned, dropped or had a variable made a
@@ -139,6 +136,112 @@ pub struct Identity {
     /// says ([`Label`]): part of what it is, so one body fired by two
     /// attributes is two rules.
     pub label: Label,
+}
+
+/// The canonical spelling of a rule its writer compiles, which holds what a
+/// spelling adds to the rule beside it: what it `needs` and its `label`. It was
+/// taken as the rule compiled, or is on first ask, for a rule read from its
+/// definition: that names it, so most are never asked.
+#[derive(Debug, Clone)]
+pub struct CanonicalSpelling {
+    /// The writes and premises to spell, where they are not yet.
+    unspelled: Option<Arc<(Writes, Vec<Premise>)>>,
+    needs: Vec<String>,
+    label: Label,
+    identity: OnceLock<Identity>,
+}
+
+impl CanonicalSpelling {
+    /// The spelling of a rule making `writes` from `premises`, taken on first
+    /// ask.
+    pub(crate) fn later(writes: Writes, premises: Vec<Premise>) -> Self {
+        CanonicalSpelling {
+            unspelled: Some(Arc::new((writes, premises))),
+            needs: Vec::new(),
+            label: Label::default(),
+            identity: OnceLock::new(),
+        }
+    }
+
+    /// The spelling. A rule too symmetric to be spelled is its own: no release
+    /// that names a rule by its spelling stored it.
+    pub fn identity(&self) -> &Identity {
+        self.identity.get_or_init(|| {
+            let (writes, premises) = &**(self.unspelled.as_ref()).expect("spelled, or to be");
+            let identity = match canonicalize_writes(writes, premises) {
+                Ok(canonical) => canonical.spelled.identity().clone(),
+                Err(_) => Identity {
+                    writes: Some(writes.clone()),
+                    conclusion: None,
+                    premises: premises.clone(),
+                    reduce: Vec::new(),
+                    needs: Vec::new(),
+                    label: Label::default(),
+                },
+            };
+            Identity {
+                needs: self.needs.clone(),
+                label: self.label.clone(),
+                ..identity
+            }
+        })
+    }
+
+    /// Whether the spelling waits to be asked for, or did.
+    pub(crate) fn is_later(&self) -> bool {
+        self.unspelled.is_some()
+    }
+
+    /// Whether the spelling is taken.
+    #[cfg(test)]
+    pub(crate) fn is_taken(&self) -> bool {
+        self.identity.get().is_some()
+    }
+
+    /// Whether the rule's head is a set of writes: any but a folding rule's.
+    pub(crate) fn of_writes(&self) -> bool {
+        self.is_later() || self.identity().writes.is_some()
+    }
+
+    pub(crate) fn needs(&self) -> &[String] {
+        &self.needs
+    }
+
+    pub(crate) fn label(&self) -> &Label {
+        &self.label
+    }
+
+    /// This spelling of a rule that needs and fires on something else.
+    pub(crate) fn with(&self, needs: Vec<String>, label: Label) -> Self {
+        let identity = self.identity.get().map(|identity| Identity {
+            needs: needs.clone(),
+            label: label.clone(),
+            ..identity.clone()
+        });
+        CanonicalSpelling {
+            unspelled: self.unspelled.clone(),
+            needs,
+            label,
+            identity: identity.map(OnceLock::from).unwrap_or_default(),
+        }
+    }
+}
+
+impl From<Identity> for CanonicalSpelling {
+    fn from(identity: Identity) -> Self {
+        CanonicalSpelling {
+            unspelled: None,
+            needs: identity.needs.clone(),
+            label: identity.label.clone(),
+            identity: OnceLock::from(identity),
+        }
+    }
+}
+
+impl PartialEq for CanonicalSpelling {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
 }
 
 /// What an inductive rule written as an effect fires on, `trigger`. It is not set for a rule written without one, whose
@@ -561,8 +664,7 @@ pub(crate) fn canonicalize(
     Ok(Canonical {
         premises,
         reduce,
-        identity,
-        labels: names,
+        spelled: identity.into(),
         renames: as_given.then_some(working),
     })
 }
@@ -612,23 +714,13 @@ enum Keyed {
     Exactly,
 }
 
-/// [`canonicalize_writes`], with each premise told apart as `keyed` says,
-/// beside the encoding the labelling chose the spelling by.
-fn respell(
-    writes: &Writes,
+/// `premises` as a rule whose head names `in_head` runs them, without what says
+/// nothing more: each layer slot one of its own, a variable used once a blank,
+/// a premise written twice once. `None` where they are so as given.
+fn settled(
+    in_head: &BTreeSet<&str>,
     premises: &[Premise],
-    keyed: Keyed,
-) -> Result<(Vec<u8>, Canonical), TypeError> {
-    let in_head: BTreeSet<&str> = writes
-        .iter()
-        .flat_map(|(_, write)| write.variables())
-        .collect();
-    // The one entity of a concept's head is named `this` before it gets
-    // here, and keeps the name.
-    let subject = writes.subject().map(String::from);
-    let this = subject.as_deref() == Some("this");
-    let given = premises;
-    let premises = &*self::oriented(premises, this)?;
+) -> Result<Option<Vec<Premise>>, TypeError> {
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling; a layered field
     // bound to a blank is left out, as `canonicalize` leaves it.
@@ -644,7 +736,7 @@ fn respell(
     // used once, so the two go on until neither changes anything. Most
     // rules have neither, and keep their premises as given.
     let mut respelled: Option<Vec<Premise>> = None;
-    let named = loop {
+    loop {
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
         let layers = layers_read(current);
@@ -654,7 +746,7 @@ fn respell(
             .filter(|name| !kept(name))
             .collect();
         if once.is_empty() && !repeats(current)? {
-            break named;
+            break;
         }
         // An optional field a blank now stands for is dropped, as
         // `canonicalize` drops it.
@@ -666,13 +758,52 @@ fn respell(
             respelled.is_some() && next.len() == current.len() && variables(&next) == named;
         respelled = Some(next);
         if settled {
-            break named;
+            break;
         }
-    };
+    }
+    Ok(respelled.or(unjoined))
+}
+
+/// The premises a rule making `writes` from `premises` runs, under the names it
+/// was given, where they are other than those: what [`canonicalize_writes`]
+/// gives with every local renamed.
+pub(crate) fn running(
+    writes: &Writes,
+    premises: &[Premise],
+) -> Result<Option<Vec<Premise>>, TypeError> {
+    let in_head = (writes.iter())
+        .flat_map(|(_, write)| write.variables())
+        .collect();
+    let oriented = oriented(premises, writes.subject() == Some("this"))?;
+    Ok(match (settled(&in_head, &oriented)?, oriented) {
+        (Some(premises), _) => Some(premises),
+        (None, Cow::Owned(premises)) => Some(premises),
+        (None, Cow::Borrowed(_)) => None,
+    })
+}
+
+/// [`canonicalize_writes`], with each premise told apart as `keyed` says,
+/// beside the encoding the labelling chose the spelling by.
+fn respell(
+    writes: &Writes,
+    premises: &[Premise],
+    keyed: Keyed,
+) -> Result<(Vec<u8>, Canonical), TypeError> {
+    let in_head: BTreeSet<&str> = writes
+        .iter()
+        .flat_map(|(_, write)| write.variables())
+        .collect();
+    // The one entity of a concept's head is named `this` before it gets
+    // here, and keeps the name.
+    let subject = writes.subject().map(String::from);
+    let this = subject.as_deref() == Some("this");
+    let oriented = self::oriented(premises, this)?;
+    let settled = settled(&in_head, &oriented)?;
+    let as_given = settled.is_none() && matches!(oriented, Cow::Borrowed(_));
     // The rule runs these premises, the ones its identity reads and its
     // body stores, so what runs cannot differ from what is stored.
-    let premises = respelled.as_deref().unwrap_or(read);
-    let mut locals: BTreeSet<String> = named;
+    let premises = settled.as_deref().unwrap_or(&oriented);
+    let mut locals: BTreeSet<String> = variables(premises);
     locals.extend(in_head.iter().map(|name| name.to_string()));
     // The one entity of a concept's head is already named `this` (see
     // `compile_writes`), and structure tells it apart from every other
@@ -819,9 +950,8 @@ fn respell(
         Canonical {
             premises,
             reduce: Vec::new(),
-            identity,
-            labels: names,
-            renames: ptr::eq(spelled, given).then_some(working),
+            spelled: identity.into(),
+            renames: as_given.then_some(working),
         },
     ))
 }
@@ -3026,17 +3156,23 @@ mod tests {
         })
     }
 
-    fn rule_headed(field: &str, when: Vec<Value>) -> DeductiveRule {
-        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+    fn described(field: &str, when: Vec<Value>) -> DeductiveRuleDescriptor {
+        serde_json::from_value(json!({
             "deduce": head(field, "social/friend"),
             "when": when,
         }))
-        .expect("descriptor parses");
-        descriptor.compile().expect("rule compiles")
+        .expect("descriptor parses")
     }
 
+    fn rule_headed(field: &str, when: Vec<Value>) -> DeductiveRule {
+        described(field, when).compile().expect("rule compiles")
+    }
+
+    /// A rule under the spelling this module gives it, which no definition
+    /// need say.
     fn rule(when: Vec<Value>) -> DeductiveRule {
-        rule_headed("friend", when)
+        let rule = described("friend", when).compile_unstored();
+        rule.expect("rule compiles")
     }
 
     /// `of knows _`, the value a blank.
@@ -3113,7 +3249,7 @@ mod tests {
             let each = rule(vec![knows("this", "friend"), each]);
             let every = rule(vec![knows("this", "friend"), blank]);
             assert_ne!(each.this(), every.this(), "{cardinality}: each layer's");
-            let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
+            let stored = DeductiveRule::read_unstored(&every.encode()).expect("decodes");
             assert_eq!(stored.this(), every.this(), "{cardinality}: its identity");
         }
     }
@@ -3217,7 +3353,7 @@ mod tests {
         let blank = rule(vec![knows("this", "friend"), knows_someone("this")]);
         assert_eq!(named.this(), blank.this());
         assert_eq!(named.canonical_descriptor(), blank.canonical_descriptor());
-        let decoded = DeductiveRule::decode(&named.encode()).expect("the body decodes");
+        let decoded = DeductiveRule::read_unstored(&named.encode()).expect("the body decodes");
         assert_eq!(decoded.this(), blank.this());
     }
 
@@ -3539,7 +3675,8 @@ mod tests {
             "the canonical head is renamed: {:?}",
             canonical.deduce.assert
         );
-        let decoded = DeductiveRule::decode(&authored.encode()).expect("stored bytes decode");
+        let decoded =
+            DeductiveRule::read_unstored(&authored.encode()).expect("stored bytes decode");
         assert_eq!(decoded.this(), authored.this());
         assert_eq!(decoded.canonical_descriptor(), Some(canonical));
 
@@ -3681,7 +3818,10 @@ mod tests {
     fn it_compiles_its_canonical_spelling_to_the_same_rule() {
         let authored = rule(vec![knows("x", "friend"), knows("this", "x")]);
         let canonical = authored.canonical_descriptor().expect("a rule of writes");
-        let recompiled = canonical.clone().compile().expect("canonical compiles");
+        let recompiled = canonical
+            .clone()
+            .compile_unstored()
+            .expect("canonical compiles");
         assert_eq!(recompiled.this(), authored.this());
         assert_eq!(recompiled.canonical_descriptor(), Some(canonical));
     }
@@ -3762,15 +3902,15 @@ mod tests {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:312SzYGJe4nv3kpM13SavmFidDjdLKCX9HUL6aYtA8ho",
+                "deduce:1:GLy5TXgKZ15So1igq8q7D4J2622LgKwnLUN4zUYjY7VA",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:2VVpeZrcztjXRtBY8SuHTesznGNsMFptA8W3S5TyopF6",
+                "deduce:1:BqCkqF2wABpWjqgqtVzAG6QJC9U9FiQoT4XJLLGYRSxc",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "rule:C1D6cZA2VJYVNN4Zt9Eqtw7dV7fh8JtYueFSMe3zuLpa",
+                "deduce:1:ANxMiw9i9d8FHZGaFXUQwK6MmNRVp9vf5qzSKMhFTipP",
             ),
         ];
         let computed: Vec<String> = cases

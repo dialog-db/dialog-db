@@ -1,9 +1,10 @@
-//! A relation on a cycle of rules takes one type. A read finds the rules
-//! of its own type, but the rules of a cycle are evaluated together, one
-//! table a relation, so a cycle concluding or reading one relation under
-//! two types would drop one type's rules from the cycle, miss a cycle
-//! through them, or join one type's rows where a read of the other
-//! expects its own. Integer and float are two types here.
+//! The rules of a cycle conclude a relation under one type. A read finds
+//! the rules of its own type, but the rules of a cycle are evaluated
+//! together, one table a relation, so a cycle concluding one relation under
+//! two types would drop one type's rules from the cycle, or miss a cycle
+//! through them. Integer and float are two types here. What a rule of the
+//! cycle reads the relation under is not one of its types: it reads the
+//! rows of the table that its type admits (`read_otherwise`).
 //!
 //! A commit causing that shape is refused, `RuleError::TypedRecursion`,
 //! and writes nothing; one already there refuses no commit (`caused`). A
@@ -32,9 +33,11 @@ use dialog_query::query::Output as _;
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar, Type};
 use dialog_query::{
-    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, the,
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, TypeError,
+    the,
 };
 
+use super::unsaid::{assert_never_held, compiled, folding, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -54,6 +57,7 @@ mod left_out;
 mod offline;
 #[cfg(not(target_arch = "wasm32"))]
 mod reach;
+mod read_otherwise;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
 #[cfg(not(target_arch = "wasm32"))]
@@ -92,7 +96,8 @@ fn copy(
     }))
 }
 
-/// `to`, typed `as_`, from any relation at all of an entity with an `x/n`.
+/// `to`, typed `as_`, from any relation at all of an entity with an `x/n`: a
+/// rule no definition says, which a read lays.
 fn reading_anything(to: &str, as_: Option<&str>) -> Result<DeductiveRule> {
     Order::Written.rule(serde_json::json!({
         "deduce": { "with": { "v": field(to, as_) } },
@@ -106,7 +111,14 @@ fn reading_anything(to: &str, as_: Option<&str>) -> Result<DeductiveRule> {
     }))
 }
 
-/// `to` from `from`, both text, of the entities some rule derives `q/d`
+/// The rule that derives what the rules here wait for, how many `x/m` an
+/// entity has, and the relation it derives. A rule can need no relation but
+/// that of a fold, which is named after the one rule that makes it.
+fn needed() -> Result<(DeductiveRule, String)> {
+    folding("x/m")
+}
+
+/// `to` from `from`, both text, of the entities [`needed`] derives something
 /// of: it reads that relation, and needs it derived.
 fn waiting_copy(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
     let premise = |the: &str, as_: Option<&str>, value: &str| {
@@ -119,11 +131,12 @@ fn waiting_copy(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
         })
     };
     let text = Some("text:");
+    let (_, needed) = needed()?;
     let rule = order.rule(serde_json::json!({
         "deduce": { "with": { "v": field(to, text) } },
-        "when": [premise(from, text, "v"), premise("q/d", None, "derived")]
+        "when": [premise(from, text, "v"), premise(&needed, None, "derived")]
     }))?;
-    Ok(rule.needing(vec!["q/d".to_string()])?)
+    Ok(rule.needing(vec![needed])?)
 }
 
 /// How a case spells its rules: as written; with every rule's premises
@@ -176,15 +189,18 @@ impl Order {
                 }
                 rename(&mut descriptor);
                 let descriptor: DeduceDescriptor = serde_json::from_value(descriptor)?;
-                return Ok(descriptor.compile()?);
+                return Ok(compiled(descriptor)?);
             }
         }
         if descriptor["deduce"].is_array() {
             let descriptor: DeduceDescriptor = serde_json::from_value(descriptor)?;
-            return Ok(descriptor.compile()?);
+            return Ok(compiled(descriptor)?);
         }
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(descriptor)?;
-        Ok(descriptor.compile()?)
+        match descriptor.clone().compile() {
+            Err(TypeError::NoDefinition { .. }) => Ok(descriptor.compile_unstored()?),
+            compiled => Ok(compiled?),
+        }
     }
 }
 
@@ -521,12 +537,21 @@ async fn refused<S: PeerSpace>(
     Ok(named)
 }
 
-/// One rule reading `x/v` as an integer and as text, and concluding it
-/// under no type, spelled `order`: the two types are given by one rule,
-/// in the order its premises are written.
+/// One rule concluding `x/v` as an integer and as text, each from what it
+/// reads of `x/v` under the type, spelled `order`: the two types are given
+/// by one rule, in the order its heads are written.
 fn both_in(order: Order) -> Result<DeductiveRule> {
+    let head = |as_: &str, value: &str| {
+        let mut both = field("x/v", Some(as_));
+        both["cardinality"] = serde_json::json!("many");
+        serde_json::json!({
+            "attribute": both,
+            "of": { "?": { "name": "this" } },
+            "is": { "?": { "name": value } }
+        })
+    };
     order.rule(serde_json::json!({
-        "deduce": { "with": { "v": { "the": "x/v" } } },
+        "deduce": [head("integer:", "v"), head("text:", "s")],
         "when": [{
             "assert": { "with": { "n": { "the": "x/v", "as": "integer:" } } },
             "where": { "this": { "?": { "name": "this" } }, "n": { "?": { "name": "v" } } }
@@ -539,9 +564,9 @@ fn both_in(order: Order) -> Result<DeductiveRule> {
 
 /// Each variant of the shape, written by a local author, is refused at
 /// the commit with `RuleError::TypedRecursion`, and nothing is written:
-/// two head types of `x/v` in one cycle, a head of one type and a read
-/// of another, an integer and a float, a rule declaring no type that
-/// closes a cycle over rules of two types, and program (a) in one commit.
+/// two head types of `x/v` in one cycle, an integer and a float, a rule
+/// declaring no type that closes a cycle over rules of two types, program
+/// (a) in one commit, and one rule of two heads.
 async fn refused_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -552,7 +577,7 @@ async fn refused_scenario<S: PeerSpace>(
     let (integer, text, float) = (Type::SignedInt, Type::String, Type::Float);
     let untyped_read = copy(order, "y/w", None, "x/v", None)?;
     let text_head = copy(order, "x/v", Some("text:"), "y/w", None)?;
-    let float_read = copy(order, "y/w", None, "x/v", Some("float:"))?;
+    let float_head = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
     let closing = copy(order, "x/v", None, "y/w", None)?;
     let both = both_in(order)?;
     let mut named = Vec::new();
@@ -584,29 +609,15 @@ async fn refused_scenario<S: PeerSpace>(
         )
         .await?,
     );
-    // A head of one type and a read of another: the cycle concludes `x/v`
-    // an integer and reads it as text.
-    named.push(
-        refused(
-            &repo,
-            operator,
-            "read",
-            &[&i2],
-            &[&r2],
-            Some(&r2),
-            [integer, text],
-        )
-        .await?,
-    );
     // An integer and a float: one band for a read, two types for a cycle.
     named.push(
         refused(
             &repo,
             operator,
             "numbers",
-            &[&i2],
-            &[&float_read],
-            Some(&float_read),
+            &[&i1, &i2, &r],
+            &[&float_head],
+            Some(&float_head),
             [integer, float],
         )
         .await?,
@@ -630,14 +641,14 @@ async fn refused_scenario<S: PeerSpace>(
     // it causes the shape is up to the rules held, which a peer can add to
     // under a query that stands.
     let laid = seeded(&repo, operator, "laid").await?;
-    install(&laid, operator, &[&i2]).await?;
+    install(&laid, operator, &[&i2, &untyped_read]).await?;
     let before = laid.revision();
     let held = read(&laid, operator, "y/w", None).await?;
-    let left_out = [r2.this()];
+    let left_out = [text_head.this()];
     answers_without(
         &laid,
         operator,
-        &[&r2],
+        &[&text_head],
         ("y/w", None),
         &held,
         &left_out,

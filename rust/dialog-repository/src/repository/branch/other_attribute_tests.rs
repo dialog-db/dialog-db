@@ -182,15 +182,15 @@ async fn cold_range(stored: &Value, below: bool, layers: usize) -> Result<(usize
 }
 
 /// The range a number is looked for in begins in one block and ends in
-/// another, past the numbers of other attributes. Both are asked for at once:
-/// a trip for the rules that derive the attribute, one for the range, and one
-/// for the cell of what it found.
+/// another, past the numbers of other attributes. Both are asked for at once,
+/// beside the rules that derive the attribute: one trip for the three, and
+/// others for the cell of what it found.
 #[dialog_common::test]
 async fn it_asks_for_a_range_at_once() -> Result<()> {
     let nothing = cold_range(&Value::UnsignedInt(99), true, 1).await?;
-    assert_eq!(nothing, (0, 2, 3), "rows, trips and blocks");
+    assert_eq!(nothing, (0, 1, 3), "rows, trips and blocks");
     let fraction = cold_range(&Value::Float(4.3), true, 1).await?;
-    assert_eq!(fraction, (1, 3, 4), "rows, trips and blocks");
+    assert_eq!(fraction, (1, 2, 4), "rows, trips and blocks");
     Ok(())
 }
 
@@ -200,6 +200,6 @@ async fn it_asks_for_a_range_at_once() -> Result<()> {
 #[dialog_common::test]
 async fn it_asks_every_layer_for_the_rest_of_its_range_at_once() -> Result<()> {
     let found = cold_range(&Value::UnsignedInt(4), false, 3).await?;
-    assert_eq!(found, (1, 3, 9), "rows, trips and blocks");
+    assert_eq!(found, (1, 2, 9), "rows, trips and blocks");
     Ok(())
 }
