@@ -1351,7 +1351,7 @@ and its facts from top to bottom.
 
 ### A command sent before it is declared is refused with the concept it needs
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+[#2852](https://github.com/dialog-db/dialog-db/pull/2852).
 
 `(:todo/archive! {:todo ?t})` for a command nobody declared was refused with
 `(concept :todo/archive! … :as text)` to write, which is refused in turn. It says
