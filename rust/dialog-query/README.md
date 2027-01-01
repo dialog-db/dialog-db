@@ -40,19 +40,26 @@ use dialog_query::the;
 let alice = Entity::new()?;
 
 // Assert statements using relations directly
-let mut edit = session.edit();
-edit.assert(
-    the!("employee/name")
-        .of(alice.clone())
-        .is("Alice")
-);
-edit.assert(
-    the!("employee/role")
-        .of(alice.clone())
-        .is("cryptographer")
-);
-session.commit(edit).await?;
+branch
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(
+                the!("employee/name")
+                    .of(alice.clone())
+                    .is("Alice".to_string()),
+            )
+            .assert(
+                the!("employee/role")
+                    .of(alice.clone())
+                    .is("cryptographer".to_string()),
+            );
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
+    .await?;
 ```
+
+`transact` commits what the closure puts together, on the newest revision: the closure runs again when another commit came first. `branch` is a branch of a repository and `session` the peer's session that acts on it: see [dialog-repository](../dialog-repository/README.md).
 
 Dynamic expressions support both concrete values and `Term` variables for querying:
 
@@ -70,11 +77,11 @@ let premise: Premise = the!("employee/name")
     .into();
 ```
 
-It is possible to use `Term::<The>` to discover all relations for an entity:
+It is possible to use `Term::<Relation>` to discover all relations for an entity:
 
 ```rs
 // Find all relations between alice and bob
-let premise: Premise = Term::<The>::var("relation")
+let premise: Premise = Term::<Relation>::var("relation")
     .of(alice.clone())
     .is(bob.clone())
     .into();
@@ -134,19 +141,26 @@ mod employee {
 `Attribute::of(...).is(...)` constructs a statement that can be asserted or retracted:
 
 ```rs
-let mut session = Session::open(facts);
-let mut edit = session.edit();
-
 // Assert single attributes
-edit.assert(employee::Name::of(alice.clone()).is("Alice"));
-edit.assert(employee::Role::of(alice.clone()).is("cryptographer"));
-
-session.commit(edit).await?;
+branch
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(employee::Name::of(alice.clone()).is("Alice"))
+            .assert(employee::Role::of(alice.clone()).is("cryptographer"));
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
+    .await?;
 
 // Retract a single attribute
-let mut edit = session.edit();
-employee::Name::of(alice).is("Alice").retract(&mut edit);
-session.commit(edit).await?;
+branch
+    .transact(|transaction| {
+        let transaction = transaction
+            .retract(employee::Name::of(alice.clone()).is("Alice"));
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
+    .await?;
 ```
 
 #### Concepts
@@ -167,17 +181,22 @@ pub struct Employee {
 Asserting a concept decomposes it into individual attribute statements:
 
 ```rs
-let mut tx = session.edit();
-tx.assert(Employee {
-    this: alice.clone(),
-    name: employee::Name("Alice".to_string()),
-    role: employee::Role("cryptographer".to_string()),
-});
-session.commit(tx).await?;
+branch
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(Employee {
+                this: alice.clone(),
+                name: employee::Name("Alice".to_string()),
+                role: employee::Role("cryptographer".to_string()),
+            });
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
+    .await?;
 
 // Equivalent to:
-// tx.assert(the!("employee/name").of(alice.clone()).is("Alice"));
-// tx.assert(the!("employee/role").of(alice.clone()).is("cryptographer"));
+// .assert(the!("employee/name").of(alice.clone()).is("Alice".to_string()))
+// .assert(the!("employee/role").of(alice.clone()).is("cryptographer".to_string()))
 ```
 
 Querying a concept is a logical conjunction (AND). An entity matches only when _all_ of the concept's attributes are present. The result is a set of conclusions:
@@ -188,7 +207,7 @@ let pattern = Query::<Employee> {
     name: Term::from("Alice".to_string()),
     role: Term::var("role"),
 };
-let conclusions = pattern.perform(&session).try_vec().await?;
+let conclusions = branch.query().select(pattern).perform(&session).try_vec().await?;
 ```
 
 You can also query by a single attribute:
@@ -198,28 +217,33 @@ let query = Query::<employee::Name> {
     of: Term::var("entity"),
     is: Term::var("name"),
 };
-let results = query.perform(&session).try_vec().await?;
+let results = branch.query().select(query).perform(&session).try_vec().await?;
 ```
 
 Retracting works the same way as asserting:
 
 ```rs
-let mut tx = session.edit();
-tx.retract(Employee {
-    this: alice.clone(),
-    name: employee::Name("Alice".to_string()),
-    role: employee::Role("cryptographer".to_string()),
-});
-session.commit(tx).await?;
+branch
+    .transact(|transaction| {
+        let transaction = transaction
+            .retract(Employee {
+                this: alice.clone(),
+                name: employee::Name("Alice".to_string()),
+                role: employee::Role("cryptographer".to_string()),
+            });
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
+    .await?;
 
 // Equivalent to:
-// tx.retract(the!("employee/name").of(alice.clone()).is("Alice"));
-// tx.retract(the!("employee/role").of(alice.clone()).is("cryptographer"));
+// .retract(the!("employee/name").of(alice.clone()).is("Alice".to_string()))
+// .retract(the!("employee/role").of(alice.clone()).is("cryptographer".to_string()))
 ```
 
 #### Deductive Rules
 
-Rules provide logical disjunction (OR). They derive a concept from alternative sets of premises. Where a concept query requires all attributes to match, installing multiple rules for the same concept means _any_ rule can produce a conclusion.
+Rules provide logical disjunction (OR). They derive a concept from alternative sets of premises. Where a concept query requires all attributes to match, asserting multiple rules for the same concept means _any_ rule can produce a conclusion.
 
 A rule's body is a set of premises with `Term` variables acting as join points across them.
 
@@ -246,13 +270,24 @@ fn employee_from_contractor(employee: Query<Employee>) -> impl When {
     )
 }
 
-// Installing both rules means querying Employee finds conclusions from either source
-let session = Session::open(store)
-    .install(employee_from_person)?
-    .install(employee_from_contractor)?;
+// Asserting both rules means querying Employee finds conclusions from either source
+let rule = |when: Premises| {
+    DeductiveRule::new(Employee::descriptor().clone(), when.into_vec())
+};
+let person = rule(employee_from_person(Query::<Employee>::default()).into_premises())?;
+let contractor = rule(employee_from_contractor(Query::<Employee>::default()).into_premises())?;
+branch
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(person.clone())
+            .assert(contractor.clone());
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
+    .await?;
 ```
 
-Relation expressions can also be used as premises, allowing rules to work directly with the associative model. Use `Term::<The>::var` to query arbitrary relations:
+Relation expressions can also be used as premises, allowing rules to work directly with the associative model. Use `Term::<Relation>::var` to query arbitrary relations:
 
 ```rs
 // Derive Employee from ad-hoc relations
@@ -270,23 +305,21 @@ fn employee_from_relations(employee: Query<Employee>) -> impl When {
 
 #### Formulas
 
-Pure computations integrated into the query planner. Given bound input fields, a formula computes output fields.
+Pure computations integrated into the query planner. Given bound input fields, a formula computes output fields. The formulas are those of this crate, each a struct with a `compute`:
 
 ```rs
 #[derive(Debug, Clone, Formula)]
-pub struct Sum {
-    pub of: u32,
-    pub with: u32,
+pub struct Length {
+    pub of: String,
     #[output]
     pub is: u32,
 }
 
-impl Sum {
+impl Length {
     pub fn compute(input: Input<Self>) -> Vec<Self> {
-        vec![Sum {
-          of: input.of,
-          with: input.with,
-          is: input.of + input.with
+        vec![Length {
+            of: input.of.clone(),
+            is: input.of.len() as u32,
         }]
     }
 }
@@ -308,10 +341,11 @@ fn total_compensation(result: Query<TotalComp>) -> impl When {
         Query::<Sum> {
             of: Term::var("salary"),
             with: Term::var("bonus"),
-            is: result.total.clone(),
+            // `Sum` takes any number, so the head's field is given by its name
+            is: Term::var("total"),
         },
     )
 }
 ```
 
-Built-in formulas: `Sum`, `Difference`, `Product`, `Quotient`, `Modulo`, `Concatenate`, `Length`, `Uppercase`, `Lowercase`, `Like`, `ToString`, `ParseUnsignedInteger`, `ParseSignedInteger`, `ParseFloat`, `And`, `Or`, `Not`.
+Among the formulas: `Sum`, `Difference`, `Product`, `Quotient`, `Modulo`, `Concatenate`, `Length`, `Uppercase`, `Lowercase`, `Like`, `ToString`, `ParseUnsignedInteger`, `ParseSignedInteger`, `ParseFloat`, `And`, `Or`, `Not`.
