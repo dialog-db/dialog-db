@@ -2858,8 +2858,15 @@ where
                     };
                     let share = &shares[*at];
                     if let Some(query) = &share.together {
-                        let held = self.held_rows(env, reading, demand, query, &share.report);
-                        if let Some(rows) = share.rows.get_or_init(|| held).await {
+                        // Boxed where it is asked for: held inside each
+                        // entity's future, it would take its room in all.
+                        let held = || -> EvaluationFuture<'_, _> {
+                            let report = &share.report;
+                            Box::pin(async move {
+                                Ok(self.held_rows(env, reading, demand, query, report).await)
+                            })
+                        };
+                        if let Some(rows) = share.rows.get_or_try_init(held).await? {
                             let rows = rows.lock().expect("share lock").remove(entity);
                             return Ok(Some((rows.unwrap_or_default(), Missing::default())));
                         }
