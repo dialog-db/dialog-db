@@ -219,7 +219,7 @@ async fn it_folds_a_value_two_layers_hold_once() -> Result<()> {
         "{CLAIMS}
 (concept :h/n :the demo.h/n :as natural)
 (rule (deduce (?t :h/i* ?x)) (?t :n/u* ?x :in _))
-(rule (deduce (?t :h/n (count ?x))) (?t :h/i* ?x))
+(rule (deduce (?t :h/n (count ?x))) (?t :h/i* _) (?t :h/i* ?x))
 (concept :h/top :the demo.h/top :as {{:x any}})
 (rule (deduce (?t :h/top {{:x (max ?x)}})) (?t :h/i* ?x :in _))"
     ))

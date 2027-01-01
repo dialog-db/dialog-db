@@ -34,6 +34,7 @@ use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
+use dialog_query::notation::is_gathered;
 use dialog_query::planner::Conjunction;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
@@ -4443,7 +4444,10 @@ impl QueryEnv<'_> {
         let cache = source.as_view().rule_cache();
         let mut selectors = Vec::with_capacity(2);
         for name in [own, cover] {
-            if builtin_derived().contains(name) || cache.derives(&key, name).is_some() {
+            if is_gathered(name)
+                || builtin_derived().contains(name)
+                || cache.derives(&key, name).is_some()
+            {
                 return Ok(());
             }
             let Ok(on) = format!("on:{name}").parse::<Entity>() else {
@@ -4532,6 +4536,10 @@ impl QueryEnv<'_> {
     /// rule changes on some layer. Otherwise one point read of the value
     /// index per line, all at once.
     pub(crate) async fn derives_key(&self, name: &str) -> Result<bool, EvaluationError> {
+        // Read by the rule whose step concludes it alone.
+        if is_gathered(name) {
+            return Ok(true);
+        }
         if let Some(derived) = self.given_derivations() {
             return Ok(derived.contains(name));
         }
@@ -4638,7 +4646,9 @@ impl QueryEnv<'_> {
     ) -> Result<T, EvaluationError> {
         // A verdict given what rules derive knows every answer.
         if let Some(derived) = self.given_derivations() {
-            return Ok(ask(&|name: &str| derived.contains(name)));
+            return Ok(ask(&|name: &str| {
+                derived.contains(name) || is_gathered(name)
+            }));
         }
         let mut known: HashMap<String, bool> = HashMap::new();
         loop {
@@ -6815,6 +6825,16 @@ impl<'a> QueryEnv<'a> {
         key: &Entity,
         skipped: &mut Vec<Entry>,
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
+        // A step is found where the rule it is of was: nothing stores it.
+        if let Some(relation) = derived_relation(key)
+            && is_gathered(relation)
+        {
+            let step = self.kept_rules().and_then(|cache| cache.step(relation));
+            return Ok(step
+                .into_iter()
+                .map(|step| (step, Installed::Builtin))
+                .collect());
+        }
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
         // The lines are read together, so a stack of cold layers waits for
@@ -6858,8 +6878,12 @@ impl<'a> QueryEnv<'a> {
             (Index::Deriving, Some((on, rules))) if on == key => Some(rules),
             _ => None,
         };
+        let kept = self.kept_rules();
         let mut resolved = Vec::with_capacity(rules.len());
         for rule in rules {
+            if let (Ok((rule, _)), Some(kept)) = (&rule, &kept) {
+                kept.keep_steps(rule.steps());
+            }
             match rule {
                 Ok((rule, _)) if only.is_some_and(|only| !only.contains(&rule.this())) => {}
                 Ok(rule) => resolved.push(rule),

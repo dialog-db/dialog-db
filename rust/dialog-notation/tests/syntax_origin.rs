@@ -1498,7 +1498,7 @@ async fn a_rule_that_gathers_what_a_circle_concludes_answers() -> Result<()> {
 (rule (deduce (?f :app/a* 2)) (?f :syntax-form `(app/overdue ?t)))
 (rule (deduce (?f :app/b* ?x)) (?f :app/a* ?x))
 (rule (deduce (?f :app/a* ?x)) (?f :app/b* ?x))
-(deduce {{:when #{{(?f :app/a* (max ?v)) (?v = 2)}} :assert #{{(?f :syntax-error* \"two\")}}}})"
+(deduce {{:when #{{(?f :app/a* ?v-each) (?v = (max ?v-each)) (?v = 2)}} :assert #{{(?f :syntax-error* \"two\")}}}})"
     );
     for eval in WAYS {
         let (operator, _profile) = test_session_with_peer().await;

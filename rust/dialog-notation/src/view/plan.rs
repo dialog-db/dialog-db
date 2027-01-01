@@ -147,7 +147,7 @@ impl Layered<'_> {
             .iter()
             .map(|name| (name.clone(), Syntax::Variable(column_variable(name))))
             .collect();
-        let premises: Vec<Syntax> = at
+        let mut premises: Vec<Syntax> = at
             .conditions
             .iter()
             .map(|condition| match &given {
@@ -204,7 +204,8 @@ impl Layered<'_> {
                     .collect(),
             );
             let terms = BTreeMap::from([(ROW_FIELD.to_string(), record)]);
-            let subject = about(&premises).or(given.clone()).ok_or_else(|| {
+            let subject = about(&premises).or(given.clone());
+            let subject = subject.or_else(|| someone(&mut premises)).ok_or_else(|| {
                 Error::Refused(format!(
                     "layer {layer} of the query {} reads no entity",
                     self.name
@@ -362,6 +363,25 @@ fn about(premises: &[Syntax]) -> Option<Syntax> {
         .into_iter()
         .find(|(_, count)| *count == most)
         .map(|(entity, _)| entity)
+}
+
+/// The entity the first of `premises` read of `_` is about, under a name of its
+/// own: `(_ :todo/list ?list)` alone says which lists there are.
+fn someone(premises: &mut [Syntax]) -> Option<Syntax> {
+    premises.iter_mut().find_map(|premise| {
+        if !premise.is_read() {
+            return None;
+        }
+        let Syntax::Application(_, operand) = premise else {
+            return None;
+        };
+        let subject = operand.items.first_mut()?;
+        if *subject != Syntax::Blank {
+            return None;
+        }
+        *subject = Syntax::Variable("[someone]".into());
+        Some(subject.clone())
+    })
 }
 
 /// `(report head)`.

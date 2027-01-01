@@ -1277,7 +1277,7 @@ What this changes for you:
   write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
   condition gives it, directly, by a formula or by what it finds, and where the
   command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
-  or a pick, `(?p :p/tag* (max ?t))`, is one.
+  or a pick, `(?one = (max ?t))`, is one.
 - Two constants of one entity under a plain name are refused with
   `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
   or in one. They were refused by the engine, in its own terms.
@@ -1741,7 +1741,7 @@ What this changes for you:
   `(assert …)` or `(retract …)`, writes each fact as before.
 - Facts that take one variable as types no value has both of, a text and a
   number, are refused where the rule is written.
-- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
+- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and a list of rows give beside
   another fact what they give in a rule of their own.
 - `(select (?def :syntax ?form))` gives such a rule as `(rule (deduce FACT)
   (deduce FACT) condition…)`. It gave the primitive map. A pattern may name
@@ -1938,6 +1938,107 @@ else.
 
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
+
+### Breaking: a rule that counts or gathers is stored as one
+
+[#2803](https://github.com/dialog-db/dialog-db/pull/2803), for [#2715](https://github.com/dialog-db/dialog-db/issues/2715).
+
+It takes the place of the rules a count was stored as beside the rule that reads it, and of the form a view was stored with, which no release has.
+
+A rule with a `(count ?x)`, a `(distinct ?x)`, a list of rows, or a record that
+`(max ?x)` picks inside a row was stored as several: one for each thing it
+gathered, under a name of dialog's own, and the author's reading them. A view was
+stored with its text beside it. Each could be synced, changed or lost without the
+others. Now what is gathered is a condition of the one rule, and the engine makes
+the steps that work it out when it reads the rule.
+
+What this changes for you:
+
+- A rule or a view is one record under one name, whatever it gathers and however
+  deep. `(uninstall deduce:1:…)` leaves nothing behind, and `(select (?def :syntax
+  ?form))` gives the whole of it. So it does for a rule that concludes `(max ?x)`
+  or `(min ?x)` of a name with a type, which it refused.
+- No relation of dialog's own is listed, and no `dialog.meta/shape` is written.
+  Another program draws a view, and changes what it drew, by its rule alone.
+- Two rules that gather the same share the work, as before, and nothing asks for
+  more round trips.
+- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
+
+  ```clj
+  (rule (deduce (?l :list/titles [... {?at ?t}]))
+    (?l :list/name _)
+    (?i :item/list ?l)
+    (?i :item/title ?t)
+    (?i :item/position ?at))
+  ```
+
+  To order by more than one thing, let the key be a tuple of them,
+  `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
+  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
+  message shows this instead.
+- A spread shows an item once for each key it stands at. One that stood under two
+  keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
+  `["a" "b" "b"]`.
+  In a page, an item whose key changes is moved, not drawn anew.
+- What leads only to the thing counted may be missing, and everything else has to
+  hold. So `(count ?x)` is `0`, `(distinct ?x)` is `#{}` and a list is empty where
+  nothing is found, in a head, in a record, in a page and in each of its rows.
+  Which conditions may find nothing follows from the variables alone: those that
+  lead from what the head names to `?x`, and to nothing else the head names, or
+  only to what another condition ties to it already. Each count has its own, so a
+  project with items and no members has its items counted. What is said of the
+  thing counted itself holds for it, also where a list beside it says it.
+  Something other than what is counted has to say what it is counted for:
+
+  ```clj
+  (rule (deduce (?shop :shop/left (count ?item)))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop))
+  ```
+
+  Without `(?shop :shop/name _)` the rule is refused
+  (`ShapeError::Unrooted { free, line }`, which held the subject's name alone), and
+  the message shows the condition to add. It answered for the shops with an item,
+  and gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
+  nothing, as before.
+- Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
+  ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
+  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
+- What a condition reads of a count, a set, the greatest or the least is named by
+  `=`, and the word means the same in a head and in a condition: `?x` is what is
+  counted.
+
+  ```clj
+  (rule (deduce (?shop :shop/busy true))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop)
+    (?n = (count ?item))
+    (?n > 3))
+  ```
+
+  It is grouped by everything else the head names. `(?shop :shop/item* (count
+  ?n))`, where `?n` was the number, means nothing any more, as `(?shop :shop/item*
+  (boo ?n))` does, and neither do `(distinct ?n)`, `(max ?n)` and `(min ?n)` there.
+  The first fact of a `select` still takes them. A rule that
+  writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
+  condition can't set the number beside one of the things counted, `(?n > ?at)`,
+  and one read for several variables at once is concluded by a rule of its own.
+- A count written where a concept takes no number, and a set where it takes one of
+  its members, are refused (`Error::Mistyped`). The rule was taken and concluded
+  nothing.
+- Where a rule that others gather from can't be used, the rule that reads it is set
+  aside whole, and answers nothing. It answered an empty list.
+
+Why: what is written as one thing was several, so half of it could be taken away.
+
+#### Compatibility and migration
+
+- A rule or view that gathers has another name than an unreleased build gave it.
+  What such a build stored still answers. Its views are drawn again once they are
+  saved again, and what they were stored as before is theirs to uninstall.
+- 0.5 has no such rule. An older unreleased build sets the new record aside and says so.
+- A replica refuses a way of gathering it does not know, and says which.
 
 ### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
 

@@ -13,10 +13,12 @@
 use std::collections::BTreeSet;
 
 use crate::phase::claim::Relations;
+use crate::phase::fold::binds;
 use crate::phase::primitive::{Definition, Fact, Premise, The};
 use crate::phase::resolve::is_channel;
 use crate::phase::{applied_layer, fact_parts, typed_number};
 use crate::syntax::{Parameters, Syntax};
+use crate::view::shape::branches::{Branches, Names, Premises, rooting};
 
 /// What a rule that adds to a number it reads says.
 pub(crate) struct Adds<'r> {
@@ -32,6 +34,29 @@ fn variables(term: &Syntax) -> BTreeSet<String> {
     let mut found = Vec::new();
     term.variables(&mut found);
     found.into_iter().collect()
+}
+
+/// The condition a rule needs beside `when` to say which `subjects` there are,
+/// where only what leads to `counted` does: that may be nothing.
+fn rooted(subjects: &Names, counted: &str, when: &[&Syntax]) -> Option<Syntax> {
+    let subject = subjects.first()?;
+    let read: Vec<Vec<String>> = when
+        .iter()
+        .map(|part| variables(part).into_iter().collect())
+        .collect();
+    let binds: Vec<bool> = when.iter().map(|part| binds(part)).collect();
+    let branches = Branches {
+        read: &read,
+        binds: &binds,
+    };
+    let all: Premises = (0..when.len()).collect();
+    let shows = [Names::from([counted.to_string()])];
+    let (moved, _) = branches.apart(&all, &all, &Premises::new(), subjects, &shows, &shows);
+    let says = |at: &usize| binds[*at] && read[*at].contains(subject);
+    let mut says = all.iter().filter(|at| says(at)).peekable();
+    let first = **says.peek()?;
+    let free = says.all(|at| moved.contains(at));
+    free.then(|| rooting(when[first], subject))
 }
 
 fn is_one(value: &Syntax) -> bool {
@@ -243,6 +268,7 @@ impl Adds<'_> {
                 },
             )
         };
+        let line = rooted(&subjects, &counted, &when);
         let head = Syntax::Application(
             Box::new(subject),
             Parameters {
@@ -251,6 +277,7 @@ impl Adds<'_> {
             },
         );
         let mut parts = vec![apply("deduce", vec![head])];
+        parts.extend(line);
         parts.extend(when.into_iter().cloned());
         Some(apply("rule", parts))
     }

@@ -22,7 +22,7 @@ const WAYS: usize = 100;
 /// Only of a shape with more than [`WAYS`] ways to tell variables apart that
 /// are read alike and yet are not the same, circles of several lengths over
 /// one relation, may the names decide.
-pub(in crate::view) fn placed(
+pub(crate) fn placed(
     names: impl IntoIterator<Item = String>,
     before: &[String],
     premises: &[Syntax],

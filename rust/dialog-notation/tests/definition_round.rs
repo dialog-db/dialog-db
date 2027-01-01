@@ -141,8 +141,8 @@ const PREMISES: &[&str] = &[
     "(?p :c/at ?q)",
     "(?p :c/t (option ?t))",
     "(?p :c/ns* ?m)",
-    "(?p :c/ns* (max ?m))",
-    "(?p :c/ns* (min ?m))",
+    "(?p :c/ns* ?m-each) (?m = (max ?m-each))",
+    "(?p :c/ns* ?m-each) (?m = (min ?m-each))",
     "(?p :c/r {:k ?t})",
     "(?p :c/r {:k ?t :m (option ?m)})",
     "(?p :c/r ?r)",
@@ -181,12 +181,12 @@ const PREMISES: &[&str] = &[
 /// Rules with each kind of head, `%` standing for their premises.
 const RULES: &[&str] = &[
     "(rule (deduce (?p :out/n ?n)) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n _) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/n (max ?n))) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/a (min ?n))) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/a (max ?w :by ?n))) (?p :c/n ?n) (?p :c/i ?w) %)",
     "(rule (deduce (?p :out/n ?n :in :session)) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n _) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/n (max ?n) :in ?l)) (?p :c/n ?n :in ?l) %)",
     "(rule (deduce (?p :out/r {:n ?n :l [?n 1]})) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/w ?v)) (?p :c/n ?n) (?p :c/w ?v) %)",
@@ -347,9 +347,11 @@ fn it_takes_the_rules_of_whole_notebooks_round() {
     }
 }
 
-/// So do the rules a shaped rule is stored as, one of each level.
+/// A rule that lists rows is one definition, which reads back as it was
+/// written and lowers. The rule it lowers to reads what the engine's own steps
+/// give, so it is asked for no definition of its own.
 #[dialog_common::test]
-fn it_takes_the_rules_of_a_shaped_rule_round() {
+fn it_takes_a_shaped_rule_round() {
     let text = "(concept :list/title :the xyz.list/title :as text)
         (concept :list/item :the xyz.list.item :as {position entity})
         (concept :item/name :the xyz.item/name :as text)
@@ -359,7 +361,7 @@ fn it_takes_the_rules_of_a_shaped_rule_round() {
     let checked = check(&Analyzer::new().expect("an analyzer"), text);
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
     let made: Vec<_> = checked.steps().iter().flat_map(written).collect();
-    assert!(made.len() > 1, "{:?}", checked.steps());
+    assert_eq!(made.len(), 1, "{:?}", checked.steps());
     round(&checked).unwrap_or_else(|why| panic!("{why}"));
 }
 

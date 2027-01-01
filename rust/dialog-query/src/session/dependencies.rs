@@ -78,6 +78,7 @@ use crate::constraint::Constraint;
 use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
+use crate::notation::is_gathered;
 use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -1266,6 +1267,16 @@ struct Naming<'a> {
 type Share<'a> = dyn FnMut(&str, Option<&str>) -> Arc<str> + 'a;
 
 impl Naming<'_> {
+    /// Drop the relations gathers are read by from the names after `at`: no
+    /// rule is filed under one.
+    fn list_without_steps(&mut self, at: usize) {
+        let mut place = 0;
+        self.list.retain(|(name, _)| {
+            place += 1;
+            place <= at || !is_gathered(name)
+        });
+    }
+
     /// The name of `the`.
     fn name(&mut self, the: &The) -> Arc<str> {
         match the {
@@ -1541,6 +1552,12 @@ impl Node {
             Node::Entry { key, .. } => key.clone(),
             Node::Any(collection) => collection.clone(),
         }
+    }
+
+    /// Whether the node is what a step of a rule that gathers concludes,
+    /// which is no relation its author named.
+    fn is_step(&self) -> bool {
+        matches!(self, Node::Concept(on) if on.as_str().strip_prefix("on:").is_some_and(is_gathered))
     }
 
     /// The concept whose rules conclude this node.
@@ -3679,13 +3696,11 @@ impl ProgramAnalysis {
             // below, so that of the rules of one loop the same goes whether the
             // collection is taken apart or not.
             let entire = |node: &Node| Node::Concept(node.concept().clone());
-            let test = tests.into_iter().max_by(|a, b| {
-                (a.polarity.strength(), entire(&a.target), &a.owner).cmp(&(
-                    b.polarity.strength(),
-                    entire(&b.target),
-                    &b.owner,
-                ))
-            });
+            let plainness = |test: &&AbsenceTest| {
+                let owner = test.owner.clone();
+                (test.polarity.strength(), entire(&test.target), owner)
+            };
+            let test = tests.iter().max_by_key(plainness);
             let target = test.as_ref().map(|test| entire(&test.target));
             let derives_it = |rule: &RuleEdges<'_>| Some(entire(&rule.concept)) == target;
             // The rule that closes the cycle over the rules feeding it which
@@ -3769,14 +3784,26 @@ impl ProgramAnalysis {
                 }
                 continue;
             };
-            let tested = test.and_then(|test| {
+            // What a rule gathers it reads by a step nothing stores: the rule
+            // is said to gather what the step does.
+            let gathers = test.filter(|test| test.target.is_step()).and_then(|read| {
+                let all = tests.iter().filter(|test| !test.target.is_step());
+                let all = all.filter(|test| test.polarity == Polarity::Aggregating);
+                Some((read.owner.clone(), all.max_by_key(plainness)?))
+            });
+            let tested = match gathers {
+                Some((by, all)) => Some((by, all)),
+                None => test.map(|test| (test.owner.clone(), test)),
+            };
+            let tested = tested.and_then(|(by, test)| {
                 Some(Tested {
                     absence: test.polarity.absence()?,
-                    by: test.owner,
+                    by,
                     target: test.target.shown(),
                 })
             });
-            let mut cycle: Vec<Entity> = cycle.iter().map(Node::shown).collect();
+            let stored = cycle.iter().filter(|node| !node.is_step());
+            let mut cycle: Vec<Entity> = stored.map(Node::shown).collect();
             cycle.sort();
             cycle.dedup();
             // A rule that asks its own cycle what no row keeps is named for it,
@@ -4150,9 +4177,15 @@ impl ProgramAnalysis {
             naming.list.push((need, None));
         }
         let needed = settle(naming.list, concluded);
-        for premise in rule.analysis().premises() {
+        // What the rule gathers is read by it.
+        let gathered = || {
+            let steps = rule.steps().iter();
+            steps.flat_map(|step| step.analysis().premises())
+        };
+        for premise in rule.analysis().premises().chain(gathered()) {
             naming.reads(premise);
         }
+        naming.list_without_steps(needed);
         let read = settle(naming.list, needed);
         let mut testing = Testing::of(rule);
         for (index, premise) in rule.analysis().premises().enumerate() {
@@ -4162,6 +4195,11 @@ impl ProgramAnalysis {
                 naming.reads(premise);
             }
         }
+        // A gather is of all there is, so whatever one reads tests for absence.
+        for premise in gathered() {
+            naming.reads(premise);
+        }
+        naming.list_without_steps(read);
         settle(list, read);
         RuleNames {
             names: list.drain(..).collect(),

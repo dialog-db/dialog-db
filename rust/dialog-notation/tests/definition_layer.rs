@@ -101,7 +101,7 @@ const PLACES: &str = r#"
 (concept :c/sent :the demo.c/sent :as {:v text})
 (rule (deduce (?t :c/sent* {:v ?v})) (?t :n/name! ?v))
 (concept :c/tags :the demo.c/tags :as {:v natural})
-(rule (deduce (?t :c/tags* {:v ?v})) (?t :n/kind _) (?t :n/tag* (count ?v)))
+(rule (deduce (?t :c/tags* {:v ?v})) (?t :n/kind _) (?t :n/tag* ?each) (?v = (count ?each)))
 (concept :c/unnamed :the demo.c/unnamed :as {:v text})
 (rule (deduce (?t :c/unnamed* {:v ?v})) (?t :n/kind ?v) (unless (?t :n/name _)))
 (induce {:when #{(_ :probe/go! _) (?t :c/plain* {:v ?v})} :assert #{(?t :seen/plain* ?v)}})
@@ -321,7 +321,7 @@ async fn it_answers_a_rule_beside_a_fold_as_one_beside_its_value() -> Result<()>
         (":in :session", "", 0),
     ] {
         for fold in [
-            "(rule (deduce (?f :k/m* ?n)) (?f :k/k* (count ?n)))",
+            "(rule (deduce (?f :k/m* ?n)) (?f :k/k* _) (?f :k/k* ?each) (?n = (count ?each)))",
             "(rule (deduce (?f :k/m* 1)) (?f :k/k* 7))",
         ] {
             let mut notebook = Notebook::open().await?;

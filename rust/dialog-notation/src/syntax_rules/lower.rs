@@ -1247,7 +1247,7 @@ fn name_said(form: &Syntax) -> Option<String> {
 /// The rule about syntax `form` is, read. What is said of it is no part of
 /// it, and its `@name` is what it is called.
 pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error> {
-    let form = &*crate::rule::lenient(form);
+    let form = &phase::fold::as_stored(&crate::rule::lenient(form))?;
     let name = name_said(form);
     let form = form.bare();
     let written = form;

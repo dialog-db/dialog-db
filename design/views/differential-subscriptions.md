@@ -212,62 +212,32 @@ say which rows there are:
 3. **What stands beside it changes nothing.** The rooms of the last example
    beside a list of the messages, `[:ul ... (distinct [:p ?n])] [:ul ... (distinct [:li
    ?x])]`, are those that have a message.
-4. **What the page, or a row, determines is asked by that page or row, unless
-   a list inside it shows what it leads to.** *Determines* is told from
-   the name read (§3.1): `?c` of `(?p :p/one ?c)`, which reads the last
-   value, and never of `(?p :p/has* ?c)`, which reads every one, whatever is
-   stored. The entry at a key is determined by the key and whose entry it is,
-   where the read gives one at each, so a row that shows only the key asks
-   what is said of the entry.
-   *Shows* is a list inside at any depth, and a count or another fold as well
-   as the thing itself or a text it has one of, a name. One of many, a tag or
-   a message, is something the thing has and does not stand for it: a page
-   whose one author has no name, `(?p :p/by ?a) (?a :a/name _)`, is not there,
-   whether its list is of the author's tags or of their messages. So over
-   `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member* ?q)` a page with
-   `... (distinct [:li ?m])` is there where the channel has a member, as a
-   filter; with `... (distinct [:li ?q])` beside it the page stands with the
-   messages, and the members are empty. `(unless (?c :c/closed _))` is asked
-   by the page. It is the same for a row: of many rooms, `(?p :p/has* ?r)
-   (?r :r/by ?o)`, each determines its owner.
-   One more way to what a list goes through leads to what the list shows, so
-   it is the list's and no such filter: with `(?c :c/by ?p)`, a page that its
-   channel is not of stands with an empty list of messages, and so does each
-   of two lists. What a row determines counts as the row here, so `(?o :o/by
-   ?m) (?o :o/to* ?m)` are both the list's where the row shows a room, `?o` is
-   its owner and the list goes on from `?m`. What ties the row to another
-   thing stays the row's: over `(?p :p/has* ?m) (?m :m/by ?o) (?p :p/by ?o)`
-   the messages are those of the page's author, whatever list inside goes on
-   from `?o`.
+4. **What leads only to what a list shows is that list's, and everything else
+   holds for the page or the row.** Since 2026-12-31 (the maintainer) this is
+   the rule for a count, a set and a list in every head, and a page is a rule
+   like another (`guide/src/definitions.md`). It is told from the variables
+   alone, and not from whether a relation holds one value or many. It
+   replaces the older fourth sentence, that a page asks what is said of a thing
+   it *determines*, `?c` of `(?p :p/one ?c)`. Over `(?p :p/one ?c)
+   (?c :c/has* ?m) (unless (?c :c/closed _))` a page with `... (distinct [:li
+   ?m])` that does not show `?c` stands with an empty list where the channel
+   is closed, or where there is none. With the channel or its name shown, that
+   has to be there, and what is said of it has to hold: a page of a closed
+   channel is not there.
+   Each list has its own: with `(?c :c/member* ?q)` and `... (distinct [:li
+   ?q])` beside it, the messages do not ask for a member, and the members not
+   for a message. Without that second list the messages do.
+   Two things that the page or the row shows, and that hang together without
+   what a list shows, are not asked for a second way between them that the list
+   goes through: over `(?p :p/one ?r) (?p :p/by ?a) (?r :r/by ?a)
+   (?a :a/tag* ?t)` a page that shows its room and lists `?t` stands with an
+   empty list where the room is another's. Where that way is the only one, it
+   has to hold: over `(?l :l/todo* ?t) (?t :t/owner ?o)` a row for each `?l`
+   and `?o` is there for those who own a todo of the list.
 
-Which part asks which premise is one definition (#1362), and `ways.rs` has no
-other:
-
-- **A part's own ways.** It asks the premises that tie a thing it shows to
-  another that it shows or to the rows it stands in, and the nearest way to
-  what is determined on those. What the page or a row determines is one thing
-  with it, so a way between those two ties nothing. What a list inside shows
-  is on no way of the row around it, as long as the row holds together, and
-  to the row it stands in, without.
-- **Each other premise is asked once on a line**, the page, the lists around
-  a part, the part, and what is inside it. One that *hangs on one thing*, `(?a
-  :a/name _)` or an `unless`, is asked by the outermost part that has the
-  thing: a part has what it shows and what that determines, but what leads
-  there through a thing that a list inside shows, and what its own ways find.
-  One that is *one more way* between things had already is asked by the
-  innermost part that goes through one of them, or by the page or row where
-  no list does.
-
-So two things hold that no sentence says. *A condition that holds takes nothing
-away*: that the page asks one premise of `?c` moves no other. A condition needs
-its thing, so `(unless (?a :a/hidden _))` of the page's author leaves out a
-page with no author; and a list that nothing ties to the page is found by what
-is said of what it shows, so there a premise more, or a thing more that a row
-writes, can change which rows are found. And *writing one more thing takes no row away*:
-nothing above asks whether a determined thing is written. Over `(?p :p/one ?c)
-(?p :p/has* ?c) (?c :c/has* ?m)`, a page that has no `?c` stands with an empty
-list of the messages, whether it writes `?c` or not. Where two ways to a thing
-are equally near, both are asked.
+Which part asks which premise is one definition (#1362): `ways.rs` gives each
+premise to the parts, and `branches.rs` then takes from each what only a list
+inside it needs.
 
 Whether a list shows an entity or a text it has one of makes no difference to any
 of the four (`tests/view.rs`,
@@ -942,33 +912,33 @@ The maintainer, 2026-12-27: "We definitely need all rules we can express
 storing and syncing. That includes views" (#2041). Built
 (`view/stored.rs`, `view/synced.rs`):
 
-- **Its value is stored as rules.** Each level under the root, a count, a
-  set or a spread of rows, is a fold of its own, concluded under a name
-  made from the rule itself (`dialog.n.f.<hash>/list`), and the author's
-  rule reads those and says its value. A replica that never read the form
-  answers it, a live query of it is updated by what changed, and any rule
-  may read it to filter by.
-- **The entity of a shaped rule is that of its author's rule**: `@name`,
-  `retract` and a second definition act on it as on any other. The names
-  of the levels are hashes of what they are, so the entity holds the
-  whole shape. The levels stay stored when it is retracted, as a premise's
-  fold does: two rules may read one.
-- **Its form is stored beside it**, `dialog.meta/shape`, since the rules do
-  not say which part of the value is a row of which spread. A program with
-  a page's policy that selects a view it did not define reads the form,
-  compiles it and keeps the shape: it is drawn, and changed, by the levels
-  of §1, as it is by the program that wrote it.
+- **It is stored as one rule** (the maintainer, 2026-12-31: "We should never
+  split rules"). Each level under the root, a count, a set or a list of rows, is
+  a condition of that rule which gathers: a query of its own, `({:of ROW :per
+  [?group] :order [?at ?item] :when #{…}} dialog/list ?rows)`, whose result the
+  head says. The engine works each out in a step it makes when it reads the
+  rule, `dialog.n.g.<hash>/list`; nothing of a step is stored, and two rules
+  that gather the same share one. A replica that never read the form answers the
+  value, a live query of it is updated by what changed, and any rule may read it
+  to filter by.
+- **The entity of a shaped rule is that of its record**: `@name`, `retract` and
+  a second definition act on it as on any other, and retracting it leaves
+  nothing behind.
+- **Its form is read from the rule** (`supplied/ungathered.rs`), since a gather
+  says which part of the value is a row of which list. A program with a page's
+  policy that selects a view it did not define writes the rule as an author
+  does, compiles that and keeps the shape: it is drawn, and changed, by the
+  levels of §1, as it is by the program that wrote it.
 - **Nothing a peer wrote is trusted for what it says of itself.** The form
-  counts only where it compiles to the very rule it is written beside, and
-  its markup is held to the policy of the page that asks. A form that fails
-  either is said so in a warning, and the value is answered whole.
-- **How a shape becomes rules is a stored format**, from 0.6 on: a change to
-  it leaves every view stored before undrawn, though answered. A release that
-  needs another way keeps this one beside it, and says which made a view by a
-  version written with its form. A form with none is of this way, and one of
-  a later version is answered whole with a warning that says so (#1346).
+  counts only where it compiles to the very rule it was read from, and its
+  markup is held to the policy of the page that asks. One that fails either is
+  said so in a warning, and the value is answered whole.
+- **How a shape becomes a rule is a stored format**, from 0.6 on: a change to it
+  leaves every view stored before undrawn, though answered. A release that needs
+  another way keeps this one beside it, and says which made a view in the rule's
+  version.
 - **A list or a record is read as any relation is**, on the device of its
-  author too (#2314). A select of one asks the rules it is stored as, so a
+  author too (#2314). A select of one asks the rule it is stored as, so a
   value asserted under its name, or another rule of it, is held against it by the
   order every read elects by, and `*` gives each. The author's select was once
   the fold of the shape alone, and gave the list where every other device gave the

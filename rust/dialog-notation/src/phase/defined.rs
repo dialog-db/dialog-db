@@ -43,28 +43,7 @@ pub fn defined(rule: &primitive::Definition) -> Result<Definition, Error> {
         beside: Vec::new(),
         taken: named.into_iter().collect(),
     };
-    let mut when = Vec::new();
-    for premise in &rule.when {
-        when.extend(made.premise(premise)?);
-    }
-    for absent in &rule.unless {
-        let mut together = Vec::new();
-        for premise in absent {
-            let beside = made.beside.len();
-            together.extend(made.premise(premise)?);
-            // What is said beside a premise would have to hold, and nothing
-            // under an `unless` does.
-            if made.beside.len() > beside {
-                return Err(unsaid(&premise.form()));
-            }
-        }
-        let absent = match <[Value; 1]>::try_from(together) {
-            Ok([one]) => one,
-            Err(none) if none.is_empty() => continue,
-            Err(several) => set(several)?,
-        };
-        when.push(list([word("unless")?, absent])?);
-    }
+    let mut when = made.members(&rule.when, &rule.unless)?;
     let mut writes = |facts: &[Fact]| -> Result<Option<Value>, Error> {
         if facts.is_empty() {
             return Ok(None);
@@ -83,6 +62,73 @@ pub fn defined(rule: &primitive::Definition) -> Result<Definition, Error> {
     }
     let opens = word(if deduces { "deduce" } else { "induce" })?;
     let value = list([opens, record(body)?])?;
+    Definition::read(&value).map_err(|error| Error::Refused(error.to_string()))
+}
+
+/// A gather as a premise of a definition: a query of its own, `when` and the
+/// gathers `within` it, which gives `gives` the `word` of `is` over what it
+/// answers for each value of `of`.
+pub(crate) struct Gathering<'a> {
+    pub word: &'a str,
+    pub is: &'a Syntax,
+    pub of: &'a [String],
+    pub by: &'a [String],
+    pub when: &'a [Syntax],
+    pub within: Vec<Value>,
+    pub gives: &'a Syntax,
+}
+
+impl Gathering<'_> {
+    /// The premise, each variable made for it one that is not `taken`.
+    pub(crate) fn defined(self, taken: &mut BTreeSet<String>) -> Result<Value, Error> {
+        let mut made = Making {
+            beside: Vec::new(),
+            taken: std::mem::take(taken),
+        };
+        let (when, unless) = super::read_back::premises(self.when)?;
+        let mut when = made.members(&when, &unless)?;
+        let is = made.shape(&super::handler::encoded(self.is)?)?;
+        when.append(&mut made.beside);
+        when.extend(self.within);
+        let gives = made.shape(self.gives)?;
+        *taken = made.taken;
+        let named = |names: &[String]| {
+            data::tuple(
+                names
+                    .iter()
+                    .map(|name| variable(name))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        };
+        let mut body = vec![("of", is), ("per", named(self.of)?), ("when", set(when)?)];
+        if matches!(self.word, LIST | "first") {
+            body.push(("order", named(self.by)?));
+        }
+        list([record(body)?, data::symbol(&full_of(self.word))?, gives])
+    }
+}
+
+/// The deduction of `heads` from `when` and the gathers `within`.
+pub(crate) fn gathering(
+    when: &[Syntax],
+    within: Vec<Value>,
+    heads: &[Fact],
+    taken: BTreeSet<String>,
+) -> Result<Definition, Error> {
+    let mut made = Making {
+        beside: Vec::new(),
+        taken,
+    };
+    let (when, unless) = super::read_back::premises(when)?;
+    let mut when = made.members(&when, &unless)?;
+    let writes = heads.iter().map(|head| made.write(head, true));
+    let assert = set(writes.collect::<Result<_, _>>()?)?;
+    when.append(&mut made.beside);
+    when.extend(within);
+    let value = list([
+        word("deduce")?,
+        record(vec![("when", set(when)?), ("assert", assert)])?,
+    ])?;
     Definition::read(&value).map_err(|error| Error::Refused(error.to_string()))
 }
 
@@ -113,6 +159,35 @@ struct Making {
 }
 
 impl Making {
+    /// The premises that must hold and those that must not, in one set.
+    fn members(&mut self, when: &[Premise], unless: &[Vec<Premise>]) -> Result<Vec<Value>, Error> {
+        let mut members = Vec::new();
+        for premise in when {
+            members.extend(self.premise(premise)?);
+        }
+        for absent in unless {
+            let beside = self.beside.len();
+            let mut premises: Vec<Value> = Vec::new();
+            for one in absent {
+                let premise = self.premise(one)?;
+                // One `unless` is one premise, and what is said beside it would
+                // have to hold.
+                if self.beside.len() > beside {
+                    return Err(unsaid(&one.form()));
+                }
+                premises.extend(premise.filter(|premise| !premises.contains(premise)));
+            }
+            // What must not hold together is a set, and one premise is said
+            // alone.
+            members.push(match premises.as_slice() {
+                [] => continue,
+                [one] => list([word("unless")?, one.clone()])?,
+                _ => list([word("unless")?, set(premises)?])?,
+            });
+        }
+        Ok(members)
+    }
+
     /// The premise as a definition has it. `None` for one that says nothing,
     /// `(any ?x)`.
     fn premise(&mut self, premise: &Premise) -> Result<Option<Value>, Error> {
@@ -228,14 +303,14 @@ impl Making {
 
     /// The value of a fact: a shape, or a fold.
     fn held(&mut self, is: &Syntax) -> Result<Value, Error> {
-        let Some(fold @ ("count" | "distinct" | "max" | "min" | LIST)) = is.applies() else {
+        let Some(fold @ ("count" | "distinct" | "max" | "min")) = is.applies() else {
             return self.shape(is);
         };
         let Some(operand) = is.operand() else {
             return self.shape(is);
         };
         let mut parts = vec![word(fold)?];
-        let ranked = matches!(fold, "max" | "min" | LIST);
+        let ranked = matches!(fold, "max" | "min");
         let mut fits = false;
         for (at, part) in operand.items.iter().enumerate() {
             parts.push(match part.as_label() {
@@ -294,6 +369,15 @@ impl Making {
             return list([word(kind)?, self.shape(number)?]);
         }
         match node {
+            // A number a premise meets whatever its type is the number.
+            Syntax::Application(_, operand) if node.applies() == Some("number") => {
+                match operand.items.as_slice() {
+                    [Syntax::Constant(value)] if value.data_type().is_number() => {
+                        quote(value.clone())
+                    }
+                    _ => Err(unsaid(node)),
+                }
+            }
             Syntax::Application(_, operand) if node.applies() == Some("any") => {
                 match operand.items.as_slice() {
                     [of] => self.shape(of),

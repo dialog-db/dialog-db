@@ -35,6 +35,19 @@ pub const DERIVED_READ: &str = "dialog.n.c/";
 /// `dialog.n.f.<hash>/count`: a family a stored rule concludes.
 pub const FOLDED: &str = "dialog.n.f";
 
+/// The prefix of the domain of what a step of a rule that gathers
+/// concludes, `dialog.n.g.<hash>/count`. No rule is stored under it: the
+/// step is worked out of the rule that gathers
+/// ([`DeductiveRule::steps`](crate::DeductiveRule::steps)).
+pub const GATHERED: &str = "dialog.n.g";
+
+/// Whether `relation` is one a step of a rule that gathers concludes.
+pub fn is_gathered(relation: &str) -> bool {
+    relation
+        .strip_prefix(GATHERED)
+        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
+}
+
 /// The prefix of the domain of a select's head fold,
 /// `dialog.n.h.<hash>/max`: the rows the select's premises bind, which
 /// it elects among by its head's `max` or `min`. Laid over its query, so

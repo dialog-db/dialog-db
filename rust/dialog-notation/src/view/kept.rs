@@ -353,7 +353,7 @@ mod tests {
         };
         let mut kept = Kept::new(1 << 20);
         for at in 0..8 {
-            put(&mut kept, of((1 << 14) + at)?);
+            put(&mut kept, of((1 << 13) + at)?);
             assert!(kept.weight <= kept.room, "{}", kept.weight);
         }
         let entries = kept.entries.len();
@@ -369,7 +369,10 @@ mod tests {
     #[test]
     fn it_weighs_a_view_by_the_rules_and_levels_of_its_lists() -> Result<(), Error> {
         let of = |lists: usize| -> Result<(usize, usize), Error> {
-            let lists = "[:ul ... (distinct [:li ?g])]".repeat(lists);
+            // No two alike, which would be gathered once.
+            let lists: String = (0..lists)
+                .map(|at| format!("[:ul ... (distinct [:li ?g {at}])]"))
+                .collect();
             let (views, shapes) = views(&format!(
                 r#"
                 (concept :card/title :the app.card/title :as text)

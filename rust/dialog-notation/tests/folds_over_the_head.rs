@@ -1,5 +1,5 @@
-//! What a `count` in a rule counts (#1716): the distinct combinations of what
-//! the head names, as in Datomic. Whatever else the rule reads, by a blank or
+//! What a `count` in a rule counts (#1716): each value of what it names, once
+//! for everything else the head names. Whatever else the rule reads, by a blank or
 //! by a variable several premises share, says whether they are counted and
 //! never how often.
 
@@ -125,12 +125,14 @@ async fn it_counts_what_the_head_names_whatever_else_is_read() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMED).await?;
         let mut asked = Vec::new();
+        // What says which pages there are, whatever is counted.
+        let named = read("(?p :z/item* _)");
         for (premises, counts) in CASES {
             for order in orders(premises) {
                 let name = format!("n{}", asked.len());
                 let body: Vec<String> = order.iter().map(|premise| read(premise)).collect();
                 let body = body.join(" ");
-                let rule = format!("(rule (deduce (?p :z/{name} (count ?m))) {body})");
+                let rule = format!("(rule (deduce (?p :z/{name} (count ?m))) {named} {body})");
                 notebook
                     .submit(&format!(
                         "(concept :z/{name} :the app.z/{name} :as natural) {rule}"
@@ -166,10 +168,10 @@ async fn it_counts_what_the_head_names_whatever_else_is_read() -> Result<()> {
     Ok(())
 }
 
-/// Two folds of one head are over the combinations of what both name, and
-/// `count-distinct`, or a fold that weighs nothing, over the same.
+/// Each of two counts in the heads of one rule counts what it names alone: the
+/// items that have a tag, and the tags they have.
 #[dialog_common::test]
-async fn it_counts_the_combinations_of_two_folds_in_one_head() -> Result<()> {
+async fn it_counts_each_of_two_in_the_heads_of_one_rule() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMED).await?;
     let mut asked = Vec::new();
@@ -196,17 +198,19 @@ async fn it_counts_the_combinations_of_two_folds_in_one_head() -> Result<()> {
             notebook
                 .submit(&format!("{} {rule}", claims.join(" ")))
                 .await?;
-            for name in names {
+            for (name, fold) in names.into_iter().zip(folds) {
                 let select = format!("(select (page:1 :z/{name} ?n))");
-                asked.push(Asked::new(&mut notebook, &rule, select)?);
+                let count = if *fold == "(count ?m)" { 2 } else { 4 };
+                asked.push((Asked::new(&mut notebook, &rule, select)?, count));
             }
         }
     }
     let mut wrong = Vec::new();
-    // `m:1` has four tags and `m:2` one; then three and two.
-    for (facts, counts) in [(FACTS, 5), (AFTER[0], 5), (AFTER[1], 5)] {
+    // `m:1` has four tags and `m:2` one of them; then three, and two of which one
+    // is new.
+    for facts in [FACTS, AFTER[0], AFTER[1]] {
         notebook.submit(&facts.replace("LAYER", "")).await?;
-        for asked in &mut asked {
+        for (asked, counts) in &mut asked {
             asked.poll(&notebook.operator).await?;
             let (anew, _) = notebook.submit(&asked.select).await?;
             if anew != asked.held || !anew.join("").contains(&format!(" {counts}")) {
@@ -235,15 +239,15 @@ async fn it_counts_a_claim_two_replicas_wrote_once() -> Result<()> {
         (concept :s/works :the app.s/works :as entity) (concept :s/pay :the app.s/pay :as natural)
         (concept :s/count :the app.s/count :as natural) (concept :s/pays :the app.s/pays :as natural)
         (concept :s/paid :the app.s/paid :as natural) (concept :s/heads :the app.s/heads :as natural)
-        (rule (deduce (?f :s/count (count ?w))) (?f :s/works* ?w))
-        (rule (deduce (?f :s/pays (count ?p))) (?f :s/works* ?w) (?w :s/pay ?p))
-        (deduce {:when #{(?f :s/works* ?w) (?w :s/pay ?p)}
+        (rule (deduce (?f :s/count (count ?w))) (?f :s/works* _) (?f :s/works* ?w))
+        (rule (deduce (?f :s/pays (count ?p))) (?f :s/works* _) (?f :s/works* ?w) (?w :s/pay ?p))
+        (deduce {:when #{(?f :s/works* _) (?f :s/works* ?w) (?w :s/pay ?p)}
                  :assert #{(?f :s/paid (count ?p)) (?f :s/heads (count ?w))}})"#;
     let both = "(assert (firm:1 :s/works* w:1)) (assert (w:1 :s/pay 10))
                 (assert (firm:1 :s/works* w:2)) (assert (w:2 :s/pay 40))";
     // `w:3` is paid what `w:1` is.
     let mine = "(assert (firm:1 :s/works* w:3)) (assert (w:3 :s/pay 10))";
-    let expected = [("count", 3), ("pays", 2), ("paid", 3), ("heads", 3)];
+    let expected = [("count", 3), ("pays", 2), ("paid", 2), ("heads", 3)];
     let mut wrong = Vec::new();
     for swapped in [false, true] {
         let (mut one, mut other) = Notebook::open_two().await?;

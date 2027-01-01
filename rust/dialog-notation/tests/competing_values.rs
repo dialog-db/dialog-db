@@ -17,7 +17,7 @@ const CONCEPTS: &str = "(concept :grocery/shop :the d.grocery/shop :as entity)
     (concept :shop/close :the d.shop/close :as {})
     (concept :old/size :the d.old/size :as natural)";
 
-const COUNT: &str = "(rule (deduce (?shop :shop/size (count ?item))) (?item :grocery/shop ?shop))";
+const COUNT: &str = "(rule (deduce (?shop :shop/size (count ?item))) (_ :grocery/shop ?shop) (?item :grocery/shop ?shop))";
 const STORE: &str = "(assert (shop:corner :shop/size 7))";
 const READ: &str = "(select (?shop :shop/size ?n))";
 
@@ -90,9 +90,9 @@ async fn it_warns_wherever_the_two_meet() -> Result<()> {
         COUNT,
         "(rule (deduce (?s :shop/size (max ?p))) (?i :grocery/shop ?s :grocery/price ?p))",
         "(rule (deduce (?s :shop/size (min ?p))) (?i :grocery/shop ?s :grocery/price ?p))",
-        "(rule (deduce (?s :shop/size (distinct ?p))) (?i :grocery/shop ?s :grocery/price ?p))",
-        "(rule (deduce (?s :shop/size ?n)) (?s :shop/name _) (?s :grocery/price* (count ?n)))",
-        "(rule (deduce (?s :shop/size ?n)) (?s :grocery/price* (max ?n)))",
+        "(rule (deduce (?s :shop/size (distinct ?p))) (_ :grocery/shop ?s) (?i :grocery/shop ?s :grocery/price ?p))",
+        "(rule (deduce (?s :shop/size ?n)) (?s :shop/name _) (?s :grocery/price* ?each) (?n = (count ?each)))",
+        "(rule (deduce (?s :shop/size ?n)) (?s :grocery/price* ?n-each) (?n = (max ?n-each)))",
     ];
     let stores = [
         STORE,
@@ -126,7 +126,7 @@ async fn it_says_nothing_where_nothing_is_hidden() -> Result<()> {
             STORE,
         ),
         (
-            "(rule (deduce (?s :shop/size true)) (?s :grocery/price* (count ?n)) (?n > 3))",
+            "(rule (deduce (?s :shop/size true)) (?s :grocery/price* _) (?s :grocery/price* ?each) (?n = (count ?each)) (?n > 3))",
             STORE,
         ),
         (COUNT, "(assert (shop:corner :shop/size* 7))"),
@@ -144,7 +144,7 @@ async fn it_says_nothing_where_nothing_is_hidden() -> Result<()> {
             STORE,
         ),
         (
-            "(rule (deduce (?s :shop/size* (count ?i))) (?i :grocery/shop ?s))",
+            "(rule (deduce (?s :shop/size* (count ?i))) (_ :grocery/shop ?s) (?i :grocery/shop ?s))",
             STORE,
         ),
     ] {
@@ -176,7 +176,7 @@ async fn it_warns_of_a_rule_it_only_finds_stored() -> Result<()> {
     notebook.reopen(&[CONCEPTS])?;
     let said = told(&notebook.submit(STORE).await?.1);
     assert!(
-        matches!(said.as_slice(), [one] if one.contains("`(?0 :shop/size (count ?1))`")
+        matches!(said.as_slice(), [one] if one.contains(" :shop/size (count ?")
             && one.contains("`(retract (shop:corner :shop/size 7))`")),
         "{said:?}"
     );

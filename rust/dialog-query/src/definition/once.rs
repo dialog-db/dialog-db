@@ -23,7 +23,8 @@
 use super::settle::{terms, terms_of};
 use super::write::{member, shape};
 use super::{
-    Comparison, Constraint, Fact, Fold, Gathered, Layer, Member, Premise, Shape, Term, WriteError,
+    Collected, Comparison, Constraint, Fact, Fold, Gathered, Layer, Member, Premise, Shape, Term,
+    WriteError,
 };
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -223,6 +224,9 @@ impl Rule {
                     *term = Term::Blank { kind: kind.take() };
                 }
             });
+            if let Premise::Collected(held) = premise {
+                named(held);
+            }
             // What it gathers into is a variable, so here it has one name.
             if let Premise::Gathered(Gathered {
                 is:
@@ -486,6 +490,38 @@ impl Rule {
         };
         let (equal, one, [first, second]) = (one.equal, sides(one), sides(other));
         one[0] == first && one[1] == second || equal && one[0] == second && one[1] == first
+    }
+}
+
+/// Gives one name to each variable `held` can't be written without, where it is
+/// `_`.
+fn named(held: &mut Collected) {
+    let one = |term: &mut Term| {
+        if matches!(term, Term::Blank { .. }) {
+            *term = Term::Variable {
+                name: "0".to_string(),
+                kind: None,
+            };
+        }
+    };
+    let Collected {
+        per,
+        order,
+        when,
+        gives,
+        ..
+    } = held;
+    let terms = per.iter_mut().chain(order);
+    terms.chain([gives]).for_each(one);
+    for premise in when.iter_mut().flat_map(Member::premises_mut) {
+        match premise {
+            Premise::Collected(inner) => named(inner),
+            Premise::Gathered(Gathered {
+                is: Fold::Count(of) | Fold::Distinct(of),
+                ..
+            }) => one(of),
+            _ => {}
+        }
     }
 }
 

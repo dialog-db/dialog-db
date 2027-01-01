@@ -91,8 +91,18 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
         (natural, "(?p :board/int ?n)", "natural", "integer"),
         (natural, "(?p :board/flt ?n)", "natural", "float"),
         (integer, "(?p :board/flt ?n)", "integer", "float"),
-        (natural8, "(?p :board/num* (max ?n))", "natural8", "natural"),
-        (float, "(?p :board/num* (max ?n))", "float", "natural"),
+        (
+            natural8,
+            "(?p :board/num* ?n-each) (?n = (max ?n-each))",
+            "natural8",
+            "natural",
+        ),
+        (
+            float,
+            "(?p :board/num* ?n-each) (?n = (max ?n-each))",
+            "float",
+            "natural",
+        ),
         (float, "(?p :board/int ?n)", "float", "integer"),
         (natural, "(?n = -5)", "natural", "integer"),
         (natural, "(?n = 2.5)", "natural", "float"),
@@ -100,7 +110,7 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
         (natural8, "(?n = 300)", "natural8", "natural"),
         (
             natural,
-            "(?p :board/num* (max ?x)) ({:of ?x :subtract 5} math-difference ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :subtract 5} math-difference ?n)",
             "natural",
             "integer",
         ),
@@ -117,10 +127,15 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
             "integer",
         ),
         (natural, "(\"2.5\" float-parse ?n)", "natural", "float"),
-        (natural, "(?p :board/int (min ?n))", "natural", "integer"),
+        (
+            natural,
+            "(?p :board/int ?each) (?n = (min ?each))",
+            "natural",
+            "integer",
+        ),
         (
             natural8,
-            "(?p :board/score* (count ?n))",
+            "(?p :board/score* ?each) (?n = (count ?each))",
             "natural8",
             "natural",
         ),
@@ -156,10 +171,10 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
     let integer = "(:app/i! {:n ?n})";
     let float = "(:app/f! {:n ?n})";
     for (send, binds) in [
-        (natural, "(?p :board/num* (max ?n))"),
+        (natural, "(?p :board/num* ?n-each) (?n = (max ?n-each))"),
         (natural, "(?p :board/n8 ?n)"),
         (natural8, "(?p :board/n8 ?n)"),
-        (integer, "(?p :board/num* (max ?n))"),
+        (integer, "(?p :board/num* ?n-each) (?n = (max ?n-each))"),
         (integer, "(?t text-length ?n)"),
         (float, "(?p :board/flt ?n)"),
         (natural, "(?n = 5)"),
@@ -174,11 +189,11 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
         (float, "(?n = 2.5)"),
         (
             natural,
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :with 1} math-sum ?n)",
         ),
         (
             integer,
-            "(?p :board/num* (max ?x)) ({:of ?x :subtract 5} math-difference ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :subtract 5} math-difference ?n)",
         ),
         (float, "(?p :board/flt ?x) ({:of ?x :with 1} math-sum ?n)"),
         (integer, "(?p :board/flt ?x) (?x math-floor ?n)"),
@@ -385,7 +400,7 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     for (send, binds) in [
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) ({:of ?x :times 2.0} math-product ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :times 2.0} math-product ?n)",
         ),
         (
             "(:app/i! {:n ?n})",

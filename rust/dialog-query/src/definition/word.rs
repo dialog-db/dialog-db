@@ -1,6 +1,6 @@
 //! The words of the primitive forms, and the values they are.
 
-use super::{Comparison, Pick};
+use super::{Collection, Comparison, Pick};
 use crate::corpus::{Entity, Type as ValueType, Value};
 use crate::formula::name::{self as formula, NAMESPACE};
 use dialog_corpus::Relation;
@@ -18,6 +18,33 @@ pub(super) const BLANK: &str = "_";
 pub(super) const ANY: &str = "any";
 /// Opens a value that may be absent.
 pub(super) const OPTION: &str = "option";
+/// What a gather gives, by its name.
+const COLLECTIONS: [(&str, Collection); 6] = [
+    ("dialog/count", Collection::Count),
+    ("dialog/distinct", Collection::Distinct),
+    ("dialog/list", Collection::List),
+    ("dialog/first", Collection::First),
+    ("dialog/max", Collection::Max),
+    ("dialog/min", Collection::Min),
+];
+
+/// What the gather `name` gives.
+pub(super) fn collection(name: &str) -> Option<Collection> {
+    find(&COLLECTIONS, name)
+}
+
+/// The name of the gather that gives `into`.
+pub(super) fn collection_name(into: Collection) -> &'static str {
+    match into {
+        Collection::Count => COLLECTIONS[0].0,
+        Collection::Distinct => COLLECTIONS[1].0,
+        Collection::List => COLLECTIONS[2].0,
+        Collection::First => COLLECTIONS[3].0,
+        Collection::Max => COLLECTIONS[4].0,
+        Collection::Min => COLLECTIONS[5].0,
+    }
+}
+
 /// Opens a premise that must not hold.
 pub(super) const UNLESS: &str = "unless";
 /// Opens a fold to how many there are.
@@ -277,6 +304,7 @@ pub(super) fn is_formula(name: &str) -> bool {
         .is_some_and(|short| !short.is_empty() && !short.contains('/'))
         && comparison(name).is_none()
         && find(&PICKS, name).is_none()
+        && collection(name).is_none()
 }
 
 /// Whether `name`, which stands between two shapes, is one of Dialog's

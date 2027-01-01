@@ -244,6 +244,8 @@ impl Uses {
                 self.open(of);
                 is.terms().into_iter().for_each(|term| self.open(term));
             }
+            // A gather names what it groups by and is ordered by.
+            Premise::Collected(_) => terms(premise, &mut |term, _| self.open(term)),
         }
     }
 

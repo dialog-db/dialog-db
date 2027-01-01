@@ -58,7 +58,7 @@ A star asks for every value:
 
 `(select (item:2 :grocery/tag ?tag))`, without the star, gives one of the two, the last written.
 
-Between one and all, a read can pick by rank. `(max ?x)` in the place of the value takes the greatest of an entity's values and `(min ?x)` the least:
+Between one and all, a `select` can pick by rank. `(max ?x)` in the place of the value takes the greatest of an entity's values and `(min ?x)` the least:
 
 ```clj
 (select (item:2 :grocery/tag* (max ?tag)))

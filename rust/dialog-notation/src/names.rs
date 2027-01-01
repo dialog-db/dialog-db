@@ -71,10 +71,10 @@ use crate::phase::primitive::Definition;
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
 use crate::supplied::stored::{stored_form, tidy};
+use crate::supplied::ungathered::ungathered;
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::view::shape::is_view;
-use crate::view::synced::shape_attr;
 use crate::written::Segment;
 
 /// [`check`] of `text` against `store`: a name it uses and does not claim
@@ -472,14 +472,9 @@ pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> 
         Step::Transient(concept) => stored(&|changes| Transient(concept.clone()).assert(changes)),
         Step::Shaped(shaped) => {
             let rules = shaped.stored.iter();
-            let mut rules: Vec<_> = rules
+            return rules
                 .filter_map(|rule| stored(&|changes| rule.rule.clone().assert(changes)))
                 .collect();
-            // The form a page draws it by, which stands beside the author's.
-            if let (Some((_, facts)), Some(source)) = (rules.last_mut(), &shaped.source) {
-                facts.push((shape_attr(), source.clone()));
-            }
-            return rules;
         }
         _ => None,
     };
@@ -895,6 +890,8 @@ async fn competing<S: Read<E>, E: Reader>(
                 let bodies = store.read(source, &[], env).await.ok()?.rows;
                 let mut shown = (bodies.iter())
                     .filter_map(|fact| stored_form(&rule, &fact.is).ok())
+                    // What it counts stands in its head, as an author has it.
+                    .map(|form| ungathered(&form).unwrap_or(form))
                     .filter_map(|form| Definition::read(&form).ok());
                 shown.next().map(tidy).map(settled)
             });

@@ -211,7 +211,7 @@ async fn a_row_for_each_member_is_asked_for() -> Result<()> {
            (?effect = `(assert ?a)))
          (rule (deduce (?f :syntax-expansion* `(app/out #{... ?all})))
            (?f :syntax-form `(app/in ?any))
-           (?f :t/asserted* (distinct ?all)))",
+           (?f :t/asserted* ?each) (?all = (distinct ?each)))",
         &[
             ("#{(assert 1) (retract 2) (assert 3)}", Some("#{1 3}")),
             ("#{(retract 2)}", Some("#{}")),

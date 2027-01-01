@@ -1096,10 +1096,13 @@ fn it_builds_a_write_that_folds() {
     )
     .folded(Fold::count());
     let rule = DeductiveRule::deduce(vec![count], vec![tagged.clone().into()]).expect("a rule");
-    agrees(
+    // The notation compiles a `count` as one that gives 0, which no fold does.
+    agree(
         Definition::try_from(&rule),
-        "(deduce {:when #{(_ dialog/claim-many {:the :demo.probe/tag :of ?e :is (text ?tag)})}
-                  :assert #{(_ dialog/claim-one {:the :demo.probe/tags :of ?e :is (count ?tag)})}})",
+        &[form(
+            "(deduce {:when #{(_ dialog/claim-many {:the :demo.probe/tag :of ?e :is (text ?tag)})}
+                      :assert #{(_ dialog/claim-one {:the :demo.probe/tags :of ?e :is (count ?tag)})}})",
+        )],
     );
     let tags = Write::new(
         attribute(the!("demo.probe/tags"), Cardinality::One, None),

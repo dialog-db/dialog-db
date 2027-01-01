@@ -263,7 +263,7 @@ const TREE: &str = "(concept :g/parent :the app.g/parent :as entity)
     (concept :g/size :the app.g/size :as natural)
     (rule (deduce (?a :g/anc* ?b)) (?a :g/parent ?b))
     (rule (deduce (?a :g/anc* ?c)) (?a :g/parent ?b) (?b :g/anc* ?c))
-    (rule (deduce (?t :g/size (count ?x))) (?x :g/parent ?t))\n";
+    (rule (deduce (?t :g/size (count ?x))) (_ :g/parent ?t) (?x :g/parent ?t))\n";
 
 /// A record that a rule puts together from a fact of its subject.
 const CARD: &str = "(concept :g/title :the app.g/title :as text)
@@ -1310,7 +1310,10 @@ fn views(count: usize) -> String {
 
 /// A file of one view, and of several, waits for no more trips than it did
 /// when each view was written at each start (46a8bf80c, the last column), and
-/// for fewer where another replica has stored them.
+/// for fewer where another replica has stored them. A commit reads what it is
+/// about to write beside another read, and waits for one trip more where its
+/// own record then makes a node too full: over three layers that is so at 8, 9
+/// and 18 views of 2 to 20, and else it is 7 or 8.
 #[tokio::test(start_paused = true)]
 async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -1322,10 +1325,10 @@ async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
         (1, 3, Before::Nothing, 6, 8),
         (1, 3, Before::Evaluated, 6, 8),
         (1, 3, Before::Again, 0, 0),
-        (8, 1, Before::Nothing, 5, 6),
+        (8, 1, Before::Nothing, 4, 6),
         (8, 1, Before::Evaluated, 3, 6),
         (8, 1, Before::Again, 0, 1),
-        (8, 3, Before::Nothing, 8, 9),
+        (8, 3, Before::Nothing, 9, 9),
         (8, 3, Before::Evaluated, 6, 9),
         (8, 3, Before::Again, 0, 1),
     ] {
@@ -2014,7 +2017,7 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
     let _alone = simulation::counting().await;
     let text = "(assert (g:17 :g/size 7))";
     let mut wrong = Vec::new();
-    let waits = [[3, 5], [3, 5], [5, 7]];
+    let waits = [[3, 4], [3, 4], [5, 6]];
     for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
         for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
             let cost = cost_of(
