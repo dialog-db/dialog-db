@@ -139,9 +139,9 @@ mod from_branch {
     /// The rule stored under `entity`, one of `bodies`, which `entity` is a
     /// hash of. What it concludes is for the caller to ask: the branch finds a
     /// rule by what is written beside it, which a peer may write.
-    fn body(entity: &Entity, bodies: &[Read]) -> Option<kept::Stored> {
+    fn body(entity: &Entity, bodies: &[Read], rules: &kept::ReadRules) -> Option<kept::Stored> {
         let mut bodies = bodies.iter();
-        bodies.find_map(|body| kept::stored(entity, &body.is))
+        bodies.find_map(|body| kept::stored(entity, &body.is, rules))
     }
 
     /// The rules that a read of each of `relations` runs without, though the
@@ -283,6 +283,16 @@ mod from_branch {
         }
     }
 
+    /// What one check reads the views of.
+    struct Within<'a, E> {
+        branch: &'a Branch,
+        /// The rules the document uninstalls.
+        gone: &'a BTreeSet<&'a Entity>,
+        /// Where the rules that are read go.
+        rules: &'a kept::ReadRules,
+        env: &'a E,
+    }
+
     /// A fact read of the branch.
     struct Read {
         of: Entity,
@@ -374,7 +384,14 @@ mod from_branch {
             return Ok(None);
         }
         let drawn: Vec<String> = asked.keys().cloned().collect();
-        let walked = walk(analyzer, branch, asked, &selects, &own, &gone, env);
+        let read = kept::ReadRules::new();
+        let within = Within {
+            branch,
+            gone: &gone,
+            rules: &read,
+            env,
+        };
+        let walked = walk(analyzer, asked, &selects, &own, &within);
         // What a view reads lies behind what it is of, so what the engine says
         // of those the document asks for it says of every view they place:
         // asked once, beside the walk, which waits for none of it.
@@ -392,8 +409,7 @@ mod from_branch {
             }));
         }
         let mut with = analyzer.clone();
-        let said = keep(&found, &mut with);
-        kept::read_over();
+        let said = read.within(|| keep(&found, &mut with));
         let said = said
             .into_iter()
             .filter_map(|(relation, message)| {
@@ -414,23 +430,21 @@ mod from_branch {
         }))
     }
 
-    /// What `branch` holds of each relation of `asked`, at the form of the
+    /// What the branch holds of each relation of `asked`, at the form of the
     /// document that asks for it, and of each that a view of those says it
     /// reads and its rule reads; with every relation looked for.
     async fn walk<E: Reader>(
         analyzer: &Analyzer,
-        branch: &Branch,
         mut asked: BTreeMap<String, usize>,
         selects: &BTreeSet<String>,
         own: &BTreeSet<&str>,
-        gone: &BTreeSet<&Entity>,
-        env: &E,
+        within: &Within<'_, E>,
     ) -> Result<(BTreeMap<String, Held>, BTreeMap<String, usize>), Error> {
         let mut found: BTreeMap<String, Held> = BTreeMap::new();
         let mut next = asked.clone();
         while !next.is_empty() {
             let asking = std::mem::take(&mut next);
-            let read = asking.keys().map(|of| held(branch, of, gone, env));
+            let read = asking.keys().map(|of| held(of, within));
             let read = try_join_all(read);
             // What is read next: how much the least form that reads it reads,
             // and the document's form that asks.
@@ -548,14 +562,18 @@ mod from_branch {
         }
     }
 
-    /// What `branch` holds of `relation` but the rules `gone`: `None` where no
-    /// other rule that concludes it may be drawn.
+    /// What the branch holds of `relation` but the rules that are gone: `None`
+    /// where no other rule that concludes it may be drawn.
     async fn held<E: Reader>(
-        branch: &Branch,
         relation: &str,
-        gone: &BTreeSet<&Entity>,
-        env: &E,
+        within: &Within<'_, E>,
     ) -> Result<Option<Held>, Error> {
+        let Within {
+            branch,
+            gone,
+            rules: read,
+            env,
+        } = *within;
         let Ok(the) = relation.parse::<Relation>() else {
             return Ok(None);
         };
@@ -590,7 +608,7 @@ mod from_branch {
             }
             let rule = read_as.of;
             standing.push(rule.clone());
-            let form = match body(&rule, &bodies) {
+            let form = match body(&rule, &bodies, read) {
                 None => Err(aside(&RuleError::Forged)),
                 Some(stored) if !stored.concludes.contains(&on) => {
                     Err(aside(&"it concludes another relation"))

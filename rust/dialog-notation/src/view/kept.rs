@@ -18,6 +18,7 @@
 //! turned back into a form, so what that comes to is kept too, found by that
 //! value and by the entity it is stored under.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Debug, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -62,22 +63,53 @@ const READ_HELD: usize = 1 << 20;
 
 /// The rules a check has read whose forms it has yet to compile: what each
 /// form comes to is the rule it was read from, and to make that again takes as
-/// long as to read it. None is left once the check is over ([`read_over`]).
-static UNUSED: Mutex<Kept<(Entity, DeductiveRule)>> = Mutex::new(Kept::new(READ_HELD));
+/// long as to read it. They are the check's own, and gone with it however it
+/// ends: many checks wait for the branch at once.
+pub(crate) struct ReadRules(Mutex<Kept<(Entity, DeductiveRule)>>);
 
-/// The rule stored under `entity`, where this check read it and its form was
-/// not compiled since.
-pub(crate) fn take_read(entity: &Entity) -> Option<DeductiveRule> {
-    open(&UNUSED)
-        .take(|(held, _)| held == entity)
-        .map(|(_, rule)| rule)
+thread_local! {
+    /// The rules that were read for the forms this thread compiles now.
+    static UNUSED: RefCell<Kept<(Entity, DeductiveRule)>> =
+        const { RefCell::new(Kept::new(READ_HELD)) };
 }
 
-/// Let go of the rules read for forms that were not compiled.
-pub(crate) fn read_over() {
-    let mut unused = open(&UNUSED);
-    unused.entries.clear();
-    unused.weight = 0;
+impl ReadRules {
+    pub(crate) fn new() -> Self {
+        ReadRules(Mutex::new(Kept::new(READ_HELD)))
+    }
+
+    fn keep(&self, entity: &Entity, rule: DeductiveRule, weight: usize) {
+        let mut read = open(&self.0);
+        if read.entries.len() < READ {
+            read.keep((entity.clone(), rule), weight);
+        }
+    }
+
+    /// What `compile` gives, which finds these rules by [`take_read`].
+    pub(crate) fn within<T>(self, compile: impl FnOnce() -> T) -> T {
+        /// Puts back what stood before, where `compile` panics too.
+        struct Before(Option<Kept<(Entity, DeductiveRule)>>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                if let Some(before) = self.0.take() {
+                    UNUSED.set(before);
+                }
+            }
+        }
+        let read = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let _before = Before(Some(UNUSED.replace(read)));
+        compile()
+    }
+}
+
+/// The rule stored under `entity`, where the check whose forms are compiled
+/// now read it, and its form was not compiled since.
+pub(crate) fn take_read(entity: &Entity) -> Option<DeductiveRule> {
+    UNUSED.with_borrow_mut(|unused| {
+        unused
+            .take(|(held, _)| held == entity)
+            .map(|(_, rule)| rule)
+    })
 }
 
 /// What a check asks of a rule that was read from its definition. The rule
@@ -94,8 +126,8 @@ pub(crate) struct Stored {
 }
 
 /// What `body` stores under `entity`: `None` where it holds no rule, or
-/// another.
-pub(crate) fn stored(entity: &Entity, body: &Value) -> Option<Stored> {
+/// another. A rule that is read for it goes to `read`.
+pub(crate) fn stored(entity: &Entity, body: &Value, read: &ReadRules) -> Option<Stored> {
     let same = |(held, stored): &(Value, Stored)| stored.rule == *entity && held == body;
     if let Some((_, stored)) = open(&RULES).find(same) {
         return Some(stored.clone());
@@ -112,11 +144,7 @@ pub(crate) fn stored(entity: &Entity, body: &Value) -> Option<Stored> {
     let entry = (body.clone(), stored.clone());
     let weight = weight(&entry);
     open(&RULES).keep(entry, weight);
-    let mut unused = open(&UNUSED);
-    if unused.entries.len() < READ {
-        unused.keep((entity.clone(), rule), weight);
-    }
-    drop(unused);
+    read.keep(entity, rule, weight);
     Some(stored)
 }
 
@@ -165,7 +193,7 @@ pub(crate) fn compiled(
 }
 
 /// The entries of `kept`. Those left by a panic are whole, so they are good.
-fn open<T>(kept: &'static Mutex<Kept<T>>) -> MutexGuard<'static, Kept<T>> {
+fn open<T>(kept: &Mutex<Kept<T>>) -> MutexGuard<'_, Kept<T>> {
     kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -286,8 +314,8 @@ mod tests {
     use dialog_corpus::{Entity, Value};
 
     use super::{
-        Entry, FORMS_HELD, Kept, MOST, READ_HELD, Stored, derives_entities, form_of, stored,
-        was_read, weight,
+        Entry, FORMS_HELD, Kept, MOST, ReadRules, Stored, derives_entities, form_of, stored,
+        take_read, was_read, weight,
     };
     use crate::phase::compile::Shapes;
     use crate::view::shape::{Shaped, shapes_reached};
@@ -484,11 +512,11 @@ mod tests {
         let body = card.stored();
         let none = Value::String("no rule".into());
         for _ in 0..2 {
-            let found = stored(&card.this(), &body).map(|stored| stored.rule);
+            let found = stored(&card.this(), &body, &ReadRules::new()).map(|stored| stored.rule);
             assert_eq!(found, Some(card.this()));
             // The same definition beside another entity are no rule of its.
-            assert!(stored(&list.this(), &body).is_none());
-            assert!(stored(&card.this(), &none).is_none());
+            assert!(stored(&list.this(), &body, &ReadRules::new()).is_none());
+            assert!(stored(&card.this(), &none, &ReadRules::new()).is_none());
         }
         Ok(())
     }
@@ -501,8 +529,8 @@ mod tests {
         for shaped in shapes.values() {
             let rule = shaped.rule().expect("a rule");
             let (entity, body) = (rule.this(), rule.stored());
-            let first = stored(&entity, &body).expect("a rule");
-            let again = stored(&entity, &body).expect("a rule");
+            let first = stored(&entity, &body, &ReadRules::new()).expect("a rule");
+            let again = stored(&entity, &body, &ReadRules::new()).expect("a rule");
             let of = |stored: &Stored| stored.form.as_deref().cloned();
             assert!(of(&first).is_some());
             assert_eq!(of(&first), form_of(&entity, &body));
@@ -513,16 +541,25 @@ mod tests {
         Ok(())
     }
 
-    /// A rule that was read is handed on once, and to its own entity only.
+    /// A rule that was read is handed on once, to its own entity and to the
+    /// check that read it, and to none once that is over.
     #[test]
-    fn it_hands_a_read_rule_on_once() {
-        let mut read = Kept::new(READ_HELD);
-        read.keep(("card", 1), 10);
-        read.keep(("list", 2), 10);
-        assert_eq!(read.take(|(of, _)| *of == "page"), None);
-        assert_eq!(read.take(|(of, _)| *of == "card"), Some(("card", 1)));
-        assert_eq!(read.take(|(of, _)| *of == "card"), None);
-        assert_eq!((read.entries.len(), read.weight), (1, 10));
+    fn it_hands_a_read_rule_on_once() -> Result<(), Error> {
+        let (_, shapes) = forms("[:i ?ct]")?;
+        let rule = |of: &str| shapes[of].rule().expect("a rule").clone();
+        let (card, list) = (rule("app.card/view"), rule("app.list/view"));
+        let (one, other) = (ReadRules::new(), ReadRules::new());
+        assert!(stored(&card.this(), &card.stored(), &one).is_some());
+        assert!(stored(&list.this(), &list.stored(), &other).is_some());
+        assert!(take_read(&card.this()).is_none());
+        one.within(|| {
+            assert!(take_read(&list.this()).is_none());
+            assert!(take_read(&card.this()).is_some());
+            assert!(take_read(&card.this()).is_none());
+        });
+        other.within(|| ());
+        assert!(take_read(&list.this()).is_none());
+        Ok(())
     }
 
     /// What a form comes to is read back from its definition unless that was
@@ -536,10 +573,10 @@ mod tests {
         let body = card.stored();
         let none = Value::String("no rule".into());
         assert!(!was_read(&card.this(), &body));
-        assert!(stored(&card.this(), &body).is_some());
+        assert!(stored(&card.this(), &body, &ReadRules::new()).is_some());
         assert!(was_read(&card.this(), &body));
         assert!(!was_read(&list.this(), &body));
-        assert!(stored(&card.this(), &none).is_none());
+        assert!(stored(&card.this(), &none, &ReadRules::new()).is_none());
         assert!(!was_read(&card.this(), &none));
         Ok(())
     }

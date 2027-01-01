@@ -223,7 +223,7 @@ another out. That a plain rule comes to no view is kept too.
 What this changes for you:
 
 - A page opens sooner. Tonk's list of 13 spaces, reloaded at 100 ms a request,
-  took 1,265 ms and takes 1,009; 0.5.1 takes 860.
+  took 1,369 ms and takes 1,053; 0.5.1 takes 1,009.
 - A view composed of other views gains the most: it is one large page to the
   check, where nested displays are several small ones.
 - Nothing else: the same answers, the same waves of fetches, no stored form
