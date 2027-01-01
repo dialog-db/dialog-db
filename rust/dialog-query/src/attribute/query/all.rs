@@ -458,6 +458,11 @@ impl AttributeQueryAll {
         Self { the, of, ..self }
     }
 
+    /// This query of the entity `of`.
+    pub(crate) fn of_entity(self, of: Term<Entity>) -> Self {
+        Self { of, ..self }
+    }
+
     /// Get the 'cause' term. Every claim binds it to 32 zero bytes.
     pub fn cause(&self) -> &Term<Vec<u8>> {
         &self.cause
