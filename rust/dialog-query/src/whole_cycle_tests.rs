@@ -239,6 +239,49 @@ async fn it_elects_each_field_by_its_own_claims() -> Result<()> {
     Ok(())
 }
 
+/// What a rule derives is as new as the newest fact that contributed to it: the
+/// side `a:2` derives of `a:3` comes with a value newer than the side `a:2`
+/// holds, and so is the one `a:2` answers. `a:1` follows `a:2` and answers the
+/// same, not the side `a:2` holds and does not answer.
+#[dialog_common::test]
+async fn it_follows_the_field_the_next_one_answers() -> Result<()> {
+    let whole = concept(json!({
+        "mark": many("mark/value"),
+        "value": one("cell/value"),
+        "side": one("side/value"),
+    }));
+    let number = Value::UnsignedInt;
+    let next = |from, to| (the!("next/value"), from, Value::Entity(entity(to)));
+    let commits = [
+        vec![next("a:1", "a:2"), next("a:2", "a:3")],
+        vec![
+            (the!("side/value"), "a:3", number(9)),
+            (the!("mark/value"), "a:3", text("m")),
+        ],
+        vec![(the!("cell/copied"), "a:3", number(3))],
+        vec![(the!("side/copied"), "a:3", number(2))],
+        vec![(the!("cell/value"), "a:3", text("text"))],
+        vec![
+            (the!("cell/value"), "a:2", number(7)),
+            (the!("side/value"), "a:2", number(1)),
+        ],
+        vec![(the!("cell/copied"), "a:3", number(4))],
+    ];
+    let expected: Vec<String> = ["a:1", "a:2", "a:3"]
+        .map(|of| row(of, &[&text("m"), &number(4), &number(2)]))
+        .into();
+    let rules = vec![
+        copying("cell/copied", "cell/value")?,
+        copying("side/copied", "side/value")?,
+        following(&whole)?,
+    ];
+    assert_eq!(
+        answered(&commits, rules, &whole, &["mark", "value", "side"]).await?,
+        expected
+    );
+    Ok(())
+}
+
 /// A row met again later is newer in one field though older as a whole: the
 /// value it brings is still passed on as the newer.
 ///
