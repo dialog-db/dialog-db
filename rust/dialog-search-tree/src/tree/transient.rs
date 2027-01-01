@@ -508,7 +508,10 @@ where
             // The leaves of the ops ahead are opened together. Applied one by
             // one, each op reads its own when its turn comes, and over a
             // remote each of those is a round trip.
-            if upcoming.read.is_empty() && upcoming.rest.len() > 1 {
+            if upcoming.read.is_empty()
+                && upcoming.rest.len() > 1
+                && !self.holds_ahead(upcoming.unread(OPEN_LOOKAHEAD), storage)
+            {
                 upcoming.read_ahead(OPEN_LOOKAHEAD)?;
                 self.open_pending(upcoming.converted(), storage).await;
             }
@@ -767,7 +770,7 @@ where
                     // same node in its stored form. Ops ride the link that
                     // routes them, so the descended link's buffer is the only
                     // one that can cover the key.
-                    let at = child_for::<Key, Value>(&index.children, key)?;
+                    let at = child_for::<Key, Value>(&index.children, key.as_ref())?;
                     if let Some(op) = index.novelty.resolve::<Key>(at, key.as_ref())? {
                         return Ok(match op {
                             NoveltyOp::Assert(value) => Some(value),
@@ -1304,7 +1307,7 @@ where
     /// Add `change` to `window`, with the stored node its path stops at.
     /// Nothing is applied while a window fills, so the stops stay valid.
     fn admit(&self, window: &mut Window<Key, Value>, change: Change<Key, Value>) {
-        if let Some((stop, _)) = self.handed_over(change.key()) {
+        if let Some((stop, _)) = self.handed_over(change.key().as_ref()) {
             window.stop_at(stop);
         }
         window.changes.push_back(change);
@@ -1392,7 +1395,7 @@ where
         // changes land in its run.
         let mut pieces: HashSet<Blake3Hash> = HashSet::new();
         for (at, change) in changes.iter().enumerate() {
-            let Some((hash, above)) = self.handed_over(change.lands_on()) else {
+            let Some((hash, above)) = self.handed_over(change.lands_on().as_ref()) else {
                 continue;
             };
             let stop = stopped.entry(hash.clone()).or_insert_with(|| {
@@ -1484,6 +1487,71 @@ where
         }
     }
 
+    /// Whether the environment has every node at hand that
+    /// [`open_pending`](Self::open_pending) would read for `ops`, so that
+    /// opening them together saves no wait. It walks the same paths, and stops
+    /// at the first node that would be waited for. Most writes land in leaves
+    /// that are held, and this is all that looking ahead costs them: no op is
+    /// turned into an edit before its turn.
+    fn holds_ahead<Env>(&self, ops: &[NoveltyEntry<Value>], storage: &Env) -> bool
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
+    {
+        let held = |hash: &Blake3Hash| match self.reading.read(hash).perform(storage).into_now() {
+            Ok(Ok(node)) => node,
+            _ => None,
+        };
+        // The nodes the last path went through: the next one mostly goes
+        // through them too.
+        let mut passed: [Option<PersistentNode<Key, Value>>; OPEN_LEVELS] = Default::default();
+        // The leaf the last path ended in, and the pieces beside it that are
+        // not known to be held.
+        let mut run: Option<(Blake3Hash, Vec<Blake3Hash>)> = None;
+        for op in ops {
+            let Some((first, mut above)) = self.handed_over(&op.key) else {
+                continue;
+            };
+            let mut next = first.clone();
+            for passed in &mut passed {
+                let node = match passed {
+                    Some(node) if node.hash() == &next => node,
+                    passed => match held(&next) {
+                        Some(node) => passed.insert(node),
+                        None => return false,
+                    },
+                };
+                let index = match node.body() {
+                    crate::NodeBody::Index(index) => index,
+                    crate::NodeBody::Segment(_) => {
+                        if run.as_ref().is_none_or(|(leaf, _)| leaf != &next) {
+                            let beside = above.stored_pieces_beside(self.manifest.as_ref());
+                            run = Some((next, beside));
+                        }
+                        // Read only for a change that reshapes the leaf.
+                        let adds = matches!(op.op, NoveltyOp::Assert(_));
+                        if let Some((_, beside)) = run.as_mut().filter(|run| !run.1.is_empty())
+                            && let Ok(keys) = node.memoized_keys()
+                            && keys.binary_search(&op.key).is_some() != adds
+                            && beside.drain(..).any(|piece| held(&piece).is_none())
+                        {
+                            return false;
+                        }
+                        break;
+                    }
+                };
+                let Ok(child) = index.route(&op.key) else {
+                    break;
+                };
+                let Ok(hash) = index.hash_at(child) else {
+                    break;
+                };
+                next = hash.clone();
+                above = Above::Stored(node.clone(), child);
+            }
+        }
+        true
+    }
+
     /// The first stored node on `key`'s descent: where the transient spine
     /// hands the path to the environment. `None` when the spine reaches a
     /// leaf, so the descent reads nothing. With it, the index of the spine that
@@ -1492,7 +1560,7 @@ where
     /// Follows exactly the route an edit takes through the spine
     /// (`child_for`) and reads no storage, so it can never name a node the
     /// descent would not read.
-    fn handed_over(&self, key: &Key) -> Option<(&Blake3Hash, Above<'_, Key, Value>)> {
+    fn handed_over(&self, key: &[u8]) -> Option<(&Blake3Hash, Above<'_, Key, Value>)> {
         let mut node = match &self.root {
             // An empty tree has no node to descend into.
             TransientRoot::Empty => return None,
@@ -1941,8 +2009,15 @@ where
         Ok(self.read.get(at))
     }
 
+    /// Up to `count` of the ops not read yet, as they are buffered.
+    fn unread(&self, count: usize) -> &[NoveltyEntry<Value>] {
+        let rest = self.rest.as_slice();
+        &rest[..count.min(rest.len())]
+    }
+
     /// Reads up to `count` more of the edits not read yet.
     fn read_ahead(&mut self, count: usize) -> Result<(), DialogSearchTreeError> {
+        self.read.reserve(count.min(self.rest.len()));
         for op in self.rest.by_ref().take(count) {
             self.read.push_back(Edit::from_op(op)?);
         }
@@ -2107,7 +2182,7 @@ where
                     // leaf is the only place the key lives. Ops ride the link
                     // that routes them, so only the descended link's buffer can
                     // hold one.
-                    let at = child_for::<Key, Value>(&index.children, key)?;
+                    let at = child_for::<Key, Value>(&index.children, key.as_ref())?;
                     index.novelty.remove_key::<Key>(at, key.as_ref())?;
                     lift(&mut index.children[at], env, reading).await?;
                     path.push(at);
@@ -4941,7 +5016,7 @@ where
     let mut followers = 0;
     while let Some(edit) = ahead.get(followers)? {
         if reach(root, parent_path, Some(edit.key()))?.is_none()
-            || !(lo..=hi).contains(&child_for::<Key, Value>(children, edit.key())?)
+            || !(lo..=hi).contains(&child_for::<Key, Value>(children, edit.key().as_ref())?)
         {
             break;
         }
@@ -4967,7 +5042,7 @@ where
             return Ok(None);
         };
         if let Some(key) = key
-            && child_for::<Key, Value>(&index.children, key)? != at
+            && child_for::<Key, Value>(&index.children, key.as_ref())? != at
         {
             return Ok(None);
         }
@@ -6020,7 +6095,7 @@ where
             let node = follow(&mut root, path)?;
             match node {
                 TransientNode::Index(index) => {
-                    let at = child_for::<Key, Value>(&index.children, bound)?;
+                    let at = child_for::<Key, Value>(&index.children, bound.as_ref())?;
                     lift(&mut index.children[at], env, reading).await?;
                     path.push(at);
                 }
@@ -7223,14 +7298,14 @@ where
 /// into the wrong subtree.
 fn child_for<Key, Value>(
     children: &[Node<Key, Value>],
-    key: &Key,
+    key: &[u8],
 ) -> Result<usize, DialogSearchTreeError>
 where
     Key: self::Key,
 {
     let mut at = 0usize;
     while at + 1 < children.len() {
-        if children[at + 1].separator()? <= key.as_ref() {
+        if children[at + 1].separator()? <= key {
             at += 1;
         } else {
             break;
