@@ -946,7 +946,7 @@ Why: no everyday step should take more round trips than in 0.5.1.
 
 ### A rule that puts a record together reads its conditions side by side
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+[#2829](https://github.com/dialog-db/dialog-db/pull/2829).
 
 Where a rule's conditions are about one entity and each is met by many, Dialog
 reads them side by side and keeps the entities that meet all. It did so only
