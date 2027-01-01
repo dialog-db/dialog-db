@@ -420,6 +420,9 @@ struct Fresh {
 /// What each way of electing a value of some cells elects.
 type Choice = BTreeMap<(usize, Cell), Vec<Answer>>;
 
+/// The names of what a [`Choice`] elects ([`named`]).
+type Names = BTreeMap<(usize, Cell), BTreeSet<Vec<u8>>>;
+
 /// How many choices a ring is worked out with before the first one stands.
 /// One that fits is nearly always the second.
 const TRIALS: usize = 8;
@@ -439,7 +442,7 @@ struct Trial {
     first: Option<Choice>,
     /// What was chosen beforehand, now and each time before.
     chosen: Choice,
-    tried: Vec<BTreeMap<(usize, Cell), BTreeSet<Vec<u8>>>>,
+    tried: Vec<Names>,
     /// Whether it is worked out as it was the first time, and for good.
     last: bool,
 }
@@ -461,7 +464,7 @@ impl Trial {
 }
 
 /// The names of what `choice` elects.
-fn named(choice: &Choice) -> BTreeMap<(usize, Cell), BTreeSet<Vec<u8>>> {
+fn named(choice: &Choice) -> Names {
     let choice = choice.iter();
     choice
         .map(|(read, answers)| (read.clone(), names(answers)))
