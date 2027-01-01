@@ -77,7 +77,7 @@
 //!
 //! A rule an earlier release wrote says so once it is moved: its entity holds
 //! what it was stored under, in `dialog.meta/moved-from`
-//! ([`META_MOVED_FROM`]). It is the same fact whichever device moves the rule,
+//! ([`moved_from_attr`]). It is the same fact whichever device moves the rule,
 //! and goes when the rule is removed.
 //!
 //! A rule may keep its entity and be stored in another body than an
@@ -189,7 +189,7 @@ use crate::rules::{RULE_FACTS, is_body, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::{
-    META_MOVED_FROM, META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
+    META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
 };
 use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector,
@@ -205,7 +205,7 @@ use dialog_query::migration::{
 };
 use dialog_query::rule::body::{BodyError, Stamp, TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
-use dialog_query::rule::statement::{name_attr, source_attr};
+use dialog_query::rule::statement::{moved_from_attr, name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
@@ -1278,7 +1278,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
         }
         // Nothing else says later that an earlier release wrote it.
         let from = Value::Entity(stored.of.clone());
-        let mark = (stored.of.clone(), META_MOVED_FROM.parse()?, from);
+        let mark = (stored.of.clone(), moved_from_attr(), from);
         if matches!(stored.is, Value::Bytes(_)) && !said.contains(&mark) {
             said.push(mark);
         }

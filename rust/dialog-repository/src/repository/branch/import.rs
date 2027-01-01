@@ -44,8 +44,7 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::{
-    CLAIM_VALUE, CorpusNode, META, META_MOVED_FROM, META_NAME, is_attribute_storage, is_reserved,
-    is_rule_storage,
+    CLAIM_VALUE, CorpusNode, META, META_NAME, is_attribute_storage, is_reserved, is_rule_storage,
 };
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Fact, Importer, Instruction, Update as _,
@@ -67,7 +66,7 @@ use crate::placement::{declaration, layer_type_attr};
 use crate::rules::error::install;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
-use dialog_query::rule::statement::{index_attrs, name_attr};
+use dialog_query::rule::statement::{index_attrs, moved_from_attr, name_attr};
 
 use super::attributes::stored;
 use super::transaction::refuse_unwritable_value;
@@ -410,10 +409,9 @@ impl Sorted {
             }
         }
         for (anew, changes) in moved {
-            if let Ok(the) = META_MOVED_FROM.parse() {
-                let (of, is) = (anew.rule.clone(), Value::Entity(from.clone()));
-                self.meta.push(Fact { the, of, is });
-            }
+            let (of, is) = (anew.rule.clone(), Value::Entity(from.clone()));
+            let the = moved_from_attr();
+            self.meta.push(Fact { the, of, is });
             self.concepts.extend(anew.called);
             self.put(changes, found);
         }

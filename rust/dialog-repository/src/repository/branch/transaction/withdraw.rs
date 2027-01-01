@@ -70,13 +70,13 @@ use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
 use crate::rules::is_body;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::{META_MOVED_FROM, is_rule_storage};
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::definition::{NamedDefinition, NamedError};
 use dialog_query::rule::body::{FORMAT, format_of};
 use dialog_query::rule::source::names_attr;
 use dialog_query::rule::statement::{
-    conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
+    conclusion_attr, derives_attr, induces_attr, moved_from_attr, on_attr, source_attr,
 };
 use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
@@ -559,7 +559,7 @@ pub(crate) async fn settle_retracted_rules(
 /// Withdraw every source map stored on the rule at `place`
 /// ([`dialog_query::rule::source`]), which no body is left at: a map
 /// says how a rule was written, and outlives no rule. So does what an
-/// earlier release stored the rule under ([`META_MOVED_FROM`]): the same rule
+/// earlier release stored the rule under ([`moved_from_attr`]): the same rule
 /// written here later was not moved. What the commit
 /// retracts itself, as a rule's retraction through its statement
 /// withdraws its own map, is not retracted twice.
@@ -569,12 +569,11 @@ async fn withdraw_maps(
     changes: &mut Changes,
     place: &Entity,
 ) -> Result<(), CommitError> {
-    let moved: Relation = META_MOVED_FROM.parse()?;
     let held = async |the: Relation| {
         let of_rule = Selector::new().the(the.clone()).of(place.clone());
         Ok::<_, CommitError>((the, stored(source, env, of_rule).await?))
     };
-    let (names, moved) = try_join(held(names_attr()), held(moved)).await?;
+    let (names, moved) = try_join(held(names_attr()), held(moved_from_attr())).await?;
     for (the, held) in [names, moved] {
         if held.is_empty() {
             continue;
