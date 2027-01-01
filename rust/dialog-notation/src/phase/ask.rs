@@ -432,7 +432,11 @@ fn lowered(
         operand.items = closed_body.into_iter().map(|(_, item)| item).collect();
     } else if projected.is_some() || operand.items.len() > 1 {
         let head = projected.as_ref().unwrap_or(&operand.items[0]);
-        let (closed_head, closed_body) = closed(head, &operand.items[1..])?;
+        let (closed_head, mut closed_body) = closed(head, &operand.items[1..])?;
+        // `(?x = "s")` alone leaves nothing to read: its answer is there.
+        if projected.is_some() && closed_body.is_empty() {
+            closed_body.push((0, super::answer::holding()?));
+        }
         let left = closed_body.iter().map(|(at, _)| at + 1);
         *places = places.left(std::iter::once(0).chain(left));
         match &mut projected {

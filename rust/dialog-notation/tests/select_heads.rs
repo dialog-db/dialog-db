@@ -352,6 +352,18 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
             2,
         ),
         (
+            "(select (?i :out/row {:n (count ?t) :m (max ?p)}) (?i :g/pos (option ?p)) \
+             (?i :g/name _) (?i :g/tag* ?t))",
+            "(select {:i ?i :row {:n (count ?t) :m (max ?p)}} (?i :g/pos ?p) (?i :g/name _) \
+             (?i :g/tag* ?t))",
+            4,
+        ),
+        (
+            "(select (?i :out/list [... {?t ?t}]) (?i :g/name _) (?i :g/tag* ?t))",
+            "(select {:i ?i :list [... {?t ?t}]} (?i :g/name _) (?i :g/tag* ?t))",
+            4,
+        ),
+        (
             "(select (?i :out/all (count ?i)) (?i :g/tag* ?t))",
             "(select {:all (count ?i)} (?i :g/tag* ?t))",
             1,
@@ -415,6 +427,50 @@ async fn it_refuses_a_gather_of_what_the_head_says_beside_it() -> Result<()> {
     Ok(())
 }
 
+/// Conditions that read nothing that is stored hold, and give an answer.
+#[dialog_common::test]
+async fn it_answers_what_its_conditions_say_by_themselves() -> Result<()> {
+    answer(&[
+        ("(select [?x] (?x = 3))", &["[3]"]),
+        (r#"(select [?x] (?x = "s"))"#, &[r#"["s"]"#]),
+        ("(select [?x] (item:9 = ?x))", &["[item:9]"]),
+        (
+            r#"(select [?x ?y] (?x = "s") (?y = ?x))"#,
+            &[r#"["s" "s"]"#],
+        ),
+        (r#"(select {:c (count ?x)} (?x = "s"))"#, &["{:c 1}"]),
+    ])
+    .await
+}
+
+/// Two lists of the same values, one of the entries and one of the values,
+/// are two, in one document and one after the other, and neither says
+/// anything of the other.
+#[dialog_common::test]
+async fn it_keeps_two_lists_of_one_read_apart() -> Result<()> {
+    let entries = ("(select [... {?t ?t}] (?i :g/tag* ?t))", r#"["a" "a" "b"]"#);
+    let values = (
+        "(select [... (distinct ?t)] (?i :g/tag* ?t))",
+        r#"["a" "b"]"#,
+    );
+    for (one, other) in [(entries, values), (values, entries)] {
+        let mut notebook = held().await?;
+        for _ in 0..2 {
+            for (select, row) in [one, other] {
+                let (rows, warnings) = notebook.submit(select).await?;
+                assert_eq!(rows, [row], "{select}");
+                assert!(warnings.is_empty(), "{select}: {warnings:?}");
+            }
+        }
+        let both = format!("{} {}", one.0, other.0);
+        let (rows, warnings) = held().await?.submit(&both).await?;
+        // The notebook gives the rows of a document sorted.
+        assert_eq!(rows, [entries.1, values.1], "{both}");
+        assert!(warnings.is_empty(), "{both}: {warnings:?}");
+    }
+    Ok(())
+}
+
 /// What a head may not be or hold is refused at the check, with the reason.
 #[dialog_common::test]
 async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
@@ -425,6 +481,14 @@ async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
         ("(select #{?n} (?i :g/name ?n))", "is a set"),
         ("(select {:x _} (?i :g/name _))", "`_` is no value"),
         ("(select {:x ?z} (?i :g/name _))", "says ?z"),
+        (
+            "(select [{:x ?i :x 1}] (?i :g/name _))",
+            "says the key :x twice",
+        ),
+        (
+            r#"(select {:x ?i "x" 1} (?i :g/name _))"#,
+            r#"says the key "x" twice"#,
+        ),
         (
             "(select {:x ?t} (?i :g/name _) (unless (?i :g/tag* ?t)))",
             "says ?t",

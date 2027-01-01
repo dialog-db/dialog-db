@@ -105,7 +105,9 @@ pub(crate) struct Lifted {
 /// The name is a hash of the claims and of the definition of each rule, with
 /// the domain held out. The definition tells apart whatever answers
 /// differently, `1` and `1.0` among them (#1145): two selects that answer
-/// differently gather into two relations. A rule that does not compile has none
+/// differently gather into two relations. A list is its shape too, which one
+/// relation has one of, so its rule is told by how it is written as well. A
+/// rule that does not compile has none
 /// and
 /// the select is refused where it is compiled, so the name only has to
 /// follow no order.
@@ -132,6 +134,7 @@ pub(crate) fn named(
                 crate::Step::Shaped(shaped) => {
                     let stored = shaped.stored.iter();
                     bodies.extend(stored.map(|rule| rule.stored().reference().as_bytes().to_vec()));
+                    bodies.push(held_out(rule).to_string().into_bytes());
                 }
                 _ => {}
             }

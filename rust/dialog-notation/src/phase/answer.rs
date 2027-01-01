@@ -92,26 +92,34 @@ pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
     // `(?t :out/most (max ?v))` over premises that bind `?v` said what to
     // gather, and read nothing.
     let folded = fact_parts(first).and_then(|(subject, relation, value)| {
-        let bound = |held: &Syntax| match held {
-            Syntax::Variable(name) => rest.iter().any(|premise| binds(premise, name)),
-            _ => false,
-        };
-        let mut words = GATHERS.iter();
-        let word = words.find(|word| wrapped(&value, word).is_some_and(bound))?;
-        let of = wrapped(&value, word)?;
+        let (_, gathers) = gathered(&value);
+        let over: Vec<&str> = (gathers.iter())
+            .filter_map(|(word, part)| match wrapped(part, word)? {
+                Syntax::Variable(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let bound = |name: &String| rest.iter().any(|premise| binds(premise, name));
+        if gathers.is_empty() || !self::named(&value).iter().all(bound) {
+            return None;
+        }
         let named = relation.as_label()?.rsplit('/').next()?;
         let named = named.trim_end_matches('*').to_string();
-        let gather = apply(word, vec![of.clone()]);
         // It is of all of them, and not of one ([`check`]).
-        let subject = subject.filter(|it| matches!(it, Syntax::Variable(_)) && *it != of);
+        let subject = subject.filter(|subject| match subject {
+            Syntax::Variable(name) => !over.contains(&name.as_str()),
+            _ => false,
+        });
         // Nothing is the greatest of none, so it is read where it is there.
-        let rest: Vec<Syntax> = match of {
-            Syntax::Variable(over) if matches!(*word, "max" | "min") => {
-                rest.iter().map(|premise| present(premise, over)).collect()
+        let mut rest = rest.to_vec();
+        for (word, part) in &gathers {
+            if matches!(*word, "max" | "min")
+                && let Some(Syntax::Variable(over)) = wrapped(part, word)
+            {
+                rest = rest.iter().map(|premise| present(premise, over)).collect();
             }
-            _ => rest.to_vec(),
-        };
-        Some((subject.cloned(), named, gather, premises(&rest)))
+        }
+        Some((subject.cloned(), named, value, premises(&rest)))
     });
     let (head, premises) = match folded {
         Some((subject, named, gather, premises)) => {
@@ -447,6 +455,12 @@ fn stands_for(names: &[String], missing: &BTreeSet<String>) -> (Syntax, Vec<Synt
     (of, parts, stands)
 }
 
+/// A premise that always holds, and reads nothing.
+pub(super) fn holding() -> Result<Syntax, Refusal> {
+    let none = crate::syntax::number("0").map_err(|error| (Vec::new(), error))?;
+    Ok(apply_parts(made("holding"), "=", Syntax::Constant(none)))
+}
+
 /// The value of `name` as a row holds it, marked where it may be missing.
 fn marked(name: &str, missing: &BTreeSet<String>) -> Syntax {
     let variable = Syntax::Variable(name.into());
@@ -685,6 +699,9 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
              binds, or leave it out"
         ));
     }
+    if let Some((record, key)) = said_twice(head) {
+        return refused(format!("{record} says the key {} twice", key.spelled(true)));
+    }
     let (read, gathers) = gathered(head);
     // A head's constant is filled in as written and goes through no concept,
     // so a name with no quote is refused here.
@@ -745,6 +762,25 @@ fn asks_nothing(head: &Syntax) -> Error {
 fn blank(tree: &Syntax) -> bool {
     *tree == Syntax::Blank
         || !crate::select::is_empty_set(tree) && parts(tree).into_iter().any(blank)
+}
+
+/// The first record in `tree`, a head, that says one key twice, and the key.
+fn said_twice(tree: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    if let Syntax::Map(entries) = tree
+        && !crate::select::is_set(tree)
+    {
+        let mut told = Vec::with_capacity(entries.len());
+        for (written, _) in entries {
+            let Ok(key) = crate::syntax::key(written) else {
+                continue;
+            };
+            if told.contains(&key) {
+                return Some((tree, written));
+            }
+            told.push(key);
+        }
+    }
+    parts(tree).into_iter().find_map(said_twice)
 }
 
 /// The first part of `read`, a head with its gathers taken out, that is
