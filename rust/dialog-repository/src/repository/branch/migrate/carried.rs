@@ -69,6 +69,10 @@ pub(super) type Cell = (Relation, Entity);
 /// What a cell holds: each value, and the versions of its claims.
 pub(super) type Held = Vec<(Value, Vec<Version>)>;
 
+/// The rules that an application withdraws by itself, and what it installs for
+/// each.
+pub(super) type Replaced = BTreeSet<(Entity, Entity)>;
+
 /// The claims that revisions took out of a cell, by revision.
 type Taken = Vec<(Version, Vec<Version>)>;
 
@@ -748,11 +752,7 @@ pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
     view: &Snapshot,
     mark: Option<&Revision>,
     (arrived, records): (&[Instruction], &[Came]),
-    (merged, unsent, replaces): (
-        Option<Origin>,
-        Option<&[Unsent]>,
-        &BTreeSet<(Entity, Entity)>,
-    ),
+    (merged, unsent, replaces): (Option<Origin>, Option<&[Unsent]>, &Replaced),
     env: &Env,
 ) -> Result<Strays, CommitError> {
     let Some(mark) = mark else {
@@ -1053,7 +1053,7 @@ struct Known<'a> {
 /// what came took of those bodies.
 async fn returned<Env: RegistryEnv>(
     Known { view, before, mark }: Known<'_>,
-    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &BTreeSet<(Entity, Entity)>),
+    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &Replaced),
     (new, taken): (bool, Option<&Bodies>),
     env: &Env,
 ) -> Result<bool, CommitError> {
@@ -1127,7 +1127,7 @@ async fn returned<Env: RegistryEnv>(
 /// the application says, and what the migration makes of the bodies that the
 /// commits `versions` withdrew.
 async fn others<Env: RegistryEnv>(
-    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &BTreeSet<(Entity, Entity)>),
+    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &Replaced),
     versions: &[Version],
     view: &Snapshot,
     env: &Env,
