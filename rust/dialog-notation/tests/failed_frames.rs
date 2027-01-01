@@ -51,14 +51,26 @@ impl Written {
     /// The page with a few rows of each list, among enough other facts that
     /// each list is in blocks of its own.
     async fn new() -> Result<Self> {
+        Self::of(1, 1_500).await
+    }
+
+    /// As many `pages`, each with a row in each list, which holds `others`
+    /// rows of other things.
+    async fn of(pages: usize, others: usize) -> Result<Self> {
         let mut written = Self {
             origin: Origin::new().await?,
             analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
             shown: shown()?,
         };
         let mut text = format!("{PAGE}\n(assert (page:1 :page/title \"Page\"))");
+        for at in 2..=pages {
+            text += &format!("(assert (page:{at} :page/title \"Page\"))");
+            for list in LISTS {
+                text += &format!("(assert (page:{at} :page/{list}* \"{list} row\"))");
+            }
+        }
         for list in LISTS {
-            for at in 0..1_500 {
+            for at in 0..others {
                 text += &format!("(assert (other:{at} :page/{list}* \"{list} {at}\"))");
             }
         }
@@ -282,16 +294,49 @@ async fn dropped_after(
 /// while it waits to know how many entities the page names.
 #[dialog_common::test]
 async fn it_reads_the_lists_of_one_page_by_the_page() -> Result<()> {
-    let written = Written::new().await?;
+    // Three waves of one block each.
+    let (waves, fetches) = first_frame(&Written::new().await?, 1).await?;
+    assert!(waves <= 3, "{waves} waves, {fetches} fetches");
+    assert!(fetches <= 3, "{waves} waves, {fetches} fetches");
+    Ok(())
+}
+
+/// So it does where the view draws more pages than are always looked up at
+/// once, and the lists are long beside them.
+#[dialog_common::test]
+async fn it_reads_long_lists_by_the_pages_that_are_drawn() -> Result<()> {
+    let (waves, fetches) = first_frame(&Written::of(24, 1_500).await?, 24).await?;
+    assert!(waves <= 3, "{waves} waves, {fetches} fetches");
+    assert!(fetches <= 4, "{waves} waves, {fetches} fetches");
+    Ok(())
+}
+
+/// The same over 12,000 rows in each list, where reading the lists from their starts
+/// fetches some 70 blocks. Native only: the browser takes long to write them, and the test
+/// above holds there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_very_long_lists_by_the_pages_that_are_drawn() -> Result<()> {
+    let (waves, fetches) = first_frame(&Written::of(24, 12_000).await?, 24).await?;
+    assert!(waves <= 4, "{waves} waves, {fetches} fetches");
+    assert!(fetches <= 4, "{waves} waves, {fetches} fetches");
+    Ok(())
+}
+
+/// The waves and the fetches of the first frame of the view on a replica that
+/// holds nothing, once it has drawn the rows of its `pages` and no others.
+async fn first_frame(written: &Written, pages: usize) -> Result<(u64, u64)> {
     let mut page = written.page().await?;
     let env = Counting::new(page.reader.clone());
     let frame = page.leveled.poll(&env).await?;
     let drawn = page.draw(frame)?;
-    assert!(drawn.contains("first row"), "{drawn}");
-    assert!(!drawn.contains("first 0"), "{drawn}");
-    // Three waves of one block each.
-    let (fetches, _) = env.fetched_blocks();
-    assert!(env.fetch_chain() <= 3, "{} waves", env.fetch_chain());
-    assert!(fetches <= 3, "{fetches} fetches");
-    Ok(())
+    for list in LISTS {
+        assert_eq!(
+            drawn.matches(&format!(": {list} row}}")).count(),
+            pages,
+            "{drawn}"
+        );
+        assert!(!drawn.contains(&format!("{list} 0")), "{drawn}");
+    }
+    Ok((env.fetch_chain(), env.fetched_blocks().0))
 }
