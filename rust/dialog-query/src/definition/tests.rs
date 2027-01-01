@@ -474,6 +474,12 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("([] ?1)", Part::Shape),
         ("([1] ?1)", Part::Shape),
         ("(#{:done} ?1)", Part::Shape),
+        // A type of a tuple or of several types, as a later release may
+        // store one, is no choice of keywords here.
+        ("([text natural] ?1)", Part::Shape),
+        ("([:circle natural] ?1)", Part::Shape),
+        ("((tuple :circle) ?1)", Part::Shape),
+        ("((variant :done text) ?1)", Part::Shape),
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),

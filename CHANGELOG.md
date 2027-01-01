@@ -1058,6 +1058,43 @@ What this changes for you:
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
+### Breaking: a choice is written `#[:open :done]`, and a list of keywords is no type
+
+[#2819](https://github.com/dialog-db/dialog-db/pull/2819).
+
+The type of a value that is one of several keywords was `[:open :done]`, which
+is also how a list is written. It is now `#[:open :done]`, short for
+`(variant :open :done)` as `'x` is for `(quote x)`.
+
+```clj
+(concept :todo/state :the app.todo/state :as #[:open :done :gone])
+(select (?todo :todo/state (#[:open :done] ?state)))
+```
+
+What this changes for you:
+
+- `[:open :done]` where a type stands is refused, `Error::ListForChoice`, which
+  says what to write: in a concept, in a member of its record, in `(option …)`,
+  and around a variable, `([:open :done] ?state)`. As a value it is the list it
+  was.
+- The cases are keywords, one at least. `#[text natural]`, and a list in the
+  long form, `(variant [:open :done])`, are refused, `Error::Cases`.
+- A choice where a value stands is refused, `Error::ChoiceForValue`.
+- `variant` is a word of the notation's own, so no macro can take it. A macro
+  matches and writes `#[…]` as a call of it, `#[... ?cases]` too.
+- Rules, concepts and errors are printed with `#[:open :done]`.
+
+Why: `[…]` can then be the type of a tuple, and a choice reads apart from a
+list (the maintainer, 2027-01-01).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A concept and a rule are
+  the same under either spelling, and a rule keeps its name.
+- A stored macro whose template writes `[:open :done]` as a type still loads.
+  Its use is refused, with the choice to write: define it again with
+  `#[:open :done]`.
+
 ### The first save into a shared layer takes a round trip less on some spaces
 
 [#2474](https://github.com/dialog-db/dialog-db/pull/2474), for [#2416](https://github.com/dialog-db/dialog-db/issues/2416).

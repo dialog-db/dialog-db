@@ -2009,6 +2009,9 @@ mod tests {
             Error::Unpositioned(..) => "unpositioned",
             Error::Unquoted(_) => "unquoted",
             Error::Uncoloned(_) => "uncoloned",
+            Error::ListForChoice(..) => "list-for-choice",
+            Error::Cases(_) => "cases",
+            Error::ChoiceForValue(_) => "choice-for-value",
             Error::Unfolded(..) => "unfolded",
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
@@ -2155,9 +2158,9 @@ mod tests {
         let checked = check(
             &Analyzer::new()?,
             r#"(concept :todo/text :the xyz.todo/text :as text)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])
                (concept :todo/list :the xyz.todo/list :as entity)
-               (concept :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+               (concept :todo/card :the xyz.todo/card :as {:list entity :state #[:done :open] :text text})
                (rule (deduce (?t :todo/card* {:text ?x :state ?s :list ?l}))
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)

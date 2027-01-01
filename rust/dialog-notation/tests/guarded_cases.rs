@@ -17,16 +17,16 @@ use session::Notebook;
 mod spellings;
 use spellings::orders;
 
-const CLAIMS: &str = "(concept :c/s :the xyz.c/s :as [:done :todo])
-    (concept :c/wide :the xyz.c/wide :as [:done :huge])
-    (concept :out/s :the xyz.out/s :as [:done :todo])
+const CLAIMS: &str = "(concept :c/s :the xyz.c/s :as #[:done :todo])
+    (concept :c/wide :the xyz.c/wide :as #[:done :huge])
+    (concept :out/s :the xyz.out/s :as #[:done :todo])
     (assert (c:1 :c/s :done))
     (assert (c:2 :c/wide :huge))";
 
 /// What gives the rule's read a case its target does not list, and the rule.
 const PROGRAMS: [(&str, &str); 2] = [
     (
-        "(concept :c/other :the xyz.c/s :as [:done :huge]) (assert (c:2 :c/other :huge))",
+        "(concept :c/other :the xyz.c/s :as #[:done :huge]) (assert (c:2 :c/other :huge))",
         "(rule (deduce (?t :out/s* ?v)) (?t :c/s ?v))",
     ),
     (
@@ -101,13 +101,13 @@ async fn it_concludes_no_case_a_peer_widens_its_read_by() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
     let claims = "(concept :c/on :the xyz.c/on :as text)
-        (concept :c/s :the xyz.c/s :as [:done :todo]) (concept :c/other :the xyz.c/s :as [:done :huge])
-        (concept :c/r :the xyz.c/r :as {:m [:done :todo]}) (concept :c/r2 :the xyz.c/r :as {:m [:done :huge]})
-        (concept :c/k :the xyz.c.k :as {text [:done :todo]}) (concept :c/k2 :the xyz.c.k :as {text [:done :huge]})
+        (concept :c/s :the xyz.c/s :as #[:done :todo]) (concept :c/other :the xyz.c/s :as #[:done :huge])
+        (concept :c/r :the xyz.c/r :as {:m #[:done :todo]}) (concept :c/r2 :the xyz.c/r :as {:m #[:done :huge]})
+        (concept :c/k :the xyz.c.k :as {text #[:done :todo]}) (concept :c/k2 :the xyz.c.k :as {text #[:done :huge]})
         (concept :c/many :the xyz.c/many :as any)
         (concept :c/any :the xyz.c/any :as any) (concept :c/list :the xyz.c/list :as any)
-        (concept :c/none :the xyz.c/none :as [:done :todo])
-        (concept :out/s :the xyz.out/s :as [:done :todo])";
+        (concept :c/none :the xyz.c/none :as #[:done :todo])
+        (concept :out/s :the xyz.out/s :as #[:done :todo])";
     let facts = "(assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\"))
         (assert (c:1 :c/on! \"a\")) (assert (c:2 :c/on! \"a\"))
         (assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
@@ -165,13 +165,13 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
     // A listing answers its own cases, so what the rules conclude is read
     // through a concept that takes any value.
     const EVERY: &str = "(select (?t :out/every* ?v))";
-    let sources = "(concept :c/s :the xyz.c/s :as [:done :todo]) (concept :c/other :the xyz.c/s :as [:done :huge])";
+    let sources = "(concept :c/s :the xyz.c/s :as #[:done :todo]) (concept :c/other :the xyz.c/s :as #[:done :huge])";
     let both = ["(c:1 :out/every* :done)", "(c:2 :out/every* :huge)"];
     for upgrade in [false, true] {
         // Under claims that list nothing the rule is stored as one of the
         // listings was before.
         let before = "(concept :c/s :the xyz.c/s :as entity)
-            (concept :c/other :the xyz.c/s :as [:done :huge])
+            (concept :c/other :the xyz.c/s :as #[:done :huge])
             (concept :out/s :the xyz.out/s :as entity)";
         let mut notebook = Notebook::open().await?;
         notebook.submit(&format!("{before} {rule}")).await?;
@@ -198,7 +198,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
         notebook.reopen(&[sources])?;
         notebook
             .submit(&format!(
-                "(concept :out/s :the xyz.out/s :as [:done :todo]) {rule}"
+                "(concept :out/s :the xyz.out/s :as #[:done :todo]) {rule}"
             ))
             .await?;
         notebook
@@ -231,9 +231,9 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    "(concept :c/on :the xyz.c/on :as text) (concept :c/s :the xyz.c/s :as [:done :todo])
-                     (concept :c/other :the xyz.c/s :as [:done :huge])
-                     (concept :out/s :the xyz.out/s :as [:done :todo])",
+                    "(concept :c/on :the xyz.c/on :as text) (concept :c/s :the xyz.c/s :as #[:done :todo])
+                     (concept :c/other :the xyz.c/s :as #[:done :huge])
+                     (concept :out/s :the xyz.out/s :as #[:done :todo])",
                 )
                 .await?;
             notebook

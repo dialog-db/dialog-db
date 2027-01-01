@@ -408,7 +408,7 @@ fn passes_on_anew(checked: &Checked, at: usize, held: &BTreeSet<Entity>) -> bool
 fn unknown_tags(parsed: &Parsed, rules: &Rules) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (path, note) in &parsed.written.notes {
-        let Some(tag) = note.spelling.as_deref().and_then(|s| s.strip_prefix('#')) else {
+        let Some(tag) = note.tag() else {
             continue;
         };
         let Some((Segment::Item(at), rest)) = path.split_first() else {
@@ -1388,8 +1388,7 @@ fn compiled(
                     if path.first() != diagnostic.path.first() {
                         break;
                     }
-                    let Some(tag) = note.spelling.as_deref().and_then(|s| s.strip_prefix('#'))
-                    else {
+                    let Some(tag) = note.tag() else {
                         continue;
                     };
                     if let Some(call) = phase::node_at(root, &path[1..])

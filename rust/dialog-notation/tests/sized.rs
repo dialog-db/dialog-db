@@ -187,7 +187,7 @@ async fn it_keeps_the_words_of_the_sized_floats_as_names() -> Result<()> {
     notebook
         .submit(
             r#"
-            (concept :format/kind :the xyz.format/kind :as [:float32 :float64])
+            (concept :format/kind :the xyz.format/kind :as #[:float32 :float64])
             (concept :format/widths :the xyz.format/widths :as {:float32 natural})
             (concept :format/label :the xyz.format/label :as text)
             (assert (format:a :format/kind :float32))

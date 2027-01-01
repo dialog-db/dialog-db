@@ -865,7 +865,7 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
 }
 
 /// Refuses a constant a class of `tied` is tied to where a type `body`
-/// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
+/// writes on a variable of the class, `(text ?v)` or `(#[:done :todo] ?v)`,
 /// does not hold it. One written within `unless` is not asked here: the
 /// premise finds nothing there, and it is refused as an `unless` that leaves
 /// nothing out (`super::resolve::tied_to_what_no_unless_holds`). Each is
@@ -962,7 +962,7 @@ fn types_asserted(body: &[Syntax]) -> Vec<(String, &Syntax)> {
 }
 
 /// Into `found`, each variable `tree` types, `(text ?v)`, `(any ?v)` or
-/// `([:done :todo] ?v)`, with the type as it is written. After a backtick or
+/// `(#[:done :todo] ?v)`, with the type as it is written. After a backtick or
 /// a `'` such a form is syntax, and types nothing.
 fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
     match tree {

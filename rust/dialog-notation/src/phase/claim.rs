@@ -57,6 +57,7 @@ use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
 
 use crate::Error;
+use crate::primitive::VARIANT;
 use crate::syntax::{Syntax, unspelled};
 use crate::written::{Path, Segment};
 
@@ -76,7 +77,7 @@ pub enum Type {
     Word(String),
     /// A keyword, `:todo`, which is the entity it names.
     Keyword,
-    /// One of the keywords listed, `[:todo :done]`.
+    /// One of the keywords listed, `#[:todo :done]`.
     Enum(Vec<String>),
     /// A record of members, kept whole as one value: `{:title text :due
     /// (option text)}`.
@@ -172,7 +173,7 @@ impl Type {
             Type::Word(word) => Syntax::Reference(word.clone()),
             Type::Keyword => Syntax::Reference("keyword".into()),
             Type::Enum(cases) => {
-                Syntax::Tuple(cases.iter().map(|case| super::keyword(case)).collect())
+                super::variant(cases.iter().map(|case| super::keyword(case)).collect())
             }
             Type::Record(members) => Syntax::Map(
                 members
@@ -193,6 +194,26 @@ impl Type {
             Type::Keyed { key, value } => {
                 Syntax::Map(vec![(Syntax::Reference(key.clone()), value.form())])
             }
+        }
+    }
+
+    /// The type as the `:cases` of a premise of the engine holds it: the
+    /// cases of a choice as a list, which is a value, and any other type as
+    /// a claim writes it.
+    pub(crate) fn cell(&self) -> Syntax {
+        match self {
+            Type::Enum(cases) => {
+                Syntax::Tuple(cases.iter().map(|case| super::keyword(case)).collect())
+            }
+            kind => kind.form(),
+        }
+    }
+
+    /// The type that `held` says, as [`cell`](Type::cell) gives one.
+    pub(crate) fn of_cell(held: &Syntax) -> Result<Type, Error> {
+        match held {
+            Syntax::Tuple(cases) => Type::read(&super::variant(cases.clone())),
+            held => Type::read(held),
         }
     }
 
@@ -241,16 +262,19 @@ impl Type {
                          `position`"
                     )));
                 }
-                let value = Type::read(value).map_err(|_| {
-                    Error::Unsupported(format!(
+                let value = Type::read(value).map_err(|error| match error {
+                    Error::ListForChoice(..) | Error::Cases(..) => error,
+                    _ => Error::Unsupported(format!(
                         "the keyed collection {written}: an entry's value is typed `text`, \
-                         `entity`, `boolean`, a number, `keyword`, `any` or an enum"
-                    ))
+                         `entity`, `boolean`, a number, `keyword`, `any` or a choice, \
+                         `#[:todo :done]`"
+                    )),
                 })?;
                 if matches!(value, Type::Record(_) | Type::Keyed { .. }) {
                     return Err(Error::Unsupported(format!(
                         "the keyed collection {written}: an entry's value is typed `text`, \
-                         `entity`, `boolean`, a number, `keyword`, `any` or an enum"
+                         `entity`, `boolean`, a number, `keyword`, `any` or a choice, \
+                         `#[:todo :done]`"
                     )));
                 }
                 Ok(Type::Keyed {
@@ -276,8 +300,8 @@ impl Type {
                     if matches!(kind, Type::Record(_) | Type::Keyed { .. }) {
                         return Err(Error::Unsupported(format!(
                             "the member `:{name}` typed {}: a member of a record is typed \
-                             `text`, `entity`, `boolean`, a number, `keyword`, `any` or an enum, \
-                             `[:todo :done]`",
+                             `text`, `entity`, `boolean`, a number, `keyword`, `any` or a choice, \
+                             `#[:todo :done]`",
                             kind.form()
                         )));
                     }
@@ -302,19 +326,17 @@ impl Type {
             Syntax::Reference(word) if crate::primitive::TYPES.contains(&word.as_str()) => {
                 Ok(Type::Word(word.clone()))
             }
-            Syntax::Tuple(cases)
-                if !cases.is_empty() && cases.iter().all(|case| case.as_label().is_some()) =>
-            {
-                Ok(Type::Enum(
-                    cases
-                        .iter()
-                        .filter_map(|case| case.as_label().map(str::to_string))
-                        .collect(),
-                ))
-            }
+            written if written.applies() == Some(VARIANT) => match super::cases(written) {
+                Some(cases) => Ok(Type::Enum(cases.into_iter().map(str::to_string).collect())),
+                None => Err(Error::Cases(written.to_string())),
+            },
+            Syntax::Tuple(cases) if super::labels(cases).is_some() => Err(Error::ListForChoice(
+                written.to_string(),
+                super::variant(cases.clone()).to_string(),
+            )),
             other => Err(Error::Refused(format!(
                 "{other} is no type: a value is typed `text`, `entity`, `boolean`, `natural`, \
-                 `integer`, `float`, `keyword`, `any`, an enum `[:todo :done]`, a record \
+                 `integer`, `float`, `keyword`, `any`, a choice `#[:todo :done]`, a record \
                  `{{:title text}}` or a keyed collection `{{text entity}}`"
             ))),
         }
@@ -850,7 +872,7 @@ impl Claim {
 
     /// The claim to write for a concept none is written for, typed as its
     /// definitions known here bind it, `(concept :k/r :the domain.name/r :as
-    /// {:a [:done :todo]})`; what they do not say is `any`.
+    /// {:a #[:done :todo]})`; what they do not say is `any`.
     pub(crate) fn to_write(&self) -> String {
         fn said(kind: &Type) -> Type {
             match kind {

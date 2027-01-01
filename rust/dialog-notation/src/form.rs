@@ -15,6 +15,7 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::Error;
 use crate::pattern::REST;
+use crate::primitive::VARIANT;
 use crate::written::{Comment, Point, RecordArgument, Span};
 
 /// A piece of notation.
@@ -346,7 +347,7 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
                         // What it quotes is the rest of the form.
                         "'" | "`" => continue,
                         word if tag_name(word).is_some() => continue,
-                        "(" | "[" | "{" | "#{" => depth += 1,
+                        "(" | "[" | "{" | "#{" | "#[" => depth += 1,
                         ")" | "]" | "}" => depth -= 1,
                         _ => {}
                     }
@@ -452,7 +453,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                         text, span, after, ..
                     }) if span.end.line == start.line
                         && after.is_none()
-                        && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
+                        && !matches!(text.as_str(), "(" | "[" | "{" | "#{" | "#[")
                         && !text.starts_with('@')
                         && tag_name(text).is_none() =>
                     {
@@ -466,11 +467,11 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                 take(&mut chars, &mut here);
                 next.to_string()
             }
-            // `#{` opens a set, as edn writes one. Any other `#` is read
-            // as the start of a tag name.
+            // `#{` opens a set, as edn writes one, and `#[` a choice. Any
+            // other `#` is read as the start of a tag name.
             '#' => {
                 take(&mut chars, &mut here);
-                if chars.peek() == Some(&'{') {
+                if matches!(chars.peek(), Some('{' | '[')) {
                     take(&mut chars, &mut here);
                 } else {
                     while chars
@@ -730,7 +731,8 @@ fn tagged(
     let Some(name) = tag_name(&token.text) else {
         return Err((
             Error::Read(format!(
-                "`{}`: expected a tag such as #shop/price or a set #{{…}}",
+                "`{}`: expected a tag such as #shop/price, a set #{{…}} or a \
+                 choice #[…]",
                 token.text
             )),
             token.span,
@@ -817,7 +819,7 @@ fn form(
         }
         *at += 1;
     };
-    // Inside `[…]`, `{…}` and `#{…}` a comma is a blank, as edn reads it.
+    // Inside `[…]`, `{…}`, `#{…}` and `#[…]` a comma is a blank, as edn reads it.
     let blanks = |mark: &mut Mark, token: &Token| {
         mark.commas
             .extend(token.commas.iter().map(|comma| comma.start));
@@ -1086,6 +1088,29 @@ fn form(
             close(&mut mark, at);
             Form::Map(entries)
         }
+        // `#[:open :done]` is `(variant :open :done)`, as `'x` is
+        // `(quote x)`.
+        "#[" => {
+            mark.raw = token.raw.clone();
+            mark.parts.push(Mark {
+                span: token.span,
+                ..Mark::default()
+            });
+            let mut parts = Vec::new();
+            loop {
+                let next = tokens.get(*at).ok_or_else(ended)?;
+                blanks(&mut mark, next);
+                if next.text == "]" {
+                    break;
+                }
+                let (part, inside) = form(tokens, at, depth + 1, false)?;
+                mark.parts.push(inside);
+                mark.labels.push(None);
+                parts.push(Part::Bare(part));
+            }
+            close(&mut mark, at);
+            Form::application(Form::symbol(VARIANT), parts)
+        }
         other if other.starts_with('#') => tagged(token, tokens, at, depth, &mut mark)?,
         other if other.starts_with('@') => {
             return Err((Error::MisplacedSaid(other.to_string()), token.span));
@@ -1216,6 +1241,17 @@ impl Display for Form {
                         crate::primitive::QUASIQUOTE => return write!(f, "`{quoted}"),
                         _ => {}
                     }
+                }
+                if matches!(&**head, Form::Symbol(name) if name == VARIANT)
+                    && parts.iter().all(|part| matches!(part, Part::Bare(_)))
+                {
+                    write!(f, "#[")?;
+                    for (at, part) in parts.iter().enumerate() {
+                        if let Part::Bare(part) = part {
+                            write!(f, "{}{part}", if at > 0 { " " } else { "" })?;
+                        }
+                    }
+                    return write!(f, "]");
                 }
                 write!(f, "({head}")?;
                 let mut fields = parts
@@ -1535,7 +1571,7 @@ mod tests {
             "#inst \"2026\"",
             "#(a)",
             "#\"x\"",
-            "#[1]",
+            "# [1]",
             "# {1}",
             "#",
             "(todo #t)",
