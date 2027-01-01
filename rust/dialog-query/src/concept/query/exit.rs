@@ -45,7 +45,7 @@ pub(crate) enum Exiting {
 impl Exiting {
     /// What leaves of `rows`, every candidate of `concept`: of each layer on
     /// its own, where the concept binds the layer of a row.
-    fn take(
+    pub(super) fn take(
         &self,
         rows: Vec<Answer>,
         concept: &ConceptDescriptor,
@@ -116,6 +116,7 @@ impl Exiting {
                                 value.is_some_and(|value| lens.reads(value))
                             });
                         }
+                        fixpoint::keep_handed_on(&mut rows, name);
                         rows = election.elect_component(rows, name)?;
                     }
                 }
