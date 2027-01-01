@@ -8,11 +8,10 @@
 //!
 //! # Three questions, asked in order
 //!
-//! 1. **Is the invocation real?** It must be addressed to its subject:
-//!    a peer answers for the replica it holds, never as itself, so any
-//!    other audience is refused. [`InvocationChain::verify`] then walks
-//!    the proof chain, checks every signature and every revocation, and
-//!    bounds it in time. Nothing else here re-derives any of that.
+//! 1. **Is the invocation real?** [`InvocationChain::verify`] checks that
+//!    it is addressed to its subject, walks the proof chain, checks every
+//!    signature and every revocation, and bounds it in time. Nothing else
+//!    here re-derives any of that.
 //! 2. **What does it invoke?** The command path selects the effect and
 //!    the arguments rebuild its capability. Both come out of the
 //!    *verified* invocation, never from anything sent beside it.

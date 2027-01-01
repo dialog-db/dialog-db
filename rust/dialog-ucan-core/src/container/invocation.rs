@@ -502,7 +502,6 @@ pub(crate) mod tests {
         let issuer = Signer::from(Ed25519Signer::generate().await.unwrap());
         let audience = Signer::from(Es256Signer::generate().await.unwrap());
         let subject_did = issuer.did();
-        let audience_did = audience.did();
 
         // ed25519 issuer delegates to the p256 audience.
         let delegation = DelegationBuilder::new()
@@ -518,7 +517,7 @@ pub(crate) mod tests {
         // The p256 audience invokes, referencing the delegation as its proof.
         let invocation = InvocationBuilder::new()
             .issuer(audience.clone())
-            .audience(&audience_did)
+            .audience(&subject_did)
             .subject(&subject_did)
             .command(vec!["storage".to_string(), "get".to_string()])
             .proofs(vec![delegation_cid])

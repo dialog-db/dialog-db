@@ -319,6 +319,12 @@ pub fn check_failed_to_authorize_error(reason: CheckFailed) -> AuthorizeError {
             claimed,
             authorized,
         },
+        CheckFailed::InvocationAudienceMismatch { claimed, subject } => {
+            AuthorizeError::InvalidAudience {
+                claimed,
+                authorized: subject,
+            }
+        }
         CheckFailed::UnprovenSubject { subject, issuer } => AuthorizeError::UnprovenSubject {
             claimed: issuer,
             authorized: subject,

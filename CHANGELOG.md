@@ -424,9 +424,11 @@ Why: "Person across devices should be called Persona" (the maintainer,
 
 #### Compatibility and migration
 
-- **An invocation addressed to another than its subject** (#2672) is refused by a
-  peer or an access service of this release. Clients of 0.5 address the subject,
-  so they go on working, and nothing stored changes.
+- **An invocation addressed to another than its subject** (#2672, #2679) is
+  refused by this release. Dialog's clients of 0.5 address the subject, so they go
+  on working, and nothing stored changes. Commands of your own that your clients
+  address to a service are refused once that service runs this release: change the
+  clients first, and let the service take both until they are.
 - Nothing stored changes, and there is nothing to run. A peer that 0.5 set up
   acts for the same persona. Renaming the vault would have been a commit to the
   peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
@@ -1437,23 +1439,29 @@ Why: `(option ?x)` means one thing wherever it stands.
 
 ### Breaking: an invocation is addressed to its subject, or refused
 
-[#2672](https://github.com/dialog-db/dialog-db/pull/2672).
+[#2672](https://github.com/dialog-db/dialog-db/pull/2672) and
+[#2679](https://github.com/dialog-db/dialog-db/pull/2679).
 
-A peer or an access service that answers an invocation holds a replica of the
-subject and acts on that, not as itself. It performed an invocation whatever
-audience that named. Now the audience has to be the subject.
+An invocation forms a loop: its proofs lead from the subject to the issuer, and
+its audience leads back to the subject. The audience was never checked. Now one
+that is not the subject is refused wherever an invocation is verified. An
+invocation that names no audience is addressed to its subject.
 
 What this changes for you:
 
 - Dialog's own clients notice nothing: they address the subject, and did in
   0.5. An invocation you build yourself has to do the same, or leave the
-  audience out.
+  audience out: `InvocationBuilder` builds without one now.
+- `InvocationChain::verify` and `InvocationPayload::syntactic_checks` refuse any
+  other with `CheckFailed::InvocationAudienceMismatch`, a new variant. A service
+  that has commands of its own and had them addressed to itself makes itself
+  their subject instead.
 - `Responder` of `dialog-peer-iroh` answers any other with
   `Refusal::Unauthorized`. `verify_invocation` of `dialog-remote-ucan-s3`, and
   with it `Access` and `UcanAuthorizer`, answers with
   `AuthorizeError::InvalidAudience`, a 401.
-- `InvocationChain::verify` still takes any audience, as the UCAN specification
-  does. A service with commands of its own that calls it decides for itself.
+- The UCAN specification lets the audience differ from the subject. Dialog does
+  not.
 - The delegations of a chain are not affected: each names whom it was issued to.
 
 Why: "terminal audience should match subject" (the maintainer, 2026-12-30). An
