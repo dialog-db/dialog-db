@@ -212,10 +212,7 @@ pub(super) async fn settle<Env: RegistryEnv>(
                 settled.withdrawn.push(fact(value));
                 continue;
             }
-            let since = match &from {
-                Some(from) => standing(from),
-                None => ages.of(&fact(value), &ages_of(versions)),
-            };
+            let since = ages.of(&fact(value), &ages_of(from.as_ref().unwrap_or(versions)));
             stay.push((value, standing(versions), since));
         }
         // The one to be read, where another is for having been carried alone.
@@ -390,6 +387,16 @@ pub(super) fn carried_in(records: &[Came], names: &Names, lines: &BTreeSet<Origi
                 });
             }
         }
+    }
+    // What a value was written over may be another migration's too. Each of those
+    // claims is as new as what it stands for, and the value as the newest.
+    carried.dated.sort_by_key(|dated| dated.at);
+    let mut ages = Ages::default();
+    for dated in &mut carried.dated {
+        if let Some(since) = ages.of(&dated.fact, &ages_of(&dated.from)) {
+            dated.since = since;
+        }
+        ages.stands(dated);
     }
     carried
 }

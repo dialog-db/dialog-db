@@ -346,7 +346,14 @@ impl<'a> Beside<'a> {
         // moved, and is not.
         let dated = ages.0.keys();
         let dated = dated.filter(|(the, _)| of(the, &by_moved) && !of(the, &both));
-        let cells: BTreeSet<_> = cells.chain(dated.cloned()).collect();
+        // What is to be written again for what else its cell holds, where a rule
+        // concludes it from what is read at another age: the rule's may be newer.
+        let again = ages.0.iter();
+        let again = again.filter(|(_, held)| held.iter().any(|held| held.at.is_none()));
+        let again = again.map(|(cell, _)| cell);
+        let again = again.filter(|(the, _)| of(the, &by_aged) && !of(the, &both));
+        let dated = dated.chain(again).cloned();
+        let cells: BTreeSet<_> = cells.chain(dated).collect();
         let cells = cells.into_iter().map(async |cell| {
             let held = try_join(held(view, &cell, env), holds_many(view, &cell.0, env));
             let (held, many) = held.await?;

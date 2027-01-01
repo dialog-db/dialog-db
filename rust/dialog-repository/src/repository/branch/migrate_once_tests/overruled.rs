@@ -286,6 +286,31 @@ async fn it_dates_a_copy_of_a_copy_by_what_a_person_typed() -> Result<()> {
     Ok(())
 }
 
+/// A device that changed nothing writes again the later of two labels, one of
+/// which another's migration had written again. Where the text was changed after
+/// both, the rule's value is still the one that is read.
+#[dialog_common::test]
+async fn it_reads_a_text_changed_after_the_later_of_two_labels() -> Result<()> {
+    let two = overruled(0, None).await?;
+    let (store, of) = (&two.store, "id:later");
+    let c = &store.branch("third").await?;
+    store.pull(c, &two.b).await?;
+    ran(store, c, &two.wrote).await?;
+    two.says(&two.a, LABEL, of, text("theirs")).await?;
+    notes(&two, &two.b, 1).await?;
+    two.says(&two.b, LABEL, of, text("mine")).await?;
+    two.says(&two.b, TEXT, of, text("new")).await?;
+    store.migrate(&two.a).await?;
+    let read = rows(&[("id:earlier", "the rule's"), (of, "new")]);
+    syncs(store, &two.b, &two.a).await?;
+    assert_eq!(shown(&two, &two.b).await?, read);
+    for (to, from) in [(c, &two.b), (&two.a, c), (&two.b, c)] {
+        syncs(store, to, from).await?;
+        assert_eq!(shown(&two, to).await?, read);
+    }
+    Ok(())
+}
+
 /// What makes the rule's the later may be of a third person, whose device saw no
 /// value of the rule's: they changed the text and took the view back, and this
 /// one had chosen another view and not sent it.
