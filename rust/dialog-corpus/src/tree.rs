@@ -1842,10 +1842,11 @@ pub fn is_source_storage(the: &str) -> bool {
 /// The names under `dialog.` outside rule storage that the engine writes
 /// as its own through a statement ([`Update::record`](crate::Update::record)):
 /// a command's marker, a rule's set-aside report, a command's lifecycle
-/// rows, a provider's rows and a layer's declaration. A durable layer's
+/// rows, a provider's rows, a layer's declaration and what a migration says of
+/// itself. A durable layer's
 /// pointer is none of them: the stack writes it through its machinery
 /// stream alone, and no statement marks it.
-const ENGINE_WRITTEN: [&str; 9] = [
+const ENGINE_WRITTEN: [&str; 10] = [
     "dialog.concept/transient",
     "dialog.rule/set-aside",
     "dialog.command/invoked",
@@ -1855,7 +1856,12 @@ const ENGINE_WRITTEN: [&str; 9] = [
     "dialog.command/progress",
     "dialog.provider/command",
     "dialog.layer/type",
+    WRITTEN_AGAIN,
 ];
+
+/// The attribute a commit of a migration says by that it wrote values again
+/// that stood already, so that a later one does not take them for a person's.
+pub const WRITTEN_AGAIN: &str = "dialog.migration/written-again";
 
 /// The attributes an attribute's declaration is stored as, on the
 /// attribute's entity (`the:<reference>`): its identifier (the relation,
