@@ -515,8 +515,9 @@ const BESIDE: [&str; 10] = [
 ];
 
 /// Beside a relation a rule derives, a rule that compares drives from what is
-/// stored: how much is derived is not known before it is read, and none of it
-/// is read for the cards that have no number of `:b/v` (#2048).
+/// stored: how much is derived is not known before it is read, and no more
+/// than its first rows are for the cards that have no number of `:b/v` (#2048).
+/// Those are read while the plan is chosen, in no trip more.
 #[tokio::test(start_paused = true)]
 async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -550,7 +551,7 @@ async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Resul
         assert_eq!(few.answers.concat().len(), many.answers.concat().len());
         assert!(!many.answers.concat().is_empty());
         assert!(many.trips <= few.trips + 1, "{layers} layers");
-        assert!(many.requests <= few.requests + 2, "{layers} layers");
+        assert!(many.requests <= few.requests + 8, "{layers} layers");
     }
     Ok(())
 }

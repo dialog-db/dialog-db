@@ -1263,12 +1263,14 @@ impl Conjunction {
         }
         // Reads through a concept have no range that is estimated as a scan's
         // is: only what they are derived from is weighed. A merge reads them
-        // all, and a loop begins with one of them, so all are read on for it,
-        // but for those a rule derives: how much that reads is not known, and
-        // such a read begins the reads of its rules, which begin those of
-        // theirs, so that a chain of rules would begin more at every link.
+        // all, and a loop begins with one of them, so all are read on for it.
+        // One that a rule derives begins the reads of its rules, which begin
+        // those of theirs, so that a chain of rules would begin more at every
+        // link. So the outermost read alone begins those.
         let reads = || self.steps.iter().filter(|step| !is_computed(step));
         if !picks && reads().all(|step| matches!(step, Plan::Concept(..))) {
+            let ahead = descent.reads_ahead();
+            let below = descent.clone().read_ahead();
             let inputs = reads().map(|step| {
                 let field = match step {
                     Plan::Concept(_, query) => MergeInput::relation_field(query),
@@ -1276,17 +1278,16 @@ impl Conjunction {
                 };
                 let relation = field.map(|(_, field)| Reach::of(field.the()));
                 let rows = row.clone().seed();
-                let rows = step
-                    .clone()
-                    .evaluate_boxed_within(rows, env, descent.clone());
+                let rows = step.clone().evaluate_boxed_within(rows, env, below.clone());
                 let rows = async move {
-                    let stored = match relation {
+                    let begun = match relation {
+                        _ if ahead => true,
                         Some(relation) => {
                             !Provider::<DerivesRelation>::execute(env, relation).await?
                         }
                         None => false,
                     };
-                    Ok::<_, EvaluationError>(rows.take(if stored { READ_ON } else { 0 }))
+                    Ok::<_, EvaluationError>(rows.take(if begun { READ_ON } else { 0 }))
                 };
                 Box::pin(rows.try_flatten_stream())
             });
@@ -1300,7 +1301,7 @@ impl Conjunction {
                 Either::Left((balanced, _)) => balanced?,
                 Either::Right(((), estimates)) => estimates.await?,
             };
-            return Ok(Choice::Reading(balanced, Box::pin(reading)));
+            return Ok(Choice::Reading(balanced, Box::pin(reading), below));
         }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
         let mut looping: Option<Begun<'a>> = None;
@@ -1362,8 +1363,10 @@ impl Conjunction {
             // A merge reads nothing of what the loop looks up.
             (true, Some(_), _) | (true, None, None) => Choice::Merge,
             (false, Some(begun), _) if whole => Choice::Looping(begun),
-            (false, Some(begun), _) => Choice::Reading(false, Box::pin(begun.rest.take(READ_ON))),
-            (balanced, None, Some(reading)) => Choice::Reading(balanced, reading),
+            (false, Some(begun), _) => {
+                Choice::Reading(false, Box::pin(begun.rest.take(READ_ON)), descent.clone())
+            }
+            (balanced, None, Some(reading)) => Choice::Reading(balanced, reading, descent.clone()),
             (false, None, None) => Choice::Loop,
         })
     }
@@ -2026,7 +2029,7 @@ impl Conjunction {
                             }
                         };
                         match Box::pin(self.decide(&run, whole, env, &descent)).await? {
-                            Choice::Reading(balanced, reading) => {
+                            Choice::Reading(balanced, reading, descent) => {
                                 let run = stream::iter(run.into_iter().map(Ok));
                                 let rows = self.clone().evaluate_maybe_merge_erased(
                                     Box::pin(run.chain(selection)),
@@ -2317,8 +2320,8 @@ enum Choice<'a> {
     /// By a loop, which is begun over the whole run.
     Looping(Begun<'a>),
     /// By a merge, or else by a loop, beside a read that is under way and
-    /// brings blocks the plan reads.
-    Reading(bool, Pin<Box<dyn Selection + 'a>>),
+    /// brings blocks the plan reads. The plan makes its reads on the descent.
+    Reading(bool, Pin<Box<dyn Selection + 'a>>, Descent<'a>),
 }
 
 /// A read that is begun, and what it found until now.
