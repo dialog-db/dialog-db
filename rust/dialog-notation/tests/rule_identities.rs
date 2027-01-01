@@ -89,9 +89,11 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
 
 /// The rows of the haiku todo list as a relation of their own, folded by
-/// hand.
+/// hand, and a rule that removes one. The rows are kept as a shape, as a view
+/// is, so [`BEFORE`] holds the names of the other rules alone.
 const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
-(deduce {:when   #{(?list :list/item {?position ?todo})
+(deduce {:when   #{(?list :list/item {_ _})
+                   (?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows [... {?position ?row}])}})
@@ -200,7 +202,6 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce induce:1:5e4o1LQzhAGJbhmynvgLjPs29jPJ3FH6MhEntaiQegNf",
             "induce induce:1:CVuQkVJNzkxH2D7qNCjSQcMGduUUDMKWtTNdNFT9B2Jg",
             "induce induce:1:75aRLwPbAh9LJEwHk2Y7LutQehGbSV8t6dcENZNf85ag",
-            "deduce deduce:1:mCZbA9QQyC5b252gT84TLGVCPTdmwYjvVxN9kheM3nV",
             "induce induce:1:EToFkXXYW96vidPNDTJP4bVZ2hm98x9LMQZKFAdXkJkt",
         ],
     ),
