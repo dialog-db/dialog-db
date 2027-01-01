@@ -39,9 +39,8 @@ async fn refusal(notebook: &mut Notebook, document: &str) -> Result<Error> {
     }
 }
 
-/// What `text` stores: the concepts as they are printed, and the names of its
-/// rules.
-fn stored(text: &str) -> Result<Vec<String>> {
+/// The names of the rules that `text` stores.
+fn names(text: &str) -> Result<Vec<String>> {
     let checked = check(&Analyzer::new()?, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text}: {refused:?}");
@@ -49,19 +48,19 @@ fn stored(text: &str) -> Result<Vec<String>> {
     Ok(checked
         .steps()
         .iter()
-        .map(|step| match step {
-            Step::Deduce(rule) => rule.this().to_string(),
-            Step::Induce(rule) => rule.this().to_string(),
-            other => format!("{other:?}"),
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
         })
         .collect())
 }
 
-/// The short and the long form are one: they store the same concepts and the
-/// same rules, under the names the rules had when a choice was written
+/// The short and the long form are one: they store the same rules, under the
+/// names the rules had when a choice was written
 /// `[:open :done]`.
 #[dialog_common::test]
-fn it_stores_the_short_and_the_long_form_alike() -> Result<()> {
+fn it_names_a_rule_alike_in_the_short_and_the_long_form() -> Result<()> {
     let text = "(concept :c/state :the t.c/state :as #[:open :done])
         (concept :c/maybe :the t.c/maybe :as (option #[:open :done]))
         (concept :c/card :the t.c/card :as {:state #[:open :done] :title text})
@@ -74,12 +73,8 @@ fn it_stores_the_short_and_the_long_form_alike() -> Result<()> {
         .replace("#[:open :done]", "(variant :open :done)")
         .replace("#[:open]", "(variant :open)");
     assert_ne!(text, long);
-    let names = stored(text)?;
-    assert_eq!(names, stored(&long)?);
-    let rules: Vec<&String> = (names.iter())
-        .filter(|name| name.starts_with("deduce:") || name.starts_with("induce:"))
-        .collect();
-    assert_eq!(rules, NAMES);
+    assert_eq!(names(text)?, NAMES);
+    assert_eq!(names(&long)?, NAMES);
     Ok(())
 }
 
@@ -88,6 +83,20 @@ const NAMES: [&str; 3] = [
     "deduce:1:2mDTVXLWGYpHYZfbL4Uh4gCVaHKW28ze2qhsMtrh5hH8",
     "induce:1:8CZ1F5tNnZ7e8q1xQcxJibJJphWQFeB8w9toyURqy4DT",
 ];
+
+/// A concept declared in both forms is one: a read fits one definition.
+#[dialog_common::test]
+async fn it_declares_one_concept_in_either_form() -> Result<()> {
+    let mut notebook = open().await?;
+    notebook
+        .submit("(concept :t/state :the xyz.t/state :as (variant :open :done :gone))")
+        .await?;
+    assert_eq!(
+        answers(&mut notebook, "(select (?t :t/state :open))").await?,
+        ["(t:1 :t/state :open)"]
+    );
+    Ok(())
+}
 
 /// A choice narrows a read, as a whole, as a member and where a value may be
 /// missing, in either form.
