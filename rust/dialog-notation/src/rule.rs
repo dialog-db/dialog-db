@@ -303,10 +303,15 @@ fn applied(concluded: Vec<Concluded>, after: &[Placed<'_>]) -> Read {
 /// What is then said of the forms is said of the text again by what this gives.
 pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     let mut from = Vec::with_capacity(parsed.trees.len());
+    #[cfg(feature = "repository")]
+    let mut texts = BTreeMap::new();
     for tree in &mut parsed.trees {
         from.push(match placed(tree) {
             Ok(Some(rule)) => {
-                *tree = rule.form;
+                let mut form = rule.form;
+                std::mem::swap(tree, &mut form);
+                #[cfg(feature = "repository")]
+                texts.insert(from.len(), form);
                 rule.from
             }
             _ => Vec::new(),
@@ -317,7 +322,12 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     }
     let read = parsed.written.of_rules(&from);
     let written = std::mem::replace(&mut parsed.written, read);
-    Taken { from, written }
+    Taken {
+        from,
+        #[cfg(feature = "repository")]
+        texts,
+        written,
+    }
 }
 
 /// What [`take`] did to the forms of a text.
@@ -326,6 +336,9 @@ pub(crate) struct Taken {
     /// Of each form, where each part of it is now and was written: nothing for
     /// one that stands as it is. Empty where every form does.
     from: Vec<Vec<(Path, Path)>>,
+    /// Each form that was changed, as the text has it, by its place there.
+    #[cfg(feature = "repository")]
+    texts: BTreeMap<usize, Syntax>,
     /// What the text's own trees left out of it.
     written: Written,
 }
@@ -334,6 +347,12 @@ impl Taken {
     /// What the text's own trees left out of it, where a form was changed.
     pub(crate) fn written(self) -> Option<Written> {
         (!self.from.is_empty()).then_some(self.written)
+    }
+
+    /// The form at `at` of the text, where it was changed.
+    #[cfg(feature = "repository")]
+    pub(crate) fn text(&self, at: usize) -> Option<&Syntax> {
+        self.texts.get(&at)
     }
 
     /// The way in the text to the part that `path` is the way to in the forms.

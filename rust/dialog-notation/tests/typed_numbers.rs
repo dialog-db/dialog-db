@@ -26,7 +26,7 @@ const KINDS: [&str; 15] = [
     "keyword",
     "symbol",
     "bytes",
-    "[:lo :hi]",
+    "#[:lo :hi]",
     "any",
     "natural",
     "natural8",

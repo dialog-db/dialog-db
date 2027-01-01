@@ -1,33 +1,37 @@
-//! A rule's source map: its variables as its author wrote them.
+//! A rule's source map: how its author wrote it, where the stored rule does
+//! not say.
 //!
-//! A rule is stored in its canonical spelling (see
-//! [`canonical`](crate::rule::canonical)), which renames every variable
-//! but `this` to `~N`, so one rule written two ways is one entity. A
-//! refusal about a stored rule reads that body, and would say `?~1`
-//! where its author wrote `?layer`. The source map keeps the author's
-//! names beside the rule, and is read back only to say a stored name as
-//! it was written.
+//! A rule is stored in one spelling, whoever writes it: its variables are
+//! numbered and its parts sorted, so one rule written two ways is one
+//! entity. The map says what each variable was called and in which order the
+//! parts stood. It is read back to show a stored rule as it was written, and
+//! to say a refusal of it in its author's names.
 //!
-//! The map is no part of the rule's identity: it is one fact on the
-//! rule's own entity, beside its body, `dialog.source/names`
-//! ([`dialog_corpus::tree::SOURCE_STORAGE`]), whose value is bytes:
-//! dag-cbor, the encoding a rule's body is stored in, of a map whose
-//! `names` is a list of maps, each with the name as stored, `stored`,
-//! and as written, `written`. The attribute names no kind of entity, so
-//! a stored macro can keep its own map on its own entity under it.
+//! The map is no part of the rule's identity: it is one fact,
+//! `dialog.source/names` ([`dialog_corpus::tree::SOURCE_STORAGE`]), on an
+//! entity made of the rule's own ([`maps_at`]). A map beside its rule's body
+//! made every node of rules larger, and a save of many wait for more of them.
+//! The fact's value is bytes:
+//! dag-cbor of a map whose `names` is a map from each name as stored to the
+//! name as written, whose `order` says where each part stood
+//! ([`SourceMap::order`]), whose `blanks` says what the variables stored as
+//! none were called ([`SourceMap::blanks`]) and whose `ties` says which were
+//! tied by an `=` that the stored rule does not have ([`SourceMap::ties`]). The attribute names no kind of
+//! entity, so a stored macro can keep its own map on its own entity under it.
 //!
 //! So the rule's identity is what it was, and two documents writing one
-//! rule under different names write one rule holding two values of the
-//! attribute. A map carries the names refusals print, names only, for
-//! now: the layer variable of a deduction's head where it is no layer,
-//! which a placed refusal names ([`printed`]). Any other rule holds none. A commit refuses such
-//! a deduction, so no rule a commit installs stores a map: the commit and
-//! a query a rule is laid over read the map the rule brings with it, and
-//! a stored map is what a peer or another release wrote.
+//! rule under different names write one rule. Two replicas may each write a
+//! map of it, and then it holds both. Nothing that runs a rule reads one, and
+//! a rule without any is as good a rule.
 //!
-//! A name is a map of its own so that it can carry more later (a span in
-//! the text it was written in): a reader takes the keys it knows and
-//! passes over the rest. Maps carry names only for now.
+//! A commit takes a map beside the rule it is of alone. One a branch holds may
+//! still be what a peer or another release wrote, so a reader trusts nothing it
+//! says: it takes the keys it knows and passes over the rest, and a map
+//! of no names is one that says other things.
+//!
+//! Each is stored for every rule that has one, in every index, so a name is
+//! no more than its two spellings: about 9 bytes, where a map with a key for
+//! each took 25.
 //!
 //! The encoding is bytes, not a composite value: building a composite and
 //! its reference for every rule installed cost a rule install a third of
@@ -39,14 +43,14 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::rule::Writes;
 use crate::rule::canonical::Identity;
 use crate::term::Term;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use crate::corpus::{Entity, Value};
 use crate::definition::definition_of;
 use crate::rule::deductive::rename::{Rename, variables};
 use crate::rule::{DeductiveRule, InductiveRule};
-use crate::{Update, the};
+use crate::{Statement, Update, the};
 use dialog_corpus::Relation as CorpusRelation;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +58,24 @@ use serde::{Deserialize, Serialize};
 /// encoded as [`SourceMap::encode`] gives them.
 pub fn names_attr() -> CorpusRelation {
     the!("dialog.source/names").into()
+}
+
+/// The scheme of the entities source maps are kept on.
+const MAPS: &str = "source:";
+
+/// Where the source maps of `rule` are kept: `source:` and the rule's own
+/// entity. They lie apart from the rules, side by side, so that a save, which
+/// reads rules and no map, waits for none.
+pub fn maps_at(rule: &Entity) -> Entity {
+    // Every entity is a URI, and one behind a scheme is one too.
+    (format!("{MAPS}{rule}").parse()).unwrap_or_else(|_| rule.clone())
+}
+
+/// The rule whose maps are kept at `at` ([`maps_at`]): `None` where it is no
+/// such place, which only a peer writes a map to.
+pub fn mapped(at: &Entity) -> Option<Entity> {
+    let rule = at.as_str().strip_prefix(MAPS)?.parse().ok()?;
+    (maps_at(&rule) == *at).then_some(rule)
 }
 
 /// The `dialog.source/invalid` attribute: a source map a branch holds
@@ -77,15 +99,39 @@ pub struct Name {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceMap {
     /// Each name, sorted by its stored spelling, each stored name once.
+    /// None in a map read from a store that says other things alone.
     names: Vec<Name>,
+    /// The parts of the rule as they were written, each by where it stands
+    /// in the form the stored rule is shown as ([`SourceMap::order`]).
+    order: Vec<Vec<usize>>,
+    /// What the variables stored as none were called ([`SourceMap::blanks`]).
+    blanks: Vec<String>,
+    /// The variables that name what a part gives ([`SourceMap::ties`]).
+    ties: Vec<Tie>,
 }
+
+/// A variable that its author tied by an `=`, `(?n = (count ?item))`. The
+/// stored rule has what it is tied to in each place of the variable, and no
+/// such part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tie(
+    /// What the variable was called.
+    pub String,
+    /// Which part, however small, of the form without it the variable stands
+    /// for: the first that says so, counted from the form itself, each before
+    /// those inside it.
+    pub usize,
+    /// Which part of the rule the `=` was.
+    pub usize,
+);
 
 /// Why a source map is not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceMapError {
-    /// Its names do not decode: not a list of maps each holding a
-    /// stored and a written name as text, none at all (a rule with no
-    /// name to keep writes no map), or a stored name given twice.
+    /// It does not decode: it is no map, or its names are not a
+    /// map from a stored to a written name, both text, or one is empty. Made
+    /// here ([`SourceMap::new`]), it holds no name
+    /// (a rule with no name to keep writes no map).
     Undecodable {
         /// What did not decode.
         reason: String,
@@ -95,9 +141,9 @@ pub enum SourceMapError {
         /// The stored name the body does not hold.
         name: String,
     },
-    /// It sits on an entity that holds no rule body that reads: a map
-    /// left where a peer withdrew the body alone, or written beside no
-    /// rule.
+    /// It sits on the entity of a rule that holds no rule body that
+    /// reads: a map left where a peer withdrew the body alone, or written
+    /// beside no rule. A map on any other definition is not judged.
     Orphaned,
 }
 
@@ -147,16 +193,72 @@ impl SourceMap {
             return None;
         }
         names.sort();
-        Some(SourceMap { names })
+        Some(SourceMap {
+            names,
+            order: Vec::new(),
+            blanks: Vec::new(),
+            ties: Vec::new(),
+        })
+    }
+
+    /// This map, of a rule whose variables that are read nowhere were called
+    /// `blanks` ([`blanks`](Self::blanks)).
+    pub fn blank(mut self, blanks: Vec<String>) -> SourceMap {
+        self.blanks = blanks;
+        self
+    }
+
+    /// What each `_` was called, in the order they stand in the form this map
+    /// gives: a variable that is read nowhere is stored as `_`. The empty name
+    /// where the author wrote `_`. There may be fewer than the form has.
+    pub fn blanks(&self) -> &[String] {
+        &self.blanks
+    }
+
+    /// This map, of a rule in which `ties` were written ([`ties`](Self::ties)).
+    pub fn tied(mut self, ties: Vec<Tie>) -> SourceMap {
+        self.ties = ties;
+        self
+    }
+
+    /// The variables that were tied by an `=` the stored rule does not have, as
+    /// their parts stood. A map a peer wrote may name a part there is none of.
+    pub fn ties(&self) -> &[Tie] {
+        &self.ties
+    }
+
+    /// Whether the map says nothing of how the rule was written.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+            && self.order.is_empty()
+            && self.blanks.is_empty()
+            && self.ties.is_empty()
+    }
+
+    /// This map, of a rule whose parts were written in `order`
+    /// ([`order`](Self::order)).
+    pub fn ordered(mut self, order: Vec<Vec<usize>>) -> SourceMap {
+        self.order = order;
+        self
+    }
+
+    /// The parts of the rule in the order they were written, each the places
+    /// it has among the parts of the form the stored rule is shown as, one for
+    /// each fact it says. Empty where the map does not say. A map a peer wrote
+    /// may name a place there is none of, or one twice: a reader that finds
+    /// one leaves the order out. Whatever it says, the parts of a rule in
+    /// another order are the same rule.
+    pub fn order(&self) -> &[Vec<usize>] {
+        &self.order
     }
 
     /// Record this map of `subject` into `update` as the engine's own: its
-    /// one `dialog.source/names` fact, on `subject`, encoded by
-    /// [`encode`](Self::encode).
+    /// one `dialog.source/names` fact, where the maps of `subject` are
+    /// kept ([`maps_at`]), encoded by [`encode`](Self::encode).
     pub(crate) fn record(&self, subject: &Entity, update: &mut impl Update) {
         update.record(
             names_attr(),
-            subject.clone(),
+            maps_at(subject),
             self.encode(),
             dialog_corpus::Cardinality::Many,
         );
@@ -164,7 +266,7 @@ impl SourceMap {
 
     /// Withdraw this map of `subject` from `update` as the engine's own.
     pub(crate) fn unrecord(&self, subject: &Entity, update: &mut impl Update) {
-        update.unrecord(names_attr(), subject.clone(), self.encode());
+        update.unrecord(names_attr(), maps_at(subject), self.encode());
     }
 
     /// The names, sorted by their stored spelling.
@@ -182,13 +284,20 @@ impl SourceMap {
 
     /// The map of `names`, at least one, each stored name once.
     pub fn new(names: impl IntoIterator<Item = Name>) -> Result<SourceMap, SourceMapError> {
-        let mut names: Vec<Name> = names.into_iter().collect();
-        names.sort();
-        if names.is_empty() {
+        let map = SourceMap::named(names)?;
+        if map.names.is_empty() {
             return Err(SourceMapError::Undecodable {
                 reason: "no name".to_string(),
             });
         }
+        Ok(map)
+    }
+
+    /// The map of `names`, of which there may be none, each stored name once.
+    /// One of none says nothing until it is [`ordered`](Self::ordered).
+    pub fn named(names: impl IntoIterator<Item = Name>) -> Result<SourceMap, SourceMapError> {
+        let mut names: Vec<Name> = names.into_iter().collect();
+        names.sort();
         if names
             .iter()
             .any(|name| name.stored.is_empty() || name.written.is_empty())
@@ -205,25 +314,34 @@ impl SourceMap {
                 reason: "a stored name given twice".to_string(),
             });
         }
-        Ok(SourceMap { names })
+        Ok(SourceMap {
+            names,
+            order: Vec::new(),
+            blanks: Vec::new(),
+            ties: Vec::new(),
+        })
     }
 
     /// The names in their stored form: dag-cbor, the encoding a rule's
-    /// body is stored in, of a map holding `names`, a list of maps, each
-    /// with the name as stored under `stored` and as written under
-    /// `written`, both text.
+    /// body is stored in, of a map holding `names`, a map from each
+    /// name as stored to it as written, both text.
     fn bytes(&self) -> Vec<u8> {
         let encoded = Encoded {
             names: self
                 .names
                 .iter()
-                .map(|name| EncodedName {
-                    stored: &name.stored,
-                    written: &name.written,
+                .map(|name| (name.stored.as_str(), name.written.as_str()))
+                .collect(),
+            order: (self.order.iter())
+                .map(|places| match places[..] {
+                    [place] => Part::One(place),
+                    _ => Part::Each(places.clone()),
                 })
                 .collect(),
+            blanks: &self.blanks,
+            ties: &self.ties,
         };
-        serde_ipld_dagcbor::to_vec(&encoded).expect("a list of names encodes")
+        serde_ipld_dagcbor::to_vec(&encoded).expect("a map of names encodes")
     }
 
     /// The names as the value `dialog.source/names` holds: their stored
@@ -235,7 +353,8 @@ impl SourceMap {
     /// The map `value` holds, as [`encode`](Self::encode) gives it. A key
     /// this release does not know, of the map or of a name, is passed
     /// over, so a later release may add one (a span) without this one
-    /// refusing the map.
+    /// refusing the map. For the same reason a map with no names is one of
+    /// none.
     pub fn decode(value: &Value) -> Result<SourceMap, SourceMapError> {
         let Value::Bytes(bytes) = value else {
             return Err(SourceMapError::Undecodable {
@@ -246,10 +365,15 @@ impl SourceMap {
             serde_ipld_dagcbor::from_slice(bytes).map_err(|error| SourceMapError::Undecodable {
                 reason: error.to_string(),
             })?;
-        SourceMap::new(decoded.names.into_iter().map(|name| Name {
-            stored: name.stored,
-            written: name.written,
-        }))
+        let map = SourceMap::named(
+            (decoded.names.into_iter()).map(|(stored, written)| Name { stored, written }),
+        )?;
+        let order = decoded.order.into_iter().map(|part| match part {
+            Part::One(place) => vec![place],
+            Part::Each(places) => places,
+        });
+        let map = map.ordered(order.collect()).blank(decoded.blanks);
+        Ok(map.tied(decoded.ties))
     }
 
     /// Whether every stored name the map holds is a variable of
@@ -269,31 +393,60 @@ impl SourceMap {
     }
 }
 
+/// A source map to store of a rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mapped {
+    /// The rule.
+    pub rule: Entity,
+    /// How it was written.
+    pub map: SourceMap,
+}
+
+impl Statement for Mapped {
+    fn assert(self, update: &mut impl Update) {
+        self.map.record(&self.rule, update);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        self.map.unrecord(&self.rule, update);
+    }
+}
+
 /// The names as they are encoded.
 #[derive(Serialize)]
 struct Encoded<'a> {
-    names: Vec<EncodedName<'a>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    names: BTreeMap<&'a str, &'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    order: Vec<Part>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    blanks: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    ties: &'a [Tie],
 }
 
-/// A name as it is encoded.
-#[derive(Serialize)]
-struct EncodedName<'a> {
-    stored: &'a str,
-    written: &'a str,
+/// Where a part as written stands in the form the stored rule is shown as.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Part {
+    /// The one place of a part that says one fact, as most do.
+    One(usize),
+    /// The place of each fact the part says.
+    Each(Vec<usize>),
 }
 
 /// The names as they are read: keys this release does not know are
 /// passed over.
 #[derive(Deserialize)]
 struct Decoded {
-    names: Vec<DecodedName>,
-}
-
-/// A name as it is read.
-#[derive(Deserialize)]
-struct DecodedName {
-    stored: String,
-    written: String,
+    #[serde(default)]
+    names: BTreeMap<String, String>,
+    #[serde(default)]
+    order: Vec<Part>,
+    #[serde(default)]
+    blanks: Vec<String>,
+    #[serde(default)]
+    ties: Vec<Tie>,
 }
 
 /// The variables, as written, a source map of a deduction holds: those
@@ -361,13 +514,13 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{SourceMap, SourceMapError, body_variables};
+    use super::{SourceMap, SourceMapError, Tie, body_variables};
     use crate::Statement as _;
     use crate::TypeError;
     use crate::corpus::Value;
     use crate::rule::deductive::rename::Rename;
     use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn map() -> SourceMap {
         let labels: Rename = [
@@ -392,38 +545,62 @@ mod tests {
         assert_eq!(map.written("~0"), Some("text"));
         assert_eq!(map.written("this"), None);
         assert_eq!(map.written("~2"), None);
-        assert_eq!(SourceMap::decode(&map.encode()), Ok(map));
+        assert_eq!(SourceMap::decode(&map.encode()), Ok(map.clone()));
+
+        let whole = map
+            .ordered(vec![vec![2], vec![0, 1], vec![], vec![3]])
+            .blank(vec![String::new(), "words".into()])
+            .tied(vec![Tie("n".into(), 4, 2)]);
+        assert_eq!(SourceMap::decode(&whole.encode()), Ok(whole));
+        let bare = SourceMap::named([])
+            .expect("no name")
+            .ordered(vec![vec![1], vec![0]]);
+        assert_eq!(
+            bare.encode(),
+            Value::Bytes(b"\xa1\x65order\x82\x01\x00".to_vec())
+        );
+        assert_eq!(SourceMap::decode(&bare.encode()), Ok(bare));
     }
 
-    /// A name carrying a key this release does not know (a later span)
-    /// is read for the keys it does.
+    /// A map with a key this release does not know (where each name stood in
+    /// the text) is read for the keys it does.
     #[dialog_common::test]
     fn it_passes_over_a_key_it_does_not_know() {
         #[derive(serde::Serialize)]
         struct Later {
-            names: Vec<LaterName>,
-            version: u8,
-        }
-        #[derive(serde::Serialize)]
-        struct LaterName {
-            stored: &'static str,
-            written: &'static str,
-            span: (u32, u32),
+            names: BTreeMap<&'static str, &'static str>,
+            spans: Vec<(u32, u32)>,
         }
         let bytes = serde_ipld_dagcbor::to_vec(&Later {
-            names: vec![LaterName {
-                stored: "~1",
-                written: "layer",
-                span: (4, 10),
-            }],
-            version: 2,
+            names: [("~1", "layer")].into(),
+            spans: vec![(4, 10)],
         })
         .expect("it encodes");
         let map = SourceMap::decode(&Value::Bytes(bytes)).expect("the map reads");
         assert_eq!(map.written("~1"), Some("layer"));
     }
 
-    /// What is not a list of names, or a list of none, is refused, with
+    /// A map that says other things and no names, as a later release may
+    /// write one, reads as a map of no name. None is made here.
+    #[dialog_common::test]
+    fn it_reads_a_map_of_no_name() {
+        #[derive(serde::Serialize)]
+        struct Later {
+            order: Vec<u8>,
+        }
+        let later = serde_ipld_dagcbor::to_vec(&Later { order: vec![1, 0] }).expect("it encodes");
+        for bytes in [later, b"\xa1\x65names\xa0".to_vec(), b"\xa0".to_vec()] {
+            let map = SourceMap::decode(&Value::Bytes(bytes)).expect("the map reads");
+            assert_eq!(map.names(), []);
+            assert_eq!(map.check(&BTreeSet::new()), Ok(()));
+        }
+        assert!(matches!(
+            SourceMap::new([]),
+            Err(SourceMapError::Undecodable { .. })
+        ));
+    }
+
+    /// What is no map, or whose names are no map of names, is refused, with
     /// why.
     #[dialog_common::test]
     fn it_refuses_what_is_no_map() {
@@ -431,7 +608,7 @@ mod tests {
             Value::String("layer".into()),
             Value::Bytes(vec![0xff, 0x00]),
             Value::Bytes(serde_ipld_dagcbor::to_vec(&vec!["~1"]).expect("it encodes")),
-            Value::Bytes(b"\xa1\x65names\x80".to_vec()),
+            Value::Bytes(b"\xa1\x65names\x01".to_vec()),
         ] {
             assert!(matches!(
                 SourceMap::decode(&value),

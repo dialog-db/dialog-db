@@ -136,6 +136,10 @@ pub const DEDUCED: &str = "deduced";
 /// The set of the distinct values a deduction folds a write's value to.
 pub const DISTINCT: &str = "distinct";
 
+/// The type of a value that is one of several, `(variant :open :done)`, which
+/// is written `#[:open :done]`.
+pub const VARIANT: &str = "variant";
+
 /// The folds a term may be: `(count ?t)`. Each makes one value of the
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
@@ -359,6 +363,9 @@ pub(crate) const TYPED: &str = "[typed]";
 
 /// The refusal for a call left in a value after expansion.
 pub(crate) fn not_a_term(node: &Syntax) -> Error {
+    if node.applies() == Some(VARIANT) {
+        return Error::ChoiceForValue(node.to_string());
+    }
     Error::Refused(format!(
         "{node} is not a term: it applies no formula, and parentheses are not data \
          without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
@@ -657,13 +664,13 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             node = inner;
             continue;
         }
-        if let (Some(ONLY), [inner], Some(said @ (Syntax::Tuple(_) | Syntax::Map(_))), 1) = (
+        if let (Some(ONLY), [inner], Some(said), 1) = (
             operator.as_label(),
             operand.items.as_slice(),
             operand.terms.get("cases"),
             operand.terms.len(),
         ) {
-            wrapped.only = Some(Type::read(said)?);
+            wrapped.only = Some(Type::of_cell(said)?);
             node = inner;
             continue;
         }

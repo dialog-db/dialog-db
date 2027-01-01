@@ -14,7 +14,7 @@ use session::Notebook;
 const CLAIMS: &str = "(concept :m/a :the xyz.m/a :as any)
     (concept :m/b :the xyz.m/b :as any)
     (concept :m/one :the xyz.m/one :as any)
-    (concept :m/s :the xyz.m/s :as [:a :b])
+    (concept :m/s :the xyz.m/s :as #[:a :b])
     (concept :m/r :the xyz.m/r :as {:v any})
     (concept :m/e :the xyz.m.e :as {keyword any})";
 
@@ -32,17 +32,17 @@ const TYPED: [(&str, &[&str]); 16] = [
     ("(?x :m/a* (integer _))", &["t:1", "t:2"]),
     ("(?x :m/a* (any _))", &["t:1", "t:2"]),
     ("(?x :m/a* (boolean _))", &[]),
-    ("(?x :m/a* ([:a] _))", &["t:1"]),
-    ("(?x :m/a* ([:b] _))", &[]),
+    ("(?x :m/a* (#[:a] _))", &["t:1"]),
+    ("(?x :m/a* (#[:b] _))", &[]),
     ("(?x :m/one (text _))", &["t:1"]),
-    ("(?x :m/s ([:a] _))", &["t:1"]),
+    ("(?x :m/s (#[:a] _))", &["t:1"]),
     ("(?x :m/r* {:v (text _)})", &["t:1"]),
     ("(?x :m/e* {:k (text _)})", &["t:1"]),
     ("(?x :m/e* {_ (text _)})", &["t:1"]),
     ("(?x :m/e* {?k (integer _)})", &["t:2"]),
     ("(?x :m/a* (text _) :m/one (text _))", &["t:1"]),
     ("(?x :m/a* (integer _) :m/e* {:k (integer _)})", &["t:2"]),
-    ("(?x :m/a* (integer _) :m/one ([:a] _))", &[]),
+    ("(?x :m/a* (integer _) :m/one (#[:a] _))", &[]),
 ];
 
 async fn notebook() -> Result<Notebook> {
@@ -106,12 +106,12 @@ async fn it_reads_a_listing_in_any_relation_of_a_fact() -> Result<()> {
     for held in ["_", "?w"] {
         for (fact, swapped) in [
             (
-                format!("(?x :m/s ([:a] {held}) :m/b* ?v)"),
-                format!("(?x :m/b* ?v :m/s ([:a] {held}))"),
+                format!("(?x :m/s (#[:a] {held}) :m/b* ?v)"),
+                format!("(?x :m/b* ?v :m/s (#[:a] {held}))"),
             ),
             (
-                format!("(?x :m/s (option ([:a] {held})) :m/b* ?v)"),
-                format!("(?x :m/b* ?v :m/s (option ([:a] {held})))"),
+                format!("(?x :m/s (option (#[:a] {held})) :m/b* ?v)"),
+                format!("(?x :m/b* ?v :m/s (option (#[:a] {held})))"),
             ),
         ] {
             let first = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {fact})")).await?;
@@ -194,7 +194,7 @@ async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
     );
     for (relation, value, written) in [
         (":m/t", "(integer _)", "(integer _)"),
-        (":m/t", "([:a] _)", "([:a] _)"),
+        (":m/t", "(#[:a] _)", "(#[:a] _)"),
         (":m/t", "(option (integer _))", "(integer _)"),
         (":m/u", "{:u (integer _)}", "(integer _)"),
         (":m/k*", "{\"p\" (integer _)}", "(integer _)"),
@@ -270,7 +270,7 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                 format!("(?x :m/b* ?v {read})"),
                 format!("(?x {read} :m/b* ?v)"),
                 format!("(?x :m/b* (integer _) {read})"),
-                format!("(?x {read} :m/s ([:a] _))"),
+                format!("(?x {read} :m/s (#[:a] _))"),
             ] {
                 for select in [
                     format!("(select {fact})"),

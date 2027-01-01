@@ -1823,14 +1823,14 @@ pub fn is_rule_storage(the: &str) -> bool {
 }
 
 /// The attribute a source map is stored as: `dialog.source/names`, on
-/// the entity the map describes (a rule's today), each value a map of
-/// the names it holds, as stored and as written. It is no part of the
-/// entity's identity: the engine writes it beside a rule's body through
-/// the rule's statement ([`Update::record`](crate::Update::record)), and
-/// reads it only to say a stored name as its author wrote it. No
+/// an entity made of the one the map describes (`source:rule:…` of a rule,
+/// `source:` and its own entity), each value a map of
+/// how that was written: the names of its variables, and where its parts
+/// stood. It is no part of the entity's identity: the engine writes it with
+/// a rule's body as its own ([`Update::record`](crate::Update::record)), and
+/// reads it only to show the rule as its author wrote it. No
 /// application writes one ([`is_reserved`]), and a local commit that
-/// asserts one is refused: what holds one is a query's overlay, where a
-/// rule is laid, or a peer's data.
+/// asserts one beside no rule it describes is refused.
 pub const SOURCE_STORAGE: [&str; 1] = ["dialog.source/names"];
 
 /// Whether `the` is one of the attributes a source map is stored as
@@ -1842,10 +1842,11 @@ pub fn is_source_storage(the: &str) -> bool {
 /// The names under `dialog.` outside rule storage that the engine writes
 /// as its own through a statement ([`Update::record`](crate::Update::record)):
 /// a command's marker, a rule's set-aside report, a command's lifecycle
-/// rows, a provider's rows and a layer's declaration. A durable layer's
+/// rows, a provider's rows, a layer's declaration and what a migration says of
+/// itself. A durable layer's
 /// pointer is none of them: the stack writes it through its machinery
 /// stream alone, and no statement marks it.
-const ENGINE_WRITTEN: [&str; 9] = [
+const ENGINE_WRITTEN: [&str; 10] = [
     "dialog.concept/transient",
     "dialog.rule/set-aside",
     "dialog.command/invoked",
@@ -1855,7 +1856,12 @@ const ENGINE_WRITTEN: [&str; 9] = [
     "dialog.command/progress",
     "dialog.provider/command",
     "dialog.layer/type",
+    WRITTEN_AGAIN,
 ];
+
+/// The attribute a commit of a migration says by that it wrote values again
+/// that stood already, so that a later one does not take them for a person's.
+pub const WRITTEN_AGAIN: &str = "dialog.migration/written-again";
 
 /// The attributes an attribute's declaration is stored as, on the
 /// attribute's entity (`the:<reference>`): its identifier (the relation,

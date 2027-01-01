@@ -415,12 +415,15 @@ fn nine(at: usize) -> usize {
     1 + (at % 9) * 333
 }
 
-/// What one query for each entity, sixteen at a time, waited for before
-/// several were asked for together. A query for several that waits for the
-/// network asks for some of their blocks one after the other, so it is asked
-/// of what the replica holds alone.
-#[dialog_common::test]
-async fn it_waits_no_longer_for_many_than_a_query_for_each_did() -> Result<()> {
+/// Counts `reads` against what one query for each entity, sixteen at a time,
+/// waited for before several were asked for together: for each change, the most
+/// waves and blocks. A query for several that waits for the network asks for
+/// some of their blocks one after the other, so it is asked of what the replica
+/// holds alone.
+///
+/// One test for each kind of read: the four together came near the three
+/// minutes a browser test may take.
+async fn waits_no_longer(reads: Reads, before: [(usize, usize); 6]) -> Result<()> {
     type To = fn(usize) -> usize;
     let changes: [(usize, To); 6] = [
         (1, apart),
@@ -430,38 +433,42 @@ async fn it_waits_no_longer_for_many_than_a_query_for_each_did() -> Result<()> {
         (150, nine),
         (500, apart),
     ];
-    let before = [
-        (
-            Reads::Joined,
-            [(2, 2), (2, 11), (2, 7), (3, 14), (2, 7), (7, 18)],
-        ),
-        (
-            Reads::Derived,
-            [(2, 2), (2, 11), (2, 7), (3, 14), (2, 7), (7, 18)],
-        ),
-        (
-            Reads::Maybe,
-            [(1, 1), (1, 10), (1, 6), (2, 13), (1, 6), (6, 17)],
-        ),
-        (
-            Reads::Unless,
-            [(2, 2), (2, 2), (2, 2), (2, 6), (2, 6), (2, 4)],
-        ),
-    ];
     let mut wrong = Vec::new();
-    for (reads, before) in before {
-        for order in Order::ALL {
-            for ((given, to), (most, blocks)) in changes.into_iter().zip(before) {
-                let (waves, fetched) = waits(reads, given, to, order).await?;
-                if waves > most || fetched > blocks {
-                    wrong.push(format!(
-                        "{reads:?}, {given} given, {order:?}: {waves} waves for \
-                         {fetched} blocks, not {most} for {blocks}"
-                    ));
-                }
+    for order in Order::ALL {
+        for ((given, to), (most, blocks)) in changes.into_iter().zip(before) {
+            let (waves, fetched) = waits(reads, given, to, order).await?;
+            if waves > most || fetched > blocks {
+                wrong.push(format!(
+                    "{reads:?}, {given} given, {order:?}: {waves} waves for \
+                     {fetched} blocks, not {most} for {blocks}"
+                ));
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
+}
+
+#[dialog_common::test]
+async fn it_waits_no_longer_for_many_through_a_join() -> Result<()> {
+    let before = [(2, 2), (2, 11), (2, 7), (3, 14), (2, 7), (7, 18)];
+    waits_no_longer(Reads::Joined, before).await
+}
+
+#[dialog_common::test]
+async fn it_waits_no_longer_for_many_through_a_derived_relation() -> Result<()> {
+    let before = [(2, 2), (2, 11), (2, 7), (3, 14), (2, 7), (7, 18)];
+    waits_no_longer(Reads::Derived, before).await
+}
+
+#[dialog_common::test]
+async fn it_waits_no_longer_for_many_through_an_optional_field() -> Result<()> {
+    let before = [(1, 1), (1, 10), (1, 6), (2, 13), (1, 6), (6, 17)];
+    waits_no_longer(Reads::Maybe, before).await
+}
+
+#[dialog_common::test]
+async fn it_waits_no_longer_for_many_through_an_unless() -> Result<()> {
+    let before = [(2, 2), (2, 2), (2, 2), (2, 6), (2, 6), (2, 4)];
+    waits_no_longer(Reads::Unless, before).await
 }

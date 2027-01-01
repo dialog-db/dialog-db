@@ -5,13 +5,16 @@
 //! (the maintainer, 2026-12-02).
 //!
 //! Only a positive `=` among the definition's own premises ties, each
-//! side a variable or a constant. A formula computes and a comparison
+//! side a variable or a constant, a symbol `'foo/bar` among them. A formula computes and a comparison
 //! compares, so neither ties; an equality under `unless` is a test of a
 //! row, not a binding of it; and a variable only an optional field binds
 //! is never tied, so an equality does not make it required.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
+
+mod made;
 
 use crate::Error;
 use crate::phase::place::Places;
@@ -149,7 +152,7 @@ pub(crate) fn closed(
 }
 
 /// A select's head and premises closed over its equalities as a deduce
-/// is ([`closed_deduce`]) where a read, the select's own fact among them,
+/// is ([`closed_definition`]) where a read, the select's own fact among them,
 /// reads a variable tied to a number: its class stays one variable and
 /// keeps the `=` tying it, which compares the number by its value,
 /// so `(?p :a/f ?x) (?x = 3)` answers the stored `3.0` and not `3.5`,
@@ -173,8 +176,6 @@ pub(crate) type Closed = (Syntax, Vec<(usize, Syntax)>);
 /// Which ties to a number [`closed_keeping`] keeps as an `=`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
-    /// Every tie to a number, as a deduce keeps them (#1114).
-    Numbers,
     /// A tie to a number of a variable some read reads, as a select keeps
     /// them: a variable tied only into a comparison takes the number, so
     /// a comparison with a float read compares the float nearest it.
@@ -239,6 +240,13 @@ fn closed_keeping(
     let mut rows = Vec::new();
     repeated(head, &mut rows);
     let gathers = !folded.is_empty() || !rows.is_empty();
+    let mut formed = Vec::new();
+    for part in iter::once(head).chain(body) {
+        in_forms(part, &mut formed);
+    }
+    let mut fallbacks = Vec::new();
+    body.iter()
+        .for_each(|premise| fallback(premise, &mut fallbacks));
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -273,6 +281,11 @@ fn closed_keeping(
         .collect();
     let held = (rows.into_iter()).filter(|row| row.iter().all(|name| fixed.contains(name)));
     folded.extend(held.flatten());
+    let fixed_to: BTreeMap<String, Syntax> = tied
+        .iter()
+        .filter_map(|(root, members)| Some((classes.constant(root)?, members)))
+        .flat_map(|(constant, members)| members.iter().map(|name| (name.clone(), constant.clone())))
+        .collect();
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     // The variable each stands for in a premise that keeps it where the
@@ -289,13 +302,29 @@ fn closed_keeping(
         let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
         // A number is kept only for a class some read reads: written into
         // a comparison or formula it is compared as written.
-        let read =
-            keep == Keep::Numbers || members.iter().any(|member| read_by_a_read.contains(member));
+        let read = members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name))
             || folded.iter().any(|name| members.contains(name));
-        let constant = classes
-            .constant(&root)
-            .filter(|constant| !typed && !(read && number(constant)));
+        let in_form = |constant: &Syntax| {
+            named_symbol(constant).is_some() && members.iter().any(|name| formed.contains(name))
+        };
+        // The engine wants what a `coalesce` gives to be of its fallback's
+        // very type, `0` and no `3.0`, where an `=` compares the two.
+        let unlike_its_fallback = |constant: &Syntax| {
+            fallbacks.iter().any(|(given, fallback)| {
+                let fallback = match fallback {
+                    Syntax::Variable(name) => fixed_to.get(name).unwrap_or(fallback),
+                    fallback => fallback,
+                };
+                members.contains(given) && is_constant(fallback) && !of_one_type(fallback, constant)
+            })
+        };
+        let constant = classes.constant(&root).filter(|constant| {
+            !typed
+                && !(read && number(constant))
+                && !in_form(constant)
+                && !unlike_its_fallback(constant)
+        });
         let typed_within = within
             .iter()
             .flatten()
@@ -305,7 +334,7 @@ fn closed_keeping(
             for (at, premise) in body.iter().enumerate() {
                 if consumed[at]
                     && equated(premise).is_some_and(|(this, is)| {
-                        [this, is].iter().any(|side| matches!(side, Syntax::Constant(_)))
+                        [this, is].iter().any(|side| is_constant(side))
                             && [this, is].iter().any(|side| {
                                 matches!(side, Syntax::Variable(name) if members.contains(name))
                             })
@@ -391,7 +420,7 @@ fn closed_keeping(
                 .collect();
             let premise = put(premise, &becomes, premise.applies() != Some("unless"));
             let premise = match equated(&premise) {
-                Some((constant @ Syntax::Constant(_), variable)) if turned.contains(&at) => {
+                Some((constant, variable)) if is_constant(constant) && turned.contains(&at) => {
                     equality(variable, constant)
                 }
                 _ => premise,
@@ -418,7 +447,7 @@ fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
             }
             if there
                 && let Some(Syntax::Variable(name)) = crate::phase::option(tree)
-                && let Some(constant @ Syntax::Constant(_)) = given.get(name)
+                && let Some(constant) = given.get(name).filter(|given| is_constant(given))
             {
                 return constant.clone();
             }
@@ -553,8 +582,8 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
         }
         match (this, is) {
             (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b),
-            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is),
-            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this),
+            (Syntax::Variable(a), constant) if is_constant(constant) => classes.fix(a, constant),
+            (constant, Syntax::Variable(b)) if is_constant(constant) => classes.fix(b, constant),
             _ => continue,
         }
         consumed[at] = true;
@@ -567,7 +596,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
 /// the list or record: an `=` with it on either side, `(?h = [:h1 ?t])`,
 /// `([:h1 ?t] = ?h)` or `(?h = {:a ?t})`.
 fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
-    let composite = crate::phase::is_composite;
+    let composite = |tree| crate::phase::is_composite(tree) && !is_constant(tree);
     if let Some((Syntax::Variable(bound), "=", list)) = crate::phase::formula_parts(premise)
         && composite(list)
     {
@@ -670,8 +699,9 @@ fn held_by_itself(
         let fixing = asked.iter().map(|(other, _)| *other).find(|other| {
             matches!(equated(other), Some((this, is))
                 if matches!((this, is),
-                    (Syntax::Variable(name), Syntax::Constant(_))
-                    | (Syntax::Constant(_), Syntax::Variable(name)) if same(name.as_str(), bound)))
+                    (Syntax::Variable(name), constant)
+                    | (constant, Syntax::Variable(name))
+                        if is_constant(constant) && same(name.as_str(), bound)))
         });
         if let Some(other) = clashes.or(fixing) {
             let error =
@@ -813,6 +843,7 @@ fn kind_of_type(word: &str) -> Option<&'static str> {
         "boolean" => Some("a boolean"),
         "entity" => Some("an entity"),
         "keyword" => Some("a keyword"),
+        "symbol" => Some("a symbol"),
         _ => None,
     }
 }
@@ -829,12 +860,12 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
             dialog_corpus::Value::Entity(_) => Some("an entity"),
             _ => None,
         },
-        _ => None,
+        symbol => named_symbol(symbol).map(|_| "a symbol"),
     }
 }
 
 /// Refuses a constant a class of `tied` is tied to where a type `body`
-/// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
+/// writes on a variable of the class, `(text ?v)` or `(#[:done :todo] ?v)`,
 /// does not hold it. One written within `unless` is not asked here: the
 /// premise finds nothing there, and it is refused as an `unless` that leaves
 /// nothing out (`super::resolve::tied_to_what_no_unless_holds`). Each is
@@ -931,7 +962,7 @@ fn types_asserted(body: &[Syntax]) -> Vec<(String, &Syntax)> {
 }
 
 /// Into `found`, each variable `tree` types, `(text ?v)`, `(any ?v)` or
-/// `([:done :todo] ?v)`, with the type as it is written. After a backtick or
+/// `(#[:done :todo] ?v)`, with the type as it is written. After a backtick or
 /// a `'` such a form is syntax, and types nothing.
 fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
     match tree {
@@ -1040,8 +1071,68 @@ pub(crate) fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let Some((this, "=", is)) = crate::phase::formula_parts(premise) else {
         return None;
     };
-    let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
+    let simple = |side: &Syntax| matches!(side, Syntax::Variable(_)) || is_constant(side);
     (simple(this) && simple(is)).then_some((this, is))
+}
+
+/// Whether `side` of an equality is one value, whatever else holds: a constant
+/// or a symbol, `'foo/bar`.
+fn is_constant(side: &Syntax) -> bool {
+    matches!(side, Syntax::Constant(_)) || named_symbol(side).is_some()
+}
+
+/// The name of the symbol `tree` is, `'foo/bar` or `` `foo/bar ``. One that
+/// spells a variable, `'?x`, or a blank has none.
+fn named_symbol(tree: &Syntax) -> Option<&Syntax> {
+    [QUOTE, QUASIQUOTE]
+        .into_iter()
+        .find_map(|quote| crate::phase::wrapped(tree, quote))
+        .filter(|held| matches!(held, Syntax::Reference(_)))
+}
+
+/// Into `found`, the variable each `coalesce` in `premise` gives, with its
+/// fallback.
+fn fallback(premise: &Syntax, found: &mut Vec<(String, Syntax)>) {
+    if let Some((Syntax::Map(given), "coalesce", Syntax::Variable(name))) =
+        crate::phase::formula_parts(premise)
+    {
+        let fallback = given
+            .iter()
+            .find(|(key, _)| crate::phase::member(key) == Some("fallback"));
+        found.extend(fallback.map(|(_, fallback)| (name.clone(), fallback.clone())));
+    } else if premise.applies() == Some("unless")
+        && let Some(operand) = premise.operand()
+    {
+        operand.items.iter().for_each(|part| fallback(part, found));
+    }
+}
+
+/// Whether two constants are of one type, of which `0` and `3.0` are two.
+fn of_one_type(one: &Syntax, other: &Syntax) -> bool {
+    match (one, other) {
+        (Syntax::Constant(one), Syntax::Constant(other)) => one.data_type() == other.data_type(),
+        (one, other) => named_symbol(one).is_some() && named_symbol(other).is_some(),
+    }
+}
+
+/// Into `found`, the variables `tree` names after a backtick. A symbol there
+/// is written with no quote, and one such as `option` says something else
+/// there.
+fn in_forms(tree: &Syntax, found: &mut Vec<String>) {
+    match tree {
+        Syntax::Application(..) if tree.applies() == Some(QUASIQUOTE) => tree.variables(found),
+        Syntax::Application(operator, operand) => {
+            in_forms(operator, found);
+            operand.items.iter().for_each(|part| in_forms(part, found));
+            (operand.terms.values()).for_each(|part| in_forms(part, found));
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+            in_forms(key, found);
+            in_forms(value, found);
+        }),
+        Syntax::Tuple(items) => items.iter().for_each(|item| in_forms(item, found)),
+        _ => {}
+    }
 }
 
 /// `(this = is)`, as [`equated`] reads it.
@@ -1179,7 +1270,9 @@ impl Classes {
 /// without a point where there is one, so the closed definition is one
 /// whichever order the two are written in.
 fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
-    if held == other {
+    // A symbol is one whichever mark is before its name.
+    let one_symbol = || named_symbol(held).is_some() && named_symbol(held) == named_symbol(other);
+    if held == other || one_symbol() {
         return Some(held.clone());
     }
     let (Syntax::Constant(x), Syntax::Constant(y)) = (held, other) else {
@@ -1224,26 +1317,18 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
 /// refused for a type that holds no such number (#1592). A variable only an
 /// optional field binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
-    closed_definition_keeping(definition, Keep::BodyNumbers)
-}
-
-/// A `(deduce head …)` closed over its body's equalities as a rule is,
-/// except that a variable tied to a number is kept and compared with it
-/// by `=` ([`closed_keeping`]): a deduce compared it so before it was
-/// closed, and a number written into a read of a claim of another number
-/// type would match through its own lens (#1145).
-pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
-    closed_definition_keeping(definition, Keep::Numbers)
-}
-
-fn closed_definition_keeping(definition: &Syntax, keep: Keep) -> Result<Syntax, Vec<Error>> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
     let Some((head, body)) = operand.items.split_first() else {
         return Ok(definition.clone());
     };
-    let (head, body) = closed_keeping(head, body, &untied(body), keep)?;
+    let (head, body) = made::placed(closed_keeping(
+        head,
+        body,
+        &untied(body),
+        Keep::BodyNumbers,
+    )?);
     let mut items = vec![head];
     items.extend(body.into_iter().map(|(_, premise)| premise));
     Ok(Syntax::Application(
@@ -1257,7 +1342,7 @@ fn closed_definition_keeping(definition: &Syntax, keep: Keep) -> Result<Syntax, 
 
 /// `(deduce {:when #{…} :assert #{…}})` or an `induce` of that shape,
 /// closed over the equalities among the members of its `:when` as
-/// [`closed_deduce`] closes one with its premises in a row: a rule is
+/// [`closed_definition`] closes one with its premises in a row: a rule is
 /// one rule in either shape (#1541). What is not its `:when`, what it
 /// writes and its attributes, is its head. The map is its first part, or,
 /// as the reader gives it, its named parts. A form with no such map, or
@@ -1368,9 +1453,14 @@ pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
     ))
 }
 
-/// `head` and `body` closed as a `deduce`'s are: a tie to a number stays.
+/// `head` and `body` closed as those of a [`closed_definition`] are.
 fn closed_deduction(head: &Syntax, body: &[Syntax]) -> Result<(Syntax, Vec<Syntax>), Vec<Error>> {
-    let (head, body) = closed_keeping(head, body, &untied(body), Keep::Numbers)?;
+    let (head, body) = made::placed(closed_keeping(
+        head,
+        body,
+        &untied(body),
+        Keep::BodyNumbers,
+    )?);
     Ok((head, body.into_iter().map(|(_, premise)| premise).collect()))
 }
 

@@ -340,6 +340,12 @@ Why: no value that a peer writes may stop a replica.
 
 #### Compatibility and migration
 
+- **A symbol, a number, or a list or a record that is concluded, tied by `=`**
+  (#2796). Nothing is rewritten. A stored rule that holds the `=` keeps its name and answers as before. Written again, the rule is
+  stored under the name of the one with the constant in its place, beside the
+  old one, and both answer alike: uninstall the old one if it is in the way.
+  Only a build of 0.6 before its first tag stored such a rule. An older build
+  reads what this one writes.
 - Nothing is rewritten, and there is nothing to run. A key with no type, or
   one that may be a text, compiles to the same bytes as before.
 
@@ -510,6 +516,110 @@ no more than it did before.
 
 Why: a commit that was reported as written and pushed must not go away because of
 what somebody else says.
+
+### A change made after a migration is read over an older value that another device migrates
+
+[#2826](https://github.com/dialog-db/dialog-db/pull/2826), from [#2797](https://github.com/dialog-db/dialog-db/pull/2797), for [#2767](https://github.com/dialog-db/dialog-db/issues/2767).
+
+A migration writes some values again, and they are then newer than what a device
+changed that had migrated earlier. When the two synced, the older value was read,
+and stayed. The pull of the device that migrated earlier now compares what each
+stands for, and writes the later one again on top of the merge.
+
+What this changes for you:
+
+- Two devices were away. One migrated and then changed a value, or what a rule
+  reads that concludes it. The other had an older value that it had not sent, and
+  migrated later. Both now read the change.
+- Such a pull makes one commit more, on top of the merge. A second sync writes
+  nothing.
+- Such a pull may wait for the remote longer: 4 times instead of 2 in a space
+  with 300 such values, and up to 5 or 6 in place of 3 in one with 1,000. That is
+  where the other device also changed many things and this one had changed
+  something that a rule reads, or a reference, and had not sent it. Any other pull
+  waits as often as before.
+- This holds where devices migrate with `migrate().sync(..)`, or push what
+  `migration().to_push()` began. A move by `migrate().alone()` is not recognized,
+  and can still undo such a change where other devices share the branch.
+- A value that a rule concludes only by a rule that came with the same pull is not
+  compared.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and there is nothing to run. The line that a pushed
+  migration is made on has a name that begins with `dialog:migration/`. An older
+  build of this release reads it as any other, and one that such a build migrated
+  is not recognized here.
+
+Why: nobody chose the older value anew, so it is not the later one.
+
+### A rule that an application replaces in a migration stays removed where somebody had removed it
+
+[#2838](https://github.com/dialog-db/dialog-db/pull/2838), from [#2772](https://github.com/dialog-db/dialog-db/pull/2772), for [#2747](https://github.com/dialog-db/dialog-db/issues/2747).
+
+A rule that was removed on 0.5.0, and that another device migrated before it knew,
+stays removed. That held for the rules Dialog converts by itself. Where an
+application withdraws such a rule and installs one of its own for it, Dialog did
+not know that the one stands for the other, and the new rule came back to the
+person who had removed the old one.
+
+What this changes for you:
+
+- `TransactionBatch::replaces(rule, by)` (new) says it. It writes nothing. Say it
+  in each migration on every device, also where nothing is left at `rule`, and
+  withdraw the one and install the other in one commit. A rule may be replaced by
+  several.
+- Say the pairs of the application's other releases as well, where one of those
+  put another rule in the same place. A pair that is not said is not known.
+- A rule that nobody removed stays, though every device's migration withdrew the
+  one before it. So do two that two devices put in the place of one, where both
+  pairs are said.
+- A rule that takes the place of several goes only if all of those were removed.
+- Two devices that each migrated before they met are not told to migrate again.
+  There the rule stays until a migration runs.
+
+Why: a person removed what the rule does, and not one form of it.
+
+### A value stored over what a rule concludes is still read after a migration
+
+[#2826](https://github.com/dialog-db/dialog-db/pull/2826), from [#2731](https://github.com/dialog-db/dialog-db/pull/2731), for [#2669](https://github.com/dialog-db/dialog-db/issues/2669).
+
+What a rule concludes is as new as the newest claim it read. The one-time
+migration writes a reference to a renamed concept anew, so a rule that reads one
+concluded a value newer than one that a person had stored over it later, and the
+rule's was read. The migration now asks the rules twice, with the reference as
+old as the one it was carried from and as new as it is. Where the first gives the
+stored value and the second does not, it writes that value again.
+
+What this changes for you:
+
+- A value that was read over a rule's before the migration is read after it,
+  also where the application carries the reference by its own writes and says so
+  with `TransactionBatch::carries`.
+- An edit or a removal of such a value that another device had not sent stands,
+  and so does a rule's value where that device had since changed what the rule
+  reads.
+- In the history the value is then of the commit that migrated, as the
+  references are. Its record names the claims it was written over.
+- A relation that is declared to hold many values is left as it is.
+- A rule that finds its relation by a variable is not known to read the
+  reference, and what it concludes may still be read over a stored value.
+- The migration takes longer by what it takes to read each such value: about half
+  a millisecond, so 1.6 s for 3,000. With some hundred such values the
+  first migration may wait for the remote once more, and with 30 or 3,000 no more
+  often. A device that pulls some hundred changes of a third person to what a rule
+  reads may wait twice more.
+- A value that two people had saved, or that one migration wrote again after
+  another, is as new as what the people saved, and not as the migration.
+- Where two people had stored a value over a rule's, and one changed what the rule
+  reads after both, the rule's value is read.
+- What a person took back on 0.5.0 stays so where the app ended right after that
+  save: a rule, a reference to a concept, and a value stored over a rule's
+  ([#2794](https://github.com/dialog-db/dialog-db/issues/2794)).
+- `HistorySelector` has `Between`, the records of one writer from one version to
+  another.
+
+Why: nothing the rule says had changed, so nothing the person sees should.
 
 ### A read that goes on to a second remote is not told by another read's miss at the first
 
@@ -948,6 +1058,43 @@ What this changes for you:
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
+### Breaking: a choice is written `#[:open :done]`, and a list of keywords is no type
+
+[#2819](https://github.com/dialog-db/dialog-db/pull/2819).
+
+The type of a value that is one of several keywords was `[:open :done]`, which
+is also how a list is written. It is now `#[:open :done]`, short for
+`(variant :open :done)` as `'x` is for `(quote x)`.
+
+```clj
+(concept :todo/state :the app.todo/state :as #[:open :done :gone])
+(select (?todo :todo/state (#[:open :done] ?state)))
+```
+
+What this changes for you:
+
+- `[:open :done]` where a type stands is refused, `Error::ListForChoice`, which
+  says what to write: in a concept, in a member of its record, in `(option …)`,
+  and around a variable, `([:open :done] ?state)`. As a value it is the list it
+  was.
+- The cases are keywords, one at least. `#[text natural]`, and a list in the
+  long form, `(variant [:open :done])`, are refused, `Error::Cases`.
+- A choice where a value stands is refused, `Error::ChoiceForValue`.
+- `variant` is a word of the notation's own, so no macro can take it. A macro
+  matches and writes `#[…]` as a call of it, `#[... ?cases]` too.
+- Rules, concepts and errors are printed with `#[:open :done]`.
+
+Why: `[…]` can then be the type of a tuple, and a choice reads apart from a
+list (the maintainer, 2027-01-01).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A concept and a rule are
+  the same under either spelling, and a rule keeps its name.
+- A stored macro whose template writes `[:open :done]` as a type still loads.
+  Its use is refused, with the choice to write: define it again with
+  `#[:open :done]`.
+
 ### The first save into a shared layer takes a round trip less on some spaces
 
 [#2474](https://github.com/dialog-db/dialog-db/pull/2474), for [#2416](https://github.com/dialog-db/dialog-db/issues/2416).
@@ -967,6 +1114,62 @@ What this changes for you:
   under a version of its own. `Stamp::Amend` is as it was.
 
 Why: no everyday step should take more round trips than in 0.5.1.
+
+### A stored rule is shown as its author wrote it
+
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
+[#1512](https://github.com/dialog-db/dialog-db/issues/1512)
+
+A rule is stored in one spelling, whoever writes it: its variables are numbered
+and its parts sorted. `(select (?def :syntax ?form))` gave that spelling,
+`(rule (deduce (?1 :task/title ?0)) (?1 :task/name ?0))`. A rule or a view
+submitted as notation now has a source map, `dialog.source/names`, and the
+select gives `(rule (?task :task/name ?name) (deduce (?task :task/title
+?name)))`, as it was written. No text is stored.
+
+What this changes for you:
+
+- The form of a stored rule has its author's names, those of variables used once
+  too, and its parts in the order written, what it counts or lists among them. The
+  members of a `{key value}` are sorted, as in any answer. A pattern finds
+  the rules it found, whatever they were written as.
+- A rule written in two ways is still one rule, shown as it was written first.
+  Where two replicas write it at once it holds a map of each, and one of the two
+  is shown, the same on every replica.
+- The map is no part of what the rule is. The form it gives is shown only where it
+  is a form of that very rule. A map a peer wrote that gives another rule, two
+  variables of one name, or a place there is none of, is passed over, and the rule
+  is shown as before.
+- A map is read only where a rule is shown, never to run a rule or to save. Where
+  it cannot be fetched, the rule is shown as before.
+- Rules stored before, rules built in Rust, and what a rule about syntax expands to
+  have no map and are shown as before. Nor has a rule that says something the
+  stored one does not hold, such as one condition twice or a count that nothing
+  uses, or that names two gathers of the same conditions.
+- A map is kept on an entity of its own, `source:` and the rule's entity,
+  `source:rule:…`.
+- A commit takes a map that it writes with the rule it describes. Any other is
+  refused as before, `CommitError::Fact(ReservedRelation)`. An exported file holds
+  the maps, and an import takes each with its rule.
+- New in `dialog_query::rule::source`: `SourceMap::{named, order, blanks, ties,
+  ordered, blank, tied, is_empty}`, `Tie`, `maps_at` and `mapped`, which give the
+  entity of a rule's maps and back, and `Mapped`, which asserts a rule with a map.
+
+Why: a person who asks what a space holds should read what was written. The names
+an author chose say what a rule is about, and nothing else stored says them.
+
+#### Compatibility and migration
+
+- Each rule submitted as notation takes one fact more. Its value is 30 to 110
+  bytes, and a space on disk grows by 0.8 to 1.0 KB for each rule, 11 to 18% of
+  what the rule takes. No save asks for a map. With 300 rules, a save from a
+  replica that holds nothing yet waits for as many waves of fetches as without the
+  maps, whether of one fact, one rule or a document of 30 names, over 24 sets of
+  names. A file of 8 views waits for one wave more, 5, as one of 10 did before.
+- Nothing stored is rewritten and no rule's identity moves. A release before 0.6
+  ignores the map, and the rule answers there as it did.
+- Embedders: nothing to run. A rule stored before has no map, and gets none when
+  its form is submitted again, since that writes nothing.
 
 ### A command written again in a text is one command
 
@@ -1061,6 +1264,62 @@ into its place. A row was lost and nothing said so.
   Rows that hold no list keep their entity.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
+
+### Breaking: a constant tied by `=` is the constant written in its place, a symbol and a number too
+
+[#2811](https://github.com/dialog-db/dialog-db/pull/2811), for #2796.
+
+`(?t :task/sort ?s) (?s = 'task/due)` is the same rule as
+`(?t :task/sort 'task/due)`, as it already was for a text, a name, an entity
+and a boolean. A symbol kept its `=`, and so did a number that a map, an
+`induce` or a rule that writes concludes, and a list, a set, a record or a form
+that any rule concludes or writes. So one rule written in two ways was stored
+twice.
+
+What this changes for you:
+
+- A rule, a `deduce`, a rule that writes or an `induce` that ties a symbol to a
+  variable is stored under the name of the one with the symbol in its place, by
+  either quote and with either side of the `=` first.
+- `(deduce {:when #{(?t :task/title _) (?n = 3)} :assert #{(?t :task/size ?n)}})`
+  is stored under the name of the one that says `(?t :task/size 3)`, as
+  `(rule (deduce …) …)` was. So is a number compared with or computed with.
+- `(rule (deduce (?t :task/tags ?w)) (?t :task/title ?n) (?w = [1 ?n]))` is
+  stored under the name of the one that says `(?t :task/tags [1 ?n])`. So is a
+  set, a record or a form, in what a rule concludes or writes. The `=` stays
+  where a condition reads the variable: a record in a condition matches one that
+  holds more, and after `=` it is that record and no other.
+- `(?w = #{?b})`, a set made with a variable in it, is taken where a rule
+  concludes or writes `?w`. It was refused as a pattern.
+- Three results differ, each to what `(rule (deduce …) …)` gave already. A map
+  whose variable is tied to `1.0` and to `1` concludes `1`. A number tied only
+  into a comparison is compared as it is written. A map that ties what
+  `math-sum` gives to `3` concludes `3`, where it concluded `3.0`.
+- `('task/due = ?s)` is taken. It was refused as no condition, though
+  `("due" = ?s)` was taken.
+- What can never hold is refused where it is written, as for a text: a symbol
+  tied to a variable of another type, `(integer ?s)`, or a variable tied to two
+  symbols. Each was stored and answered nothing, or left nothing out under
+  `unless`.
+- A symbol written in a `select` is looked for among the symbols, as a stored
+  rule looks for it. Where a thing had both a text and a symbol under a relation
+  of any type, the select found the symbol only if it was the one that wins
+  among all of them. An `unless` in a select kept such a thing for the same
+  reason.
+- What a `coalesce` gives may be compared with a constant of another type than
+  its fallback, `({:source ?a :fallback 0} coalesce ?w) (?w = 3.0)`, in every
+  form. `(rule (deduce …) …)` refused it.
+- The `=` stays where it says something else: beside a type written on the
+  variable, `(symbol ?s)`, and where the variable is a part of a form after a
+  backtick. It also stays for a symbol that spells a variable, `'?x`.
+- This is done by the notation. A rule built in Rust or read from JSON with a
+  text tied by `=`, or with two variables tied to each other, is still another
+  rule than the one with the text in place or with one variable. A `deduce`
+  stored both ways answers the same. An `induce` stored both ways runs once for
+  each.
+
+Why: a rule is one rule however it is written, so that two people who write it
+in different ways store one.
 
 ### Breaking: a `deduce` concludes a relation a concept declares, never an attribute's name in full
 
@@ -1434,6 +1693,36 @@ Why: `(option ?x)` means one thing wherever it stands.
 - One such rule was accepted before: an effect that asserts and retracts the
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
+
+### A source map of a later release is read in silence
+
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
+[#1512](https://github.com/dialog-db/dialog-db/issues/1512)
+
+A source map (`dialog.source/names`) says how a rule was written. This release
+writes one of names alone, for a rule whose layer is a variable. A later one will
+write maps that say other things, and on other definitions than rules.
+
+What this changes for you:
+
+- `SourceMap::decode` reads a map that has no names, or no `names` key, as a map
+  of no name. It was `SourceMapError::Undecodable`. `SourceMap::new` still makes
+  no such map.
+- `dialog.source/invalid` has no row for such a map, nor for one that decodes and
+  sits on a definition that is no rule of facts: a concept, or a rule about
+  syntax. It said `orphaned` of those. A map whose names do not decode is reported
+  wherever it sits, and so is one on a rule whose body is gone.
+- No commit writes such a map: a local one is refused as before.
+- The names in a map are encoded as a map from each stored name to the written one.
+  They were a list of `{stored, written}` maps, which took 25 bytes a name for 9.
+
+Why: a space shared with a newer release would have shown a report for each map
+that release wrote, though nothing was wrong.
+
+#### Compatibility and migration
+
+- Nothing is rewritten and there is nothing to run. No commit has stored a map yet,
+  so none is in the earlier encoding. A release before 0.6 ignores maps.
 
 ### Breaking: an invocation is addressed to its subject, or refused
 
@@ -27265,6 +27554,12 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A rule that an application replaces** (#2747). Nothing stored or synced has
+  another form. A migration that does not say `replaces` does what it did.
+- **A value stored over a rule's** (#2669). Nothing stored or synced has another
+  form. A migration may write such a value again, and then stores one fact more,
+  `dialog.migration/written-again`, which says so to the other devices. An
+  earlier build of 0.6 reads both as any other.
 - **`(option …)` around a constant** (#2755). Nothing is rewritten, and no rule
   gets another identity. A stored rule or macro that holds one loads and answers
   as before: there it means the constant. Only writing it again is refused.

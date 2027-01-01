@@ -8,6 +8,8 @@
 use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "repository")]
+use std::sync::Arc;
 
 use crate::compile::Step;
 use crate::declare::{self, Declaration};
@@ -16,6 +18,8 @@ use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::document::UNINSTALL;
 use crate::primitive::QUOTE;
+#[cfg(feature = "repository")]
+use crate::supplied::stored::written::Sources;
 use crate::syntax::WHILE;
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
@@ -96,6 +100,10 @@ pub struct Checked {
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
+    /// The forms its rules were written as, which say how each was written
+    /// once it is stored. `None` where it stores no rule.
+    #[cfg(feature = "repository")]
+    pub(crate) sources: Option<Arc<Sources>>,
     /// What was in force in the analyzer it was checked by
     /// ([`Analyzer::is_current`]).
     pub(crate) edition: Edition,
@@ -205,9 +213,32 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
+    /// Keep what each rule it stores was written as, of `trees`, and what the
+    /// names there mean to `analyzer`.
+    #[cfg(feature = "repository")]
+    fn source(&mut self, trees: &[Syntax], analyzer: &Analyzer) {
+        let steps = self.steps.iter().zip(&self.step_forms);
+        let forms: BTreeMap<_, _> = steps
+            .filter_map(|(step, at)| {
+                let rule = match step {
+                    Step::Deduce(rule) => rule.this(),
+                    Step::Induce(rule) => rule.this(),
+                    Step::Shaped(view) => view.rule()?.this(),
+                    _ => return None,
+                };
+                Some((rule, (*at, trees.get(*at)?.clone())))
+            })
+            .collect();
+        self.sources = (!forms.is_empty()).then(|| Arc::new(Sources::new(analyzer.clone(), forms)));
+    }
+
     /// Say of the text what this says of the forms [`crate::rule::take`] made of
     /// it.
     pub(crate) fn of_text(&mut self, taken: crate::rule::Taken) {
+        #[cfg(feature = "repository")]
+        if let Some(sources) = &mut self.sources {
+            Arc::make_mut(sources).of_text(&taken);
+        }
         for said in &mut self.diagnostics {
             said.path = taken.way(&said.path);
         }
@@ -253,6 +284,8 @@ impl Checked {
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
                 landing: Landing::default(),
+                #[cfg(feature = "repository")]
+                sources: None,
                 edition: analyzer.edition(),
             },
             parsed.trees,
@@ -597,6 +630,8 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
         crate::competing::warn(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
+        #[cfg(feature = "repository")]
+        checked.source(&trees, &trial);
         checked.landing = trial.landing(before, &BTreeSet::new());
     }
     checked
@@ -1557,6 +1592,8 @@ fn read_forms(
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
+    #[cfg(feature = "repository")]
+    checked.source(&trees, &trial);
     checked.landing = trial.landing(before, &refused);
     Ok(checked)
 }
@@ -1972,6 +2009,9 @@ mod tests {
             Error::Unpositioned(..) => "unpositioned",
             Error::Unquoted(_) => "unquoted",
             Error::Uncoloned(_) => "uncoloned",
+            Error::ListForChoice(..) => "list-for-choice",
+            Error::Cases(_) => "cases",
+            Error::ChoiceForValue(_) => "choice-for-value",
             Error::Unfolded(..) => "unfolded",
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
@@ -2118,9 +2158,9 @@ mod tests {
         let checked = check(
             &Analyzer::new()?,
             r#"(concept :todo/text :the xyz.todo/text :as text)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])
                (concept :todo/list :the xyz.todo/list :as entity)
-               (concept :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+               (concept :todo/card :the xyz.todo/card :as {:list entity :state #[:done :open] :text text})
                (rule (deduce (?t :todo/card* {:text ?x :state ?s :list ?l}))
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)

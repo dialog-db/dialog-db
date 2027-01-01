@@ -383,7 +383,7 @@ constant   ::= "text" | number | true | false
             |  'demo.grocery/done          ; a symbol
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
-            |  [ keyword … ]               ; one of these, [:done :todo]
+            |  #[ keyword … ]              ; one of these, #[:done :todo]
 
 formula    ::= (input name output)         ; (?done dialog/boolean-not ?flipped)
             |  ({:of ?a :with ?b} dialog/math-sum ?c)

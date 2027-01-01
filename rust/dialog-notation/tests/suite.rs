@@ -60,6 +60,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "choices.rs"]
+mod choices;
 #[path = "claim_spelling.rs"]
 mod claim_spelling;
 #[path = "claim_takes.rs"]
@@ -573,6 +575,8 @@ mod star;
 mod star_at_use;
 #[path = "store.rs"]
 mod store;
+#[path = "stored_constants.rs"]
+mod stored_constants;
 #[path = "stored_pick.rs"]
 mod stored_pick;
 #[path = "stored_shapes.rs"]
@@ -671,6 +675,8 @@ mod whole_records;
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_back.rs"]
+mod written_back;
 #[path = "written_constants.rs"]
 mod written_constants;
 #[path = "written_number_heads.rs"]

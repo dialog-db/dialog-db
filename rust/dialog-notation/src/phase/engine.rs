@@ -1037,7 +1037,7 @@ fn said(kind: &dialog_query::type_system::Type) -> Option<Syntax> {
             .iter()
             .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))
             .collect();
-        return Some(Syntax::Tuple(cases));
+        return Some(super::variant(cases));
     }
     // A sized number type is held as every number, seen through the size.
     let sized = kind.refinement().and_then(|refined| {

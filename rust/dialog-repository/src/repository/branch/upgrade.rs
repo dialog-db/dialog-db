@@ -185,6 +185,7 @@ use crate::rules::error::{
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
+use crate::rules::source::maps_of;
 use crate::rules::{RULE_FACTS, is_body, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
@@ -204,6 +205,7 @@ use dialog_query::migration::{
     concept_identity_v1_of, holds_single_float, rewrite_body,
 };
 use dialog_query::rule::body::{BodyError, Stamp, TERMS_FORMAT, format_of, says_list};
+use dialog_query::rule::source::maps_at;
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{moved_from_attr, name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -949,7 +951,8 @@ pub(super) async fn convert<Env: MigrateEnv>(
             Some(held) => {
                 let mark = held.mark.as_ref();
                 let came = (&held.arrived[..], &held.records[..]);
-                strays(&branch, mark, came, held.merged, env).await
+                let own = (held.merged, held.unsent.as_deref(), &held.replaces);
+                strays(&branch, mark, came, own, env).await
             }
             None => Ok(Strays::default()),
         }
@@ -1101,11 +1104,14 @@ pub(super) async fn convert<Env: MigrateEnv>(
     moving.sort();
     moving.dedup();
     let facts = try_join_all(moving.into_iter().map(async |of| {
-        let of_rule = Selector::new().of(of.clone());
-        let facts = branch.claims().select(of_rule).perform(env).await?;
-        let facts: Vec<FactView> = facts.try_collect().await?;
-        let facts = facts.iter().filter_map(|fact| fact.to_owned().ok());
-        let facts: Vec<Fact> = facts.collect();
+        // Its source maps are kept apart from it.
+        let said = [Selector::new().of(of.clone()), maps_of(&of)].map(async |of_rule| {
+            let facts = branch.claims().select(of_rule).perform(env).await?;
+            let facts: Vec<FactView> = facts.try_collect().await?;
+            let facts = facts.iter().filter_map(|fact| fact.to_owned().ok());
+            Ok::<_, CommitError>(facts.collect::<Vec<Fact>>())
+        });
+        let facts = try_join_all(said).await?.concat();
         Ok::<_, CommitError>((of, facts))
     }));
     let marks = async {
@@ -1329,7 +1335,11 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // Written once every withdrawal is in, as the rules are.
     for (from, the, is) in said {
         for (_, to) in upgraded.reinstalled.iter().filter(|(of, _)| *of == from) {
-            let (the, of, is) = (the.clone(), to.clone(), is.clone());
+            let of = match is_source_storage(the.as_str()) {
+                true => maps_at(to),
+                false => to.clone(),
+            };
+            let (the, is) = (the.clone(), is.clone());
             again.push(Fact { the, of, is });
         }
     }

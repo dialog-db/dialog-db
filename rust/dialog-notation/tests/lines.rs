@@ -95,7 +95,7 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
     Ok(())
 }
 
-/// A deduced relation of a listed type, `[:open :done]`, holds every
+/// A deduced relation of a listed type, `#[:open :done]`, holds every
 /// case its deduction concludes.
 #[dialog_common::test]
 async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
@@ -103,8 +103,8 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
     notebook
         .submit(
             "(concept :item/list :the xyz.item/list :as entity)
-             (concept :item/state :the xyz.item/state :as [:open :done])
-             (concept :list/state :the xyz.list/state :as [:open :done])
+             (concept :item/state :the xyz.item/state :as #[:open :done])
+             (concept :list/state :the xyz.list/state :as #[:open :done])
              (rule (deduce (?l :list/state* ?s))
                (?i :item/list ?l)
                (?i :item/state ?s))
@@ -125,7 +125,7 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
 }
 
 /// Waits for A2 (ranked order): electing by the listing order of a listed
-/// type `[:open :done]`. Until then it is refused (`unranked_listing.rs`).
+/// type `#[:open :done]`. Until then it is refused (`unranked_listing.rs`).
 #[dialog_common::test]
 #[ignore = "waits for A2 (ranked order)"]
 async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
@@ -133,8 +133,8 @@ async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
     notebook
         .submit(
             "(concept :item/list :the xyz.item/list :as entity)
-             (concept :item/state :the xyz.item/state :as [:open :done])
-             (concept :list/state :the xyz.list/state :as [:open :done])
+             (concept :item/state :the xyz.item/state :as #[:open :done])
+             (concept :list/state :the xyz.list/state :as #[:open :done])
              (rule (deduce (?l :list/state* ?s))
                (?i :item/list ?l)
                (?i :item/state ?s))

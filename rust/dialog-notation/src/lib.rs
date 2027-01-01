@@ -422,6 +422,9 @@ impl Error {
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unquoted(name) => Error::Unquoted(name),
             Error::Uncoloned(name) => Error::Uncoloned(name),
+            Error::ListForChoice(list, choice) => Error::ListForChoice(say(&list), say(&choice)),
+            Error::Cases(a) => Error::Cases(say(&a)),
+            Error::ChoiceForValue(a) => Error::ChoiceForValue(say(&a)),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
             Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
@@ -649,7 +652,7 @@ impl Mistyped {
         if !self.folds
             && let Some(why) = self.shares()
         {
-            let read = match self.declared.starts_with('[') {
+            let read = match cases(&self.declared).is_some() {
                 true => read_listed(&self.variable, &self.declared),
                 false => format!(
                     "read {} through a concept of `{}` over the attribute it is read from",
@@ -694,10 +697,6 @@ impl Mistyped {
     /// value is of both.
     fn shares(&self) -> Option<String> {
         let entity = |word: &str| matches!(word, "entity" | "keyword");
-        let cases = |form: &str| -> Option<Vec<String>> {
-            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
-            Some(cases.split_whitespace().map(str::to_string).collect())
-        };
         match (cases(&self.bound), cases(&self.declared)) {
             (Some(read), Some(listed)) => {
                 if !read.iter().any(|case| listed.contains(case)) {
@@ -837,12 +836,12 @@ pub struct Unlisted {
     pub write: String,
     /// The variable written, `?l`.
     pub variable: String,
-    /// The listing the claim gives the value, `[:low :mid :high]`.
+    /// The listing the claim gives the value, `#[:low :mid :high]`.
     pub listing: String,
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
     /// The claim to write for the concept the variable is read through,
-    /// `(concept :k/r :the domain.name/r :as {:a [:done :todo]})`, where none is
+    /// `(concept :k/r :the domain.name/r :as {:a #[:done :todo]})`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
@@ -856,10 +855,6 @@ impl Unlisted {
     /// written out that the listing does not list, or a listing with none of
     /// its cases. Of a wider type some values may be.
     pub(crate) fn never(&self) -> bool {
-        let cases = |form: &str| -> Option<Vec<String>> {
-            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
-            Some(cases.split_whitespace().map(str::to_string).collect())
-        };
         match (cases(&self.bound), cases(&self.listing)) {
             (Some(read), Some(listed)) => !read.iter().any(|case| listed.contains(case)),
             _ => self.bound.starts_with(':'),
@@ -904,6 +899,12 @@ impl Unlisted {
             None => read_listed(&self.variable, &self.listing),
         }
     }
+}
+
+/// The cases of a choice as it is printed, `#[:open :done]`.
+fn cases(form: &str) -> Option<Vec<String>> {
+    let cases = form.strip_prefix("#[")?.strip_suffix(']')?;
+    Some(cases.split_whitespace().map(str::to_string).collect())
 }
 
 /// How to read `variable` as a case of `listing` alone: by its type, where a
@@ -1309,6 +1310,19 @@ pub enum Error {
          colon, `:{0}`, and text stands in quotes, `\"{0}\"`"
     )]
     Unquoted(String),
+    /// A list of keywords where a type stands, `[:open :done]`: the list, and
+    /// the choice to write, `#[:open :done]`.
+    #[error("`{0}` is a list and no type: one of several values is written `{1}`")]
+    ListForChoice(String, String),
+    /// A choice of anything but keywords, `#[text natural]`, or of nothing.
+    #[error("`{0}` is no choice: the cases in `#[…]` are keywords, one at least, `#[:open :done]`")]
+    Cases(String),
+    /// A choice where a value stands, `(?t :todo/state #[:open :done])`.
+    #[error(
+        "`{0}` is a type and no value: write one of the cases, or `({0} ?v)` where a premise \
+         reads a value that is one of them"
+    )]
+    ChoiceForValue(String),
     /// A name where the claim says an entity stands, `foo/bar` for
     /// `:foo/bar`.
     #[error("`{0}` is a name, not a value: an entity has a colon before it, `:{0}`")]
@@ -1531,7 +1545,7 @@ pub enum Error {
     )]
     ElectsOne(String, String, String),
     /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
-    /// one of `[:low :mid :high]`: a listing means the same in any order, so
+    /// one of `#[:low :mid :high]`: a listing means the same in any order, so
     /// none of its cases is the greatest. The electing word, the variable and
     /// the listing.
     #[error(
@@ -1569,13 +1583,13 @@ pub enum Error {
     /// A spelling the design records and this release does not build,
     /// refused where it is written rather than read as something else:
     /// the form, and what it is. A ranked sentinel in a concept's head,
-    /// `([:draft :published] ?state)` (A2 of
+    /// `(#[:draft :published] ?state)` (A2 of
     /// `design/notation-integration.md` §3), and a layer elected by a
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
     /// A listing or a record at a variable in what is written, `(rule (deduce (?t :out/v
-    /// ([:done :todo] ?v))) …)`, or in a view's markup: it says which
+    /// (#[:done :todo] ?v))) …)`, or in a view's markup: it says which
     /// values are read, and a write reads nothing. The type as written, and what
     /// to write instead.
     #[error("{0} says what a value is read as, and nothing is read where it stands: {1}")]

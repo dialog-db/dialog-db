@@ -25,7 +25,7 @@ const TYPES: [(&str, &str); 9] = [
     ("text", "text"),
     ("ent", "entity"),
     ("any", "any"),
-    ("state", "[:done :todo]"),
+    ("state", "#[:done :todo]"),
     ("pair", "{:x natural8 :y any}"),
 ];
 

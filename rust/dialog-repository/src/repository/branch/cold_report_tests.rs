@@ -14,6 +14,7 @@ use dialog_query::attribute::declaration::revoked_attr;
 use dialog_query::attribute::{AttributeDescriptor, Declaration};
 use dialog_query::query::{PremiseQuery, PremiseRow};
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::source::maps_at;
 use dialog_query::rule::statement::source_attr;
 use dialog_query::{
     AttributeQuery, DeductiveRule, InductiveRule, Premise, Proposition, Term, Type, the,
@@ -146,7 +147,12 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
     placed.assert(changes);
     let names: Relation = "dialog.source/names".parse()?;
     for of in [subject, format!("rule:r{at}.l{layer}.alone").parse()?] {
-        changes.associate(names.clone(), of, Value::UnsignedInt(7), Cardinality::Many);
+        changes.associate(
+            names.clone(),
+            maps_at(&of),
+            Value::UnsignedInt(7),
+            Cardinality::Many,
+        );
     }
     changes.associate(
         source_attr(),

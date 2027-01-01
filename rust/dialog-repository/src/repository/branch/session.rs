@@ -32,6 +32,7 @@ use dialog_query::attribute::{Declaration, The};
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
+use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::notation::is_gathered;
@@ -67,6 +68,7 @@ use std::task::Poll;
 use tokio::sync::OnceCell;
 
 use super::held_nowhere::{held_nowhere_attr, listed};
+use super::migrate::Ages;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{
@@ -113,7 +115,7 @@ use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, Index as CorpusIndex, Moment, RemoteSite, Row, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_own};
 use dialog_query::rule::source::{
-    SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
+    SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr, mapped,
 };
 use std::future::ready;
 use std::mem::take;
@@ -1128,6 +1130,9 @@ pub(crate) struct QueryEnv<'a> {
     /// without, by its concepts, where it keeps them
     /// ([`keeping_judged`](Self::keeping_judged)).
     judged: Option<Judgements>,
+    /// The age some claims are read at in the place of their own
+    /// ([`dating`](Self::dating)): of a migration alone.
+    ages: Option<Arc<Ages>>,
     env: &'a Erased<'a>,
 }
 
@@ -1352,8 +1357,15 @@ impl<'a> QueryEnv<'a> {
             plans: None,
             verdict: None,
             judged: None,
+            ages: None,
             env,
         }
+    }
+
+    /// This environment reading each claim `ages` names at the age it says.
+    pub(crate) fn dating(mut self, ages: Arc<Ages>) -> Self {
+        self.ages = Some(ages);
+        self
     }
 
     /// This environment keeping the rule sets it assembles in `kept`,
@@ -1714,6 +1726,7 @@ impl<'a> QueryEnv<'a> {
             plans: None,
             verdict: None,
             judged: None,
+            ages: self.ages.clone(),
             env: self.env,
         }
     }
@@ -2215,6 +2228,7 @@ impl Clone for QueryEnv<'_> {
             ahead: self.ahead.clone(),
             memo: Memo::default(),
             judged: self.judged.clone(),
+            ages: self.ages.clone(),
             own: self.own.clone(),
             plans: self.plans.clone(),
             env: self.env,
@@ -2840,6 +2854,15 @@ impl<'a> QueryEnv<'a> {
                         .chain(changes)
                         .collect()
                 };
+            if let Some(ages) = &self.ages {
+                streams = streams
+                    .into_iter()
+                    .map(|rows| -> FactStream<'a> {
+                        let ages = Arc::clone(ages);
+                        Box::pin(rows.map_ok(move |row| ages.aged(row)))
+                    })
+                    .collect();
+            }
             // A read naming no relation (its relation unbound, a prefix
             // of one, a name or a range) answers no stored fact under a
             // relation of the notation's own, as a read naming one does
@@ -5054,6 +5077,7 @@ impl QueryEnv<'_> {
             verdict,
             own,
             plans,
+            ages,
             ..
         } = self.clone();
         QueryEnv {
@@ -5073,6 +5097,7 @@ impl QueryEnv<'_> {
             plans,
             verdict,
             judged: None,
+            ages,
             env: near,
         }
     }
@@ -6403,14 +6428,25 @@ impl<'a> QueryEnv<'a> {
     /// The variables of each body held under `rule` that decodes, each
     /// set once and sorted: one entity may hold two bodies (one rule
     /// beside another a peer moved there), and a map describes one of
-    /// them. Empty where no body held there decodes.
+    /// them. Empty where no body held there decodes. `None` where a map on
+    /// `rule` describes another definition, whose variables are not known
+    /// here: `rule` is no entity of a rule (a concept has its own), or what
+    /// it holds is no rule's body (a rule about syntax is kept as a value).
     async fn body_variables_held(
         &self,
         rule: &Entity,
-    ) -> Result<Vec<BTreeSet<String>>, EvaluationError> {
+    ) -> Result<Option<Vec<BTreeSet<String>>>, EvaluationError> {
+        let scheme = rule.as_str().split(':').next();
+        if !matches!(scheme, Some("rule" | "deduce" | "induce")) {
+            return Ok(None);
+        }
         let mut held: Vec<BTreeSet<String>> = Vec::new();
         let bodies = self.held_bodies(rule).await?;
         for fact in bodies {
+            let named = NamedDefinition::of(&fact.is);
+            if named.is_ok_and(|named| named.definition().is_about_syntax()) {
+                return Ok(None);
+            }
             if let Some(variables) = body_variables(&fact.is)
                 && !held.contains(&variables)
             {
@@ -6418,7 +6454,7 @@ impl<'a> QueryEnv<'a> {
             }
         }
         held.sort();
-        Ok(held)
+        Ok(Some(held))
     }
 
     /// `error`, refusing the rule stored under `rule`, with the variable
@@ -6491,25 +6527,30 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Every source map the layers hold that this release does not read,
-    /// by the entity holding it and with why, sorted by entity: one whose
+    /// by the entity of the rule it is of and with why, sorted by entity: one whose
     /// names do not decode, that names a variable the rule it describes
-    /// does not hold, or that sits on an entity holding no body that
+    /// does not hold, or that sits on a rule's entity holding no body that
     /// reads. Such a map is passed over where a refusal
     /// is said, and the rule runs as before; this is where an application
-    /// learns of it.
+    /// learns of it. A map of another definition is held to decode, and to
+    /// nothing else: a later release may write one.
     pub(crate) async fn source_errors(
         &self,
     ) -> Result<Vec<(Entity, SourceMapError)>, EvaluationError> {
-        let mut held: Vec<(Entity, Value)> = Vec::new();
+        let mut held: Vec<(Result<Entity, Entity>, Value)> = Vec::new();
         for fact in self.held_facts(source::every_map()).await? {
-            let fact = (fact.of, fact.is);
+            // One kept where no rule's are is no rule's: it is reported under
+            // the entity it stands on.
+            let of = mapped(&fact.of).ok_or(fact.of);
+            let fact = (of, fact.is);
             if !held.contains(&fact) {
                 held.push(fact);
             }
         }
         held.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| source::order(x, y)));
-        let subjects: BTreeSet<&Entity> = held.iter().map(|(subject, _)| subject).collect();
-        let bodies: HashMap<&Entity, Vec<BTreeSet<String>>> =
+        let subjects: BTreeSet<&Entity> =
+            held.iter().filter_map(|(of, _)| of.as_ref().ok()).collect();
+        let bodies: HashMap<&Entity, Option<Vec<BTreeSet<String>>>> =
             try_join_all(subjects.into_iter().map(|subject| async move {
                 let known = self.body_variables_held(subject).await?;
                 Ok::<_, EvaluationError>((subject, known))
@@ -6518,12 +6559,16 @@ impl<'a> QueryEnv<'a> {
             .into_iter()
             .collect();
         let mut errors: Vec<(Entity, SourceMapError)> = Vec::new();
-        for (subject, value) in &held {
-            let known = bodies.get(subject).map_or(&[][..], Vec::as_slice);
+        for (of, value) in &held {
+            let (subject, known) = match of {
+                Ok(rule) => (rule, bodies.get(rule).and_then(Option::as_deref)),
+                Err(stray) => (stray, Some(&[][..])),
+            };
             if let Err(error) = source::read_against(value, known) {
                 errors.push((subject.clone(), error));
             }
         }
+        errors.sort_by(|(one, _), (other, _)| one.cmp(other));
         Ok(errors)
     }
 
