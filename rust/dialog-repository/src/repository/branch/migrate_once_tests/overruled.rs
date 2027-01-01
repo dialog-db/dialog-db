@@ -286,31 +286,6 @@ async fn it_dates_a_copy_of_a_copy_by_what_a_person_typed() -> Result<()> {
     Ok(())
 }
 
-/// A device that changed nothing writes again the later of two labels, one of
-/// which another's migration had written again. Where the text was changed after
-/// both, the rule's value is still the one that is read.
-#[dialog_common::test]
-async fn it_reads_a_text_changed_after_the_later_of_two_labels() -> Result<()> {
-    let two = overruled(0, None).await?;
-    let (store, of) = (&two.store, "id:later");
-    let c = &store.branch("third").await?;
-    store.pull(c, &two.b).await?;
-    ran(store, c, &two.wrote).await?;
-    two.says(&two.a, LABEL, of, text("theirs")).await?;
-    notes(&two, &two.b, 1).await?;
-    two.says(&two.b, LABEL, of, text("mine")).await?;
-    two.says(&two.b, TEXT, of, text("new")).await?;
-    store.migrate(&two.a).await?;
-    let read = rows(&[("id:earlier", "the rule's"), (of, "new")]);
-    syncs(store, &two.b, &two.a).await?;
-    assert_eq!(shown(&two, &two.b).await?, read);
-    for (to, from) in [(c, &two.b), (&two.a, c), (&two.b, c)] {
-        syncs(store, to, from).await?;
-        assert_eq!(shown(&two, to).await?, read);
-    }
-    Ok(())
-}
-
 /// What makes the rule's the later may be of a third person, whose device saw no
 /// value of the rule's: they changed the text and took the view back, and this
 /// one had chosen another view and not sent it.
@@ -496,6 +471,17 @@ impl Synced {
         Ok(Self { two, hub, a_first })
     }
 
+    /// A third device, which holds what `from` does.
+    async fn third(&self, from: &Branch) -> Result<Branch> {
+        let Two { store, wrote, .. } = &self.two;
+        let third = store.branch("third").await?;
+        store.pull(&third, from).await?;
+        ran(store, &third, wrote).await?;
+        let upstream = third.set_upstream(&self.hub);
+        upstream.perform(&store.session).await?;
+        Ok(third)
+    }
+
     /// The one that migrates first, and the other.
     fn devices(&self) -> [&Branch; 2] {
         let two = [&self.two.a, &self.two.b];
@@ -661,11 +647,8 @@ async fn it_keeps_a_later_value_over_what_its_own_migration_wrote_again() -> Res
     // their commits say which is read, and those are drawn anew each time.
     for ahead in [0, 0, 0, 0, 1, 1, 1, 1, 2, 3] {
         let synced = Synced::open(0, true).await?;
-        let (two, session) = (&synced.two, &synced.two.store.session);
-        let third = two.store.branch("third").await?;
-        two.store.pull(&third, &two.b).await?;
-        ran(&two.store, &third, &two.wrote).await?;
-        third.set_upstream(&synced.hub).perform(session).await?;
+        let two = &synced.two;
+        let third = synced.third(&two.b).await?;
 
         synced.syncs(&two.a).await?;
         two.says(&third, LABEL, of, text("early")).await?;
@@ -691,6 +674,68 @@ async fn it_keeps_a_later_value_over_what_its_own_migration_wrote_again() -> Res
             let label = labels.iter().find(|(is, _)| is == of);
             assert_eq!(label.map(|(_, is)| is.as_str()), Some("latest"));
         }
+    }
+    Ok(())
+}
+
+/// A device that changed nothing may have to write the later of two labels again,
+/// where a migration wrote the earlier one again. Where the text was changed after
+/// both, the rule's value is still the one that is read.
+#[dialog_common::test]
+async fn it_reads_a_text_changed_after_the_later_of_two_labels() -> Result<()> {
+    let of = "id:later";
+    let synced = Synced::open(0, true).await?;
+    let two = &synced.two;
+    two.says(&two.a, TEXT, of, text("before")).await?;
+    two.says(&two.a, VIEW.0, of, two.was.clone()).await?;
+    two.says(&two.a, LABEL, of, text("before")).await?;
+    for branch in [&two.b, &synced.hub] {
+        two.store.pull(branch, &two.a).await?;
+        ran(&two.store, branch, &two.wrote).await?;
+    }
+    let third = synced.third(&two.a).await?;
+    two.says(&two.a, LABEL, of, text("theirs")).await?;
+    notes(two, &two.a, 4).await?;
+    notes(two, &two.b, 1).await?;
+    two.says(&two.b, LABEL, of, text("mine")).await?;
+    two.says(&two.b, TEXT, of, text("new")).await?;
+    let read = rows(&[("id:earlier", "the rule's"), (of, "new")]);
+    synced.syncs(&two.a).await?;
+    for branch in [&two.b, &third, &two.a, &two.b] {
+        synced.syncs(branch).await?;
+        assert_eq!(shown(two, branch).await?, read);
+    }
+    Ok(())
+}
+
+/// A migration may write a label over two claims of it, one that a person made
+/// and a newer one of another migration, which stands for an older one. It is as
+/// new as the person's, and read over what a third typed before that.
+#[dialog_common::test]
+async fn it_dates_a_value_by_the_newest_of_what_it_was_written_over() -> Result<()> {
+    let of = "id:later";
+    let synced = Synced::open(0, true).await?;
+    let two = &synced.two;
+    let third = synced.third(&two.b).await?;
+    let again = async |branch: &Branch, the: &str, is: Value| {
+        two.takes(branch, the, of, is.clone()).await?;
+        two.says(branch, the, of, is).await
+    };
+    again(&two.a, LABEL, text("hand")).await?;
+    notes(two, &two.a, 10).await?;
+    again(&two.b, VIEW.0, two.was.clone()).await?;
+    notes(two, &two.b, 4).await?;
+    again(&two.b, LABEL, text("hand")).await?;
+    notes(two, &third, 3).await?;
+    two.says(&third, LABEL, of, text("typed")).await?;
+    for _ in 0..2 {
+        for branch in [&two.a, &two.b, &third] {
+            synced.syncs(branch).await?;
+        }
+    }
+    let read = rows(&[("id:earlier", "the rule's"), (of, "hand")]);
+    for branch in [&two.a, &two.b, &third] {
+        assert_eq!(shown(two, branch).await?, read);
     }
     Ok(())
 }
