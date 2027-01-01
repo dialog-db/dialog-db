@@ -1656,7 +1656,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if tree.applies() == Some(UNINSTALL) {
             let error = Error::Refused(format!(
                 "{tree} names no definition: one is uninstalled by its entity, `(uninstall \
-                 rule:…)`"
+                 deduce:1:…)`"
             ));
             phased.refuse(at, tree, (Vec::new(), error));
             continue;

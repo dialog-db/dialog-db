@@ -756,7 +756,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     }
     let (Some(command), Some(operand)) = (value.applies(), value.operand()) else {
         return Err(refused(format!(
-            ":on{kind} {value}: an event binds the command it posts, `(todo/toggle {{:todo ?t}})`"
+            ":on{kind} {value}: an event binds the command it posts, `(:todo/toggle! {{:todo ?t}})`"
         )));
     };
     if !operand.items.is_empty() {

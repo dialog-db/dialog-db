@@ -58,7 +58,7 @@ impl fmt::Display for Part {
             Part::Relation => "a relation, `:domain/name` or `{:domain … :name … :by :position}`",
             Part::Attribute => "the name of a relation, `:domain/name`",
             Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)`, `(integer 4)` or a constant, a type being a word such as \
-                 `text` or cases such as `[:done :todo]`, and a constant with a type a number",
+                 `text` or cases such as `#[:done :todo]`, and a constant with a type a number",
             Part::Shape => {
                 "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
             }
