@@ -35,7 +35,7 @@ use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, tagged};
 use crate::view::shape::is_view;
 
-use super::stored::bare_word;
+use super::stored::{bare_word, spelled_out};
 
 /// The word of a gather that gives the one row there is.
 const FIRST: &str = "first";
@@ -124,7 +124,7 @@ pub(crate) fn ungathered(form: &Syntax) -> Option<Syntax> {
 }
 
 /// `form`, a definition as it is stored, as what a view is compiled of. `None`
-/// where it holds no gather.
+/// where it is no page and holds no gather.
 pub(crate) fn compiled(form: &Syntax) -> Option<Syntax> {
     written(form, To::Compile)
 }
@@ -144,14 +144,18 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
     let mut beside = false;
     // A page that reads nothing is a condition, `(?v = {:html …})`.
     for form in &mut when {
-        if tied(form).is_some_and(|(_, value)| is_view(&value)) {
+        let mut commands = false;
+        let bare = unquoted(form, &mut commands);
+        if tied(&bare).is_some_and(|(_, value)| is_view(&value)) {
             beside = true;
-            *form = unquoted(form, &mut handles);
+            handles |= commands;
+            *form = bare;
         }
     }
     let page = parts.iter().any(|(_, held)| {
         let mut facts = members(held).unwrap_or_default().into_iter();
-        facts.any(|fact| value_of(fact).is_some_and(is_view))
+        let plain = |value: &Syntax| is_view(wrapped(value, QUOTE).unwrap_or(value));
+        facts.any(|fact| value_of(fact).is_some_and(plain))
     });
     if page {
         for (key, held) in &mut parts {
@@ -161,7 +165,10 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         }
         rows_unquoted(&mut gathers, &mut handles);
     }
-    if gathers.is_empty() && !handles {
+    // A page is compiled of its value where it is concluded, and of the events
+    // of its template, whatever it holds.
+    let compiles = to == To::Compile && (page || beside);
+    if gathers.is_empty() && !handles && !compiles {
         return None;
     }
     let parts = &parts;
@@ -199,9 +206,22 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
 }
 
 /// The markup `tree` with each command in it as an author writes it, without
-/// the backtick of the form it is stored as. `found` says whether it has one.
+/// the backtick of the form it is stored as, or the quote where it holds no
+/// variable. `found` says whether it has one.
 fn unquoted(tree: &Syntax, found: &mut bool) -> Syntax {
     match tree {
+        // An element with no variable in it is stored as one value.
+        Syntax::Application(..)
+            if matches!(
+                wrapped(tree, QUOTE),
+                Some(Syntax::Tuple(_) | Syntax::Map(_))
+            ) =>
+        {
+            match spelled_out(tree) {
+                Syntax::Application(..) => tree.clone(),
+                element => unquoted(&element, found),
+            }
+        }
         Syntax::Application(_, operand) if tree.applies() == Some(QUASIQUOTE) => {
             *found = true;
             operand.items.first().unwrap_or(tree).clone()
@@ -217,7 +237,35 @@ fn unquoted(tree: &Syntax, found: &mut bool) -> Syntax {
         }
         Syntax::Map(entries) => {
             let entries = entries.iter();
-            let each = entries.map(|(key, held)| (key.clone(), unquoted(held, found)));
+            let each = entries.map(|(key, held)| {
+                let command = match member(key).is_some_and(|name| name.starts_with("on")) {
+                    true => command(held, found),
+                    false => held.clone(),
+                };
+                (key.clone(), unquoted(&command, found))
+            });
+            Syntax::Map(each.collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// What a handler holds, the command it sends without a quote: `'(:todo/add!
+/// {:title "a"})`, or the same under the `:assert` of its options.
+fn command(held: &Syntax, found: &mut bool) -> Syntax {
+    match held {
+        Syntax::Application(..) if let Some(sent) = wrapped(held, QUOTE) => {
+            *found = true;
+            command(sent, found)
+        }
+        Syntax::Map(options) => {
+            let each = options.iter().map(|(key, held)| {
+                let held = match member(key) {
+                    Some("assert") => command(held, found),
+                    _ => held.clone(),
+                };
+                (key.clone(), held)
+            });
             Syntax::Map(each.collect())
         }
         other => other.clone(),
@@ -553,6 +601,7 @@ impl Writing {
                 {
                     self.shows(&self.gathers[*at].is, into)
                 }
+                Some((Given::Gathered(at), _)) if self.gathers[*at].word == LIST => {}
                 _ => into.push(name.clone()),
             },
             Syntax::Tuple(items) => items.iter().for_each(|item| self.shows(item, into)),

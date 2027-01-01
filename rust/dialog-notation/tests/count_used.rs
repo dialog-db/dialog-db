@@ -199,17 +199,19 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
     Ok(())
 }
 
+/// Why `rule` is refused when it is saved.
+fn refused(rule: &str) -> Result<Error> {
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMED}\n{rule}"));
+    let first = checked.refusals().next();
+    first
+        .and_then(|refused| refused.refusal.clone())
+        .with_context(|| format!("taken: {rule}"))
+}
+
 /// Several badges may stand at one number, so a name that holds one badge a list
 /// is refused; and a count is one value, of which none is the greatest.
 #[dialog_common::test]
 fn it_refuses_what_a_count_gives_several_of_and_a_gather_of_one() -> Result<()> {
-    let refused = |rule: &str| -> Result<Error> {
-        let checked = check(&Analyzer::new()?, &format!("{CLAIMED}\n{rule}"));
-        let first = checked.refusals().next();
-        first
-            .and_then(|refused| refused.refusal.clone())
-            .with_context(|| format!("taken: {rule}"))
-    };
     let error = refused(&counted("(?l :out/badge ?b)", "(?b :badge/at ?c)"))?;
     assert!(
         matches!(&error, Error::Shape(ShapeError::Undetermined(free)) if free == "b"),
@@ -226,5 +228,71 @@ fn it_refuses_what_a_count_gives_several_of_and_a_gather_of_one() -> Result<()> 
             "{error:?}"
         );
     }
+    Ok(())
+}
+
+/// What a rule's author calls a thing says nothing about the rule: one that
+/// reads its count answers the same when a thing of its own is called `?s` or
+/// `?v`, as the rule that keeps the count calls its two.
+#[dialog_common::test]
+async fn it_counts_whatever_the_things_are_called() -> Result<()> {
+    let rule = |board: &str, list: &str, item: &str| {
+        format!(
+            "(rule (deduce ({board} :out/one ?n)) ({board} :board/name _) \
+             ({list} :list/of {board}) ({list} :list/item* {item}) \
+             (?n = (count {item})) (?n > 1))"
+        )
+    };
+    let named = [
+        ("?b", "?l", "?i"),
+        ("?b", "?s", "?i"),
+        ("?b", "?v", "?i"),
+        ("?b", "?s", "?v"),
+        ("?s", "?v", "?i"),
+        ("?s", "?v", "?s2"),
+        ("?v", "?s", "?v2"),
+        ("?v", "?l", "?s"),
+    ];
+    for (board, list, item) in named {
+        let rule = rule(board, list, item);
+        let [before, more, after] = answers(&rule, "(select (?x :out/one ?n))").await?;
+        assert_eq!(before, ["(b:1 :out/one 2)"], "{rule}");
+        assert_eq!(more, ["(b:1 :out/one 3)"], "{rule}");
+        assert_eq!(after, before, "{rule}");
+    }
+    Ok(())
+}
+
+/// A count another condition reads is kept as a fact of what it is told by,
+/// which has to be an entity. One told by a text or a number is refused when
+/// it is saved, and the message says why and what to write; with the count
+/// read by nothing else the rule is taken (#2818).
+#[dialog_common::test]
+async fn it_says_that_a_count_read_is_told_by_an_entity() -> Result<()> {
+    for (told, kind) in [(":list/name", "text"), (":list/cap", "natural")] {
+        let rule = |more: &str| {
+            format!(
+                "(rule (deduce (?l :out/one [?b ?n])) (?l :list/of _) (?l {told} ?b) \
+                 (?o {told} ?b) (?o :list/item* ?i) (?n = (count ?i)) {more})"
+            )
+        };
+        assert!(refused(&rule("")).is_err(), "{told} is refused");
+        let error = refused(&rule("(?n > 1)"))?;
+        assert!(matches!(error, Error::Unsupported(_)), "{error:?}");
+        let said = error.to_string();
+        assert!(
+            said.contains(&format!("one for each ?b, a value of type {kind} by (?"))
+                && said.contains("conclude it by a rule of its own"),
+            "{said}"
+        );
+    }
+    // What the message says to write.
+    let apart = "(concept :app/count :the app.out/count :as natural) \
+         (rule (deduce (?each :app/count (count ?i))) (?each :list/of _) \
+         (?each :list/cap ?b) (?o :list/cap ?b) (?o :list/item* ?i)) \
+         (rule (deduce (?l :out/one [?b ?n])) (?l :list/cap ?b) (?l :app/count ?n) (?n > 1))";
+    let [before, more, _] = answers(apart, "(select (?x :out/one ?n))").await?;
+    assert_eq!(before, ["(l:1 :out/one [2 2])", "(l:2 :out/one [2 2])"]);
+    assert_eq!(more, ["(l:1 :out/one [2 3])", "(l:2 :out/one [2 3])"]);
     Ok(())
 }

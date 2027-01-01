@@ -668,7 +668,7 @@ fn share(rng: &mut Rng, spreads: &mut [Spread]) {
 }
 
 impl View {
-    fn random(rng: &mut Rng) -> View {
+    pub fn random(rng: &mut Rng) -> View {
         let mut id = 0;
         let spreads = 1 + rng.below(2);
         let shows = rng.below(8);
@@ -691,7 +691,7 @@ impl View {
     }
 
     /// The premises of its rule.
-    fn body(&self) -> Vec<String> {
+    pub fn body(&self) -> Vec<String> {
         let title = if self.title { "?h" } else { "_" };
         let mut body = vec![format!("(?p :s/title {title})")];
         let shown = self.entity || self.name || self.asks.is_some();
