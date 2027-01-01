@@ -580,11 +580,10 @@ async fn it_keeps_no_more_things_by_name_than_it_may() -> Result<()> {
     Ok(())
 }
 
-/// A rule that makes its value before it asks another premise says a row is
-/// left out where the other premise takes the row. The query left the row out
-/// before it asked that premise, so what the premise reads is nothing a poll
-/// looks at: a fact of it that comes or goes alone changes nothing a live
-/// query says, until the thing is derived again.
+/// A live query says of a row that a join leaves out what a fresh read says,
+/// in whichever order the facts of the row come, and nothing more once one of
+/// them is gone. The premises are asked before the value is made, so the poll
+/// looks at what each of them reads.
 #[dialog_common::test]
 async fn it_says_live_what_a_join_leaves_out() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -634,13 +633,7 @@ async fn it_says_live_what_a_join_leaves_out() -> Result<()> {
         }
         arrive(&main, session, first).await?;
         live.poll(session).await?;
-        // The value was looked at before the fact that completes its row came.
-        let before = if order == "holds" {
-            vec![]
-        } else {
-            missing.clone()
-        };
-        assert_eq!(live.report().entries(), before, "{order}");
+        assert_eq!(live.report().entries(), missing, "{order}");
         let (_, said) = answered(&main, session, &query).await?;
         assert_eq!(said, missing, "{order}");
 
@@ -648,7 +641,7 @@ async fn it_says_live_what_a_join_leaves_out() -> Result<()> {
         gone.dissociate("s/next".parse()?, "t:1".parse()?, entity("t:3"));
         arrive(&main, session, gone).await?;
         live.poll(session).await?;
-        assert_eq!(live.report().entries(), before, "{order}");
+        assert_eq!(live.report().entries(), [], "{order}");
         let (_, said) = answered(&main, session, &query).await?;
         assert_eq!(said, [], "{order}");
 
