@@ -708,8 +708,8 @@ async fn it_pins_that_a_collection_is_a_set() -> Result<()> {
     Ok(())
 }
 
-/// What a count is told when it is asked of what its premises do not
-/// gather, the subject itself, `ShapeError::Unread`, and what a fold
+/// What a count is told when it is asked of what the head also names, the
+/// subject itself, `ShapeError::Beside`, and what a fold
 /// that is not there yet is told: the folds there are today are named.
 #[dialog_common::test]
 async fn it_tells_a_count_what_it_counts() -> Result<()> {
@@ -724,7 +724,7 @@ async fn it_tells_a_count_what_it_counts() -> Result<()> {
     )
     .await;
     assert!(
-        matches!(&counted, Error::Shape(ShapeError::Unread(said)) if said == "(count ?t)"),
+        matches!(&counted, Error::Shape(ShapeError::Beside(said, of)) if said == "(count ?t)" && of == "t"),
         "{counted:?}"
     );
     let summed = refused(

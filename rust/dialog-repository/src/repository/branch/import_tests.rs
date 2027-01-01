@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use anyhow::Result;
+use dialog_corpus::tree::META_MOVED_FROM;
 use dialog_corpus::{
     Changes, Composite, DialogCorpusError, Entity, Exporter, Fact, InputError, Selector, Statement,
     Update, Value,
@@ -1328,7 +1329,66 @@ async fn it_makes_of_a_file_what_the_migration_makes_of_the_space() -> Result<()
         let ran = moved.difference(&copied);
         let ran: Vec<&str> = ran.filter_map(|fact| fact.split('"').nth(1)).collect();
         assert_eq!(ran, written, "{name}");
+
+        // Each rule says what it was stored under, and goes on saying so in a
+        // file this release makes of it.
+        let from = migrated.rules.reinstalled.into_iter();
+        let from: BTreeSet<_> = from.map(|(from, to)| (to, from)).collect();
+        assert_eq!(moved_from(&main, &store.session).await?, from, "{name}");
+        assert_eq!(moved_from(&copy, &session).await?, from, "{name}");
+        let file = exported(&copy, &session).await?;
+        let (session, peer) = test_session_with_peer().await;
+        let (_, again) = spaces(&session, &peer).await?;
+        let rows = CsvImporter::from(Cursor::new(file));
+        again.import(rows).perform(&session).await?;
+        again.refresh(&session).await?;
+        assert_eq!(moved_from(&again, &session).await?, from, "{name}");
     }
+    Ok(())
+}
+
+/// What an earlier release stored each rule here under that came from one.
+async fn moved_from<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<BTreeSet<(Entity, Entity)>> {
+    let facts = held(branch, session, META_MOVED_FROM).await?.into_iter();
+    let facts = facts.map(|fact| match fact.is {
+        Value::Entity(from) => Ok((fact.of, from)),
+        other => anyhow::bail!("{other:?}"),
+    });
+    facts.collect()
+}
+
+/// A rule an earlier release wrote is told from one written here by what it was
+/// stored under, until it is removed: the same rule written here after that was
+/// not moved.
+#[dialog_common::test]
+async fn it_tells_a_moved_rule_from_one_written_here() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let (label, here) = (
+        deducing("doc/label", "doc/title")?,
+        deducing("doc/first", "doc/title")?,
+    );
+    commit(&copy, &session, here).await?;
+    let mut facts = Vec::new();
+    for from in ["rule:one", "rule:two"] {
+        let body = older("deduce", as_text("doc/label"), "doc/title")?;
+        facts.push(fact("dialog.rule/source", from, body)?);
+    }
+    let imported = import(&copy, &session, facts).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    let from = |from: &str| -> Result<(Entity, Entity)> { Ok((label.this(), from.parse()?)) };
+    let both = BTreeSet::from([from("rule:one")?, from("rule:two")?]);
+    assert_eq!(moved_from(&copy, &session).await?, both);
+
+    let gone = copy.transaction().retract(label.clone());
+    gone.commit().publish().perform(&session).await?;
+    copy.refresh(&session).await?;
+    assert_eq!(moved_from(&copy, &session).await?, BTreeSet::new());
+    commit(&copy, &session, label.clone()).await?;
+    assert_eq!(moved_from(&copy, &session).await?, BTreeSet::new());
     Ok(())
 }
 
@@ -1491,7 +1551,7 @@ async fn it_names_an_older_rule_that_has_to_be_written_again() -> Result<()> {
         ),
         (
             older("deduce", layered("control:"), "doc/title")?,
-            "control: is no layer",
+            "channel",
         ),
         (
             older("deduce", layered("no:layer"), "doc/title")?,
