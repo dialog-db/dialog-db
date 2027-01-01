@@ -162,11 +162,21 @@ async fn sound_scenario<S: PeerSpace>(
                 break;
             }
         }
-        assert_eq!(
-            read(&branch, operator, "y/w", None).await?,
-            vec![row(&alice, "integer:1"), row(&alice, "integer:7")],
-            "{name}: the sound rule answers"
-        );
+        // The sound rule's value stands beside the older one, and is the one
+        // that `y/w` is copied from: it reads one value, which is the newest.
+        for (the, expected) in [
+            (
+                "x/v",
+                vec![row(&alice, "integer:1"), row(&alice, "integer:7")],
+            ),
+            ("y/w", vec![row(&alice, "integer:7")]),
+        ] {
+            assert_eq!(
+                read(&branch, operator, the, None).await?,
+                expected,
+                "{name}: the sound rule answers, {the}"
+            );
+        }
     }
     Ok(())
 }
