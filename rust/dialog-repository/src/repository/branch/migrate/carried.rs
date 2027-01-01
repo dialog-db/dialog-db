@@ -72,6 +72,10 @@ pub(super) type Held = Vec<(Value, Vec<Version>)>;
 /// The claims that revisions took out of a cell, by revision.
 type Taken = Vec<(Version, Vec<Version>)>;
 
+/// The same of the bodies a rule was made from, by the entity of each. A commit
+/// that stored several gave them one version, so that alone tells none apart.
+type Bodies = BTreeMap<Entity, Taken>;
+
 /// What is left to write for the edits a migration did not know of.
 #[derive(Default)]
 pub(super) struct Settled {
@@ -656,6 +660,18 @@ pub(super) async fn carried_from<Env: RegistryEnv>(
     versions: &[Version],
     env: &Env,
 ) -> Result<Option<Vec<Version>>, CommitError> {
+    let from = carried_of(view, was, earlier, versions, env).await?;
+    Ok(from.map(|from| from.into_values().flatten().collect()))
+}
+
+/// The same by the cell each claim was in: one commit may have written several.
+async fn carried_of<Env: RegistryEnv>(
+    view: &Snapshot,
+    was: &[Cell],
+    earlier: impl Fn(&Cell, &Value) -> bool,
+    versions: &[Version],
+    env: &Env,
+) -> Result<Option<BTreeMap<Cell, Vec<Version>>>, CommitError> {
     let history = view.history(env);
     let history = &history;
     let written = versions.iter().map(async |version| {
@@ -670,14 +686,19 @@ pub(super) async fn carried_from<Env: RegistryEnv>(
         });
         try_join_all(cells).await
     });
-    let mut from = Vec::new();
+    let mut from: BTreeMap<Cell, Vec<Version>> = BTreeMap::new();
     for cells in try_join_all(written).await? {
-        let before = from.len();
+        let mut carried = false;
         for (cell, claims) in cells {
             let withdrawn = claims.iter().filter(|claim| earlier(cell, &claim.is));
-            from.extend(withdrawn.flat_map(|claim| claim.cause.versions()).copied());
+            let withdrawn = withdrawn.flat_map(|claim| claim.cause.versions()).copied();
+            let withdrawn: Vec<Version> = withdrawn.collect();
+            if !withdrawn.is_empty() {
+                carried = true;
+                from.entry(cell.clone()).or_default().extend(withdrawn);
+            }
         }
-        if from.len() == before {
+        if !carried {
             return Ok(None);
         }
     }
@@ -721,16 +742,28 @@ pub(in crate::repository::branch) struct Strays {
 /// `arrived` is what came since the rules here last ran, at `mark`, `records`
 /// the history of that, and `merged` the writer this device is, where it merged
 /// that with what it had written. `unsent` is what whoever wrote that had not
-/// seen.
+/// seen. `replaces` are the rules that the application replaces by itself, and
+/// what by.
 pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
     view: &Snapshot,
     mark: Option<&Revision>,
     (arrived, records): (&[Instruction], &[Came]),
-    (merged, unsent): (Option<Origin>, Option<&[Unsent]>),
+    (merged, unsent, replaces): (
+        Option<Origin>,
+        Option<&[Unsent]>,
+        &BTreeSet<(Entity, Entity)>,
+    ),
     env: &Env,
 ) -> Result<Strays, CommitError> {
     let Some(mark) = mark else {
         return Ok(Strays::default());
+    };
+    // A device that has not moved and had nothing of its own removed no rule
+    // that the one which replaced it did not know of.
+    let none = BTreeSet::new();
+    let replaces = match has_moved(mark) || merged.is_some() {
+        true => replaces,
+        false => &none,
     };
     let left = arrived
         .iter()
@@ -753,7 +786,7 @@ pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
         moved.extend(moved_with(&came, records, own));
     }
     // The bodies that what came took out, by the rule that was made of each.
-    let mut bodies_taken: BTreeMap<Entity, Taken> = BTreeMap::new();
+    let mut bodies_taken: BTreeMap<Entity, Bodies> = BTreeMap::new();
     for Came {
         version, record, ..
     } in covers
@@ -764,14 +797,20 @@ pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
         if claim.the != source_attr() {
             continue;
         }
+        let took = (*version, claim.cause.versions().to_vec());
+        for (_, to) in replaces.iter().filter(|(rule, _)| *rule == claim.of) {
+            let bodies = bodies_taken.entry(to.clone()).or_default();
+            let taken = bodies.entry(claim.of.clone()).or_default();
+            taken.push(took.clone());
+        }
         let Claim { the, of, is, .. } = claim.clone();
         if let Some(body) = moves(&Fact { the, of, is }) {
-            let took = (*version, claim.cause.versions().to_vec());
-            bodies_taken.entry(body.to.clone()).or_default().push(took);
+            let bodies = bodies_taken.entry(body.to.clone()).or_default();
+            bodies.entry(body.from.clone()).or_default().push(took);
             moved.push(body);
         }
     }
-    if moved.is_empty() {
+    if moved.is_empty() && replaces.is_empty() {
         return Ok(Strays::default());
     }
     let mut names: Vec<(Entity, Entity)> = Vec::new();
@@ -792,6 +831,11 @@ pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
     names.extend(alone.map(|(from, to)| (from.clone(), to.clone())));
     names.sort();
     names.dedup();
+    // What the application replaces is judged alike. It says itself what it
+    // carries of such a rule, so no name is taken from here.
+    for (rule, by) in replaces {
+        bodies.entry(by.clone()).or_default().insert(rule.clone());
+    }
 
     let before = Snapshot::new(view.subject(), mark.clone())?;
     let returned = async {
@@ -806,7 +850,7 @@ pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
                 return Ok(None);
             };
             let (new, taken) = (came.contains(rule), bodies_taken.get(rule));
-            let returned = returned(known, (rule, earlier), (new, taken), env).await?;
+            let returned = returned(known, (rule, earlier, replaces), (new, taken), env).await?;
             Ok::<_, CommitError>(returned.then(|| rule.clone()))
         });
         let returned = try_join_all(returned).await?;
@@ -1002,21 +1046,25 @@ struct Known<'a> {
     mark: &'a Revision,
 }
 
-/// Whether `rule`, which a migration made of the bodies at `earlier`, was
+/// Whether `rule`, which a migration made of the bodies at `earlier`, or an
+/// application installed for them by `replaces`, was
 /// removed where that one did not know of it: a side had seen those bodies, and
 /// held neither them nor the rule. `new` is whether the rule came, and `taken`
 /// what came took of those bodies.
 async fn returned<Env: RegistryEnv>(
     Known { view, before, mark }: Known<'_>,
-    (rule, earlier): (&Entity, &BTreeSet<Entity>),
-    (new, taken): (bool, Option<&Taken>),
+    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &BTreeSet<(Entity, Entity)>),
+    (new, taken): (bool, Option<&Bodies>),
     env: &Env,
 ) -> Result<bool, CommitError> {
     let of = |rule: &Entity| (source_attr(), rule.clone());
     let now = held(view, &of(rule), env).await?;
     // One that came and was here is held for whoever took the bodies out.
     let holds = |by: &Version| now.iter().any(|(_, versions)| versions.contains(by));
-    let taken_elsewhere = taken.into_iter().flatten().any(|(by, _)| !holds(by));
+    let taken_elsewhere = taken.is_some_and(|taken| {
+        let mut takes = taken.values().flatten();
+        takes.any(|(by, _)| !holds(by))
+    });
     if now.is_empty() || !(new || taken_elsewhere) {
         return Ok(false);
     }
@@ -1024,22 +1072,117 @@ async fn returned<Env: RegistryEnv>(
     let cells: Vec<Cell> = cells.into_iter().map(of).collect();
     let was = cells.iter().map(|cell| held(before, cell, env));
     let (seen, was) = try_join(seen(view, before, mark, env), try_join_all(was)).await?;
-    let was: Held = was.into_iter().flatten().collect();
+    let was: BTreeMap<&Cell, Held> = cells.iter().zip(was).collect();
     for (_, versions) in &now {
         let made = |(_, of): &Cell, body: &Value| {
+            if replaces.contains(&(of.clone(), rule.clone())) {
+                return true;
+            }
             let (the, of, is) = (source_attr(), of.clone(), body.clone());
             moves(&Fact { the, of, is }).is_some_and(|moved| moved.to == *rule)
         };
         // One that a person installed is no carried one.
-        let from = carried_from(view, &cells, made, versions, env).await?;
+        let from = carried_of(view, &cells, made, versions, env).await?;
         let Some(from) = from else {
             return Ok(false);
         };
-        if !(gone(&seen, &was, &from, versions) || self::taken(taken, &from, versions)) {
+        let itself = &was[&of(rule)];
+        // Each body it was made from was removed, not one of them.
+        let gone = from.iter().all(|(cell, from)| {
+            let was: Held = was[cell].iter().chain(itself).cloned().collect();
+            gone(&seen, &was, from, versions)
+        });
+        let took = from.iter().all(|(cell, from)| {
+            let taken = taken.and_then(|taken| taken.get(&cell.1));
+            self::taken(taken, from, versions)
+        });
+        if !(gone || took) {
+            return Ok(false);
+        }
+        // Who put another rule in its place did not remove it.
+        let others = others((rule, earlier, replaces), versions, view, env).await?;
+        let gone = gone && !stood(view, before, (&others, earlier), &from, env).await?;
+        let took = took && {
+            let stored = others.iter().map(async |of| {
+                let held = held(view, &(source_attr(), of.clone()), env).await?;
+                Ok::<_, CommitError>(held.into_iter().flat_map(|(_, versions)| versions))
+            });
+            let stored = try_join_all(stored).await?;
+            let stored: BTreeSet<Version> = stored.into_iter().flatten().collect();
+            from.iter().all(|(cell, from)| {
+                let taken = taken.and_then(|taken| taken.get(&cell.1));
+                let taken = taken.into_iter().flatten();
+                let taken = taken.filter(|(by, _)| !stored.contains(by)).cloned();
+                self::taken(Some(&taken.collect()), from, versions)
+            })
+        };
+        if !(gone || took) {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// The rules beside `rule` that may stand for those stored at `earlier`: what
+/// the application says, and what the migration makes of the bodies that the
+/// commits `versions` withdrew.
+async fn others<Env: RegistryEnv>(
+    (rule, earlier, replaces): (&Entity, &BTreeSet<Entity>, &BTreeSet<(Entity, Entity)>),
+    versions: &[Version],
+    view: &Snapshot,
+    env: &Env,
+) -> Result<BTreeSet<Entity>, CommitError> {
+    let said = replaces.iter().filter(|(from, _)| earlier.contains(from));
+    let mut others: BTreeSet<Entity> = said.map(|(_, by)| by.clone()).collect();
+    let withdrew = versions.iter().map(|by| withdrew(view, by, earlier, env));
+    let bodies = try_join_all(withdrew).await?.into_iter().flatten();
+    others.extend(bodies.filter_map(|claim| Some(withdrawn(&claim)?.to)));
+    others.remove(rule);
+    Ok(others)
+}
+
+/// Whether `before` holds one of `others` that was stored by a commit which
+/// withdrew a claim of `from`, a body at one of `earlier`.
+async fn stood<Env: RegistryEnv>(
+    view: &Snapshot,
+    before: &Snapshot,
+    (others, earlier): (&BTreeSet<Entity>, &BTreeSet<Entity>),
+    from: &BTreeMap<Cell, Vec<Version>>,
+    env: &Env,
+) -> Result<bool, CommitError> {
+    let each = others.iter().map(async |of| {
+        let held = held(before, &(source_attr(), of.clone()), env).await?;
+        let by: Vec<Version> = held.into_iter().flat_map(|(_, by)| by).collect();
+        let withdrew = by.iter().map(|by| withdrew(view, by, earlier, env));
+        let claims = try_join_all(withdrew).await?;
+        let mut claims = claims.iter().flatten();
+        Ok::<_, CommitError>(claims.any(|claim| {
+            let from = from.get(&(claim.the.clone(), claim.of.clone()));
+            let mut took = claim.cause.versions().iter();
+            took.any(|version| from.is_some_and(|from| from.contains(version)))
+        }))
+    });
+    Ok(try_join_all(each).await?.contains(&true))
+}
+
+/// The bodies at `earlier` that the commit `by` withdrew.
+async fn withdrew<Env: RegistryEnv>(
+    view: &Snapshot,
+    by: &Version,
+    earlier: &BTreeSet<Entity>,
+    env: &Env,
+) -> Result<Vec<Claim>, CommitError> {
+    let history = view.history(env);
+    let (history, the) = (&history, source_attr());
+    let each = earlier.iter().map(async |of| {
+        // Of what a peer's record says and this device cannot read, nothing is
+        // known to be withdrawn.
+        match history.claims_at(by, of, &the).await {
+            Err(error) if unreadable_content(&error) => Ok(Vec::new()),
+            read => Ok::<_, CommitError>(read?),
+        }
+    });
+    Ok(try_join_all(each).await?.into_iter().flatten().collect())
 }
 
 /// The rules that other writers than `own` moved to one of `came`, by the

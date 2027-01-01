@@ -277,6 +277,9 @@ pub(crate) struct Migrating {
     /// What the application writes under another name by itself: the name it
     /// had, and the one it has now.
     pub(crate) carries: BTreeSet<(Entity, Entity)>,
+    /// The rules the application withdraws by itself, and what it installs for
+    /// each.
+    pub(crate) replaces: BTreeSet<(Entity, Entity)>,
     /// What the next link runs the rules over.
     pub(crate) runs: Option<(Vec<Instruction>, Replacing)>,
     /// What was set aside as they ran: each rule, and why.

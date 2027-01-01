@@ -1116,6 +1116,32 @@ impl TransactionBatch {
         self
     }
 
+    /// Say that this application withdraws the rule that an earlier release
+    /// stored at `rule`, and installs `by` for it. This writes nothing. It tells
+    /// the migration that `by` goes where a person had removed `rule` and the
+    /// device that replaced it did not know of that, as a rule does which the
+    /// migration converts by itself.
+    ///
+    /// For that an application
+    ///
+    /// - says it in every migration, on every device, also where it finds
+    ///   nothing at `rule`: what another device installed is there at `by`
+    ///   alone;
+    /// - says the pairs that its other releases say too, where those put
+    ///   another rule in the place of the same one;
+    /// - withdraws the one and installs the other in one commit.
+    ///
+    /// One rule may be replaced by several, and several by one. A chain that is
+    /// no migration takes no notice of it.
+    pub fn replaces(mut self, rule: Entity, by: Entity) -> Self {
+        if let Some(migrating) = &mut self.migrating
+            && rule != by
+        {
+            migrating.replaces.insert((rule, by));
+        }
+        self
+    }
+
     /// End a migration: see [`Migration`].
     pub fn migrate(self) -> EndMigration {
         EndMigration { batch: self }

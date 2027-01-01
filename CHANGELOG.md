@@ -523,6 +523,33 @@ What this changes for you:
 
 Why: nobody chose the older value anew, so it is not the later one.
 
+### A rule that an application replaces in a migration stays removed where somebody had removed it
+
+[#2772](https://github.com/dialog-db/dialog-db/pull/2772), for [#2747](https://github.com/dialog-db/dialog-db/issues/2747).
+
+A rule that was removed on 0.5.0, and that another device migrated before it knew,
+stays removed. That held for the rules Dialog converts by itself. Where an
+application withdraws such a rule and installs one of its own for it, Dialog did
+not know that the one stands for the other, and the new rule came back to the
+person who had removed the old one.
+
+What this changes for you:
+
+- `TransactionBatch::replaces(rule, by)` (new) says it. It writes nothing. Say it
+  in each migration on every device, also where nothing is left at `rule`, and
+  withdraw the one and install the other in one commit. A rule may be replaced by
+  several.
+- Say the pairs of the application's other releases as well, where one of those
+  put another rule in the same place. A pair that is not said is not known.
+- A rule that nobody removed stays, though every device's migration withdrew the
+  one before it. So do two that two devices put in the place of one, where both
+  pairs are said.
+- A rule that takes the place of several goes only if all of those were removed.
+- Two devices that each migrated before they met are not told to migrate again.
+  There the rule stays until a migration runs.
+
+Why: a person removed what the rule does, and not one form of it.
+
 ### A value stored over what a rule concludes is still read after a migration
 
 [#2826](https://github.com/dialog-db/dialog-db/pull/2826), from [#2731](https://github.com/dialog-db/dialog-db/pull/2731), for [#2669](https://github.com/dialog-db/dialog-db/issues/2669).
@@ -27100,6 +27127,8 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A rule that an application replaces** (#2747). Nothing stored or synced has
+  another form. A migration that does not say `replaces` does what it did.
 - **A value stored over a rule's** (#2669). Nothing stored or synced has another
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
