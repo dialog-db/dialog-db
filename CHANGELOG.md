@@ -3473,6 +3473,30 @@ hash of the value's bytes, and not its type.
   record of this one takes out. Do not mix the two.
 - 0.5 refuses the heads of this release already, so it never merges such a record.
 
+### A commit tells the values its transaction writes others in the place of
+
+[#2789](https://github.com/dialog-db/dialog-db/pull/2789)
+
+A transaction asked to `tell` a `Retractions` got back which of the facts it
+retracts were stored. It now also gets the value that stood in each relation of
+one value it writes: the one the write took the place of, or one that read as the
+value written already.
+
+What this changes for you:
+
+- `Retractions::take_replaced` gives them as `Replaced { layer, fact }`: once for
+  each layer, entity, relation and kind of value, as it stood before the commit,
+  in whatever order the transaction wrote. `Retractions::take` is as it was.
+- It is what the written layer itself stores. A value a rule derives, or another
+  layer shows over it, isn't told, as a write doesn't take its place. A value
+  this replica can't read is passed over, as a read does, and where nothing else
+  stood nothing is told.
+- It costs no fetch: the commit reads those cells to write them.
+
+Why: an editor that shows what a change replaced had to ask before the commit, a
+question for each value written. In tonk that was 0.11 s of the 0.30 s it takes
+to write 500 changes (#2700).
+
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
 [#2138](https://github.com/dialog-db/dialog-db/pull/2138), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).

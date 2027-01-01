@@ -3050,6 +3050,9 @@ where
         true => filed(&changes),
         false => Some(TriggerFootprint::default()),
     };
+    let tells = asked
+        .is_some()
+        .then(|| shared_metadata(from_ref(&view), &operator));
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
     let outcome = beside(
@@ -3114,6 +3117,13 @@ where
     if let Some(mut asked) = asked {
         for (fact, held) in told {
             asked.found(&memory, fact, held);
+        }
+        // Read off what stood before the link, once the link has read each of
+        // these cells to write it: nothing is fetched for it.
+        let asserted = asked.asserted();
+        if let Some(metadata) = tells.as_ref().filter(|_| !asserted.is_empty()) {
+            let replaced = succession::replaced(reads, metadata, asserted, env);
+            asked.replaced(Box::pin(replaced).await);
         }
         asked.tell();
     }
