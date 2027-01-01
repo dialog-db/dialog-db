@@ -37,6 +37,7 @@ const MODEL: &str = r#"
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 

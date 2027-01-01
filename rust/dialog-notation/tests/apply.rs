@@ -456,7 +456,7 @@ async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()>
     let mut document = Document::open().await?;
     let mut text = String::from(
         "(concept :x/line :the xyz.x/line :as {:html any})
-         (view/html (?t :x/line ?line) (?t :m/tag* _) (?t :m/tag* (count ?n)) (?line = [:li ?n]))",
+         (view/html (?t :x/line ?line) (?t :m/tag* _) (?t :m/tag* ?each) (?n = (count ?each)) (?line = [:li ?n]))",
     );
     for at in 0..ASKED {
         text.push_str(&format!(r#" (assert (x:{at} :m/tag* "t{at}"))"#));

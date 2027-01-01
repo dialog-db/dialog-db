@@ -186,11 +186,9 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
     Ok(())
 }
 
-/// A read electing its value, `(max ?l)`, in a free layer elects in each
-/// layer: a starred concept of it answers a record a layer, as a select of
-/// the same read answers a row a layer. Before R45 the concept elected
-/// across every layer (one record, `"c"`) while the select answered per
-/// layer.
+/// A select whose first fact elects, `(max ?l)`, in a free layer answers a row
+/// a layer. A premise that names the greatest names one for each value of what
+/// the head names, so for the layer only where the head does.
 #[dialog_common::test]
 async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -204,19 +202,13 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     let mut rows = notebook
         .submit(&format!(
             "{claims} (concept :todo/top :the app.todo/top :as {{:label text}})
-                      (rule (deduce (?t :todo/top* {{:label ?l}})) (?t :todo/label* (max ?l) :in ?layer))
+                      (rule (deduce (?t :todo/top* {{:label ?l}})) (?t :todo/label* ?l-each :in ?layer) (?l = (max ?l-each)))
              (select (?t :todo/top* {{:label ?l}}))"
         ))
         .await?
         .0;
     rows.sort();
-    assert_eq!(
-        rows,
-        [
-            r#"(todo:1 :todo/top* {:label "b"})"#,
-            r#"(todo:1 :todo/top* {:label "c"})"#
-        ]
-    );
+    assert_eq!(rows, [r#"(todo:1 :todo/top* {:label "c"})"#]);
     let mut rows = notebook
         .submit(&format!(
             "{claims} (select (?t :todo/label* (max ?l) :in ?layer))"
@@ -331,10 +323,7 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
 /// A single-valued place fed by the read with its layer free, an
 /// unstarred concept's field or a markup slot, is refused at the check,
 /// `ShapeError::Undetermined`, and nothing of the document is written,
-/// the write beside it included. An election is no remedy, since it
-/// elects in each layer: of a starred relation it is refused alike, and
-/// of one with no star as an election of one value
-/// (`pick_of_one_value.rs`).
+/// the write beside it included.
 #[dialog_common::test]
 async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
     for (text, hole) in [
@@ -346,12 +335,6 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
         (
             "(concept :todo/view :the app.todo/view :as {:html any})
              (rule (deduce (?t :todo/view {:html [:p ?x]})) (?t :todo/title ?x :in ?layer))",
-            "x",
-        ),
-        (
-            "(concept :todo/label :the app.todo/label :as text)
-             (concept :todo/top :the app.todo/top :as {:title text})
-             (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label* (max ?x) :in ?layer))",
             "x",
         ),
     ] {
@@ -391,8 +374,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 }
 
 /// The refusal of a single place fed by a read in a free layer names the
-/// remedies a layer has, binding it or `:in _`, beside an election, which
-/// elects in each layer and so does not remedy it; and each named remedy
+/// remedies a layer has, binding it or `:in _`; and each named remedy
 /// is accepted and answers one record.
 #[dialog_common::test]
 async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
@@ -400,7 +382,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         &dialog_notation::Analyzer::new()?,
         "(concept :todo/label :the app.todo/label :as text)
          (concept :todo/top :the app.todo/top :as {:title text})
-         (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label* (max ?x) :in ?layer))",
+         (rule (deduce (?t :todo/top {:title ?x})) (?t :todo/label ?x :in ?layer))",
     );
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(

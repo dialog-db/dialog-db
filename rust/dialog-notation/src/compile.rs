@@ -54,8 +54,8 @@ use crate::pattern::{REST, rest_of};
 use crate::phase::claim::Type;
 use crate::phase::primitive::RESOLVERS;
 use crate::primitive::{
-    Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
-    type_uri,
+    Field, Formula, Head, Keyed, LIST, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term,
+    list_in_place, sized, type_uri,
 };
 use crate::syntax::{self, Parameters, Syntax};
 
@@ -561,8 +561,8 @@ pub struct Query {
     /// The rule deriving the report, when the premises are more than
     /// one read. It is laid over the branch for this query alone.
     pub rule: Option<DeductiveRule>,
-    /// The rules of the folds the premises read in an aggregator's
-    /// place, `(?b :board/score* (count ?n))` (`crate::phase::fold`):
+    /// The rules of the folds the premises name, `(?b :board/score* ?s)
+    /// (?n = (count ?s))` (`crate::phase::fold`):
     /// laid over the branch for this query alone, as [`rule`](Self::rule)
     /// is.
     pub laid: Vec<DeductiveRule>,
@@ -2115,13 +2115,12 @@ pub(crate) fn rule_of(
                 )));
             }
             if apply != "count"
-                && apply != crate::primitive::LIST
                 && apply != crate::primitive::DISTINCT
                 && !matches!(apply.as_str(), "max" | "min")
             {
                 return Err(Error::Unsupported(format!(
                     "{} folds by {apply}: a deduction folds by `count`, `distinct`, `max` \
-                     or `min`, or by `list` ordered by a position",
+                     or `min`",
                     field.attribute
                 )));
             }
@@ -2262,11 +2261,9 @@ pub(crate) fn rule_of(
     let body = Json::Object(body);
     let mut steps = vec![match kind {
         Kind::Deduce => {
-            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::DeduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
-            descriptor.deduce.needs = needs;
             // What the lowering of a rule about syntax parts by is said by no
             // definition, and its rules are stored by none.
             let parts = |premise: &Proposition| {
@@ -2282,11 +2279,9 @@ pub(crate) fn rule_of(
             Step::Deduce(Box::new(concluding_somewhere(rule)?.into()))
         }
         Kind::Induce => {
-            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::InduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.induce.when.extend(patterns);
-            descriptor.induce.needs = needs;
             descriptor.induce.label = label;
             Step::Induce(Box::new(
                 descriptor
@@ -2894,19 +2889,13 @@ fn shape_as(
                 let named = named.map(|named| named.to_string());
                 Pattern::Term(typed_member(word, named)?)
             }
-            // An aggregator folds the whole value a read gives, or a
-            // field of a concept's head: anywhere else, it is refused.
-            Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
-                return Err(Error::Refused(format!(
-                    "{node} folds where no read's whole value stands: an aggregator is a \
-                     read's term, `(?s :domain/name {node})`, or a field of a rule's head, \
-                     `(rule (deduce (?s :domain/name {{:n {node}}})) …)`"
-                )));
+            Syntax::Application(..) if node.applies() == Some(LIST) => {
+                return Err(Error::Refused(list_in_place(node)));
             }
             Syntax::Application(..)
                 if matches!(
                     node.applies(),
-                    Some("sum" | "avg" | "count-distinct" | "list" | "collect")
+                    Some("sum" | "avg" | "count-distinct" | "collect")
                 ) =>
             {
                 return Err(Error::Unfolded(node.to_string()));
@@ -3085,7 +3074,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 25] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3110,7 +3099,6 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("position", &["member", "after", "before"]),
     ("collection-member", &["of"]),
     ("collection-concatenate", &["first", "second"]),
-    ("collection-firsts", &["of"]),
     ("collection-whole", &["of", "with"]),
 ];
 
@@ -5697,50 +5685,6 @@ fn asked(
         formula: names[0],
         premises,
     })
-}
-
-/// The relations of folds a rule's body reads (`crate::phase::fold`):
-/// each a relation only the rule the notation stores beside the rule
-/// derives, so the rule needs it derived
-/// (`dialog_query::DeductiveRule::needing`, and an `induce`'s alike,
-/// `InductiveRule::needing`), and a branch holding no rule deriving it,
-/// one a peer removed, sets the rule aside and says so rather than
-/// reading the fold as a group of none, or firing as if it were one. A relation of
-/// that family is written by the notation alone, never by a document.
-fn folds_read(body: &Json) -> Vec<String> {
-    fn walk(value: &Json, found: &mut Vec<String>) {
-        match value {
-            Json::Object(entries) => {
-                for (key, entry) in entries {
-                    let named = match entry {
-                        Json::String(name) => Some(name),
-                        Json::Object(inner) => match inner.get("symbol:") {
-                            Some(Json::String(name)) => Some(name),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if key == "the"
-                        && let Some(name) = named
-                        && crate::phase::fold::is_folded(name)
-                        && !found.contains(name)
-                    {
-                        found.push(name.clone());
-                    }
-                    walk(entry, found);
-                }
-            }
-            Json::Array(items) => items.iter().for_each(|item| walk(item, found)),
-            _ => {}
-        }
-    }
-    let mut found = Vec::new();
-    for part in ["when", "unless"] {
-        if let Some(premises) = body.get(part) {
-            walk(premises, &mut found);
-        }
-    }
-    found
 }
 
 #[cfg(test)]

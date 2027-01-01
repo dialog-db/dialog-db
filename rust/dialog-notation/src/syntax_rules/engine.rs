@@ -253,6 +253,7 @@ impl Laid {
 /// `rule`, a lowered rule, which is held head first, as the text of the
 /// `deduce` of a map it is.
 fn written(rule: &Syntax) -> String {
+    let rule = &phase::fold::as_lowered(rule.clone());
     match rule
         .operand()
         .and_then(|operand| operand.items.split_first())
@@ -2886,9 +2887,8 @@ impl Rules {
     /// It is told by where the form comes to stand in the core forms `form`
     /// is, however `form` is spelled. A premise may, in a rule that gathers
     /// nothing in what it concludes: `(count ?n)` there is over every row of
-    /// the premises, and of two rules each would count its own. A premise
-    /// that gathers, `(?t :todo/tag* (count ?n))`, is over its relation
-    /// alone, whatever rule reads it.
+    /// the premises, and of two rules each would count its own. So is
+    /// one a premise names, `(?n = (count ?t))`.
     ///
     /// Of a `select` it is told by where it is written: after the pattern,
     /// or in an `unless` there.
@@ -4418,7 +4418,7 @@ mod tests {
              (rule (deduce (?f :app/part* ?t)) (?f :syntax-form `(app/one ?t)))
              (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n))))
                (?f :syntax-form `(app/one ?t))
-               (?f :app/part* (count ?n)))
+               (?f :app/part* ?each) (?n = (count ?each)))
              (rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
@@ -4496,7 +4496,7 @@ mod tests {
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
                (unless (?f :syntax-concept* _)))
              (rule (deduce (?f :syntax-error* \"it is expanded twice\"))
-               (?f :syntax-expansion* (count ?n))
+               (?f :syntax-expansion* _) (?f :syntax-expansion* ?each) (?n = (count ?each))
                (?n > 1))";
         let mut found = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {

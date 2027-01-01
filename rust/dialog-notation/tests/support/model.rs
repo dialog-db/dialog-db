@@ -9,24 +9,26 @@
 //! stand one entity further from its parent than what it finds. Two spreads
 //! beside each other may name what they find by one variable. A set
 //! promises no order, so its rows are compared in the order of their text;
-//! sets are drawn as `p`, keyed rows as `li`.
+//! sets are drawn as `p`, keyed rows as `li`. A keyed spread has a row for each
+//! entry of each collection, in the order of the keys, then of what they hold.
 //!
-//! A set holds an item once, however many ways lead to it: the entity its
-//! row shows, or whose name it shows, decides, not the text. What is on the
-//! way to it tells no rows apart, unless the row shows that too, and a spread
-//! inside it holds what each of those ways leads to. Two spreads beside each
-//! other hold what each holds alone, where the other's premises are premises
-//! all the same: where both start at something no row shows, or name what
-//! they find by one variable, each asks of that what the other needs.
+//! A set holds an item once, however many ways lead to it: what its row shows
+//! decides, so two things of one name are one row where it shows the name
+//! alone. What is on the way to it tells no rows apart, unless the row shows
+//! that too, and a spread inside it holds what each of those ways leads to. Two
+//! spreads beside each other hold what each holds alone. Where they name what
+//! they find by one variable, and the row is of that, each asks of it what the
+//! other needs.
 //!
 //! A spread may hold only what has the author of the row it stands in, which
 //! no row shows: a loop back to that row. The row stands once all the same,
 //! and with nothing inside too.
 //!
-//! What a spread shows may be led to by a second way, with a list of its
-//! own on it or none. A row asks for both, since no list shows what either
-//! goes through. It stands once, and each list holds what all of its own way
-//! leads to.
+//! What a spread shows may be led to by a second way. With no list of its own
+//! on it, a row asks for both. With one, the second way is that list's, and the
+//! row stands with it empty. A row that shows nothing of what it leads to, and
+//! has a list that goes on from there, leaves all that is said of it to its
+//! lists.
 //!
 //! Two premises may lead from what a spread shows to one thing that no row
 //! shows. The row asks that both do where nothing goes on from there. Where
@@ -136,7 +138,7 @@ struct Shows {
 
 /// What is asked of a thing that the page or a row determines and does not
 /// show: that it has a name, or that it has none. The page or the row is
-/// there where that holds, and the condition takes nothing else away.
+/// there where that holds. Where only lists go on from the thing, they ask it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Asks {
     Named,
@@ -466,9 +468,23 @@ impl Spread {
         };
         (!self.tied || facts.by.get(found) == facts.by.get(from))
             && (!self.shows.name || facts.name.contains_key(shown))
-            && (self.second.is_none() || !self.seconds(facts, from, shown).is_empty())
-            && (self.twice != Some(None) || self.twices(facts, shown).is_some())
+            && (!self.is_there() || self.stands(facts, from, shown))
             && self.asks.is_none_or(|asks| asks.holds(facts, found))
+    }
+
+    /// Whether what it finds and what that leads to has to be there: where the
+    /// row shows it, or no list goes on from it.
+    fn is_there(&self) -> bool {
+        let goes_on = !self.through && !self.inside.is_empty()
+            || matches!(self.second, Some(Some(_)))
+            || matches!(self.twice, Some(Some(_)));
+        !self.hop || self.shows.entity || self.shows.name || !goes_on
+    }
+
+    /// Whether what is said of `shown`, and leads to no list, holds.
+    fn stands(&self, facts: &Facts, from: &str, shown: &str) -> bool {
+        (self.second != Some(None) || !self.seconds(facts, from, shown).is_empty())
+            && (self.twice != Some(None) || self.twices(facts, shown).is_some())
     }
 
     /// Whether all its premises hold of `found`, those of the spreads inside
@@ -479,6 +495,7 @@ impl Spread {
         };
         let inner = if self.through { found } else { shown };
         self.gives(facts, from, found)
+            && self.stands(facts, from, shown)
             && all_hold(&self.inside.iter().collect::<Vec<_>>(), facts, inner)
             && match &self.second {
                 Some(Some(list)) => self
@@ -503,27 +520,64 @@ impl Spread {
         let mut found: Vec<(String, String, &str)> = Vec::new();
         for from in from {
             for (key, is) in self.found(facts, from) {
-                let alike = |other: &&Spread| other.holds(facts, from, &is);
+                // What a row is of is asked all that is said of it. What it only
+                // goes through is asked what leads to nothing that is shown.
+                let of_it = !self.hop || self.shows.between || self.link == Link::Keyed;
+                let alike = |other: &&Spread| match of_it {
+                    true => other.holds(facts, from, &is),
+                    false => other.asks.is_none_or(|asks| asks.holds(facts, &is)),
+                };
                 if self.gives(facts, from, &is) && sharing.iter().all(alike) {
                     found.push((key, is, from));
                 }
             }
         }
-        // A member under two keys is one row, at its least key.
+        // Each entry of each collection is a row of a keyed spread.
         found.sort();
         let mut seen = BTreeSet::new();
-        found.retain(|(_, found, _)| self.link == Link::Keys || seen.insert(found.clone()));
+        found.retain(|(_, found, _)| {
+            matches!(self.link, Link::Keys | Link::Keyed) || seen.insert(found.clone())
+        });
         let tag = self.tag();
         // What is only on the way to an item does not make it two. An entry's
         // row is the entry's, whatever it shows of it.
         let kept = matches!(self.link, Link::Keyed | Link::Keys) || self.shows.between;
         let mut once = BTreeSet::new();
         let mut rows = Vec::new();
-        for (key, is, from) in &found {
+        // What a row of a set shows tells it apart: two of one name are one row.
+        let told = |is: &str| {
             let shown = self.shown(facts, is).expect("it gives a row");
-            if !kept && !once.insert(shown) {
+            match self.shows.name && !self.shows.entity {
+                true => facts.name[shown].clone(),
+                false => shown.to_string(),
+            }
+        };
+        for (key, is, holder) in &found {
+            let shown = self.shown(facts, is).expect("it gives a row");
+            if !kept && !once.insert(told(is)) {
                 continue;
             }
+            // What the row is of: each thing of that name.
+            let of_it = |other: &str| match kept {
+                true => other == is,
+                false => told(other) == told(is),
+            };
+            let of_it: Vec<(&str, &str, &str)> = found
+                .iter()
+                .filter(|(at, other, from)| {
+                    of_it(other) && (self.link != Link::Keyed || (at, from) == (key, holder))
+                })
+                .map(|(_, other, from)| {
+                    let shown = self.shown(facts, other).expect("it gives a row");
+                    (other.as_str(), shown, *from)
+                })
+                .collect();
+            // What only the lists go on from is asked by them.
+            let goes_on: Vec<(&str, &str, &str)> = of_it
+                .iter()
+                .filter(|(_, shown, from)| self.is_there() || self.stands(facts, from, shown))
+                .copied()
+                .collect();
             let mut row = format!("<{tag}");
             if self.shows.entity {
                 row += &format!(" of=\"{shown}\"");
@@ -538,32 +592,28 @@ impl Spread {
             if self.shows.name {
                 row += &format!("<b>{}</b>", facts.name[shown]);
             }
-            let along: Vec<&str> = match (self.through, kept) {
-                (false, _) => vec![shown],
-                (true, true) => vec![is],
-                (true, false) => found
-                    .iter()
-                    .filter(|(_, is, _)| self.shown(facts, is) == Some(shown))
-                    .map(|(_, is, _)| is.as_str())
-                    .collect(),
+            let along: BTreeSet<&str> = match self.through {
+                true => of_it.iter().map(|(is, _, _)| *is).collect(),
+                false => goes_on.iter().map(|(_, shown, _)| *shown).collect(),
             };
+            let along: Vec<&str> = along.into_iter().collect();
             for inner in &self.inside {
-                // What is beside it says of a thing no row shows is asked of
-                // it, and what is inside its own rows is not.
-                let mut along = along.clone();
-                if self.through && !kept {
-                    let beside = self.inside.iter().filter(|other| other.by() != inner.by());
-                    let beside: Vec<&Spread> = beside.collect();
-                    along.retain(|along| all_hold(&beside, facts, along));
-                }
                 row += &format!("<div>{}</div>", inner.draw(facts, &along, &self.inside));
             }
             if let Some(Some(list)) = &self.second {
-                let seconds = self.seconds(facts, from, shown);
+                let seconds: BTreeSet<&str> = goes_on
+                    .iter()
+                    .flat_map(|(_, shown, from)| self.seconds(facts, from, shown))
+                    .collect();
+                let seconds: Vec<&str> = seconds.into_iter().collect();
                 row += &format!("<div>{}</div>", list.draw(facts, &seconds, &[]));
             }
             if let Some(Some(list)) = &self.twice {
-                let twice: Vec<&str> = self.twices(facts, shown).into_iter().collect();
+                let twice: BTreeSet<&str> = goes_on
+                    .iter()
+                    .filter_map(|(_, shown, _)| self.twices(facts, shown))
+                    .collect();
+                let twice: Vec<&str> = twice.into_iter().collect();
                 row += &format!("<div>{}</div>", list.draw(facts, &twice, &[]));
             }
             rows.push(format!("{row}</{tag}>"));
@@ -618,7 +668,7 @@ fn share(rng: &mut Rng, spreads: &mut [Spread]) {
 }
 
 impl View {
-    fn random(rng: &mut Rng) -> View {
+    pub fn random(rng: &mut Rng) -> View {
         let mut id = 0;
         let spreads = 1 + rng.below(2);
         let shows = rng.below(8);
@@ -641,7 +691,7 @@ impl View {
     }
 
     /// The premises of its rule.
-    fn body(&self) -> Vec<String> {
+    pub fn body(&self) -> Vec<String> {
         let title = if self.title { "?h" } else { "_" };
         let mut body = vec![format!("(?p :s/title {title})")];
         let shown = self.entity || self.name || self.asks.is_some();
@@ -672,7 +722,11 @@ impl View {
 
     fn draw(&self, facts: &Facts) -> String {
         let one = &facts.one["page:1"];
-        if self.asks.is_some_and(|asks| !asks.holds(facts, one)) {
+        // What is said of a thing that only lists go on from empties those.
+        let fails = self.asks.is_some_and(|asks| !asks.holds(facts, one));
+        let from_it = |spread: &Spread| !spread.of_page && spread.link != Link::Loose;
+        let there = self.entity || self.name || !self.spreads.iter().any(from_it);
+        if fails && there {
             return String::new();
         }
         let mut drawn = "<main".to_string();
@@ -690,8 +744,12 @@ impl View {
             }
         }
         for spread in &self.spreads {
-            let from = if spread.of_page { "page:1" } else { one };
-            drawn += &format!("<div>{}</div>", spread.draw(facts, &[from], &self.spreads));
+            let from: &[&str] = match spread.of_page {
+                true => &["page:1"],
+                false if fails && from_it(spread) => &[],
+                false => &[one],
+            };
+            drawn += &format!("<div>{}</div>", spread.draw(facts, from, &self.spreads));
         }
         drawn + "</main>"
     }

@@ -71,6 +71,8 @@ pub trait Policy: Debug + ConditionalSend + ConditionalSync {
 #[derive(Clone, Debug, Default)]
 pub struct Policies {
     by_display: BTreeMap<String, Arc<dyn Policy>>,
+    /// Whether a view's markup is not judged at all, [`Policies::unjudged`].
+    unjudged: bool,
 }
 
 impl Policies {
@@ -78,6 +80,22 @@ impl Policies {
     /// unchecked.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Takes a view with any markup, for a search alone, which says what is
+    /// stored: a document judged the markup where it wrote it, and a page does
+    /// where it draws it.
+    #[cfg(feature = "repository")]
+    pub(crate) fn unjudged() -> Self {
+        Policies {
+            unjudged: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether a view is taken with any markup.
+    pub(crate) fn takes_any(&self) -> bool {
+        self.unjudged
     }
 
     /// These policies, with `policy` for `display`.

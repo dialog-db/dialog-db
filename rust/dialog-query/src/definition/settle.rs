@@ -3,14 +3,14 @@
 //! author chose.
 
 use super::canonical::blanked;
-use super::given::once_said;
+use super::given::{gathered_once, once_said, picked_once};
 use super::lower::given_by_name;
 use super::once::once;
 use super::tie::untied;
 use super::write::{member, member_of_set, shape};
 use super::{
-    Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member, Pick,
-    Premise, Shape, Term, The, Write, WriteError, Written,
+    Collected, Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer,
+    Member, Pick, Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Draft, Value};
 use std::collections::BTreeSet;
@@ -21,9 +21,13 @@ use std::mem::swap;
 pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError> {
     let mut definition = definition.clone();
     let (when, mut writes) = match &mut definition {
-        Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
+        Definition::Deduce(rule) => {
+            picked_once(&rule.when, &mut rule.assert);
+            (&mut rule.when, vec![&mut rule.assert])
+        }
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
+    gathered_once(when, &mut writes);
     untied(when, &mut writes)?;
     once_said(when, &mut writes);
     for held in when.iter_mut() {
@@ -62,6 +66,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
                 ordered(input);
                 ordered(output);
             }
+            Premise::Collected(held) => settle_collected(held)?,
             Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
         }
         settle_premise(premise)?;
@@ -92,12 +97,53 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     }
     // Which side of an `=` is first goes by which of its variables are left.
     for premise in when.iter_mut().flat_map(Member::premises_mut) {
+        if let Premise::Collected(held) = premise {
+            settle_collected(held)?;
+        }
         settle_premise(premise)?;
     }
     if let Definition::Deduce(rule) = &mut definition {
         super::names::settle(&mut rule.names, &rule.assert);
     }
     Ok(definition)
+}
+
+/// Says each part of `held` in one way: its value and its premises, each once
+/// and in one order.
+fn settle_collected(held: &mut Collected) -> Result<(), WriteError> {
+    ordered(&mut held.of);
+    settle(&mut held.of);
+    for premise in held.when.iter_mut().flat_map(Member::premises_mut) {
+        match premise {
+            Premise::Fact(Fact { is, .. }) => ordered(is),
+            Premise::Constraint(Constraint { left, right, .. }) => {
+                ordered(left);
+                ordered(right);
+            }
+            Premise::Formula(formula) => {
+                ordered(&mut formula.input);
+                ordered(&mut formula.output);
+            }
+            Premise::Collected(inner) => settle_collected(inner)?,
+            Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
+        }
+        // A cell asked for and named nowhere is one that is not asked for.
+        if let Some((entries, _)) = given(premise) {
+            entries.retain(|(_, held)| !matches!(held, Shape::Term(Term::Blank { kind: None })));
+        }
+        settle_premise(premise)?;
+    }
+    gathered(&mut held.when)?;
+    let mut keyed = Vec::with_capacity(held.when.len());
+    for one in held.when.drain(..) {
+        let written = member(&one)?;
+        let said = *written.clone().value()?.reference().as_bytes();
+        keyed.push(((blanked(&written)?, said), one));
+    }
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.dedup_by_key(|(key, _)| *key);
+    held.when.extend(keyed.into_iter().map(|(_, one)| one));
+    Ok(())
 }
 
 /// Puts the facts under one `unless` in one order, each once: that of what they
@@ -198,6 +244,47 @@ pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term, bool)
             }
             each(of, false);
         }
+        Premise::Collected(held) => {
+            let Collected {
+                of,
+                per,
+                order,
+                when,
+                gives,
+                ..
+            } = &mut **held;
+            // What a gather names stays named: only its premises have a place
+            // for `_`.
+            each(gives, true);
+            per.iter_mut()
+                .chain(order)
+                .for_each(|term| each(term, true));
+            terms_of(of, true, each);
+            for premise in when.iter_mut().flat_map(Member::premises_mut) {
+                if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+                    premise
+                    && let Layer::Variable(name) = layer
+                {
+                    let mut term = Term::Variable {
+                        name: name.clone(),
+                        kind: None,
+                    };
+                    each(&mut term, true);
+                    *layer = match term {
+                        Term::Variable { name, .. } => Layer::Variable(name),
+                        _ => Layer::Unsaid,
+                    };
+                }
+                terms(premise, each);
+                if let Premise::Gathered(Gathered {
+                    is: Fold::Count(of) | Fold::Distinct(of),
+                    ..
+                }) = premise
+                {
+                    each(of, true);
+                }
+            }
+        }
     }
 }
 
@@ -242,11 +329,15 @@ fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
     if let Layer::Variable(name) = &write.layer {
         names.insert(name.clone());
     }
-    let mut each = |term: &mut Term| {
+    terms_of_write(write, &mut |term| {
         if let Term::Variable { name, .. } = term {
             names.insert(name.clone());
         }
-    };
+    });
+}
+
+/// `each` of the terms of `write`.
+pub(super) fn terms_of_write(write: &mut Write, each: &mut dyn FnMut(&mut Term)) {
     if let The::Entry { name, .. } = &mut write.the {
         each(name);
     }
@@ -338,7 +429,8 @@ fn settle_premise(premise: &mut Premise) -> Result<(), WriteError> {
                 }
             }
         }
-        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Collected(_) | Premise::Node { .. } => {
+        }
     }
     Ok(())
 }

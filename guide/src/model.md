@@ -283,13 +283,14 @@ A derived fact can be a condition of another rule. Bob wants to know which shops
   (?item :grocery/item {:done false}))
 ```
 
-Then a count of those, shop by shop. `(count ?item)` in the fact a rule deduces gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop.
+Then a count of those, shop by shop. `(count ?item)` in the fact a rule deduces gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop. The condition `(?shop :shop/name _)` says which shops there are, those with a name, whether or not an item is left at one.
 
 ```clj
 (concept :shop/left :the demo.shop/left :as natural)
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -299,9 +300,10 @@ Then a count of those, shop by shop. `(count ?item)` in the fact a rule deduces 
 
 ```clj
 (shop:bakery :shop/name "Bakery" :shop/left 1)
+(shop:market :shop/name "Market" :shop/left 0)
 ```
 
-The market is not in the answer. Both of its items are done, so no item meets the conditions for it and there is nothing to count. A shop with nothing left is a shop Bob can skip, which is what he asked.
+Both of the market's items are done, so no item meets the conditions for it and its count is 0: a shop Bob can skip. Leave out `(?shop :shop/name _)` and dialog refuses the rule. An item that is left would then be all that says there is a shop, so a shop with none could never have its 0.
 
 When he remembers flour, one stored fact moves three derived ones: the flour's line, that it is left, and the bakery's count.
 
@@ -311,6 +313,7 @@ When he remembers flour, one stored fact moves three derived ones: the flour's l
 
 ```clj
 (shop:bakery :shop/name "Bakery" :shop/left 2)
+(shop:market :shop/name "Market" :shop/left 0)
 ```
 
 A number can also be typed where a rule counts. Dialog stores it, with a warning that the two compete:
@@ -325,7 +328,7 @@ A read gives the newest of the two, so the bakery has 9 left until its count cha
 (retract (shop:bakery :shop/left 9))
 ```
 
-Sometimes the typed number is the right one. For a list Bob kept on paper last year he may know only how many items it had. There is nothing to count, so nothing competes.
+Sometimes the typed number is the right one. For a list Bob kept on paper last year he may know only how many items it had. That list is no shop with a name, so the rule counts nothing for it and nothing competes.
 
 ## What Bob has
 
@@ -356,6 +359,7 @@ The whole data model is eight concepts and three rules:
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -385,7 +389,7 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(option ?x)` | The value, or nothing where there is none |
 | `(unless condition)` | Holds when nothing matches the condition |
 | `(?in name ?out)`, `({:a ?x :b ?y} name ?out)` | A formula: `?out` is computed from the input. Several inputs are a record |
-| `(count ?x)` | In the fact a rule deduces: how many `?x` there are |
+| `(count ?x)` | In the fact a rule deduces: how many `?x` there are, 0 for none. The condition `(?n = (count ?x))` names it for others to read, `(?n > 3)` |
 
 <div class="aside">
 

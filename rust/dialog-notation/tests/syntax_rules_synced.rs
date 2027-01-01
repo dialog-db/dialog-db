@@ -562,6 +562,36 @@ async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_short_deduce() -> Res
     Ok(())
 }
 
+/// One that a peer stored writes an ordered list as a build before 0.6 did,
+/// `(list ?x :by ?at)`: its use is refused and shows the spread to write, and a
+/// document beside it lands.
+#[dialog_common::test]
+async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_list() -> Result<()> {
+    let listing = NAMING.replace(
+        "{:when #{(?t ?c ?x)} :assert #{(?t ?b ?x)} {}}",
+        "{:when #{(?t ?c ?x)} :assert #{(?t ?b (list ?x :by ?x))}}",
+    );
+    assert!(listing.contains("(list "));
+    let (reader, branch) = replica(vec![stored(&tree(&listing)?, &[])?]).await?;
+    let before = branch.revision();
+    let mut analyzer = Analyzer::new()?;
+    let used = format!("{GREETING} {PAIRED}");
+    let checked = check(&analyzer, &branch, &used, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said] if matches!(&said.refusal,
+            Some(Error::Refused(told)) if told.contains("[... {"))),
+        "{refusals:?}"
+    );
+    let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
+    assert!(matches!(applied, Err(ApplyError::Refused(_))));
+    assert_eq!(branch.revision(), before);
+    let beside = format!("{GREETING} (assert (person:1 :app/greeting \"hi\"))");
+    let (checked, _) = run(&mut analyzer, &branch, &beside, &reader).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    Ok(())
+}
+
 /// One that a peer stored is used all the same, with a warning: the rule it
 /// writes is the one it would write without the name, and has none.
 #[dialog_common::test]
@@ -2071,7 +2101,7 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
           :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?tags collection-member ?tag)}
           :assert #{(?f :app-tag/one* ?tag)}})",
         "(deduce {
-          :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?f :app-tag/one* (count ?tag))}
+          :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?f :app-tag/one* ?each) (?tag = (count ?each))}
           :assert #{(?f :syntax-expansion* `(assert (?who :app/count ?tag)))}})",
         "(deduce {
           :when   #{(?f :syntax-form `(app/say {:text ?text :to ?who}))}

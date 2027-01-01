@@ -3,8 +3,8 @@
 use super::settle::names_a_variable;
 use super::word::{self, keyword, symbol};
 use super::{
-    Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Kind, Layer, Member, Part, Pick,
-    Premise, Shape, Term, The, Write, WriteError, Written,
+    Collected, Collection, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Kind,
+    Layer, Member, Part, Pick, Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Composite, Draft, Value};
 
@@ -177,6 +177,7 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             ];
             fact(layer, *pick, entries)
         }
+        Premise::Collected(held) => collected(held),
         Premise::Node { kind, of } => match of {
             Term::Variable { kind: None, .. } | Term::Blank { kind: None } => {
                 list(vec![words(&kind.to_string())?, term(of)?])
@@ -188,6 +189,35 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             _ => unwritable(Part::Premise, format!("{held:?}")),
         },
     }
+}
+
+fn collected(held: &Collected) -> Result<Draft, WriteError> {
+    let variables = |terms: &[Term]| -> Result<Draft, WriteError> {
+        let held = terms.iter().map(|held| match held {
+            Term::Variable { kind: None, .. } => term(held),
+            held => unwritable(Part::Fold, spelled(held)),
+        });
+        Ok(Draft::Tuple(held.collect::<Result<_, _>>()?))
+    };
+    let ordered = matches!(held.into, Collection::List | Collection::First);
+    let when = held.when.iter().map(member);
+    let mut entries = vec![
+        (text("of"), shape(&held.of)?),
+        (text("per"), variables(&held.per)?),
+        (text("when"), Draft::Set(when.collect::<Result<_, _>>()?)),
+    ];
+    if ordered {
+        entries.push((text("order"), variables(&held.order)?));
+    }
+    let gives = match &held.gives {
+        Term::Variable { kind: None, .. } => term(&held.gives)?,
+        gives => return unwritable(Part::Fold, spelled(gives)),
+    };
+    list(vec![
+        map(entries)?,
+        qualified(word::collection_name(held.into))?,
+        gives,
+    ])
 }
 
 fn fact(layer: &Layer, pick: Pick, entries: Vec<(Value, Draft)>) -> Result<Draft, WriteError> {

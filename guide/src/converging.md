@@ -60,7 +60,7 @@ After the sync both replicas hold both:
 (item:3 :grocery/want* 3)
 ```
 
-A read can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
+A `select` can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
 
 ```clj
 (select (item:3 :grocery/want* (max ?n)))
@@ -76,8 +76,8 @@ Bob gives the answer a name, so the rest of the list does not have to know how i
 (concept :grocery/amount :the demo.grocery/amount :as natural)
 
 ; How many to buy: the most anyone asked for.
-(rule (deduce (?item :grocery/amount ?most))
-  (?item :grocery/want* (max ?most)))
+(rule (deduce (?item :grocery/amount (max ?n)))
+  (?item :grocery/want* ?n))
 ```
 
 Three loaves, on both devices. Nobody's ask was dropped to get there, and the answer does not depend on who synced first or whose commit was deeper. It depends on the two numbers.
@@ -132,6 +132,7 @@ Counting is the case to keep away from `assert`. A rule that reads a number, add
 (concept :shop/size :the demo.shop/size :as natural)
 
 (rule (deduce (?shop :shop/size (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ```
 

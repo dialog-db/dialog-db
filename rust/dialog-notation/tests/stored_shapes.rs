@@ -136,6 +136,12 @@ fn shapes() -> Vec<String> {
         of("{:name ?n :items [... (distinct [?n ?t])]}", ITEMS),
         // A count beside rows that show the item it reads the titles of.
         of("{:many (count ?t) :items [... (distinct [?t ?i])]}", ITEMS),
+        // Titles in the order of a price, each item once however many tags it is
+        // found by.
+        of(
+            "{:titles [... {?p ?t}]}",
+            &format!("{ITEMS} (?i :item/tag* _) (?i :item/price ?p)"),
+        ),
     ]
 }
 
@@ -159,102 +165,32 @@ fn renamed(text: &str, name: impl Fn(char) -> String) -> String {
     renamed
 }
 
-/// What each of [`shapes`] is stored as, the author's rule last. A form
+/// What each of [`shapes`] is stored as, one rule. A form
 /// another program stored is drawn only where it still compiles to the very
 /// rule it stands beside, so a change here leaves what every branch holds
 /// undrawn, and is one to what a replica stores.
 const STORED: &[&[&str]] = &[
-    &[
-        "deduce:1:94YbdpfuwDTgqp3YLvcpEn2td5iJmToBKhCS31chuQnG",
-        "deduce:1:7JEXBMkDbwfLstGU7vJ33kpPTf2SCUe6AXgad3LtMT5y",
-    ],
-    &[
-        "deduce:1:2ggJi3jJedtrNzB7wFvJFk6YeVDGWPsyVWxUjZza4KCd",
-        "deduce:1:6yM8vbUVtMa3bBXunMKrZjSLS6vUy5pze3LhijwkQUcX",
-    ],
-    &[
-        "deduce:1:HkXUgBYFiiXe4GRt8jwa8QXakpyaFUVfUK8GqfRfirbw",
-        "deduce:1:3BTmGXp626sGw5Dmxzzpv6tBXndFHasxv3UeWvjEJWtS",
-    ],
-    &[
-        "deduce:1:87coWhRnCZzcLQMFz5zTLxYwQ4mNcDSNfNmUrEokAUQX",
-        "deduce:1:2ATuALHedpMWjPidTNozgDHUF2TQr7KzsqeDjQkKTUJf",
-    ],
-    &[
-        "deduce:1:7sdT1qrrycoYxYSszmMrHYf1YHXd7YZTUd6YRydstBSk",
-        "deduce:1:GqN6FD9gCzDoW8PerZYpmRJFtjbkJnzoCHfiX9NJDwpZ",
-        "deduce:1:3YFGv5Pj51DoPL6KMkC9EsPs27oBa3o8Xwk1Xop81pFX",
-    ],
-    &[
-        "deduce:1:HHGWj3NiZ2QG2LFwJHKBpcq73P1CD5wVvdanRa1peHoH",
-        "deduce:1:3zKrtykid4WwTV4LECh7icYDvuncm8rSpNywWp4Fq6i9",
-        "deduce:1:Fe4BcmFAtkK4cxYuP2vS6FNdBEhNJ71gLt2UUByTk9de",
-    ],
-    &[
-        "deduce:1:HRFacwWDnrn4u55jf5LrRuWyvogf2Xxr1grnw3oSwzs9",
-        "deduce:1:86xTxPLXoBmVScBn6z6RUg93qqt1gDJXTzL1HJkJ5FYx",
-        "deduce:1:EbxquPgVZ6UptoXTpVJkiaxF7JPP8q8BFrQZ5DDnTtQj",
-    ],
-    &[
-        "deduce:1:BZEBnqLzmnJ5tQruh96nFyChEx9kb8ebZeBkVdJK73aV",
-        "deduce:1:Goe8jEP5rwb8Hbrm2e4tCQ2kddtCdWi9takHBvAyhgnq",
-    ],
-    &[
-        "deduce:1:9KFegEo5yTusBckv38aV7rVeB6ZuoN4DdPj8CPafFqbV",
-        "deduce:1:3byjbCECFLNA9vzcvRnVyAFdVshDfYNUY2AH5ZAin9gs",
-    ],
-    &[
-        "deduce:1:EHTjRJthtA3oGfKeUyE2SGn5XQEak5PzGfVYEHSbSgrb",
-        "deduce:1:8tdfNjyg7ME6n4KuyxjwZpLgd8KQWG5cmnkup4tc3AZS",
-    ],
-    &[
-        "deduce:1:2SQJuxbexvvDe5ioXsCXPN3syeqRNtM39iEotsibNvEK",
-        "deduce:1:HTC2STf6cRnwDRDVoRUsQjahdnGQ3gsuWEgX1EDt7iT7",
-    ],
-    &[
-        "deduce:1:DHWd1rarf96VCzz9ePzGLesTxERSG2c8BWRcD41ibBxV",
-        "deduce:1:Ki6HkNdZbKtDvsF6Fdnj7D84rhQgahHQrsY3AgYEFM4",
-    ],
-    &[
-        "deduce:1:2SQJuxbexvvDe5ioXsCXPN3syeqRNtM39iEotsibNvEK",
-        "deduce:1:DqeXtnFeEnaSwoUjHmUaMhUEoGRKnJQMnL7Yps1eY7Gy",
-    ],
-    &[
-        "deduce:1:5hbZx9grK3L4Zz9KHrQiZMGejTTWcXRi7otRwvBWAqBp",
-        "deduce:1:9dYyYWzg8zjWq1VkHze71RfYWUYbpQvgriqkS6oBw6Sh",
-        "deduce:1:H6mKfo83EY2xyPDtVLN75GZe33GnacSHE2ychBqdRo7X",
-        "deduce:1:83qqwQ2gMBLuhUYm9H6LLPDi4QGxSXra5Gy8AreJxqTP",
-    ],
-    &[
-        "deduce:1:J7PoEVNNapk7T5caAKQftTpgWxjX9SAFcngh5osUQg1W",
-        "deduce:1:CNinJv7myFsLx3Sv5kkL2oz1GrGFCLvdbz31xdUW8FfC",
-        "deduce:1:FEvFjYKQVuf8HJfeVjuobMJDEXR946mGZcpLpLjrthQf",
-    ],
-    &[
-        "deduce:1:5aNEzePwcHVeJk9rEDnuqNqvvALrHBEEyCzqg7iJCnZs",
-        "deduce:1:E6tM7yFEjHu7ZK3GNapuWDf2AhSTvWCfgfuZGs9iSxSR",
-        "deduce:1:7fXiP6BXVGrMp2w8MVUuDzYCTiyrGQvpin8wef5LfqzV",
-    ],
-    &[
-        "deduce:1:2VD1BaWVTNdeTq3pegcR5mDLpMZ4o4rRmStsAaPeL6q4",
-        "deduce:1:DDsDDwdUjQxD7E7hE1EuxF4fkZf4zKQNfpJRYtmqKvMu",
-        "deduce:1:DPESix3MkE9TN5LuqHgV6NZEpfQeN9m4QZaZSnhzbkSe",
-    ],
-    &[
-        "deduce:1:CQHN6dtLJXVLBJhfckHRJLd4JK419GTqybKsaiJgExff",
-        "deduce:1:3P8rz95BtA2i4mbycfuf7g4ky5Pnej991fNnMVhJt2w3",
-        "deduce:1:G5P9LUjagEqyZrr6ZqB9S8WG14MSHPRqh1sBffJmQFxb",
-        "deduce:1:7RaVZkRGc62HRYyHuju8i7LFADTzFsG8iz1WnjmQZVx7",
-    ],
-    &[
-        "deduce:1:G6nwMbfju1DcPhSJP8kek8AUd1UGsx35V3DfoBYdFGfJ",
-        "deduce:1:ARQ7PYSJ6gbWDV59wrZFLQvtow9gi5fzBjcvWsJmLktt",
-    ],
-    &[
-        "deduce:1:GWCth4u1CFjq5muaHwUau6XJ2UR89uUtD6E6PXM9VM5",
-        "deduce:1:66j6vmy7TCBHGiL1nVT96xtEA5XFNDnUubDwoHaDTFER",
-        "deduce:1:9ENDJBR1JDYSVypsLdVbvXU7AgpwGTiFSwZk5hsceusz",
-    ],
+    &["deduce:1:C4xoTB1ttQUfwaJowUAR7zsGnfoKo6fEDt6AZXsAxama"],
+    &["deduce:1:GatX7n3PyV3o76VnxjufVjuvCs6SsiuXmUf2Fa99zaSv"],
+    &["deduce:1:DipQDNENdamPqV8Wk9Y3nXy3fr4bqKW4oux7wCHMrq4C"],
+    &["deduce:1:HLW9a72YoDxsPC4JrS6RAPQSh8DM9vZP1XuPoLi9gpPg"],
+    &["deduce:1:5MDSmZJWzE1EiyZHEDs4kpHEvMidFvFXHQCfGxq5YLy3"],
+    &["deduce:1:CjY7VYhAFpi1FLxVvGafVKJL4DoTJ3UekSbv3YoqDeEz"],
+    &["deduce:1:GwUpet1List3krnkR27XMj9K6doNTjkRWMW5fxVCF9VC"],
+    &["deduce:1:DLzK4gDo9ibY2zMpeov7ouSAwzbqgtQceKR6qsTGuxFh"],
+    &["deduce:1:2bJ6sL3uXVm44s44svVndLemtZiRYyTUeun7Fc2bdGXQ"],
+    &["deduce:1:9txqp1cDmJ3JGhUq2SSr2Jf1bNfWQXkmwySbR9aydWBC"],
+    &["deduce:1:6cpyprxNkiM25U32WhmEQUDDNRNMgPw7SErz7DyiPJY8"],
+    &["deduce:1:GUntBzV3zBmQaSaYJVXUtnvf18iqvHmbpwdPNq9ypmEb"],
+    &["deduce:1:HoVY7PNzHY4E4S2uHmsUSHC1NPECAskmAL2qNKFpsAMP"],
+    &["deduce:1:GpYqZCboPtkJjjQyWPboxCx5ViYdNp8w8DncXLLL2ZDK"],
+    &["deduce:1:7kk9wZ5sJqBa29N5ZEoRQiGQPPEzguXbPJ2pVBK6nS33"],
+    &["deduce:1:DrfRVjNwcEDbL1VNJyoEu8gGE7dyMMGEtenCMLHQkJFy"],
+    &["deduce:1:HeMgxg4uYYmxV1Z7j4eAX9Frr15uEYs73TZJ6nntHMwH"],
+    &["deduce:1:2ESvhjss3JtwBiXMTb1FXXb2DoymyC2UmDboVTg7zUJE"],
+    &["deduce:1:c5i78bTkndtQX8rU7hJ1KoqcY59N119YxuakzZJF7CP"],
+    &["deduce:1:F5vUYX1bRtHigQtjh84WLCwhqE2pQumCugFprR2d4VWj"],
+    &["deduce:1:5YyvBunCie8D1ufnHTHH9fdxrm1acTZgcQfsjgqDdaMF"],
 ];
 
 struct Program<'a, E> {
@@ -573,7 +509,8 @@ fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
 
 /// What stands beside rows says what it says alone: a count, a set or rows of
 /// a variable that the rows beside show with another, which ties both to the
-/// list. Read without what ties them, it is of every list.
+/// list. Read without what ties them, it is of every list. What the rows alone
+/// lead to is theirs, and an item without a tag is counted beside its tags.
 #[dialog_common::test]
 async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
     let priced = format!("{ITEMS} (?i :item/price ?p)");
@@ -599,7 +536,8 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
             "[... (distinct {:item ?i :tags [... (distinct [?g ?t])]})]",
             &*tagged,
         ),
-        // Of an item the rows beside read, and the rows in them.
+        // Of an item the rows beside read, and the rows in them. What says
+        // something of the item is asked of it, whoever shows what it leads to.
         (
             "[... (distinct [?i ?t])]",
             "[... (distinct {:title ?t :parts [... (distinct ?u)]})]",
@@ -615,9 +553,11 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
         let branch = branch.await?;
         let mut author = Program::open(&branch, &env).await?;
         author.write(FACTS).await?;
+        let theirs = rows.contains(":tags");
+        let own = if theirs { ITEMS } else { premises };
         for rule in [
             format!("(rule (deduce (?l :list/shape {{:rows {rows} :x {field}}})) {premises})"),
-            format!("(rule (deduce (?l :list/read {{:x {field}}})) {premises})"),
+            format!("(rule (deduce (?l :list/read {{:x {field}}})) {own})"),
         ] {
             author.write(&rule).await?;
         }

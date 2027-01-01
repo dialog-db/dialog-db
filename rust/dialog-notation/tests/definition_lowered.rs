@@ -201,7 +201,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/out ?n :in :session)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in ?l)) (?p :c/n ?n :in ?l))",
         "(rule (deduce (?p :c/outn (max ?n) :in :session)) (?p :c/n ?n))",
-        "(rule (deduce (?p :c/outn (count ?n) :in ?l)) (?p :c/n ?n :in ?l))",
+        "(rule (deduce (?p :c/outn (count ?n) :in ?l)) (?p :c/n _ :in ?l) (?p :c/n ?n :in ?l))",
         "(rule (deduce (?p :c/out ?t)) (?p :c/n 3) (?p :c/t ?t))",
         "(rule (deduce (?p :c/out 1)) (?p :c/t _))",
         "(rule (deduce (?p :c/out -4)) (?p :c/t _))",
@@ -221,7 +221,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/outs* ?n)) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out8 ?n)) (?p :c/n8 ?n) (?p :c/i8 ?n))",
         "(rule (deduce (?p :c/out8 ?n)) (?p :c/i8 ?n) (?p :c/n8 ?n))",
-        "(rule (deduce (?p :c/out (count ?n))) (?p :c/many* ?n))",
+        "(rule (deduce (?p :c/out (count ?n))) (?p :c/many* _) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (min ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/t ?t))",
@@ -229,7 +229,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/outn (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/case (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/out ?t))",
         "(rule (deduce (?p :c/outr (max ?r))) (?p :c/outs* ?r))",
-        "(rule (deduce (?p :c/outn (count ?n))) (?p :c/many* ?n))",
+        "(rule (deduce (?p :c/outn (count ?n))) (?p :c/many* _) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out [?n ?t])) (?p :c/n ?n) (?p :c/t ?t))",
         "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ({:of ?n :by 2} math-quotient ?s))",
     ] {
@@ -242,12 +242,19 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
             moved.push(format!("{body}\n  {:?}", checked.diagnostics()));
             continue;
         };
-        let written = Definition::try_from(&rule).expect("a definition");
-        let value = written.canonical().expect("a value");
+        // One that gathers is what it is stored as: the engine runs it in steps.
+        let defined = |rule: &DeductiveRule| match rule.steps() {
+            [] => Definition::try_from(rule).expect("a definition"),
+            _ => {
+                let named = rule.named_definition().expect("a definition");
+                named.definition().clone()
+            }
+        };
+        let value = defined(&rule).canonical().expect("a value");
         let canonical = Definition::read(&value).expect("a definition");
         match canonical.lower() {
             Ok(Lowered::Deduce(lowered)) => {
-                let again = Definition::try_from(lowered.as_ref()).expect("a definition");
+                let again = defined(&lowered);
                 let same = again.canonical().expect("a value") == value;
                 if lowered.this() != rule.this() || !same {
                     moved.push(format!("{body}\n  {canonical:?}"));

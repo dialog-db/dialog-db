@@ -363,7 +363,7 @@ fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
     };
     let mut is = term(spelled.get("is").unwrap_or(&Json::Null))?;
     // A folded value is shown as the fold it is written as: `(count ?x)`,
-    // `(list ?x :by ?position)`.
+    // `(max ?x :by ?position)`.
     if let Some(fold) = spelled.get("fold") {
         let Some(apply) = fold.get("apply").and_then(Json::as_str) else {
             return Err(Error::Refused(format!("a fold of {fold}")));

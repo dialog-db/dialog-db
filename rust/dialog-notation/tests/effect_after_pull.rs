@@ -382,7 +382,7 @@ async fn writes_a_count_both_had_replaced<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(rule (deduce (?l :g/items (count ?i))) (?i :g/list ?l) (?i :g/tag "in"))
+    let rules = r#"(rule (deduce (?l :g/items (count ?i))) (_ :g/list ?l) (?i :g/list ?l) (?i :g/tag "in"))
         (induce {:on :g/other
                  :when #{(?i :g/other _) (?i :g/list ?l) (?l :g/items ?n)
                           (unless (?l :g/total ?n))}
@@ -484,7 +484,7 @@ where
         .flat_map(|fold| [priced, folded].map(|effect| (fold, effect)));
     for ((fold, alone, together), effect) in cases {
         let rules = format!(
-            "(rule (deduce (?l :g/items {fold})) (?i :g/list ?l) (?i :g/price ?p))\n{effect}"
+            "(rule (deduce (?l :g/items {fold})) (_ :g/list ?l) (?i :g/list ?l) (?i :g/price ?p))\n{effect}"
         );
         let read = "(select (?l :g/total ?n))";
         let total = |n: i32| [format!("(list:1 :g/total {n})")];

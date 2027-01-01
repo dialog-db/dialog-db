@@ -1574,9 +1574,9 @@ async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> 
             "(concept :account/status :the xyz.account/status
                :as entity)
              (concept :account/standing :the xyz.account/standing :as {:status entity})
-             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* (min ?s)))
+             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* ?s-each) (?s = (min ?s-each)))
              (concept :account/topmost :the xyz.account/topmost :as {:status entity})
-             (rule (deduce (?a :account/topmost {:status ?s})) (?a :account/status* (max ?s)))
+             (rule (deduce (?a :account/topmost {:status ?s})) (?a :account/status* ?s-each) (?s = (max ?s-each)))
              (concept :account/least :the xyz.account/least :as {:status any})
              (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
              (concept :account/latest :the xyz.account/latest :as {:status any})
@@ -1617,7 +1617,7 @@ async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> 
     elect(&mut notebook, "account/standing", "account/least").await?;
     elect(&mut notebook, "account/topmost", "account/latest").await?;
     let note = "(concept :account/note :the xyz.account/note :as text)
-                (rule (deduce (?a :account/note ?s)) (?a :account/status* (min ?s)))";
+                (rule (deduce (?a :account/note ?s)) (?a :account/status* ?s-each) (?s = (min ?s-each)))";
     let refused = notebook.submit(note).await;
     assert!(
         matches!(
@@ -1625,7 +1625,7 @@ async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> 
                 .as_ref()
                 .map_err(|error| error.downcast_ref::<Error>()),
             Err(Some(Error::Mistyped(mistyped)))
-                if mistyped.variable == "?s" && mistyped.declared == "text"
+                if mistyped.variable == "?s-each" && mistyped.declared == "text"
         ),
         "{refused:?}"
     );
@@ -1645,7 +1645,7 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
         .submit(
             "(concept :badge/tag :the xyz.badge/tag :as keyword)
              (concept :badge/first :the xyz.badge/first :as {:tag keyword})
-             (rule (deduce (?a :badge/first {:tag ?k})) (?a :badge/tag* (min ?k)))
+             (rule (deduce (?a :badge/first {:tag ?k})) (?a :badge/tag* ?k-each) (?k = (min ?k-each)))
              (concept :badge/least :the xyz.badge/least :as {:tag any})
              (rule (deduce (?a :badge/least {:tag (min ?k)})) (?a :badge/tag* ?k))",
         )
@@ -1678,7 +1678,7 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
 }
 
 /// A member a read that elects binds and another read binds optionally,
-/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is always
+/// `(?a :pref/tag* ?s-each) (?s = (min ?s-each)) (?a :pref/note (option ?s))`, is always
 /// there, as one read requires it. A claim declaring it optional takes
 /// it, and the concept is accepted.
 #[dialog_common::test]
@@ -1690,7 +1690,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
              (concept :pref/note :the xyz.pref/note :as text)
              (concept :pref/first :the xyz.pref/first :as {:s (option text)})
              (rule (deduce (?a :pref/first {:s ?s}))
-               (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
+               (?a :pref/tag* ?s-each) (?s = (min ?s-each)) (?a :pref/note (option ?s)))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1942,7 +1942,7 @@ async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
             ),
             format!(
                 "(concept :m/card :the demo.m/card :as {{:v any}})
-                     (rule (deduce (?t :m/card {{:v ?x}})) (?t :{name} (min ?x)))"
+                     (rule (deduce (?t :m/card {{:v ?x}})) (?t :{name} ?each) (?x = (min ?each)))"
             ),
             format!("(assert (x:1 :{name} \"a\"))"),
             format!("(select (?t :{name} ?x))"),
@@ -4693,7 +4693,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             matches!(error, Error::Undeclared(_))
         }),
         (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* (count ?n)))",
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* ?each) (?n = (count ?each)))",
             |error| matches!(error, Error::Unsupported(why) if why.contains("folds as well")),
         ),
         ("(select (?t :out/m (max ?n)) (?t :c/name ?n))", |error| {
@@ -5608,9 +5608,9 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
             "rows, and (?h :c/v* (option ?z)) is none of these: ",
         ),
         (
-            "(?h :c/v* (count ?x))",
-            "(?h :c/v* (distinct ?y))",
-            "rows, and the premise (?h :c/v* (count ?x)) folds as well: fold the premise's read ",
+            "(?x = (count ?n))",
+            "(?y = (distinct ?n))",
+            "rows, and the premise (?x = (count ?n)) folds as well: fold the premise's read ",
         ),
         (
             "(?q = ?r)",
@@ -5644,9 +5644,9 @@ fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()>
             "rows, and 2 premises of the form `(? :c/v* (option ?))` are none of these: ",
         ),
         (
-            "(?a :c/v* (count ?b))",
-            "(?h :c/v* (count ?x))",
-            "rows, and 2 premises of the form `(? :c/v* (count ?))` fold as well: fold each \
+            "(?b = (count ?n))",
+            "(?x = (count ?n))",
+            "rows, and 2 premises of the form `(? = (count ?))` fold as well: fold each \
              premise's read ",
         ),
         (

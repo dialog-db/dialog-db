@@ -531,7 +531,6 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
-    hold_folds(&mut steps, &forms, &mut trial);
     let laid = lay_folds(&mut steps, &mut forms, trial.folded());
     stored.retain(|(origin, _, rules)| {
         !rules
@@ -678,47 +677,6 @@ fn lay_folds(
     *steps = kept_steps;
     *forms = kept_forms;
     entities
-}
-
-/// Give each view of `steps` the rules of the folds it reads, kept in
-/// `analyzer` with it: the rules `steps` install of the same form, which
-/// a view's form installs for its folds alone (`analyze::State::check`). Runs
-/// before [`lay_folds`], which installs a rule two forms store once, so
-/// that a view reading a fold another form also reads is given its rules
-/// too. They stay installed as well, for whatever else reads the fold; a
-/// view lays them while it is watched
-/// ([`Shaped::laid`](crate::view::shape::Shaped)), so a peer that takes
-/// the stored rule away does not change what it shows. A select of a view
-/// compiled before this ran, in the same document, is given them here.
-fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
-    let mut folds: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
-    for (step, origin) in steps.iter().zip(forms) {
-        if let Step::Deduce(rule) = step {
-            folds.entry(*origin).or_default().push(rule.rule.clone());
-        }
-    }
-    if folds.is_empty() {
-        return;
-    }
-    let mut held: BTreeMap<String, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
-    for (step, origin) in steps.iter_mut().zip(forms) {
-        if let Step::Shaped(shaped) = step
-            && let Some(rules) = folds.get(origin)
-        {
-            shaped.laid = rules.clone();
-            held.insert(shaped.name.clone(), rules.clone());
-            if analyzer.shapes().contains_key(&shaped.name) {
-                analyzer.keep_shape(shaped);
-            }
-        }
-    }
-    for step in steps.iter_mut() {
-        if let Step::Subscribed(subscription) = step
-            && let Some(rules) = held.get(&subscription.shaped.name)
-        {
-            subscription.shaped.laid = rules.clone();
-        }
-    }
 }
 
 /// The entities of the rules `steps` install on a branch.
@@ -1189,7 +1147,6 @@ fn compiled_under(
                 .filter(|rule| shaped.stored.iter().all(|own| own.this() != rule.this()))
                 .map(|rule| Box::new(rule.clone()));
         }
-        shaped.source = crate::view::synced::source(tree, shaped);
         foreseen.keep(at, shaped, analyzer);
     }
     Ok(steps)
@@ -1274,10 +1231,17 @@ fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> 
     let kept = relations.kept_under(attribute.trim_start_matches(':'));
     let name = kept
         .iter()
-        .find(|claim| written.contains(&format!(":{} ", claim.name)))
+        .find(|claim| {
+            let says = |star| written.contains(&format!(":{}{star} ", claim.name));
+            says("") || says("*")
+        })
         .or(kept.first());
     match name {
-        Some(claim) => format!("{subject} :{} {rest}", claim.name),
+        Some(claim) => {
+            let several = written.contains(&format!(":{}* ", claim.name));
+            let star = if several { "*" } else { "" };
+            format!("{subject} :{}{star} {rest}", claim.name)
+        }
         None => premise.to_string(),
     }
 }
@@ -1568,7 +1532,6 @@ fn read_forms(
             .extend(std::iter::repeat_n(origin, steps.len()));
         checked.steps.extend(steps);
     }
-    hold_folds(&mut checked.steps, &checked.step_forms, analyzer);
     lay_folds(
         &mut checked.steps,
         &mut checked.step_forms,
@@ -2620,9 +2583,11 @@ mod tests {
                       (concept :c/o :the app.c/o :as any)
                       (concept :app-c/v :the app.c/v :as {:l any})";
         let declared = 6;
-        let counts = "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m (count ?m)))";
+        let counts =
+            "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
         // Two rules, the second of which the compiler refuses.
-        let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
+        let refused =
+            "(select (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.

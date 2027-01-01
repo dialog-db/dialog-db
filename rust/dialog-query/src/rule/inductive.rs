@@ -25,6 +25,7 @@ use crate::identity;
 use crate::pattern::{self, Pattern};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
+use crate::rule::DeductiveRule;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{CanonicalSpelling, Identity, Label, Trigger};
@@ -116,6 +117,18 @@ impl InductiveRule {
     pub(crate) fn defined_as(mut self, definition: Arc<NamedDefinition>) -> Self {
         self.analysis.definition = Some(definition);
         self
+    }
+
+    /// This rule with the rules that work out what it gathers.
+    pub(crate) fn in_steps(mut self, steps: Vec<DeductiveRule>) -> Self {
+        self.analysis.steps = steps;
+        self
+    }
+
+    /// The rules that work out what this one gathers, each after those it
+    /// reads.
+    pub fn steps(&self) -> &[DeductiveRule] {
+        &self.analysis.steps
     }
 
     /// The definition this rule is stored as, with the entity that names it.

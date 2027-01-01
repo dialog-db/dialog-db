@@ -774,7 +774,6 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
                 let stored: Vec<_> = shaped.stored.iter().map(|rule| rule.this()).collect();
                 let mut shape = (**shaped).clone();
                 shape.stored.clear();
-                shape.source = None;
                 Some(format!("shaped {shape:?} stored {stored:?}"))
             }
             _ => None,
