@@ -1333,8 +1333,7 @@ async fn it_makes_of_a_file_what_the_migration_makes_of_the_space() -> Result<()
         // Each rule says what it was stored under, and goes on saying so in a
         // file this release makes of it.
         let from = migrated.rules.reinstalled.into_iter();
-        let from: BTreeSet<(Entity, Value)> =
-            from.map(|(from, to)| (to, Value::Entity(from))).collect();
+        let from: BTreeSet<_> = from.map(|(from, to)| (to, from)).collect();
         assert_eq!(moved_from(&main, &store.session).await?, from, "{name}");
         assert_eq!(moved_from(&copy, &session).await?, from, "{name}");
         let file = exported(&copy, &session).await?;
@@ -1352,9 +1351,13 @@ async fn it_makes_of_a_file_what_the_migration_makes_of_the_space() -> Result<()
 async fn moved_from<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
-) -> Result<BTreeSet<(Entity, Value)>> {
+) -> Result<BTreeSet<(Entity, Entity)>> {
     let facts = held(branch, session, META_MOVED_FROM).await?.into_iter();
-    Ok(facts.map(|fact| (fact.of, fact.is)).collect())
+    let facts = facts.map(|fact| match fact.is {
+        Value::Entity(from) => Ok((fact.of, from)),
+        other => anyhow::bail!("{other:?}"),
+    });
+    facts.collect()
 }
 
 /// A rule an earlier release wrote is told from one written here by what it was
@@ -1376,14 +1379,12 @@ async fn it_tells_a_moved_rule_from_one_written_here() -> Result<()> {
     }
     let imported = import(&copy, &session, facts).await?;
     assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
-    let from = |from: &str| -> Result<(Entity, Value)> {
-        Ok((label.this(), Value::Entity(from.parse()?)))
-    };
+    let from = |from: &str| -> Result<(Entity, Entity)> { Ok((label.this(), from.parse()?)) };
     let both = BTreeSet::from([from("rule:one")?, from("rule:two")?]);
     assert_eq!(moved_from(&copy, &session).await?, both);
 
     let gone = copy.transaction().retract(label.clone());
-    gone.commit().perform(&session).await?;
+    gone.commit().publish().perform(&session).await?;
     copy.refresh(&session).await?;
     assert_eq!(moved_from(&copy, &session).await?, BTreeSet::new());
     commit(&copy, &session, label.clone()).await?;

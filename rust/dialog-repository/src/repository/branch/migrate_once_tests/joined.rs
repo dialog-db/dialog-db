@@ -136,7 +136,7 @@ impl Joined {
             transaction = transaction.assert(effect);
         }
         let batch = transaction.commit().perform(env).await?;
-        batch.migrate().alone().perform(env).await?;
+        batch.migrate().perform(env).await?;
         branch.refresh(env).await?;
         branch.push().perform(env).await?;
         Ok(())
