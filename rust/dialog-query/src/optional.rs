@@ -1,5 +1,5 @@
 use crate::attribute::Relation;
-use crate::attribute::query::DynamicAttributeQuery;
+use crate::attribute::query::{DynamicAttributeQuery, Pipelined};
 use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
@@ -11,7 +11,11 @@ use crate::{
     Cardinality, Claim, Entity, EvaluationError, Parameters, Premise, Proposition, Requirement,
     Schema, Term, try_stream,
 };
-use core::pin::Pin;
+use core::pin::pin;
+use dialog_corpus::Selector;
+use dialog_corpus::selector::Constrained;
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesOrdered;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 
@@ -181,98 +185,173 @@ impl OptionalAttributeQuery {
         Env: crate::Scope<'a>,
     {
         let selector = self;
+        // The lookups of the rows to come are asked for while one is awaited,
+        // as a plain read of the attribute asks for them.
+        let hinted = selector.clone();
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
         try_stream! {
-            for await candidate in selection {
-                let mut base = candidate?;
-                // Every row this one extends into shares its bindings.
-                base.share();
-
-                // Structural invariant: the schema hard-requires the
-                // entity, so the planner only schedules this step once
-                // the entity is determined. A violation is a planner
-                // bug, surfaced as an error instead of a phantom row.
-                let entity_known = selector.query.of().resolve(&base).is_constant();
-                if !entity_known {
-                    Err(EvaluationError::UnboundVariable {
-                        variable_name: selector
-                            .query
-                            .of()
-                            .name()
-                            .unwrap_or("of")
-                            .to_string(),
-                    })?;
-                }
-
-                let is_term = selector.query.is().clone();
-                // A cause or a `deduced:` the row binds is compared with
-                // the fact's, as a value is.
-                let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
-                let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
-                let compared = base.is_present(&is_term)
-                    || [&cause_term, &deduced_term]
-                        .into_iter()
-                        .any(|term| term.name().is_some() && base.is_present(term));
-
-                // The row claims there is no fact where it holds missing what
-                // this read binds of one: its value, its layer, its cause or
-                // whether it was deduced, as another read that found nothing
-                // leaves them.
-                let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
-                let claimed_absent = [&is_term, &layer_term, &cause_term, &deduced_term]
-                    .into_iter()
-                    .filter_map(Term::name)
-                    .any(|name| base.absent(name));
-
-                let mut produced = false;
-                if claimed_absent {
-                    // A value this read finds for the entity in the layer read
-                    // contradicts that claim. Where the row binds what is
-                    // compared, one found contradicts it and none found is a
-                    // mismatch, so nothing is asked.
-                    if compared {
+            // What a rule derives for a row may be read of another entity,
+            // which nobody knows before the row is answered. So where one does,
+            // the rows at hand are answered beside one another. Asked once the
+            // first is answered, which reads the rules.
+            let mut derived: Option<bool> = None;
+            let mut under_way = FuturesOrdered::new();
+            loop {
+                if under_way.is_empty() {
+                    let Some(base) = selection.next().await? else {
+                        break;
+                    };
+                    if derived != Some(true) {
+                        let rows = selector.clone().answered(env, base, descent.clone());
+                        let mut rows = pin!(rows);
+                        while let Some(row) = selection.during(rows.next()).await {
+                            yield row?;
+                        }
+                        if derived.is_none() {
+                            derived = Some(selector.query.may_be_derived(env).await?);
+                        }
                         continue;
                     }
-                    let probe = selector.contradiction(&is_term, &base);
-                    let inner: Pin<Box<dyn Selection + 'a>> =
-                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
-                    for await extension in inner {
-                        extension?;
-                        produced = true;
-                        break;
+                    let rows = selector.clone().answered(env, base, descent.clone());
+                    under_way.push_back(rows.collect::<Vec<_>>());
+                }
+                let count = under_way.len();
+                match selection.during_or_more(under_way.next(), count).await {
+                    Some(rows) => {
+                        for row in rows.into_iter().flatten() {
+                            yield row?;
+                        }
                     }
-                } else {
-                    let inner: Pin<Box<dyn Selection + 'a>> = selector
-                        .query
-                        .clone()
-                        .evaluate_within(env, base.clone().seed(), descent.clone());
-                    for await extension in inner {
-                        let extension = extension?;
-                        produced = true;
-                        yield extension;
+                    None => {
+                        if let Some(base) = selection.next().await? {
+                            let rows = selector.clone().answered(env, base, descent.clone());
+                            under_way.push_back(rows.collect::<Vec<_>>());
+                        }
                     }
                 }
+            }
+        }
+    }
 
-                // Set-widening: the entity has no such fact, and nothing
-                // the row binds was compared with one (a bound value with
-                // no matching fact is a mismatch, not absence).
-                if !produced && !compared {
-                    let mut fallback = base;
-                    fallback.bind_absent(&is_term)?;
-                    fallback.bind_absent(&cause_term)?;
-                    // A layer an earlier premise bound is the layer read,
-                    // which found nothing there: it stays as it was bound.
-                    if !fallback.contains(&layer_term) {
-                        fallback.bind_absent(&layer_term)?;
-                    }
-                    fallback.bind_absent(&deduced_term)?;
-                    yield fallback;
+    /// The rows `base` extends into: one for each fact this read finds for it,
+    /// or one that says there is none.
+    fn answered<'a, Env>(
+        self,
+        env: &'a Env,
+        mut base: Match,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
+        let selector = self;
+        try_stream! {
+            // Every row this one extends into shares its bindings.
+            base.share();
+
+            // Structural invariant: the schema hard-requires the
+            // entity, so the planner only schedules this step once
+            // the entity is determined. A violation is a planner
+            // bug, surfaced as an error instead of a phantom row.
+            let entity_known = selector.query.of().resolve(&base).is_constant();
+            if !entity_known {
+                Err(EvaluationError::UnboundVariable {
+                    variable_name: selector.query.of().name().unwrap_or("of").to_string(),
+                })?;
+            }
+
+            let is_term = selector.query.is().clone();
+            let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
+            let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
+            let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
+            let Held { compared, claimed_absent } = selector.held(&base);
+
+            let mut produced = false;
+            if claimed_absent {
+                // A value this read finds for the entity in the layer read
+                // contradicts that claim. Where the row binds what is
+                // compared, one found contradicts it and none found is a
+                // mismatch, so nothing is asked.
+                if compared {
+                    return;
                 }
+                let probe = selector.contradiction(&is_term, &base);
+                let mut inner = probe.evaluate_within(env, base.clone().seed(), descent);
+                if let Some(extension) = inner.next().await {
+                    extension?;
+                    produced = true;
+                }
+            } else {
+                let mut inner = selector.query.evaluate_within(env, base.clone().seed(), descent);
+                while let Some(extension) = inner.next().await {
+                    let extension = extension?;
+                    produced = true;
+                    yield extension;
+                }
+            }
+
+            // Set-widening: the entity has no such fact, and nothing
+            // the row binds was compared with one (a bound value with
+            // no matching fact is a mismatch, not absence).
+            if !produced && !compared {
+                let mut fallback = base;
+                fallback.bind_absent(&is_term)?;
+                fallback.bind_absent(&cause_term)?;
+                // A layer an earlier premise bound is the layer read,
+                // which found nothing there: it stays as it was bound.
+                if !fallback.contains(&layer_term) {
+                    fallback.bind_absent(&layer_term)?;
+                }
+                fallback.bind_absent(&deduced_term)?;
+                yield fallback;
             }
         }
     }
 }
 
+/// What a row says of the fact an optional read looks for, before it looks.
+struct Held {
+    /// The row binds a value, a cause or a `deduced:` that a fact found is
+    /// compared with.
+    compared: bool,
+    /// The row claims there is no fact: it holds missing what this read binds
+    /// of one (its value, its layer, its cause or whether it was deduced), as
+    /// another read that found nothing leaves them.
+    claimed_absent: bool,
+}
+
 impl OptionalAttributeQuery {
+    /// What `row` says of the fact this read looks for.
+    fn held(&self, row: &Match) -> Held {
+        let is = self.query.is();
+        let cause: Term<Any> = Term::<Any>::from(self.query.cause());
+        let deduced: Term<Any> = Term::<Any>::from(self.query.deduced());
+        let layer: Term<Any> = Term::<Any>::from(self.query.layer());
+        Held {
+            compared: row.is_present(is)
+                || [&cause, &deduced]
+                    .into_iter()
+                    .any(|term| term.name().is_some() && row.is_present(term)),
+            claimed_absent: [is, &layer, &cause, &deduced]
+                .into_iter()
+                .filter_map(Term::name)
+                .any(|name| row.absent(name)),
+        }
+    }
+
+    /// The scan of stored facts this read makes for `row`, to be asked for
+    /// ahead of its turn. `None` where it makes none.
+    fn probe(&self, row: &Match) -> Option<Selector<Constrained>> {
+        match self.held(row) {
+            Held {
+                claimed_absent: false,
+                ..
+            } => self.query.probe(row),
+            Held { compared: true, .. } => None,
+            _ => self.contradiction(self.query.is(), row).probe(row),
+        }
+    }
+
     /// The read that finds a value where one `is` stands for is there to be
     /// found: of the type `is` is read as, and of the cause and the `deduced`
     /// this read says, so that a row is held against what this read finds and
