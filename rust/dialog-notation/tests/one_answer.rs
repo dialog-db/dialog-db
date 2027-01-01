@@ -16,6 +16,10 @@ use dialog_query::attribute::Relation;
 use dialog_query::{AttributeStatement, Cardinality, Value};
 use dialog_repository::CommitError;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 #[path = "support/spellings.rs"]
@@ -133,7 +137,7 @@ async fn notebook() -> Result<Notebook> {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     let words = rows.iter().filter_map(|row| row.split_whitespace().next());
     words
-        .map(|word| word.trim_start_matches('(').to_string())
+        .map(|word| word.trim_matches(['(', '[', ']']).to_string())
         .collect()
 }
 
@@ -171,7 +175,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
             }
             // A select starts with a fact, whose subject is its rows'.
             let select = match order[0].starts_with("(?p ") {
-                true => notebook.submit(&format!("(select {body})")).await,
+                true => notebook.submit(&asking(&body)).await,
                 false => Ok(Default::default()),
             };
             match &select {
@@ -227,7 +231,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
                 values.sort();
                 concluded.push((format!("{form} {body}"), values));
             }
-            let left = format!("(select (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))");
+            let left = format!("(select [?p] (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))");
             let left = subjects(&notebook.submit(&left).await?.0);
             all.push((
                 format!("unless {body}"),
@@ -333,14 +337,14 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             // A select starts with a fact that has to be there.
             let first = &order[0];
             let selected = match first.starts_with("(?c ") && !first.contains("option") {
-                true => notebook.submit(&format!("(select {body})")).await?.0,
+                true => notebook.submit(&asking(&body)).await?.0,
                 false => ruled.clone(),
             };
             // Nor does a fold take a read that may find nothing.
             let folded = match body.contains("option") {
                 true => Vec::new(),
                 false => {
-                    let fold = format!("(select (?c :o/top (max ?n)) {body})");
+                    let fold = format!("(select [?c (max ?n)] {body})");
                     notebook.submit(&fold).await?.0
                 }
             };

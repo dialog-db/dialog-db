@@ -313,7 +313,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             "(concept :meta/name :the dialog.meta/name :as any)
              (rule (_ :grocery/toggle! {:item ?item}) @name :grocery/flip
                (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))
-             (select (?def :found/by {:name ?name :then ?then})
+             (select {:def ?def :name ?name :then ?then}
                (?def :meta/name ?name)
                (?def :syntax `(rule (assert ?then) ... _)))",
         )
@@ -328,7 +328,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     // A form that fits in several ways gives a row for each.
     let ways = desk
         .submit(
-            "(select (?def :found/reads ?relation)
+            "(select {:def ?def :relation ?relation}
                (?def :syntax `(rule (_ :grocery/toggle! {:item _}) (_ ?relation _) ... _)))",
         )
         .await?;
@@ -399,7 +399,7 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
         );
     }
     let absent = desk
-        .submit("(select (?def :found/absent ?fact) (?def :syntax `(rule (unless ?fact) ... _)))")
+        .submit("(select {:def ?def :fact ?fact} (?def :syntax `(rule (unless ?fact) ... _)))")
         .await?;
     assert_eq!(absent.len(), 3, "{absent:?}");
     assert!(

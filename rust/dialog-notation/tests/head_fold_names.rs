@@ -1,5 +1,5 @@
 //! The relation a select's head fold is laid in is named by what it
-//! folds (#1197): every order of the premises and every naming of the
+//! gathers (#1197): every order of the premises and every naming of the
 //! variables gives one name, and two selects that answer differently
 //! never share one. Selects of one name are answered, and subscribed to,
 //! side by side.
@@ -30,10 +30,7 @@ const CLAIMS: &str = "
     (concept :c/name :the xyz.c/name :as text)
     (concept :c/tag :the xyz.c/tag :as any)
     (concept :out/m :the xyz.out/m :as integer)
-    (concept :out/again :the xyz.out/m :as integer)
-    (concept :out/k :the xyz.out/k :as integer)
-    (concept :out/f :the xyz.out/f :as float)
-    (concept :out/any :the xyz.out/m :as natural)";
+    (concept :out/again :the xyz.out/m :as integer)";
 
 fn analyzer() -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?;
@@ -86,17 +83,17 @@ fn name(analyzer: &Analyzer, select: &str) -> Result<(String, String)> {
 
 /// Each select's head and its premises.
 const SELECTS: &[(&str, &[&str])] = &[
-    ("(select (?t :out/m (max ?v)) %)", &["(?t :c/v* ?v)"]),
+    ("(select {:t ?t :m (max ?v)} %)", &["(?t :c/v* ?v)"]),
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &["(?t :c/v* ?v)", "(?t :c/name ?n)", "(?v > 3)"],
     ),
     (
-        "(select (?t :out/m (min ?n)) %)",
+        "(select {:t ?t :m (min ?n)} %)",
         &["(?t :c/v* ?a)", "(?t :c/w* ?b)", "(?n = ?a)", "(?n = ?b)"],
     ),
     (
-        "(select (?t :out/m (max ?n)) %)",
+        "(select {:t ?t :m (max ?n)} %)",
         &[
             "(?t :c/v* ?a)",
             "(?t :c/w* ?b)",
@@ -105,7 +102,7 @@ const SELECTS: &[(&str, &[&str])] = &[
     ),
     // Premises alike but for how their variables join them.
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &[
             "(?t :c/knows* ?a)",
             "(?a :c/knows* ?b)",
@@ -115,7 +112,7 @@ const SELECTS: &[(&str, &[&str])] = &[
     ),
     // Alike in every way, so no order tells them apart.
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &[
             "(?t :c/knows* ?a)",
             "(?t :c/knows* ?b)",
@@ -124,25 +121,25 @@ const SELECTS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "(select (c:1 :out/m (max ?v)) %)",
+        "(select {:m (max ?v)} %)",
         &["(c:1 :c/v* ?v)", "(?o :c/w* ?v)"],
     ),
     (
-        "(select (?t :out/f (max ?v)) %)",
+        "(select {:t ?t :f (max ?v)} %)",
         &["(?t :c/f* ?v)", "(?t :c/f* 1.0)", "(?t :c/v* 1)"],
     ),
     // Premises alike but for the type of one number, which a rule's
     // identity holds as one value.
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &["(?t :c/v* ?v)", "(?t :c/tag* 1)", "(?t :c/tag* 1.0)"],
     ),
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &["(?t :c/v* ?v)", "(?v > 1)", "(?v > 1.0)"],
     ),
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &[
             "(?t :c/v* ?v) (?t :c/f* ?f)",
             "({:of ?f :with 1} math-sum ?a)",
@@ -151,7 +148,7 @@ const SELECTS: &[(&str, &[&str])] = &[
     ),
     // The type of one number tells apart the variables beside it.
     (
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &[
             "(?t :c/v* ?v)",
             "(?t :c/knows* ?a) (?t :c/knows* ?b)",
@@ -186,7 +183,7 @@ fn it_names_a_head_fold_alike_in_every_order_and_naming() -> Result<()> {
 fn it_names_a_head_fold_alike_whichever_side_of_a_tie_is_first() -> Result<()> {
     let analyzer = analyzer()?;
     let tied = |tie: &str| {
-        let select = format!("(select (?t :out/m (max ?v)) (?t :c/v* ?a) (?t :c/w* ?b) {tie})");
+        let select = format!("(select [?t (max ?v)] (?t :c/v* ?a) (?t :c/w* ?b) {tie})");
         name(&analyzer, &select).map(|(name, _)| name)
     };
     let one = tied("(?v = ?a) (?v = ?b)")?;
@@ -207,7 +204,7 @@ fn it_names_a_head_fold_alike_whichever_side_of_a_tie_is_first() -> Result<()> {
 fn it_names_a_head_fold_alike_however_its_number_is_written() -> Result<()> {
     let analyzer = analyzer()?;
     let with = |premises: &str| {
-        let select = format!("(select (?t :out/m (max ?v)) (?t :c/v* ?v) {premises})");
+        let select = format!("(select [?t (max ?v)] (?t :c/v* ?v) {premises})");
         name(&analyzer, &select)
     };
     for (one, other) in [
@@ -227,8 +224,8 @@ fn it_names_a_head_fold_alike_however_its_number_is_written() -> Result<()> {
 #[dialog_common::test]
 fn it_names_a_head_fold_alike_wherever_its_select_stands() -> Result<()> {
     let analyzer = analyzer()?;
-    let one = "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/name ?n))";
-    let two = "(select (?t :out/k (min ?v)) (?t :c/w* ?v))";
+    let one = "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/name ?n))";
+    let two = "(select {:t ?t :k (min ?v)} (?t :c/w* ?v))";
     let alone = [name(&analyzer, one)?, name(&analyzer, two)?];
     for (text, order) in [
         (format!("{one} {two}"), [0, 1]),
@@ -244,49 +241,33 @@ fn it_names_a_head_fold_alike_wherever_its_select_stands() -> Result<()> {
 }
 
 /// Selects that answer differently fold different relations: by another
-/// word, into another relation or type, by another subject, over
-/// premises that read, join, compare or hold something else.
+/// word, by another subject, over premises that read, join, compare or hold
+/// something else.
 #[dialog_common::test]
 fn it_names_head_folds_of_different_meanings_apart() -> Result<()> {
     let analyzer = analyzer()?;
     let mut names = BTreeMap::new();
     for select in [
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v))",
-        "(select (?t :out/m (min ?v)) (?t :c/v* ?v))",
-        "(select (?t :out/k (max ?v)) (?t :c/v* ?v))",
-        "(select (?t :out/m (max ?v)) (?t :c/w* ?v))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/w* ?w))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/w* ?v))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/w* 1))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/w* 2))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v > 1))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v < 1))",
-        "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/f* 1))",
-        "(select (?t :out/m (max ?v)) (?t :c/v*! ?v))",
-        "(select (c:1 :out/m (max ?v)) (c:1 :c/v* ?v))",
-        "(select (c:2 :out/m (max ?v)) (c:2 :c/v* ?v))",
-        "(select (?t :out/m (max ?v)) (?t :c/knows* ?a) (?a :c/v* ?v))",
-        "(select (?a :out/m (max ?v)) (?t :c/knows* ?a) (?a :c/v* ?v))",
-        "(select (?t :out/m (max ?v)) (?a :c/knows* ?t) (?a :c/v* ?v))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))",
+        "(select {:t ?t :m (min ?v)} (?t :c/v* ?v))",
+        "(select {:t ?t :m (max ?v)} (?t :c/w* ?v))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/w* ?w))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/w* ?v))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/w* 1))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/w* 2))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?v > 1))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?v < 1))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/f* 1))",
+        "(select {:t ?t :m (max ?v)} (?t :c/v*! ?v))",
+        "(select {:m (max ?v)} (c:1 :c/v* ?v))",
+        "(select {:m (max ?v)} (c:2 :c/v* ?v))",
+        "(select {:t ?t :m (max ?v)} (?t :c/knows* ?a) (?a :c/v* ?v))",
+        "(select {:a ?a :m (max ?v)} (?t :c/knows* ?a) (?a :c/v* ?v))",
+        "(select {:t ?t :m (max ?v)} (?a :c/knows* ?t) (?a :c/v* ?v))",
     ] {
         let other = names.insert(name(&analyzer, select)?, select);
         assert!(other.is_none(), "{select} and {other:?}");
     }
-    Ok(())
-}
-
-/// Two claims of one attribute and different types are two folds: the
-/// head's claim says which of the rows' values it takes.
-#[dialog_common::test]
-fn it_names_a_head_fold_by_the_type_of_its_claim() -> Result<()> {
-    let analyzer = analyzer()?;
-    let natural = "(concept :c/n :the xyz.c/n :as natural)";
-    let folded = |out: &str| {
-        let text = format!("{natural} (select (?t :out/{out} (max ?v)) (?t :c/n* ?v))");
-        let queries = queries(&analyzer, &text)?;
-        named(queries.first().ok_or_else(|| anyhow!("a select"))?)
-    };
-    assert_ne!(folded("m")?, folded("any")?);
     Ok(())
 }
 
@@ -306,11 +287,11 @@ async fn it_answers_selects_of_one_fold_side_by_side() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(FACTS).await?;
-    let one = "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/name ?n))";
+    let one = "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/name ?n))";
     let alone = notebook.submit(one).await?.0;
-    assert_eq!(alone, ["(c:1 :out/m 5)", "(c:2 :out/m 7)"]);
+    assert_eq!(alone, ["{:t c:1 :m 5}", "{:t c:2 :m 7}"]);
     for (form, premises) in [(
-        "(select (?t :out/m (max ?v)) %)",
+        "(select {:t ?t :m (max ?v)} %)",
         &["(?t :c/v* ?v)", "(?t :c/name ?n)"],
     )] {
         for (other, _) in spellings(form, premises) {
@@ -321,35 +302,35 @@ async fn it_answers_selects_of_one_fold_side_by_side() -> Result<()> {
             assert_eq!(notebook.submit(&other).await?.0, alone, "{other}");
         }
     }
-    let other = "(select (?s :out/m (max ?x)) (?s :c/name ?y) (?s :c/v* ?x))";
+    let other = "(select {:s ?s :m (max ?x)} (?s :c/name ?y) (?s :c/v* ?x))";
     let both = notebook.submit(&format!("{one} {other}")).await?.0;
     assert_eq!(
         both,
         [
-            "(c:1 :out/m 5)",
-            "(c:1 :out/m 5)",
-            "(c:2 :out/m 7)",
-            "(c:2 :out/m 7)"
+            "{:s c:1 :m 5}",
+            "{:s c:2 :m 7}",
+            "{:t c:1 :m 5}",
+            "{:t c:2 :m 7}"
         ],
         "each select is answered"
     );
     Ok(())
 }
 
-/// A select is answered as it is written: two of one meaning whose heads
-/// name two claims of one attribute are each answered, whether they fold
-/// or not, and only one written again is a repeat of the first.
+/// A select is answered as it is written: two of one meaning that say it
+/// under two names are each answered, whether they fold or not, and only one
+/// written again is a repeat of the first.
 #[dialog_common::test]
-async fn it_answers_each_select_of_two_claims_of_one_attribute() -> Result<()> {
+async fn it_answers_each_select_of_two_names() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(FACTS).await?;
     notebook.submit("(assert (c:3 :out/m 4))").await?;
     for (one, other, rows) in [
         (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v))",
-            "(select (?t :out/again (max ?v)) (?t :c/v* ?v))",
-            vec!["(c:1 :out/m 5)", "(c:2 :out/m 7)"],
+            "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))",
+            "(select {:t ?t :again (max ?v)} (?t :c/v* ?v))",
+            vec!["{:t c:1 :m 5}", "{:t c:2 :m 7}"],
         ),
         (
             "(select (?t :out/m ?v))",
@@ -359,7 +340,10 @@ async fn it_answers_each_select_of_two_claims_of_one_attribute() -> Result<()> {
     ] {
         let again: Vec<String> = rows
             .iter()
-            .map(|row| row.replace(":out/m", ":out/again"))
+            .map(|row| {
+                row.replace(":m ", ":again ")
+                    .replace(":out/m", ":out/again")
+            })
             .collect();
         assert_eq!(notebook.submit(one).await?.0, rows, "{one}");
         assert_eq!(notebook.submit(other).await?.0, again, "{other}");
@@ -394,9 +378,9 @@ async fn it_keeps_subscriptions_of_one_fold_side_by_side() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(FACTS).await?;
-    let one = notebook.select("(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/name ?n))")?;
-    let two = notebook.select("(select (?s :out/m (max ?x)) (?s :c/name ?y) (?s :c/v* ?x))")?;
-    let least = notebook.select("(select (?t :out/m (min ?v)) (?t :c/v* ?v) (?t :c/name ?n))")?;
+    let one = notebook.select("(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/name ?n))")?;
+    let two = notebook.select("(select {:t ?s :m (max ?x)} (?s :c/name ?y) (?s :c/v* ?x))")?;
+    let least = notebook.select("(select {:t ?t :m (min ?v)} (?t :c/v* ?v) (?t :c/name ?n))")?;
     ensure!(named(&one)? == named(&two)?, "one fold");
     ensure!(named(&one)? != named(&least)?, "two folds");
     let live = Live::new(notebook.branch.clone());
@@ -404,15 +388,15 @@ async fn it_keeps_subscriptions_of_one_fold_side_by_side() -> Result<()> {
     let mut first = live.standing(&one)?;
     let mut second = live.standing(&two)?;
     let mut third = live.standing(&least)?;
-    let greatest = ["(c:1 :out/m 5)", "(c:2 :out/m 7)"];
+    let greatest = ["{:t c:1 :m 5}", "{:t c:2 :m 7}"];
     assert_eq!(polled(&mut first, &env).await?, greatest);
     assert_eq!(polled(&mut second, &env).await?, greatest);
     assert_eq!(
         polled(&mut third, &env).await?,
-        ["(c:1 :out/m 3)", "(c:2 :out/m 7)"]
+        ["{:t c:1 :m 3}", "{:t c:2 :m 7}"]
     );
     notebook.submit("(assert (c:2 :c/v* 9))").await?;
-    let greatest = ["(c:1 :out/m 5)", "(c:2 :out/m 9)"];
+    let greatest = ["{:t c:1 :m 5}", "{:t c:2 :m 9}"];
     assert_eq!(polled(&mut first, &env).await?, greatest);
     assert_eq!(polled(&mut second, &env).await?, greatest);
     drop(first);
@@ -420,11 +404,11 @@ async fn it_keeps_subscriptions_of_one_fold_side_by_side() -> Result<()> {
     notebook.submit("(assert (c:1 :c/v* 11))").await?;
     assert_eq!(
         polled(&mut second, &env).await?,
-        ["(c:1 :out/m 11)", "(c:2 :out/m 9)"]
+        ["{:t c:1 :m 11}", "{:t c:2 :m 9}"]
     );
     assert_eq!(
         polled(&mut third, &env).await?,
-        ["(c:1 :out/m 1)", "(c:2 :out/m 7)"]
+        ["{:t c:1 :m 1}", "{:t c:2 :m 7}"]
     );
     Ok(())
 }

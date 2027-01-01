@@ -248,7 +248,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
     for (head, close) in [
         ("(rule (deduce (?p :app/page {:html ?h}))", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
-        ("(select", ")"),
+        ("(select {:p ?p :h ?h}", ")"),
         (
             "(deduce {:assert #{(?p :app/page {:html ?h})} :when #{",
             "}})",
@@ -286,7 +286,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
 /// (`expand/closure.rs` `clash` compares constants by their syntax).
 #[dialog_common::test]
 fn it_takes_lists_differing_only_by_how_a_number_is_written_as_no_conflict() {
-    let document = "(select (?p :app/title ?t) (?h = [:a 1]) (?h = [:a 1.0]))";
+    let document = "(select {:p ?p :t ?t} (?p :app/title ?t) (?h = [:a 1]) (?h = [:a 1.0]))";
     let refused = refusals(document);
     assert!(
         !refused

@@ -14,9 +14,13 @@ use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Step};
 use dialog_repository::Download;
 
+#[path = "support/asking.rs"]
+mod asking;
 #[path = "support/filesystem.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod filesystem;
+use asking::{as_facts, asking};
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -106,7 +110,7 @@ async fn write<E: Writer>(
 /// What `form` answers, or what refuses it.
 async fn said<E: Writer>(notebook: &mut Notebook<E>, form: &str) -> String {
     match notebook.submit(form).await {
-        Ok((rows, _)) => rows.join(" "),
+        Ok((rows, _)) => as_facts(rows).join(" "),
         Err(error) => format!("refused: {error:#}"),
     }
 }
@@ -143,7 +147,7 @@ async fn unlike_the_table<E: Writer>(
                  (concept :eff/{name} :the xyz.eff/{name} :as any)"
             ))
             .await?;
-        let asked = said(notebook, &format!("(select {read})")).await;
+        let asked = said(notebook, &asking(&read)).await;
         // The premise beside it answers its own row too.
         let asked = asked.replace("(c:9 :c/label* \"done\")", "");
         let expected = row(":k/p", &held(member, wanted));
@@ -319,7 +323,7 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                             .replace('R', relation)
                             .replace('<', open)
                             .replace(">)", &format!("{close})"));
-                        let select = said(&mut notebook, &format!("(select {read})")).await;
+                        let select = said(&mut notebook, &asking(&read)).await;
                         said_of.push((
                             format!("{read} select"),
                             select.replace("{:m ", "").replace('}', ""),

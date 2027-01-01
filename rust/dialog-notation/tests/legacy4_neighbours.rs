@@ -15,6 +15,10 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -68,8 +72,8 @@ fn subjects(rows: &[String]) -> Vec<String> {
     let mut subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -139,8 +143,8 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
         // "Approve narrowing").
         if premises.contains(":src/f ") || premises.contains(":src/any ") {
             for read in [
-                format!("(select {premises} {quotient})"),
-                format!("(select {premises} (unless {quotient}))"),
+                asking(&format!("{premises} {quotient}")),
+                asking(&format!("{premises} (unless {quotient})")),
             ] {
                 let refused = refusals(&read);
                 assert!(
@@ -150,12 +154,12 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
             }
             continue;
         }
-        let (all, _) = notebook.submit(&format!("(select {premises})")).await?;
+        let (all, _) = notebook.submit(&asking(premises)).await?;
         let (positive, _) = notebook
-            .submit(&format!("(select {premises} {quotient})"))
+            .submit(&asking(&format!("{premises} {quotient}")))
             .await?;
         let (negated, _) = notebook
-            .submit(&format!("(select {premises} (unless {quotient}))"))
+            .submit(&asking(&format!("{premises} (unless {quotient})")))
             .await?;
         let mut together = subjects(&positive);
         together.extend(subjects(&negated));
@@ -173,7 +177,9 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
         );
     }
     let (positive, _) = notebook
-        .submit("(select (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient 1.5))")
+        .submit(
+            "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient 1.5))",
+        )
         .await?;
     assert_eq!(subjects(&positive), ["x:1"], "{positive:?}");
     Ok(())
@@ -188,7 +194,7 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
 async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(select (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
+        "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
         "(rule (deduce (?p :dst/any ?x)) (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
          (unless ({:of ?x :by ?y} math-quotient ?r)))",
     ] {
@@ -230,12 +236,12 @@ async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> 
     let mut wrong = Vec::new();
     for (document, said, unsaid) in [
         (
-            "(select (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
+            "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
             &["no quotient exists", "is a zero", "`(?y = 0)`"][..],
             &["bind the quotient", "unsupported"][..],
         ),
         (
-            "(select (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
+            "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
              (unless ({:of ?x :by ?y} math-quotient ?r)))",
             &["?r", "unsupported", "no form that asks the same"][..],
             &["bind the quotient", "= 0)"][..],
@@ -258,11 +264,11 @@ async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> 
     ])
     .await?;
     let (rows, _) = notebook
-        .submit("(select (?p :src/n ?x) (?p :src/d ?y) (?y = 0))")
+        .submit("(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (?y = 0))")
         .await?;
     assert_eq!(subjects(&rows), vec!["x:1".to_string()], "{rows:?}");
     let (rows, _) = notebook
-        .submit("(select (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient _))")
+        .submit("(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient _))")
         .await?;
     assert_eq!(subjects(&rows), vec!["x:2".to_string()], "{rows:?}");
     Ok(())
@@ -296,10 +302,10 @@ async fn it_sums_a_float_read_under_unless_as_outside_it() -> Result<()> {
         "({:of ?v :with 1} math-sum 2)".to_string(),
     ] {
         let (positive, _) = notebook
-            .submit(&format!("(select (?p :src/f2 ?v) {sum})"))
+            .submit(&format!("(select [?p ?v] (?p :src/f2 ?v) {sum})"))
             .await?;
         let (negated, _) = notebook
-            .submit(&format!("(select (?p :src/f2 ?v) (unless {sum}))"))
+            .submit(&format!("(select [?p ?v] (?p :src/f2 ?v) (unless {sum}))"))
             .await?;
         let mut together = subjects(&positive);
         together.extend(subjects(&negated));
@@ -379,18 +385,24 @@ async fn it_reads_a_negative_zero_as_zero_in_every_comparison() -> Result<()> {
     )
     .await?;
     for (read, expected) in [
-        ("(select (?p :src/f2 ?v) (?q :src/f ?v))", vec!["x:1"]),
-        ("(select (?p :src/f2 ?v) (?w = 0.0) (?v = ?w))", vec!["x:1"]),
         (
-            "(select (?p :src/f2 ?v) (?w = 0.0) (unless (?v = ?w)))",
-            vec!["x:2"],
-        ),
-        (
-            "(select (?p :src/f2 ?v) ({:of ?v :times 1} math-product 0.0))",
+            "(select [?p ?v] (?p :src/f2 ?v) (?q :src/f ?v))",
             vec!["x:1"],
         ),
         (
-            "(select (?p :src/f2 ?v) (unless ({:of ?v :times 1} math-product 0.0)))",
+            "(select [?p ?v] (?p :src/f2 ?v) (?w = 0.0) (?v = ?w))",
+            vec!["x:1"],
+        ),
+        (
+            "(select [?p ?v] (?p :src/f2 ?v) (?w = 0.0) (unless (?v = ?w)))",
+            vec!["x:2"],
+        ),
+        (
+            "(select [?p ?v] (?p :src/f2 ?v) ({:of ?v :times 1} math-product 0.0))",
+            vec!["x:1"],
+        ),
+        (
+            "(select [?p ?v] (?p :src/f2 ?v) (unless ({:of ?v :times 1} math-product 0.0)))",
             vec!["x:2"],
         ),
     ] {

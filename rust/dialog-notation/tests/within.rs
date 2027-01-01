@@ -158,7 +158,7 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     );
     let select = dialog_notation::compiler::check(
         &analyzer,
-        "(select (?n :nb/title ?t) (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each)))",
+        "(select {:n ?n :t ?t} (?n :nb/title ?t) (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each)))",
     );
     let laid = select.steps().iter().find_map(|step| match step {
         dialog_notation::Step::Query(query) => Some(query.laid.len()),

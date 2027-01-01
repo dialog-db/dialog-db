@@ -32,6 +32,8 @@ const CLAIMS: &str = "
 (concept :o/seed :the app.o/seed :as natural)
 (concept :o/drawn :the app.o/drawn :as natural)
 (rule (deduce (?c :o/drawn* ?v)) (?c :o/seed ?v))
+(concept :o/most :the app.o/most :as any)
+(rule (deduce (?c :o/most* (max ?v))) (?c :o/m* ?v))
 ";
 
 struct Replica {
@@ -188,24 +190,36 @@ async fn it_picks_beside_another_read_what_it_picks_of_one_entity() -> Result<()
     for pick in ["max", "min"] {
         for (premises, rows) in [
             (
-                vec!["(?c :o/n ?k :in _)", "(?c :o/m* (PICK ?v) :in _)"],
-                picked,
-            ),
-            (vec!["(?c :o/n ?k)", "(?c :o/m* (PICK ?v))"], picked),
-            (
                 vec![
                     "(?c :o/n ?k :in _)",
-                    "(?c :o/other _ :in _)",
-                    "(?c :o/m* (PICK ?v) :in _)",
+                    "(?c :o/m* ?v-each :in _) (?v = (PICK ?v-each))",
                 ],
                 picked,
             ),
             (
-                vec!["(?c :o/other ?k)", "(?c :o/drawn* (PICK ?v))"],
+                vec!["(?c :o/n ?k)", "(?c :o/m* ?v-each) (?v = (PICK ?v-each))"],
+                picked,
+            ),
+            (
+                vec![
+                    "(?c :o/n ?k :in _)",
+                    "(?c :o/other _ :in _)",
+                    "(?c :o/m* ?v-each :in _) (?v = (PICK ?v-each))",
+                ],
+                picked,
+            ),
+            (
+                vec![
+                    "(?c :o/other ?k)",
+                    "(?c :o/drawn* ?v-each) (?v = (PICK ?v-each))",
+                ],
                 (0..ENTITIES).filter(drawn).count(),
             ),
             (
-                vec!["(?c :o/drawn* (PICK ?k))", "(?c :o/m* (PICK ?v))"],
+                vec![
+                    "(?c :o/drawn* ?k-each) (?k = (PICK ?k-each))",
+                    "(?c :o/m* ?v-each) (?v = (PICK ?v-each))",
+                ],
                 (0..ENTITIES)
                     .filter(|at| drawn(at) && at % KINDS != 10)
                     .count(),
@@ -220,11 +234,11 @@ async fn it_picks_beside_another_read_what_it_picks_of_one_entity() -> Result<()
         }
     }
     // The other read binds what is picked too, or hides it, and a select
-    // folds its own rows.
+    // gathers its own rows.
     for select in [
-        "(select (?c :o/n ?v) (?c :o/m* (max ?v)))",
-        "(select (?c :o/n ?v) (unless (?c :o/m* (max ?v))))",
-        "(select (?c :o/drawn* (max ?v)) (?c :o/other ?v))",
+        "(select [?c ?v] (?c :o/n ?v) (?c :o/m* ?v-each) (?v = (max ?v-each)))",
+        "(select [?c ?v] (?c :o/n ?v) (unless (?c :o/most* ?v)))",
+        "(select [?c ?v] (?c :o/drawn* ?v-each) (?v = (max ?v-each)) (?c :o/other ?v))",
     ] {
         let rows = held_alone(&replica, select).await?;
         assert!(!rows.is_empty(), "{select}");
@@ -238,15 +252,15 @@ async fn it_picks_the_greatest_of_every_value_an_entity_holds() -> Result<()> {
     let mut replica = held().await?;
     for (concept, (premises, picks)) in [
         (
-            "(?c :o/n ?k :in _) (?c :o/m* (max ?v) :in _)",
+            "(?c :o/n ?k :in _) (?c :o/m* ?v-each :in _) (?v = (max ?v-each))",
             [(0, "5"), (1, "4"), (3, "4"), (4, "6"), (5, "8"), (6, "8")],
         ),
         (
-            "(?c :o/n ?k) (?c :o/m* (max ?v))",
+            "(?c :o/n ?k) (?c :o/m* ?v-each) (?v = (max ?v-each))",
             [(0, "5"), (1, "4"), (3, "4"), (4, "6"), (5, "6"), (6, "6")],
         ),
         (
-            "(?c :o/n ?k :in _) (?c :o/m* (min ?v) :in _)",
+            "(?c :o/n ?k :in _) (?c :o/m* ?v-each :in _) (?v = (min ?v-each))",
             [(0, "1"), (1, "4"), (3, "4"), (4, "6"), (5, "6"), (6, "6")],
         ),
     ]

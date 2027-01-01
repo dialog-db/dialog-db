@@ -188,7 +188,7 @@ async fn it_answers_a_depth_counted_on_from_one_value_or_from_several() -> Resul
         let all = answering(claim, &rules, &format!("(select (?t {depth} ?d))")).await?;
         assert_eq!(all, 4, "{depth}");
         for at in 0..4 {
-            let asked = format!("(select (t:{} {depth} {at}) (t:1 :t/top ?v))", at + 1);
+            let asked = format!("(select [?v] (t:{} {depth} {at}) (t:1 :t/top ?v))", at + 1);
             assert_eq!(answering(claim, &rules, &asked).await?, 1, "{asked}");
         }
     }

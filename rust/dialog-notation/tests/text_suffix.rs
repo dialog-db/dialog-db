@@ -97,7 +97,7 @@ async fn it_takes_a_length_of_every_type_of_number() -> Result<()> {
             .await?;
         let (rows, _) = notebook
             .submitted(
-                "(select (?k :key/text ?text) (?k :key/keep ?length) \
+                "(select {:k ?k :text ?text} (?k :key/text ?text) (?k :key/keep ?length) \
                  ({:of ?text :length ?length} text-suffix ?end))",
             )
             .await?;

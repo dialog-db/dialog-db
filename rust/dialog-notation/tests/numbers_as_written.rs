@@ -8,6 +8,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 use dialog_repository::helpers::arrive;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -110,9 +114,9 @@ async fn it_finds_the_number_a_premise_writes() -> Result<()> {
         ] {
             // A select shows the fact it begins with, so it begins with one.
             if body.starts_with("(?p ") {
-                let rows = after(&[&facts], &format!("(select {body})")).await?;
+                let rows = after(&[&facts], &asking(&body)).await?;
                 assert!(
-                    matches!(rows.as_slice(), [row] if row.starts_with("(x:1 ")),
+                    matches!(rows.as_slice(), [row] if row[1..].starts_with("x:1 ")),
                     "{body}: {rows:?}"
                 );
             }
@@ -231,9 +235,9 @@ async fn it_computes_with_a_long_fraction_as_a_float() -> Result<()> {
         ("(?x = 0.12345678901234567890)", "x:2"),
     ] {
         let body = format!("(?p :w/f ?x) {body}");
-        let rows = after(&[facts], &format!("(select {body})")).await?;
+        let rows = after(&[facts], &asking(&body)).await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.starts_with(&format!("({found} "))),
+            matches!(rows.as_slice(), [row] if row[1..].starts_with(&format!("{found} "))),
             "{body}: {rows:?}"
         );
         for rule in [
@@ -310,7 +314,7 @@ async fn it_meets_what_a_fold_picks_of_a_number_past_64_bits() -> Result<()> {
                 format!("(?g :{picked} ?m) (?m = {number})"),
                 format!("(?g :{picked} {number})"),
             ] {
-                let (rows, _) = notebook.submit(&format!("(select {body})")).await?;
+                let (rows, _) = notebook.submit(&asking(&body)).await?;
                 assert_eq!(rows.len(), 1, "{body}: {rows:?}");
             }
             for (at, body) in [
@@ -397,7 +401,7 @@ async fn it_parts_the_rows_under_unless() -> Result<()> {
                         ),
                     ] {
                         let (steps, ask) = match &rule {
-                            None => (vec![facts.as_str()], format!("(select {body})")),
+                            None => (vec![facts.as_str()], asking(&body)),
                             Some(rule) => (
                                 vec![facts.as_str(), rule.as_str()],
                                 "(select (?p :o/v ?v))".to_string(),
@@ -405,7 +409,7 @@ async fn it_parts_the_rows_under_unless() -> Result<()> {
                         };
                         let rows = after(&steps, &ask).await.map_err(|error| error.to_string());
                         let right = matches!(&rows, Ok(rows)
-                            if matches!(rows.as_slice(), [row] if row.starts_with(&format!("({left} "))));
+                            if matches!(rows.as_slice(), [row] if row[1..].starts_with(&format!("{left} "))));
                         if !right {
                             wrong.push(format!("{form}: {body}: {rows:?}"));
                         }
@@ -557,7 +561,7 @@ async fn it_computes_with_a_big_number_over_a_float() -> Result<()> {
                 let map = format!("m{at}{way}/v");
                 let mut answers = Vec::new();
                 for (step, ask) in [
-                    (None, format!("(select {body})")),
+                    (None, asking(&body)),
                     (
                         Some(format!(
                             "(concept :{made} :the xyz.{made} :as any) \
@@ -590,7 +594,7 @@ async fn it_computes_with_a_big_number_over_a_float() -> Result<()> {
                 for answer in answers {
                     let right = matches!(&answer, Ok(rows) if rows.len() == found.len()
                         && rows.iter().zip(&found)
-                            .all(|(row, found)| row.starts_with(&format!("({found} "))));
+                            .all(|(row, found)| row[1..].starts_with(&format!("{found} "))));
                     if !right {
                         wrong.push(format!("{body}: {answer:?}, not {found:?}"));
                     }
@@ -662,7 +666,9 @@ async fn it_parts_the_rows_of_a_tied_operand_past_2_to_the_53() -> Result<()> {
                             false => rows == [format!("({found} :o/v 1)")],
                             true => {
                                 rows.len() == 7
-                                    && !rows.iter().any(|row| row.contains(&format!("({found} ")))
+                                    && !rows
+                                        .iter()
+                                        .any(|row| row[1..].starts_with(&format!("{found} ")))
                             }
                         };
                         if !right {

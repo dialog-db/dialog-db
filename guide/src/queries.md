@@ -16,28 +16,82 @@ The smallest question is one fact with blanks:
 
 It matches every fact of the relation `demo.grocery/name` and fills `?item` and `?name` from each one, so it answers with four names.
 
-A second pattern that shares a blank has to agree with the first on it. This asks for the names of what is bought at the bakery:
+`_` is a blank with no name. In the place of the entity it means any, and the answer still shows which:
 
 ```clj
-(select (?item :grocery/name ?name)
+(select (_ :grocery/tag* "baking"))
+```
+
+```clj
+(item:2 :grocery/tag* "baking")
+```
+
+A question of several patterns says first what one answer is, as a record or a list with the blanks in it. The patterns follow. This asks for what is bought at the bakery:
+
+```clj
+(select {:item ?item :name ?name}
+  (?item :grocery/name ?name)
   (?item :grocery/shop shop:bakery))
 ```
 
 ```clj
-(item:3 :grocery/name "Bread")
-(item:4 :grocery/name "Flour")
+{:item item:3 :name "Bread"}
+{:item item:4 :name "Flour"}
 ```
 
-Both patterns say `?item`, so a name counts only where the same entity has the bakery as its shop. The answer is made of the first pattern, and each pattern after it is a condition. That is all a join is. Nothing declares that items belong to shops, and no key ties two tables together. Two patterns share a blank, and any two relations can be asked about together this way, whoever wrote them.
+Both patterns say `?item`, so a name counts only where the same entity has the bakery as its shop. That is all a join is. Nothing declares that items belong to shops, and no key ties two tables together. Two patterns share a blank, and any two relations can be asked about together this way, whoever wrote them.
 
 A pattern can also follow a value. Where the value of one fact is an entity, the same blank can stand as the value in one pattern and as the entity in the next:
 
 ```clj
-(select (?item :grocery/name ?name :grocery/shop ?shop)
-  (?shop :shop/name "Bakery"))
+(select [?name ?where]
+  (?item :grocery/name ?name :grocery/shop ?shop)
+  (?shop :shop/name ?where))
+```
+
+```clj
+["Bread" "Bakery"]
+["Eggs" "Market"]
+["Flour" "Bakery"]
+["Oat milk, 1 L" "Market"]
 ```
 
 The first pattern names two relations of one entity, which is short for two patterns that share `?item`.
+
+## What an answer is
+
+What stands first in a `select` is what stands in the `(deduce …)` of a [rule](./model.md#a-rule): it is filled in from the patterns, once for each way they hold. A `select` is a rule asked once and not kept, so it needs no concept and no name.
+
+It may hold values written out, which is a way to tell the answers of several questions apart:
+
+```clj
+(select {:list :bakery :name ?name}
+  (?item :grocery/name ?name :grocery/shop shop:bakery))
+```
+
+```clj
+{:list :bakery :name "Bread"}
+{:list :bakery :name "Flour"}
+```
+
+Equal answers are one answer. `(select [?shop] (_ :grocery/shop ?shop))` gives each shop once, however many items it has.
+
+And it may gather, as a rule does. `(count ?item)` is how many there are for each combination of the other blanks in the answer, here for each shop:
+
+```clj
+(select {:shop ?shop :name ?where :items (count ?item)}
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop))
+```
+
+```clj
+{:shop shop:bakery :name "Bakery" :items 2}
+{:shop shop:market :name "Market" :items 2}
+```
+
+The pattern `(?shop :shop/name ?where)` says which shops there are, whether or not they have items, so a shop with none would be there with `0`. Without such a pattern the question is refused, and the message shows one to add. [Definitions](./definitions.md#the-rule-and-the-view) has the whole rule, which is the same for a `deduce`.
+
+`(distinct ?x)` gathers the set, and `(max ?x)` and `(min ?x)` give the greatest and the least. With no other blank in it, `(select {:items (count ?item)} (?item :grocery/name _))` counts them all.
 
 ## One value, or every one
 
@@ -101,13 +155,14 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 `(unless …)` asks for the opposite, that nothing matches:
 
 ```clj
-(select (?item :grocery/name ?name)
+(select {:item ?item :name ?name}
+  (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
 
 ```clj
-(item:3 :grocery/name "Bread")
-(item:4 :grocery/name "Flour")
+{:item item:3 :name "Bread"}
+{:item item:4 :name "Flour"}
 ```
 
 [Definitions](./definitions.md#what-may-be-missing) has the whole of it, with a concept that says a relation may be missing.

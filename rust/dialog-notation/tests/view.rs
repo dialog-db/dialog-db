@@ -368,33 +368,22 @@ fn shown_items(html: &str) -> Vec<(String, String)> {
 /// select of the claims, which no shape, level or mount takes part in:
 /// a derivation of the card's rows independent of its subscription.
 async fn asked_items(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
-    // `(todo:1 :todo/title "Milk")`, the fact read back.
-    let value = |row: &str, field: &str| -> Option<(String, String)> {
-        let marker = format!(" :todo/{field} ");
-        let at = row.find(&marker)?;
-        let entity = row
-            .trim_start_matches('(')
-            .split_whitespace()
-            .next()?
-            .to_string();
-        let value = row[at + marker.len()..].trim_end_matches(')').to_string();
-        Some((entity, value))
+    // `[todo:1 "Milk"]`: a todo and its value.
+    let value = |row: &str| -> Option<(String, String)> {
+        let (entity, value) = row.strip_prefix('[')?.strip_suffix(']')?.split_once(' ')?;
+        Some((entity.to_string(), value.to_string()))
     };
     let (titles, _) = notebook
-        .submit(
-            "(select (?t :todo/title ?title) (?t :todo/title ?title) (?t :todo/list list:home))",
-        )
+        .submit("(select [?t ?title] (?t :todo/title ?title) (?t :todo/list list:home))")
         .await?;
     let (states, _) = notebook
-        .submit("(select (?t :todo/state ?s) (?t :todo/state ?s) (?t :todo/list list:home))")
+        .submit("(select [?t ?s] (?t :todo/state ?s) (?t :todo/list list:home))")
         .await?;
-    let states: std::collections::BTreeMap<String, String> = states
-        .iter()
-        .filter_map(|row| value(row, "state"))
-        .collect();
+    let states: std::collections::BTreeMap<String, String> =
+        states.iter().filter_map(|row| value(row)).collect();
     let mut items: Vec<(String, String)> = titles
         .iter()
-        .filter_map(|row| value(row, "title"))
+        .filter_map(|row| value(row))
         .map(|(entity, title)| {
             let state = states
                 .get(&entity)

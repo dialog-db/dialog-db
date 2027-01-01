@@ -15,8 +15,12 @@ use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
 
+#[path = "support/asking.rs"]
+mod asking;
 #[path = "support/driven.rs"]
 mod driven;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -473,7 +477,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
         format!("(assert (NAME {fact} {other}))"),
         format!("(rule {fact} @name :grocery/x (NAME {other}) (assert {fact}))"),
         format!("(select (NAME {read} {read}))"),
-        format!("(select {read} (NAME {read}))"),
+        asking(&format!("{read} (NAME {read})")),
     ] {
         let all = diagnosed(&written.replace("NAME", "all"))?;
         let unknown = diagnosed(&written.replace("NAME", "zap"))?;
@@ -502,7 +506,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
             "{written}: {given:?}"
         );
         assert_eq!(
-            notebook.submit(&format!("(select {read})")).await?.0,
+            notebook.submit(&asking(read)).await?.0,
             Vec::<String>::new(),
             "{written}: nothing is written"
         );
@@ -1496,7 +1500,7 @@ const LISTS: &str = r#"
 #[dialog_common::test]
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
-        "(select (?l :list/item {_ ?t}) (?n count ?t))",
+        "(select {:l ?l :t ?t} (?l :list/item {_ ?t}) (?n count ?t))",
         "(concept :list/none :the app.list/none :as any) (rule (deduce (?l :list/none ?n))
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done) (?n count ?t)))",
@@ -1759,7 +1763,7 @@ async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
         ))
     };
     let (refused, steps) =
-        refusals("(select (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
+        refusals("(select {:t ?t :x ?x} (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
     assert!(
         matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(frobnicate ?x)"),
         "{refused:?}"

@@ -81,9 +81,13 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
             r#"(todo:1 :todo/titled* {:layer :session :title "session"})"#
         ]
     );
-    let joined = answered("(select (?t :todo/title ?x :in ?layer) (?t :todo/title _))").await?;
+    let joined = answered(
+        "(select {:t ?t :x ?x :layer ?layer} (?t :todo/title ?x :in ?layer) (?t :todo/title _))",
+    )
+    .await?;
     assert_eq!(joined.len(), 2, "a row a layer beside a join: {joined:?}");
-    let elected = answered("(select (?t :todo/title ?x :in _) (?t :todo/title _))").await?;
+    let elected =
+        answered("(select {:t ?t :x ?x} (?t :todo/title ?x :in _) (?t :todo/title _))").await?;
     assert_eq!(
         elected.len(),
         1,
@@ -231,7 +235,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
 /// select cannot answer it differently.
 #[dialog_common::test]
 fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
-    let text = "(select (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
+    let text = "(select {:t ?t} (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
     let checked = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
         &format!(

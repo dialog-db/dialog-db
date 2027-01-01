@@ -398,6 +398,7 @@ fn word(error: &Error) -> &str {
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
         Error::Unshown(..) => "unshown",
+        Error::Conditioned(..) => "conditioned",
         Error::Lacking(..) => "lacking",
         Error::Undeclared(_) => "undeclared",
         Error::Modified(_) => "modified",

@@ -2890,7 +2890,7 @@ impl Rules {
     /// the premises, and of two rules each would count its own. So is
     /// one a premise names, `(?n = (count ?t))`.
     ///
-    /// Of a `select` it is told by where it is written: after the pattern,
+    /// Of a `select` it is told by where it is written: after the head,
     /// or in an `unless` there.
     fn premise(&self, form: &Syntax, path: &[Segment]) -> Result<bool, String> {
         if form.applies() == Some(SELECT) {
@@ -2899,12 +2899,12 @@ impl Rules {
                 .and_then(|(_, around)| phase::node_at(form, around));
             return match path {
                 [Segment::Item(0), ..] => Err(
-                    "it is the pattern the select answers by, or a part of it, where one form \
+                    "it is what the select answers, or a part of it, where one form \
                      stands"
                         .into(),
                 ),
-                [Segment::Item(_)] if phase::fold::folds_rows(form) => Err(
-                    "the select around it gathers its rows in its pattern, which would be over \
+                [Segment::Item(_)] if phase::answer::gathers(form) => Err(
+                    "the select around it gathers its rows in its head, which would be over \
                      the rows of each expansion apart"
                         .into(),
                 ),

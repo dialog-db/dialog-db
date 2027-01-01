@@ -27,6 +27,10 @@ use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 type Operator = Peer<VolatileSpace, Session>;
 
 /// A replica: a branch, a stack over it with two durable layers,
@@ -923,17 +927,18 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
     ] {
         assert_eq!(replica.rows(select).await?, answered, "{select}");
     }
-    for select in [
-        "(select (_ :board/score* (max ?x)))",
-        "(select (_ :board/score* ?x))",
+    // `_` is any board, and each answer shows its own.
+    for (select, answered) in [
+        (
+            "(select (_ :board/score* (max ?x)))",
+            vec!["(b:1 :board/score* 3)", "(b:2 :board/score* 5)"],
+        ),
+        (
+            "(select (_ :board/score* 5))",
+            vec!["(b:2 :board/score* 5)"],
+        ),
     ] {
-        let refused = refusal(&format!(
-            "(concept :board/score :the app.board/score :as integer)\n{select}"
-        ))?;
-        assert!(
-            matches!(&refused, Some(Error::Refused(why)) if why.contains("reported of no entity")),
-            "{select}: {refused:?}"
-        );
+        assert_eq!(replica.rows(select).await?, answered, "{select}");
     }
     Ok(())
 }
@@ -2321,7 +2326,7 @@ async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
     for select in [
         "(select (?t :todo/card {:title ?title}))",
         "(select (?t :todo/card {:title ?title} :in _))",
-        "(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))",
+        "(select {:l ?l} (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))",
     ] {
         assert_eq!(
             replica.rows(select).await?,
@@ -2334,9 +2339,9 @@ async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
         .await?;
     assert_eq!(
         replica
-            .rows("(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))")
+            .rows("(select {:l ?l} (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))")
             .await?,
-        ["(cfg:main :app/layer memory:a)"],
+        ["{:l memory:a}"],
         "a stored card is in the layer that holds it"
     );
     Ok(())
@@ -2555,12 +2560,12 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
             &["(b:1 :board/score* 2)"],
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))",
-            &["(b:2 :board/name \"Away\")"],
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))",
+            &["{:b b:2 :m \"Away\"}"],
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))",
-            &["(b:1 :board/name \"Home\")"],
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))",
+            &["{:b b:1 :m \"Home\"}"],
         ),
         (
             "(select (?b :board/tally ?v))",
@@ -2605,8 +2610,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
     let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
     page.poll(&replica).await?;
-    let select =
-        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
+    let select = "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let query = check(&replica.analyzer, select)
         .steps()
         .iter()
@@ -2675,7 +2679,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
     for (text, twofold) in [
         (
             format!(
-                "{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) \
+                "{SCORES}\n(select [?b ?m] (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) \
                  (?b :board/name ?each2) (?n = (count ?each2)))"
             ),
             true,
@@ -2838,9 +2842,9 @@ async fn a_premise_reads_a_field_a_concept_gathers_in_its_head() -> Result<()> {
     );
     assert_eq!(
         replica
-            .rows("(select (?b :board/counted {:n ?n}) (?n < 2))")
+            .rows("(select {:b ?b :n ?n} (?b :board/counted {:n ?n}) (?n < 2))")
             .await?,
-        ["(b:2 :board/counted {:n 1})"]
+        ["{:b b:2 :n 1}"]
     );
     Ok(())
 }
@@ -3410,13 +3414,13 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
             }
             replica.write(r#"(:todo/poke! {:item "found"})"#).await?;
             for (select, expected) in [
-                (format!("(select {find})"), "t:1"),
+                (asking(find), "t:1"),
                 (
-                    format!("(select {find} (?t :todo/none (option ?n)))"),
+                    asking(&format!("{find} (?t :todo/none (option ?n))")),
                     "t:1",
                 ),
                 (
-                    format!(r#"(select {find} (unless (?t :todo/none "no")))"#),
+                    asking(&format!(r#"{find} (unless (?t :todo/none "no"))"#)),
                     "t:1",
                 ),
                 (
@@ -3429,7 +3433,7 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
                 ("(select (?t :todo/seen* ?x))".to_string(), "t:1"),
             ] {
                 let rows = replica.rows(&select).await?;
-                if rows.len() != 1 || !rows[0].starts_with(&format!("({expected} ")) {
+                if rows.len() != 1 || !rows[0][1..].starts_with(&format!("{expected} ")) {
                     wrong.push(format!("{find} beside {over:?}: {select} answers {rows:?}"));
                 }
             }

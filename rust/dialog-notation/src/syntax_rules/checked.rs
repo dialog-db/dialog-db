@@ -977,8 +977,9 @@ pub(crate) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
 /// What is refused of the rules about syntax at `about` in the text whose
 /// forms are `trees`, each with its place: that one leaves out, where the
 /// form gives nothing for it, a key whose claim says it is always there, or
-/// that it writes a rule with a name among its parts, or one in the retired
-/// short form of `deduce`, either of which would refuse every use of it.
+/// that it writes a rule with a name among its parts, one in the retired
+/// short form of `deduce`, or a select of a fact with conditions after it,
+/// each of which would refuse every use of it.
 fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usize, Error)> {
     let named: Vec<(usize, Error)> = about
         .iter()
@@ -996,6 +997,13 @@ fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usiz
         .collect();
     if !retired.is_empty() {
         return retired;
+    }
+    let headless: Vec<(usize, Error)> = about
+        .iter()
+        .filter_map(|at| Some((*at, lower::template_headless(trees.get(*at)?)?)))
+        .collect();
+    if !headless.is_empty() {
+        return headless;
     }
     let mut marked = Vec::new();
     let mut words = None;
@@ -1287,6 +1295,17 @@ fn compiled(
                     ..one
                 }));
                 for (nth, form) in expanded.forms.into_iter().enumerate() {
+                    let headless = (!as_written)
+                        .then(|| phase::answer::written_headless(&form))
+                        .flatten();
+                    if let Some(error) = headless {
+                        said.push(Diagnostic::refused(
+                            Some(trees[*at].clone()),
+                            place(),
+                            error,
+                        ));
+                        continue;
+                    }
                     let form = if as_written {
                         trees[*at].clone()
                     } else if let Some(name) = phase::expand::named(&form) {

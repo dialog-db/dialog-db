@@ -215,7 +215,7 @@ pub(super) fn told(
 }
 
 /// The refusal of `gather`, which gathers `of`, a name of all that others find.
-fn one_of_all(gather: &Syntax, of: &str) -> Error {
+pub(crate) fn one_of_all(gather: &Syntax, of: &str) -> Error {
     Error::Refused(format!(
         "{gather} gathers ?{of}, which is one value already, for each value of what the head \
          names: say ?{of} itself, or conclude ?{of} in a rule of its own, for each of what it is \
@@ -791,7 +791,7 @@ fn names_it(tree: &Syntax, name: &str) -> bool {
 }
 
 /// [`shows`] of a value. What a form or an event holds is no place for one.
-fn shows_in(tree: &Syntax, name: &str) -> bool {
+pub(crate) fn shows_in(tree: &Syntax, name: &str) -> bool {
     if !names_it(tree, name) {
         return true;
     }

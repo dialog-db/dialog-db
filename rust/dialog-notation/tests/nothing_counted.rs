@@ -313,9 +313,9 @@ fn it_accepts_what_a_refusal_of_several_values_proposes() -> Result<()> {
              (?n = (count ?t)))",
         ),
         (
-            "(select (?p :post/title _) (?p :post/tag* ?t) (?n count ?t))",
+            "(select {:p ?p} (?p :post/title _) (?p :post/tag* ?t) (?n count ?t))",
             "`(?n = (count ?t))`",
-            "(select (?p :post/title _) (?p :post/tag* ?t) (?n = (count ?t)))",
+            "(select {:p ?p} (?p :post/title _) (?p :post/tag* ?t) (?n = (count ?t)))",
         ),
         (
             "(rule (deduce (?p :out/one ?n)) (?p :post/title _) (?p :post/tag* ?t) \
@@ -403,7 +403,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
         let mut told = Vec::new();
         let mut forms = vec![
             format!("(rule (deduce (?p :out/one ?n)) {TITLE} {premise})"),
-            format!("(select {TITLE} {premise})"),
+            format!("(select {{:p ?p}} {TITLE} {premise})"),
         ];
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {

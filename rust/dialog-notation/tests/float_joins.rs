@@ -9,6 +9,10 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -26,7 +30,7 @@ const CLAIMS: &str = r#"
 async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTreeSet<String>)>> {
     let mut answers = Vec::new();
     for (form, define, read) in [
-        ("select", String::new(), format!("(select {premises})")),
+        ("select", String::new(), asking(premises)),
         (
             "deduce",
             format!("(rule (deduce (?p :hit/yes true)) {premises})"),
@@ -57,7 +61,14 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
         let (rows, _) = notebook.submit(&read).await?;
         let subjects = rows
             .iter()
-            .filter_map(|row| Some(row.trim_start_matches('(').split_once(' ')?.0.to_string()))
+            .filter_map(|row| {
+                Some(
+                    row.trim_start_matches(['(', '['])
+                        .split_once(' ')?
+                        .0
+                        .to_string(),
+                )
+            })
             .collect();
         answers.push((form, subjects));
     }

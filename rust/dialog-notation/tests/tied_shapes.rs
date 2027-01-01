@@ -7,6 +7,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -91,7 +95,7 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
                             ))
                             .await;
                         for (form, read) in [
-                            ("select", format!("(select {body})")),
+                            ("select", asking(&body)),
                             ("rule", format!("(select (?x :o/r{at}* ?v))")),
                         ] {
                             if form == "select" && (!selects || body.contains("unless")) {
@@ -168,7 +172,7 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
             (&format!("(?p :a/n ?a) (?r = [{member}])"), String::new()),
             (&format!("(?p :a/n ?a) (_ = [{member}])"), String::new()),
         ] {
-            match notebook.submit(&format!("(select {read})")).await {
+            match notebook.submit(&asking(read)).await {
                 Ok((rows, ..)) if rows.len() == 1 && rows[0].contains(&holds) => {}
                 Ok((rows, ..)) => wrong.push(format!("{member} of {stored}, {read}: {rows:?}")),
                 Err(error) => wrong.push(format!("{member} of {stored}, {read}: {error:#}")),

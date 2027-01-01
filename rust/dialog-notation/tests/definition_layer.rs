@@ -383,11 +383,11 @@ async fn it_refuses_a_read_of_a_view_in_a_layer() -> Result<()> {
         ("(select (?t :c/wide* {:v ?v} :in :memory))", 2),
         ("(select (?t :c/wide* {:v ?v} :in ?l))", 2),
         (
-            "(select (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :session)))",
+            "(select {:t ?t :v ?v} (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :session)))",
             2,
         ),
         (
-            "(select (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :memory)))",
+            "(select {:t ?t :v ?v} (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :memory)))",
             0,
         ),
     ] {

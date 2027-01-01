@@ -1,6 +1,10 @@
 //! A field that may be missing is missing for every read of the same type,
 //! however many a rule has and through whichever concept (#1777).
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 
@@ -26,7 +30,7 @@ const HELD: &str = r#"
 async fn read(body: &str) -> Result<(Vec<String>, usize)> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HELD).await?;
-    let selected = notebook.submit(&format!("(select {body})")).await?.0;
+    let selected = notebook.submit(&asking(body)).await?.0;
     notebook
         .submit(&format!(
             "(concept :c/read :the demo.c/read :as {{:x any :y (option any)}})

@@ -53,7 +53,7 @@ async fn subjects(definition: &str, select: &str) -> Result<Vec<String>> {
 async fn a_premise_reading_a_bound_field_reads_the_list() -> Result<()> {
     let kept = subjects(
         "",
-        "(select (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
+        "(select {:p ?p :t ?t} (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
     )
     .await?;
     assert_eq!(kept, ["app:sec"]);
@@ -263,7 +263,7 @@ fn a_bound_field_tied_to_its_list_through_another_variable_is_refused() -> Resul
 fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Result<()> {
     let binding = "(?h = [1 ?t])";
     let forms: [fn(&str) -> String; 3] = [
-        |premises| format!("(select (?p :app/title ?t) {premises})"),
+        |premises| format!("(select [?p ?t] (?p :app/title ?t) {premises})"),
         |premises| format!("(rule (deduce (?p :app/cached ?h)) (?p :app/title ?t) {premises})"),
         |premises| {
             format!(
@@ -298,7 +298,7 @@ async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Resu
     for head in [
         "(rule (deduce (?p :app/page {:html ?h}))",
         "(view/html (?p :app/page ?h)",
-        "(select",
+        "(select {:p ?p :h ?h}",
     ] {
         let document = format!("{head} (?p :app/title ?t) ([:h1 ?t] = ?h) (?h = ?t))");
         let refusals = refusals(&document)?;
@@ -311,10 +311,10 @@ async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Resu
     let mut notebook = Notebook::open().await?;
     notebook.submit(PAGES).await?;
     let (left, _) = notebook
-        .submit("(select (app:sec :app/title ?t) ([:h1 ?t] = ?h) (app:sec :app/cached ?h))")
+        .submit("(select {:t ?t} (app:sec :app/title ?t) ([:h1 ?t] = ?h) (app:sec :app/cached ?h))")
         .await?;
     let (right, _) = notebook
-        .submit("(select (app:sec :app/title ?t) (?h = [:h1 ?t]) (app:sec :app/cached ?h))")
+        .submit("(select {:t ?t} (app:sec :app/title ?t) (?h = [:h1 ?t]) (app:sec :app/cached ?h))")
         .await?;
     assert_eq!(left, right);
     assert_eq!(right.len(), 1, "{right:?}");
@@ -332,7 +332,7 @@ fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
     for head in [
         "(rule (deduce (?p :app/page {:html ?h}))",
         "(view/html (?p :app/page ?h)",
-        "(select",
+        "(select {:p ?p :h ?h}",
     ] {
         let document = format!("{head} (?p :app/title ?t) (?h = [:h1 ?x]) (?x = [:b ?h]))");
         let refusals = refusals(&document)?;
@@ -405,7 +405,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
     for (head, close) in [
         ("(rule (deduce (?p :app/page {:html ?h}))", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
-        ("(select", ")"),
+        ("(select [?p ?h]", ")"),
         ("(rule (deduce (?p :app/cached ?h))", ")"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
@@ -446,7 +446,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         "(?h = {:a ?t}) (?h = {:a ?u})",
         "(?h = [:a ?t]) (?g = [:b ?t])",
     ] {
-        let document = format!("(select (?p :app/title ?t) {premises})");
+        let document = format!("(select [?p ?t] (?p :app/title ?t) {premises})");
         let refusals = refusals(&document)?;
         assert!(
             !refusals
@@ -541,7 +541,7 @@ async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
 #[dialog_common::test]
 async fn lists_differing_only_by_how_a_number_is_written_are_one_value() -> Result<()> {
     let select = |first: &str, second: &str| {
-        format!("(select (?p :app/title ?t) (?h = {first}) (?h = {second}))")
+        format!("(select [?p ?t] (?p :app/title ?t) (?h = {first}) (?h = {second}))")
     };
     for (first, second) in [
         ("[:a 1]", "[:a 1.0]"),

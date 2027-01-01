@@ -13,6 +13,10 @@ use dialog_notation::{Analyzer, Error, Step, compiler};
 use dialog_query::Proposition;
 use dialog_query::error::TypeError;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -38,7 +42,7 @@ const SELECTS: [&str; 4] = [
     "(select (?t :c/read {:x ?x}))",
     "(select (?t :c/read ?v))",
     "(select (?t :c/read {:x ?x :y (option ?y)}))",
-    "(select (?t :c/read {:y (option ?y)}) (text ?y))",
+    "(select {:t ?t :y ?y} (?t :c/read {:y (option ?y)}) (text ?y))",
 ];
 
 /// What each of [`SELECTS`] answers where `concepts` define `:c/read`,
@@ -62,6 +66,8 @@ const DIRECT: &str = "(concept :c/read :the concept.c/read :as {:x any :y (optio
     (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
 const WITH: &str = r#"(t:1 :c/read {:x "with" :y "f"})"#;
+/// The row of the todo with a flag, as the last of [`SELECTS`] says it.
+const FLAGGED: &str = r#"{:t t:1 :y "f"}"#;
 const WITHOUT: &str = r#"(t:2 :c/read {:x "without"})"#;
 
 /// Every spelling of the read answers what the direct one does: the variables
@@ -76,7 +82,7 @@ async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<(
             vec![WITH, WITHOUT],
             vec![WITH, WITHOUT],
             vec![WITH, WITHOUT],
-            vec![WITH],
+            vec![FLAGGED],
         ]
     );
     for through in [
@@ -104,7 +110,11 @@ async fn it_leaves_out_a_row_missing_a_field_the_body_requires() -> Result<()> {
         "(concept :c/read :the concept.c/read :as {:x any :y any}) (rule (deduce (?t :c/read {:x ?x :y ?y}))
            (?t :todo/flag ?y) (?t :c/opt {:x ?x :y (option ?y)}))",
     ] {
-        assert_eq!(answers(requires).await?, vec![vec![WITH]; 4], "{requires}");
+        assert_eq!(
+            answers(requires).await?,
+            [[WITH], [WITH], [WITH], [FLAGGED]],
+            "{requires}"
+        );
     }
     Ok(())
 }
@@ -613,7 +623,7 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
             rows.sort();
             assert_eq!(rows, expected, "{read}");
-            let selected = notebook.submit(&format!("(select {read})")).await?.0;
+            let selected = notebook.submit(&asking(&read)).await?.0;
             assert_eq!(selected.len(), expected.len(), "{read}: {selected:?}");
         }
     }

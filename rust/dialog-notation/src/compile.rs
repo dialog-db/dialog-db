@@ -605,6 +605,9 @@ pub struct Query {
     /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
     /// no fact.
     pub(crate) said: Vec<(String, Syntax)>,
+    /// What the select says an answer is, `{:name ?name}`, filled from each
+    /// row ([`crate::phase::answer`]).
+    pub(crate) answer: Option<Syntax>,
     /// The rules that build what it reads, where this program defined them.
     /// What it answers comes of the rules the store holds: these only tell
     /// what those will read, so it is asked for beside them and not after.
@@ -1101,7 +1104,8 @@ impl Query {
     /// `unless` as negations. A view lowers onto these, never onto the
     /// rule read back. Third, the variable of the premises the entity a
     /// row is about is, to ask them with as `this`; `None` where the
-    /// query's entity is a constant.
+    /// query's entity is a constant, or where a select says its answers
+    /// with a record or a list, which are about no entity.
     #[cfg(feature = "inspect")]
     pub fn premised(&self) -> Premised {
         self.premised_by()
@@ -1300,6 +1304,13 @@ impl Query {
         fill: impl Fn(&Slot) -> Result<Option<Syntax>, Error>,
     ) -> Result<Syntax, Error> {
         let fill = &fill;
+        if let Some(answer) = &self.answer {
+            let fields = self.fields.iter();
+            return crate::phase::answer::filled(answer, &|label| {
+                let field = fields.clone().find(|(held, _, _)| held == label);
+                field.map_or(Ok(None), |(_, _, slot)| fill(slot))
+            });
+        }
         if self.said.is_empty() {
             return self.filled(fill);
         }
@@ -5269,6 +5280,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     premises,
                     variables: scope.names,
                     said: Vec::new(),
+                    answer: None,
                     known: Vec::new(),
                 })));
             }
@@ -5488,6 +5500,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             names: BTreeMap::new(),
             variables,
             said: Vec::new(),
+            answer: None,
             known: Vec::new(),
         })));
     }
@@ -5509,6 +5522,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         premises,
         variables,
         said: Vec::new(),
+        answer: None,
         known: Vec::new(),
     })))
 }

@@ -76,8 +76,8 @@ fn subjects(rows: &[String]) -> Vec<String> {
     let mut subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -226,11 +226,11 @@ async fn it_accepts_an_inferred_float_into_a_float_field() -> Result<()> {
 async fn it_divides_under_unless_as_outside_it() -> Result<()> {
     let mut notebook = notebook(&["(assert (x:1 :src/n 3))"]).await?;
     let (positive, _) = notebook
-        .submit("(select (?p :src/n ?x) ({:of ?x :by 2} math-quotient 1))")
+        .submit("(select [?p ?x] (?p :src/n ?x) ({:of ?x :by 2} math-quotient 1))")
         .await?;
     assert!(positive.is_empty(), "3 / 2 is no 1: {positive:?}");
     let (negated, _) = notebook
-        .submit("(select (?p :src/n ?x) (unless ({:of ?x :by 2} math-quotient 1)))")
+        .submit("(select [?p ?x] (?p :src/n ?x) (unless ({:of ?x :by 2} math-quotient 1)))")
         .await?;
     assert_eq!(subjects(&negated), ["x:1"], "unless 3 / 2 = 1: {negated:?}");
     Ok(())
@@ -361,40 +361,40 @@ async fn it_compares_a_peers_edge_values_as_they_are_stored() -> Result<()> {
         let forms: Vec<(String, Vec<String>)> = vec![
             (format!("(select (?p :p/a {literal}))"), answer(&|v| v == c)),
             (
-                format!("(select (?p :p/a ?v) (?v = {literal}))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (?v = {literal}))"),
                 answer(&|v| v == c),
             ),
             (
-                format!("(select (?p :p/a ?v) (unless (?v = {literal})))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (unless (?v = {literal})))"),
                 answer(&|v| v != c),
             ),
             (
-                format!("(select (?p :p/a ?v) (?v < {literal}))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (?v < {literal}))"),
                 answer(&|v| v < c),
             ),
             (
-                format!("(select (?p :p/a ?v) (?v <= {literal}))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (?v <= {literal}))"),
                 answer(&|v| v <= c),
             ),
             (
-                format!("(select (?p :p/a ?v) (?v > {literal}))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (?v > {literal}))"),
                 answer(&|v| v > c),
             ),
             (
-                format!("(select (?p :p/a ?v) (?v >= {literal}))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (?v >= {literal}))"),
                 answer(&|v| v >= c),
             ),
             ("(select (?p :hit/a ?n))".to_string(), answer(&|v| v < c)),
             (
-                format!("(select (?p :app/title ?t) (unless (?p :p/a {literal})))"),
+                format!("(select [?p ?t] (?p :app/title ?t) (unless (?p :p/a {literal})))"),
                 without(answer(&|v| v == c)),
             ),
             (
-                format!("(select (?p :p/a ?v) (unless (?v = {literal})))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (unless (?v = {literal})))"),
                 answer(&|v| v != c),
             ),
             (
-                format!("(select (?p :p/a ?v) (unless (?v < {literal})))"),
+                format!("(select [?p ?v] (?p :p/a ?v) (unless (?v < {literal})))"),
                 answer(&|v| v >= c),
             ),
         ];
@@ -475,11 +475,11 @@ async fn it_reads_unsized_claims_as_stored() -> Result<()> {
     .await?;
     for (read, expected) in [
         ("(select (?p :src/f 0.1))", vec!["x:1"]),
-        ("(select (?p :src/f ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select (?p :src/f ?v) (?v > 0.1))", vec!["x:2"]),
+        ("(select [?p ?v] (?p :src/f ?v) (?v = 0.1))", vec!["x:1"]),
+        ("(select [?p ?v] (?p :src/f ?v) (?v > 0.1))", vec!["x:2"]),
         ("(select (?p :src/any 0.1))", vec!["x:1"]),
         ("(select (?p :src/n 3))", vec!["x:1"]),
-        ("(select (?p :src/n ?v) (?v < 4))", vec!["x:1"]),
+        ("(select [?p ?v] (?p :src/n ?v) (?v < 4))", vec!["x:1"]),
     ] {
         let (rows, _) = notebook.submit(read).await?;
         assert_eq!(subjects(&rows), expected, "{read}: {rows:?}");
@@ -533,23 +533,23 @@ async fn it_answers_unless_over_a_record_with_no_float_as_before() -> Result<()>
     .await?;
     for (read, expected) in [
         (
-            "(select (?p :app/title ?t) (unless (?p :x/r {:a 1})))",
+            "(select [?p ?t] (?p :app/title ?t) (unless (?p :x/r {:a 1})))",
             vec!["x:2", "x:3"],
         ),
         (
-            "(select (?p :app/title ?t) (unless (?p :x/r {:a 1 :b _})))",
+            "(select [?p ?t] (?p :app/title ?t) (unless (?p :x/r {:a 1 :b _})))",
             vec!["x:2", "x:3"],
         ),
         (
-            r#"(select (?p :app/title ?t) (unless (?p :x/r {:a 1 :b "u"})))"#,
+            r#"(select [?p ?t] (?p :app/title ?t) (unless (?p :x/r {:a 1 :b "u"})))"#,
             vec!["x:1", "x:2", "x:3"],
         ),
         (
-            "(select (?p :src/n ?n) (unless (?p :x/r {:a ?n})))",
+            "(select [?p ?n] (?p :src/n ?n) (unless (?p :x/r {:a ?n})))",
             vec!["x:2", "x:3"],
         ),
         (
-            r#"(select (?p :src/n ?n) (unless (?p :x/r {:b "t"})))"#,
+            r#"(select [?p ?n] (?p :src/n ?n) (unless (?p :x/r {:b "t"})))"#,
             vec!["x:3"],
         ),
     ] {
@@ -627,16 +627,22 @@ async fn it_compares_a_float_read_with_a_literal_through_a_variable() -> Result<
     planted(&notebook, "xyz.p/a", "x:3", dialog_query::Value::Float(0.5)).await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        ("(select (?p :p/a ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select (?p :p/a ?v) (?w = 0.1) (?v = ?w))", vec!["x:1"]),
-        ("(select (?p :p/a ?v) (?v = ?w) (?w = 0.1))", vec!["x:1"]),
+        ("(select [?p ?v] (?p :p/a ?v) (?v = 0.1))", vec!["x:1"]),
         (
-            "(select (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
+            "(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (?v = ?w))",
+            vec!["x:1"],
+        ),
+        (
+            "(select [?p ?v] (?p :p/a ?v) (?v = ?w) (?w = 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
             vec!["x:2", "x:3"],
         ),
-        ("(select (?p :p/a ?v) (?w = 0.1) (?v < ?w))", vec![]),
+        ("(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (?v < ?w))", vec![]),
         (
-            "(select (?p :p/a ?v) (?w = 0.1) (?v > ?w))",
+            "(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (?v > ?w))",
             vec!["x:2", "x:3"],
         ),
     ] {
