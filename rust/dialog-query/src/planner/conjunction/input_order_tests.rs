@@ -7,7 +7,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use super::PICKED_BALANCE;
 use super::{MergeInput, asked_beside, sorted_on};
+use crate::attribute::query::PROBE_LOOKAHEAD;
 use crate::attribute::{Keyed, Relation, The};
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Type;
@@ -15,6 +17,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::planner::{Plan, Planner};
 use crate::premise::reading;
 use crate::selection::{Match, Selection};
+use crate::selective::Selective;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::type_system::Type as Kind;
@@ -75,6 +78,20 @@ fn read(the: Relation, is: &str) -> Premise {
         Term::var(is),
         Cardinality::Many,
     )
+}
+
+/// `(?this the (max ?is))`, the greatest value of each entity.
+fn greatest(the: Relation, is: &str) -> Result<Premise> {
+    let field = AttributeDescriptor::new(the, "", Cardinality::Many, Some(Type::UnsignedInt));
+    let field = ConceptFieldDescriptor::required(field).picking(Selective::Max)?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("is".into(), Term::var(is));
+    let predicate = ConceptDescriptor::try_from(vec![("is".to_string(), field)])?;
+    Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate,
+        terms,
+    })))
 }
 
 /// `(?this pair {key ?value})`, the entries of the collection `pair`.
@@ -208,7 +225,7 @@ async fn merged(premises: Vec<Premise>, rules: RuleRegistry, seed: Match) -> Res
     let source = TestEnv::new(&branch, &operator, rules);
     let plan = Planner::from(premises).plan(&seed.environment())?;
     assert_eq!(plan.merge_variable().as_deref(), Some("this"));
-    assert!(plan.scans_balanced_for(&seed, &source).await);
+    assert!(plan.scans_balanced_for(&seed, &source).await?);
     Ok(Selection::try_vec(plan.evaluate(seed.seed(), &source)).await?)
 }
 
@@ -407,6 +424,78 @@ async fn it_merges_a_derived_relation() -> Result<()> {
         )
         .await?;
         assert_answers(&rows, 0..THINGS, 1);
+    }
+    Ok(())
+}
+
+/// The greatest of a relation, stored or derived, is merged beside more
+/// entities than the loop looks up in one group, whichever premise is written
+/// first, and looked up beside fewer, or where there are many claims of each:
+/// a merge would read every claim there is to pick from for them.
+#[dialog_common::test]
+async fn it_merges_the_greatest_beside_many_entities_and_looks_up_a_few() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let many = PROBE_LOOKAHEAD + 1;
+    let mut transaction = branch.transaction();
+    for at in 0..many {
+        // The derived relation holds the greater value as written of one half,
+        // and by the rule of the other.
+        let (greater, lesser) = match at < many / 2 {
+            true => (the!("early/seed"), the!("thing/derived")),
+            false => (the!("thing/derived"), the!("early/seed")),
+        };
+        transaction = transaction
+            .assert(the!("thing/many").of(thing(at)).is(at as u64))
+            .assert(the!("thing/score").of(thing(at)).is(1u64))
+            .assert(the!("thing/score").of(thing(at)).is(2 + at as u64))
+            .assert(lesser.of(thing(at)).is(1u64))
+            .assert(greater.of(thing(at)).is(2 + at as u64));
+        for score in 0..=PICKED_BALANCE {
+            let score = 2 + (at + many * score) as u64;
+            transaction = transaction.assert(the!("thing/often").of(thing(at)).is(score));
+        }
+        if at > 0 {
+            transaction = transaction.assert(the!("thing/few").of(thing(at)).is(at as u64));
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, deriving(Cardinality::Many)?);
+    for (picked, weighed, most) in [
+        (the!("thing/score"), true, 2),
+        (the!("thing/derived"), true, 2),
+        (the!("thing/often"), false, 2 + many * PICKED_BALANCE),
+    ] {
+        for (beside, merges, things) in [
+            (the!("thing/many"), weighed, 0..many),
+            (the!("thing/few"), false, 1..many),
+        ] {
+            for turned in [false, true] {
+                let mut premises = vec![
+                    read(beside.clone(), "at"),
+                    greatest(picked.clone(), "most")?,
+                ];
+                if turned {
+                    premises.reverse();
+                }
+                let seed = Match::new();
+                let plan = Planner::from(premises).plan(&seed.environment())?;
+                assert_eq!(plan.merge_variable().as_deref(), Some("this"));
+                let chosen = plan.scans_balanced_for(&seed, &source).await?;
+                assert_eq!(chosen, merges, "{picked} beside {beside}");
+                let rows = Selection::try_vec(plan.evaluate(seed.seed(), &source)).await?;
+                assert_answers(&rows, things.clone(), 1);
+                for row in &rows {
+                    let (Some(Value::UnsignedInt(at)), Some(Value::UnsignedInt(is))) =
+                        (row.value_of("at"), row.value_of("most"))
+                    else {
+                        panic!("{row:?}");
+                    };
+                    assert_eq!(*is, at + most as u128, "{picked} beside {beside}");
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -816,7 +905,7 @@ async fn it_merges_on_a_number_stored_as_several_types() -> Result<()> {
         for premises in [vec![whole.clone(), float.clone()], vec![float, whole]] {
             let plan = Planner::from(premises.clone()).plan(&Match::new().environment())?;
             assert_eq!(plan.merge_variable().as_deref(), Some("number"));
-            assert!(plan.scans_balanced_for(&Match::new(), &source).await);
+            assert!(plan.scans_balanced_for(&Match::new(), &source).await?);
             let rows = plan.evaluate(Match::new().seed(), &source);
             let rows = Selection::try_vec(rows).await?;
             assert_eq!(rows.len(), expected, "{premises:?}: {rows:?}");

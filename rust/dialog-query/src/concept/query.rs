@@ -33,8 +33,10 @@ use std::fmt;
 use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
+use crate::attribute::query::Pipelined;
 use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::attribute::query::beside::{Beside, asking, at_end, setting_out};
+use crate::attribute::query::dynamic::DynamicAttributeQuery;
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -63,7 +65,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Holding, LayerId, Lookahead, Selector, encode_value_owned};
+use dialog_corpus::{Entity, Holding, LayerId, Lookahead, Selector, encode_value_owned};
 use exit::{Exit, Exiting};
 use futures_util::future::{Either, FutureExt, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -74,12 +76,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
-use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::sync::{LazyLock, OnceLock};
 use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
@@ -2392,6 +2394,7 @@ impl ConceptQuery {
                     {
                         Alternative::Passed
                     }
+                    _ if recall.of_another(entity) => Alternative::Passed,
                     _ => Alternative::Recalled(
                         recall
                             .rows_for_within(recall.seeded(entity), env, descent)
@@ -2511,9 +2514,24 @@ impl ConceptQuery {
             // every other such input, so it is answered once.
             let mut unconditional: Option<Elected<Candidate>> = None;
 
+            // Each input is answered by itself, one after another. What is
+            // written of the entities of the next ones is asked for
+            // meanwhile, as a scan does for its rows. The leaves that hold
+            // it hold what else is written of those entities, which is what
+            // a rule about them reads. An input that names no entity has
+            // nothing to ask for, and is not said to look ahead: the reads
+            // beside this one would look less far for it. The scan is made for
+            // the second input: many reads have one, and ask for nothing.
+            let ahead = stored_first && app.names_entity(&first);
+            let written = OnceLock::new();
+            let of_entity = |row: &Match| {
+                let written = written.get_or_init(|| app.written_of_entity().map(Box::new));
+                let selector = written.as_ref()?.resolved_selector(row).ok()?;
+                selector.entity().is_some().then_some(selector)
+            };
             let rows = stream::once(async { Ok(first) }).chain(rows);
-            for await input in rows {
-                let input = input?;
+            let mut rows = Pipelined::new(rows, env, of_entity).only_where(ahead);
+            while let Some(input) = rows.next().await? {
                 let written = written_out(&app.terms, &input);
                 let independent = asks_by_value(&app.terms, &input);
                 if independent && let Some(survivors) = &mut unconditional {
@@ -2567,7 +2585,10 @@ impl ConceptQuery {
                     None => None,
                 };
                 let admitted = match (&entity, &guards) {
-                    (Some(entity), Some(guards)) => guards.admitted(entity, env, &mut derived).await?,
+                    (Some(entity), Some(guards)) => {
+                        let admitted = pin!(guards.admitted(entity, env, &mut derived));
+                        rows.during(admitted).await?
+                    }
                     _ => None,
                 };
                 // Under test the rules passed over are evaluated all the
@@ -2626,11 +2647,11 @@ impl ConceptQuery {
                 let (entity_asked, key_asked) = (entity.as_ref(), asked_key.as_ref());
                 let stored_ones = alternatives.partition_point(|(head, ..)| head.is_none());
                 let (scans, concluding) = alternatives.split_at_mut(stored_ones);
-                try_join(
+                let both = try_join(
                     app.read_alternatives(scans, &input, entity_asked, key_asked, env, &descent),
                     app.read_alternatives(concluding, &input, entity_asked, key_asked, env, &descent),
-                )
-                .await?;
+                );
+                rows.during(pin!(both)).await?;
                 let mut candidates: Vec<Candidate> = Vec::new();
                 // Each with the installed head it evaluates, `None` for the
                 // stored scan.
@@ -2863,6 +2884,48 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// Whether this reads a relation, and not a keyed collection, of an entity
+    /// that `input` gives.
+    fn names_entity(&self, input: &Match) -> bool {
+        let relation = self
+            .predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| matches!(field.the(), The::Relation(_)));
+        let entity = self.terms.get("this").and_then(Term::name);
+        relation
+            && entity
+                .and_then(|name| input.value_of(name))
+                .is_some_and(|value| matches!(value, Value::Entity(_)))
+    }
+
+    /// The scan of what is written under this attribute concept's relation in
+    /// the layer the caller reads, whatever its value: what a read of one
+    /// entity reads first. `None` for a keyed collection, and where the entity
+    /// is no variable of an input.
+    fn written_of_entity(&self) -> Option<DynamicAttributeQuery> {
+        let (_, field) = self.predicate.attribute_field()?;
+        let The::Relation(relation) = field.the() else {
+            return None;
+        };
+        let entity = self.terms.get("this")?.name()?;
+        let layer = match field.descriptor().layer() {
+            Some(layer) => match layer.name().map(|slot| self.terms.get(slot)) {
+                None => layer.clone(),
+                Some(Some(Term::Constant(given))) => Term::Constant(given.clone()),
+                Some(_) => Term::blank(),
+            },
+            None => Term::blank(),
+        };
+        let written = DynamicAttributeQuery::new(
+            Term::Constant(Value::Symbol(relation.clone().into())),
+            Term::<Entity>::var(entity),
+            Term::blank(),
+            Term::blank(),
+            Some(field.cardinality()),
+        );
+        Some(written.with_layer(layer))
     }
 
     /// Read this attribute concept, which `rules` derive, as an attribute
