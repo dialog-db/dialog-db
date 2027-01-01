@@ -1766,6 +1766,8 @@ What this changes for you:
   is counted for, or the select is refused with the line to add.
   `(?c = (count ?x))` as a condition is the same count, and another condition
   can compare it.
+- A gather of a variable the head says beside it, `[?q (count ?q)]`, is refused
+  as in a rule: there is one of each.
 - A variable read by `(option ?x)` is written `(option ?x)` in the head, and
   its member is left out where it has no value.
 - `(select (_ :g/tag* "a"))` is taken, and each answer shows the entity it is
