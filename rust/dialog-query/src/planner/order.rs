@@ -624,10 +624,11 @@ impl<'a> Order<'a> {
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
     /// then one that reads by what was bound [latest](Rank::latest), then one
-    /// of what the plan [begins with](Rank::begins). Then by what it is called, by its shape, then by where else the variables it
-    /// holds occur. Two still tied swap under a renaming that leaves the body what
-    /// it is, so the plans that go on from each read the same. Nothing asks
-    /// what a variable is called ([`places`](Self::places)).
+    /// of what the plan [begins with](Rank::begins). Then by what it is called,
+    /// by its shape, then by where else the variables it holds occur. Two
+    /// still tied swap under a renaming that leaves the body what it is, so
+    /// the plans that go on from each read the same. Nothing asks what a
+    /// variable is called ([`places`](Self::places)).
     fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
         let ranks = self.rank(way, one).cmp(&self.rank(way, other));
         ranks.then_with(|| self.stand(one, other))
@@ -1322,12 +1323,15 @@ mod tests {
     /// where something else tells them apart.
     #[dialog_common::test]
     fn it_begins_with_the_relation_it_is_told_to_where_only_names_decide() -> Result<()> {
-        let through = json!({
-            "assert": { "with": { "field": { "the": "test/b", "as": "text:" } } },
-            "where": { "this": var("this"), "field": var("b") }
-        });
-        let first = |other: &Json, begins: Option<&str>, a: Json| -> Result<String> {
-            let mut reads = vec![reading("test/a", "one", a), other.clone()];
+        let read = |concept: bool, the: &str, is: Json| match concept {
+            true => json!({
+                "assert": { "with": { "field": { "the": the, "as": "text:" } } },
+                "where": { "this": var("this"), "field": is }
+            }),
+            false => reading(the, "one", is),
+        };
+        let first = |one: Json, other: Json, begins: Option<&str>| -> Result<String> {
+            let mut reads = [one, other];
             let mut found = Vec::new();
             for _ in 0..2 {
                 reads.reverse();
@@ -1347,11 +1351,27 @@ mod tests {
             assert_eq!(found[0], found[1]);
             Ok(found.swap_remove(0))
         };
-        for other in [reading("test/b", "one", var("b")), through] {
-            assert_eq!(first(&other, None, var("a"))?, "test/a");
-            assert_eq!(first(&other, Some("test/b"), var("a"))?, "test/b");
-            assert_eq!(first(&other, Some("test/c"), var("a"))?, "test/a");
-            assert_eq!(first(&other, Some("test/b"), json!("a title"))?, "test/a");
+        for way in [false, true] {
+            let begun = |begins, a: Json| {
+                first(
+                    read(way, "test/a", a),
+                    read(way, "test/b", var("b")),
+                    begins,
+                )
+            };
+            assert_eq!(begun(None, var("a"))?, "test/a", "a concept: {way}");
+            assert_eq!(
+                begun(Some("test/b"), var("a"))?,
+                "test/b",
+                "a concept: {way}"
+            );
+            assert_eq!(
+                begun(Some("test/c"), var("a"))?,
+                "test/a",
+                "a concept: {way}"
+            );
+            let written = begun(Some("test/b"), json!("a title"))?;
+            assert_eq!(written, "test/a", "a concept: {way}");
         }
         Ok(())
     }
