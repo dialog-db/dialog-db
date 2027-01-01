@@ -504,17 +504,22 @@ where
             + ConditionalSync,
     {
         let mut upcoming = Upcoming::new(ops);
+        // How many of the next ops land in leaves found to be held.
+        let mut held = 0usize;
         loop {
             // The leaves of the ops ahead are opened together. Applied one by
             // one, each op reads its own when its turn comes, and over a
             // remote each of those is a round trip.
-            if upcoming.read.is_empty()
-                && upcoming.rest.len() > 1
-                && !self.holds_ahead(upcoming.unread(OPEN_LOOKAHEAD), storage)
-            {
-                upcoming.read_ahead(OPEN_LOOKAHEAD)?;
-                self.open_pending(upcoming.converted(), storage).await;
+            if held == 0 && upcoming.read.is_empty() && upcoming.rest.len() > 1 {
+                let ahead = upcoming.unread(OPEN_LOOKAHEAD);
+                if self.holds_ahead(ahead, storage) {
+                    held = ahead.len();
+                } else {
+                    upcoming.read_ahead(OPEN_LOOKAHEAD)?;
+                    self.open_pending(upcoming.converted(), storage).await;
+                }
             }
+            held = held.saturating_sub(1);
             let Some(edit) = upcoming.pop_front()? else {
                 break;
             };
@@ -1497,6 +1502,8 @@ where
     where
         Env: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
     {
+        #[cfg(test)]
+        looked_ahead::at(ops.len());
         let held = |hash: &Blake3Hash| match self.reading.read(hash).perform(storage).into_now() {
             Ok(Ok(node)) => node,
             _ => None,
@@ -3032,6 +3039,25 @@ where
     let old_rank = D::seam_rank(old_separator, manifest);
     let new_rank = D::seam_rank(new_separator, manifest);
     new_rank > BOTTOM_RANK + 1 && new_rank > old_rank
+}
+
+/// Counts, on this thread, the ops a replay looked ahead at to tell whether
+/// what they read is held ([`holds_ahead`](TransientTree::holds_ahead)).
+#[cfg(test)]
+pub(crate) mod looked_ahead {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn ops() -> usize {
+        OPS.with(Cell::get)
+    }
+
+    pub(super) fn at(count: usize) {
+        OPS.with(|ops| ops.set(ops.get() + count));
+    }
 }
 
 /// How often this thread's surgical min-moves ran, moved a seam, and moved
@@ -14385,7 +14411,7 @@ mod replay_tests {
     use dialog_common::Blake3Hash;
     use futures_util::{StreamExt as _, stream};
 
-    use super::run_work;
+    use super::{looked_ahead, run_work};
     use crate::helpers::{Blocks, Holding, ObservingBlocks};
     use crate::hitchhiker::flush_work;
     use crate::{
@@ -14875,6 +14901,38 @@ mod replay_tests {
             refused, [true; 3],
             "the run must refuse an edit at or below its first entry"
         );
+        Ok(())
+    }
+
+    /// Whether the leaves of a batch are held is asked once of each of its
+    /// edits. Asked again for the edits ahead before every one, a save of
+    /// 3,000 facts looked at half a million.
+    #[dialog_common::test]
+    async fn it_looks_ahead_at_each_edit_of_a_batch_once() -> Result<()> {
+        let storage = Blocks::new();
+        let adding = |band: u8, count: u32| -> Vec<NoveltyEntry<Vec<u8>>> {
+            (0..count).map(|n| assert_op(key(band, n, 0), 24)).collect()
+        };
+        let mut delta = Delta::zero();
+        let tree = TransientTree::empty_with_manifest(
+            crate::helpers::test_subject(),
+            manifests()[0].clone(),
+        )
+        .replay(adding(2, 3_000), &storage)
+        .await?
+        .persist(&mut delta)?;
+        store(&mut delta, &storage);
+
+        let mut looked = Vec::new();
+        for band in [1, 2, 3] {
+            let before = looked_ahead::ops();
+            replayed(&tree, &adding(band, 3_000), &storage).await?;
+            looked.push(looked_ahead::ops() - before);
+        }
+        // Among held leaves at every edit, and elsewhere until what comes
+        // next is not held: that is read ahead, and looked at no more.
+        assert_eq!(looked[1], 3_000);
+        assert!(looked.iter().all(|edits| *edits <= 3_000), "{looked:?}");
         Ok(())
     }
 
