@@ -165,50 +165,49 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
 }
 
 /// Two rules that wrap a value and take it out again put it no deeper, nor
-/// does one whose value facts of another relation hold: they are saved. One
-/// that does on another loop than the one that tests for absence is refused for
-/// that test alone. A concept over a relation of many values reads no absence,
+/// does one whose value facts of another relation hold, or one that does on
+/// another loop than the one that tests for absence. The first two decide on
+/// the value they read, by what they take apart or compare, where the cycle
+/// makes another. Each closes a cycle through an absence test, and is refused
+/// for that alone. A concept over a relation of many values reads no absence,
 /// and is saved.
 #[dialog_common::test]
 async fn it_refuses_as_deepening_only_what_puts_a_value_deeper() -> Result<()> {
-    let mut book = Notebook::open().await?;
-    for text in [
-        "(concept :k/a :the app.k/a :as any)\n(concept :k/b :the app.k/b :as any)\n\
-         (concept :k/s :the app.k/s :as any)\n(assert (t:1 :k/s 3))\n\
-         (rule (deduce (?t :k/a ?v)) (?t :k/s ?v))",
-        "(rule (deduce (?t :k/b {:w ?v})) (?t :k/a ?v))",
-        "(rule (deduce (?t :k/a ?v)) (?t :k/b {:w ?v}))",
+    for texts in [
+        &[
+            "(concept :k/a :the app.k/a :as any)\n(concept :k/b :the app.k/b :as any)\n\
+             (concept :k/s :the app.k/s :as any)\n(assert (t:1 :k/s 3))\n\
+             (rule (deduce (?t :k/a ?v)) (?t :k/s ?v))",
+            "(rule (deduce (?t :k/b {:w ?v})) (?t :k/a ?v))",
+            "(rule (deduce (?t :k/a ?v)) (?t :k/b {:w ?v}))",
+        ][..],
+        &[
+            CLAIM,
+            "(concept :k/i :the app.k/i :as integer)",
+            "(rule (deduce (?t :k/n {:left ?n})) (?t :k/n ?n) (?t :k/i ?n))",
+        ],
+        &[
+            "(concept :k/s :the app.k/s :as any)\n(concept :k/i :the app.k/i :as integer)\n\
+             (concept :k/q :the app.k/q :as any)",
+            "(rule (deduce (?t :k/s* {:b {:c ?x}})) (?t :k/s* {:a ?x}))",
+            "(rule (deduce (?t :k/i 1)) (?t :k/s* _))",
+            "(rule (deduce (?t :k/s* {:z 1})) (?t :k/q ?q) (unless (?t :k/i 1)))",
+        ],
     ] {
-        book.submit(text).await?;
+        let (last, before) = texts.split_last().expect("a text");
+        let mut book = Notebook::open().await?;
+        for text in before {
+            book.submit(text).await?;
+        }
+        let refused = book
+            .submitted(last)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        assert!(
+            matches!(&refused, Err(said) if said.contains("closes-cycle: ")),
+            "{last}: {refused:?}"
+        );
     }
-    let (rows, _) = book.submit("(select (?t :k/a ?v))").await?;
-    assert_eq!(rows, ["(t:1 :k/a 3)"]);
-
-    let mut book = Notebook::open().await?;
-    for text in [
-        CLAIM,
-        "(concept :k/i :the app.k/i :as integer)",
-        "(rule (deduce (?t :k/n {:left ?n})) (?t :k/n ?n) (?t :k/i ?n))",
-    ] {
-        book.submit(text).await?;
-    }
-
-    let mut book = Notebook::open().await?;
-    for text in [
-        "(concept :k/s :the app.k/s :as any)\n(concept :k/i :the app.k/i :as integer)\n\
-         (concept :k/q :the app.k/q :as any)",
-        "(rule (deduce (?t :k/s* {:b {:c ?x}})) (?t :k/s* {:a ?x}))",
-        "(rule (deduce (?t :k/i 1)) (?t :k/s* _))",
-    ] {
-        book.submit(text).await?;
-    }
-    let tests = "(rule (deduce (?t :k/s* {:z 1})) (?t :k/q ?q) (unless (?t :k/i 1)))";
-    let refused = book.submitted(tests).await;
-    let refused = refused.map_err(|error| format!("{error:#}"));
-    assert!(
-        matches!(&refused, Err(said) if said.contains("closes-cycle: ")),
-        "{refused:?}"
-    );
 
     let mut book = Notebook::open().await?;
     book.submit("(concept :k/n :the app.k/n :as any)\n(assert (t:1 :k/n* 3))")

@@ -1554,6 +1554,12 @@ impl Node {
         }
     }
 
+    /// Whether the node is what a step of a rule that gathers concludes,
+    /// which is no relation its author named.
+    fn is_step(&self) -> bool {
+        matches!(self, Node::Concept(on) if on.as_str().strip_prefix("on:").is_some_and(is_gathered))
+    }
+
     /// The concept whose rules conclude this node.
     fn concept(&self) -> &Entity {
         match self {
@@ -3690,13 +3696,11 @@ impl ProgramAnalysis {
             // below, so that of the rules of one loop the same goes whether the
             // collection is taken apart or not.
             let entire = |node: &Node| Node::Concept(node.concept().clone());
-            let test = tests.into_iter().max_by(|a, b| {
-                (a.polarity.strength(), entire(&a.target), &a.owner).cmp(&(
-                    b.polarity.strength(),
-                    entire(&b.target),
-                    &b.owner,
-                ))
-            });
+            let plainness = |test: &&AbsenceTest| {
+                let owner = test.owner.clone();
+                (test.polarity.strength(), entire(&test.target), owner)
+            };
+            let test = tests.iter().max_by_key(plainness);
             let target = test.as_ref().map(|test| entire(&test.target));
             let derives_it = |rule: &RuleEdges<'_>| Some(entire(&rule.concept)) == target;
             // The rule that closes the cycle over the rules feeding it which
@@ -3780,14 +3784,26 @@ impl ProgramAnalysis {
                 }
                 continue;
             };
-            let tested = test.and_then(|test| {
+            // What a rule gathers it reads by a step nothing stores: the rule
+            // is said to gather what the step does.
+            let gathers = test.filter(|test| test.target.is_step()).and_then(|read| {
+                let all = tests.iter().filter(|test| !test.target.is_step());
+                let all = all.filter(|test| test.polarity == Polarity::Aggregating);
+                Some((read.owner.clone(), all.max_by_key(plainness)?))
+            });
+            let tested = match gathers {
+                Some((by, all)) => Some((by, all)),
+                None => test.map(|test| (test.owner.clone(), test)),
+            };
+            let tested = tested.and_then(|(by, test)| {
                 Some(Tested {
                     absence: test.polarity.absence()?,
-                    by: test.owner,
+                    by,
                     target: test.target.shown(),
                 })
             });
-            let mut cycle: Vec<Entity> = cycle.iter().map(Node::shown).collect();
+            let stored = cycle.iter().filter(|node| !node.is_step());
+            let mut cycle: Vec<Entity> = stored.map(Node::shown).collect();
             cycle.sort();
             cycle.dedup();
             // A rule that asks its own cycle what no row keeps is named for it,

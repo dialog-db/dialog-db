@@ -801,7 +801,7 @@ async fn it_publishes_no_head_that_waits_for_its_migration() -> Result<()> {
         assert_eq!(remote.fetch().perform(&us.session).await?, there);
     }
     us.branch.refresh(&us.session).await?;
-    us.branch.migrate().perform(&us.session).await?;
+    us.branch.migrate().alone().perform(&us.session).await?;
     let migrated = us.head()?;
     remote
         .publish(migrated.clone())
@@ -829,7 +829,7 @@ async fn damaged_older_head_is_migrated_once<S: PeerSpace, F: AsyncFn() -> Resul
             peer.publish_as_an_earlier_release(0).await?;
             us.pull(0).await?;
             assert!(us.branch.needs_migration(&us.session).await?, "{case}");
-            us.branch.migrate().perform(&us.session).await?;
+            us.branch.migrate().alone().perform(&us.session).await?;
             assert!(!us.branch.needs_migration(&us.session).await?, "{case}");
             us.write("ours").await?;
 
@@ -843,7 +843,7 @@ async fn damaged_older_head_is_migrated_once<S: PeerSpace, F: AsyncFn() -> Resul
             let due = us.branch.needs_migration(&us.session).await?;
             assert_eq!(due, forged.is_none(), "{case}: due where it brings any");
             if due {
-                us.branch.migrate().perform(&us.session).await?;
+                us.branch.migrate().alone().perform(&us.session).await?;
             }
             let aside = usize::from(forged.is_some());
             for _ in 0..2 {

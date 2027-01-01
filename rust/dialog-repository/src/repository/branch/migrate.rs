@@ -77,7 +77,13 @@
 //! pushed. An application that brings rules of its own does the same with
 //! [`BeginMigration::to_push`] and [`EndMigration::push`].
 //!
-//! It needs the remote, so a device that is offline does not migrate this way.
+//! [`Migrate::perform`] on a branch with a remote is refused with
+//! [`CommitError::MigratesWithRemote`] while a migration is due. Where no other
+//! device has what the branch holds, as before the remote took anything of it,
+//! say so with [`Migrate::alone`]. So it is with [`BeginMigration::perform`] and
+//! [`BeginMigration::alone`].
+//!
+//! The call needs the remote, so a device that is offline does not migrate this way.
 //! It stays in the earlier form until it has a connection: it reads and
 //! answers, and a commit on it is refused with
 //! [`CommitError::NeedsMigration`].
@@ -435,7 +441,10 @@ impl Branch {
     /// This is for a branch that no other device shares. Where one does, use
     /// [`Migrate::sync`]: of two devices that each migrated alone, the one that
     /// syncs later can undo what a person changed on the other since, or changed
-    /// before and had not pushed.
+    /// before and had not pushed. So where the branch has a remote and
+    /// [`needs_migration`](Self::needs_migration) says yes, this is refused with
+    /// [`CommitError::MigratesWithRemote`] and writes nothing, unless the caller
+    /// says that nobody else has the branch, with [`Migrate::alone`].
     ///
     /// Where another process (a second tab) moves the branch meanwhile, this
     /// goes on from the head that one left, and writes nothing if that one has
@@ -490,6 +499,7 @@ impl Branch {
         BeginMigration {
             branch: self,
             ahead: false,
+            alone: false,
         }
     }
 }
@@ -588,11 +598,47 @@ impl<'a> Migrate<'a> {
         }
     }
 
+    /// Migrate a branch that has a remote without asking it: for one of which
+    /// no other device holds anything that this one lacks, as where its remote
+    /// has taken nothing of it yet. The next push sends what was migrated.
+    ///
+    /// Where that is not so, a later sync can undo what a person changed on
+    /// another device: use [`sync`](Self::sync).
+    pub fn alone(self) -> LoneMigration<'a> {
+        LoneMigration {
+            branch: self.branch,
+        }
+    }
+
     /// Migrate the branch and publish. Writes nothing where nothing is left to
     /// migrate.
     ///
-    /// Where another writer moved the head meanwhile it goes on from that head:
-    /// see [`Branch::migrate`].
+    /// Refused with [`CommitError::MigratesWithRemote`] where a migration is due
+    /// and the branch has a remote. Where another writer moved the head
+    /// meanwhile it goes on from that head: see [`Branch::migrate`].
+    pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        let branch = self.branch;
+        let due: Untyped<'_, _> = Box::pin(branch.needs_migration(env));
+        if branch.has_remote() && due.await? {
+            return Err(CommitError::MigratesWithRemote {
+                branch: branch.name().to_string(),
+            });
+        }
+        // Erased, so that a host has as much room above this as above the call
+        // it makes (see `tests/spawned_depth.rs`).
+        let step: Untyped<'_, _> = Box::pin(self.alone().perform(env));
+        step.await
+    }
+}
+
+/// Command created by [`Migrate::alone`].
+pub struct LoneMigration<'a> {
+    branch: &'a Branch,
+}
+
+impl LoneMigration<'_> {
+    /// Migrate the branch and publish, whether or not it has a remote: see
+    /// [`Migrate::perform`].
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
         for _ in 1..ATTEMPTS {
             match self.attempt(env).await {
@@ -606,7 +652,7 @@ impl<'a> Migrate<'a> {
     }
 
     async fn attempt<Env: MigrateEnv>(&self, env: &Env) -> Result<Migrated, CommitError> {
-        let begun = Box::pin(self.branch.migration().perform(env)).await?;
+        let begun = Box::pin(self.branch.migration().alone().perform(env)).await?;
         let Some(Migration {
             batch,
             rules,
@@ -715,6 +761,7 @@ impl SyncMigration<'_> {
 pub struct BeginMigration<'a> {
     branch: &'a Branch,
     ahead: bool,
+    alone: bool,
 }
 
 impl BeginMigration<'_> {
@@ -729,8 +776,20 @@ impl BeginMigration<'_> {
         self
     }
 
+    /// Begin a migration of a branch that has a remote and end it with
+    /// [`EndMigration::perform`], without asking the remote: where no other
+    /// device has the branch, as with [`Migrate::alone`].
+    pub fn alone(mut self) -> Self {
+        self.alone = true;
+        self
+    }
+
     /// Read what there is to migrate, and stage a tree of an older layout
     /// anew. `None` where the branch has no head. Publishes nothing.
+    ///
+    /// Refused with [`CommitError::MigratesWithRemote`] where a migration is due
+    /// and the branch has a remote, unless it is begun [`to_push`](Self::to_push)
+    /// or [`alone`](Self::alone).
     pub async fn perform<Env: MigrateEnv>(
         self,
         env: &Env,
@@ -741,6 +800,12 @@ impl BeginMigration<'_> {
 
     async fn begin<Env: MigrateEnv>(self, env: &Env) -> Result<Option<Migration>, CommitError> {
         let branch = self.branch;
+        let shared = !self.alone && branch.has_remote() && branch.needs_migration(env).await?;
+        if shared && !self.ahead {
+            return Err(CommitError::MigratesWithRemote {
+                branch: branch.name().to_string(),
+            });
+        }
         let head = branch.revision();
         let operator = Identify.perform(env).await?;
         // Random, as a snapshot's is: no two that are given up may share one.
@@ -757,6 +822,9 @@ impl BeginMigration<'_> {
         else {
             return Ok(None);
         };
+        if let Some(migrating) = &mut batch.migrating {
+            migrating.shared = shared.then(|| branch.name().to_string());
+        }
         let store = erased(env);
         let subject = branch.subject();
         let tree = Index::at(
@@ -1064,12 +1132,20 @@ impl EndMigration {
 
     /// Convert the rules that are left, run the rules once over what had
     /// arrived before the migration, and publish the chain.
+    ///
+    /// One begun with [`BeginMigration::to_push`] on a branch that has a remote
+    /// is refused with [`CommitError::MigratesWithRemote`]: end it with
+    /// [`push`](Self::push).
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
         let step: Untyped<'_, _> = Box::pin(self.end(env));
         step.await
     }
 
     async fn end<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        let shared = self.batch.migrating.as_ref();
+        if let Some(branch) = shared.and_then(|held| held.shared.clone()) {
+            return Err(CommitError::MigratesWithRemote { branch });
+        }
         let (migrated, _) = Box::pin(Ended::of(self.batch, env))
             .await?
             .publish(None, env)

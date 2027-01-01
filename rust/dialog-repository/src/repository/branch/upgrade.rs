@@ -75,6 +75,11 @@
 //! ([`RulesUpgraded::misnamed`]). Where a rule stays under the entity, what is
 //! said of it stays too.
 //!
+//! A rule an earlier release wrote says so once it is moved: its entity holds
+//! what it was stored under, in `dialog.meta/moved-from`
+//! ([`META_MOVED_FROM`]). It is the same fact whichever device moves the rule,
+//! and goes when the rule is removed.
+//!
 //! A rule may keep its entity and be stored in another body than an
 //! earlier release wrote for it. The upgrade never deletes a body that
 //! reads as the rule belonging under its entity: it rewrites it, with
@@ -184,7 +189,7 @@ use crate::rules::{RULE_FACTS, is_body, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::{
-    META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
+    META_MOVED_FROM, META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
 };
 use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector,
@@ -1270,6 +1275,12 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 }
                 transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
             }
+        }
+        // Nothing else says later that an earlier release wrote it.
+        let from = Value::Entity(stored.of.clone());
+        let mark = (stored.of.clone(), META_MOVED_FROM.parse()?, from);
+        if matches!(stored.is, Value::Bytes(_)) && !said.contains(&mark) {
+            said.push(mark);
         }
         installs.push(rule);
         upgraded.reinstalled.push((stored.of.clone(), identity));

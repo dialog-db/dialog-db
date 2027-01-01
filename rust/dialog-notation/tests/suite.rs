@@ -210,6 +210,8 @@ mod formula_names;
 mod fresh;
 #[path = "gaps.rs"]
 mod gaps;
+#[path = "gathered_cycles.rs"]
+mod gathered_cycles;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
 #[path = "guarded_cases.rs"]

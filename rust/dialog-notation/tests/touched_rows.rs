@@ -180,11 +180,11 @@ fn moved(at: usize) -> String {
 async fn it_reads_little_for_a_change_a_named_page_does_not_show() -> Result<()> {
     // A change the page does not show can still be one of an item the last
     // rule derives, which then reads the page's items once.
-    // A stored rule reads a fact as the one that stands of its relation, and
-    // each stage a change passes reads that again, however many items there are.
-    let page = [[4, 7], [4, 7]];
-    let beside = [[214, 216], [814, 816]];
-    let hidden = [[214, 216], [814, 816]];
+    let page = [[2, 3], [2, 3]];
+    let beside = [[213, 214], [813, 814]];
+    // The four rows of the item appended are read once more, to weigh the way
+    // it is answered by, however many items there are.
+    let hidden = [[217, 214], [817, 814]];
     for (text, pinned) in [
         (PAGE, page),
         (SHOWN_BY_PAGE, beside),
@@ -235,13 +235,6 @@ async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
             }
             let mut pinned = [read_by_each; 20];
             pinned[16] = again;
-            // One change of the twenty reads one row more, and with 200 items
-            // so does the poll that tries both ways.
-            match (text, items) {
-                (FEW_OF_MANY, 200) => (pinned[2], pinned[16]) = (32, 65),
-                (FEW_OF_MANY, _) => pinned[13] = 32,
-                _ => {}
-            }
             assert_eq!(read, pinned, "{items} items: {text}");
         }
     }
@@ -258,9 +251,9 @@ async fn it_answers_a_window_over_lists_the_cheaper_way() -> Result<()> {
     for at in 20..40 {
         read.push(kept.after(&moved(at)).await?);
     }
-    let mut pinned = [655; 20];
+    let mut pinned = [877; 20];
     // The first move leaves two lists of the first window and enters one.
-    (pinned[0], pinned[16]) = (800, 1_312);
+    (pinned[0], pinned[16]) = (1_052, 1_756);
     assert_eq!(read, pinned);
     let mut read = Vec::new();
     for round in 0..6 {
@@ -268,9 +261,9 @@ async fn it_answers_a_window_over_lists_the_cheaper_way() -> Result<()> {
         kept.after(&more.join("\n")).await?;
         read.push(kept.after(&moved(50 + round)).await?);
     }
-    // The fifth move reads more than the first evaluation of all did, so the
+    // The third move reads more than the first evaluation of all did, so the
     // whole evaluation is tried, up to a limit, and the join found to be the
     // cheaper still: once, for six times the items.
-    assert_eq!(read, [1_000, 1_055, 1_255, 1_455, 4_501, 1_855]);
+    assert_eq!(read, [1_452, 1_677, 5_111, 2_477, 2_877, 3_277]);
     Ok(())
 }

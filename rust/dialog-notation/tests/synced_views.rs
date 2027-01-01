@@ -1551,7 +1551,8 @@ async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result
 async fn it_reads_the_later_rule_where_one_of_two_counts() -> Result<()> {
     const WORDS: &str = "(concept :list/n :the app.list/n :as integer)
         (concept :list/size :the app.list/size :as integer)";
-    const COUNTED: &str = "(rule (deduce (?l :list/n (count ?i))) (?i :item/list ?l))";
+    const COUNTED: &str =
+        "(rule (deduce (?l :list/n (count ?i))) (_ :item/list ?l) (?i :item/list ?l))";
     const SIZED: &str = "(rule (deduce (?l :list/n ?k)) (?l :list/size ?k))";
     const TOGETHER: &str = "(assert (i:7 :item/list l:9)) (assert (i:8 :item/list l:9))
         (assert (l:9 :list/size 5))";
@@ -2437,8 +2438,8 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
     assert_eq!(
         [item.as_str(), list.as_str()],
         [
-            "deduce:1:37deB3bXnDzktH5vpLmMH8pn9G5N9prBUYrRk5mTtQPf",
-            "deduce:1:EQSF9sXpMFc6YRbYBC5XsUHZrNnbeMXjQRM12dh5HjqJ"
+            "deduce:1:3L27XjswEJjvJ68FWE7nJsZbVyicHSRZRzxGtS5GEwP6",
+            "deduce:1:ARgM336oqDt9WCBfqqsL8UEZYLFpLa8h8o1UAGAtyw6"
         ],
         "{FORMAT}"
     );

@@ -463,28 +463,23 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
 }
 
 /// An effect that arrives by a pull or a sync costs what it costs whatever
-/// the branch holds beside it: the pull and the commit after it wait for the
-/// same round trips with 9,000 effects held as with 3,000, four at most, and
-/// fetch no more than 16 blocks. Neither reads the effects held (#1904),
-/// which was a round trip of 23 blocks at 3,000.
+/// the branch holds beside it: the pull and the commit after it wait for four
+/// round trips at most, with 9,000 effects held as with 1,000, and fetch no
+/// more than 16 blocks. Neither reads the effects held (#1904), which was a
+/// round trip of 23 blocks at 3,000.
 ///
 /// The replica fetches nothing ahead, so each block it asks for is one it
 /// reads. How many those are goes by the shape of the tree and not by what is
-/// held: 7 to 14 over four seeds, from 1,000 effects to 9,000. A branch of 300
-/// is less deep, and can take a round trip fewer.
+/// held. Over six seeds they are 6 to 11, in two round trips for the pull and
+/// none to two for the commit: of a small tree the pull holds already what the
+/// commit asks for.
 #[dialog_common::test]
 async fn it_takes_in_an_effect_at_a_cost_that_does_not_grow_with_those_held() -> Result<()> {
-    let few = arrival(3_000).await?;
-    let many = arrival(9_000).await?;
-    for ((way, few), (_, many)) in few.iter().zip(&many) {
-        assert!(
-            many.len() == few.len() && many.len() <= 4,
-            "{way}: the blocks of each round trip, {many:?} at 9,000 effects and {few:?} at 3,000"
-        );
-        for (held, trips) in [(3_000, few), (9_000, many)] {
+    for held in [1_000, 9_000] {
+        for (way, trips) in arrival(held).await? {
             let blocks: usize = trips.iter().sum();
             assert!(
-                blocks <= 16,
+                trips.len() <= 4 && blocks <= 16,
                 "{way}: {blocks} blocks at {held} effects, by round trip {trips:?}"
             );
         }

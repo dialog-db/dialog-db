@@ -779,6 +779,21 @@ pub enum CommitError {
     #[error("The branch must be migrated before it is written: {0}")]
     NeedsMigration(String),
 
+    /// The branch has a remote, so other devices may hold it, and it was to
+    /// be migrated without them: of two devices that each migrate alone, one
+    /// can undo what a person changed on the other. Nothing is written.
+    /// Migrate it with [`Migrate::sync`](crate::Migrate::sync), or, where
+    /// nobody else has it, with [`Migrate::alone`](crate::Migrate::alone).
+    #[error(
+        "The branch `{branch}` has a remote, so it isn't migrated without it: use \
+         `migrate().sync(..)`, which pulls, migrates and pushes, or \
+         `migrate().alone()` where no other device has the branch"
+    )]
+    MigratesWithRemote {
+        /// The branch.
+        branch: String,
+    },
+
     /// Reading the registry for what a write replaces failed.
     #[error("Failed to read the registry: {0}")]
     Registry(String),

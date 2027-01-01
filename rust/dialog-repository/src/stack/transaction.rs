@@ -167,7 +167,8 @@ impl<L: Line> StackTransaction<L> {
     }
 
     /// Have the commit put in `retractions` which of the facts this
-    /// transaction retracts it found stored. See [`Transaction::tell`].
+    /// transaction retracts it found stored, and the values that others it
+    /// writes take the place of. See [`Transaction::tell`].
     pub fn tell(mut self, retractions: &Retractions) -> Self {
         self.transaction = self.transaction.tell(retractions);
         self

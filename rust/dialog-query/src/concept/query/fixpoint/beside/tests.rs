@@ -4,7 +4,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use super::super::reused::kept;
 use super::{AT_ONCE, Allowance, ROWS, Turns, spent};
+use crate::concept::query::growth::Limits;
 use crate::query::Application as _;
 use crate::rule::DeductiveRuleDescriptor;
 use crate::selection::Match;
@@ -39,6 +41,10 @@ struct Program {
     unless: Vec<Json>,
     /// Rules that are no part of the recursion.
     below: Vec<DeductiveRule>,
+    /// Whether the rules lead on to the items of one kind that link to what they
+    /// lead on from: a stage joins the two once and keeps them, and a row takes
+    /// its own out of that.
+    kept: bool,
 }
 
 fn var(name: &str) -> Json {
@@ -90,6 +96,14 @@ impl Program {
         for at in 0..self.items {
             let text = format!("{at:0>width$}", width = self.text);
             write("item/text", named("item", at)?, Value::String(text))?;
+            for by in (0..rules).filter(|_| self.kept) {
+                let kind = Value::String("open".to_string());
+                write(&format!("item/kind-{by}"), named("item", at)?, kind)?;
+            }
+            // To one start in eight, so that joining all of them is worth it.
+            for start in (at % 8..self.starts).step_by(8).filter(|_| self.kept) {
+                write("item/up", named("item", at)?, named("start", start)?.into())?;
+            }
         }
         branch
             .transaction()
@@ -114,6 +128,17 @@ impl Program {
                 read(&format!("way/by-{by}"), "on", "to"),
             ];
             when.extend(self.beside.iter().cloned());
+            if self.kept {
+                let stored = |the: &str, is: Json| {
+                    json!({
+                        "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                        "where": { "of": var("to"), "is": is }
+                    })
+                };
+                when.truncate(1);
+                when.push(stored("item/up", var("on")));
+                when.push(stored(&format!("item/kind-{by}"), "open".into()));
+            }
             registry.register(rule("way/to", when, self.unless.clone())?)?;
         }
         let predicate: ConceptDescriptor = serde_json::from_value(json!({
@@ -142,7 +167,8 @@ impl Program {
 async fn it_holds_no_more_than_the_allowance_however_many_rules_ask_for_it() -> Result<()> {
     let items = read("item/text", "item", "text");
     // By what the rows are collected for: a scan, one of long texts that are read, a join
-    // with the table of the recursion, and the candidates of an `unless`.
+    // with the table of the recursion, the candidates of an `unless`, and a join
+    // with what a stage keeps.
     let off = vec![read("item/off", "item", "text")];
     for (what, starts, many, text, beside, unless) in [
         ("rows", 20, 600, 1, vec![items.clone()], vec![]),
@@ -156,6 +182,7 @@ async fn it_holds_no_more_than_the_allowance_however_many_rules_ask_for_it() -> 
             vec![],
         ),
         ("candidates", 20, 600, 1, vec![items.clone()], off.clone()),
+        ("kept", 64, 272, 1, vec![], vec![]),
     ] {
         let mut program = Program {
             starts,
@@ -164,9 +191,15 @@ async fn it_holds_no_more_than_the_allowance_however_many_rules_ask_for_it() -> 
             beside,
             unless,
             below: Vec::new(),
+            kept: what == "kept",
+        };
+        // Each start leads on to what each rule names, or to the items that link to it.
+        let leads = |program: &Program, rules| match program.kept {
+            true => program.items / 8,
+            false => rules,
         };
         let (found, rounds) = program.found(RULES).await?;
-        assert_eq!(found, starts * (1 + RULES), "{what}");
+        assert_eq!(found, starts * (1 + leads(&program, RULES)), "{what}");
         let over = rounds.iter().filter(|(_, over)| *over).count();
         assert_eq!(over, 1, "{what}: {rounds:?}");
         for (rows, _) in &rounds {
@@ -175,11 +208,70 @@ async fn it_holds_no_more_than_the_allowance_however_many_rules_ask_for_it() -> 
 
         // Two of them are within it.
         let few = RULES / 4;
-        (program.starts, program.items) = (starts / 4, many.min(20));
+        (program.starts, program.items) = (starts / 4, many.min(24));
         let (found, rounds) = program.found(few).await?;
-        assert_eq!(found, program.starts * (1 + few), "{what}");
+        assert_eq!(found, program.starts * (1 + leads(&program, few)), "{what}");
         assert!(!rounds.is_empty(), "{what}");
         assert!(rounds.iter().all(|(_, over)| !over), "{what}: {rounds:?}");
+    }
+    Ok(())
+}
+
+/// Rules read side by side share one limit for what they keep: a peer that
+/// writes more of them has no more kept.
+#[dialog_common::test]
+async fn it_keeps_no_more_than_the_limit_however_many_rules_are_read_beside() -> Result<()> {
+    let (starts, items) = (40, 128);
+    let program = Program {
+        starts,
+        items,
+        text: 1,
+        beside: Vec::new(),
+        unless: Vec::new(),
+        below: Vec::new(),
+        kept: true,
+    };
+    let of_one = starts * items / 8;
+    // Room for what two of the rules keep, and not for a third.
+    let joined = (of_one * 5 / 2) * 16;
+    let set = Limits {
+        joined,
+        ..Limits::RELEASED
+    }
+    .set();
+    kept::take();
+    let (found, rounds) = program.found(RULES).await?;
+    assert_eq!(found, starts * (1 + items / 8));
+    assert!(!rounds.is_empty(), "the rules are read side by side");
+    let kept = kept::take();
+    assert_eq!(kept, vec![of_one; 2]);
+    drop(set);
+    Ok(())
+}
+
+/// One stage at a time reads what it may keep: while another does, a rule goes
+/// on as it is planned, with the same answer.
+#[dialog_common::test]
+async fn it_reads_for_no_two_rules_at_once_what_they_may_keep() -> Result<()> {
+    let (starts, items) = (40, 128);
+    let program = Program {
+        starts,
+        items,
+        text: 1,
+        beside: Vec::new(),
+        unless: Vec::new(),
+        below: Vec::new(),
+        kept: true,
+    };
+    for others in [true, false] {
+        kept::take();
+        kept::set_others(others);
+        let found = program.found(RULES).await;
+        kept::set_others(false);
+        assert_eq!(found?.0, starts * (1 + items / 8), "others: {others}");
+        // Where none does, each gets the leave in its turn.
+        let stages = if others { 0 } else { RULES };
+        assert_eq!(kept::take(), vec![starts * items / 8; stages]);
     }
     Ok(())
 }
@@ -195,6 +287,7 @@ async fn it_reads_no_two_rules_beside_one_another_that_read_what_a_third_derives
         beside: vec![read("item/said", "item", "text")],
         unless: vec![],
         below: Vec::new(),
+        kept: false,
     };
     let (found, rounds) = program.found(RULES).await?;
     assert_eq!((found, rounds.is_empty()), (3, false), "nothing is said");

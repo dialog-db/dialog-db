@@ -120,7 +120,7 @@ impl Joined {
     /// pushes that. The new effects write to a relation in `name` as well.
     async fn replaces(&self, rules: usize, name: &str) -> Result<()> {
         let (branch, env) = (&self.branch, &self.env);
-        let begun = branch.migration().perform(env).await?;
+        let begun = branch.migration().alone().perform(env).await?;
         let Migration {
             batch, rules: old, ..
         } = begun.expect("the branch has a head");
@@ -186,7 +186,7 @@ async fn it_migrates_the_whole_of_a_space_it_holds_a_part_of() -> Result<()> {
             matches!(refused, Err(CommitError::NeedsMigration(_))),
             "{refused:?}"
         );
-        let migrated = device.branch.migrate().perform(&device.env).await?;
+        let migrated = device.branch.migrate().alone().perform(&device.env).await?;
         assert_eq!(migrated.stored.len(), rules, "each is listed");
         assert_eq!(migrated.rules.reinstalled.len(), rules, "and converted");
         device.branch.refresh(&device.env).await?;
@@ -218,7 +218,7 @@ async fn it_migrates_nothing_where_a_block_does_not_come() -> Result<()> {
         let device = Joined::open(packed).await?;
         let env = Failing::new(device.env.clone());
         match migrates {
-            true => drop(device.branch.migrate().perform(&env).await?),
+            true => drop(device.branch.migrate().alone().perform(&env).await?),
             false => note(&device.branch, &env).await?,
         }
         Ok(env.asked())
@@ -232,7 +232,7 @@ async fn it_migrates_nothing_where_a_block_does_not_come() -> Result<()> {
             note(&device.branch, &env).await?;
             let head = device.branch.revision();
             env.fault(block.clone(), fault);
-            let failed = device.branch.migrate().perform(&env).await;
+            let failed = device.branch.migrate().alone().perform(&env).await;
             if env.failed() == 0 {
                 // A block another run minted.
                 continue;
@@ -267,7 +267,7 @@ async fn it_migrates_nothing_where_a_block_does_not_come() -> Result<()> {
             );
 
             env.heal();
-            let migrated = device.branch.migrate().perform(&env).await?;
+            let migrated = device.branch.migrate().alone().perform(&env).await?;
             assert_eq!(migrated.rules.reinstalled.len(), rules);
         }
     }
@@ -299,7 +299,7 @@ async fn it_migrates_in_as_few_round_trips_whatever_the_rules() -> Result<()> {
             let (needed, waits) = device.env.rounds(order, question).await;
             assert!(needed?);
             assert!(waits.is_empty(), "{rules} rules: the question");
-            let migrate = device.branch.migrate().perform(&device.env);
+            let migrate = device.branch.migrate().alone().perform(&device.env);
             let (migrated, waits) = device.env.rounds(order, migrate).await;
             assert_eq!(migrated?.rules.reinstalled.len(), rules);
             assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
@@ -330,7 +330,7 @@ async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
             cell.publish(mark).perform(&device.env).await?;
             let device_branch = device.branch.clone();
             device.env.reset();
-            let migrate = device_branch.migrate().perform(&device.env);
+            let migrate = device_branch.migrate().alone().perform(&device.env);
             let (migrated, waits) = device.env.rounds(order, migrate).await;
             let migrated = migrated?;
             assert_eq!(migrated.rules.reinstalled.len(), rules);
@@ -398,7 +398,7 @@ async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
                     cell.resolve().perform(&other.env).await?;
                     cell.publish(mark).perform(&other.env).await?;
                     device.env.reset();
-                    let migrate = device.branch.migrate().perform(&device.env);
+                    let migrate = device.branch.migrate().alone().perform(&device.env);
                     let (migrated, waits) = device.env.rounds(order, migrate).await;
                     migrated?;
                     // Seen with `--nocapture`.
@@ -459,7 +459,7 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
             branch.pull(Download::MinimalRanges).perform(env).await?;
             branch.refresh(env).await?;
             assert!(branch.needs_migration(env).await?);
-            let migrate = branch.migrate().perform(env);
+            let migrate = branch.migrate().alone().perform(env);
             let (migrated, waits) = env.rounds(order, migrate).await;
             migrated?;
             println!("{rules} rules, {order:?}: {waits:?}");
@@ -488,7 +488,7 @@ async fn it_runs_no_library_again_that_another_device_migrated() -> Result<()> {
         let pull = other.pull(Download::Everything).from(branch);
         pull.perform(env).await?;
         other.refresh(env).await?;
-        let migrated = other.migrate().perform(env).await?;
+        let migrated = other.migrate().alone().perform(env).await?;
         assert_eq!(migrated.rules.reinstalled.len(), rules);
         other.refresh(env).await?;
         let mut takes = Changes::new();
@@ -501,7 +501,7 @@ async fn it_runs_no_library_again_that_another_device_migrated() -> Result<()> {
         let pull = branch.pull(Download::MinimalRanges).from(&other);
         pull.perform(env).await?;
         branch.refresh(env).await?;
-        let migrated = branch.migrate().perform(env).await?;
+        let migrated = branch.migrate().alone().perform(env).await?;
         assert!(migrated.set_aside.is_empty(), "{:?}", migrated.set_aside);
         branch.refresh(env).await?;
         device.holds("app.out/r1", &[]).await?;
@@ -581,10 +581,10 @@ async fn it_agrees_with_the_device_that_wrote_the_space() -> Result<()> {
     let copy = space.branch("main").open().perform(session).await?;
     assert_eq!(copy.revision(), device.branch.revision(), "one head");
 
-    device.branch.migrate().perform(&device.env).await?;
+    device.branch.migrate().alone().perform(&device.env).await?;
     device.branch.refresh(&device.env).await?;
     device.branch.push().perform(&device.env).await?;
-    let migrated = copy.migrate().perform(session).await?;
+    let migrated = copy.migrate().alone().perform(session).await?;
     assert_eq!(migrated.rules.reinstalled.len(), rules);
     copy.refresh(session).await?;
 

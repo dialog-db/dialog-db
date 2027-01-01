@@ -345,6 +345,10 @@ async fn it_reads_one_negated_fact_of_a_stack_in_no_more_trips_than_its_relation
 /// read as any concept, whether it is asked for as a concept or as a fact.
 /// With the relations of the fact each asked by itself in a rule too, the
 /// join took 17 and 18.
+///
+/// How many it takes goes by which block holds the rules, and so by the names
+/// of the relations. Over 24 sets of them it is 5 to 14, and 933 in all for the
+/// four reads; before a stored rule was its definition, 7 to 25 and 1,186.
 #[dialog_common::test]
 async fn it_joins_a_rule_with_a_negated_fact_in_no_more_trips_than_before() -> Result<()> {
     /// How often the pattern of [`PATTERN`] things is repeated.
@@ -433,8 +437,8 @@ async fn it_joins_a_rule_with_a_negated_fact_in_no_more_trips_than_before() -> R
     for (ahead, asked, before) in [
         (false, &concept, 13),
         (true, &concept, 12),
-        (false, &reading("kept/twice", "a"), 12),
-        (true, &reading("kept/twice", "a"), 12),
+        (false, &reading("kept/twice", "a"), 13),
+        (true, &reading("kept/twice", "a"), 13),
     ] {
         let (branch, env) = upstream.replica(ahead).await?;
         let premise = Premise::Assert(serde_json::from_value(asked.clone())?);

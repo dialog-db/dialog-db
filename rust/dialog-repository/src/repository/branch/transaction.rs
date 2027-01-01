@@ -38,7 +38,7 @@ use batch::{apply_shares, mint_link, retract_from_overlay};
 use induce::Firing;
 pub(crate) use induce::{Replacing, awaits_migration, stored_before};
 pub use query::{TransactionQuery, TransactionSelectQuery};
-pub use retractions::{Retraction, RetractionOutcome, Retractions};
+pub use retractions::{Replaced, Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
@@ -301,7 +301,9 @@ impl<L: Line> Transaction<L> {
 
     /// Have the commit put in `retractions` which of the facts this
     /// transaction retracts it found stored, and which it did not: the
-    /// commit reads each one to take it out, so this reads nothing more.
+    /// commit reads each one to take it out, so this reads nothing more. So
+    /// it is with the values that others it writes to a relation of one value
+    /// take the place of ([`Retractions::take_replaced`]).
     /// What `retractions` held is dropped now, so a transaction built again
     /// for another try ([`Branch::transact`]) starts it afresh. A later
     /// transaction on the same chain is asked for itself, with a
@@ -329,7 +331,7 @@ impl<L: Line> Transaction<L> {
     /// # }
     /// ```
     pub fn tell(mut self, retractions: &Retractions) -> Self {
-        retractions.take();
+        retractions.clear();
         self.tell = Some(retractions.clone());
         self
     }

@@ -120,10 +120,6 @@ enum To {
 /// `form`, a definition as it is stored, as an author writes it. `None` where
 /// it holds no gather.
 pub(crate) fn ungathered(form: &Syntax) -> Option<Syntax> {
-    eprintln!(
-        "ZZRAW {form}\nZZOUT {:?}",
-        written(form, To::Show).map(|f| f.to_string())
-    );
     written(form, To::Show)
 }
 

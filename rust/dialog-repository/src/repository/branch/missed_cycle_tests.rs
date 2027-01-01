@@ -619,12 +619,12 @@ async fn read_in_turn<S: PeerSpace>(
 /// holding the same rules, the shared one installed first: one branch
 /// reads `p` then `r`, the other `r` then `p`.
 ///
-/// They set aside the same rule. Every read of `unseen/q` reads both `p`
-/// and `r`, so whichever a read starts from, the cycle it meets names
-/// `p`, `q` and `r`; the choice ([`ProgramAnalysis::set_aside_over`])
-/// depends on the cycle's concepts only, and is `unseen/r`'s rule, the
-/// newest of them. With it aside `unseen/q` has no row, so `p` answers
-/// `doc:1` and `r` nothing, on both.
+/// They set aside the same rule. Every read of `unseen/q` reads `p` first,
+/// as the stored rule has its premises in one order, so whichever relation a
+/// read starts from, it goes round `p` and `q`. The choice
+/// ([`ProgramAnalysis::set_aside_over`]) depends on the cycle's concepts only,
+/// and is `unseen/p`'s rule, the newer of the two. With it aside `p` has no
+/// row and so `q` has none: `r` answers `doc:1` and `p` nothing, on both.
 ///
 /// [`ProgramAnalysis::set_aside_over`]: dialog_query::session::ProgramAnalysis::set_aside_over
 async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
@@ -632,7 +632,7 @@ async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let repo = test_repo(session, peer).await;
-    let r = negating_into("r")?.this();
+    let p = negating()?.this();
     for (name, order) in [("first", ["p", "r"]), ("second", ["r", "p"])] {
         let branch = repo.branch(name).open().perform(session).await?;
         hide_from_analysis(&branch, "unseen/q");
@@ -642,15 +642,15 @@ async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
         let (set, after, quarantined) = read_in_turn(&branch, session, "r", order).await?;
         assert_eq!(
             set,
-            vec![r.clone()],
-            "{name}: `unseen/r`'s rule is set aside"
+            vec![p.clone()],
+            "{name}: `unseen/p`'s rule is set aside"
         );
         assert_eq!(
             after,
-            vec![vec![document()], vec![]],
-            "{name}: `p` answers `doc:1`, `r` nothing"
+            vec![vec![], vec![document()]],
+            "{name}: `r` answers `doc:1`, `p` nothing"
         );
-        assert_eq!(quarantined, vec![r.clone()], "{name}: and is quarantined");
+        assert_eq!(quarantined, vec![p.clone()], "{name}: and is quarantined");
     }
     Ok(())
 }
