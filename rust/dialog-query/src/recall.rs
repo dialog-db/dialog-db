@@ -327,6 +327,15 @@ impl Recall {
         asked.filter(|_| self.entity.name().is_some())
     }
 
+    /// Whether the head is of a constant entity other than `asked`, so that no
+    /// row of the body answers it, whatever the body reads.
+    pub(crate) fn of_another(&self, asked: Option<&Value>) -> bool {
+        match (&self.entity, asked) {
+            (Term::Constant(of), Some(asked)) => of.identity_key() != asked.identity_key(),
+            _ => false,
+        }
+    }
+
     /// [`rows_for`](Self::rows_for), the reads of the body polled on
     /// `descent`: that of the read the rows are recalled for (see
     /// [`nesting`](crate::concept::query::nesting)).
