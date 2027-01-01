@@ -74,7 +74,7 @@ use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::definition::{NamedDefinition, NamedError};
 use dialog_query::rule::body::{FORMAT, format_of};
-use dialog_query::rule::source::names_attr;
+use dialog_query::rule::source::{maps_at, names_attr};
 use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, induces_attr, moved_from_attr, on_attr, source_attr,
 };
@@ -556,7 +556,7 @@ pub(crate) async fn settle_retracted_rules(
     Ok(())
 }
 
-/// Withdraw every source map stored on the rule at `place`
+/// Withdraw every source map stored of the rule at `place`
 /// ([`dialog_query::rule::source`]), which no body is left at: a map
 /// says how a rule was written, and outlives no rule. So does what an
 /// earlier release stored the rule under ([`moved_from_attr`]): the same rule
@@ -569,16 +569,21 @@ async fn withdraw_maps(
     changes: &mut Changes,
     place: &Entity,
 ) -> Result<(), CommitError> {
-    let held = async |the: Relation| {
-        let of_rule = Selector::new().the(the.clone()).of(place.clone());
-        Ok::<_, CommitError>((the, stored(source, env, of_rule).await?))
+    let held = async |the: Relation, of: Entity| {
+        let said = Selector::new().the(the.clone()).of(of.clone());
+        let held = stored(source, env, said).await?;
+        Ok::<_, CommitError>((the, of, held))
     };
-    let (names, moved) = try_join(held(names_attr()), held(moved_from_attr())).await?;
-    for (the, held) in [names, moved] {
+    let (names, moved) = try_join(
+        held(names_attr(), maps_at(place)),
+        held(moved_from_attr(), place.clone()),
+    )
+    .await?;
+    for (the, of, held) in [names, moved] {
         if held.is_empty() {
             continue;
         }
-        let mut cell = changes.take_cell(&the, place);
+        let mut cell = changes.take_cell(&the, &of);
         for (_, _, is) in held {
             let retracted = cell
                 .iter()
@@ -588,8 +593,8 @@ async fn withdraw_maps(
             }
         }
         // The engine's own retraction, written as machinery.
-        changes.mark_recorded(None, &the, place);
-        changes.put_cell(the, place.clone(), cell);
+        changes.mark_recorded(None, &the, &of);
+        changes.put_cell(the, of, cell);
     }
     Ok(())
 }

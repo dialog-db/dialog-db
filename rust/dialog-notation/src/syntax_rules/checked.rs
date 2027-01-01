@@ -1346,6 +1346,9 @@ fn compiled(
         }
     };
     checked.step_forms.iter_mut().for_each(written_at);
+    if let Some(sources) = &mut checked.sources {
+        Arc::make_mut(sources).of_made(&origin);
+    }
     checked.declaration_forms.iter_mut().for_each(written_at);
     for declaration in &mut checked.declarations {
         if let Declaration::Claim(claim) = declaration

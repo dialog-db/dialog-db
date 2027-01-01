@@ -1823,14 +1823,14 @@ pub fn is_rule_storage(the: &str) -> bool {
 }
 
 /// The attribute a source map is stored as: `dialog.source/names`, on
-/// the entity the map describes (a rule's today), each value a map of
-/// the names it holds, as stored and as written. It is no part of the
-/// entity's identity: the engine writes it beside a rule's body through
-/// the rule's statement ([`Update::record`](crate::Update::record)), and
-/// reads it only to say a stored name as its author wrote it. No
+/// an entity made of the one the map describes (`source:rule:…` of a rule,
+/// `source:` and its own entity), each value a map of
+/// how that was written: the names of its variables, and where its parts
+/// stood. It is no part of the entity's identity: the engine writes it with
+/// a rule's body as its own ([`Update::record`](crate::Update::record)), and
+/// reads it only to show the rule as its author wrote it. No
 /// application writes one ([`is_reserved`]), and a local commit that
-/// asserts one is refused: what holds one is a query's overlay, where a
-/// rule is laid, or a peer's data.
+/// asserts one beside no rule it describes is refused.
 pub const SOURCE_STORAGE: [&str; 1] = ["dialog.source/names"];
 
 /// Whether `the` is one of the attributes a source map is stored as

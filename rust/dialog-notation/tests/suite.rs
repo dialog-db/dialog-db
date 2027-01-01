@@ -671,6 +671,8 @@ mod whole_records;
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_back.rs"]
+mod written_back;
 #[path = "written_constants.rs"]
 mod written_constants;
 #[path = "written_number_heads.rs"]

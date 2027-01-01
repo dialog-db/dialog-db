@@ -52,6 +52,7 @@ use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
+use dialog_query::rule::source::maps_at;
 use dialog_query::rule::statement::{derives_attr, error_attr, on_attr, on_entity, source_attr};
 use dialog_repository::Transient;
 use futures_util::future::{Either, join, join_all, join3, join4, select, try_join_all};
@@ -713,14 +714,16 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let saved = (owed.claims.iter())
         .filter(|_| writes || defines)
         .flat_map(StoredClaim::places);
+    let places = |rule: Entity| [maps_at(&rule), rule];
     let written = checked
         .steps()
         .iter()
         .flat_map(|step| match step {
             Step::Assert(facts) | Step::Retract(facts) => vec![facts.this.clone()],
-            // A rule is looked for where it is stored.
-            Step::Deduce(rule) => vec![rule.this()],
-            Step::Induce(rule) => vec![rule.this()],
+            // A rule is looked for where it is stored, and its map written where
+            // the maps are.
+            Step::Deduce(rule) => places(rule.this()).into(),
+            Step::Induce(rule) => places(rule.this()).into(),
             Step::Shaped(shaped) => {
                 let replaced = shaped.replaced.as_deref();
                 let rules = shaped
@@ -728,7 +731,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
                     .iter()
                     .map(|stored| &stored.rule)
                     .chain(replaced);
-                rules.map(|rule| rule.this()).collect()
+                rules.flat_map(|rule| places(rule.this())).collect()
             }
             _ => Vec::new(),
         })
