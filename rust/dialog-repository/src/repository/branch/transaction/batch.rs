@@ -103,7 +103,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, join, select, try_join, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, join, select, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
