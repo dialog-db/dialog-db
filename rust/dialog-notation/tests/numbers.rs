@@ -540,7 +540,7 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
             "float",
         ),
         (
-            "(select (?p :board/n8 ?x) (?p :board/int ?y) ({:of ?x :with ?y} math-sum ?r))",
+            "(select {:p ?p :x ?x} (?p :board/n8 ?x) (?p :board/int ?y) ({:of ?x :with ?y} math-sum ?r))",
             "?y",
             "natural8",
             "integer",

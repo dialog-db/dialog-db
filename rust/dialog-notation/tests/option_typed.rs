@@ -16,6 +16,10 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -105,7 +109,7 @@ fn it_refuses_an_option_read_disjoint_from_another_read() {
         ),
     ] {
         for document in [
-            format!("(select {premises})"),
+            asking(premises),
             format!("(rule (deduce (?p :dst/any ?t)) {premises})"),
         ] {
             let refused = refusals(&document);
@@ -191,7 +195,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     );
     let rows = answered(
         &mut notebook,
-        "(select (?p :c/o {:n (option ?n)}) (?q :b/n ?n))",
+        "(select {:p ?p :n (option ?n)} (?p :c/o {:n (option ?n)}) (?q :b/n ?n))",
     )
     .await?;
     assert_eq!(named(&rows), set(&["z:1"]), "{rows:?}");
@@ -305,10 +309,11 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     assert_eq!(rows, [r#"(z:2 :c/x {:t "two"})"#], "{rows:?}");
     let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
     assert_eq!(rows, [r#"(z:2 :dst/any "two")"#], "{rows:?}");
-    let tied = "(select (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
+    let tied =
+        "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
     let refused = refusals(tied);
     assert!(refused.is_empty(), "{tied}: {refused:?}");
     let rows = answered(&mut notebook, tied).await?;
-    assert_eq!(rows, [r#"(z:2 :a/t "two")"#], "{rows:?}");
+    assert_eq!(rows, [r#"{:p z:2 :t "two"}"#], "{rows:?}");
     Ok(())
 }

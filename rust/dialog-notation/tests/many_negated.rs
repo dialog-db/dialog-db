@@ -15,6 +15,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_notation::live::Live;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -95,7 +99,7 @@ fn shown(at: usize) -> String {
 }
 
 fn numbered(at: usize) -> String {
-    format!("(e:{at} :g/a {at})")
+    format!("[e:{at} {at}]")
 }
 
 /// What a rule deduces from a premise read in every layer, under the
@@ -138,9 +142,9 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
 /// its rows is kept.
 #[dialog_common::test]
 async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
-    let stored = "(select (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
+    let stored = "(select [?x ?v] (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
     answers("", stored, numbered, |at| at % 3 != 1).await?;
-    let deduced = "(select (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
+    let deduced = "(select [?x ?v] (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
     answers(MARKED, deduced, numbered, |_| true).await
 }
 
@@ -148,9 +152,10 @@ async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
 /// in every row: the `unless` drops no row for it.
 #[dialog_common::test]
 async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
-    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
+    let absent = "(select [?x ?v] (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
     answers("", absent, numbered, |_| true).await?;
-    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
+    let absent =
+        "(select [?x ?v] (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
     answers("", absent, numbered, |_| true).await
 }
 
@@ -158,9 +163,9 @@ async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
 /// another type.
 #[dialog_common::test]
 async fn it_drops_a_number_read_as_another_type() -> Result<()> {
-    let row = |at: usize| format!("(e:{at} :g/one {at})");
+    let row = |at: usize| format!("[e:{at} {at}]");
     for kind in ["?v", "(natural ?v)", "(integer ?v)", "(float ?v)"] {
-        let read = format!("(select (?x :g/one ?v) (unless (?x :g/two {kind})))");
+        let read = format!("(select [?x ?v] (?x :g/one ?v) (unless (?x :g/two {kind})))");
         answers("", &read, row, |at| at % 3 == 2).await?;
     }
     Ok(())
@@ -224,13 +229,14 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
                     notebook.submit(&facts).await?;
                     let mut answered = Vec::new();
                     for read in &reads {
-                        let select = format!("(select (?x :u/n{many} ?v) (unless (?x {read})))");
+                        let select =
+                            format!("(select [?x ?v] (?x :u/n{many} ?v) (unless (?x {read})))");
                         // A type that reads none of what is held is refused.
                         let Ok((rows, ..)) = notebook.submit(&select).await else {
                             answered.push(BTreeSet::new());
                             continue;
                         };
-                        let last = format!("(e:{} ", FEW + 1);
+                        let last = format!("[e:{} ", FEW + 1);
                         answered.push(
                             rows.into_iter()
                                 .filter(|row| !row.starts_with(&last))
@@ -415,12 +421,12 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
                 ask = format!("(?x :h/row{nth}* {read})");
                 all = format!("(?x :h/all{nth}* {read})");
             }
-            let all = notebook.submit(&format!("(select {all})")).await?.0.len();
-            let mut at_once = notebook.submit(&format!("(select {ask})")).await?.0;
+            let all = notebook.submit(&asking(&all)).await?.0.len();
+            let mut at_once = notebook.submit(&asking(&ask)).await?.0;
             let mut one_by_one = Vec::new();
             for at in 0..things {
                 let one = ask.replace("?x", &format!("e:{at}"));
-                one_by_one.extend(notebook.submit(&format!("(select {one})")).await?.0);
+                one_by_one.extend(notebook.submit(&asking(&one)).await?.0);
             }
             at_once.sort();
             one_by_one.sort();
@@ -466,7 +472,7 @@ async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Resu
                 let value = values[arranged / values.len().pow(at) % values.len()];
                 document += &format!("(assert (p:{at} {relation} {value}))\n");
                 if value != "q:0" {
-                    kept.insert(format!("(p:{at} {relation} {value})"));
+                    kept.insert(format!("[p:{at} {value}]"));
                 }
             }
             asked.push((relation, kept));
@@ -478,7 +484,7 @@ async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Resu
     let mut wrong = Vec::new();
     for (relation, kept) in &asked {
         for negated in [":b/stored", ":b/ruled", ":b/twice"] {
-            let select = format!("(select (?p {relation} ?v) (unless (?v {negated} _)))");
+            let select = format!("(select [?p ?v] (?p {relation} ?v) (unless (?v {negated} _)))");
             let found: BTreeSet<String> = notebook.submit(&select).await?.0.into_iter().collect();
             if found != *kept {
                 wrong.push(format!("{select}: {found:?}, not {kept:?}"));

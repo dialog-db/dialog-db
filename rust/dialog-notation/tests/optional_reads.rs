@@ -111,7 +111,7 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
             notebook.submit(&claims()).await?;
             notebook.submit(&facts).await?;
             let selected = notebook
-                .submit(&format!("(select (?p :w/a 1) {body})"))
+                .submit(&format!("(select [?p] (?p :w/a 1) {body})"))
                 .await?;
             notebook
                 .submit(&format!(
@@ -122,7 +122,7 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
             for (rows, _) in [selected, deduced] {
                 let found: BTreeSet<String> = rows
                     .iter()
-                    .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+                    .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
                     .map(ToString::to_string)
                     .collect();
                 assert_eq!(found, expected, "{body}");
@@ -140,7 +140,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
         for form in [
-            "(select (?p :w/a 1) BODY)",
+            "(select [?p] (?p :w/a 1) BODY)",
             "(rule (deduce (?p :w/out* 1)) BODY)",
         ] {
             let mut said = BTreeSet::new();
@@ -162,7 +162,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
 /// The subjects a row of `rows` begins with.
 fn answered(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(ToString::to_string)
         .collect()
 }
@@ -234,7 +234,7 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                     )
                     .await?;
                 let ask = match form {
-                    "" => format!("(select (?p :a/t ?t) {body})"),
+                    "" => format!("(select [?p ?t] (?p :a/t ?t) {body})"),
                     rule if rule.contains(":c/r*") => "(select (?p :c/r* {:t ?t}))".to_string(),
                     _ => "(select (?p :out/r* ?t))".to_string(),
                 };

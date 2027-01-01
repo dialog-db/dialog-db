@@ -231,7 +231,7 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (
             "(concept :app/nick :the demo.app/nick :as (option text))",
             "(concept :app/nick :the other.app/nick :as text)",
-            "(select (?p :app/kind _) (?p :app/nick (option ?text)))",
+            "(select {:p ?p} (?p :app/kind _) (?p :app/nick (option ?text)))",
         ),
         (
             "(concept :app/place :the demo.app/place :as {:x integer :y (option text)})",
@@ -242,7 +242,7 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (
             AUTHOR,
             OTHER,
-            "(select (?p :app/greeting ?text) (unless (?p :app/greeting \"x\")))",
+            "(select {:p ?p :text ?text} (?p :app/greeting ?text) (unless (?p :app/greeting \"x\")))",
         ),
         (
             AUTHOR,

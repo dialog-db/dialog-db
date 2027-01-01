@@ -7,6 +7,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_notation::Error;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -66,7 +70,7 @@ fn orders(premises: &[&str], any: bool) -> Vec<String> {
 fn forms(premises: &[&str]) -> Vec<(String, Option<&'static str>)> {
     let mut forms = Vec::new();
     for body in orders(premises, false) {
-        forms.push((format!("(select {body})"), None));
+        forms.push((asking(&body), None));
     }
     for body in orders(premises, true) {
         let relation = Some("(select (?p :o/v ?v))");
@@ -97,7 +101,10 @@ async fn answered_of(facts: &str, form: &str, ask: Option<&str>) -> Result<BTree
     }
     Ok(["x:1", "x:2", "x:3"]
         .into_iter()
-        .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+        .filter(|of| {
+            rows.iter()
+                .any(|row| row[1..].starts_with(&format!("{of} ")))
+        })
         .map(str::to_string)
         .collect())
 }
@@ -463,7 +470,7 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
         let body = format!("(?p :s/v ?x) {body}");
         let relation = Some("(select (?p :o/v ?v))");
         for (form, ask) in [
-            (format!("(select {body})"), None),
+            (asking(&body), None),
             (format!("(rule (deduce (?p :o/v ?x)) {body})"), relation),
             (
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
@@ -559,9 +566,9 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         let mut out = Vec::new();
         for body in orders(premises, true) {
             if body.starts_with("(?p :z/") {
-                out.push((format!("(select {body})"), None, false));
+                out.push((asking(&body), None, false));
             } else if body.starts_with("(?q :z/") {
-                out.push((format!("(select {body})"), None, true));
+                out.push((asking(&body), None, true));
             }
             out.push((
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
@@ -636,7 +643,10 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             let match_of = |rows: &[String]| -> BTreeSet<String> {
                 ["x:1", "x:2", "x:3"]
                     .into_iter()
-                    .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+                    .filter(|of| {
+                        rows.iter()
+                            .any(|row| row[1..].starts_with(&format!("{of} ")))
+                    })
                     .map(str::to_string)
                     .collect()
             };
@@ -683,7 +693,10 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             let match_of = |rows: &[String]| -> BTreeSet<String> {
                 ["x:1", "x:2", "x:3"]
                     .into_iter()
-                    .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+                    .filter(|of| {
+                        rows.iter()
+                            .any(|row| row[1..].starts_with(&format!("{of} ")))
+                    })
                     .map(str::to_string)
                     .collect()
             };
@@ -714,7 +727,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         let body =
             "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = ?j) (?j = 128)";
         for (form, ask) in [
-            (format!("(select {body})"), None),
+            (asking(body), None),
             (
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
                 Some("(select (?p :o/a ?v))"),
@@ -739,7 +752,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                 notebook.submit(seed_rows).await?;
                 let (rows, _) = notebook.submit(ask.unwrap()).await?;
                 assert!(
-                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    rows.iter().any(|r| r[1..].starts_with("x:1 ")),
                     "chained {form}: {rows:?}"
                 );
             } else {
@@ -749,7 +762,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                     (rows, _) = notebook.submit(ask).await?;
                 }
                 assert!(
-                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    rows.iter().any(|r| r[1..].starts_with("x:1 ")),
                     "chained {form}: {rows:?}"
                 );
             }
@@ -814,7 +827,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         let seed_rows = "(assert (x:1 :z/op 127)) (assert (x:2 :z/op 128))";
         let five_of = |body: &str| -> [(String, Option<&'static str>); 5] {
             [
-                (format!("(select {body})"), None),
+                (asking(body), None),
                 (
                     format!("(rule (deduce (?p :o/a ?r)) {body})"),
                     Some("(select (?p :o/a ?v))"),
@@ -843,7 +856,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                 notebook.submit(seed_rows).await?;
                 let (rows, _) = notebook.submit(ask.unwrap()).await?;
                 assert!(
-                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    rows.iter().any(|r| r[1..].starts_with("x:1 ")),
                     "128 & 128.0 {form}: {rows:?}"
                 );
             } else {
@@ -853,7 +866,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                     (rows, _) = notebook.submit(ask).await?;
                 }
                 assert!(
-                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    rows.iter().any(|r| r[1..].starts_with("x:1 ")),
                     "128 & 128.0 {form}: {rows:?}"
                 );
             }
@@ -963,7 +976,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             BTreeSet::new()
         };
         for (form, ask) in [
-            (format!("(select {body})"), None),
+            (asking(&body), None),
             (
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
                 Some("(select (?p :o/a ?v))"),
@@ -986,7 +999,10 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             let match_of = |rows: &[String]| -> BTreeSet<String> {
                 ["x:1", "x:2"]
                     .into_iter()
-                    .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+                    .filter(|of| {
+                        rows.iter()
+                            .any(|row| row[1..].starts_with(&format!("{of} ")))
+                    })
                     .map(str::to_string)
                     .collect()
             };

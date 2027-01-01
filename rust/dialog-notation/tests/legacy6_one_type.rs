@@ -19,6 +19,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -54,8 +58,8 @@ fn refusals(document: &str) -> Vec<Error> {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -134,11 +138,11 @@ async fn it_compares_a_float_sum_with_each_rows_own_read() -> Result<()> {
         "({:of ?x :with 2} math-sum ?r)",
         "({:of ?x :with 2.0} math-sum ?r)",
     ] {
-        let held = answered(&mut notebook, &format!("(select {premises} {formula})")).await?;
+        let held = answered(&mut notebook, &asking(&format!("{premises} {formula}"))).await?;
         assert_eq!(held, set(&["x:1", "x:4"]), "{formula}");
         let negated = answered(
             &mut notebook,
-            &format!("(select {premises} (unless {formula}))"),
+            &asking(&format!("{premises} (unless {formula})")),
         )
         .await?;
         assert_eq!(negated, set(&["x:2", "x:3"]), "unless {formula}");
@@ -175,9 +179,9 @@ async fn it_compares_a_float_sum_alike_under_unless() -> Result<()> {
             "(unless ({:of ?x :with ?y} math-sum ?r))",
         ),
     ] {
-        let found = answered(&mut notebook, &format!("(select {premises} {held})")).await?;
+        let found = answered(&mut notebook, &asking(&format!("{premises} {held}"))).await?;
         assert_eq!(found, set(&["x:1"]), "{held}");
-        let found = answered(&mut notebook, &format!("(select {premises} {negated})")).await?;
+        let found = answered(&mut notebook, &asking(&format!("{premises} {negated}"))).await?;
         assert_eq!(found, set(&["x:2"]), "{negated}");
     }
     Ok(())
@@ -213,7 +217,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
             wrong.push(format!("{document}: {refused:?}"));
         }
-        let select = format!("(select {body})");
+        let select = asking(body);
         let refused = refusals(&select);
         if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
             wrong.push(format!("{select}: {refused:?}"));
@@ -278,7 +282,7 @@ async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
         "(?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 2} math-product ?r)",
         "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?s) ({:of ?s :with 1} math-sum 9)",
     ] {
-        let read = format!("(select {body})");
+        let read = asking(body);
         assert!(refusals(&read).is_empty(), "{read}: {:?}", refusals(&read));
         assert_eq!(
             answered(&mut notebook, &read).await?,
@@ -304,7 +308,11 @@ async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
         set(&["x:1", "x:2"])
     );
     assert_eq!(
-        answered(&mut notebook, "(select (?p :a/f2 _) (unless (?p :a/f2 0)))").await?,
+        answered(
+            &mut notebook,
+            "(select [?p] (?p :a/f2 _) (unless (?p :a/f2 0)))"
+        )
+        .await?,
         set(&["x:2"])
     );
     Ok(())
@@ -345,10 +353,13 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
                 ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),
-                ("(select (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
+                ("(select [?p ?x] (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
                 ("(select (?p :c/k {:x 0.1}))", &["x:2"]),
-                ("(select (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
-                ("(select (?p :c/k {:x (float ?x)}) (?x = 0.1))", &["x:2"]),
+                ("(select [?p ?x] (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
+                (
+                    "(select [?p ?x] (?p :c/k {:x (float ?x)}) (?x = 0.1))",
+                    &["x:2"],
+                ),
             ] {
                 assert_eq!(
                     answered(&mut notebook, read).await?,
@@ -493,11 +504,11 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
 #[dialog_common::test]
 fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
     for read in [
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?a) ({:of ?x :with 1} math-sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?a) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))",
+        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math-sum ?a))",
     ] {
         let refused = refusals(read);
         assert!(
@@ -506,8 +517,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
         );
     }
     // Ties of one number type stay accepted.
-    let read =
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))";
+    let read = "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))";
     assert!(refusals(read).is_empty(), "{read}: {:?}", refusals(read));
 }
 

@@ -2050,14 +2050,14 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
             "(concept :a/n :the xyz.a/n :as natural)
-             (select (?x :a/n ?n) (nonesuch ?x))",
+             (select {:x ?x :n ?n} (?x :a/n ?n) (nonesuch ?x))",
         )?);
         let [refused] = analysis.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", analysis.diagnostics);
         };
         assert_eq!(refused.severity(), Severity::Error);
         assert!(matches!(&refused.refusal, Some(Error::Unknown(_))));
-        assert_eq!(refused.path, vec![Segment::Item(1), Segment::Item(1)]);
+        assert_eq!(refused.path, vec![Segment::Item(1), Segment::Item(2)]);
         assert_eq!(refused.form.as_ref(), parse("(nonesuch ?x)")?.first());
         assert!(analysis.analyzed.is_empty());
         Ok(())

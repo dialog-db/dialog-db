@@ -137,18 +137,17 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
              (concept :p/again :the app.p/again :as {{:n any}})"
         ))
         .await?;
-    let select =
-        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
-    let busy = ["(b:1 :board/name \"Home\")"];
+    let select = "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
+    let busy = ["{:b b:1 :m \"Home\"}"];
     // Two selects of one fold, while nothing stores it.
     let answers = replica
         .write(&format!(
-            "{select}\n(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))"
+            "{select}\n(select [?b ?m] (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))"
         ))
         .await?;
     assert_eq!(
         answers,
-        [busy.to_vec(), vec!["(b:2 :board/name \"Away\")"]],
+        [busy.to_vec(), vec!["[b:2 \"Away\"]"]],
         "each select is laid the fold"
     );
     let tally = "(rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
@@ -194,8 +193,7 @@ async fn it_shares_a_fold_between_forms_on_a_filesystem_branch() -> Result<()> {
 /// each lay it.
 #[dialog_common::test]
 fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
-    let select =
-        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
+    let select = "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n > 1))";
     let tally = "(concept :p/tally :the app.p/tally :as {:n any})\n\
                  (rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
     // Each query's laid rules, and the rules stored, by entity.
@@ -236,7 +234,7 @@ fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
             assert_eq!(once.len(), 1, "{text}");
         }
         let (laid, stored) = made(&checking(&format!(
-            "{SCORES}\n{select}\n(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))"
+            "{SCORES}\n{select}\n(select [?b ?m] (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))"
         ))?);
         assert_eq!(laid, [1, 1], "each select lays the fold");
         assert!(stored.is_empty(), "a select stores nothing");
@@ -278,8 +276,7 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
 (rule (deduce (?b :p/pts {{:n ?n}})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)))"
         ))
         .await?;
-    let ones =
-        "(select (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 1))";
+    let ones = "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 1))";
     async fn answers<E: Writer>(
         replica: &Replica<E>,
         concept: &str,
@@ -616,9 +613,9 @@ async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
     ] {
         assert_eq!(
             replica
-                .rows(&format!("(select (?b :board/name ?m) {premises})"))
+                .rows(&format!("(select [?b ?m] (?b :board/name ?m) {premises})"))
                 .await?,
-            ["(b:1 :board/name \"Home\")"],
+            ["[b:1 \"Home\"]"],
             "{premises}"
         );
     }
@@ -631,9 +628,9 @@ async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
     );
     assert_eq!(
         replica
-            .rows("(select (?b :board/name ?m) (?b :board/cap ?n) (?b :board/score* ?each) (?n = (count ?each)))")
+            .rows("(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/cap ?n) (?b :board/score* ?each) (?n = (count ?each)))")
             .await?,
-        ["(b:1 :board/name \"Home\")"]
+        ["{:b b:1 :m \"Home\"}"]
     );
     replica
         .write("(rule (deduce (?b :p/capped {:n ?n})) (?b :board/cap ?n) (?b :board/score* ?each) (?n = (count ?each)))")
@@ -737,16 +734,12 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
         ),
         ("(select (?b :p/flag ?v))", &["(b:1 :p/flag \"big\")"]),
         (
-            "(select (?b :board/name ?m) (?b :board/pick* {:v ?each}) (?n = (count ?each)) (?n = 2))",
-            &["(b:1 :board/name \"Home\")"],
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/pick* {:v ?each}) (?n = (count ?each)) (?n = 2))",
+            &["{:b b:1 :m \"Home\"}"],
         ),
         (
-            "(select (?b :board/score* (count ?n)) (?b :board/name ?m))",
-            &[
-                "(b:1 :board/score* 2)",
-                "(b:2 :board/score* 0)",
-                "(b:3 :board/score* 1)",
-            ],
+            "(select {:b ?b :n (count ?n)} (?b :board/score* ?n) (?b :board/name ?m))",
+            &["{:b b:1 :n 2}", "{:b b:2 :n 0}", "{:b b:3 :n 1}"],
         ),
         (
             "(select (b:2 :board/score* (count ?n)))",
@@ -807,8 +800,8 @@ async fn folds_in_unless_and_in_the_map_form<E: Writer>(operator: E, branch: Bra
         .await?;
     let cases: [(&str, &[&str]); 4] = [
         (
-            "(select (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* ?each) (?n = (count ?each)) (unless (?n = ?l)))",
-            &["(b:3 :board/name \"Solo\")"],
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* ?each) (?n = (count ?each)) (unless (?n = ?l)))",
+            &["{:b b:3 :m \"Solo\"}"],
         ),
         ("(select (?b :p/off ?v))", &["(b:3 :p/off {:m \"Solo\"})"]),
         (
@@ -914,9 +907,11 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
         assert_eq!(here.rows(select).await?, home, "{select}");
     }
     assert_eq!(
-        here.rows("(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = #{3 1}))")
-            .await?,
-        ["(b:1 :board/name \"Home\")"]
+        here.rows(
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = #{3 1}))"
+        )
+        .await?,
+        ["{:b b:1 :m \"Home\"}"]
     );
     assert_eq!(
         here.rows("(select (?b :p/body {:all #{}}))").await?,
@@ -924,7 +919,7 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     );
     for select in [
         "(select (?b :p/body {:all [1 3]}))",
-        "(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = [1 3]))",
+        "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = [1 3]))",
         "(select (?b :p/body {:all #{1}}))",
     ] {
         assert_eq!(here.rows(select).await?, Vec::<String>::new(), "{select}");
@@ -1005,13 +1000,9 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     assert_eq!((head.len(), body.len()), (3, 3));
     assert_eq!(
         replica
-            .rows("(select (?b :board/score* (distinct ?s)) (?b :board/name ?m))")
+            .rows("(select {:b ?b :s (distinct ?s)} (?b :board/score* ?s) (?b :board/name ?m))")
             .await?,
-        [
-            "(b:1 :board/score* #{1 3})",
-            "(b:2 :board/score* #{})",
-            "(b:3 :board/score* #{5})"
-        ]
+        ["{:b b:1 :s #{1 3}}", "{:b b:2 :s #{}}", "{:b b:3 :s #{5}}"]
     );
     assert_eq!(
         replica.rows("(select (?b :p/kept ?v))").await?,
@@ -1053,11 +1044,11 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     type Expected = fn(&Error) -> bool;
     let cases: [(&str, Expected); 4] = [
         (
-            "(select (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
             |error| matches!(error, Error::Unsupported(message) if message.contains("in the layer ?l")),
         ),
         (
-            "(select (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
+            "(select {:n ?n :k ?k} (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
             |error| matches!(error, Error::Refused(message) if message.contains("(count ?c) is not a term")),
         ),
         (
@@ -1065,7 +1056,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
             |error| matches!(error, Error::Refused(message) if message.contains("folds the values of no subject")),
         ),
         (
-            "(select (?b :board/name ?m) (?b :board/score* (count 2)))",
+            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* (count 2)))",
             |error| matches!(error, Error::Refused(message) if message.contains("(count 2) is not a term")),
         ),
     ];
@@ -1187,7 +1178,7 @@ fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let checked = check(
         &analyzer,
-        &format!("{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?s))"),
+        &format!("{SCORES}\n(select [?b ?m] (?b :board/name ?m) (?b :board/score* ?s))"),
     );
     if let Some(refused) = checked.refusals().next() {
         bail!("{}", refused.message);

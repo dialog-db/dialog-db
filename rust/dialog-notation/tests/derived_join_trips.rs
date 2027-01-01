@@ -354,15 +354,15 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 #[tokio::test(start_paused = true)]
 async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
     let _alone = simulation::counting().await;
-    let range = format!("(select (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
+    let range = format!("(select [?x ?k] (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
     let mut dearer = Vec::new();
     for layers in [1, 3] {
         let site = site(layers).await?;
         for (asked, rows, limits) in [
             (range.as_str(), BELOW, [5, 4]),
-            ("(select (?x :c/far ?y) (?y % ?a))", SIZE, [6, 5]),
-            ("(select (?x :c/b* ?b) (?x % ?a))", SIZE, [4, 4]),
-            ("(select (?x :m/b* ?b) (?x % ?a))", SIZE, [4, 4]),
+            ("(select [?x ?y] (?x :c/far ?y) (?y % ?a))", SIZE, [6, 5]),
+            ("(select [?x ?b] (?x :c/b* ?b) (?x % ?a))", SIZE, [4, 4]),
+            ("(select [?x ?b] (?x :m/b* ?b) (?x % ?a))", SIZE, [4, 4]),
         ] {
             for (ahead, limit) in [false, true].into_iter().zip(limits) {
                 let derived = cold(&site, ahead, &asked.replace('%', ":m/a*"), rows).await?;
@@ -425,12 +425,12 @@ async fn it_joins_a_read_of_one_layer_in_no_more_trips() -> Result<()> {
     let mut dearer = Vec::new();
     for (asked, rows, limits) in [
         (
-            "(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))",
+            "(select [?x ?w] (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))",
             SIZE,
             [9, 7],
         ),
         (
-            "(select (?y :m/a* ?a :in memory:) (?x :c/far ?y) (?x :c/t ?t))",
+            "(select [?y ?a] (?y :m/a* ?a :in memory:) (?x :c/far ?y) (?x :c/t ?t))",
             SIZE,
             [7, 8],
         ),
@@ -458,9 +458,15 @@ async fn it_reads_a_list_of_a_derived_field_in_few_trips() -> Result<()> {
     for (messages, limits) in LISTS {
         let site = list(messages).await?;
         for ((asked, rows), limits) in [
-            ("(select (?m :l/answers ?p) (?p :d/mood ?x))", messages),
-            ("(select (?p :page/mood ?any) (?m :l/answers ?p))", 0),
-            ("(select (?m :l/answers ?p) (?p :page/mood ?x))", 0),
+            (
+                "(select [?m ?p] (?m :l/answers ?p) (?p :d/mood ?x))",
+                messages,
+            ),
+            (
+                "(select [?p ?any] (?p :page/mood ?any) (?m :l/answers ?p))",
+                0,
+            ),
+            ("(select [?m ?p] (?m :l/answers ?p) (?p :page/mood ?x))", 0),
         ]
         .into_iter()
         .zip(limits)

@@ -50,8 +50,8 @@ const SELECTS: [&str; 11] = [
     r#"(select (?p :r/tag@ ?v))"#,
     r#"(select (p:3 :k/a@ {?k ?v}))"#,
     r#"(select (?p :k/a@ {?k ?v}))"#,
-    r#"(select (?p :k/a@ {"a" ?v}) (?v :k/a@ {"b" ?w}))"#,
-    r#"(select (?p :r/side@ ?u) (?u :k/a@ {"b" ?v}))"#,
+    r#"(select {:p ?p :v ?v} (?p :k/a@ {"a" ?v}) (?v :k/a@ {"b" ?w}))"#,
+    r#"(select {:p ?p :u ?u} (?p :r/side@ ?u) (?u :k/a@ {"b" ?v}))"#,
 ];
 
 /// Numbers that follow from a seed, the same on every platform.

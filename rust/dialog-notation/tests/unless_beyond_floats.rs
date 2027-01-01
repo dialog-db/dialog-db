@@ -12,6 +12,10 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -82,8 +86,8 @@ const PREMISES: [(&str, &str, &[&str]); 15] = [
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -122,7 +126,7 @@ async fn answered(rule: Option<&str>, body: &str) -> Result<Result<BTreeSet<Stri
         &facts,
         &match rule {
             Some(_) => "(select (?p :o/v ?o))".to_string(),
-            None => format!("(select {body})"),
+            None => asking(body),
         },
     ] {
         if text.is_empty() {

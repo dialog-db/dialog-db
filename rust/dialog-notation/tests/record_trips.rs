@@ -12,6 +12,10 @@ use dialog_capability::Provider;
 use dialog_corpus::{FetchBudget, Speculation};
 use dialog_remote_fs::simulation;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -84,7 +88,7 @@ async fn it_reads_a_typed_record_whole_for_what_any_value_takes() -> Result<()> 
                     let mut notebook = Notebook::on(reader, branch)?;
                     notebook.reopen(&[CONCEPTS])?;
                     let value = if after.is_empty() { "?v" } else { "_" };
-                    let select = format!("(select {before} (?s {relation}/{word} {value}){after})");
+                    let select = asking(&format!("{before} (?s {relation}/{word} {value}){after}"));
                     simulation::lockstep(true);
                     simulation::reset_tally();
                     let started = tokio::time::Instant::now();

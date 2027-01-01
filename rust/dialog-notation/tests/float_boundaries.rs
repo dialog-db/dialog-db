@@ -56,7 +56,7 @@ async fn answered(
         _ => format!("(?v {operator} {literal})"),
     };
     let (rows, _) = match notebook
-        .submit(&format!("(select (?p {attribute} ?v) {clause})"))
+        .submit(&format!("(select [?p ?v] (?p {attribute} ?v) {clause})"))
         .await
     {
         Ok(answered) => answered,
@@ -65,8 +65,8 @@ async fn answered(
     let mut subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })

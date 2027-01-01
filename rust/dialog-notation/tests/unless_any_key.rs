@@ -9,6 +9,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, ApplyError, Error, Step};
 use dialog_repository::{CommitError, Download, RuleError};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -31,7 +35,7 @@ fn ways(absent: &str) -> [(String, String); 5] {
     let body = format!("(?x :m/b* ?v) (unless {absent})");
     let read = || "(select (?x :o/x* ?v))".to_string();
     [
-        (String::new(), format!("(select {body})")),
+        (String::new(), asking(&body)),
         (
             format!(
                 "(concept :k/c :the xyz.k/c :as {{:v any}}) (rule (deduce (?x :k/c* {{:v ?v}})) {body})"
@@ -55,7 +59,7 @@ async fn subjects(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> 
     let (rows, _) = notebook.submit(select).await?;
     Ok(rows
         .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(str::to_string)
         .collect())
 }
@@ -95,11 +99,11 @@ async fn it_reads_each_entry_at_a_key_of_its_own() -> Result<()> {
     for (select, left) in [
         // `c:1` holds a 4 beside its 3, under another key.
         (
-            "(select (?x :m/e* {_ 4}) (unless (?x :m/e* {_ 3})))",
+            "(select [?x] (?x :m/e* {_ 4}) (unless (?x :m/e* {_ 3})))",
             &["c:2"][..],
         ),
         (
-            "(select (?x :m/b* _) (unless (?x :m/e* {_ 3})) (unless (?x :m/e* {_ 1})))",
+            "(select [?x] (?x :m/b* _) (unless (?x :m/e* {_ 3})) (unless (?x :m/e* {_ 1})))",
             &["c:3", "c:4"],
         ),
     ] {

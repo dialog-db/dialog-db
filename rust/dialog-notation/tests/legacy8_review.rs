@@ -14,6 +14,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -92,8 +96,8 @@ fn refused_at_check(refused: &[Error]) -> bool {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -254,7 +258,7 @@ fn it_accepts_a_result_tied_into_its_own_number_type() {
         "(rule (deduce (?p :c/n ?r)) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math-sum ?t))",
         "(rule (deduce (?p :c/f2 ?r)) (?p :a/n ?x) ({:of ?x :by 2} math-quotient ?s) (?r = ?s))",
         "(rule (deduce (?p :dst/any ?r)) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?r = ?s))",
-        "(select (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ({:of ?x :with 1} math-sum ?b))",
+        "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ({:of ?x :with 1} math-sum ?b))",
         "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?n = ?s))",
     ] {
         let refused = refusals(document);
@@ -279,7 +283,7 @@ fn it_refuses_arithmetic_of_a_tie_of_two_number_types() {
         "(?p :a/n ?x) (?p :r/n ?a) (?p :r/i ?b) (?a = ?b) ({:of ?a :with 1} math-sum ?r)",
         "(?p :a/n8 ?x) (?p :a/n ?y) (?x = ?y) ({:of ?x :with 1} math-sum ?r)",
     ] {
-        let document = format!("(select {body})");
+        let document = asking(body);
         let refused = refusals(&document);
         if !refused_at_check(&refused) {
             wrong.push(format!("{document}: {refused:?}"));
@@ -502,23 +506,23 @@ async fn it_answers_sized_arithmetic_in_range_as_before() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))",
+            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))",
+            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r) (?p :a/n8 ?x))",
+            "(select [?p ?r] (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r) (?p :a/n8 ?x))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ({:of ?x :with 100} math-sum ?r)))",
+            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ({:of ?x :with 100} math-sum ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ({:of ?x :with 100} math-sum ?r)))",
+            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ({:of ?x :with 100} math-sum ?r)))",
             set(&["x:2"]),
         ),
     ] {

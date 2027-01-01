@@ -54,7 +54,7 @@ const PREMISES: [(&str, &[&str]); 27] = [
 fn of(rows: Vec<String>) -> Vec<String> {
     let mut of: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(str::to_string)
         .collect();
     of.sort();
@@ -68,7 +68,7 @@ macro_rules! answers_alike {
         for (index, (premise, expected)) in PREMISES.into_iter().enumerate() {
             let mut notebook = $notebook;
             notebook.submit(SETUP).await?;
-            let select = format!("(select (?e :c/v ?a) {premise})");
+            let select = format!("(select [?e ?a] (?e :c/v ?a) {premise})");
             let asked = notebook.submit(&select).await.map(|found| of(found.0));
             let rule = format!("(rule (deduce (?e :o/r* {index})) (?e :c/v ?a) {premise})");
             let ruled = match notebook.submit(&rule).await {

@@ -11,6 +11,10 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::Statement as _;
 use dialog_repository::Branch;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::{as_facts, asking};
+
 mod support {
     #[cfg(not(target_arch = "wasm32"))]
     pub mod filesystem;
@@ -174,7 +178,7 @@ async fn stands_apart<E: Writer>(desk: Desk<'_, E>, way: usize, turned: bool) ->
     }
     let mut wrong = Vec::new();
     for (name, read, number) in TYPED {
-        let mut found = desk.submit(&format!("(select {read})")).await?;
+        let mut found = as_facts(desk.submit(&asking(read)).await?);
         // A join shows the fact it is joined with too.
         found.retain(|row| row.contains(&format!(" {name} ")));
         if found != rows(name, number) {

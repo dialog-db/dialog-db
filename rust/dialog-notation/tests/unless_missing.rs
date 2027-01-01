@@ -10,6 +10,10 @@ use anyhow::{Context as _, Result};
 use dialog_notation::apply::Writer;
 use dialog_repository::PullEnv;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -96,7 +100,7 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                 let body = order.join(" ");
                 // A select begins with a read of what is there.
                 if body.starts_with("(?p :a/t") {
-                    let rows = answered(&mut notebook, &format!("(select {body})")).await?;
+                    let rows = answered(&mut notebook, &asking(&body)).await?;
                     if named(&rows) != kept {
                         wrong.push(format!("(select {body}): {rows:?}"));
                     }

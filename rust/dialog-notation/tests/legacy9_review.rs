@@ -11,6 +11,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -25,8 +29,8 @@ const CLAIMS: &str = r#"
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -131,8 +135,8 @@ async fn it_reads_each_row_of_a_float_scan_with_its_own_pin() -> Result<()> {
         }
         let mut notebook = notebook(&facts).await?;
         for read in [
-            "(select (?p :a/any ?v) (?q :r/f2 ?v))",
-            "(select (?p :a/any ?v) (?p :one/f2 ?v))",
+            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?v))",
+            "(select [?p ?v] (?p :a/any ?v) (?p :one/f2 ?v))",
         ] {
             match answer(&mut notebook, read).await {
                 Ok(found) if found == set(&expected) => {}
@@ -161,12 +165,18 @@ async fn it_compares_non_numbers_as_before() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        (r#"(select (?p :a/any ?v) (?v = "1"))"#, set(&["x:1"])),
-        ("(select (?p :a/any ?v) (?v = 1))", set(&["x:2", "x:5"])),
-        ("(select (?p :a/any ?v) (?v = true))", set(&["x:3"])),
-        ("(select (?p :a/any ?v) (?v = x:1))", set(&["x:4"])),
         (
-            r#"(select (?p :a/any ?v) (unless (?v = "1")))"#,
+            r#"(select [?p ?v] (?p :a/any ?v) (?v = "1"))"#,
+            set(&["x:1"]),
+        ),
+        (
+            "(select [?p ?v] (?p :a/any ?v) (?v = 1))",
+            set(&["x:2", "x:5"]),
+        ),
+        ("(select [?p ?v] (?p :a/any ?v) (?v = true))", set(&["x:3"])),
+        ("(select [?p ?v] (?p :a/any ?v) (?v = x:1))", set(&["x:4"])),
+        (
+            r#"(select [?p ?v] (?p :a/any ?v) (unless (?v = "1")))"#,
             set(&["x:2", "x:3", "x:4", "x:5"]),
         ),
     ] {
@@ -317,13 +327,13 @@ async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> 
             .await?;
         notebook.branch.refresh(&notebook.operator).await?;
         let premises = "(?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r)";
-        let all = answer(&mut notebook, &format!("(select {premises})")).await;
+        let all = answer(&mut notebook, &asking(premises)).await;
         for (holds, fails) in [(
             "({:of ?x :with ?y} math-sum ?r)",
             "(unless ({:of ?x :with ?y} math-sum ?r))",
         )] {
-            let held = answer(&mut notebook, &format!("(select {premises} {holds})")).await;
-            let failed = answer(&mut notebook, &format!("(select {premises} {fails})")).await;
+            let held = answer(&mut notebook, &asking(&format!("{premises} {holds}"))).await;
+            let failed = answer(&mut notebook, &asking(&format!("{premises} {fails}"))).await;
             match (&all, &held, &failed) {
                 (Ok(all), Ok(held), Ok(failed)) => {
                     let both: Vec<_> = held.intersection(failed).collect();
@@ -373,32 +383,44 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
     // Through `select`: every premise order whose first premise is a fact.
     let mut nb = notebook(&facts).await?;
     for (read, expected) in [
-        ("(select (?p :a/any ?v) (?q :r/f2 ?v))", ["x:2", "x:4"]),
-        ("(select (?q :r/f2 ?v) (?p :a/any ?v))", ["y:1", "y:2"]),
-        ("(select (?p :a/any ?v) (?p :one/f2 ?v))", ["x:2", "x:4"]),
-        ("(select (?p :one/f2 ?v) (?p :a/any ?v))", ["x:2", "x:4"]),
         (
-            "(select (?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w))",
+            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?v))",
             ["x:2", "x:4"],
         ),
         (
-            "(select (?p :a/any ?v) (?v = ?w) (?q :r/f2 ?w))",
-            ["x:2", "x:4"],
-        ),
-        (
-            "(select (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
-            ["x:2", "x:4"],
-        ),
-        (
-            "(select (?q :r/f2 ?w) (?p :a/any ?v) (?v = ?w))",
+            "(select [?q ?v] (?q :r/f2 ?v) (?p :a/any ?v))",
             ["y:1", "y:2"],
         ),
         (
-            "(select (?q :r/f2 ?w) (?v = ?w) (?p :a/any ?v))",
+            "(select [?p ?v] (?p :a/any ?v) (?p :one/f2 ?v))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select [?p ?v] (?p :one/f2 ?v) (?p :a/any ?v))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select [?p ?v] (?p :a/any ?v) (?v = ?w) (?q :r/f2 ?w))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select [?q ?w] (?q :r/f2 ?w) (?p :a/any ?v) (?v = ?w))",
             ["y:1", "y:2"],
         ),
         (
-            "(select (?q :r/f2 ?w) (?p :a/any ?v) (?w = ?v))",
+            "(select [?q ?w] (?q :r/f2 ?w) (?v = ?w) (?p :a/any ?v))",
+            ["y:1", "y:2"],
+        ),
+        (
+            "(select [?q ?w] (?q :r/f2 ?w) (?p :a/any ?v) (?w = ?v))",
             ["y:1", "y:2"],
         ),
     ] {

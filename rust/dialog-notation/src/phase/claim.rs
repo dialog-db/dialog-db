@@ -2261,12 +2261,12 @@ pub struct Relations {
     /// What each view known by what a branch holds reads
     /// ([`draw`](Self::draw)): what one of a document may come to read by it.
     drawn: Uncompared<BTreeMap<String, BTreeSet<String>>>,
-    /// The claims of a select's head fold the document last read
-    /// declared, by name, with the fold's domain they are answered by:
+    /// The claims of what a select's head gathers the document last read
+    /// declared, by name:
     /// forgotten when the next document begins, so a session declares
     /// no more of them than one document asks, however many selects it
     /// runs ([`crate::phase::fold`]).
-    transient: Vec<(String, String)>,
+    transient: Vec<String>,
     /// Each fold a document read, by the domain it was read as, and the
     /// domain its rule is stored under ([`store_fold`](Self::store_fold)).
     stored_folds: BTreeMap<String, String>,
@@ -3036,21 +3036,19 @@ impl Relations {
         })))
     }
 
-    /// Declare `claim`, a claim of a select's head fold answered by the
-    /// fold's domain `fold`, for the document being read alone
-    /// ([`transient`](Self::transient)).
-    pub(crate) fn declare_transient(&mut self, claim: Claim, fold: String) {
-        self.transient.push((claim.name.clone(), fold));
+    /// Declare `claim`, a claim of what a select's head gathers, for the
+    /// document being read alone ([`transient`](Self::transient)).
+    pub(crate) fn declare_transient(&mut self, claim: Claim) {
+        self.transient.push(claim.name.clone());
         self.declare_name(claim);
     }
 
-    /// Forget the claims and the answers [`declare_transient`]
+    /// Forget the claims [`declare_transient`]
     /// (Self::declare_transient) declared.
     fn forget_transient(&mut self) {
-        for (name, fold) in std::mem::take(&mut self.transient) {
+        for name in std::mem::take(&mut self.transient) {
             self.claims.remove(&name);
             self.rechannel_name(&name);
-            self.folded.remove(&fold);
         }
     }
 

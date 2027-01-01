@@ -68,19 +68,19 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
     let mut notebook = notebook().await?;
     let mut wrong = Vec::new();
     for select in [
-        "(select (?p :a/t ?t) (?p :a/n (option ?n)))",
-        "(select (?p :a/t ?x) (?p :a/n (option ?y)))",
-        "(select (?p :a/t ?title) (?p :a/n (option ?count)))",
-        "(select (?p :a/t ?n) (?p :a/n (option ?t)))",
-        "(select (?p :a/t ?n) (?p :a/n (option ?m)))",
-        "(select (?p :a/t ?r1) (?p :a/n (option ?r0)))",
-        "(select (?p :a/t ?t) (?p :a/b (option ?b)))",
-        "(select (?p :a/t ?b) (?p :a/n (option ?n)) (?p :a/b (option ?t)))",
+        "(select [?p ?t] (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(select [?p ?x] (?p :a/t ?x) (?p :a/n (option ?y)))",
+        "(select [?p ?title] (?p :a/t ?title) (?p :a/n (option ?count)))",
+        "(select [?p ?n] (?p :a/t ?n) (?p :a/n (option ?t)))",
+        "(select [?p ?n] (?p :a/t ?n) (?p :a/n (option ?m)))",
+        "(select [?p ?r1] (?p :a/t ?r1) (?p :a/n (option ?r0)))",
+        "(select [?p ?t] (?p :a/t ?t) (?p :a/b (option ?b)))",
+        "(select [?p ?b] (?p :a/t ?b) (?p :a/n (option ?n)) (?p :a/b (option ?t)))",
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
         rows.sort();
         if said.iter().any(|said| said.refusal.is_some())
-            || rows != [r#"(z:1 :a/t "one")"#, r#"(z:2 :a/t "two")"#]
+            || rows != [r#"[z:1 "one"]"#, r#"[z:2 "two"]"#]
         {
             wrong.push(format!("{select}: {rows:?} {said:?}"));
         }
@@ -90,13 +90,13 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
     // has it, as before; and a first read of a natural beside a boolean
     // that may be missing reports the natural, not the boolean.
     let (rows, _) = notebook
-        .submit("(select (?p :a/t ?t) (?p :a/n ?n))")
+        .submit("(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n ?n))")
         .await?;
-    assert_eq!(rows, [r#"(z:1 :a/t "one")"#]);
+    assert_eq!(rows, [r#"{:p z:1 :t "one"}"#]);
     let (rows, _) = notebook
-        .submit("(select (?p :a/n ?b) (?p :a/b (option ?n)))")
+        .submit("(select {:p ?p :b ?b} (?p :a/n ?b) (?p :a/b (option ?n)))")
         .await?;
-    assert_eq!(rows, ["(z:1 :a/n 3)"]);
+    assert_eq!(rows, ["{:p z:1 :b 3}"]);
     Ok(())
 }
 
@@ -109,20 +109,20 @@ async fn it_reports_the_first_read_whatever_the_claims_call_their_attributes() -
     let mut notebook = notebook().await?;
     for (select, expected) in [
         (
-            "(select (?p :c/t ?t) (?p :c/n (option ?n)))",
-            vec![r#"(y:1 :c/t "one")"#, r#"(y:2 :c/t "two")"#],
+            "(select {:p ?p :t ?t} (?p :c/t ?t) (?p :c/n (option ?n)))",
+            vec![r#"{:p y:1 :t "one"}"#, r#"{:p y:2 :t "two"}"#],
         ),
         (
-            "(select (?p :c/n ?n) (?p :c/t (option ?t)))",
-            vec!["(y:1 :c/n 3)"],
+            "(select {:p ?p :n ?n} (?p :c/n ?n) (?p :c/t (option ?t)))",
+            vec!["{:p y:1 :n 3}"],
         ),
         (
-            "(select (?p :c/title ?t) (?p :c/n (option ?x)))",
-            vec![r#"(y:1 :c/title "first")"#, r#"(y:2 :c/title "second")"#],
+            "(select {:p ?p :t ?t} (?p :c/title ?t) (?p :c/n (option ?x)))",
+            vec![r#"{:p y:1 :t "first"}"#, r#"{:p y:2 :t "second"}"#],
         ),
         (
-            "(select (?p :e/t ?x) (?p :d/t (option ?y)))",
-            vec!["(w:1 :e/t 4)", "(w:2 :e/t 5)"],
+            "(select {:p ?p :x ?x} (?p :e/t ?x) (?p :d/t (option ?y)))",
+            vec!["{:p w:1 :x 4}", "{:p w:2 :x 5}"],
         ),
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
@@ -142,30 +142,30 @@ async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -
     let mut notebook = notebook().await?;
     for (select, expected) in [
         (
-            r#"(select (?p :a/t ?t) (?p :a/n (option ?n)) (?t > "one"))"#,
-            vec![r#"(z:2 :a/t "two")"#],
+            r#"(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?n)) (?t > "one"))"#,
+            vec![r#"{:p z:2 :t "two"}"#],
         ),
         (
-            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (unless (?p :a/n 3)))",
-            vec![r#"(z:2 :a/t "two")"#],
+            "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?n)) (unless (?p :a/n 3)))",
+            vec![r#"{:p z:2 :t "two"}"#],
         ),
         (
-            r#"(select (?p :a/t ?t) (?p :a/n (option ?n)) (unless (?p :a/s "two")))"#,
-            vec![r#"(z:1 :a/t "one")"#],
+            r#"(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?n)) (unless (?p :a/s "two")))"#,
+            vec![r#"{:p z:1 :t "one"}"#],
         ),
         (
-            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (?q :a/s ?t))",
-            vec![r#"(z:1 :a/t "one")"#, r#"(z:2 :a/t "two")"#],
+            "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?n)) (?q :a/s ?t))",
+            vec![r#"{:p z:1 :t "one"}"#, r#"{:p z:2 :t "two"}"#],
         ),
         (
             // `?t` is bound by the required read, so the optional read
             // of it holds only where its fact is there and equal: z:2.
-            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (?p :b/t (option ?t)))",
-            vec![r#"(z:2 :a/t "two")"#],
+            "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?n)) (?p :b/t (option ?t)))",
+            vec![r#"{:p z:2 :t "two"}"#],
         ),
         (
-            "(select (?p :a/m* ?m) (?p :a/n (option ?n)))",
-            vec![r#"(z:1 :a/m* "m1")"#],
+            "(select {:p ?p :m ?m} (?p :a/m* ?m) (?p :a/n (option ?n)))",
+            vec![r#"{:p z:1 :m "m1"}"#],
         ),
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
@@ -187,20 +187,20 @@ async fn it_reports_a_first_read_that_may_be_missing() -> Result<()> {
     let mut notebook = notebook().await?;
     for (select, expected) in [
         (
-            "(select (?p :a/n (option ?n)) (?p :a/t ?t))",
-            vec!["(z:1 :a/n 3)", "(z:2)"],
+            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) (?p :a/t ?t))",
+            vec!["{:p z:1 :n 3}", "{:p z:2}"],
         ),
         (
-            "(select (?p :a/n (option ?n) :a/b (option ?b)) (?p :a/t ?t))",
-            vec!["(z:1 :a/n 3)", "(z:2)"],
+            "(select {:p ?p :n (option ?n) :b (option ?b)} (?p :a/n (option ?n) :a/b (option ?b)) (?p :a/t ?t))",
+            vec!["{:p z:1 :n 3}", "{:p z:2}"],
         ),
         (
-            r#"(select (?p :a/n (option ?n)) (?p :a/t "two"))"#,
-            vec!["(z:2)"],
+            r#"(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) (?p :a/t "two"))"#,
+            vec!["{:p z:2}"],
         ),
         (
-            "(select (?p :a/n (option ?n)) (?p :a/t ?t) (unless (?p :a/n 3)))",
-            vec!["(z:2)"],
+            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) (?p :a/t ?t) (unless (?p :a/n 3)))",
+            vec!["{:p z:2}"],
         ),
         ("(select (z:2 :a/n (option ?n)))", vec!["(z:2)"]),
     ] {
@@ -226,11 +226,20 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
     for (select, subject) in [
         ("(select (?p :a/n (option ?n)))", "?p"),
         ("(select (?p :a/n (option ?n) :a/b (option ?b)))", "?p"),
-        ("(select (?p :a/n (option ?n)) (?p :a/b (option ?b)))", "?p"),
-        ("(select (?p :a/n (option ?n)) (?q :a/t ?t))", "?p"),
-        ("(select (?q :a/t ?t) (?p :a/n (option ?n)))", "?p"),
         (
-            "(select (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
+            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) (?p :a/b (option ?b)))",
+            "?p",
+        ),
+        (
+            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) (?q :a/t ?t))",
+            "?p",
+        ),
+        (
+            "(select {:q ?q :t ?t} (?q :a/t ?t) (?p :a/n (option ?n)))",
+            "?p",
+        ),
+        (
+            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
             "?p",
         ),
     ] {
@@ -274,10 +283,10 @@ async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number(
     notebook.branch.refresh(&notebook.operator).await?;
 
     for select in [
-        "(select (?q :a/n8 (option ?y)) (?q :a/n ?y))",
-        "(select (?q :a/n ?y) (?q :a/n8 (option ?y)))",
-        "(select (?q :a/n (option ?y)) (?q :a/n8 ?y))",
-        "(select (?q :a/n8 ?y) (?q :a/n (option ?y)))",
+        "(select [?q ?y] (?q :a/n8 (option ?y)) (?q :a/n ?y))",
+        "(select [?q ?y] (?q :a/n ?y) (?q :a/n8 (option ?y)))",
+        "(select [?q ?y] (?q :a/n (option ?y)) (?q :a/n8 ?y))",
+        "(select [?q ?y] (?q :a/n8 ?y) (?q :a/n (option ?y)))",
     ] {
         let (rows, said) = notebook.submit(select).await?;
         assert!(
@@ -286,7 +295,7 @@ async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number(
         );
         let subjects: BTreeSet<&str> = rows
             .iter()
-            .filter_map(|row| row.trim_matches(['(', ')']).split(' ').next())
+            .filter_map(|row| row.trim_matches(['(', ')', '[', ']']).split(' ').next())
             .collect();
         assert_eq!(
             subjects,

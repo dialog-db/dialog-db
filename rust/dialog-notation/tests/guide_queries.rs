@@ -55,6 +55,8 @@ const OAT_MILK: &str = r#"(item:1 :grocery/name "Oat milk, 1 L")"#;
 const EGGS: &str = r#"(item:2 :grocery/name "Eggs")"#;
 const BREAD: &str = r#"(item:3 :grocery/name "Bread")"#;
 const FLOUR: &str = r#"(item:4 :grocery/name "Flour")"#;
+const BREAD_LINE: &str = r#"{:item item:3 :name "Bread"}"#;
+const FLOUR_LINE: &str = r#"{:item item:4 :name "Flour"}"#;
 
 /// The rows a document answers, sorted. A document of the chapter is never
 /// warned of.
@@ -88,18 +90,63 @@ async fn it_joins_two_patterns_on_the_blank_they_share() -> Result<()> {
         run(&mut notebook, "(select (?item :grocery/name ?name))").await?,
         [OAT_MILK, EGGS, BREAD, FLOUR]
     );
-    let bakery = "(select (?item :grocery/name ?name)
+    assert_eq!(
+        run(&mut notebook, r#"(select (_ :grocery/tag* "baking"))"#).await?,
+        [r#"(item:2 :grocery/tag* "baking")"#]
+    );
+    let bakery = "(select {:item ?item :name ?name}
+  (?item :grocery/name ?name)
   (?item :grocery/shop shop:bakery))";
-    assert_eq!(run(&mut notebook, bakery).await?, [BREAD, FLOUR]);
-    let followed = r#"(select (?item :grocery/name ?name :grocery/shop ?shop)
-  (?shop :shop/name "Bakery"))"#;
+    assert_eq!(run(&mut notebook, bakery).await?, [BREAD_LINE, FLOUR_LINE]);
+    let followed = "(select [?name ?where]
+  (?item :grocery/name ?name :grocery/shop ?shop)
+  (?shop :shop/name ?where))";
     assert_eq!(
         run(&mut notebook, followed).await?,
         [
-            r#"(item:3 :grocery/name "Bread" :grocery/shop shop:bakery)"#,
-            r#"(item:4 :grocery/name "Flour" :grocery/shop shop:bakery)"#,
+            r#"["Bread" "Bakery"]"#,
+            r#"["Eggs" "Market"]"#,
+            r#"["Flour" "Bakery"]"#,
+            r#"["Oat milk, 1 L" "Market"]"#,
         ]
     );
+    Ok(())
+}
+
+/// What an answer is: values written out stand in it, equal answers are one,
+/// and it gathers for each combination of its other blanks.
+#[dialog_common::test]
+async fn it_fills_in_what_a_question_says_an_answer_is() -> Result<()> {
+    let mut notebook = list().await?;
+    for (select, answers) in [
+        (
+            "(select {:list :bakery :name ?name}
+  (?item :grocery/name ?name :grocery/shop shop:bakery))",
+            vec![
+                r#"{:list :bakery :name "Bread"}"#,
+                r#"{:list :bakery :name "Flour"}"#,
+            ],
+        ),
+        (
+            "(select [?shop] (_ :grocery/shop ?shop))",
+            vec!["[shop:bakery]", "[shop:market]"],
+        ),
+        (
+            "(select {:shop ?shop :name ?where :items (count ?item)}
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop))",
+            vec![
+                r#"{:shop shop:bakery :name "Bakery" :items 2}"#,
+                r#"{:shop shop:market :name "Market" :items 2}"#,
+            ],
+        ),
+        (
+            "(select {:items (count ?item)} (?item :grocery/name _))",
+            vec!["{:items 4}"],
+        ),
+    ] {
+        assert_eq!(run(&mut notebook, select).await?, answers, "{select}");
+    }
     Ok(())
 }
 
@@ -151,9 +198,13 @@ async fn it_says_what_a_missing_value_means() -> Result<()> {
         .await?,
         [done[0], done[1], BREAD, FLOUR]
     );
-    let not_done = "(select (?item :grocery/name ?name)
+    let not_done = "(select {:item ?item :name ?name}
+  (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))";
-    assert_eq!(run(&mut notebook, not_done).await?, [BREAD, FLOUR]);
+    assert_eq!(
+        run(&mut notebook, not_done).await?,
+        [BREAD_LINE, FLOUR_LINE]
+    );
     Ok(())
 }
 

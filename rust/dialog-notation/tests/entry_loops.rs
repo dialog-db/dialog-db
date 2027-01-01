@@ -9,6 +9,10 @@ use dialog_notation::Step;
 use dialog_repository::Download;
 use std::collections::BTreeSet;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -550,7 +554,7 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
     let every = "(?r :k/s* {?i ?x} :in ?l)";
     let mut alone = Vec::new();
     for read in [kept, session, every] {
-        let (rows, _) = notebook.submit(&format!("(select {read})")).await?;
+        let (rows, _) = notebook.submit(&asking(read)).await?;
         alone.push(rows.len());
     }
     assert_eq!(
@@ -581,7 +585,7 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
         notebook
             .submit(&format!("(rule (deduce {deduce}) {one} {other})"))
             .await?;
-        let (found, _) = notebook.submit(&format!("(select {deduce})")).await?;
+        let (found, _) = notebook.submit(&asking(&deduce)).await?;
         assert_eq!(found.len(), rows, "{one} {other}: {found:?}");
     }
     Ok(())

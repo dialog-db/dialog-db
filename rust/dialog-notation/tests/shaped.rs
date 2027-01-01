@@ -191,17 +191,14 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
             let each = format!("(rule (deduce (?x :k/each* ?v)) {reads})");
             let instead = format!("(?x :k/on true) (?x :k/each* ?each) (?n = ({word} ?each))");
             for (rules, select) in [
-                (
-                    each.clone(),
-                    format!("(select (?x :k/each* ({word} ?n)) (?x :k/on true))"),
-                ),
+                (each.clone(), format!("(select [?x ?n] {instead})")),
                 (
                     format!("{each} (rule (deduce (?x :k/held* ?n)) {instead})"),
                     "(select (?x :k/held* ?n))".into(),
                 ),
                 (
                     gathers.clone(),
-                    "(select (?x :k/size {:n ?n}) (?x :k/on true))".into(),
+                    "(select {:x ?x :n ?n} (?x :k/size {:n ?n}) (?x :k/on true))".into(),
                 ),
                 (
                     format!(
@@ -226,9 +223,9 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
                 notebook.submit(&format!("{HELD} {rules}")).await?;
                 notebook.submit(FACTS).await?;
                 let (rows, _) = notebook.submit(&select).await?;
-                let of = |subject: &str| rows.iter().find(|row| row.starts_with(subject));
+                let of = |subject: &str| rows.iter().find(|row| row.contains(subject));
                 assert_eq!(rows.len(), 2, "{rules} {select}: {rows:?}");
-                let (Some(two), Some(none)) = (of("(x:1 "), of("(x:3 ")) else {
+                let (Some(two), Some(none)) = (of("x:1"), of("x:3")) else {
                     panic!("{rules} {select}: {rows:?}");
                 };
                 let (found, empty) = match word {

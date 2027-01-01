@@ -10,6 +10,10 @@ use anyhow::{Result, anyhow};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::{as_facts, asking};
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -101,7 +105,7 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                         vec![format!("(t:1 :c/one {constant})")],
                     ),
                     (
-                        format!("(select {read} {tie})"),
+                        asking(&format!("{read} {tie}")),
                         vec![format!("(t:1 :c/any {constant})")],
                     ),
                 ] {
@@ -111,6 +115,7 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                         .map_err(|error| error.context(asked.clone()))?
                         .0;
                     said.sort();
+                    let said = as_facts(said);
                     assert_eq!(said, answers, "{typed} {tie} {turned}: {asked}");
                 }
             }
@@ -148,7 +153,7 @@ async fn it_chooses_by_the_type_and_then_compares() -> Result<()> {
 
     for (kind, value) in values {
         let body = format!("(?t :c/any ({kind} ?v)) (?v = {value})");
-        let found = main.submit(&format!("(select {body})")).await?.0;
+        let found = as_facts(main.submit(&asking(&body)).await?.0);
         assert_eq!(found, [format!("(t:1 :c/any {value})")], "{body}");
     }
     let mut written = 0;
@@ -177,7 +182,7 @@ fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
         for text in [
             format!("(rule (deduce (?t :out/v* ?v)) {body})"),
             format!("(rule (deduce (?t :k/v {{:v ?v}})) {body})"),
-            format!("(select {body})"),
+            asking(body),
         ] {
             let refused = refusal(&text)?;
             assert!(refused.is_none(), "{text}: {refused:?}");
@@ -203,8 +208,8 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
         for form in [
             "(rule (deduce (?t :out/v* ?v)) ONE OTHER)",
             "(rule (deduce (?t :k/v {:v ?v})) ONE OTHER)",
-            "(select (?t :c/one ?v) ONE OTHER)",
-            "(select (?t :c/one _) ONE OTHER)",
+            "(select [?t ?v] (?t :c/one ?v) ONE OTHER)",
+            "(select [?t] (?t :c/one _) ONE OTHER)",
             "(rule (?t :c/one ?v) @name :app/e ONE OTHER (assert (?t :c/one ?v)))",
         ] {
             let mut said = Vec::new();
@@ -269,7 +274,7 @@ async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Resul
         for form in ["(?t :c/any VALUE)", "(?t :c/any ?v) (?v = VALUE)"] {
             let mut selected = 0;
             for value in [ours, theirs] {
-                let asked = format!("(select {})", form.replace("VALUE", value));
+                let asked = asking(&form.replace("VALUE", value));
                 selected += main.submit(&asked).await?.0.len();
             }
             assert_eq!(selected, found, "{form}: {ours} beside {theirs}");
