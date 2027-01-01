@@ -18,15 +18,15 @@
 use dialog_corpus::{Entity, Value};
 
 use crate::phase::primitive::{Definition, Premise};
-use crate::supplied::stored::{stored_form, tidy};
+use crate::supplied::stored::{form_read, tidy};
 use crate::supplied::ungathered::compiled;
 use crate::syntax::Syntax;
 
-/// The rule stored as `body` under `rule` as the form a page compiles, and the
-/// relations it reads. `None` where its value is no record or list written out,
-/// which no page draws in parts.
+/// The rule that `body` was read as, stored under `rule`, as the form a page
+/// compiles, and the relations it reads. `None` where its value is no record or
+/// list written out, which no page draws in parts.
 pub(crate) fn form_of(rule: &Entity, body: &Value) -> Option<(Syntax, Vec<String>)> {
-    let form = stored_form(rule, body).ok()?;
+    let form = form_read(rule, body).ok()?;
     let form = compiled(&form).unwrap_or(form);
     let shown = tidy(Definition::read(&form).ok()?);
     let [concluded] = shown.assert.as_slice() else {
@@ -52,15 +52,14 @@ pub(crate) use from_branch::{drawn, known};
 
 mod from_branch {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
 
     use dialog_corpus::{Entity, Relation, Selector, Standing, Value};
-    use dialog_query::DeductiveRule;
-    use dialog_query::rule::statement::{derives_attr, derives_entities, on_entity, source_attr};
+    use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
     use dialog_query::stream::TryStreamExt as _;
     use dialog_repository::{Branch, Entry, RuleError};
     use futures_util::future::{try_join, try_join_all};
 
-    use super::form_of;
     use crate::analyze::{read_attributes, read_values};
     use crate::live::Reader;
     use crate::phase::claim::{Claim, Type};
@@ -109,7 +108,7 @@ mod from_branch {
         rule: Entity,
         /// The form it is compiled by, and the relations that reads. Refused
         /// where a read answers nothing by the rule.
-        form: Result<(Syntax, Vec<String>), Undrawn>,
+        form: Result<Arc<(Syntax, Vec<String>)>, Undrawn>,
     }
 
     /// Why a view is not drawn.
@@ -140,10 +139,9 @@ mod from_branch {
     /// The rule stored under `entity`, one of `bodies`, which `entity` is a
     /// hash of. What it concludes is for the caller to ask: the branch finds a
     /// rule by what is written beside it, which a peer may write.
-    fn body<'b>(entity: &Entity, bodies: &'b [Read]) -> Option<(DeductiveRule, &'b Value)> {
-        bodies
-            .iter()
-            .find_map(|body| Some((kept::stored(entity, &body.is)?, &body.is)))
+    fn body(entity: &Entity, bodies: &[Read]) -> Option<kept::Stored> {
+        let mut bodies = bodies.iter();
+        bodies.find_map(|body| kept::stored(entity, &body.is))
     }
 
     /// The rules that a read of each of `relations` runs without, though the
@@ -213,7 +211,8 @@ mod from_branch {
                 return;
             };
             match &view.form {
-                Ok((form, reads)) => {
+                Ok(read) => {
+                    let (form, reads) = &**read;
                     let reads = reads.iter().map(String::as_str);
                     let open = reads.filter(|read| found.contains_key(*read));
                     self.left = Some((form, open.collect()));
@@ -270,7 +269,7 @@ mod from_branch {
         /// The relations each view reads.
         fn reads(&self) -> impl Iterator<Item = &Vec<String>> {
             let forms = self.views.iter().filter_map(|view| view.form.as_ref().ok());
-            forms.map(|(_, reads)| reads)
+            forms.map(|read| &read.1)
         }
 
         /// Draw no view that a read is not answered by: one whose rule is of
@@ -393,7 +392,9 @@ mod from_branch {
             }));
         }
         let mut with = analyzer.clone();
-        let said = keep(&found, &mut with)
+        let said = keep(&found, &mut with);
+        kept::read_over();
+        let said = said
             .into_iter()
             .filter_map(|(relation, message)| {
                 let at = *asked.get(&relation)?;
@@ -591,10 +592,10 @@ mod from_branch {
             standing.push(rule.clone());
             let form = match body(&rule, &bodies) {
                 None => Err(aside(&RuleError::Forged)),
-                Some((body, _)) if !derives_entities(&body).contains(&on) => {
+                Some(stored) if !stored.concludes.contains(&on) => {
                     Err(aside(&"it concludes another relation"))
                 }
-                Some((_, stored)) => match form_of(&rule, stored) {
+                Some(stored) => match stored.form {
                     Some(form) => Ok(form),
                     None => continue,
                 },

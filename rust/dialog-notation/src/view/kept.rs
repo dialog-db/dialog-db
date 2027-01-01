@@ -14,18 +14,21 @@
 //! asked says nothing of what a form compiles to. What a page's policy takes of
 //! its markup is no part of that, and is asked each time.
 //!
-//! The rule stored beside a view is read from its definition as often, so that
-//! rule is kept too, found by that value and by the entity it is stored under.
+//! The rule stored beside a view is read from its definition as often, and
+//! turned back into a form, so what that comes to is kept too, found by that
+//! value and by the entity it is stored under.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Debug, Write};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dialog_corpus::{Entity, Value};
 use dialog_query::DeductiveRule;
+use dialog_query::rule::statement::derives_entities;
 
 use crate::phase::compile::Shapes;
 use crate::view::shape::{Shaped, shapes_reached};
+use crate::view::synced::form_of;
 use crate::{Error, Step, Syntax};
 
 /// The most entries kept of each kind: twice as many as one document reads
@@ -42,23 +45,71 @@ const RULES_HELD: usize = 2 << 20;
 
 static FORMS: Mutex<Kept<Entry>> = Mutex::new(Kept::new(FORMS_HELD));
 
-static RULES: Mutex<Kept<(Value, DeductiveRule)>> = Mutex::new(Kept::new(RULES_HELD));
+static RULES: Mutex<Kept<(Value, Stored)>> = Mutex::new(Kept::new(RULES_HELD));
 
-/// The rule that `body` stores under `entity`: `None` where it holds none, or
+/// The most rules held that a check has read and not compiled the forms of,
+/// and the most their definitions may weigh.
+const READ: usize = 256;
+const READ_HELD: usize = 1 << 20;
+
+/// The rules a check has read whose forms it has yet to compile: what each
+/// form comes to is the rule it was read from, and to make that again takes as
+/// long as to read it. None is left once the check is over ([`read_over`]).
+static UNUSED: Mutex<Kept<(Entity, DeductiveRule)>> = Mutex::new(Kept::new(READ_HELD));
+
+/// The rule stored under `entity`, where this check read it and its form was
+/// not compiled since.
+pub(crate) fn take_read(entity: &Entity) -> Option<DeductiveRule> {
+    open(&UNUSED)
+        .take(|(held, _)| held == entity)
+        .map(|(_, rule)| rule)
+}
+
+/// Let go of the rules read for forms that were not compiled.
+pub(crate) fn read_over() {
+    let mut unused = open(&UNUSED);
+    unused.entries.clear();
+    unused.weight = 0;
+}
+
+/// What a check asks of a rule that was read from its definition. The rule
+/// itself is not among it: compiled it weighs six to ten times this, and no
+/// view is drawn by it.
+#[derive(Clone, Debug)]
+pub(crate) struct Stored {
+    rule: Entity,
+    /// The relations it concludes, as [`derives_entities`] names them.
+    pub(crate) concludes: BTreeSet<Entity>,
+    /// The form a page compiles it by, and the relations that reads, as
+    /// [`form_of`] gives them.
+    pub(crate) form: Option<Arc<(Syntax, Vec<String>)>>,
+}
+
+/// What `body` stores under `entity`: `None` where it holds no rule, or
 /// another.
-pub(crate) fn stored(entity: &Entity, body: &Value) -> Option<DeductiveRule> {
-    let same = |(held, rule): &(Value, DeductiveRule)| held == body && rule.stored_as(entity);
-    if let Some((_, rule)) = open(&RULES).find(same) {
-        return Some(rule.clone());
+pub(crate) fn stored(entity: &Entity, body: &Value) -> Option<Stored> {
+    let same = |(held, stored): &(Value, Stored)| stored.rule == *entity && held == body;
+    if let Some((_, stored)) = open(&RULES).find(same) {
+        return Some(stored.clone());
     }
     let rule = DeductiveRule::restore(body).ok()?;
     if !rule.stored_as(entity) {
         return None;
     }
-    let entry = (body.clone(), rule.clone());
+    let stored = Stored {
+        rule: entity.clone(),
+        concludes: derives_entities(&rule),
+        form: form_of(entity, body).map(Arc::new),
+    };
+    let entry = (body.clone(), stored.clone());
     let weight = weight(&entry);
     open(&RULES).keep(entry, weight);
-    Some(rule)
+    let mut unused = open(&UNUSED);
+    if unused.entries.len() < READ {
+        unused.keep((entity.clone(), rule), weight);
+    }
+    drop(unused);
+    Some(stored)
 }
 
 /// Whether `body` was read as the rule stored under `entity`, which is still
@@ -66,7 +117,7 @@ pub(crate) fn stored(entity: &Entity, body: &Value) -> Option<DeductiveRule> {
 /// compiled, and what its form comes to need not be read a second time.
 pub(crate) fn was_read(entity: &Entity, body: &Value) -> bool {
     open(&RULES)
-        .find(|(held, rule)| held == body && rule.stored_as(entity))
+        .find(|(held, stored)| stored.rule == *entity && held == body)
         .is_some()
 }
 
@@ -178,6 +229,14 @@ impl<T> Kept<T> {
             weight: 0,
             room,
         }
+    }
+
+    /// The entry that `is` says is looked for, kept no more.
+    fn take(&mut self, is: impl Fn(&T) -> bool) -> Option<T> {
+        let at = self.entries.iter().position(|(entry, _)| is(entry))?;
+        let (entry, weight) = self.entries.remove(at)?;
+        self.weight -= weight;
+        Some(entry)
     }
 
     /// The entry that `is` says is looked for.
@@ -408,7 +467,7 @@ mod tests {
         let body = card.stored();
         let none = Value::String("no rule".into());
         for _ in 0..2 {
-            let found = stored(&card.this(), &body).map(|rule| rule.this());
+            let found = stored(&card.this(), &body).map(|stored| stored.rule);
             assert_eq!(found, Some(card.this()));
             // The same definition beside another entity are no rule of its.
             assert!(stored(&list.this(), &body).is_none());
