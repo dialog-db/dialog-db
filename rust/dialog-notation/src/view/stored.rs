@@ -79,25 +79,35 @@ pub(crate) struct Counted {
     pub(crate) within: Vec<Value>,
     /// What each entry of the value gives, in their order.
     pub(crate) gives: Vec<Syntax>,
+}
+
+/// The names given in a rule that [`gathers`] is asked for more than once.
+#[derive(Default)]
+pub(crate) struct Given {
     /// The names no variable made for the rule has.
     pub(crate) taken: BTreeSet<String>,
+    /// How many were made in its own conditions.
+    made: usize,
 }
 
 /// What `shaped` gathers, a record whose entries are gathers alone.
-pub(crate) fn gathers(shaped: &Shaped) -> Result<Counted, Error> {
+pub(crate) fn gathers(shaped: &Shaped, given: &mut Given) -> Result<Counted, Error> {
     let mut split = Split::of(shaped)?;
+    split.taken.append(&mut given.taken);
     let part = &shaped.parts[0];
     let mut body = Body::of(0, part.premises.clone());
+    body.made = given.made;
     shape::settled(&mut body.premises, &split.whole, &split.told);
     let gives = match split.value(&part.row, &mut body)? {
         Syntax::Map(entries) => entries.into_iter().map(|(_, gives)| gives).collect(),
         one => vec![one],
     };
+    given.taken = split.taken;
+    given.made = body.made;
     Ok(Counted {
         when: body.premises,
         within: body.gathers,
         gives,
-        taken: split.taken,
     })
 }
 
