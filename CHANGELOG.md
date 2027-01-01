@@ -1027,6 +1027,11 @@ What this changes for you:
 - The `=` stays where it says something else: beside a type written on the
   variable, `(symbol ?s)`, and where the variable is a part of a form after a
   backtick. It also stays for a symbol that spells a variable, `'?x`.
+- This is done by the notation. A rule built in Rust or read from JSON with a
+  text tied by `=`, or with two variables tied to each other, is still another
+  rule than the one with the text in place or with one variable. A `deduce`
+  stored both ways answers the same. An `induce` stored both ways runs once for
+  each.
 
 Why: a rule is one rule however it is written, so that two people who write it
 in different ways store one.
