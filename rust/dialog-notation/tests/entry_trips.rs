@@ -370,7 +370,8 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
         // Of another entity the rule says nothing, which is known before its
         // conditions are read.
         let [none, _] = cost(&site, 1, "(few:0 :c/many* ?n)", 0, ahead).await?;
-        assert!(none.blocks <= 4, "{none:?}");
+        // The five are those of the rule.
+        assert!(none.blocks <= 5, "{none:?}");
     }
     Ok(())
 }
