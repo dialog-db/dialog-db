@@ -819,8 +819,8 @@ async fn it_keeps_a_made_value_that_says_something_else_in_its_place() -> Result
             "(rule (deduce (?t :out/v true)) (?t :c/card {:name \"a\"}))",
         ),
         (
-            "(rule (deduce (?t :out/v (count ?w))) (?t :c/b ?b) (?w = [?b 1]))",
-            "(rule (deduce (?t :out/v (count ?b))) (?t :c/b ?b))",
+            "(rule (deduce (?t :out/v (count ?w))) (?t :c/b _) (?t :c/b ?b) (?w = [?b 1]))",
+            "(rule (deduce (?t :out/v (count ?b))) (?t :c/b _) (?t :c/b ?b))",
         ),
         (
             "(rule (?t :c/go! ?o) (?w = [?o 1]) (retract (?t :c/other ?w)))",
