@@ -51,6 +51,11 @@ pub const FOLDED: &str = dialog_query::notation::FOLDED;
 /// never one of its rows.
 const HEAD_FOLDED: &str = dialog_query::notation::HEAD_FOLDED;
 
+/// What stands for the domain of a select's head while it is named by what it
+/// gathers ([`named`]): of the family, as each such domain is
+/// ([`is_head_folded`]), since a rule is compiled by what it concludes.
+const HELD_OUT: &str = "dialog.n.h.held";
+
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
 pub(crate) fn is_folded(relation: &str) -> bool {
@@ -105,17 +110,17 @@ pub(crate) struct Lifted {
 /// The name is a hash of the claims and of the definition of each rule, with
 /// the domain held out. The definition tells apart whatever answers
 /// differently, `1` and `1.0` among them (#1145): two selects that answer
-/// differently gather into two relations. A rule that does not compile has none
-/// and
-/// the select is refused where it is compiled, so the name only has to
-/// follow no order.
+/// differently gather into two relations. A list is its shape too, which one
+/// relation has one of, so its rule is told by how it is written as well. A
+/// rule that does not compile is told by how it is written too: the select is
+/// refused where it is compiled, and shares its name with no other.
 pub(crate) fn named(
     domain: &str,
     claims: Vec<Syntax>,
     laid: &mut [Syntax],
     select: Option<&mut Syntax>,
 ) -> Result<Vec<Syntax>, Error> {
-    let held_out = |tree: &Syntax| redomained(tree.clone(), domain, HEAD_FOLDED);
+    let held_out = |tree: &Syntax| redomained(tree.clone(), domain, HELD_OUT);
     // A claim reads its relation by its short name as well.
     let claimed = |claim: &Syntax, named: &str| {
         let full = redomained(claim.clone(), domain, named);
@@ -123,8 +128,13 @@ pub(crate) fn named(
     };
     let mut bodies = Vec::new();
     for rule in laid.iter() {
-        let steps = super::compile::compiled_with(&held_out(rule), &Default::default());
-        for step in steps.into_iter().flatten() {
+        let rule = held_out(rule);
+        let written = || rule.to_string().into_bytes();
+        let Ok(steps) = super::compile::compiled_with(&rule, &Default::default()) else {
+            bodies.push(written());
+            continue;
+        };
+        for step in steps {
             match step {
                 crate::Step::Deduce(rule) => {
                     bodies.push(rule.stored().reference().as_bytes().to_vec());
@@ -132,6 +142,7 @@ pub(crate) fn named(
                 crate::Step::Shaped(shaped) => {
                     let stored = shaped.stored.iter();
                     bodies.extend(stored.map(|rule| rule.stored().reference().as_bytes().to_vec()));
+                    bodies.push(written());
                 }
                 _ => {}
             }
@@ -140,7 +151,7 @@ pub(crate) fn named(
     bodies.sort();
     let said = claims
         .iter()
-        .map(|claim| claimed(claim, HEAD_FOLDED).to_string());
+        .map(|claim| claimed(claim, HELD_OUT).to_string());
     let framed = data::tuple(
         std::iter::once("select".to_string())
             .chain(said)

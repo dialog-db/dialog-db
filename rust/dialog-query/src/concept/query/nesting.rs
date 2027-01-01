@@ -312,6 +312,8 @@ pub(crate) struct Descent<'a> {
     partly: bool,
     /// See [`repeating`](Self::repeating).
     repeated: u8,
+    /// See [`read_ahead`](Self::read_ahead).
+    ahead: bool,
     /// See [`allowed`](Self::allowed).
     allowance: Option<Arc<Allowance>>,
 }
@@ -424,6 +426,21 @@ impl<'a> Descent<'a> {
     /// proportional to its length.
     pub(crate) fn may_repeat(&self) -> bool {
         self.repeated < REPEATED
+    }
+
+    /// This descent, for what is read below a plan that was chosen while its
+    /// reads were begun, derived ones too.
+    pub(crate) fn read_ahead(self) -> Self {
+        Descent {
+            ahead: true,
+            ..self
+        }
+    }
+
+    /// Whether no read above these began what rules derive before it was
+    /// chosen how to read ([`read_ahead`](Self::read_ahead)).
+    pub(crate) fn reads_ahead(&self) -> bool {
+        !self.ahead
     }
 
     /// This descent, for the reads of a rule that is read beside others: the
