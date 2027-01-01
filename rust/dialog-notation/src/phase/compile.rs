@@ -84,9 +84,11 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
         .when
         .iter()
         .map(Premise::form)
-        .chain(definition.assert.iter().map(Fact::form).filter(|head| {
-            // What only counts is a condition of its own ([`grouped`]).
-            spread::collapsed(head).is_ok_and(|head| lists(&head))
+        .chain(definition.assert.iter().filter_map(|fact| {
+            // What only counts is a condition of its own, and so is a list
+            // beside another fact ([`grouped`]).
+            let lists = spread::collapsed(&fact.form()).is_ok_and(|head| lists(&head));
+            (lists && listed(definition, fact).is_none()).then(|| fact.form())
         }))
         .find_map(|form| spread_in(&form))
     {
@@ -126,8 +128,31 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
         // A value that is no count, but holds one, says a fact no engine rule
         // concludes: what it holds stands in the place of the count here, and
         // the rule is the one that gathers.
+        let list = |fact: &Fact| listed(definition, fact);
+        let lists = sent.assert.iter().any(|fact| list(fact).is_some());
+        // The engine picks beside variables alone.
+        let picks = sent.assert.iter().any(|fact| {
+            let mut heads = Heads::default();
+            heads.apart(&fact.is);
+            list(fact).is_none() && !heads.picked.is_empty()
+        });
         for fact in &mut sent.assert {
-            if spread::Gather::node(&fact.is).is_none() {
+            if let Some(value) = list(fact) {
+                fact.is = ungathered(&value);
+                let mut shows = Vec::new();
+                fact.is.variables(&mut shows);
+                if picks && let Some(shown) = shows.pop() {
+                    fact.is = Syntax::Variable(shown);
+                }
+            } else if let Some(gather) = spread::Gather::node(&fact.is).filter(|_| lists) {
+                // A count can't stand beside a value the engine finds no
+                // variable in.
+                fact.is = match spread::Gather::of(&gather) {
+                    Some(spread::Gather::Count) => Syntax::Constant(Value::UnsignedInt(0)),
+                    _ if picks => super::set(Vec::new()),
+                    _ => super::set(vec![ungathered(&gather)]),
+                };
+            } else if spread::Gather::node(&fact.is).is_none() {
                 fact.is = ungathered(&fact.is);
             }
         }
@@ -191,7 +216,11 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     let mut groups: Vec<(BTreeSet<String>, BTreeSet<usize>)> = Vec::new();
     for fact in &mut facts {
         heads.held.clear();
-        fact.is = heads.apart(&fact.is);
+        // What a list shows beside its rows is told by what the list is of.
+        fact.is = match listed(definition, fact) {
+            Some(value) => heads.gathered(value),
+            None => heads.apart(&fact.is),
+        };
         for tree in [&fact.of, &fact.layer] {
             tree.variables(&mut heads.group);
         }
@@ -244,19 +273,29 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
             each.entry(group.clone()).or_default().extend(held);
         }
     }
-    let of_all: BTreeSet<String> = groups.iter().flat_map(|(group, _)| group.clone()).collect();
-    let (mut when, mut within) = (None, Vec::new());
+    let mut of_all: BTreeSet<String> = groups.iter().flat_map(|(group, _)| group.clone()).collect();
+    // Beside a list, what is picked by is read for that alone.
+    let lists = facts.len() > 1
+        && heads
+            .counted
+            .iter()
+            .any(|(_, held)| spread::Gather::of(held).is_none());
+    if lists {
+        of_all.extend(heads.picked.iter().cloned());
+    }
+    let (mut when, mut beside, mut within) = (None, Vec::new(), Vec::new());
     let mut gives: BTreeMap<BTreeSet<String>, BTreeMap<String, Syntax>> = BTreeMap::new();
     for (group, held) in each {
         let made = counted(group.clone(), &held)?;
         if group == of_all {
             when = Some(made.when);
         }
+        beside.extend(made.beside);
         within.extend(made.within);
         let names = held.iter().map(|at| heads.counted[*at].0.clone());
         gives.insert(group, names.zip(made.gives).collect());
     }
-    let when = match when {
+    let mut when = match when {
         Some(when) => when,
         // One that gathers what another fact names reads nothing the rule
         // doesn't read for that one.
@@ -275,17 +314,44 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     if heads.picked.iter().any(|name| !read.contains(name)) {
         return Ok(None);
     }
+    when.extend(beside);
     for (fact, (group, _)) in facts.iter_mut().zip(&groups) {
-        if let Some(gives) = gives.get(group) {
-            fact.is = crate::pattern::replaced(&fact.is, gives);
+        let Some(gives) = gives.get(group) else {
+            continue;
+        };
+        fact.is = crate::pattern::replaced(&fact.is, gives);
+        // The engine picks beside variables alone.
+        let word = fact.is.applies();
+        let picks = word.is_some_and(|word| primitive::FOLDS.contains(&word));
+        if lists && !heads.picked.is_empty() && !picks && !matches!(fact.is, Syntax::Variable(_)) {
+            let value = Syntax::Variable(syntax::tagged("listed", &when.len().to_string()));
+            when.push(engine_premise(&Premise::Constraint {
+                left: value.clone(),
+                name: "=".into(),
+                right: std::mem::replace(&mut fact.is, value),
+            })?);
         }
     }
     let made = super::defined::gathering(&when, within, &facts, given.taken)?;
     crate::view::stored::deduced(made).map(Some)
 }
 
-/// `value` with what each count and set in it is of in its place.
+/// The value of `fact`, which `definition` deduces beside another, where it
+/// lists rows: what it lists is a condition of its own, as a count is. That of
+/// a page is not, which is drawn by its shape.
+fn listed(definition: &Definition, fact: &Fact) -> Option<Syntax> {
+    let beside = definition.kind == Kind::Deduce && definition.assert.len() > 1;
+    if !beside || shape::is_view(&fact.is) {
+        return None;
+    }
+    spread::collapsed(&fact.is).ok().filter(lists)
+}
+
+/// `value` with what each count, set and list in it is of in its place.
 fn ungathered(value: &Syntax) -> Syntax {
+    if let Some((row, _)) = spread::parts(value).filter(|_| spread::Gather::of(value).is_none()) {
+        return ungathered(row);
+    }
     if let Some(Syntax::Application(_, held)) = spread::Gather::node(value) {
         return held.items[0].clone();
     }
@@ -315,17 +381,22 @@ struct Heads {
 }
 
 impl Heads {
+    /// The variable that stands in the place of `gather`.
+    fn gathered(&mut self, gather: Syntax) -> Syntax {
+        let known = self.counted.iter().position(|(_, held)| *held == gather);
+        let at = known.unwrap_or(self.counted.len());
+        if known.is_none() {
+            let name = syntax::tagged("counted", &at.to_string());
+            self.counted.push((name, gather));
+        }
+        self.held.insert(at);
+        Syntax::Variable(self.counted[at].0.clone())
+    }
+
     /// `value` with a variable in the place of each count and set.
     fn apart(&mut self, value: &Syntax) -> Syntax {
         if let Some(gather) = spread::Gather::node(value) {
-            let known = self.counted.iter().position(|(_, held)| *held == gather);
-            let at = known.unwrap_or(self.counted.len());
-            if known.is_none() {
-                let name = syntax::tagged("counted", &at.to_string());
-                self.counted.push((name, gather));
-            }
-            self.held.insert(at);
-            return Syntax::Variable(self.counted[at].0.clone());
+            return self.gathered(gather);
         }
         if value
             .applies()

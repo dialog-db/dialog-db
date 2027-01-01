@@ -75,6 +75,8 @@ pub(crate) fn rule(shaped: &Shaped, head: &Fact) -> Result<Defined<DeductiveRule
 pub(crate) struct Counted {
     /// Its premises, but for those of what it gathers.
     pub(crate) when: Vec<Syntax>,
+    /// Those that put what it gives together.
+    pub(crate) beside: Vec<Syntax>,
     /// The gathers, as a definition says them.
     pub(crate) within: Vec<Value>,
     /// What each entry of the value gives, in their order.
@@ -98,14 +100,17 @@ pub(crate) fn gathers(shaped: &Shaped, given: &mut Given) -> Result<Counted, Err
     let mut body = Body::of(0, part.premises.clone());
     body.made = given.made;
     shape::settled(&mut body.premises, &split.whole, &split.told);
+    let written = body.premises.len();
     let gives = match split.value(&part.row, &mut body)? {
         Syntax::Map(entries) => entries.into_iter().map(|(_, gives)| gives).collect(),
         one => vec![one],
     };
     given.taken = split.taken;
     given.made = body.made;
+    let beside = body.premises.split_off(written);
     Ok(Counted {
         when: body.premises,
+        beside,
         within: body.gathers,
         gives,
     })
