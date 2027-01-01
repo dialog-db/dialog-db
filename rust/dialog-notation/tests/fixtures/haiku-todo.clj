@@ -6,7 +6,7 @@
 ; ---- Standard library: what every space has ----
 
 ; How a command ended. Transient.
-(concept :command/status :the dialog.command/status :as [:done :failed])
+(concept :command/status :the dialog.command/status :as #[:done :failed])
 
 ; The path a page answers.
 (concept :route/path :the dialog.route/path :as text)
@@ -21,7 +21,7 @@
 (concept :todo/title :the app.todo/title :as text)
 
 ; Whether it is still to do.
-(concept :todo/status :the app.todo/status :as [:todo :done])
+(concept :todo/status :the app.todo/status :as #[:todo :done])
 
 ; When it is due. Not every todo has one.
 (concept :todo/due :the app.todo/due :as text)
@@ -40,7 +40,7 @@
 ; ---- Concepts ----
 
 (concept :todo/card :the app.todo/card
-  :as {:due (option text) :status [:done :todo] :tags any :title text})
+  :as {:due (option text) :status #[:done :todo] :tags any :title text})
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
 (rule (deduce (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)}))
