@@ -92,7 +92,10 @@ async fn it_reads_a_whole_record_by_its_claim() -> Result<()> {
             ("(select (?s :s/pick _))", holds),
             ("(select (s:1 :s/pick ?v))", holds),
             ("(select (?s :s/any ?v))", true),
-            ("(select (?s :s/any _) (unless (?s :s/pick _)))", !holds),
+            (
+                "(select {:s ?s} (?s :s/any _) (unless (?s :s/pick _)))",
+                !holds,
+            ),
         ] {
             let rows = rows(&mut notebook, read).await?;
             assert_eq!(rows, usize::from(found), "{written}: {read}");

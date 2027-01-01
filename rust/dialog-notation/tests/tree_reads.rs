@@ -71,7 +71,8 @@ async fn grow(notebook: &mut Notebook) -> Result<Entity> {
             .collect();
         notebook.submit(&facts.join("\n")).await?;
         let root = root(notebook)?;
-        let index = format!("(select (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
+        let index =
+            format!("(select [?v] (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
         if !rows(notebook, &index).await?.is_empty() {
             return Ok(root);
         }
@@ -93,7 +94,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 /// What each row ends in.
 fn values(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_end_matches(')').rsplit(' ').next())
+        .filter_map(|row| row.trim_end_matches([')', ']', '}']).rsplit(' ').next())
         .map(ToString::to_string)
         .collect()
 }
@@ -200,7 +201,7 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
         .await?;
     let read = rows(
         &mut notebook,
-        "(select (?l :look/open* ?n) (?n tree-node {:kind \"index\" :count ?c}))",
+        "(select {:l ?l :n ?n} (?l :look/open* ?n) (?n tree-node {:kind \"index\" :count ?c}))",
     )
     .await?;
     assert!(!read.is_empty());
@@ -209,14 +210,14 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
         let written = format!("(?n tree-span {{:at {at} :node ?c}})");
         let tied = format!("(?n tree-span {{:at ?at :node ?c}}) (?at = {at})");
         for read in [written, tied] {
-            let select = format!("(select (?l :look/open* ?n) {read})");
+            let select = format!("(select [?l ?n] (?l :look/open* ?n) {read})");
             let answered = rows(&mut notebook, &select).await?;
             assert_eq!(answered.len(), found, "{select}");
         }
     }
     let none = rows(
         &mut notebook,
-        "(select (?l :look/open* ?n) (?n tree-node {:kind \"segment\"}))",
+        "(select {:l ?l :n ?n} (?l :look/open* ?n) (?n tree-node {:kind \"segment\"}))",
     )
     .await?;
     assert_eq!(none, Vec::<String>::new());
@@ -308,7 +309,7 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
             "?key",
         ),
         (
-            "(select (?l :look/open* ?m) (?n tree-node {:kind ?k}))",
+            "(select {:l ?l :m ?m} (?l :look/open* ?m) (?n tree-node {:kind ?k}))",
             "?n",
         ),
     ] {
@@ -440,7 +441,7 @@ async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
         "(select (?n :node/count ?c))",
         "(select (?n :node/child* ?c))",
         "(select (?s :span/part* ?p))",
-        "(select (?l :look/open* ?n) (?n tree-node {:kind ?k :scale ?s}))",
+        "(select {:l ?l :n ?n} (?l :look/open* ?n) (?n tree-node {:kind ?k :scale ?s}))",
     ] {
         let expected = rows(&mut author, select).await?;
         assert!(!expected.is_empty(), "{select}");

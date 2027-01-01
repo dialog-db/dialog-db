@@ -10,6 +10,10 @@ use anyhow::Result;
 use dialog_notation::Error;
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -155,7 +159,7 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
         for body in orders(&premises) {
             // A select begins with a fact.
             let first = if !body.starts_with("(?p") { n } else { "" };
-            let read = format!("(select {first} {body} (?r = {made}))");
+            let read = asking(&format!("{first} {body} (?r = {made})"));
             let (rows, refusal) = submitted(&mut notebook, &read).await?;
             if refusal.is_some() || rows.len() != 1 {
                 wrong.push(format!("select {body}: {refusal:?} {rows:?}"));
@@ -342,7 +346,7 @@ async fn it_makes_nothing_past_the_integers() -> Result<()> {
         ("({:of ?n :times -1} math-product ?r)", vec!["x:1", "x:2"]),
         ("({:of ?n :subtract -1} math-difference ?r)", vec!["x:1"]),
     ] {
-        let read = format!("(select (?p :a/n ?n) {formula})");
+        let read = format!("(select [?p ?n] (?p :a/n ?n) {formula})");
         let (rows, refusal) = submitted(&mut notebook, &read).await?;
         assert!(refusal.is_none(), "{read}: {refusal:?}");
         assert_eq!(rows.len(), held.len(), "{read}: {rows:?}");

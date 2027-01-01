@@ -13,6 +13,10 @@ use dialog_notation::live::{Live, Standing};
 use dialog_notation::{Analyzer, Step};
 use dialog_repository::Download;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -156,7 +160,7 @@ const CASES: &[Case] = &[
 /// an effect that reads several names a command.
 fn forms(read: &str, at: usize) -> (String, Vec<String>) {
     let mut text = String::new();
-    let mut selects = vec![format!("(select {read})")];
+    let mut selects = vec![asking(read)];
     let alone = !read.contains(":k/w");
     for form in ["rule", "effect", "head", "induce"] {
         if form == "head" && !alone {
@@ -452,7 +456,8 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
                 .await?;
             here.branch.refresh(&here.operator).await?;
             // A select takes the shape written in the negated read itself.
-            let within = format!("(select (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))");
+            let within =
+                format!("(select [?t ?n] (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))");
             for (select, holds) in [
                 ("(select (t:1 :o/r* ?v))", holds),
                 ("(select (t:1 :o/n* ?v))", !holds),

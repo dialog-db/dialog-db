@@ -1581,11 +1581,7 @@ fn mistyped(
             {
                 return Some((member.written(&[]), error));
             }
-            // What a select's head folds is matched as the select matches it.
-            let unfit = match super::fold::is_head_folded(&claim.the) {
-                true => super::view::unfit,
-                false => super::view::unfit_concluded,
-            };
+            let unfit = super::view::unfit_concluded;
             let Some(unfit) = types.get(name).and_then(|bound| unfit(&declared, bound)) else {
                 continue;
             };

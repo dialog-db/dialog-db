@@ -392,7 +392,7 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
     rule.rule.clone().assert(&mut changes);
     helpers::arrive(desk.branch, desk.operator, changes).await?;
 
-    let select = "(select (?def :found/two {:one ?x :other ?y})
+    let select = "(select {:def ?def :x ?x :y ?y} 
         (?def :syntax `(rule (deduce _) (_ :task/groups* #{?x ?y ... _}))))";
     let mut analyzer = Analyzer::new()?;
     let checked = check_on(&analyzer, desk.branch, select, desk.operator).await?;

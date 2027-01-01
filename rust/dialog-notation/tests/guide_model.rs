@@ -198,9 +198,9 @@ async fn it_answers_each_question_as_the_chapter_shows() -> Result<()> {
             ],
         ),
         (
-            "(select (?item :grocery/name ?name)
+            "(select {:item ?item :name ?name} (?item :grocery/name ?name)
                (unless (?item :grocery/done true)))",
-            vec![r#"(item:2 :grocery/name "Eggs")"#],
+            vec![r#"{:item item:2 :name "Eggs"}"#],
         ),
     ] {
         assert_eq!(run(&mut notebook, text).await?, rows, "{text}");
@@ -261,17 +261,19 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
 }
 
 /// An entity as a value: one blank as a value and as an entity follows the
-/// item to its shop, and the answer is made of the first pattern.
+/// item to its shop, and the answer is the record the question says.
 #[dialog_common::test]
 async fn it_follows_an_item_to_its_shop() -> Result<()> {
     let mut notebook = shops().await?;
-    let market = r#"(select (?item :grocery/name ?name :grocery/shop ?shop)
-                      (?shop :shop/name "Market"))"#;
+    let shops = "(select {:name ?name :shop ?where}
+  (?item :grocery/name ?name :grocery/shop ?shop)
+  (?shop :shop/name ?where))";
     assert_eq!(
-        run(&mut notebook, market).await?,
+        run(&mut notebook, shops).await?,
         [
-            r#"(item:1 :grocery/name "Oat milk, 1 L" :grocery/shop shop:market)"#,
-            r#"(item:2 :grocery/name "Eggs" :grocery/shop shop:market)"#,
+            r#"{:name "Bread" :shop "Bakery"}"#,
+            r#"{:name "Eggs" :shop "Market"}"#,
+            r#"{:name "Oat milk, 1 L" :shop "Market"}"#,
         ]
     );
     Ok(())

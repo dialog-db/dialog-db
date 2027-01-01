@@ -9,6 +9,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -49,7 +53,7 @@ fn made(formula: &str, x: f64) -> f64 {
 fn subjects(rows: &[String]) -> Vec<String> {
     let mut found: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(str::to_string)
         .collect();
     found.sort();
@@ -120,11 +124,11 @@ async fn it_compares_a_number_written_as_the_result_by_value_in_every_form() -> 
                 )
                 .await?;
                 for (select, expected) in [
-                    (format!("(select {read} {cell})"), &holds),
-                    (format!("(select {read} {bound} {tie})"), &holds),
-                    (format!("(select {read} {tie} {bound})"), &holds),
-                    (format!("(select {read} (unless {cell}))"), &fails),
-                    (format!("(select {read} {bound} (unless {tie}))"), &fails),
+                    (asking(&format!("{read} {cell}")), &holds),
+                    (asking(&format!("{read} {bound} {tie}")), &holds),
+                    (asking(&format!("{read} {tie} {bound}")), &holds),
+                    (asking(&format!("{read} (unless {cell})")), &fails),
+                    (asking(&format!("{read} {bound} (unless {tie})")), &fails),
                     ("(select (?p :k/cell {:x ?x}))".to_string(), &holds),
                     ("(select (?p :k/tie {:x ?x}))".to_string(), &holds),
                     ("(select (?p :o/one* ?r))".to_string(), &holds),
@@ -190,10 +194,10 @@ async fn it_answers_the_same_in_every_order_of_the_premises() -> Result<()> {
 async fn it_refuses_a_fraction_as_the_result_in_words() -> Result<()> {
     let mut notebook = stored("f", &[]).await?;
     for select in [
-        "(select (?p :a/f ?x) ({:of ?x} math-floor 2.5))",
-        "(select (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = 2.5))",
-        "(select (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = \"3\"))",
-        "(select (?p :a/f ?x) (?x text-length ?r))",
+        "(select [?p ?x] (?p :a/f ?x) ({:of ?x} math-floor 2.5))",
+        "(select [?p ?x] (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = 2.5))",
+        "(select [?p ?x] (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = \"3\"))",
+        "(select [?p ?x] (?p :a/f ?x) (?x text-length ?r))",
     ] {
         let Err(refused) = notebook.submit(select).await else {
             anyhow::bail!("{select} is accepted");

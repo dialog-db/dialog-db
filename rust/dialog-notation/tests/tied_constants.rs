@@ -11,6 +11,10 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -87,8 +91,8 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                     for (form, select) in [
                         ("rule", "(select (?t :out/rule* ?v))".to_string()),
                         ("concept", "(select (?t :k/v {:v ?v}))".to_string()),
-                        ("select", format!("(select (?t :c/v ?v) {tie})")),
-                        ("written", format!("(select (?t :c/v {constant}))")),
+                        ("select", format!("(select [?t ?v] (?t :c/v ?v) {tie})")),
+                        ("written", format!("(select [?t] (?t :c/v {constant}))")),
                         ("effect", "(select (?t :out/effect* ?v))".to_string()),
                         ("induce", "(select (?t :out/induce* ?v))".to_string()),
                     ] {
@@ -169,7 +173,7 @@ fn selects(body: &str) -> [String; 5] {
     [
         "(select (?t :out/rule* ?v))".to_string(),
         "(select (?t :k/held {:g ?g}))".to_string(),
-        format!("(select (?t :c/go ?g) {body})"),
+        format!("(select [?t ?g] (?t :c/go ?g) {body})"),
         "(select (?t :out/effect* ?v))".to_string(),
         "(select (?t :out/induce* ?v))".to_string(),
     ]
@@ -373,10 +377,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
         notebook
             .submit(&format!("(rule (deduce (?t :out/rule* true)) {body})"))
             .await?;
-        for text in [
-            "(select (?t :out/rule* ?v))".to_string(),
-            format!("(select {body})"),
-        ] {
+        for text in ["(select (?t :out/rule* ?v))".to_string(), asking(&body)] {
             assert_eq!(
                 holds(&mut notebook, &text).await?,
                 expected,
@@ -392,7 +393,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
         )
         .await?;
     let body = "(?t :c/w ?v) (?v = 1.5) (unless (?t :c/i ?v))";
-    let refused = notebook.submit(&format!("(select {body})")).await;
+    let refused = notebook.submit(&asking(body)).await;
     assert!(
         matches!(
             refused.as_ref().map_err(|error| error.downcast_ref()),
@@ -469,7 +470,7 @@ async fn it_finds_a_number_written_or_tied_as_its_claim_reads_it() -> Result<()>
             ),
             (
                 "select, tied",
-                format!("(select (?p :p/score ?n) (?n = {asked}))"),
+                format!("(select [?p ?n] (?p :p/score ?n) (?n = {asked}))"),
             ),
             ("select, written", format!("(select (?p :p/score {asked}))")),
         ] {
@@ -619,7 +620,7 @@ async fn it_leaves_out_what_holds_the_constant_among_its_kind() -> Result<()> {
                     notebook.submit(&line).await?;
                 }
                 for select in [
-                    format!("(select (?t :c/w _) (unless (?t :c/v {constant})))"),
+                    format!("(select [?t] (?t :c/w _) (unless (?t :c/v {constant})))"),
                     "(select (?t :out/rule _))".to_string(),
                 ] {
                     if holds(&mut notebook, &select).await? == holding {

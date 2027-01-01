@@ -11,6 +11,10 @@ use anyhow::Result;
 use dialog_corpus::Composite;
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -19,8 +23,8 @@ use session::Notebook;
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -93,7 +97,7 @@ async fn it_leaves_no_row_in_a_join_and_in_its_unless() -> Result<()> {
                     "(?p :a/v ?v) (unless (?p OVER ?v))",
                 ] {
                     let body = body.replace("OVER", over);
-                    let (found, _) = notebook.submit(&format!("(select {body})")).await?;
+                    let (found, _) = notebook.submit(&asking(&body)).await?;
                     said.push(subjects(&found));
                 }
                 let kept: BTreeSet<String> = said[0].difference(&said[1]).cloned().collect();
@@ -181,7 +185,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
             ),
         ] {
             at += 1;
-            let mut reads = vec![format!("(select {body})")];
+            let mut reads = vec![asking(&body)];
             // A rule takes no `unless` of a member yet, only a select does.
             if !body.contains("(unless (?p :c/u") && !body.contains("(unless (?p :a/m") {
                 let (_, said) = notebook
@@ -251,7 +255,7 @@ async fn it_asks_a_type_of_the_number_whichever_read_binds_it() -> Result<()> {
                             }
                         }
                         for read in [
-                            format!("(select {body})"),
+                            asking(&body),
                             "(select (?p :o/r* ?v))".to_string(),
                             "(select (?p :o/d* ?v))".to_string(),
                         ] {
@@ -296,12 +300,12 @@ fn orders(premises: &[&str]) -> Vec<String> {
 }
 
 /// The subject and the number of each of `rows`, `(x:1 :o/r 1.5)` or
-/// `(x:1 :c/z {:r 1.5})`.
+/// `[x:1 :c/z {:r 1.5}]`.
 fn numbers(rows: &[String]) -> Result<Vec<(String, f64)>> {
     let mut read = Vec::new();
     for row in rows {
         let words: Vec<&str> = row
-            .split(|c: char| c.is_whitespace() || "(){}".contains(c))
+            .split(|c: char| c.is_whitespace() || "(){}[]".contains(c))
             .collect();
         let words: Vec<&str> = words.into_iter().filter(|word| !word.is_empty()).collect();
         let (of, is) = (words[0].to_string(), words[words.len() - 1].parse()?);
@@ -390,7 +394,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
                     continue;
                 }
                 let documents = match form {
-                    "select" => vec![format!("(select {body})")],
+                    "select" => vec![asking(&body)],
                     "deduce" => rule(&body).to_vec(),
                     _ => vec![
                         format!("(rule (deduce (?p :c/z {{:r {made}}})) {body})"),
@@ -495,10 +499,7 @@ async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> 
                     wrong.push(format!("{body}: {refused:?}"));
                     continue;
                 }
-                for read in [
-                    format!("(select {body})"),
-                    format!("(select (?p :r{at}/x ?x))"),
-                ] {
+                for read in [asking(&body), format!("(select (?p :r{at}/x ?x))")] {
                     let (found, said) = notebook.submit(&read).await?;
                     if said.iter().any(|said| said.refusal.is_some())
                         || subjects(&found) != expected

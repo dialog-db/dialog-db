@@ -674,6 +674,7 @@ fn lay_folds(
         .zip(forms.iter())
         .any(|(step, origin)| match step {
             Step::Deduce(rule) => asking.contains(origin) || !seen.insert(rule.this()),
+            Step::Shaped(_) => asking.contains(origin),
             _ => false,
         });
     if !moves {
@@ -688,6 +689,14 @@ fn lay_folds(
             Step::Deduce(rule) if asking.contains(&origin) => {
                 entities.insert((origin, rule.this()));
                 moved.entry(origin).or_default().push(rule.rule);
+            }
+            // The rules a spread in a select's head is gathered by.
+            Step::Shaped(shaped) if asking.contains(&origin) => {
+                entities.extend(shaped.stored.iter().map(|rule| (origin, rule.this())));
+                moved
+                    .entry(origin)
+                    .or_default()
+                    .extend(shaped.stored.into_iter().map(|rule| rule.rule));
             }
             // A rule two forms store is installed once.
             Step::Deduce(rule) if !installing.insert(rule.this()) => {
@@ -931,7 +940,10 @@ fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
         };
         let relations = written_relations(first);
         match step {
-            Step::Query(query) => query.said = relations,
+            Step::Query(query) => {
+                query.said = relations;
+                query.answer = crate::phase::answer::template(tree);
+            }
             // A subscription reports one relation, the shape it keeps.
             Step::Subscribed(subscription) => {
                 if let [(relation, _)] = relations.as_slice() {
@@ -1867,11 +1879,11 @@ mod tests {
             "(concept :a/n :the xyz.a/n :as natural) (concept :b/m :the xyz.b/m :as natural)";
         let checked = check(
             &Analyzer::new()?,
-            &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
+            &format!("{claims} (select [?a ?n] (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
         );
         let plain = check(
             &Analyzer::new()?,
-            &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
+            &format!("{claims} (select [?a ?n] (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
         );
         assert_eq!(
             checked.refusals().count(),
@@ -1896,8 +1908,8 @@ mod tests {
              (concept :b/n :the xyz.b/n :as natural)
              (concept :c/n :the xyz.c/n :as natural)
              (concept :d/n :the xyz.d/n :as natural)
-             (select (?a :a/n ?n) (?b :b/n ?n))
-             (select (?a :c/n ?n) (?b :d/n ?n))",
+             (select {:a ?a :n ?n} (?a :a/n ?n) (?b :b/n ?n))
+             (select {:a ?a :n ?n} (?a :c/n ?n) (?b :d/n ?n))",
         );
         drop(short);
         let refusals: Vec<&Diagnostic> = checked.refusals().collect();
@@ -1981,6 +1993,7 @@ mod tests {
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
             Error::Unshown(..) => "unshown",
+            Error::Conditioned(..) => "conditioned",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Modified(_) => "modified",
@@ -2330,7 +2343,7 @@ mod tests {
 
         let unknown = check(
             &analyzer,
-            "(concept :a/n :the xyz.a/n :as natural)\n(select (?a :a/n ?n)\n  (frobnicate ?a))",
+            "(concept :a/n :the xyz.a/n :as natural)\n(select {:a ?a :n ?n} (?a :a/n ?n)\n  (frobnicate ?a))",
         );
         let [refused] = unknown.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unknown.diagnostics);
@@ -2347,13 +2360,13 @@ mod tests {
 
         let unsupported = check(
             &analyzer,
-            "(concept :a/n :the xyz.a/n :as natural)\n  (select (?a :a/n ?n) (?n like \"x\"))",
+            "(concept :a/n :the xyz.a/n :as natural)\n  (select {:a ?a :n ?n} (?a :a/n ?n) (?n like \"x\"))",
         );
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
         };
         assert!(matches!(&refused.refusal, Some(Error::UnknownFormula(..))));
-        assert_eq!(started(refused), (1, 23));
+        assert_eq!(started(refused), (1, 37));
         assert!(unsupported.steps.is_empty());
         Ok(())
     }
@@ -2389,7 +2402,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let refused = check(
             &analyzer,
-            "(concept :item/n :the xyz.a/n :as natural)\n(select (?a :item/n ?n) (?n like \"x\"))",
+            "(concept :item/n :the xyz.a/n :as natural)\n(select {:a ?a :n ?n} (?a :item/n ?n) (?n like \"x\"))",
         );
         assert!(matches!(
             refused
@@ -2549,7 +2562,7 @@ mod tests {
     fn it_keeps_the_other_forms_of_a_document_the_compiler_refuses_a_form_of() -> Result<(), Error>
     {
         let text = "(concept :item/n :the xyz.a/n :as natural)
-(select (?a :item/n ?n) (?n like \"x\"))
+(select {:a ?a :n ?n} (?a :item/n ?n) (?n like \"x\"))
 (assert (item:1 :item/n 1))
 ";
         let checked = check_forms(&Analyzer::new()?, text);
@@ -2571,7 +2584,8 @@ mod tests {
     fn it_quotes_the_authors_form_form_by_form_as_whole() -> Result<(), Error> {
         let claims = "(concept :list/name :the xyz.list/name :as text)
                       (concept :list/label :the xyz.list/label :as text)";
-        let text = format!("{claims} (select (?l :list/name ?n) (unless (?l :list/label ?q)))");
+        let text =
+            format!("{claims} (select [?l ?n] (?l :list/name ?n) (unless (?l :list/label ?q)))");
         let said = |checked: Checked| {
             checked
                 .diagnostics
@@ -2626,8 +2640,7 @@ mod tests {
         let counts =
             "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
         // Two rules, the second of which the compiler refuses.
-        let refused =
-            "(select (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
+        let refused = "(select {:t ?t :n ?n} (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
@@ -2759,7 +2772,7 @@ mod tests {
         for at in 0..50 {
             let select = check(
                 &analyzer,
-                &format!("(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = {at}))"),
+                &format!("(select [?t (max ?v)] (?t :c/v* ?v) (?v = {at}))"),
             );
             assert!(
                 select.refusals().next().is_none(),

@@ -11,6 +11,10 @@ use dialog_query::ConceptConclusion;
 use dialog_query::query::Output as _;
 use dialog_repository::{Branch, Transaction};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -66,7 +70,7 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
         .await?;
     branch.refresh(&operator).await?;
 
-    let probe = format!("(select {read})");
+    let probe = asking(read);
     let probed = steps(&mut analyzer, &probe);
     let [Step::Query(query)] = probed.as_slice() else {
         panic!("{probe} is no query: {probed:?}");

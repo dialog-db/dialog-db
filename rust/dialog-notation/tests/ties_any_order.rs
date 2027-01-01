@@ -15,6 +15,10 @@ use anyhow::{Result, anyhow, bail};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -61,9 +65,14 @@ fn analyzer() -> Result<Analyzer> {
     Ok(analyzer)
 }
 
-/// A select folding `?n` into `:out/<out>`, its premises at `%`.
+/// A rule folding `?n` into `:out/<out>`, its premises at `%`.
 fn fold(out: &str) -> String {
-    format!("(select (?c :out/{out} (max ?n)) %)")
+    format!("(rule (deduce (?c :out/{out} (max ?n))) %)")
+}
+
+/// A rule writing `?n` into `:out/<out>`, its premises at `%`.
+fn conclude(out: &str) -> String {
+    format!("(rule (deduce (?c :out/{out} ?n)) %)")
 }
 
 /// A view whose button sends `?n` to `:send/<out>`.
@@ -75,7 +84,7 @@ fn send(out: &str) -> String {
 }
 
 /// A select of `?n`'s premises, which computes with it.
-const SELECT: &str = "(select (?c :c/label ?label) %)";
+const SELECT: &str = "(select {:c ?c :label ?label} (?c :c/label ?label) %)";
 
 /// What the check refuses `document` with, and what it says; `None`
 /// where it is accepted.
@@ -157,48 +166,7 @@ fn assert_accepted(analyzer: &Analyzer, form: &str, premises: &[&str]) -> Result
     Ok(())
 }
 
-/// A head fold of a variable tied to two values is refused where its claim
-/// does not hold a value of both, naming the head and the type it does not
-/// hold, and accepted where it does.
-#[dialog_common::test]
-fn it_checks_a_head_fold_by_everything_its_variable_is_tied_to() -> Result<()> {
-    let analyzer = analyzer()?;
-    let tied = |a: &str, b: &str| {
-        [
-            format!("(?c :c/{a} ?a)"),
-            format!("(?c :c/{b} ?b)"),
-            "(?n = ?a)".to_string(),
-            "(?n = ?b)".to_string(),
-        ]
-    };
-    for (a, b, out, bound) in [
-        ("t", "b", "i", Some("boolean")),
-        ("i", "b", "i", Some("boolean")),
-        ("n", "f", "f", None),
-        ("n", "i", "f", Some("natural")),
-        // A number both hold is one a `natural16` holds.
-        ("f", "g", "g", None),
-        ("n", "i", "n", None),
-        ("n", "i", "i", None),
-        ("i", "f", "i", None),
-    ] {
-        let premises = tied(a, b);
-        let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-        match bound {
-            Some(bound) => assert_mistyped(
-                &analyzer,
-                &fold(out),
-                &premises,
-                &format!("(?c :out/{out} (max ?n))"),
-                bound,
-            )?,
-            None => assert_accepted(&analyzer, &fold(out), &premises)?,
-        }
-    }
-    Ok(())
-}
-
-/// What a page's event sends of a tied variable is checked as a fold is,
+/// What a page's event sends of a tied variable is checked by both types,
 /// a number written out among what ties it as well: `5` fits a float and
 /// the integer it is tied to does not.
 #[dialog_common::test]
@@ -322,11 +290,20 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
         ("t", "(?c :c/t ?a)", "float"),
         ("i", "(?c :c/f ?a)", "float"),
     ] {
-        for form in [fold(out), send(out)] {
-            let write = match form.starts_with("(select") {
-                true => format!("(?c :out/{out} (max ?n))"),
+        for form in [conclude(out), send(out)] {
+            let write = match form.starts_with("(rule") {
+                true => format!("(?c :out/{out} ?n)"),
                 false => format!(":onclick (:send/{out}! {{:x ?n}})"),
             };
+            // A rule none of whose rows could hold is refused for that first.
+            if form.starts_with("(rule") && read.contains(":c/t") {
+                let found = alike(&analyzer, &form, &premises(read))?;
+                assert!(
+                    matches!(&found, Some((Error::Refused(why), _)) if why.contains("no value is both")),
+                    "{form}: {found:?}"
+                );
+                continue;
+            }
             assert_mistyped(&analyzer, &form, &premises(read), &write, bound)?;
         }
     }
@@ -351,13 +328,6 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
         assert_accepted(&analyzer, &fold(out), &chain)?;
         assert_accepted(&analyzer, &send(out), &chain)?;
     }
-    assert_mistyped(
-        &analyzer,
-        &fold("n"),
-        &chain,
-        "(?c :out/n (max ?n))",
-        "integer",
-    )?;
     // Read itself as an integer and tied to a natural, it is a natural.
     let read = ["(?c :c/i ?n)", "(?c :c/n ?a)", "(?n = ?a)"];
     assert_accepted(&analyzer, &send("i"), &read)?;
@@ -564,10 +534,9 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
          (assert (x:4 :c/i -4)) (assert (x:4 :c/f -4.0))";
     let (_, said) = notebook.submit(&format!("{} {facts}", claims())).await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    for (a, b, out, expected) in [
-        ("n", "i", "n", vec!["(x:1 :out/n 3)", "(x:3 :out/n 7)"]),
-        ("n", "i", "i", vec!["(x:1 :out/i 3)", "(x:3 :out/i 7)"]),
-        ("i", "f", "i", vec!["(x:1 :out/i 3)", "(x:4 :out/i -4)"]),
+    for (a, b, expected) in [
+        ("n", "i", vec!["[x:1 3]", "[x:3 7]"]),
+        ("i", "f", vec!["[x:1 3]", "[x:4 -4]"]),
     ] {
         let premises = [
             format!("(?c :c/{a} ?a)"),
@@ -583,7 +552,7 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
         ];
         let every = [&premises, &far].map(|premises| {
             let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-            spellings(&fold(out), &premises)
+            spellings("(select [?c (max ?n)] %)", &premises)
         });
         for (select, _) in every.into_iter().flatten() {
             let (mut rows, said) = notebook.submit(&select).await?;
@@ -909,7 +878,7 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
     ] {
         for form in [
             "(rule (deduce (?t :w/out* ?v)) BODY)",
-            "(select (?t :w/any ?z) BODY)",
+            "(select {:t ?t :z ?z} (?t :w/any ?z) BODY)",
         ] {
             let mut said = std::collections::BTreeSet::new();
             for [a, b, c] in [
@@ -941,11 +910,11 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
 /// Programs of #1251, whose verdict followed the written order: a number
 /// that is a float and the length of a text or an integer, compared,
 /// divided and written. Each is accepted in every order or refused in
-/// every order with one message, whichever premise the select reports.
+/// every order with one message.
 #[dialog_common::test]
 fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     let analyzer = analyzer()?;
-    let form = "(select %)";
+    let form = "(select {:c ?c :r ?r} %)";
     let mixed = [
         "(?c :c/label ?z)",
         "(?n = 1.5)",
@@ -956,15 +925,8 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     ];
     let mut said = std::collections::BTreeSet::new();
     for (document, names) in spellings(form, &mixed) {
-        // The first part of a select is a fact it reports.
-        if !document.starts_with("(select (?") || document.starts_with("(select (?n =") {
-            continue;
-        }
         let as_written: BTreeMap<String, String> =
             names.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
-        if renamed(&document, &as_written).starts_with("(select (?n =") {
-            continue;
-        }
         let found = refusal(&analyzer, &document)?;
         let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");
@@ -1019,7 +981,7 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
         if !order[0].starts_with("(?c5 ") {
             continue;
         }
-        let document = format!("(select {})", order.join(" "));
+        let document = asking(&order.join(" "));
         let found = refusal(&analyzer, &document)?;
         let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");

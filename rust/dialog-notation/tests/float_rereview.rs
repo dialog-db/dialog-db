@@ -41,8 +41,8 @@ fn subjects(rows: &[String]) -> Vec<String> {
     let mut subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -66,12 +66,14 @@ async fn it_answers_unequal_of_a_float_read_as_not_equal() -> Result<()> {
         ("0.5", vec!["x:2"], vec!["x:1", "x:3"]),
     ] {
         let (rows, _) = notebook
-            .submit(&format!("(select (?p :dst/f2 ?v) (?v = {literal}))"))
+            .submit(&format!(
+                "(select [?p ?v] (?p :dst/f2 ?v) (?v = {literal}))"
+            ))
             .await?;
         assert_eq!(subjects(&rows), equal, "(?v = {literal})");
         let (rows, _) = notebook
             .submit(&format!(
-                "(select (?p :dst/f2 ?v) (unless (?v = {literal})))"
+                "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v = {literal})))"
             ))
             .await?;
         assert_eq!(subjects(&rows), unequal, "(unless (?v = {literal}))");
@@ -93,13 +95,13 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
     ])
     .await?;
     let (rows, _) = notebook
-        .submit("(select (?p :dst/f2 ?v) (?v = 9007199254740993))")
+        .submit("(select [?p ?v] (?p :dst/f2 ?v) (?v = 9007199254740993))")
         .await?;
     assert_eq!(subjects(&rows), ["x:1"]);
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
-        "(select (?p :dst/f2 ?v) (unless (?v <= 9007199254740993)))",
+        "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
+        "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v <= 9007199254740993)))",
         "(select (?p :dst/n ?v))",
         "(select (?p :app/page ?v))",
     ] {
@@ -209,14 +211,20 @@ async fn it_reads_a_peers_float_under_a_float_claim_one_way() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, answer) in [
         ("(select (?p :dst/f2 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/f2 ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/f2 ?v) (?v <= 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/f2 ?v) (?v >= 0.1))", vec!["x:1", "x:3"]),
-        ("(select (?p :dst/f2 ?v) (unless (?v = 0.1)))", vec!["x:3"]),
+        ("(select [?p ?v] (?p :dst/f2 ?v) (?v = 0.1))", vec!["x:1"]),
+        ("(select [?p ?v] (?p :dst/f2 ?v) (?v <= 0.1))", vec!["x:1"]),
+        (
+            "(select [?p ?v] (?p :dst/f2 ?v) (?v >= 0.1))",
+            vec!["x:1", "x:3"],
+        ),
+        (
+            "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v = 0.1)))",
+            vec!["x:3"],
+        ),
         ("(select (?p :hit/a ?n))", vec!["x:1"]),
         ("(select (?p :hit/b ?n))", vec!["x:1"]),
         (
-            "(select (?p :app/title ?t) (unless (?p :dst/f2 0.1)))",
+            "(select [?p ?t] (?p :app/title ?t) (unless (?p :dst/f2 0.1)))",
             vec!["x:2", "x:3"],
         ),
     ] {

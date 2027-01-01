@@ -5,7 +5,9 @@
 //!
 //! ```clj
 //! (concept :app/nick :the demo.app/nick :as (option text))
-//! (select (?p :app/name ?name) (?p :app/nick (option ?nick)))
+//! (select {:name ?name :nick (option ?nick)}
+//!   (?p :app/name ?name)
+//!   (?p :app/nick (option ?nick)))
 //! ```
 //!
 //! A member of a record that its claim types `(option …)` is read so too,
@@ -311,7 +313,7 @@ fn given(premises: &[&Syntax]) -> BTreeSet<String> {
 /// those that `(option ?x)` reads, and no other premise asks a value of.
 /// The source of a `coalesce`, and a member of a record that is built, take
 /// one that is missing, and an `unless` binds none.
-fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
+pub(crate) fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
     fn read(node: &Syntax, may: &mut Vec<String>, there: &mut Vec<String>) {
         if let Some(held) = option(node) {
             return held.variables(may);
@@ -399,6 +401,21 @@ pub(crate) fn unmarked_written(core: &Core, relations: &Relations) -> Vec<(bool,
             }
             refused.extend(errors.into_iter().map(|error| (asserts, at, error)));
         }
+    }
+    refused
+}
+
+/// The refusal of each part of `head`, what a select says an answer is, that
+/// marks what may be missing where it can't stand, or holds it in a plain
+/// variable, as [`unmarked_written`] refuses it of what a rule concludes.
+pub(crate) fn unmarked_head(
+    head: &Syntax,
+    premises: &[&Syntax],
+    relations: &Relations,
+) -> Vec<Error> {
+    let mut refused = misplaced(head);
+    if let Some(missing) = Missing::of(premises, relations) {
+        refused.extend(omitted(head, head, None, &missing));
     }
     refused
 }

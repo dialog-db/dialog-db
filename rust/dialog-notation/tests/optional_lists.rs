@@ -152,14 +152,11 @@ const ANY: &str = "(select (?i :item/any ?x))";
 const ALONE: &[Case] = &[
     Case {
         rule: "(rule (deduce (?i :item/copy %note)) ITEM)",
-        select: "(select (?i :item/copy (option ?x)) (?i :item/name _))",
+        select: "(select {:i ?i :x (option ?x)} (?i :item/copy (option ?x)) (?i :item/name _))",
         answers: [
-            &[r#"(i:1 :item/copy "oat")"#, "(i:2)"],
-            &[
-                r#"(i:1 :item/copy "oat")"#,
-                r#"(i:2 :item/copy "free range")"#,
-            ],
-            &["(i:1)", "(i:2)"],
+            &[r#"{:i i:1 :x "oat"}"#, "{:i i:2}"],
+            &[r#"{:i i:1 :x "oat"}"#, r#"{:i i:2 :x "free range"}"#],
+            &["{:i i:1}", "{:i i:2}"],
         ],
     },
     Case {
@@ -561,18 +558,18 @@ async fn it_leaves_out_what_is_missing_on_the_filesystem() -> Result<()> {
 async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
     const GO: &str = "(rule (_ :item/go! {:item ?i}) (?i :item/name ?name) \
                       (?i :item/note (option ?note)) (?i :item/size (option ?size))";
-    let asked = "(select (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
+    let asked = "(select {:i ?i :c (option ?c) :n (option ?n)} (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
     for (writes, verb, milk) in [
         (
             "(assert (?i :item/copy %note))",
             "written",
-            r#"(i:1 :item/copy "oat" :item/note "oat")"#,
+            r#"{:i i:1 :c "oat" :n "oat"}"#,
         ),
-        ("(retract (?i :item/note %note))", "retracted", "(i:1)"),
+        ("(retract (?i :item/note %note))", "retracted", "{:i i:1}"),
         (
             "(retract (?i :item/note %note)) (assert (?i :item/copy %note))",
             "written",
-            r#"(i:1 :item/copy "oat")"#,
+            r#"{:i i:1 :c "oat"}"#,
         ),
     ] {
         let plain = format!("{GO} {})", filled(writes, false));
@@ -597,7 +594,11 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
             .await?;
         notebook.submit("(:item/go! {:item i:1})").await?;
         notebook.submit("(:item/go! {:item i:2})").await?;
-        assert_eq!(notebook.submit(asked).await?.0, [milk, "(i:2)"], "{writes}");
+        assert_eq!(
+            notebook.submit(asked).await?.0,
+            [milk, "{:i i:2}"],
+            "{writes}"
+        );
     }
     let several = format!(
         "{GO} (retract (?i :item/size (option ?size))) (assert (?i :item/copy (option ?note))))"
@@ -617,8 +618,8 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
 async fn it_runs_beside_the_rule_an_older_release_stored() -> Result<()> {
     let text = "(rule (_ :item/go! {:item ?i}) (?i :item/note (option ?note)) \
                 (assert (?i :item/copy (option ?note))) (retract (?i :item/note (option ?note))))";
-    let asked = "(select (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
-    let done = [r#"(i:1 :item/copy "oat")"#, "(i:2)"];
+    let asked = "(select {:i ?i :c (option ?c) :n (option ?n)} (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
+    let done = [r#"{:i i:1 :c "oat"}"#, "{:i i:2}"];
     let old = compiled(text)?.into_iter().find_map(|step| match step {
         Step::Induce(rule) => Some(rule),
         _ => None,
@@ -870,17 +871,16 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
         "{found:?}"
     );
     // What the error says to write.
-    let read = |each: &str| format!("(select (?l :list/all ?all) (?all collection-member {each}))");
+    let read = |each: &str| {
+        format!("(select [?l ?all] (?l :list/all ?all) (?all collection-member {each}))")
+    };
     assert_eq!(
         program.rows(&read("[?item (option ?note)]")).await?,
-        [
-            r#"(l:1 :list/all [["Milk" "oat"]])"#,
-            r#"(l:2 :list/all [["Eggs"]])"#
-        ]
+        [r#"[l:1 [["Milk" "oat"]]]"#, r#"[l:2 [["Eggs"]]]"#]
     );
     assert_eq!(
         program.rows(&read("{:n ?item :o (option ?note)}")).await?,
-        [r#"(l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}])"#]
+        [r#"[l:3 [{:n "Eggs"} {:n "Milk" :o "oat"}]]"#]
     );
     // An item is always there, so the mark on it changes nothing.
     for (marked, plain) in [
@@ -936,7 +936,7 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
     ] {
         for text in [
             format!("(select (?l :list/all {list}))"),
-            format!("(select (?l :list/all ?v) (?v = {list}))"),
+            format!("(select [?l ?v] (?l :list/all ?v) (?v = {list}))"),
             format!("(rule (deduce (?l :item/tag \"yes\")) (?l :list/all {list}))"),
             format!(
                 "(rule (_ :item/go! {{:item ?l}}) (?l :list/all {list}) (assert (?l :item/tag \"yes\")))"
@@ -992,7 +992,7 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
     for (text, found) in [
         // What the error says to write.
         (
-            read("?all) (?all collection-member {:a (text ?x)}"),
+            "(select [?l] (?l :list/all ?all) (?all collection-member {:a (text ?x)}))".into(),
             vec!["l:1", "l:3"],
         ),
         (read("[{:a (text _)}]"), vec!["l:1"]),

@@ -14,6 +14,10 @@ use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 use dialog_query::query::Output as _;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -61,8 +65,8 @@ fn refused_at_check(refused: &[Error]) -> bool {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -217,7 +221,7 @@ fn it_refuses_a_mix_whatever_the_order_of_the_premises() {
         "(?p :a/n ?x) ({:of ?x :subtract 1} math-difference ?d) ({:of ?d :with 1} math-sum ?r) (?p :r/n ?r)",
     ] {
         for document in [
-            format!("(select (?p :dst/any ?p) {body})"),
+            format!("(select [?p] (?p :dst/any ?p) {body})"),
             format!("(rule (deduce (?p :dst/any ?p)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -244,7 +248,7 @@ fn it_refuses_a_number_the_type_does_not_hold_wherever_it_is_written() {
         "(?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 256} math-sum ?r)",
         "(?p :a/f ?x) ({:of ?x} math-floor 2.5)",
     ] {
-        let document = format!("(select {body})");
+        let document = asking(body);
         let refused = refusals(&document);
         if !refused_at_check(&refused) {
             wrong.push(format!("{document}: {refused:?}"));
@@ -270,7 +274,7 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
         }
     }
     for document in [
-        "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)))",
+        "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)))",
         "(rule (deduce (?p :dst/any ?r)) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :times 1} math-product ?r)))",
     ] {
         let refused = refusals(document);
@@ -305,7 +309,7 @@ async fn it_joins_a_made_variable_with_a_read_of_another_type_exactly_or_refuses
         "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?y = ?s)",
         "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?s = ?y)",
     ] {
-        let read = format!("(select {body})");
+        let read = asking(body);
         let refused = refusals(&read);
         if refused_at_check(&refused) {
             continue;
@@ -332,7 +336,7 @@ async fn it_answers_no_row_of_a_natural8_sum_past_its_range() -> Result<()> {
         ("xyz.r/n8", "x:2", Value::UnsignedInt(120)),
     ])
     .await?;
-    let read = "(select (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))";
+    let read = "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))";
     assert!(refusals(read).is_empty(), "{:?}", refusals(read));
     assert_eq!(
         answer(&mut notebook, read).await,
@@ -386,7 +390,7 @@ async fn it_computes_on_an_integer_difference_of_naturals() -> Result<()> {
         "(?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?d) ({:of ?d :with 1} math-sum ?r)",
         "(?p :r/i ?r) ({:of ?d :with 1} math-sum ?r) ({:of ?x :subtract 5} math-difference ?d) (?p :a/n ?x)",
     ] {
-        let read = format!("(select {body})");
+        let read = asking(body);
         match answer(&mut notebook, &read).await {
             Ok(found) if found == set(&["x:1", "x:3"]) => {}
             other => wrong.push(format!("{read}: {other:?}")),
@@ -456,7 +460,7 @@ async fn it_computes_float_arithmetic_on_operands_as_stored() -> Result<()> {
                 ["x:2"],
             ),
         ] {
-            let read = format!("(select {premises} {formula})");
+            let read = asking(&format!("{premises} {formula}"));
             let expected = set(&expected);
             match answer(&mut notebook, &read).await {
                 Ok(found) if found == expected => {}
@@ -494,8 +498,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
         .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
-        "(select (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(select [?p ?v] (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(select [?p ?v] (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math-sum ?w))",
     ] {
         match answer(&mut notebook, read).await {
             Ok(found) if found == set(&["x:1"]) => {}
@@ -503,8 +507,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
         }
     }
     for read in [
-        "(select (?p :c/s {:v ?v}) (?p :r/f2 ?w) ({:of ?v :with 1} math-sum ?w))",
-        "(select (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(select [?p ?v] (?p :c/s {:v ?v}) (?p :r/f2 ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(select [?p ?v] (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
     ] {
         if answer(&mut notebook, read).await.is_ok() {
             wrong.push(format!("{read}: accepted"));
@@ -536,7 +540,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     assert_eq!(
         answer(
             &mut notebook,
-            "(select (?p :a/f ?x) (?p :b/f ?y) (?p :r/f ?r) ({:of ?x :by ?y} math-quotient ?r))"
+            "(select [?p ?x] (?p :a/f ?x) (?p :b/f ?y) (?p :r/f ?r) ({:of ?x :by ?y} math-quotient ?r))"
         )
         .await,
         Ok(set(&["x:1"]))
@@ -799,39 +803,39 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
+            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
+            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
+            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
+            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n ?x) ({:of ?x :subtract 5} math-difference 4))",
+            "(select [?p ?x] (?p :a/n ?x) ({:of ?x :subtract 5} math-difference 4))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n ?x) (unless ({:of ?x :subtract 5} math-difference 4)))",
+            "(select [?p ?x] (?p :a/n ?x) (unless ({:of ?x :subtract 5} math-difference 4)))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math-difference 2))",
+            "(select [?p ?x] (?p :a/i ?x) ({:of ?x :subtract 5} math-difference 2))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math-difference -12))",
+            "(select [?p ?x] (?p :a/i ?x) ({:of ?x :subtract 5} math-difference -12))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/f ?x) ({:of ?x :subtract 0.5} math-difference 2))",
+            "(select [?p ?x] (?p :a/f ?x) ({:of ?x :subtract 0.5} math-difference 2))",
             set(&["x:1"]),
         ),
     ] {

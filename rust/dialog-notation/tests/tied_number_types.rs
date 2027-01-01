@@ -156,11 +156,6 @@ async fn written_scenario(form: usize) -> Result<()> {
                 };
                 let cases = [
                     (
-                        String::new(),
-                        format!("(select (?c :o/{into} (max ?n)) {premises})"),
-                        format!("(c:1 :o/{into} {three})"),
-                    ),
-                    (
                         format!(
                             "(concept :page/k{at} :the mt.page/k{at} :as {{:html any}})
                              (view/html (?c :page/k{at}
@@ -191,7 +186,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                     let written = is_written(a, b, into);
                     let expected = written.then(|| vec![row]);
                     let found = answered(&mut notebook, &definition, &select).await?;
-                    if kind == 3 && written {
+                    if kind == 2 && written {
                         let held = stored(&notebook, &format!("mt.ind/k{at}")).await?;
                         // What an assert of 3 into a claim of this type stores.
                         let asserted = stored(&notebook, &format!("mt.c/{into}")).await?;
@@ -287,9 +282,9 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
         .into_iter()
         .enumerate()
         {
-            let select = format!("(select (?c :o/x (max ?n)) {premises})");
+            let select = format!("(select [?c (max ?n)] {premises})");
             let rows = answered(&mut notebook, "", &select).await?;
-            assert_eq!(rows, Some(vec![format!("(c:1 :o/x {one})")]), "{select}");
+            assert_eq!(rows, Some(vec![format!("[c:1 {sent}]")]), "{select}");
             let page = format!(
                 "(concept :page/k{at} :the mt.page/k{at} :as {{:html any}})
                  (view/html (?c :page/k{at} [:button {{:onclick (:send/x! {{:x ?n}})}} \"b\"])
@@ -328,8 +323,8 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
     for (definition, select, row) in [
         (
             String::new(),
-            format!("(select (?c :o/float (max ?n)) {premises})"),
-            "(c:1 :o/float 3.0)",
+            format!("(select [?c (max ?n)] {premises})"),
+            "[c:1 3]",
         ),
         (
             format!(
@@ -392,11 +387,6 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
         ] {
             at += 1;
             for (definition, select, row) in [
-                (
-                    String::new(),
-                    format!("(select (?c :o/{into} (max ?n)) {premises})"),
-                    format!("(c:1 :o/{into} {one})"),
-                ),
                 (
                     format!(
                         "(concept :rule/k{at} :the mt.rule/k{at} :as {into})

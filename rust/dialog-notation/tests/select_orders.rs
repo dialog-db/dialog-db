@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_notation::Error;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -58,7 +62,7 @@ async fn answered(form: &str, ask: Option<&str>) -> Result<BTreeSet<String>> {
     }
     Ok(["x:1", "x:2", "x:3"]
         .into_iter()
-        .filter(|of| rows.iter().any(|row| row.starts_with(&format!("({of}"))))
+        .filter(|of| rows.iter().any(|row| row[1..].starts_with(of)))
         .map(str::to_string)
         .collect())
 }
@@ -147,7 +151,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
                 ),
             ];
             if order[0].starts_with("(?p ") {
-                forms.push((format!("(select {body})"), None));
+                forms.push((asking(&body), None));
             }
             for (form, ask) in forms {
                 let found = answered(&form, ask).await;
@@ -162,7 +166,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
 }
 
 /// A select that begins with a premise that is no fact is refused, whatever
-/// premise it is, saying which fact to write first.
+/// premise it is, saying what to write first, which then runs.
 #[dialog_common::test]
 async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
     for first in [
@@ -176,10 +180,10 @@ async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
         "(unless (?p :a/n _))",
         "(unless (?t = ?w))",
     ] {
-        for (form, fact) in [
+        for (form, select) in [
             (
                 format!("(select {first} (?p :a/t ?t))"),
-                Some("(?p :a/t ?t)"),
+                Some(format!("(select {{:p ?p :t ?t}} {first} (?p :a/t ?t))")),
             ),
             (format!("(select {first})"), None),
         ] {
@@ -190,12 +194,12 @@ async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
             assert!(said.contains("line 1, column 9"), "{form}: {said}");
             assert!(said.contains(first), "{form}: {said}");
             assert!(
-                said.contains(fact.unwrap_or("(?t :rel ?v)")),
+                said.contains(select.as_deref().unwrap_or("(?t :rel ?v)")),
                 "{form}: {said}"
             );
             let error = error.downcast::<Error>()?;
             assert!(
-                matches!(&error, Error::Unshown(_, shown) if shown.as_deref() == fact),
+                matches!(&error, Error::Unshown(_, shown) if *shown == select),
                 "{form}: {error:?}"
             );
         }

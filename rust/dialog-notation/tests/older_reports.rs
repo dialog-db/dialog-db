@@ -16,6 +16,10 @@ use dialog_query::Value;
 use dialog_repository::Download;
 use dialog_repository::helpers::arrive;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -27,7 +31,7 @@ use spellings::orders;
 /// The subject of each row, `(x:1 :a/n 3)`'s `x:1`.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next())
         .map(str::to_string)
         .collect()
 }
@@ -113,15 +117,11 @@ impl Replicas {
     /// the one it is written with first.
     async fn holds(&mut self, premises: &[&str], expected: &[&str]) -> Result<()> {
         for (at, order) in orders(premises).into_iter().enumerate() {
-            let mut body = order.join(" ");
+            let body = order.join(" ");
             let at = format!("{}o{at}", self.told.len());
             if order[0] == premises[0] {
-                let select = format!("(select {body})");
+                let select = asking(&body);
                 assert_eq!(self.read(&select).await?, set(expected), "{select}");
-            }
-            // A rule names what a select elects in its first fact.
-            if body.contains("(max ?n)") {
-                body = body.replace("(max ?n)", "?each") + " (?n = (max ?each))";
             }
             let deduce = format!(
                 "(concept :out/r{at} :the xyz.out/r{at} :as any)
@@ -152,7 +152,7 @@ impl Replicas {
         for order in orders(premises) {
             let body = order.join(" ");
             for document in [
-                format!("(select {body})"),
+                asking(&body),
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/any* 1)}}}})"),
                 format!(
                     "(concept :out/c :the xyz.out/c :as {{:v natural}})
@@ -206,7 +206,10 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
         .holds(&["(?p :k/w 5)", "(?p :c/v* 3)"], &["x:1"])
         .await?;
     replicas
-        .holds(&["(?p :k/s* (max ?n))", "(?p :c/v* 5)"], &["x:1"])
+        .holds(
+            &["(?p :c/v* 5)", "(?p :k/s* ?each)", "(?n = (max ?each))"],
+            &["x:1"],
+        )
         .await
 }
 
@@ -399,7 +402,7 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
             ))
             .await?;
         for select in [
-            format!("(select {body})"),
+            asking(&body),
             format!("(select (?q :o/{name}* ?y))"),
             format!("(select (?q :k/{name}* {{:v ?y}}))"),
         ] {

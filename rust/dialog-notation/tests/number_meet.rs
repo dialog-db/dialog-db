@@ -14,6 +14,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -28,8 +32,8 @@ const CLAIMS: &str = r#"
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -132,7 +136,7 @@ async fn it_matches_two_number_types_by_exact_value_in_every_spelling() -> Resul
                 format!("(?p {a} ?x) (?p {b} ?y) (?x = ?y)"),
                 format!("(?p {a} ?x) (?p {b} ?y) (?y = ?x)"),
             ] {
-                let found = answered(&mut notebook, &format!("(select {body})")).await?;
+                let found = answered(&mut notebook, &asking(&body)).await?;
                 if found != expected {
                     wrong.push(format!("select {body}: {found:?}"));
                 }
@@ -382,7 +386,7 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                 entities,
                 &[],
             )) {
-                let read = format!("(select {body})");
+                let read = asking(&body);
                 let found = normalized(&rows(&mut notebook, &read).await?, "");
                 asserted.push((read, found));
             }
@@ -419,12 +423,9 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
             let concluded = joins(relation, other, entities, others);
             let stored = joins(base, other, entities, others);
             for (index, (body, against)) in concluded.iter().zip(&stored).enumerate() {
-                let read = format!("(select {body})");
+                let read = asking(body);
                 let found = normalized(&rows(&mut notebook, &read).await?, "");
-                let expected = normalized(
-                    &rows(&mut notebook, &format!("(select {against})")).await?,
-                    "",
-                );
+                let expected = normalized(&rows(&mut notebook, &asking(against)).await?, "");
                 if found != expected {
                     wrong.push(format!(
                         "{read}: {found:?}, where {against} gives {expected:?}"
@@ -494,15 +495,12 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
         let concluded = joins(":dm/v*", other, &["f:1", "f:2"], others);
         let stored = joins(":a/f", other, &["f:1", "f:2"], others);
         for (body, against) in concluded.iter().zip(&stored) {
-            let read = format!("(select {body})");
+            let read = asking(body);
             let found: Vec<String> = normalized(&rows(&mut notebook, &read).await?, "")
                 .into_iter()
                 .map(|row| row.replace(":dm/v* ", ":a/f "))
                 .collect();
-            let expected = normalized(
-                &rows(&mut notebook, &format!("(select {against})")).await?,
-                "",
-            );
+            let expected = normalized(&rows(&mut notebook, &asking(against)).await?, "");
             if found != expected {
                 wrong.push(format!(
                     "{read}: {found:?}, where {against} gives {expected:?}"
@@ -513,15 +511,27 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
 
     // The joins the review found answering a floored float.
     for (read, expected) in [
-        ("(select (?q :a/n ?y) (?p :df/v ?y))", set(&["n:1", "n:3"])),
-        ("(select (?p :df/v ?y) (?q :a/n ?y))", set(&["f:1", "f:3"])),
-        ("(select (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
-        ("(select (?q :a/i ?y) (?p :df/v ?y))", set(&["i:1"])),
-        ("(select (?p :df/v ?y) (?q :a/i ?y))", set(&["f:1"])),
-        ("(select (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
-        ("(select (?p :df/v ?y) (z:9 :dn/v ?y))", set(&[])),
-        ("(select (z:9 :a/n ?y) (?p :di/v ?y))", set(&["z:9"])),
-        ("(select (?q :a/n ?y) (?p :dm/v* ?y))", set(&["n:1", "n:3"])),
+        (
+            "(select [?q ?y] (?q :a/n ?y) (?p :df/v ?y))",
+            set(&["n:1", "n:3"]),
+        ),
+        (
+            "(select [?p ?y] (?p :df/v ?y) (?q :a/n ?y))",
+            set(&["f:1", "f:3"]),
+        ),
+        ("(select [n:2 ?y] (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
+        ("(select [?q ?y] (?q :a/i ?y) (?p :df/v ?y))", set(&["i:1"])),
+        ("(select [?p ?y] (?p :df/v ?y) (?q :a/i ?y))", set(&["f:1"])),
+        ("(select [z:9 ?y] (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
+        ("(select [?p ?y] (?p :df/v ?y) (z:9 :dn/v ?y))", set(&[])),
+        (
+            "(select [z:9 ?y] (z:9 :a/n ?y) (?p :di/v ?y))",
+            set(&["z:9"]),
+        ),
+        (
+            "(select [?q ?y] (?q :a/n ?y) (?p :dm/v* ?y))",
+            set(&["n:1", "n:3"]),
+        ),
     ] {
         let found = answered(&mut notebook, read).await?;
         if found != expected {
@@ -582,7 +592,7 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
             .submit(&format!("(concept :o{at}/k :the out.o{at}/k :as entity)"))
             .await?;
         for document in [
-            format!("(select {body})"),
+            asking(body),
             format!("(rule (deduce (?q :a/k* ?q)) {body})"),
             format!("(rule (deduce (?q :o{at}/k* ?q)) {body})"),
             format!(
@@ -744,7 +754,7 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
             .submit(&format!("(concept :k{at}/v :the xyz.k{at}/v :as {claim})"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let selected = answered(&mut notebook, &format!("(select {body})")).await?;
+        let selected = answered(&mut notebook, &asking(body)).await?;
         let document = format!("(rule (deduce (?p :k{at}/v ?x)) {body})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
@@ -780,7 +790,7 @@ async fn it_refuses_a_tie_its_negated_read_cannot_hold() -> Result<()> {
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [
-            format!("(select {body})"),
+            asking(body),
             format!("(rule (deduce (?p :u/v ?x)) {body})"),
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u/v ?x)}}}})"),
         ] {
@@ -831,7 +841,7 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [
-            format!("(select {body})"),
+            asking(body),
             format!("(rule (deduce (?p :d{at}/v ?x)) {body})"),
             format!("(rule (deduce (?p :oc{at}/k {{:x ?x}})) {body})"),
         ] {

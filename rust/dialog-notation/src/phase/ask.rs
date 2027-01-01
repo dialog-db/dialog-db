@@ -28,7 +28,7 @@ fn is_resolver(item: &Syntax) -> bool {
 
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
 /// `syntax-expand`, `syntax-analyze`).
-fn asks_supplied(items: &[Syntax]) -> bool {
+pub(crate) fn asks_supplied(items: &[Syntax]) -> bool {
     items.iter().any(|item| {
         asks_stored(item)
             || formula_parts(item)
@@ -220,6 +220,10 @@ fn members(items: &[Syntax]) -> (Vec<Member>, Vec<Refusal>) {
     let mut members = Vec::new();
     let mut unread = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        // What a select says an answer is, is no premise.
+        if index == 0 && super::is_composite(item) {
+            continue;
+        }
         let at = vec![Segment::Item(index)];
         if is_fact(item) {
             match super::read::split(item, &at) {
@@ -259,12 +263,13 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} asks nothing: write `(select (?t :rel ?v) …)`"
+                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
             )),
         )
             .into());
     };
-    if !is_fact(&first) && !is_resolver(&first) {
+    let answered = super::answer::head(tree).is_some();
+    if !answered && !is_fact(&first) && !is_resolver(&first) {
         // A premise that is no fact shows nothing; any other form is none, and
         // so is a pick that says what a fact does not.
         let pick = |name: &str| super::primitive::Selector::of(name).is_some();
@@ -274,8 +279,9 @@ fn lowered(
         let error = match premise {
             true => {
                 let shown = |item: &&Syntax| is_fact(item) || is_resolver(item);
-                let fact = operand.items.iter().find(shown).map(Syntax::to_string);
-                Error::Unshown(first.to_string(), fact)
+                let fact = operand.items.iter().find(shown);
+                let select = fact.map(|fact| super::answer::said(fact, &operand.items));
+                Error::Unshown(first.to_string(), select)
             }
             false => Error::Unknown(first.to_string()),
         };
@@ -288,12 +294,12 @@ fn lowered(
         operand.items.insert(1, first);
     }
     let first = &operand.items[0];
-    // A select asking a supplied formula (`syntax-read`, `syntax-expand`)
-    // cannot store its shape as a `concept` (Dialog-DB refuses a stored
-    // rule holding a supplied formula), so an undeclared single-relation
-    // fact head `(?c :cell/form {:at ?n …})` projects the row from what
-    // the premises bind.
-    let mut projected = if asks_supplied(&operand.items[1..])
+    // A head's row is of what the premises bind. So is the row of a fact that
+    // finds stored forms by a pattern, `(?def :syntax `(app/x ?y))`: it is read
+    // by a supplied formula, which no stored rule may hold.
+    let mut projected = if answered {
+        super::answer::row(tree, asks_supplied(&operand.items[1..]))
+    } else if asks_supplied(&operand.items[1..])
         && let Some((Some(subject), relation, mut value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()
@@ -426,7 +432,11 @@ fn lowered(
         operand.items = closed_body.into_iter().map(|(_, item)| item).collect();
     } else if projected.is_some() || operand.items.len() > 1 {
         let head = projected.as_ref().unwrap_or(&operand.items[0]);
-        let (closed_head, closed_body) = closed(head, &operand.items[1..])?;
+        let (closed_head, mut closed_body) = closed(head, &operand.items[1..])?;
+        // `(?x = "s")` alone leaves nothing to read: its answer is there.
+        if projected.is_some() && closed_body.is_empty() {
+            closed_body.push((0, super::answer::holding()?));
+        }
         let left = closed_body.iter().map(|(at, _)| at + 1);
         *places = places.left(std::iter::once(0).chain(left));
         match &mut projected {
@@ -451,12 +461,8 @@ fn lowered(
     }
     let read_from = usize::from(projected.is_some());
     let mut read = asking.premises(&operand.items, read_from, &Path::new(), Side::Holds)?;
-    // A select reports its first part. A fact of several relations asked
-    // on its own reports each relation and reads them all. A fact
-    // reported beside other premises is read too, as every other fact of
-    // a select is: `(select (?b :board/name ?n) (?b :board/score* ?x))`
-    // reads both and reports the name, and writing the report again as a
-    // premise reads it once more, which answers the same.
+    // A select of one fact reports it, each relation of it where it is of
+    // several, and reads them all.
     if let Some(report) = projected {
         // The head asked, the first of its kind, gives the form reported.
         let stored = super::keyword(crate::supplied::STORED);
@@ -485,7 +491,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} asks nothing: write `(select (?t :rel ?v) …)`"
+                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
             )),
         )
             .into());

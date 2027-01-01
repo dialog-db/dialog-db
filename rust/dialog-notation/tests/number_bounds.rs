@@ -14,6 +14,10 @@ use std::collections::BTreeSet;
 use anyhow::{Context as _, Result};
 use dialog_notation::live::Live;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -66,7 +70,7 @@ fn read(word: &str, number: i128) -> Option<i128> {
 /// The entities of `rows`, each printed `(p:1 …)`.
 fn entities(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.strip_prefix('(')?.split(' ').next())
+        .filter_map(|row| row.strip_prefix(['(', '['])?.split(' ').next())
         .map(ToString::to_string)
         .collect()
 }
@@ -108,8 +112,8 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
                  (rule (deduce (?p :k/c{name} {{:x ?p}})) {is} {test})\n"
             );
             for (select, expected) in [
-                (format!("(select {is} {test})"), &met),
-                (format!("(select {is} (unless {test}))"), &unmet),
+                (asking(&format!("{is} {test}")), &met),
+                (asking(&format!("{is} (unless {test})")), &unmet),
                 (format!("(select (?p :o/r{name} true))"), &met),
                 (format!("(select (?p :o/s{name} true))"), &met),
                 (format!("(select (?p :o/u{name} true))"), &unmet),

@@ -17,6 +17,10 @@ use dialog_notation::{Analyzer, Step};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use serde_json::json;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -56,7 +60,7 @@ fn met(word: &str, asked: f64) -> BTreeSet<String> {
 /// The entities of `rows`, each printed `(p:1 …)`.
 fn entities(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.strip_prefix('(')?.split(' ').next())
+        .filter_map(|row| row.strip_prefix(['(', '['])?.split(' ').next())
         .map(ToString::to_string)
         .collect()
 }
@@ -125,8 +129,8 @@ async fn asked(word: &str, many: &str, derived: bool) -> Result<Vec<String>> {
                  (rule {read} @name :app/h{name} {tie} (unless (?p :o/h{name} true)) (assert (?p :o/h{name} true)))\n"
             );
             questions.extend([
-                (format!("(select {read} {tie})"), met.clone()),
-                (format!("(select {go} {read} {tie})"), met.clone()),
+                (asking(&format!("{read} {tie}")), met.clone()),
+                (asking(&format!("{go} {read} {tie}")), met.clone()),
                 (format!("(select (?p :o/a{name} true))"), met.clone()),
                 (format!("(select (?p :o/b{name} true))"), met.clone()),
                 (format!("(select (?p :k/c{name} {{:x ?p}}))"), met.clone()),
@@ -138,7 +142,7 @@ async fn asked(word: &str, many: &str, derived: bool) -> Result<Vec<String>> {
                 document += &format!("(rule (deduce (?p :o/u{name} true)) {go} (unless {read}))\n");
                 questions.extend([
                     (format!("(select (?p :o/u{name} true))"), unmet.clone()),
-                    (format!("(select {go} (unless {read}))"), unmet.clone()),
+                    (asking(&format!("{go} (unless {read})")), unmet.clone()),
                 ]);
             }
         }
@@ -292,10 +296,13 @@ async fn it_finds_an_integer_above_the_greatest_i64() -> Result<()> {
         }
         for (select, found) in [
             (format!("(select (?p :x/t {number}))"), "p:9"),
-            (format!("(select (?p :x/t ?v) (?v = {number}))"), "p:9"),
+            (
+                format!("(select [?p ?v] (?p :x/t ?v) (?v = {number}))"),
+                "p:9",
+            ),
             (format!("(select (?p :x/k {{\"a\" {number}}}))"), "p:9"),
             (
-                format!("(select (?p :x/all ?v) (unless (?p :x/t {number})))"),
+                format!("(select [?p ?v] (?p :x/all ?v) (unless (?p :x/t {number})))"),
                 "p:8",
             ),
             ("(select (?p :x/d ?v))".to_string(), "p:9"),
@@ -321,7 +328,7 @@ async fn it_refuses_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()
         (concept :o/a :the nb.o/a :as boolean) (concept :k/c :the nb.k/c :as {:x any})";
     let body = "(?p :x/all ?v) (unless (?p :x/int ?v)) (?v = 4.3)";
     for form in [
-        format!("(select {body})"),
+        asking(body),
         format!("(rule (deduce (?p :o/a true)) {body})"),
         format!("(rule (deduce (?p :k/c {{:x ?v}})) {body})"),
     ] {
@@ -407,7 +414,7 @@ async fn it_finds_a_number_past_the_floats_as_it_is_written() -> Result<()> {
         assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
         let both = BTreeSet::from(["p:1".to_string(), "p:2".to_string()]);
         for read in [
-            format!("(select (?p :b/f{at}{many} ?x) (?x = {NUMBER}))"),
+            format!("(select [?p ?x] (?p :b/f{at}{many} ?x) (?x = {NUMBER}))"),
             format!("(select (?p :b/f{at}{many} {NUMBER}))"),
             format!("(select (?p :b/f{at}{many} (natural {NUMBER})))"),
         ] {
@@ -442,7 +449,7 @@ async fn it_follows_every_match_of_an_unless() -> Result<()> {
                 let (_, said) = notebook.submit(&each).await?;
                 assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
             }
-            let select = format!("(select (?p :a/go ?q) (unless ({among} :a/int* 4)))");
+            let select = format!("(select [?p ?q] (?p :a/go ?q) (unless ({among} :a/int* 4)))");
             let query = notebook.select(&select)?;
             let stack = notebook.branch.stack().perform(&notebook.operator).await?;
             // Keeps the rule that a select of facts is reported by in place.
@@ -483,7 +490,7 @@ async fn it_follows_both_rules_an_unless_reads() -> Result<()> {
              (assert (p:0 :a/go true)) (assert (p:0 :a/x 4)) (assert (p:1 :a/y 4))";
         let (_, said) = notebook.submit(document).await?;
         assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
-        let select = "(select (?p :a/go true) (unless (_ :a/out* 4)))";
+        let select = "(select [?p] (?p :a/go true) (unless (_ :a/out* 4)))";
         let query = notebook.select(select)?;
         let stack = notebook.branch.stack().perform(&notebook.operator).await?;
         // Keeps the rule that a select of facts is reported by in place.

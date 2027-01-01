@@ -11,6 +11,10 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Segment, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::as_facts;
+
 #[path = "support/session.rs"]
 mod session;
 
@@ -276,10 +280,11 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     // The entity is the one the engine's own formula derives.
     let expected = rows(
         &mut notebook,
-        "(select (?e :n/note {:x ?x})
+        "(select [?e :n/note {:x ?x}] (?e :n/note {:x ?x})
            ({:relation :xyz.n/note :payload {:x ?x}} entity-from ?e))",
     )
     .await?;
+    let expected = as_facts(expected);
     assert_eq!(expected.len(), 1, "{expected:?}");
     assert_eq!(rows(&mut notebook, notes).await?, expected, "assert");
     for (rule, form) in [

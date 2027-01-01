@@ -11,6 +11,10 @@ use dialog_corpus::{Composite, Value};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -125,7 +129,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
                 .iter()
                 .map(|(at, case)| format!("(t:{at} {})", said.replace("VALUE", case)))
                 .collect();
-            let mut answers = notebook.submit(&format!("(select {asked})")).await?.0;
+            let mut answers = notebook.submit(&asking(&asked)).await?.0;
             answers.sort();
             assert_eq!(answers, expected, "{read}: {asked}");
         }
@@ -328,7 +332,7 @@ fn it_refuses_a_listing_that_cannot_hold() -> Result<()> {
         "(rule (deduce (?t :out/v* ?v)) (?t :c/any (#[:done] ?v)) (?t :c/one (#[:todo] ?v)))",
         "(rule (deduce (?t :out/v* ?v)) (?t :c/one (#[:todo] ?v)) (?t :c/any (#[:done] ?v)))",
         "(rule (deduce (?t :out/v* ?v)) (?t :c/any (#[:done] ?v)) (?t :c/one (#[:todo] ?w)) (?v = ?w))",
-        "(select (?t :c/any (#[:done] ?v)) (?t :c/one (#[:todo] ?v)))",
+        "(select [?t ?v] (?t :c/any (#[:done] ?v)) (?t :c/one (#[:todo] ?v)))",
     ] {
         let refused = rules(text)?;
         assert!(
@@ -374,10 +378,10 @@ async fn it_matches_what_is_missing_from_listings_that_share_no_case() -> Result
         let body: Vec<&str> = order.iter().map(|at| reads[*at]).collect();
         let body = body.join(" ");
         let selected = notebook
-            .submit(&format!("(select (?s :c/text ?u) {body})"))
+            .submit(&format!("(select [?s ?u] (?s :c/text ?u) {body})"))
             .await?
             .0;
-        assert_eq!(selected, ["(s:none :c/text \"none\")"], "{body}");
+        assert_eq!(selected, ["[s:none \"none\"]"], "{body}");
     }
     notebook
         .submit(
@@ -727,7 +731,7 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
         .await?;
 
     for (at, (body, held)) in asked.iter().enumerate() {
-        let selected = main.submit(&format!("(select {body})")).await?.0;
+        let selected = main.submit(&asking(body)).await?.0;
         let ruled = main
             .submit(&format!("(select (?t :out/v* [{at}]))"))
             .await?
@@ -749,9 +753,9 @@ fn it_tells_listings_of_a_blank_apart() -> Result<()> {
     }
     analyzer.applied(&claims);
     for form in [
-        "(select (?t :c/text* _) (?t :c/any (LISTING ?v)))",
-        "(select (?t :c/text* _) (?t :c/any (LISTING _)))",
-        "(select (?t :c/text* _) (?t :c/any _))",
+        "(select [?t] (?t :c/text* _) (?t :c/any (LISTING ?v)))",
+        "(select [?t] (?t :c/text* _) (?t :c/any (LISTING _)))",
+        "(select [?t] (?t :c/text* _) (?t :c/any _))",
         "(rule (deduce (?t :out/v* 1)) (?t :c/any (LISTING ?v)))",
         "(rule (deduce (?t :out/v* 1)) (?t :c/any (LISTING _)))",
     ] {
@@ -852,7 +856,7 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
             .submit(&format!("(select (?t :k/c{at}* ?c))"))
             .await?
             .0;
-        let select = notebook.submit(&format!("(select {body})")).await?.0;
+        let select = notebook.submit(&asking(body)).await?.0;
         for (form, found) in [
             ("rule", rule),
             ("concept", !concept.is_empty()),
@@ -920,7 +924,7 @@ async fn it_filters_before_the_election_within_unless() -> Result<()> {
                     .map(|held| format!("(t:1 :out/v* [{at} :{held}])"))
                     .collect();
                 assert_eq!(rule, expected, "rule: {body}");
-                let select = main.submit(&format!("(select {body})")).await?.0;
+                let select = main.submit(&asking(&body)).await?.0;
                 assert_eq!(select.len(), expected.len(), "select: {body}: {select:?}");
             }
         }
@@ -963,7 +967,7 @@ async fn it_refuses_an_unless_that_reads_another_type_than_the_constant() -> Res
         let tied = format!("(?t :c/any ?n) (?v = {constant}) (unless (?t :c/one ({kind} ?v)))");
         let effect = tied.replacen("?n)", "?n) @name :app/e", 1);
         for document in [
-            format!("(select {tied})"),
+            asking(&tied),
             format!("(rule (deduce (?t :out/v* ?v)) {tied})"),
             format!(
                 "(concept :k/v :the xyz.k/v :as {{:v any}}) (rule (deduce (?t :k/v* {{:v ?v}})) {tied})"
@@ -1042,7 +1046,7 @@ async fn it_elects_a_record_by_its_member_and_within_unless_by_the_listing_outsi
                 .await?;
             let rule = main.submit(&format!("(select (?t :out/v* {at}))")).await?.0;
             assert_eq!(!rule.is_empty(), holds, "rule: {body}");
-            let select = main.submit(&format!("(select {body})")).await?.0;
+            let select = main.submit(&asking(&body)).await?.0;
             assert_eq!(!select.is_empty(), holds, "select: {body}: {select:?}");
         }
     }
@@ -1164,14 +1168,14 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
                         for select in [
                             format!("(select (?t :out/v* [{at} ?v]))"),
                             format!("(select (?t :k/c{at} {{:v ?v}}))"),
-                            format!("(select {read} {})", body.replacen(read, "", 1)),
+                            asking(&format!("{read} {}", body.replacen(read, "", 1))),
                         ] {
                             let rows = match notebook.submit(&select).await {
                                 Ok(rows) => rows.0,
                                 Err(why) => vec![format!("{why:#}")],
                             };
                             let right = matches!(rows.as_slice(), [row]
-                                if row.contains("(t:1 ") || row.contains("(t:1)"));
+                                if row[1..].starts_with("t:1"));
                             if !right {
                                 wrong.push(format!("{select} [{body}]: {rows:?}"));
                             }
@@ -1313,7 +1317,7 @@ async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
         let held = notebook.submit(select).await?.0;
         let entities: Vec<&str> = held
             .iter()
-            .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+            .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
             .collect();
         assert_eq!(entities, answered, "{rule}: {held:?}");
     }

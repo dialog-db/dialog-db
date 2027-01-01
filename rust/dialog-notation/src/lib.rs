@@ -378,6 +378,7 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
@@ -1087,17 +1088,24 @@ pub enum Error {
     #[error("nothing says what {0} is")]
     Unknown(String),
     /// A `select` that begins with a premise that is no fact, given as
-    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the first fact
-    /// among its premises, where one is: a select shows the fact it begins
-    /// with, so this one says nothing to show.
+    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the select that
+    /// says what each answer is, where a fact among its premises gives one.
     #[error(
-        "a select shows the fact it begins with, and `{0}` is no fact: {first}",
+        "a select says first what each answer is, and `{0}` is a condition: {first}",
         first = match .1 {
-            Some(fact) => format!("write the fact to show first, as `{fact}`"),
-            None => "begin it with the fact to show, `(?t :rel ?v)`".to_string(),
+            Some(select) => format!("write `{select}`"),
+            None => "write a record or a list, and a fact among the conditions, \
+                     `(select {:value ?v} (?t :rel ?v) …)`".to_string(),
         }
     )]
     Unshown(String, Option<String>),
+    /// A `select` of a fact with conditions after it, the fact as written,
+    /// and the select that says what each answer is in its place.
+    #[error(
+        "a fact stands alone in a select, `(select {0})`, and shows the facts it matches. With \
+         conditions after it, say first what each answer is: `{1}`"
+    )]
+    Conditioned(String, String),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]

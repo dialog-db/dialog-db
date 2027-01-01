@@ -22,6 +22,10 @@ use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 use dialog_query::query::Output as _;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -188,7 +192,7 @@ async fn it_answers_every_spelling_of_a_hole_joined_with_float_alike() -> Result
             if first.contains(" = ") {
                 continue;
             }
-            let select = format!("(select {body})");
+            let select = asking(&body);
             let refused = refusals(&select);
             if !refused.is_empty() {
                 wrong.push(format!("{select}: refused {refused:?}"));
@@ -240,9 +244,9 @@ async fn it_subscribes_to_a_hole_joined_with_float() -> Result<()> {
 async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     let mut notebook = floats().await?;
     for select in [
-        "(select (?p :a/f2 ?v) (?v = 0.1))",
-        "(select (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1))",
-        "(select (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))",
+        "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?v = 0.1))",
+        "(select {:p ?p :v ?v} (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1))",
+        "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))",
     ] {
         assert!(
             refusals(select).is_empty(),
@@ -282,7 +286,7 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     ] {
         answered(&mut notebook, concept).await?;
         for read in [
-            format!("(select (?p {name} {{:x (float ?x)}}) (?x = 0.1))"),
+            format!("(select [?p ?x] (?p {name} {{:x (float ?x)}}) (?x = 0.1))"),
             format!("(select (?p {name} {{:x 0.1}}))"),
         ] {
             let document = format!("{concept} {read}");
@@ -317,7 +321,7 @@ async fn it_computes_arithmetic_of_a_hole_beside_a_float() -> Result<()> {
         "(?p :a/f2 ?x) (?p :a/any ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r)",
         "(?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
     ] {
-        let select = format!("(select {body})");
+        let select = asking(body);
         assert!(
             refusals(&select).is_empty(),
             "{select}: {:?}",
@@ -393,7 +397,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     ];
     for (body, expected) in cases {
         for document in [
-            format!("(select {body})"),
+            asking(body),
             format!("(rule (deduce (?p :dst/any ?p)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -647,15 +651,19 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
     let concept = "(concept :c/u :the demo.c/u :as {:x any}) (rule (deduce (?p :c/u {:x ?x})) (?p :a/any ?x))";
     let mut wrong = Vec::new();
     for document in [
-        format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?v = 0.1))"),
-        format!("{concept} (select (?p :a/f2 ?v) (?p :c/u {{:x ?v}}) (?v = 0.1))"),
-        format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))"),
+        format!("{concept} (select [?p ?v] (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?v = 0.1))"),
+        format!("{concept} (select [?p ?v] (?p :a/f2 ?v) (?p :c/u {{:x ?v}}) (?v = 0.1))"),
         format!(
-            "{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f2 ?w) (?p :a/any ?v) (?v = ?w) \
+            "{concept} (select [?p ?v] (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))"
+        ),
+        format!(
+            "{concept} (select [?p ?v] (?p :c/u {{:x ?v}}) (?p :a/f2 ?w) (?p :a/any ?v) (?v = ?w) \
              (?w = 0.1))"
         ),
-        "(select (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))".to_string(),
-        "(select (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))".to_string(),
+        "(select {:p ?p :v ?v} (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))"
+            .to_string(),
+        "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))"
+            .to_string(),
         "(deduce {:when #{(?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1) \
          (unless (?p :a/any ?v))}
                   :assert #{(?p :dst/any ?v)}})"
@@ -668,7 +676,7 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     let mut notebook = floats().await?;
-    let select = "(select (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))";
+    let select = "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))";
     assert!(refusals(select).is_empty(), "{:?}", refusals(select));
     answered(&mut notebook, select).await?;
     Ok(())
@@ -683,8 +691,8 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
 #[dialog_common::test]
 fn it_refuses_a_hole_only_arithmetic_narrows() {
     for select in [
-        "(select (?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?w))",
-        "(select (?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?v) (?v = ?w))",
+        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?w))",
+        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?v) (?v = ?w))",
     ] {
         let refused = refusals(select);
         assert!(
@@ -700,7 +708,7 @@ fn it_refuses_a_hole_only_arithmetic_narrows() {
 #[dialog_common::test]
 async fn it_refuses_a_number_the_narrowed_type_does_not_hold() -> Result<()> {
     for document in [
-        "(select (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
+        "(select {:p ?p :v ?v} (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
         "(deduce {:when #{(?p :a/any ?v) (?p :a/i ?v) (?v = 0.1)} :assert #{(?p :dst/any ?v)}})",
         "(deduce {:when #{(?p :a/i ?v) (?p :a/any ?w) (?w = ?v) (?w = 0.1)} :assert #{(?p :dst/any ?v)}})",
     ] {
@@ -790,7 +798,7 @@ fn it_refuses_a_number_tied_to_a_hole_a_whole_number_type_narrows() {
         "(?p :a/any ?v) (?p :a/i ?w) (?w = ?v) (?w = 1.0)",
     ] {
         for document in [
-            format!("(select {body})"),
+            asking(body),
             format!("(rule (deduce (?p :dst/any ?v)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -814,7 +822,7 @@ fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
         "(?p :a/f2 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math-sum ?r)",
     ] {
         for document in [
-            format!("(select {body})"),
+            asking(body),
             format!("(rule (deduce (?p :dst/any ?r)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -881,7 +889,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
 #[dialog_common::test]
 fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
     let sum = "(concept :c/u :the demo.c/u :as {:x any}) (rule (deduce (?p :c/u {:x ?x})) (?p :a/any ?x)) \
-               (select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math-sum ?r))";
+               (select {:p ?p :v ?v} (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math-sum ?r))";
     let refused = refusals(sum);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -953,7 +961,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
             for form in ["select", "deduce", "concept"] {
                 let mut notebook = mixed_floats(balanced).await?;
                 let rows = match form {
-                    "select" => answered(&mut notebook, &format!("(select {body})")).await?,
+                    "select" => answered(&mut notebook, &asking(body)).await?,
                     "concept" => {
                         let concept = format!(
                             "(concept :c/z :the demo.c/z :as {{:x float}})
@@ -1000,7 +1008,7 @@ fn it_refuses_arithmetic_of_a_hole_a_number_type_narrows() {
             format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) ({{:of ?x :with 1}} math-sum ?v)"),
         ] {
             for document in [
-                format!("(select {body})"),
+                asking(&body),
                 format!("(rule (deduce (?p :dst/any ?v)) {body})"),
             ] {
                 let refused = refusals(&document);

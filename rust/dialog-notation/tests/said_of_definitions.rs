@@ -237,7 +237,10 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
     let said = |key: &str| Error::MisplacedSaid(format!("@{key}"));
     for (text, error) in [
         ("(assert (x:1 :todo/title \"a\") @name :a/b)", said("name")),
-        ("(select (?t :todo/title ?x) @name :a/b)", said("name")),
+        (
+            "(select {:t ?t :x ?x} (?t :todo/title ?x) @name :a/b)",
+            said("name"),
+        ),
         (
             "(rule (deduce (?t :todo/loud ?x)) (?t :todo/title ?x @my/tag* :a/b))",
             said("my/tag*"),
