@@ -262,7 +262,7 @@ fn quotes(tree: &Syntax) -> bool {
 
 /// `tree` with what `change` gives in place of each part it answers for, the
 /// outermost first, and what is quoted left as it is.
-fn changed(tree: &Syntax, change: &mut dyn FnMut(&Syntax) -> Option<Syntax>) -> Syntax {
+pub(crate) fn changed(tree: &Syntax, change: &mut dyn FnMut(&Syntax) -> Option<Syntax>) -> Syntax {
     if let Some(made) = change(tree) {
         return made;
     }
@@ -580,8 +580,9 @@ pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Li
     })?;
     let those =
         |held: &Premises| -> Vec<Syntax> { held.iter().map(|at| premises[*at].clone()).collect() };
-    let mut reads = those(&there);
-    reads.extend(stands.iter().cloned());
+    let mut known = those(&there);
+    known.extend(stands.iter().cloned());
+    let mut reads = known.clone();
     for (at, (word, part)) in gathers.iter().enumerate() {
         let over = part.operand().and_then(|operand| operand.items.first());
         let over = match over {
@@ -612,7 +613,7 @@ pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Li
             let members =
                 members.map(|(at, part)| (keyword(&super::ask::row_field(at)), part.clone()));
             let says = fact(&subject, &group, Syntax::Map(members.collect()));
-            lifted.rules.push(deduce(body.clone(), says.clone()));
+            lifted.rules.push(deduce(known.clone(), says.clone()));
             // It is found by what it says from here on, and is there whether or
             // not the list has anything in it.
             body.pop();

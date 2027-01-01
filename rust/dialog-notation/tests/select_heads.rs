@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, anyhow};
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::live::Live;
 use dialog_notation::syntax_rules::stored;
+use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Error, Syntax, read};
 
 #[path = "support/session.rs"]
@@ -90,20 +91,42 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
 }
 
 /// A head gathers for each combination of the variables it holds outside a
-/// gather. No match gives no answer.
+/// gather. Nothing to count is `0`, as in a rule, and there is no greatest of
+/// nothing.
 #[dialog_common::test]
 async fn it_gathers_for_each_of_the_other_variables() -> Result<()> {
     answer(&[
         (
             "(select {:item ?i :tags (count ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            &[
+                "{:item item:1 :tags 1}",
+                "{:item item:2 :tags 2}",
+                "{:item item:3 :tags 0}",
+                "{:item item:4 :tags 0}",
+            ],
+        ),
+        (
+            "(select {:item ?i :tags (count ?t)} (?i :g/tag* _) (?i :g/tag* ?t))",
             &["{:item item:1 :tags 1}", "{:item item:2 :tags 2}"],
         ),
         (
-            "(select [?n (count ?i)] (?i :g/name ?n))",
+            "(select {:item ?i :last (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            &[r#"{:item item:1 :last "a"}"#, r#"{:item item:2 :last "b"}"#],
+        ),
+        (
+            "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
             &[r#"["Oat" 3]"#, r#"["Rye" 1]"#],
         ),
         ("(select {:n (count ?i)} (?i :g/name _))", &["{:n 4}"]),
-        (r#"(select {:n (count ?i)} (?i :g/name "Zed"))"#, &[]),
+        (
+            r#"(select {:n (count ?i)} (?i :g/name "Zed"))"#,
+            &["{:n 0}"],
+        ),
+        (
+            r#"(select {:all (distinct ?i) :in [... {?p ?i}]} (?i :g/name "Zed") (?i :g/pos ?p))"#,
+            &["{:all #{} :in []}"],
+        ),
+        (r#"(select {:n (max ?i)} (?i :g/name "Zed"))"#, &[]),
         (
             "(select {:most (max ?p) :least (min ?p) :names (distinct ?n)}
                (?i :g/pos ?p) (?i :g/name ?n))",
@@ -111,6 +134,134 @@ async fn it_gathers_for_each_of_the_other_variables() -> Result<()> {
         ),
     ])
     .await
+}
+
+/// What a condition names of all that others find, `(?c = (count ?t))`, is said
+/// in the head by its name or asked of by another condition, and a count that
+/// the head says itself is the same select.
+#[dialog_common::test]
+async fn it_shows_and_asks_what_a_condition_counts() -> Result<()> {
+    let counted = &[
+        "{:item item:1 :tags 1}",
+        "{:item item:2 :tags 2}",
+        "{:item item:3 :tags 0}",
+        "{:item item:4 :tags 0}",
+    ];
+    answer(&[
+        (
+            "(select {:item ?i :tags ?c} (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)))",
+            counted,
+        ),
+        (
+            "(select {:item ?i :tags ?c} (?c = (count ?t)) (?i :g/tag* ?t) (?i :g/name _))",
+            counted,
+        ),
+        (
+            "(select [?i ?c] (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c > 1))",
+            &["[item:2 2]"],
+        ),
+        (
+            "(select [?i] (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c = 0))",
+            &["[item:3]", "[item:4]"],
+        ),
+        // One more gathers in the head, of what the condition does not count.
+        (
+            "(select [?i ?c (distinct ?p)]
+               (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c < 2) (?i :g/pos ?p))",
+            &["[item:1 1 #{2}]", "[item:3 0 #{3}]", "[item:4 0 #{3}]"],
+        ),
+        (
+            "(select {:n ?c} (?i :g/name _) (?c = (count ?i)))",
+            &["{:n 4}"],
+        ),
+    ])
+    .await?;
+    let mut notebook = held().await?;
+    let mut said = |text: &str| -> Result<Vec<String>> {
+        let laid = notebook.select(text)?.laid;
+        Ok(laid.iter().map(|rule| rule.this().to_string()).collect())
+    };
+    let said_once = said("(select [?i (count ?t)] (?i :g/name _) (?i :g/tag* ?t))")?;
+    let named = said("(select [?i ?c] (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)))")?;
+    assert!(!said_once.is_empty());
+    assert_eq!(said_once, named);
+    Ok(())
+}
+
+/// Nothing to count is `0`, so what is counted does not say what it is counted
+/// for. A select that says it by nothing else is refused as a rule is, showing
+/// the condition to add, and answers with it.
+#[dialog_common::test]
+async fn it_asks_for_a_condition_that_says_what_is_counted_for() -> Result<()> {
+    let mut notebook = held().await?;
+    for (head, premises, condition, rows) in [
+        ("[?i (count ?t)]", "(?i :g/tag* ?t)", "(?i :g/tag* _)", 2),
+        ("[?i (distinct ?t)]", "(?i :g/tag* ?t)", "(?i :g/tag* _)", 2),
+        ("[?n (count ?i)]", "(?i :g/name ?n)", "(_ :g/name ?n)", 2),
+        (
+            "{:tag (option ?t) :n (count ?i)}",
+            "(?i :g/name _) (?i :g/tag* (option ?t))",
+            "(_ :g/tag* ?t)",
+            2,
+        ),
+        (
+            "{:n ?n :in [... {?p ?i}]}",
+            "(?i :g/name ?n) (?i :g/pos ?p)",
+            "(_ :g/name ?n)",
+            2,
+        ),
+    ] {
+        let why = refused(&mut notebook, &format!("(select {head} {premises})")).await?;
+        let Error::Shape(ShapeError::Unrooted { line, .. }) = &why else {
+            panic!("{head} {premises}: {why:?}");
+        };
+        assert_eq!(line, condition);
+        let select = format!("(select {head} {line} {premises})");
+        assert_eq!(notebook.submit(&select).await?.0.len(), rows, "{select}");
+    }
+    // There is a greatest only of what has one.
+    let (rows, _) = notebook
+        .submit("(select [?i (max ?t)] (?i :g/tag* ?t))")
+        .await?;
+    assert_eq!(rows.len(), 2);
+    Ok(())
+}
+
+/// A select lists the rows a rule that says the same does, whatever its
+/// conditions find several of beside them.
+#[dialog_common::test]
+async fn it_lists_the_rows_a_rule_does() -> Result<()> {
+    let premises = "(?s :g/pos 1) (?s :g/in* ?i) (?i :g/pos ?p) (?i :g/name ?n)";
+    for (row, beside) in [
+        ("?n", ""),
+        ("?n", "(?i :g/tag* _)"),
+        ("?n", "(?i :g/tag* ?t)"),
+        ("?t", "(?i :g/tag* ?t)"),
+        ("[?n (count ?t)]", "(?i :g/tag* ?t)"),
+    ] {
+        let mut notebook = held().await?;
+        notebook
+            .submit(
+                "(concept :g/in :the app.g/in :as entity)
+                 (concept :out/rows :the app.out/rows :as any)
+                 (assert (shelf:1 :g/in* item:1)) (assert (shelf:1 :g/in* item:2))
+                 (assert (shelf:2 :g/in* item:3)) (assert (shelf:2 :g/in* item:4))
+                 (assert (shelf:1 :g/pos 1)) (assert (shelf:2 :g/pos 1))
+                 (assert (shelf:3 :g/pos 1))",
+            )
+            .await?;
+        let list = format!("[... {{?p {row}}}]");
+        let rule = format!("(rule (deduce (?s :out/rows {list})) {premises} {beside})");
+        notebook.submit(&rule).await.context(rule.clone())?;
+        let (by_rule, _) = notebook
+            .submit("(select [?s ?rows] (?s :out/rows ?rows))")
+            .await?;
+        let select = format!("(select [?s {list}] {premises} {beside})");
+        let (rows, _) = notebook.submit(&select).await.context(select.clone())?;
+        assert!(rows.len() > 2, "{rows:?}");
+        assert_eq!(rows, by_rule, "{select}");
+    }
+    Ok(())
 }
 
 /// A value that may be missing is marked, and its member or item is left out
@@ -143,7 +294,8 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
             ],
         ),
         (
-            "(select {:tag (option ?t) :n (count ?i)} (?i :g/name _) (?i :g/tag* (option ?t)))",
+            "(select {:tag (option ?t) :n (count ?i)}
+               (?o :g/name _) (?o :g/tag* (option ?t)) (?i :g/name _) (?i :g/tag* (option ?t)))",
             &["{:n 2}", r#"{:tag "a" :n 2}"#, r#"{:tag "b" :n 1}"#],
         ),
     ])
@@ -161,14 +313,14 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
 async fn it_spreads_rows_by_their_key() -> Result<()> {
     answer(&[
         (
-            "(select [:ul ?n ... {?p [:li ?i]} :end] (?i :g/name ?n) (?i :g/pos ?p))",
+            "(select [:ul ?n ... {?p [:li ?i]} :end] (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
                 r#"[:ul "Oat" [:li item:1] [:li item:3] [:li item:4] :end]"#,
                 r#"[:ul "Rye" [:li item:2] :end]"#,
             ],
         ),
         (
-            "(select {:n ?n :all [... {?p ?n}] :of (count ?i)} (?i :g/name ?n) (?i :g/pos ?p))",
+            "(select {:n ?n :all [... {?p ?n}] :of (count ?i)} (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
                 r#"{:n "Oat" :all ["Oat" "Oat" "Oat"] :of 3}"#,
                 r#"{:n "Rye" :all ["Rye"] :of 1}"#,
@@ -296,7 +448,7 @@ async fn it_shows_what_a_retraction_of_any_entity_takes() -> Result<()> {
 async fn it_follows_what_changes() -> Result<()> {
     for select in [
         "(select {:query :tags :item ?i :tag ?t} (?i :g/name _) (?i :g/tag* ?t))",
-        "(select [?n (count ?i)] (?i :g/name ?n))",
+        "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
         "(select {:item ?i :n (count ?t)} (?i :g/name _) (?i :g/tag* (option ?t)))",
         "(select {:most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
         "(select [... {?p ?i}] (?i :g/name _) (?i :g/pos ?p))",

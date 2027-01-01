@@ -336,31 +336,47 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
 }
 
 /// A select that gathers waits for the trips of one that shows the rows it
-/// gathers over: what it gathers is computed from them. A list of rows asks for
-/// a block more in each layer, beside the others.
+/// gathers over: what it gathers is computed from them. One that gathers over
+/// all of them names nothing of theirs beside, and waits for those of a stored
+/// rule that says the same.
 #[tokio::test(start_paused = true)]
 async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
     let _alone = simulation::counting().await;
-    let premises = "(?t :k3/v* ?x) (?t :k3/v ?y)";
-    let texts = [
-        "[?t ?x ?y]",
-        "{:t ?t :most (max ?x)}",
-        "{:t ?t :many (count ?x) :all (distinct ?y)}",
-        "{:most (max ?x)}",
-        "[... {?y [?t ?x]}]",
-    ]
-    .map(|head| format!("(select {head} {premises})"));
-    for layers in [1, 3] {
-        let costs = costs(&texts, layers).await?;
-        for (text, cost) in texts.iter().zip(&costs) {
-            // Seen with `--nocapture`.
-            println!("{layers} layers: {}/{} {text}", cost.trips, cost.requests);
-            assert!(!cost.answers[0].is_empty(), "{text}");
-            assert_eq!(cost.trips, costs[0].trips, "{layers} layers: {text}");
-            assert!(
-                cost.requests <= costs[0].requests + layers as u64,
-                "{layers} layers: {text}"
-            );
+    let premises = "(?t :k3/v* _) (?t :k3/v* ?x) (?t :k3/v ?y)";
+    let concept = "(concept :z/many :the app.z/many :as integer)";
+    let stored = format!(
+        "{}{concept}(rule (deduce (z:1 :z/many (count ?x))) {premises})",
+        claims()
+    );
+    let select = |head: &str| format!("(select {head} {premises})");
+    for texts in [
+        [
+            select("[?t ?x ?y]"),
+            select("{:t ?t :most (max ?x)}"),
+            select("{:t ?t :many (count ?x) :all (distinct ?y)}"),
+            select("[?t ?y [... {?x ?x}]]"),
+        ],
+        [
+            format!("{concept} (select (z:1 :z/many ?n))"),
+            select("{:most (max ?x)}"),
+            select("{:many (count ?x) :all (distinct ?y)}"),
+            select("[... {?y [?t ?x]}]"),
+        ],
+    ] {
+        for layers in [1, 3] {
+            let runs = texts.each_ref().map(|text| (text.as_str(), 0..0));
+            let costs = costs_over(&stored, &runs, layers).await?;
+            for (text, cost) in texts.iter().zip(&costs) {
+                // Seen with `--nocapture`.
+                println!("{layers} layers: {}/{} {text}", cost.trips, cost.requests);
+                assert_eq!(cost.failed, 0, "{text}");
+                assert!(cost.answers.iter().any(|rows| !rows.is_empty()), "{text}");
+                assert!(cost.trips <= costs[0].trips, "{layers} layers: {text}");
+                assert!(
+                    cost.requests <= costs[0].requests + layers as u64,
+                    "{layers} layers: {text}"
+                );
+            }
         }
     }
     Ok(())

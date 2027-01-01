@@ -403,7 +403,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
         let mut told = Vec::new();
         let mut forms = vec![
             format!("(rule (deduce (?p :out/one ?n)) {TITLE} {premise})"),
-            format!("(select {TITLE} {premise})"),
+            format!("(select {{:p ?p}} {TITLE} {premise})"),
         ];
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {
