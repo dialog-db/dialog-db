@@ -304,8 +304,9 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
     let claims = r#"
         (concept :item/note :the app.item/note :as text)
         (concept :item/row :the app.item/row :as {:html any})
-        (concept :page/open :the app.page/open :as
-          {:time (option float) :name (option text) :of (option entity)})
+        (concept :page/open :the app.page/open :as {:time float})
+        (concept :page/name :the app.page/name :as {:name text :list entity})
+        (concept :page/close :the app.page/close :as {:list entity})
         (concept :page/view :the app.page/view :as {:html any})"#;
     let row = r#"(view/html (?i :item/row [:li {:data-item ?i :onclick (:item/check! {:item ?i})}
         [:a {:href ["/" ?i]} "Open"]]) (?i :item/title _))"#;
@@ -321,10 +322,10 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
             {:assert (:page/open! {:time .timeStamp}) :prevent-default true}} "Go"])
             (?l :list/name _))"#,
         r#"(view/html (?l :page/view [:div ?n [:form {:onsubmit
-            {:assert (:page/open! {:name "a" :of l:1}) :prevent-default true}}] [:i {:class "x"}]])
+            {:assert (:page/name! {:name "a" :list l:1}) :prevent-default true}}] [:i {:class "x"}]])
             (?l :list/name ?n))"#,
         r#"(view/html (?l :page/view [:button {:class "a" :onclick
-            {:assert (:page/open! {:of ?l}) :stop-propagation true}} "Go"])
+            {:assert (:page/close! {:list ?l}) :stop-propagation true}} "Go"])
             (?l :list/name _))"#,
         r#"(view/html (?l :page/view [:form {:onsubmit {:prevent-default true}} "Go"])
             (?l :list/name _))"#,
