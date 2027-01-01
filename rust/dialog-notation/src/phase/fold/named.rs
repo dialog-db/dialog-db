@@ -585,6 +585,7 @@ fn applied(word: &str, held: Syntax) -> Syntax {
 /// it names, `(?f :app/part* ?p) (?ps = (distinct ?p))`, said in the read that
 /// finds what is gathered, `(?f :app/part* (distinct ?ps))`. That is how such a
 /// rule is stored, and no author writes it ([`misspelled`]).
+#[cfg(feature = "repository")]
 pub(crate) fn as_stored(rule: &Syntax) -> Result<Syntax, Error> {
     if let Syntax::Said(form, said) = rule {
         return Ok(Syntax::Said(Box::new(as_stored(form)?), said.clone()));
@@ -658,6 +659,7 @@ pub(crate) fn misspelled(rule: &Syntax) -> Option<Error> {
 
 /// The premises of the rule `operand` is of, with the heads of one that is
 /// not written as a map.
+#[cfg(feature = "repository")]
 fn premises_in(operand: &Parameters) -> Vec<Syntax> {
     match super::when(operand) {
         Some(when) => super::members(when),
@@ -667,6 +669,7 @@ fn premises_in(operand: &Parameters) -> Vec<Syntax> {
 
 /// `premises`, of a rule about syntax as it is stored, as its author writes
 /// them ([`as_stored`]).
+#[cfg(feature = "repository")]
 pub(crate) fn as_authored(premises: Vec<Syntax>) -> Vec<Syntax> {
     let mut taken: Vec<String> = premises.iter().flat_map(super::names).collect();
     let mut written = Vec::new();
@@ -683,6 +686,7 @@ pub(crate) fn as_authored(premises: Vec<Syntax>) -> Vec<Syntax> {
 
 /// `rule`, a rule about syntax lowered to one over data and held head first,
 /// with what a read gathers said by the word no author writes ([`said`]).
+#[cfg(feature = "repository")]
 pub(crate) fn as_lowered(rule: Syntax) -> Syntax {
     let Syntax::Application(operator, mut operand) = rule else {
         return rule;

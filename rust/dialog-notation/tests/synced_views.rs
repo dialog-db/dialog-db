@@ -3450,7 +3450,7 @@ const DEEP: &str = r#"
 (concept :board/list :the app.board/list :as entity)
 (concept :board/view :the app.board/view :as {:html any})
 (view/html (?b :board/view [:main ... (distinct ?part)])
-  (?b :board/list ?l) (?l :list/view {:html ?part}))
+  (?b :board/list _) (?b :board/list ?l) (?l :list/view {:html ?part}))
 (assert (b:1 :board/list l:1))
 "#;
 
