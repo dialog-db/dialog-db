@@ -900,6 +900,9 @@ fn told(core: &Core, when: &[Premise]) -> Result<Syntax, Refusal> {
             Premise::Fact(fact) => Some((member, &**fact)),
             _ => None,
         })
+        .filter(|(_, fact)| {
+            !matches!(&fact.the, The::Attribute(the) if super::fold::is_folded(the.as_str()))
+        })
         .collect();
     let required: Vec<_> = read
         .iter()

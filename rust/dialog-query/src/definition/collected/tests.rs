@@ -387,6 +387,40 @@ fn it_refuses_a_gather_in_an_unless() {
     );
 }
 
+/// A rule that writes fires on what its own premises read, and what it gathers
+/// is none of it. So one that gathers is taken only where it reads a command
+/// that has to be there, and another is refused whichever relations it says it
+/// fires on, however it gathers.
+#[dialog_common::test]
+fn it_refuses_a_rule_that_writes_what_it_gathers_without_a_command() {
+    let writes = |read: &str, word: &str, on: &str| {
+        format!(
+            "(induce {{:when #{{{read} ({{:of ?1 :per [?0] :when #{{{}}}}} dialog/{word} ?2)}}
+                       :assert #{{(:memory dialog/claim-one {{:the :c/d :of ?0 :is ?2}})}}{on}}})",
+            self::read("item", "?0", "?1")
+        )
+    };
+    let list = read("list", "?0", "_");
+    let command = |is: &str| format!("(:channel dialog/claim-one {{:the :a/go :of _ :is {is}}})");
+    for word in ["count", "distinct", "max", "min"] {
+        for (read, on) in [
+            (list.clone(), ""),
+            (list.clone(), " :on :a/list"),
+            (format!("{list} {}", command("(option ?3)")), " :on :a/list"),
+        ] {
+            let text = writes(&read, word, on);
+            let refused = refused(&text);
+            assert!(
+                matches!(refused, LowerError::GatherFiresNothing(said) if said == word),
+                "{text}: {refused:?}"
+            );
+        }
+        let text = writes(&command("(entity ?0)"), word, " :on :a/go");
+        let taken = definition(&text).lower();
+        assert!(matches!(taken, Ok(Lowered::Induce(_))), "{text}: {taken:?}");
+    }
+}
+
 /// A way of gathering this release does not know, and a part of one, are
 /// refused by name: a rule a later release stores is set aside, never answered
 /// as if the part were not there.

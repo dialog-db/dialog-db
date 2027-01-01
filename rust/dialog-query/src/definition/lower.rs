@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use super::collected::{Steps, gathers};
+use super::collected::{Steps, gathered, gathers};
 use super::error::shown;
 use super::settle::terms_of;
 use super::write::{spelled_premise, spelled_shape};
@@ -330,6 +330,18 @@ pub enum LowerError {
          must not be"
     )]
     GatherInUnless(String),
+    /// A rule that writes gathers for itself and reads no command. It fires on
+    /// what its own premises read, and a fact that is gathered is none of
+    /// them: what it wrote would stand though the gather comes to another
+    /// value.
+    #[error(
+        "a rule that writes and gathers by a `({0} …)` of its own would not write again when what \
+         is gathered changes: conclude it by another rule, `(rule (deduce (?shop :shop/left \
+         ({0} ?item))) (?shop :shop/name _) (?item :item/shop ?shop))`, and read that here, \
+         under a guard, `(?shop :shop/left ?left) (unless (?shop :shop/noted ?left))`. One that \
+         reads a command gathers when the command comes"
+    )]
+    GatherFiresNothing(&'static str),
     /// A step of a rule that gathers has no name.
     #[error("what a rule gathers cannot be worked out by a rule of its own: {0}")]
     Step(String),
@@ -481,6 +493,11 @@ impl Deduce {
 impl Induce {
     fn lower(&self) -> Result<InductiveRule, LowerError> {
         no_syntax(&self.when, &[&self.assert, &self.retract])?;
+        if let Some(into) = gathered(&self.when)
+            && !commanded(&self.when)
+        {
+            return Err(LowerError::GatherFiresNothing(word::gather_word(into)));
+        }
         let mut rule = self.clone();
         let mut steps = Steps::of(&self.when, &[&self.assert, &self.retract]);
         if gathers(&self.when) {
@@ -519,6 +536,14 @@ impl Induce {
         }
         .compile_defined()?)
     }
+}
+
+/// Whether one of `when` reads a command that has to be there.
+fn commanded(when: &[Member]) -> bool {
+    when.iter().any(|member| {
+        matches!(member, Member::Holds(Premise::Fact(Fact { layer: Layer::Named(layer), is, .. }))
+            if is_channel(layer) && !matches!(is, Shape::Optional(_)))
+    })
 }
 
 /// Each of `steps` as the engine runs it.

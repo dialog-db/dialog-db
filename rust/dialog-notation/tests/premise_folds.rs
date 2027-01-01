@@ -695,8 +695,7 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
 (rule (deduce (?held :p/nm1 {:n ?n})) (?held :board/name _) (?held :board/score* ?each) (?n = (count ?each)))
 (rule (deduce (?b :p/nm2 {:n ?held})) (?b :board/name _) (?b :board/score* ?each) (?held = (count ?each)))
 (rule (deduce (?b :p/nm3 {:n ?none})) (?b :board/name _) (?b :board/score* ?each) (?none = (distinct ?each)))
-(induce {:when   #{(?b :board/name _)
-                   (?b :board/score* ?each) (?n = (count ?each))
+(induce {:when   #{(?b :p/nm1 {:n ?n})
                    (?n > 1)
                    (unless (?b :p/flag _))}
          :assert #{(?b :p/flag \"big\")}})",
