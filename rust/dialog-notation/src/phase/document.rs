@@ -1473,11 +1473,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                         .any(|premise| premise.applies() != Some("unless"))
                 })
             };
-            let closing = match tree.applies() {
-                Some("deduce") => super::closure::closed_deduce,
-                _ => super::closure::closed_definition,
-            };
-            match closing(tree) {
+            match super::closure::closed_definition(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(errors) => {

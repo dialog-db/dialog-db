@@ -363,6 +363,7 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
             Some((&**input, name, output))
         }
         Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
+        symbol if is_symbol(symbol) => Some((&**input, name, output)),
         _ => None,
     }
 }
