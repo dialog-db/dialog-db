@@ -26,7 +26,7 @@ use futures_util::TryStreamExt as _;
 use serde_json::json;
 
 use crate::helpers::{Counting, Order, connect};
-use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
+use crate::{Branch, Download, RepositoryExt as _, Retractions, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -235,6 +235,58 @@ async fn it_retracts_a_value_in_few_trips_and_no_more_blocks() -> Result<()> {
             let left = left.into_iter().map(str::to_string).collect();
             let took = cost(write, order).await?;
             assert_eq!(took, (waits, blocks, left), "{order:?}: {write:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A commit asked what its writes replace tells it for no trip and no block
+/// more, for one write as for five hundred, whether a rule concludes the
+/// relation or not.
+#[dialog_common::test]
+async fn it_tells_what_it_replaced_for_no_trip_and_no_block() -> Result<()> {
+    for (ruled, written) in [(false, 1), (false, 500), (true, 500)] {
+        for order in Order::ALL {
+            let mut costs = Vec::new();
+            for asked in [false, true] {
+                let mut rules = Changes::new();
+                if ruled {
+                    concludes("item/tag", "item/label", &mut rules)?;
+                }
+                let (branch, env) = cold(rules).await?;
+                let mut changes = Changes::new();
+                for at in 0..written {
+                    changes.associate(
+                        "item/tag".parse()?,
+                        format!("id:{}", at * (ENTITIES / 500) + 1).parse()?,
+                        tag("third", at),
+                        Cardinality::One,
+                    );
+                }
+                env.reset();
+                let retractions = Retractions::new();
+                let mut transaction = branch.transaction().integrate(changes);
+                if asked {
+                    transaction = transaction.tell(&retractions);
+                }
+                let commit = transaction.commit().publish();
+                let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
+                done?;
+                costs.push(rounds);
+                let told = retractions.take_replaced();
+                assert_eq!(told.len(), if asked { written } else { 0 });
+                for replaced in told {
+                    let at = replaced.fact.of.to_string();
+                    let at = at.trim_start_matches("id:").parse()?;
+                    assert_eq!(replaced.fact.is, tag("newer", at), "the newer is replaced");
+                }
+            }
+            let [silent, asked] = [&costs[0], &costs[1]];
+            assert_eq!(
+                (silent.len(), silent.iter().sum::<usize>()),
+                (asked.len(), asked.iter().sum::<usize>()),
+                "{order:?}: {written} written, a rule: {ruled}, told or not"
+            );
         }
     }
     Ok(())

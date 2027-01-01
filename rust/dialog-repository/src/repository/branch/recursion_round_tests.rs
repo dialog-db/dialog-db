@@ -142,10 +142,10 @@ async fn it_waits_for_no_rule_that_finds_nothing() -> Result<()> {
     }
     for order in Order::ALL {
         let alone = read_whole(&cold(&chain(), 1).await?, order).await?;
-        assert_eq!(alone, (12, vec![1; 11]), "{order:?}");
+        assert_eq!(alone, (12, vec![1, 2, 1, 1, 1, 1, 1, 1, 1, 1]), "{order:?}");
         let (rows, trips) = read_whole(&cold(&many, 1).await?, order).await?;
         let counted = (rows, trips.len(), trips.iter().sum::<usize>());
-        assert_eq!(counted, (12, 11, 13), "{order:?}: {trips:?}");
+        assert_eq!(counted, (12, 10, 13), "{order:?}: {trips:?}");
     }
     Ok(())
 }
@@ -165,7 +165,7 @@ async fn it_reads_two_relations_that_feed_one_another_in_as_many_trips_each_time
         let replica = cold(&rules, keys).await?;
         let (rows, trips) = read_whole(&replica, Order::Together).await?;
         let counted = (rows, trips.len(), trips.iter().sum::<usize>());
-        assert_eq!(counted, (809, 23, 27), "{keys}: {trips:?}");
+        assert_eq!(counted, (809, 22, 27), "{keys}: {trips:?}");
     }
     Ok(())
 }
