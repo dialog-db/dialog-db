@@ -827,7 +827,7 @@ fn each_term(shown: &mut Definition, each: &mut dyn FnMut(&mut Syntax)) {
 }
 
 /// `term` with each constant of several parts written out, `'(text "a")`.
-fn spelled_out(term: &Syntax) -> Syntax {
+pub(super) fn spelled_out(term: &Syntax) -> Syntax {
     let each = |part: &Syntax| spelled_out(part);
     // A definition holds a value of several parts after a quote.
     if let Some(Ok(value @ Value::Composite(_))) = wrapped(term, "quote").map(Syntax::value) {
