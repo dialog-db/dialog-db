@@ -1202,11 +1202,18 @@ impl Settle {
 
 /// Puts `ops` after those of `deferred`. Where it has none it takes the list
 /// as it is: the writes of a flush pass through one list a level, and copying
-/// each into the next would cost all of them again at every level.
-fn hand_over<Value>(deferred: &mut Vec<NoveltyEntry<Value>>, ops: Vec<NoveltyEntry<Value>>) {
+/// each into the next would cost all of them again at every level. Where it
+/// has some it makes room for the `following` ops its caller still has to
+/// hand over too, so that it grows once.
+fn hand_over<Value>(
+    deferred: &mut Vec<NoveltyEntry<Value>>,
+    ops: Vec<NoveltyEntry<Value>>,
+    following: usize,
+) {
     if deferred.is_empty() {
         *deferred = ops;
     } else {
+        deferred.reserve_exact(ops.len() + following);
         deferred.extend(ops);
     }
 }
@@ -1252,7 +1259,7 @@ where
         let index = match &mut node {
             // A leaf buffers nothing: defer its ops to the canonical edit path.
             TransientNode::Segment(_) => {
-                hand_over(deferred, msgs);
+                hand_over(deferred, msgs, 0);
                 return Ok(node);
             }
             TransientNode::Index(index) => index,
@@ -1400,9 +1407,12 @@ where
             });
         }
         // In the order they were shed, whichever is read first.
-        for (at, (updated, landed)) in shed.into_iter().zip(try_join_all(cascades).await?) {
+        let cascaded = try_join_all(cascades).await?;
+        let mut following = cascaded.iter().map(|(_, landed)| landed.len()).sum();
+        for (at, (updated, landed)) in shed.into_iter().zip(cascaded) {
             index.children[at] = Node::Transient(updated);
-            hand_over(deferred, landed);
+            following -= landed.len();
+            hand_over(deferred, landed, following);
         }
 
         Ok(node)

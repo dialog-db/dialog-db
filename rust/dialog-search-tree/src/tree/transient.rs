@@ -2009,6 +2009,16 @@ where
         Ok(self.read.get(at))
     }
 
+    /// How many of the next edits, one after the other, have keys from
+    /// `from` on and before `bound`.
+    fn within(&self, from: &[u8], bound: Option<&[u8]>) -> usize {
+        let read = self.read.iter().map(|edit| edit.key().as_ref());
+        let rest = self.rest.as_slice().iter().map(|op| op.key.as_slice());
+        read.chain(rest)
+            .take_while(|key| *key >= from && bound.is_none_or(|bound| *key < bound))
+            .count()
+    }
+
     /// Up to `count` of the ops not read yet, as they are buffered.
     fn unread(&self, count: usize) -> &[NoveltyEntry<Value>] {
         let rest = self.rest.as_slice();
@@ -2583,13 +2593,17 @@ where
             && !widened
             && !over_ceiling
         {
+            let following = room_wanted::<Key, Value>(&root, &path, self.key(), ahead)?;
             let TransientNode::Segment(segment) = follow(&mut root, &path)? else {
                 return Err(DialogSearchTreeError::Node(
                     "Path did not reach a segment".into(),
                 ));
             };
             if fast_path_keeps_canonical::<Key, Value, D>(segment.entries(), &self, &manifest) {
-                apply_to_segment(segment, self);
+                match self {
+                    Edit::Upsert(entry) => segment.upsert_ahead_of(entry, following),
+                    Edit::Delete(key) => segment.delete(&key),
+                }
                 // The seam at the segment's left edge moves with its first
                 // key: only a min-move re-derives the separator. Re-deriving
                 // unconditionally was NOT the no-op its idempotence argument
@@ -4373,6 +4387,42 @@ fn follow<'a, Key, Value>(
         }
     }
     Ok(node)
+}
+
+/// How many of the edits `ahead` land in the leaf at `path`, right after one
+/// of `key` does. Counted only where the leaf has to grow for that one, and 0
+/// elsewhere.
+fn room_wanted<Key, Value>(
+    root: &TransientNode<Key, Value>,
+    path: &[usize],
+    key: &Key,
+    ahead: &Upcoming<Key, Value>,
+) -> Result<usize, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    if ahead.read.is_empty() && ahead.rest.len() == 0 {
+        return Ok(0);
+    }
+    let mut node = root;
+    let mut bound = None;
+    for &at in path {
+        let TransientNode::Index(index) = node else {
+            return Ok(0);
+        };
+        if let Some(next) = index.children.get(at + 1) {
+            bound = Some(next.separator()?);
+        }
+        let Node::Transient(child) = &index.children[at] else {
+            return Ok(0);
+        };
+        node = child;
+    }
+    Ok(match node {
+        TransientNode::Segment(segment) if segment.is_full() => ahead.within(key.as_ref(), bound),
+        _ => 0,
+    })
 }
 
 /// Ensures `node` is transient, loading and opening it from storage if it is
