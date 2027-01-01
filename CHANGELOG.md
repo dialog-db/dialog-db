@@ -17,7 +17,9 @@ says how to cut a release.
 ### 0.6.0 in short
 
 Below are what is new, how a store moves over, and what is known to be wrong.
-Every change by itself follows after this section.
+Every change by itself follows after this section, in the words of the day it
+landed: a later one may have replaced a form or a name it shows, and the
+[guide](https://dialog.foundation/guide/) has today's.
 
 #### What is new
 
@@ -1351,6 +1353,23 @@ and its facts from top to bottom.
 
 - Nothing is stored differently and nothing is rewritten. A text an app applies at
   each start has to be read once for a value it says twice.
+
+### A command sent before it is declared is refused with the concept it needs
+
+[#2852](https://github.com/dialog-db/dialog-db/pull/2852).
+
+`(:todo/archive! {:todo ?t})` for a command nobody declared was refused with
+`(concept :todo/archive! … :as text)` to write, which is refused in turn. It says
+`(concept :todo/archive :the domain.name/name :as {…})` now: a command is declared by
+its plain name, and its fields stand in the record.
+
+What this changes for you:
+
+- Four more messages show a form as it is written today: a `*` in `:the`, a handler
+  that binds no command, an `uninstall` of no entity, and a fold taken out by itself.
+- What is accepted, and the error's variant, are as before.
+
+Why: a refusal shows what to write, so what it shows has to be accepted.
 
 ### A retraction of a part of a record says which record is there
 

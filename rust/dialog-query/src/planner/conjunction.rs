@@ -1272,9 +1272,10 @@ impl Conjunction {
     ///
     /// A plan that computes something may not need to weigh. Its first read is
     /// made whichever way is chosen, and where that finds few rows
-    /// ([`begins_with_few`](Self::begins_with_few)) the loop looks these up. Weighing reads the others from their starts meanwhile,
-    /// so a page that names one entity fetched the rows its lists hold of
-    /// every other. That begins once it can't be for nothing, or costs little
+    /// ([`begins_with_few`](Self::begins_with_few)) the loop looks these up.
+    /// Weighing reads the others from their starts meanwhile, so a page that
+    /// names one entity fetched the rows its lists hold of every other. That
+    /// begins once it can't be for nothing, or costs little
     /// ([`begins_beside_first`](Self::begins_beside_first)).
     async fn decide<'a, Env>(
         &self,

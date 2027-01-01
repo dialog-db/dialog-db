@@ -155,8 +155,8 @@ pub enum ApplyError {
     /// the author's to retract, as no definition reading the fold would
     /// answer without it. Nothing of the document was applied.
     #[error(
-        "{0} is a rule the notation stores for a fold a definition reads, `(?s :rel (count \
-         ?n))`: it is not uninstalled by itself; uninstall the definitions that read the fold"
+        "{0} is a rule the notation stores for a fold a definition reads, `(?n = (count \
+         ?t))`: it is not uninstalled by itself; uninstall the definitions that read the fold"
     )]
     Generated(Entity),
     /// A rule cannot write what it answers a command of the document with

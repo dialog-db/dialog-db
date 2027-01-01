@@ -311,9 +311,9 @@ async fn it_reads_long_lists_by_the_pages_that_are_drawn() -> Result<()> {
     Ok(())
 }
 
-/// The same over 12,000 rows in each list, where reading the lists from their starts
-/// fetches some 70 blocks. Native only: the browser takes long to write them, and the test
-/// above holds there.
+/// The same over 12,000 rows in each list, where reading the lists from their
+/// starts fetches some 70 blocks. Native only: the browser takes long to write
+/// them, and the test above holds there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_reads_very_long_lists_by_the_pages_that_are_drawn() -> Result<()> {

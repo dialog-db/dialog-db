@@ -13,7 +13,7 @@
 //! relation ::= keyword | {:domain keyword :name term} | ?name
 //! value    ::= term | (option term) | record
 //! term     ::= ?name | _ | (type ?name) | (type _) | constant
-//! type     ::= word | [entity …] | {:name type … :name (option type) …}
+//! type     ::= word | #[keyword …] | {:name type … :name (option type) …}
 //! formula  ::= (input name output)
 //! constraint ::= (term name term)
 //! ```

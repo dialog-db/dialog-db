@@ -4,7 +4,8 @@
 //!
 //! ```clj
 //! (concept :meta/name :the dialog.meta/name :as any)
-//! (select (?def :syntax ?form)
+//! (select {:def ?def :form ?form}
+//!   (?def :syntax ?form)
 //!   (?def :meta/name :todo/toggled))
 //! ```
 //!
