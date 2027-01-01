@@ -443,6 +443,47 @@ async fn it_answers_what_its_conditions_say_by_themselves() -> Result<()> {
     .await
 }
 
+/// Selects of one head over other conditions are asked of other rules, one
+/// after the other, in one document and kept live together: what one gathers
+/// is none of the other's.
+#[dialog_common::test]
+async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
+    for (word, tags, names) in [
+        ("(count ?x)", "2", "1"),
+        ("(distinct ?x)", r#"#{"a" "b"}"#, r#"#{"Rye"}"#),
+        ("(max ?x)", r#""b""#, r#""Rye""#),
+        ("(min ?x)", r#""a""#, r#""Rye""#),
+        ("[... (distinct ?x)]", r#"["a" "b"]"#, r#"["Rye"]"#),
+    ] {
+        let asks = |read: &str| format!("(select [?i {word}] (?i :g/pos 1) (?i {read} ?x))");
+        let both = [(asks(":g/tag*"), tags), (asks(":g/name"), names)];
+        let both = both.map(|(select, held)| (select, format!("[item:2 {held}]")));
+        let mut notebook = held().await?;
+        let live = Live::new(notebook.branch.clone());
+        let env = notebook.operator.clone();
+        let mut standing = Vec::new();
+        for (select, _) in &both {
+            standing.push(live.standing(notebook.select(select)?)?);
+        }
+        for (standing, (select, expected)) in standing.iter_mut().zip(&both) {
+            let answers = standing.poll(&env).await?.context("a first answer")?;
+            let rows: Vec<String> = answers.iter().map(ToString::to_string).collect();
+            assert_eq!(rows, [expected.clone()], "live: {select}");
+        }
+        for (select, expected) in &both {
+            let (rows, warnings) = notebook.submit(select).await?;
+            assert_eq!(rows, [expected.clone()], "{select}");
+            assert!(warnings.is_empty(), "{select}: {warnings:?}");
+        }
+        let text = format!("{} {}", both[0].0, both[1].0);
+        let (rows, _) = held().await?.submit(&text).await?;
+        let mut expected = both.map(|(_, expected)| expected);
+        expected.sort();
+        assert_eq!(rows, expected, "{text}");
+    }
+    Ok(())
+}
+
 /// Two lists of the same values, one of the entries and one of the values,
 /// are two, in one document and one after the other, and neither says
 /// anything of the other.
