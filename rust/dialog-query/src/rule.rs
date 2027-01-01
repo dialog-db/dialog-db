@@ -27,14 +27,16 @@ use crate::proposition::Proposition;
 use crate::proposition::shaped;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
+use crate::rule::deductive::rename::{Rename, rename_premises};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::type_system::wire::{uninhabited, unspellable};
 use crate::types::Any;
 use crate::{Environment, Type};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter;
+use std::slice::from_ref;
 use std::sync::Arc;
 
 /// Rule analysis: inference and dependency graph over premises.
@@ -551,6 +553,7 @@ fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, 
                 canonical
                     .premises
                     .push(Premise::Unless(Negation::not(proposition)));
+                canonical.renames = None;
             }
         }
     }
@@ -737,7 +740,7 @@ fn compile_rule_as<T: Compile>(
             }
         }
     }
-    let mut analysis =
+    let analysis =
         match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
             .and_then(|analysis| {
                 let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
@@ -950,10 +953,12 @@ fn compile_rule_as<T: Compile>(
     if shaped {
         canonical::reserved(&conclusion)?;
     }
-    analysis.shaped = shaped;
     if spelling == Spelling::Deferred {
-        analysis.writes = writes.map(Arc::new);
-        return Ok(T::from_analysis(analysis));
+        return Ok(T::from_analysis(AnalyzedRule {
+            shaped,
+            writes: writes.map(Arc::new),
+            ..analysis
+        }));
     }
     // The rule as written, which its identity and its body hold: the
     // premises before a shaped one was lowered, and the writes before one
@@ -990,10 +995,12 @@ fn compile_rule_as<T: Compile>(
     #[cfg(test)]
     let canonical = spoiled(canonical)?;
     let respelled = canonical.premises != spelled;
+    let renames = canonical.renames;
     let kept = written.is_some();
+    let analyzed = analysis;
     let authored = Authored {
-        premises: written.unwrap_or(analysis.premises),
-        reduce: analysis.reduce,
+        premises: written.unwrap_or_else(|| analyzed.premises.clone()),
+        reduce: analyzed.reduce.clone(),
         writes: run_writes
             .as_ref()
             .and_then(|_| writes.clone())
@@ -1009,18 +1016,29 @@ fn compile_rule_as<T: Compile>(
     } else {
         canonical.premises
     };
-    let unheld = analysis.unheld.take();
-    let mut analysis = analyzer::analyze_head(
-        conclusion.clone(),
-        working,
-        T::KIND,
-        canonical.reduce,
-        unshaped,
-    )
-    .map_err(|error| TypeError::TypeInference {
-        reason: format!("canonical spelling fails analysis: {error:?}"),
-    })?;
-    if respelled {
+    // The working spelling is nearly always the premises as they were
+    // analyzed with their locals renamed, and then so is its analysis, and it
+    // plans as they did.
+    let names = renames.and_then(|_| renaming(&analyzed.premises, &working));
+    let unheld = analyzed.unheld.clone();
+    let renamed = names.is_some();
+    let mut analysis = match names {
+        Some(names) => {
+            let premises = rename_named(&analyzed.premises, &names)?;
+            analyzed.respelled(conclusion.clone(), premises, &names)
+        }
+        None => analyzer::analyze_head(
+            conclusion.clone(),
+            working,
+            T::KIND,
+            canonical.reduce,
+            unshaped,
+        )
+        .map_err(|error| TypeError::TypeInference {
+            reason: format!("canonical spelling fails analysis: {error:?}"),
+        })?,
+    };
+    if respelled && !renamed {
         // The body stores the canonical spelling, and reading it back
         // plans it: one that does not plan (a variable a negation reads
         // and nothing binds, say) is refused here with the error the
@@ -1042,6 +1060,47 @@ fn compile_rule_as<T: Compile>(
     analysis.canonical = Some(Arc::new(canonical.identity));
 
     Ok(T::from_analysis(analysis))
+}
+
+/// `premises` renamed as `names` says, each that names none of them as it is.
+fn rename_named(premises: &[Premise], names: &Rename) -> Result<Vec<Premise>, TypeError> {
+    let mut renamed = Vec::with_capacity(premises.len());
+    for premise in premises {
+        let named = premise.parameters();
+        let mut named = named.leaves().filter_map(Term::name);
+        if named.any(|name| names.contains_key(name)) {
+            renamed.extend(rename_premises(from_ref(premise), names)?);
+        } else {
+            renamed.push(premise.clone());
+        }
+    }
+    Ok(renamed)
+}
+
+/// The renaming that makes `to` of `from`, two lists of premises alike but for
+/// what their variables are called: `None` where one name stands for two.
+fn renaming(from: &[Premise], to: &[Premise]) -> Option<Rename> {
+    if from.len() != to.len() {
+        return None;
+    }
+    let mut names = Rename::new();
+    let mut taken: HashMap<String, String> = HashMap::new();
+    for (from, to) in from.iter().zip(to) {
+        let (from, to) = (from.parameters(), to.parameters());
+        let mut others = to.leaves();
+        for term in from.leaves() {
+            let (Some(one), Some(other)) = (term.name(), others.next()?.name()) else {
+                continue;
+            };
+            let known = names.entry(one.into()).or_insert_with(|| other.into());
+            let back = taken.entry(other.into()).or_insert_with(|| one.into());
+            if known != other || back != one {
+                return None;
+            }
+        }
+    }
+    names.retain(|from, to| from != to);
+    Some(names)
 }
 
 /// Refuse a constant no stored body can carry (see

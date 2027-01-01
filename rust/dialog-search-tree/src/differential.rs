@@ -675,7 +675,11 @@ where
     /// [`settle_buffered`](Self::settle_buffered)), which needs both nodes
     /// whole, and an index one of whose children is the other side's node,
     /// which is opened alone so that the pair prunes.
-    async fn open_loaded(&mut self, other: &mut Self) -> Result<bool, DialogSearchTreeError> {
+    async fn open_loaded(
+        &mut self,
+        other: &mut Self,
+        scope: Option<&Scope<'_, Key>>,
+    ) -> Result<bool, DialogSearchTreeError> {
         let mut ours_open: Vec<Vec<u8>> = Vec::new();
         let mut theirs_open: Vec<Vec<u8>> = Vec::new();
         let (mut ours, mut theirs) = (0, 0);
@@ -726,10 +730,10 @@ where
         }
         let mut opened = false;
         for bound in &ours_open {
-            opened |= self.expand_at(bound).await?;
+            opened |= self.expand_at(bound, scope).await?;
         }
         for bound in &theirs_open {
-            opened |= other.expand_at(bound).await?;
+            opened |= other.expand_at(bound, scope).await?;
         }
         Ok(opened)
     }
@@ -919,8 +923,22 @@ where
     /// the loaded form replaces the reference in place, keeping its bound,
     /// so a later entry walk does not load it twice.
     ///
+    /// With a `scope`, the children that [`retain_scope`](Self::retain_scope)
+    /// would drop from the frontier next are left out of it: a cover of a few
+    /// narrow ranges takes one child of an index in a hundred, and each of the
+    /// others would be linked, hashed and have its buffer decoded for nothing.
+    ///
     /// Returns `true` when an index node was expanded.
-    async fn expand_at(&mut self, bound: &[u8]) -> Result<bool, DialogSearchTreeError> {
+    async fn expand_at(
+        &mut self,
+        bound: &[u8],
+        scope: Option<&Scope<'_, Key>>,
+    ) -> Result<bool, DialogSearchTreeError> {
+        #[cfg(test)]
+        let scope = match every_child::built() {
+            true => None,
+            false => scope,
+        };
         let covering = self
             .nodes
             .partition_point(|node| node.lower_bound() <= bound);
@@ -989,54 +1007,69 @@ where
 
         match node.body() {
             NodeBody::Index(index) => {
-                let links = index.links()?;
-                let mut children = Vec::with_capacity(links.len());
-                for (at, link) in links.into_iter().enumerate() {
-                    // Novelty is stored per child link, so this child's own
-                    // ops ARE its link's buffer. Ops an ancestor routed down
-                    // are narrowed to this child by the same lower-bound rule
-                    // routing uses: this child takes `[sep(at), sep(at + 1))`,
-                    // the leftmost child also takes everything below its own
-                    // separator (routing clamps a key below every separator to
-                    // it), and the rightmost child is open-ended: a buffered
-                    // insert can sort past every existing key, and a flush
-                    // routes such an op to the last child. Without those two
-                    // open ends the op would match no child and be dropped.
-                    //
-                    // Order stays oldest first: the link's own buffer sits one
-                    // level DEEPER than whatever an ancestor routed down, and
-                    // a flush only moves ops toward the leaves, so the link's
+                // Novelty is stored per child link, so a child's own ops ARE
+                // its link's buffer. Ops an ancestor routed down go each to
+                // the one child whose range covers it, by the lower-bound
+                // rule routing uses: child `at` takes `[sep(at), sep(at + 1))`,
+                // the leftmost child also takes everything below its own
+                // separator (routing clamps a key below every separator to
+                // it), and the rightmost child is open-ended: a buffered
+                // insert can sort past every existing key, and a flush
+                // routes such an op to the last child. Without those two
+                // open ends the op would match no child and be dropped.
+                let mut routes = Vec::with_capacity(inherited.len());
+                for entry in inherited {
+                    routes.push((index.route(&entry.key)?, entry));
+                }
+                // Stable, so each child's ops stay oldest first.
+                routes.sort_by_key(|(at, _)| *at);
+                let mut inherited = routes.into_iter().peekable();
+
+                let count = index.len();
+                let mut children = Vec::with_capacity(count);
+                let mut lower = match index.is_empty() {
+                    true => Vec::new(),
+                    false => index.separator(0)?,
+                };
+                for at in 0..count {
+                    let last = at + 1 == count;
+                    let upper = match last {
+                        true => self.span_end(offset).map(<[u8]>::to_vec),
+                        false => Some(index.separator(at + 1)?),
+                    };
+                    let met = scope.is_none_or(|scope| scope.intersects(&lower, upper.as_deref()));
+                    lower = upper.unwrap_or_default();
+                    // Every op of a child between the outer two lies in its
+                    // span, so where the span is out of scope they are too.
+                    // The outer two take ops from beyond theirs.
+                    if !met && at > 0 && !last {
+                        while inherited.next_if(|(to, _)| *to == at).is_some() {}
+                        continue;
+                    }
+                    // Oldest first: the link's own buffer sits one level
+                    // DEEPER than whatever an ancestor routed down, and a
+                    // flush only moves ops toward the leaves, so the link's
                     // ops precede the inherited ones and last-wins resolution
                     // picks the shallowest, newest op.
                     let mut routed = index.link_novelty::<Key>(at)?;
-                    let lower = index.separator(at)?;
-                    let upper = if at + 1 < index.len() {
-                        Some(index.separator(at + 1)?)
-                    } else {
-                        None
-                    };
-                    routed.extend(
-                        inherited
-                            .iter()
-                            .filter(|entry| {
-                                let key = entry.key.as_slice();
-                                (at == 0 || key >= lower.as_slice())
-                                    && upper.as_ref().is_none_or(|upper| key < upper.as_slice())
-                            })
-                            .cloned(),
-                    );
-                    let child = if routed.is_empty() {
-                        SparseTreeNode::Ref(link)
-                    } else {
-                        SparseTreeNode::Pending {
+                    while let Some((_, entry)) = inherited.next_if(|(to, _)| *to == at) {
+                        routed.push(entry);
+                    }
+                    if !met
+                        && let Some(scope) = scope
+                        && !routed.iter().any(|entry| scope.contains(&entry.key))
+                    {
+                        continue;
+                    }
+                    let link = index.link_at(at)?;
+                    self.seen.insert(link.node.clone());
+                    children.push(match routed.is_empty() {
+                        true => SparseTreeNode::Ref(link),
+                        false => SparseTreeNode::Pending {
                             link,
                             pending: routed,
-                        }
-                    };
-                    if let Some(hash) = child.hash() {
-                        self.seen.insert(hash.clone());
-                    }
-                    children.push(child);
+                        },
+                    });
                 }
 
                 self.expanded.push(node);
@@ -1157,6 +1190,15 @@ where
             return Ok(None);
         };
 
+        // An empty leftmost separator (the global leftmost spine under the
+        // production reseparation rule) bounds nothing: no key sorts below it,
+        // so no op can be proven an insert (see below) and settling never
+        // applies. A root's is always empty, so it is told before anything of
+        // its children is compared.
+        if ours_index.is_empty() || ours_index.separator_len(0)? == 0 {
+            return Ok(None);
+        }
+
         // Identical children: every subtree below is shared, so nothing under
         // these nodes can differ.
         if ours_index.len() != theirs_index.len() {
@@ -1192,19 +1234,7 @@ where
         //
         // Retracts never settle: a retract of an absent key is a no-op, and of a
         // present key needs the stored value to report the removal.
-        if ours_index.is_empty() {
-            return Ok(None);
-        }
         let lowest = ours_index.separator(0)?;
-        // An empty leftmost separator (the global leftmost spine under the
-        // production reseparation rule) bounds nothing: no key sorts below it,
-        // so no op can be proven an insert and settling never applies.
-        if lowest.is_empty() {
-            return Ok(None);
-        }
-        // Decoded only past the separator checks: a root's leftmost
-        // separator is always empty, so at a root the decode would answer a
-        // question already settled.
         let ours_ops = ours_index.all_novelty::<Key>()?;
         let theirs_ops = theirs_index.all_novelty::<Key>()?;
         let settleable = |ops: &[NoveltyEntry<Value>]| {
@@ -1584,20 +1614,13 @@ where
     /// changes where only one side dropped a shared region;
     /// [`TreeDifference::changes_within`] filters those.
     fn retain_scope(&mut self, scope: &Scope<'_, Key>) {
-        let uppers: Vec<Option<Vec<u8>>> = (0..self.nodes.len())
-            .map(|at| {
-                self.nodes
-                    .get(at + 1)
-                    .map(|next| next.lower_bound().to_vec())
-            })
-            .collect();
-        let mut kept = Vec::with_capacity(self.nodes.len());
-        let mut dropped = None;
-        for (node, upper) in self.nodes.drain(..).zip(uppers) {
-            let lower = node.lower_bound();
+        // Whether each node is kept, told before any is dropped: the bound of
+        // the next one is this one's end.
+        let mut keep = Vec::with_capacity(self.nodes.len());
+        for (at, node) in self.nodes.iter().enumerate() {
             // [lower, upper) meets a range, with upper = +∞ for the last
             // node.
-            let intersects = scope.intersects(lower, upper.as_deref());
+            let intersects = scope.intersects(node.lower_bound(), self.span_end(at));
             // A node's bound describes its *stored* content only, deliberately:
             // the bound is also the node's routing key and the input to its
             // rank, so a pending op must not move it (see
@@ -1616,11 +1639,11 @@ where
             // that cover them, so anything pending for this subtree is already
             // attached as routed ops.
             let in_scope = |key: &[u8]| scope.contains(key);
-            let pending_in_scope = pending_ops(&node)
+            let pending_in_scope = pending_ops(node)
                 .iter()
                 .any(|entry| in_scope(entry.key.as_slice()));
             let buffered_in_scope = !pending_in_scope
-                && match &node {
+                && match node {
                     SparseTreeNode::Loaded { node: loaded, .. } => match loaded.body() {
                         // A buffer that fails to decode cannot prove itself
                         // out of scope; keep the node (over-retaining is safe,
@@ -1633,24 +1656,16 @@ where
                     },
                     _ => false,
                 };
-            if intersects || pending_in_scope || buffered_in_scope {
-                kept.push(node);
-            } else if dropped.is_none() {
-                // The kept node before it bounds the change from below; the
-                // nodes between, if any, are dropped too.
-                dropped = Some(
-                    kept.last()
-                        .map(|before: &SparseTreeNode<Key, Value>| before.lower_bound().to_vec())
-                        .unwrap_or_default(),
-                );
-            }
+            keep.push(intersects || pending_in_scope || buffered_in_scope);
         }
-        self.nodes = kept;
-        if let Some(floor) = dropped
-            && self.changed.as_ref().is_none_or(|changed| floor < *changed)
-        {
-            self.changed = Some(floor);
-        }
+        let Some(dropped) = keep.iter().position(|keep| !keep) else {
+            return;
+        };
+        // The kept node before it bounds the change from below; the nodes
+        // between, if any, are dropped too.
+        self.mark_changed(dropped);
+        let mut keep = keep.into_iter();
+        self.nodes.retain(|_| keep.next().unwrap_or(true));
     }
 
     /// Removes nodes that are shared between `self` and `other`, keeping
@@ -2014,6 +2029,28 @@ fn pending_ops<Key, Value>(node: &SparseTreeNode<Key, Value>) -> &[NoveltyEntry<
         SparseTreeNode::Pending { pending, .. } => pending,
         SparseTreeNode::Settled { ops, .. } => ops,
         SparseTreeNode::Ref(_) => &[],
+    }
+}
+
+/// Whether expansion builds every child on this thread, those out of scope
+/// too, which the next pass then drops: the reference that a walk leaving
+/// them out is held to.
+#[cfg(test)]
+pub(crate) mod every_child {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether they are built.
+    pub(super) fn built() -> bool {
+        BUILT.with(Cell::get)
+    }
+
+    /// Has them built, or not.
+    pub(super) fn build(all: bool) {
+        BUILT.with(|built| built.set(all));
     }
 }
 
@@ -2382,7 +2419,7 @@ where
         let mut index = 0;
         while index < difference.target.nodes.len() {
             let bound = difference.target.nodes[index].lower_bound().to_vec();
-            if !difference.target.expand_at(&bound).await? {
+            if !difference.target.expand_at(&bound, None).await? {
                 index += 1;
             }
         }
@@ -2735,11 +2772,11 @@ where
                         side.covering(bound).is_some_and(|at| side.opens(at))
                     };
                     if in_hand(&source, source_bound) && in_hand(&target, target_bound) {
-                        opened |= source.expand_at(source_bound).await?;
-                        opened |= target.expand_at(target_bound).await?;
+                        opened |= source.expand_at(source_bound, scope).await?;
+                        opened |= target.expand_at(target_bound, scope).await?;
                     }
                 }
-                if opened || source.open_loaded(&mut target).await? {
+                if opened || source.open_loaded(&mut target, scope).await? {
                     continue;
                 }
 
@@ -2848,8 +2885,8 @@ where
             // compares it.
             let mut expanded_diverging = false;
             for (source_bound, target_bound) in &diverging {
-                expanded_diverging |= source.expand_at(source_bound).await?;
-                expanded_diverging |= target.expand_at(target_bound).await?;
+                expanded_diverging |= source.expand_at(source_bound, scope).await?;
+                expanded_diverging |= target.expand_at(target_bound, scope).await?;
             }
             if expanded_diverging {
                 continue;
@@ -2867,7 +2904,7 @@ where
                         // The source node starts earlier and may span past
                         // the target node's left edge; expand it to reveal a
                         // child seam matching the target side.
-                        if source.expand_at(&target_bound).await? {
+                        if source.expand_at(&target_bound, scope).await? {
                             expanded = true;
                             walked = core::cmp::min(&source_bound, &target_bound).clone();
                             break;
@@ -2875,7 +2912,7 @@ where
                         source_idx += 1;
                     }
                     Ordering::Greater => {
-                        if target.expand_at(&source_bound).await? {
+                        if target.expand_at(&source_bound, scope).await? {
                             expanded = true;
                             walked = core::cmp::min(&source_bound, &target_bound).clone();
                             break;
@@ -2896,8 +2933,8 @@ where
                             // Expanding one block reads it once per side; a
                             // segment just loads in place and the entry walk
                             // compares it.
-                            let source_expanded = source.expand_at(&source_bound).await?;
-                            let target_expanded = target.expand_at(&target_bound).await?;
+                            let source_expanded = source.expand_at(&source_bound, scope).await?;
+                            let target_expanded = target.expand_at(&target_bound, scope).await?;
                             if source_expanded || target_expanded {
                                 expanded = true;
                                 walked = core::cmp::min(&source_bound, &target_bound).clone();
@@ -2929,12 +2966,12 @@ where
                             } else {
                                 (&mut target, &target_bound, &mut source, &source_bound)
                             };
-                            if first.expand_at(first_bound).await? {
+                            if first.expand_at(first_bound, scope).await? {
                                 expanded = true;
                                 walked = core::cmp::min(&source_bound, &target_bound).clone();
                                 break;
                             }
-                            if second.expand_at(second_bound).await? {
+                            if second.expand_at(second_bound, scope).await? {
                                 expanded = true;
                                 walked = core::cmp::min(&source_bound, &target_bound).clone();
                                 break;
@@ -3263,6 +3300,12 @@ mod tests {
                 reads: Arc::new(AtomicUsize::new(0)),
                 journal: Arc::default(),
             }
+        }
+
+        /// Takes the hashes read since the last take, in the order they were
+        /// read.
+        fn take_reads(&self) -> Vec<Blake3Hash> {
+            core::mem::take(&mut *self.journal.lock().expect("journal lock"))
         }
 
         /// Takes the hashes read since the last take, sorted, so two walks
@@ -6711,6 +6754,30 @@ mod tests {
         Ok(())
     }
 
+    /// A scoped difference reports an op buffered below the leftmost
+    /// separator, which routing clamps to the leftmost child: the op lies
+    /// outside the span of the child that takes it, so a child is not left
+    /// unbuilt by its span alone where it is one of the outer two.
+    #[dialog_common::test]
+    async fn it_scopes_diffs_over_ops_below_the_leftmost_separator() -> Result<()> {
+        let storage = CountingBackend::new();
+        let (below, inside) = (bkey(50), bkey(150));
+        // The op inside the leaf's span keeps the two roots from settling
+        // against each other, so both are opened.
+        let ours = vec![assert_op(below, vec![5]), assert_op(inside, vec![15])];
+        let ours = root_over_shared_leaf(ours, &storage).await?;
+        let theirs = root_over_shared_leaf(vec![assert_op(below, vec![4])], &storage).await?;
+
+        let scope = [below..=below];
+        let changes = theirs.differentiate_within(&ours, &scope, &storage, &storage);
+        let changes = changes.collect::<Vec<_>>().await;
+        let changes = changes.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let (adds, removes) = split_changes(changes);
+        assert_eq!(adds, vec![(below, vec![5])]);
+        assert_eq!(removes, vec![(below, vec![4])]);
+        Ok(())
+    }
+
     /// A buffered op sorting past every key in the tree must still be seen.
     ///
     /// Regression: expansion routed ops to the child whose range covered them,
@@ -7972,7 +8039,7 @@ mod tests {
             let mut index = 0;
             while index < difference.target.nodes.len() {
                 let bound = difference.target.nodes[index].lower_bound().to_vec();
-                match difference.target.expand_at(&bound).await {
+                match difference.target.expand_at(&bound, None).await {
                     Ok(true) => {}
                     Ok(false) => index += 1,
                     Err(error) => return failed(format!("expansion error {error}")),
@@ -8039,6 +8106,57 @@ mod tests {
                 "equal [source reads, target reads, state, changes, novel, unresolved] = {parts:?}"
             )
         })
+    }
+
+    /// All that a scoped difference does: the blocks it reads of each side in
+    /// order, the batches it fetches them in, what is left of both sides, and
+    /// the changes. `all` has it build every child of a node it opens.
+    async fn scoped_walk(
+        (source, source_storage): (&TestTree, &CountingBackend),
+        (target, target_storage): (&TestTree, &CountingBackend),
+        scope: &[core::ops::RangeInclusive<[u8; 4]>],
+        missing: super::MissingPolicy,
+        reads: super::Reads,
+        all: bool,
+    ) -> Vec<String> {
+        source_storage.take_reads();
+        target_storage.take_reads();
+        super::plan_census::take();
+        super::every_child::build(all);
+        let computed = TreeDifference::compute_scoped(
+            source,
+            target,
+            source_storage,
+            target_storage,
+            Some(super::Scope::new(scope)),
+            missing,
+            reads,
+        )
+        .await;
+        super::every_child::build(false);
+        let mut walk = vec![
+            format!("{:?}", source_storage.take_reads()),
+            format!("{:?}", target_storage.take_reads()),
+            format!("{:?}", super::plan_census::take()),
+        ];
+        let difference = match computed {
+            Ok(difference) => difference,
+            Err(error) => {
+                walk.push(format!("{error}"));
+                return walk;
+            }
+        };
+        for side in [&difference.source, &difference.target] {
+            // What was seen tells which nodes are novel, which nobody asks of
+            // a scoped difference.
+            let (frontier, expanded, _, unresolved) = side_state(side);
+            walk.push(format!("{frontier:?} {expanded:?} {unresolved:?}"));
+        }
+        let changes: Vec<_> = difference.changes_within(scope).collect().await;
+        walk.push(format!("{changes:?}"));
+        walk.push(format!("{:?}", source_storage.take_reads()));
+        walk.push(format!("{:?}", target_storage.take_reads()));
+        walk
     }
 
     /// Asserts the planned walk is indistinguishable from the serial one:
@@ -8315,6 +8433,33 @@ mod tests {
                     .await;
                     if let Some(divergence) = outcome_divergence(&serial, &planned) {
                         failures.push(format!("seed {seed}, {label}, {way}: {divergence}"));
+                    }
+                    if let Some(scope) = scope {
+                        for reads in [Reads::Planned, Reads::Eager] {
+                            for (from_storage, to_storage, missing) in [
+                                (from_storage, to_storage, missing),
+                                (&partial_source, &partial_target, missing),
+                                (&partial_source, &partial_target, both),
+                            ] {
+                                // Each side's own blocks, whichever way.
+                                let partial = core::ptr::eq(from_storage, &partial_source);
+                                let (from_storage, to_storage) = match partial && way == "reverse" {
+                                    true => (to_storage, from_storage),
+                                    false => (from_storage, to_storage),
+                                };
+                                let (from, to) = ((from, from_storage), (to, to_storage));
+                                let whole =
+                                    scoped_walk(from, to, scope, missing, reads, true).await;
+                                let walked =
+                                    scoped_walk(from, to, scope, missing, reads, false).await;
+                                if whole != walked {
+                                    failures.push(format!(
+                                        "seed {seed}, {label}, {way}, {reads:?}: a child out of \
+                                         scope left unbuilt shows"
+                                    ));
+                                }
+                            }
+                        }
                     }
                     // The eager sweep opens and reads in another order, so
                     // only the changes are held to the serial walk's, in

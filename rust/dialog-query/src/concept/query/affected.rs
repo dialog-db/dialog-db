@@ -52,7 +52,7 @@
 //! set is every head, and the caller must fall back to full
 //! re-evaluation, which is always sound.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
 use std::mem;
 use std::pin::pin;
@@ -416,23 +416,41 @@ impl Heads {
     }
 }
 
+/// Where the state before a change comes from.
+///
+/// Each caller hands in a closure, and a closure is a type of its own: a
+/// subscription writes one for every kind of query it answers. The joins read
+/// through this object, so that they are compiled once and not once for each.
+trait Earlier<'a, Env>: ConditionalSync {
+    /// That state, or `None` where the caller has none to offer.
+    fn state(&self) -> Option<&'a Env>;
+}
+
+impl<'a, Env: 'a, Before> Earlier<'a, Env> for Before
+where
+    Before: Fn() -> Option<&'a Env> + ConditionalSync,
+{
+    fn state(&self) -> Option<&'a Env> {
+        self()
+    }
+}
+
 /// The two states around the change, each as an environment to
 /// evaluate against. Rules are resolved from `after`; a change that
 /// touched them makes the caller recompute instead. The state before
 /// is asked for only when a join needs it, since the caller may have
 /// to build it, and may have none to offer.
-struct States<'a, Env, Before> {
-    before: Before,
+struct States<'s, 'a, Env> {
+    before: &'s dyn Earlier<'a, Env>,
     after: &'a Env,
     /// How many heads one join may find before the set counts as not
     /// bounded; `None` for any number.
     most: Option<usize>,
 }
 
-impl<'a, Env, Before> States<'a, Env, Before>
+impl<'a, Env> States<'_, 'a, Env>
 where
     Env: crate::Scope<'a>,
-    Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     /// `heads`, with `fixed` on each side that one of `joins` answers a row
     /// on, or `None` as for [`joined`](Self::joined).
@@ -535,7 +553,7 @@ where
         } in joins
         {
             let env = match side {
-                Side::Before => (self.before)(),
+                Side::Before => self.before.state(),
                 Side::After => Some(self.after),
             };
             let Some(env) = env else {
@@ -635,7 +653,7 @@ where
     let root = Target::of(query);
     let key = root.key();
     let states = States {
-        before,
+        before: &before,
         after,
         most: None,
     };
@@ -675,7 +693,7 @@ where
     Weigh: Fn(usize) -> bool + ConditionalSync,
 {
     let states = States {
-        before,
+        before: &before,
         after,
         most: None,
     };
@@ -824,7 +842,7 @@ where
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     let states = States {
-        before,
+        before: &before,
         after,
         most: Some(most),
     };
@@ -927,7 +945,8 @@ struct Readings {
     /// The rules of each concept, and whether a body reading it keeps one
     /// of its values.
     rules: HashMap<TargetKey, (Vec<Reading>, bool)>,
-    /// The concepts, each after every concept its rules apply.
+    /// The concepts, each after every concept its rules apply, and
+    /// otherwise as they are found.
     order: Vec<TargetKey>,
 }
 
@@ -945,9 +964,13 @@ impl Readings {
         Env: crate::Scope<'a>,
     {
         let mut rules_of: HashMap<TargetKey, (Vec<Reading>, bool)> = HashMap::new();
-        let mut targets_of: HashMap<TargetKey, HashSet<TargetKey>> = HashMap::new();
-        let mut queue = roots;
-        while let Some(target) = queue.pop() {
+        // In the order they are found, that of the premises. Which of two is
+        // looked at first decides what is read where the caller gives up over
+        // the cost, so it may not be the order of a hash map, which differs
+        // from one process to the next.
+        let mut targets_of: Vec<(TargetKey, HashSet<TargetKey>)> = Vec::new();
+        let mut queue = VecDeque::from(roots);
+        while let Some(target) = queue.pop_front() {
             let key = target.key();
             if rules_of.contains_key(&key) {
                 continue;
@@ -967,7 +990,7 @@ impl Readings {
                     if let Some((query, _)) = concept_premise(premise) {
                         let target = Target::of(query);
                         targets.insert(target.key());
-                        queue.push(target);
+                        queue.push_back(target);
                     }
                 }
                 let premises = &rule.analysis().premises;
@@ -977,7 +1000,7 @@ impl Readings {
                 derived.retain(|read| read.target.concept.this() != key.0);
                 for read in &derived {
                     targets.insert(read.target.key());
-                    queue.push(read.target.clone());
+                    queue.push_back(read.target.clone());
                 }
                 rules.push((rule, derived));
             }
@@ -987,7 +1010,7 @@ impl Readings {
             // is read by no body.
             let derived = rules.len() > 1 || rules.iter().any(|(_, reads)| !reads.is_empty());
             let keeps_one = asked != Some(&key) && (picks || (one_valued && derived));
-            targets_of.insert(key.clone(), targets);
+            targets_of.push((key.clone(), targets));
             rules_of.insert(key, (rules, keeps_one));
         }
 
@@ -996,7 +1019,7 @@ impl Readings {
         while order.len() < rules_of.len() {
             let ready: Vec<TargetKey> = targets_of
                 .iter()
-                .filter(|(entity, targets)| !placed.contains(*entity) && targets.is_subset(&placed))
+                .filter(|(entity, targets)| !placed.contains(entity) && targets.is_subset(&placed))
                 .map(|(entity, _)| entity.clone())
                 .collect();
             if ready.is_empty() {
@@ -1100,14 +1123,13 @@ impl Readings {
     /// The candidate heads of every concept, or `None` when the set cannot
     /// be bounded. A concept's affected heads feed the premises that apply
     /// it.
-    async fn affected<'a, Env, Before>(
+    async fn affected<'a, Env>(
         &self,
         changes: &[Change<'_>],
-        states: &States<'a, Env, Before>,
+        states: &States<'_, 'a, Env>,
     ) -> Result<Option<HashMap<TargetKey, Heads>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
-        Before: Fn() -> Option<&'a Env> + ConditionalSync,
     {
         let mut affected: HashMap<TargetKey, Heads> = HashMap::new();
         for target in &self.order {
@@ -1422,16 +1444,15 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
 /// premises sideways, on the side the derivation through that premise
 /// holds. Concept premises bind their `this` slot from the target's
 /// already-computed affected heads, side by side.
-async fn body_heads<'a, Env, Before>(
+async fn body_heads<'a, Env>(
     body: Body<'_>,
     derived: &[DerivedRead],
     changes: &[Change<'_>],
     affected: &HashMap<TargetKey, Heads>,
-    states: &States<'a, Env, Before>,
+    states: &States<'_, 'a, Env>,
 ) -> Result<Option<Heads>, EvaluationError>
 where
     Env: crate::Scope<'a>,
-    Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     let premises = body.premises();
     let mut heads = Heads::default();
@@ -1756,7 +1777,7 @@ where
         HashMap::new()
     } else {
         let states = States {
-            before: || None,
+            before: &|| None,
             after: env,
             most: None,
         };
@@ -2083,6 +2104,46 @@ mod tests {
             ],
         )?;
         Ok((unmentored, rule))
+    }
+
+    /// The concepts of a rule are looked at in the order of its premises,
+    /// each time: where a caller gives up over the cost, the first of them
+    /// is what was paid for.
+    #[dialog_common::test]
+    async fn it_looks_at_the_concepts_of_a_rule_in_the_order_of_its_premises() -> anyhow::Result<()>
+    {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        let named = concept("name", "report/name", Type::String);
+        let managed = concept("manager", "report/manager", Type::Entity);
+        let mentoring = concept("mentor", "report/mentor", Type::Entity);
+        let badged = concept("badge", "credential/badge", Type::String);
+        let (mentored, rule) = mentored(&named, &managed, &mentoring, &badged)?;
+        let mut expected: Vec<TargetKey> = Vec::new();
+        for (query, _) in rule.analysis().premises().filter_map(concept_premise) {
+            let key = Target::of(query).key();
+            if !expected.contains(&key) {
+                expected.push(key);
+            }
+        }
+        assert_eq!(expected.len(), 4, "{expected:?}");
+        let root = Target::of(&applied(&mentored));
+        expected.push(root.key());
+
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+        // A hash map of four has 24 orders, and each one made has its own.
+        for _ in 0..16 {
+            let readings = Readings::from(vec![root.clone()], None, &env).await?;
+            assert_eq!(
+                readings.map(|readings| readings.order),
+                Some(expected.clone())
+            );
+        }
+        Ok(())
     }
 
     /// Two facts retracted together, each under a different premise of

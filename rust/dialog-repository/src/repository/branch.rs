@@ -317,6 +317,8 @@ mod reserved_names_tests;
 #[cfg(test)]
 mod retract_cell_tests;
 #[cfg(test)]
+mod reused_read_tests;
+#[cfg(test)]
 mod review_port_a_2_tests;
 #[cfg(test)]
 mod review_port_a_3_tests;
@@ -1004,6 +1006,15 @@ impl Branch {
             .chain(self.pushes().iter())
             .cloned()
             .collect()
+    }
+
+    /// Whether this branch pulls from or pushes to a branch at a peer, one
+    /// that could not be resolved included.
+    pub(crate) fn has_remote(&self) -> bool {
+        let upstreams = self.upstreams();
+        upstreams
+            .iter()
+            .any(|upstream| !matches!(upstream, Upstream::Local { .. }))
     }
 
     /// What this branch's tracking cell holds.

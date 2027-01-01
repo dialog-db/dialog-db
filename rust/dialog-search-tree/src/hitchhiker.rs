@@ -1131,6 +1131,26 @@ struct EnqueueConfig {
     settle: Settle,
 }
 
+/// Counts the flushes that a buffer's number of ops alone set off, its bytes
+/// being within their cap. For tests that have to meet that case.
+#[cfg(test)]
+pub(crate) mod flush_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BY_NUMBER: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many there were so far on this thread.
+    pub(crate) fn count() -> usize {
+        BY_NUMBER.with(Cell::get)
+    }
+
+    pub(super) fn by_number() {
+        BY_NUMBER.with(|count| count.set(count.get() + 1));
+    }
+}
+
 /// How many entries the leaves below `node` hold at least, by what is in
 /// memory: those of the leaves that are, and one for each node that is not.
 /// What the buffers above them retract is not taken off.
@@ -1278,6 +1298,10 @@ where
         // Room: the ops stay where routing put them.
         if !over_bytes && !over_count {
             return Ok(node);
+        }
+        #[cfg(test)]
+        if !over_bytes {
+            flush_work::by_number();
         }
 
         // Overflow: shed the HEAVIEST link buffers first and stop once the

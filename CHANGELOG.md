@@ -102,6 +102,9 @@ What this changes for you:
 - An optional field that is looked up for each row is asked for ahead, for up
   to 256 rows at once, as a plain read is. Beside what a rule derives and
   computes, 4,800 things take 3 waves where they took 19.
+- So does a rule that puts a record or a list together of what it reads. Two
+  conditions that some 1,000 things each meet, and 2 both, take 5 waves where
+  they took 9.
 - What a rule derives is derived whole beside a computed step, unless the rule
   reads more than 20 times the facts the first read finds. A field that 12 of
   4,800 things have, compared with what a rule derives of all of them, is still
@@ -117,6 +120,25 @@ read row by row.
 #### Compatibility and migration
 
 Nothing stored is rewritten, and no result differs.
+
+### A persona's handover that was stopped is finished by the next one
+
+[#2785](https://github.com/dialog-db/dialog-db/pull/2785), for [#2784](https://github.com/dialog-db/dialog-db/issues/2784).
+
+A handover recorded the new owner of a space before the space delegated to it.
+If the program stopped between the two, the next handover passed the space over,
+and the owner could not prove authority over it. Now a principal delegates
+first, each of its grants by itself, and the owner is recorded after that.
+
+What this changes for you:
+
+- Hand the persona over again after a stop, until it answers `Ok`: the owner
+  then proves everything the persona held, and the persona no longer does.
+- A space the new owner had shared with the persona it takes over is no longer
+  shared with it afterwards.
+- Sharing a principal that was granted something since it was last shared with
+  the same holder passes on the new grant too.
+
 ### 0.6.0-rc.1 in short
 
 **This candidate is for trying out. Don't move a space you keep to it.** Below
@@ -238,7 +260,8 @@ stores and syncs them as data. The examples build on one another; the
    the new ones in its `batch`, and end with `batch.migrate().push(&branch)`. If
    the push is refused, pull and begin again.
 5. **If the branch has no remote,** `branch.migrate().perform(&env)` is enough.
-   Don't use it where devices share the branch.
+   With a remote it is refused. If the remote has taken nothing of the branch
+   yet and no other device has it, use `branch.migrate().alone()`.
 6. **Read what it returns.** `Migrated::rules` names the rules it could not
    convert, `layers` those left in durable layers, and `set_aside` those that did
    not run for some fact.
@@ -330,6 +353,33 @@ What this changes for you:
   its quote.
 
 Why: `(option ?x)` means one thing wherever it stands.
+
+### A recursion reads what has a written value once, not for every row
+
+[#2703](https://github.com/dialog-db/dialog-db/pull/2703), for [#2630](https://github.com/dialog-db/dialog-db/issues/2630).
+
+A rule that follows a link to things of one kind, and goes on from there, read
+every thing of the kind again for each row it had found. With 1,000 things that
+took over a second in an unoptimised build, and now takes some hundredths of one.
+
+What this changes for you:
+
+- Such a read takes time in line with what it finds, over what the replica
+  holds. Its answers are the same.
+- It takes the round trips it took. What the replica does not hold yet it reads
+  for each row, as before, so the first read of a new replica may take as long
+  as it did.
+- A rule that goes on from a few rows takes about the time it took. Where the
+  things of the kind hold the link, it gains from some 32 rows on.
+- A live query over such a rule is as much faster when it starts. A change that
+  reaches a few rows still reads the things of the kind once or more: some
+  15 ms with 1,200 of them.
+- What is read once is held until the read ends, up to a limit that all rules
+  of the read share. Past it a rule goes on as it did, slower and with the same
+  answers. A rule that makes values, one whose link is a number, and one whose
+  link another rule derives read as before.
+
+Why: the value says nothing of the row, so what has it is the same for each.
 
 ### Breaking: `option` around a constant is refused
 
@@ -561,6 +611,24 @@ What this changes for you:
   subject beside the hash.
 
 Why: whether a block is there is a question about one remote.
+
+### A live query finds what a commit changed in a third of the time
+
+[#2812](https://github.com/dialog-db/dialog-db/pull/2812)
+
+After a commit every live query compares the tree before and after, over what
+it read. It no longer builds the parts of the tree that lie outside of that, and
+each write that waits in a node is looked at once and not once for every child.
+
+What this changes for you:
+
+- With 20,000 facts a comparison takes 0.2 ms where it took 0.6, and with 60,000
+  facts 0.3 where it took 1.5, for a query over a few attributes. One over 40
+  attributes takes about half of what it took.
+- The answers, the blocks fetched and the round trips are the same.
+
+Why: every open live query pays for this at every commit, also where the
+change does not concern it.
 
 ### Breaking: a revision record can gain fields, and this release still reads it
 
@@ -3547,6 +3615,30 @@ hash of the value's bytes, and not its type.
 - An earlier build of 0.6 does not know the new hash, and may keep a value that a
   record of this one takes out. Do not mix the two.
 - 0.5 refuses the heads of this release already, so it never merges such a record.
+
+### A commit tells the values its transaction writes others in the place of
+
+[#2789](https://github.com/dialog-db/dialog-db/pull/2789)
+
+A transaction asked to `tell` a `Retractions` got back which of the facts it
+retracts were stored. It now also gets the value that stood in each relation of
+one value it writes: the one the write took the place of, or one that read as the
+value written already.
+
+What this changes for you:
+
+- `Retractions::take_replaced` gives them as `Replaced { layer, fact }`: once for
+  each layer, entity, relation and kind of value, as it stood before the commit,
+  in whatever order the transaction wrote. `Retractions::take` is as it was.
+- It is what the written layer itself stores. A value a rule derives, or another
+  layer shows over it, isn't told, as a write doesn't take its place. A value
+  this replica can't read is passed over, as a read does, and where nothing else
+  stood nothing is told.
+- It costs no fetch: the commit reads those cells to write them.
+
+Why: an editor that shows what a change replaced had to ask before the commit, a
+question for each value written. In tonk that was 0.11 s of the 0.30 s it takes
+to write 500 changes (#2700).
 
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
@@ -9338,7 +9430,8 @@ if branch.needs_migration(&env).await? {
 What this changes for you:
 
 - An application whose devices sync a branch calls this in place of a pull,
-  `Branch::migrate` and a push. `Branch::migrate` alone does what it did.
+  `Branch::migrate` and a push. `Branch::migrate` by itself is refused where the
+  branch has a remote (#2778).
 - An application that adds writes of its own begins the migration with
   `Branch::migration().to_push()` and ends it with
   `batch.migrate().push(&branch)`. Its writes land with the rest or not at all.
@@ -9356,6 +9449,33 @@ What this changes for you:
 Why: a migration writes each fact that names a rule or a concept anew. Two
 devices that each did that held two copies, and an edit made to one was undone
 by the other's when they met (#2676).
+
+### Breaking: a branch that has a remote is not migrated without it
+
+[#2778](https://github.com/dialog-db/dialog-db/pull/2778), for [#2676](https://github.com/dialog-db/dialog-db/issues/2676).
+`Branch::migrate().perform(&env)` is refused while a migration is due and the
+branch has a remote, and writes nothing. An upstream that is a branch of the
+same replica is no remote.
+
+What this changes for you:
+
+- The call fails with the new `CommitError::MigratesWithRemote { branch }`. Use
+  `branch.migrate().sync(download)`, which pulls, migrates and pushes.
+- Where no other device has the branch, say so:
+  `branch.migrate().alone().perform(&env)`. That is so for an account whose
+  server takes nothing of it yet. A branch of this release that comes back in an
+  earlier layout is laid out anew this way too, before it is pulled.
+- An exhaustive `match` on `CommitError` needs an arm for the variant.
+- A migration an application adds commits to is refused as well (#2779):
+  `branch.migration().perform(&env)` where it is begun, and
+  `batch.migrate().perform(&env)` where it was begun with `to_push()`. Begin it
+  with `branch.migration().to_push()` and end it with
+  `batch.migrate().push(&branch)`. Where no other device has the branch, begin
+  it with `branch.migration().alone()` and end it with
+  `batch.migrate().perform(&env)`.
+
+Why: of two devices that each migrate a branch alone, the one that syncs later
+can undo what a person changed on the other. Only the documentation said so.
 
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
@@ -27029,6 +27149,9 @@ and names the rule.
 
   No release has stored a macro, so only spaces used with a pre-release
   can hold one.
+- **A branch that has a remote is not migrated without it** (#2778). Nothing
+  stored or synced has another form. A device that upgrades with a remote and a
+  migration due calls `migrate().sync(download)`.
 - **A branch migrated and pushed as one step** (#2707). Nothing stored or synced
   has another form. A space that is migrated already is left as it is.
 - **An edit that met a migration** (#2657). Nothing a space holds or syncs, and

@@ -34,7 +34,7 @@
 
 use super::batch::beside;
 use super::induce::held::{HeldClaims, Mixed};
-use super::retractions::RetractionOutcome;
+use super::retractions::{Replaced, RetractionOutcome};
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
@@ -935,6 +935,46 @@ fn unsettled(error: DialogCorpusError) -> CommitError {
         unread @ DialogCorpusError::UnreadLayer { .. } => CommitError::Fact(unread),
         error => CommitError::Succession(error.to_string()),
     }
+}
+
+/// The value each cell of `asserted`, those a commit writes under one, stores
+/// in the layer named as `composite`, which holds none of the writes, reads it:
+/// the claim the write succeeds, or the one that reads as the value written.
+///
+/// A claim whose value this replica can't read is passed over, as every read
+/// passes it over. A cell that holds none it can read is left out, and so is
+/// one whose rows don't come: the commit doesn't fail for what is only told
+/// of it.
+pub(super) async fn replaced(
+    composite: &Composite,
+    metadata: &Ephemeral,
+    asserted: Vec<(Entity, CorpusRelation, Entity, Change)>,
+    env: &Erased<'_>,
+) -> Vec<Replaced> {
+    let view = &QueryEnv::over(composite.clone(), metadata.clone(), env);
+    let mut found = Vec::with_capacity(asserted.len());
+    for (layer, the, of, change) in asserted {
+        found.push(Resume::later(async move {
+            let selector = Selector::new().the(the.clone()).of(of.clone());
+            let selector = selector.in_layer(layer.clone());
+            let rows = Provider::<Select<'_>>::execute(view, selector).await.ok()?;
+            let rows: Vec<FactView> = rows.try_collect().await.ok()?;
+            let mut claims: Vec<(Value, Standing)> = rows
+                .iter()
+                .filter_map(|row| Some((row.to_owned().ok()?.is, Standing::new(row.standing()))))
+                .collect();
+            let contending = claims.iter().map(|(is, standing)| (is, Some(standing)));
+            let at = match Cardinality::settle(contending, change.value(), change.lens()) {
+                Settled::Held(at) | Settled::Renews(at) => at,
+                Settled::Succeeds(at) => at?,
+            };
+            let is = claims.swap_remove(at).0;
+            let fact = Fact { the, of, is };
+            Some(Replaced { layer, fact })
+        }));
+    }
+    let found = stream::iter(found).buffered(AHEAD);
+    found.filter_map(ready).collect().await
 }
 
 /// The claims a cell holds as `view` reads them in `layer`, or in every

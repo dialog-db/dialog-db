@@ -1,4 +1,5 @@
-//! What a commit found of the facts its transaction retracts.
+//! What a commit found of the facts its transaction retracts, and in place of
+//! which values it wrote others.
 //!
 //! A retraction of a fact that is not stored takes nothing, which is no
 //! error: a rule may derive the fact, another writer may have taken it, or
@@ -6,9 +7,12 @@
 //! before it does, so it knows which were there, and a transaction asked to
 //! [tell](super::Transaction::tell) hands that back. Nothing is read for
 //! it, and a transaction not asked does nothing more than it did.
+//!
+//! So it is for a value written to a relation of one value: the commit finds
+//! the value that stood there to put the new one in its place, and tells it.
 
 use super::succession::Named;
-use dialog_corpus::{Change, Entity, Fact, Relation, Value};
+use dialog_corpus::{Change, Entity, Fact, Relation, Value, ValueDataType};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
@@ -49,6 +53,21 @@ pub struct Retraction {
     pub beside: Vec<Value>,
 }
 
+/// A value a commit found where its transaction writes one to a relation of
+/// one value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    /// The layer written to: [`memory_layer`](crate::memory_layer) where the
+    /// write names none.
+    pub layer: Entity,
+    /// The fact that layer stored before the commit, the newest of the kind of
+    /// value written: the one the write took the place of, or one that reads
+    /// as the value written already, which the commit left as it was. A value
+    /// a rule derives, or another layer shows over this one, is never it: a
+    /// write takes the place of none of those.
+    pub fact: Fact,
+}
+
 /// What one retraction of a fact did ([`Retraction::each`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetractionOutcome {
@@ -71,8 +90,17 @@ pub enum RetractionOutcome {
 /// retraction of one value was made of, those it asserted before too. Of
 /// any other fact the transaction asserted itself, its author knows. What a rule
 /// retracts as the commit runs is not listed.
+///
+/// Beside them it holds what the transaction's writes to relations of one
+/// value replaced ([`take_replaced`](Self::take_replaced)).
 #[derive(Clone, Debug, Default)]
-pub struct Retractions(Arc<Mutex<Vec<Retraction>>>);
+pub struct Retractions(Arc<Mutex<Told>>);
+
+#[derive(Debug, Default)]
+struct Told {
+    retracted: Vec<Retraction>,
+    replaced: Vec<Replaced>,
+}
 
 impl Retractions {
     /// A place nothing was put in yet.
@@ -85,12 +113,31 @@ impl Retractions {
     /// It is told when the commit is minted, so it holds for the branch
     /// once that commit is published.
     pub fn take(&self) -> Vec<Retraction> {
-        take(&mut *self.0.lock())
+        take(&mut self.0.lock().retracted)
+    }
+
+    /// What the last commit found stored where the transaction writes to
+    /// relations of one value, taken out: once for each cell and kind of
+    /// value, as it stood before the commit, whatever else the transaction
+    /// writes there and in whatever order. A value
+    /// this replica can't read is passed over, as a read does, and a cell
+    /// where nothing else stood is not listed. It holds for the branch once
+    /// the commit is published, as [`take`](Self::take).
+    pub fn take_replaced(&self) -> Vec<Replaced> {
+        take(&mut self.0.lock().replaced)
+    }
+
+    /// Hold nothing, for a transaction that is asked.
+    pub(super) fn clear(&self) {
+        *self.0.lock() = Told::default();
     }
 }
 
 /// A fact in a layer.
 type At = (Entity, Relation, Entity, Value);
+
+/// An attribute of an entity in a layer, and the kind of value written there.
+type Cell = (Entity, Relation, Entity, ValueDataType);
 
 /// The facts a commit was asked about, as it finds them out.
 pub(super) struct Asked {
@@ -100,6 +147,8 @@ pub(super) struct Asked {
     listed: HashSet<At>,
     found: HashMap<At, bool>,
     each: HashMap<At, Vec<Option<RetractionOutcome>>>,
+    asserted: HashMap<Cell, Change>,
+    replaced: Vec<Replaced>,
     beside: HashMap<At, Vec<Value>>,
 }
 
@@ -112,8 +161,28 @@ impl Asked {
             listed: HashSet::new(),
             found: HashMap::new(),
             each: HashMap::new(),
+            asserted: HashMap::new(),
+            replaced: Vec::new(),
             beside: HashMap::new(),
         }
+    }
+
+    /// The cells the transaction writes under cardinality one, by layer, entity
+    /// and attribute, each with one write of each kind of value.
+    pub(super) fn asserted(&mut self) -> Vec<(Entity, Relation, Entity, Change)> {
+        let mut asserted: Vec<_> = take(&mut self.asserted).into_iter().collect();
+        asserted.sort_by(
+            |((layer, the, of, kind), _), ((at, other, by, other_kind), _)| {
+                (layer, of, the, kind).cmp(&(at, by, other, other_kind))
+            },
+        );
+        let cell = |((layer, the, of, _), change)| (layer, the, of, change);
+        asserted.into_iter().map(cell).collect()
+    }
+
+    /// What the commit found in them.
+    pub(super) fn replaced(&mut self, replaced: Vec<Replaced>) {
+        self.replaced = replaced;
     }
 
     /// Note a write of the transaction, in the order it made them: it asks
@@ -121,6 +190,11 @@ impl Asked {
     pub(super) fn wrote(&mut self, layer: &Entity, the: &Relation, of: &Entity, change: &Change) {
         let value = change.value();
         let at = (layer.clone(), the.clone(), of.clone(), value.clone());
+        if change.elects() {
+            let cell = (layer.clone(), the.clone(), of.clone(), value.stratum());
+            let first = self.asserted.entry(cell);
+            first.or_insert_with(|| change.clone());
+        }
         if self.written.insert(at.clone())
             && matches!(change, Change::Retract(_) | Change::RetractThrough(..))
         {
@@ -171,7 +245,7 @@ impl Asked {
             .sort_by(|(layer, fact), (other_layer, other)| {
                 (layer, &fact.of, &fact.the).cmp(&(other_layer, &other.of, &other.the))
             });
-        *self.into.0.lock() = self
+        let retracted = self
             .retracted
             .into_iter()
             .map(|(layer, fact)| {
@@ -193,5 +267,9 @@ impl Asked {
                 }
             })
             .collect();
+        *self.into.0.lock() = Told {
+            retracted,
+            replaced: self.replaced,
+        };
     }
 }

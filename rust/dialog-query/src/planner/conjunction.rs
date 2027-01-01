@@ -19,7 +19,7 @@ use crate::types::Any;
 use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, Parameters, Premise, SortOrder, Term};
 use core::pin::{Pin, pin};
-use dialog_capability::Provider;
+use dialog_capability::{Pending, Provider};
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
@@ -609,6 +609,61 @@ impl Conjunction {
             }
         }
         false
+    }
+
+    /// Whether this plan may merge its reads, as it does for the rows whose
+    /// ranges are balanced ([`merges`](Self::merges)).
+    pub(crate) fn may_merge(&self) -> bool {
+        self.merge_variable().is_some()
+    }
+
+    /// Whether this plan merges its reads for `row`, and does not go from what
+    /// one finds to the next.
+    pub(crate) async fn merges<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        match self.merge_variable() {
+            Some(variable) if row.value_of(&variable).is_none() => {
+                // Erased, as it is awaited deep within a recursion, whose
+                // type is long already.
+                let balanced: Pending<'_, _> = Box::pin(self.scans_balanced_for(row, env));
+                balanced.await
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// What this plan, of one read, reads of what is stored for each of `rows`,
+    /// or `None` where it is of more, or a rule derives what it reads.
+    pub(crate) async fn stored_ranges<'a, Env>(
+        &self,
+        rows: impl Iterator<Item = &Match>,
+        env: &'a Env,
+    ) -> Option<Vec<Selector<Constrained>>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let [step] = &self.steps[..] else {
+            return None;
+        };
+        let mut ranges = Vec::new();
+        for row in rows {
+            ranges.push(match step {
+                Plan::Scan(_, query) => query.stored_range(row, env).await?,
+                Plan::Concept(header, query) => {
+                    let narrowing = header.narrowing.as_deref();
+                    let bounds = header.ranges.as_deref();
+                    query.stored_range(row, bounds, narrowing, env).await?
+                }
+                _ => return None,
+            });
+        }
+        Some(ranges)
     }
 
     /// What the first read of this plan reads of what is stored for `row`,
@@ -2408,9 +2463,11 @@ mod tests {
     use super::{Replayed, lock};
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
+    use crate::constraint::{Constraint, Equality};
     use crate::formula::math::Sum;
     use crate::formula::string::Uppercase;
     use crate::optional::OptionalAttributeQuery;
+    use crate::pattern::Pattern;
     use crate::planner::{Plan, Planner};
     use crate::query::Application;
     use crate::rule::DeductiveRuleDescriptor;
@@ -4416,6 +4473,91 @@ mod tests {
             "every entity once per incoming row"
         );
         assert_same(&outcomes, &names);
+        Ok(())
+    }
+
+    /// A step that puts a list together of what the reads find, or binds a
+    /// constant, keeps none of them waiting: the conjunction merges, and gives
+    /// the rows the fold does. That is so where the incoming row already binds
+    /// the list, which is then taken apart, and where it binds another constant,
+    /// which nothing matches.
+    #[dialog_common::test]
+    async fn it_merges_beside_a_value_put_together_as_the_fold_does() -> anyhow::Result<()> {
+        let alice: Entity = "id:alice".parse()?;
+        let (operator, branch) = fixture(|tx| {
+            let mut tx = tx
+                .assert(the!("person/name").of(alice.clone()).is("Al".to_string()))
+                .assert(
+                    the!("person/name")
+                        .of(alice.clone())
+                        .is("Alice".to_string()),
+                )
+                .assert(the!("person/role").of(alice.clone()).is("lead".to_string()));
+            for i in 0..FILLER {
+                let entity: Entity = format!("id:other-{i:04}").parse().expect("an entity");
+                tx = tx.assert(the!("person/role").of(entity).is(format!("role-{i}")));
+            }
+            tx
+        })
+        .await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let var = Term::<Any>::var;
+        let equal = |this: &str, is: Pattern| {
+            Premise::from(Constraint::Equality(Equality {
+                this: Pattern::Term(Term::var(this)),
+                is,
+            }))
+        };
+        let text = |text: &str| Value::String(text.to_string());
+        let premises = || {
+            vec![
+                equal("kind", Pattern::Term(Term::Constant(text("person")))),
+                required(Term::from(the!("person/name")), "n", "c1"),
+                equal("row", Pattern::list([var("n"), var("r")])),
+                required(Term::from(the!("person/role")), "r", "c2"),
+            ]
+        };
+        let names = ["e", "n", "r", "row", "kind"];
+        let whole = merge_and_fold(premises(), 0, vec![Match::new()], &env).await?;
+        let found = whole.fold.as_ref().expect("the fold succeeds").clone();
+        assert_eq!(found.len(), 2, "Alice alone has both, and two names");
+        assert_same(&whole, &names);
+
+        let row = found[1].value_of("row").expect("a list").clone();
+        for (name, value, rows) in [
+            ("row", row, 1),
+            ("row", text("no list"), 0),
+            ("kind", text("person"), 2),
+            ("kind", text("place"), 0),
+        ] {
+            let mut given = Match::new();
+            given.bind(&var(name), value)?;
+            let outcomes = merge_and_fold(premises(), 0, vec![given], &env).await?;
+            let fold = outcomes.fold.as_ref().expect("the fold succeeds");
+            assert_eq!(fold.len(), rows, "where ?{name} is given");
+            assert_same(&outcomes, &names);
+        }
+        Ok(())
+    }
+
+    /// A read that names the variable a step binds waits for it, and is no
+    /// input of a merge.
+    #[dialog_common::test]
+    fn it_folds_where_a_read_names_the_value_put_together() -> anyhow::Result<()> {
+        let plan = |made: &str| {
+            Planner::from(vec![
+                required(Term::from(the!("person/name")), "n", "c1"),
+                required(Term::from(the!("person/role")), "r", "c2"),
+                Premise::from(Constraint::Equality(Equality {
+                    this: Pattern::Term(Term::var(made)),
+                    is: Pattern::Term(Term::Constant(Value::String("lead".into()))),
+                })),
+            ])
+            .plan(&Environment::new())
+        };
+        assert_eq!(plan("kind")?.merge_variable().as_deref(), Some("e"));
+        assert_eq!(plan("r")?.merge_variable(), None);
         Ok(())
     }
 }

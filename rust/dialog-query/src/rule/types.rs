@@ -36,6 +36,7 @@ use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
+use crate::rule::deductive::rename::Rename;
 use crate::type_system::Type as Kind;
 use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
@@ -2526,6 +2527,41 @@ impl TypeEnv {
             }
         }
         types
+    }
+
+    /// The types of a body that is this one's with its variables renamed, all
+    /// at once, as `names` says. The steps of
+    /// [`explain`](Self::explain) name the variables so too, and show the
+    /// premises as this body spells them.
+    pub(crate) fn respelled(&self, names: &Rename) -> Self {
+        let name = |of: &String| names.get(of).unwrap_or(of).clone();
+        let kinds = |kinds: &HashMap<String, Kind>| {
+            let kinds = kinds.iter();
+            kinds.map(|(of, kind)| (name(of), kind.clone())).collect()
+        };
+        TypeEnv {
+            by_name: kinds(&self.by_name),
+            narrowings: (self.narrowings.iter())
+                .map(|step| Narrowing {
+                    variable: name(&step.variable),
+                    ..step.clone()
+                })
+                .collect(),
+            dead_optionality: (self.dead_optionality.iter())
+                .map(|found| DeadOptionality {
+                    variable: name(&found.variable),
+                    ..found.clone()
+                })
+                .collect(),
+            tied: kinds(&self.tied),
+            typed_slots: (self.typed_slots.as_ref())
+                .map(|slots| slots.iter().map(|slot| slot.renamed(names)).collect()),
+            relaxed: self.relaxed,
+            apart: self.apart.iter().map(name).collect(),
+            concluded: (self.concluded.iter())
+                .map(|(of, kind)| (name(of), kind.clone()))
+                .collect(),
+        }
     }
 
     /// Record a variable's type directly, bypassing inference. Used
