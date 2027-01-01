@@ -1076,7 +1076,7 @@ async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
     };
     let markups = [
         "[:b ?s]",
-        "#[:b]",
+        "[:b]",
         "[:b \"x\" ?s]",
         "[:b {:title ?s} ?s]",
         "[:b [:i ?s]]",

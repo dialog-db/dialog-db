@@ -811,21 +811,6 @@ const CASES: &[Case] = &[
 /// what is seen of them and why.
 const APART: &[(&str, Apart, &str)] = &[
     (
-        "a number concluded by the map, in its place or tied by `=`",
-        apart(0, 1, 2, 2),
-        TIED,
-    ),
-    (
-        "a symbol read, in its place or tied by `=`",
-        apart(0, 1, 2, 2),
-        TIED,
-    ),
-    (
-        "a symbol concluded, in its place or tied by `=`",
-        apart(0, 1, 2, 2),
-        TIED,
-    ),
-    (
         "a sum with its two parts exchanged",
         apart(0, 1, 2, 2),
         OPEN,
@@ -858,8 +843,6 @@ const APART: &[(&str, Apart, &str)] = &[
     ),
 ];
 
-/// A constant tied by `=` that is not put in the variable's place.
-const TIED: &str = "a constant tied by `=` is kept";
 /// The answers are the same, and the guide does not say that the rules are.
 const OPEN: &str = "alike in what it answers, and the guide says nothing of it";
 

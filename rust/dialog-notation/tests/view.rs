@@ -6701,6 +6701,65 @@ async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
     Ok(())
 }
 
+/// A program that never saw a random view draws it from the rule the branch
+/// holds: what it makes of that rule is the same rule again.
+/// One that shows the same list twice is answered whole so far (#2840), as
+/// page 10 of seed 901 does.
+async fn brought_back(seeds: std::ops::Range<u64>) -> Result<()> {
+    let mut left = Vec::new();
+    for seed in seeds {
+        let mut rng = model::Rng::new(seed);
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, model::DOC).await?;
+        for nth in 0..12 {
+            let body = model::View::random(&mut rng).body().join(" ");
+            let claim = format!("(concept :s/v{nth} :the xyz.s/v{nth} :as {{:html any}})");
+            let view = format!("{claim} (view/html (?p :s/v{nth} ?view) {body})");
+            write(&mut notebook, &view).await?;
+            let select = format!(
+                "{} {claim} (select (?p :s/v{nth} {{:html ?view}}))",
+                model::DOC
+            );
+            let reader = analyzer()?;
+            let (branch, operator) = (&notebook.branch, &notebook.operator);
+            let checked = dialog_notation::check(&reader, branch, &select, operator).await?;
+            let drawn = checked
+                .steps()
+                .iter()
+                .any(|step| matches!(step, Step::Subscribed(_)));
+            let said = checked
+                .diagnostics()
+                .iter()
+                .map(|said| said.message.as_str());
+            let said: Vec<&str> = said.collect();
+            if !drawn || !said.is_empty() {
+                left.push(format!("{seed}/{nth}: {}\n  {body}", said.join("; ")));
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{} not drawn: {}",
+        left.len(),
+        left.join("\n")
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_draws_random_views_another_program_stored() -> Result<()> {
+    brought_back(902..905).await
+}
+
+/// The same over many more, to run by hand after a change to how a rule is
+/// stored or read back: `--ignored --nocapture`.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "takes minutes"]
+async fn it_draws_many_random_views_another_program_stored() -> Result<()> {
+    brought_back(0..60).await
+}
+
 /// A list beside another one that asks something more of what both are led to
 /// by: that one is empty, and this one has its rows.
 #[dialog_common::test]

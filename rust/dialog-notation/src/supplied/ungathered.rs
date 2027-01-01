@@ -601,6 +601,7 @@ impl Writing {
                 {
                     self.shows(&self.gathers[*at].is, into)
                 }
+                Some((Given::Gathered(at), _)) if self.gathers[*at].word == LIST => {}
                 _ => into.push(name.clone()),
             },
             Syntax::Tuple(items) => items.iter().for_each(|item| self.shows(item, into)),
