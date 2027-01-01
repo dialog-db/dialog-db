@@ -620,7 +620,7 @@ async fn it_leaves_out_what_holds_the_constant_among_its_kind() -> Result<()> {
                     notebook.submit(&line).await?;
                 }
                 for select in [
-                    format!("(select (?t :c/w _) (unless (?t :c/v {constant})))"),
+                    format!("(select [?t] (?t :c/w _) (unless (?t :c/v {constant})))"),
                     "(select (?t :out/rule _))".to_string(),
                 ] {
                     if holds(&mut notebook, &select).await? == holding {

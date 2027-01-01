@@ -334,7 +334,7 @@ fn it_names_a_rule_that_holds_a_symbol_the_same_under_either_quote() -> Result<(
     let claims = "(concept :p/any :the t.p/any :as any) (concept :o/any :the t.o/any :as any) \
          (concept :o/s :the t.o/s :as symbol) (concept :c/go :the t.c/go :as {:p entity})";
     let mut moved = Vec::new();
-    let tied = "deduce:1:3JpeRa42Zz1opFbbcY7ds499wXcLx3Dp8UdsYh4wd1pt";
+    let tied = "deduce:1:dmD7mnCswB6K3DgR8GPrtmMvMXfLxfgNRhBMwfvAKQn";
     for (rule, name) in [
         (
             "(rule (deduce (?p :o/any 'foo/bar)) (?p :p/any 1))",
