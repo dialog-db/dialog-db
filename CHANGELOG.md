@@ -201,7 +201,7 @@ Only a program that uses the Rust API meets these:
 
 ### A live query that a change touches in many entities derives them together
 
-[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for [#2792](https://github.com/dialog-db/dialog-db/issues/2792).
+[#2821](https://github.com/dialog-db/dialog-db/pull/2821), for [#2792](https://github.com/dialog-db/dialog-db/issues/2792).
 
 A live query over premises that names its entity (a view of the notation is one)
 derived each entity a change touches by a query of its own. Where more than
