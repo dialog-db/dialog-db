@@ -41,7 +41,8 @@ use futures_util::TryStreamExt as _;
 use futures_util::future::{join, try_join, try_join_all};
 
 use super::carried::{Came, Dated, Unsent, held, value};
-use super::{MigrateEnv, holds_many, write_again};
+use super::{holds_many, write_again};
+use crate::repository::branch::registry::RegistryEnv;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::snapshot::Snapshot;
 use crate::repository::source::Source;
@@ -74,7 +75,12 @@ impl Ages {
 
     /// Say that a claim another device's migration wrote is read as what it
     /// stands for.
-    pub(super) fn stands(&mut self, Dated { fact, at, since }: &Dated) {
+    pub(super) fn stands(
+        &mut self,
+        Dated {
+            fact, at, since, ..
+        }: &Dated,
+    ) {
         self.say(fact, Some(*at), *since);
     }
 
@@ -134,11 +140,15 @@ impl Ages {
 
 /// What rules read and conclude, by the names the rule index has for it: of
 /// each rule the first, and the second.
-struct Reads(BTreeMap<Entity, Vec<Entity>>, BTreeMap<Entity, Vec<Entity>>);
+#[derive(Clone)]
+pub(super) struct Reads(BTreeMap<Entity, Vec<Entity>>, BTreeMap<Entity, Vec<Entity>>);
 
 impl Reads {
     /// Read that of the rules of `view`.
-    async fn of<Env: MigrateEnv>(view: &Snapshot, env: &Env) -> Result<Self, CommitError> {
+    pub(super) async fn of<Env: RegistryEnv>(
+        view: &Snapshot,
+        env: &Env,
+    ) -> Result<Self, CommitError> {
         let index = async |the: Relation| {
             let rows = view.claims().select(Selector::new().the(the)).to_owned();
             let rows: Vec<Fact> = rows.perform(env).await?.try_collect().await?;
@@ -152,6 +162,27 @@ impl Reads {
         };
         let (reads, derives) = try_join(index(reads_attr()), index(derives_attr())).await?;
         Ok(Self(reads, derives))
+    }
+
+    /// The rules of both.
+    pub(super) fn and(mut self, Reads(reads, derives): Reads) -> Self {
+        self.0.extend(reads);
+        self.1.extend(derives);
+        self
+    }
+
+    /// Whether a rule reads `the`.
+    pub(super) fn read(&self, the: &Relation) -> bool {
+        let probes = Reach::Relation(the.clone()).probes();
+        let mut on = self.0.values().flatten();
+        on.any(|on| probes.contains(on))
+    }
+
+    /// Whether a rule concludes `the`.
+    pub(super) fn conclude(&self, the: &Relation) -> bool {
+        let probes = Reach::Relation(the.clone()).probes();
+        let mut heads = self.1.values().flatten();
+        heads.any(|on| probes.contains(on))
     }
 }
 
@@ -167,7 +198,7 @@ pub(super) struct Moves<'a> {
 }
 
 /// Facts and the ages of the claims each stands by, by relation.
-type Stored = BTreeMap<Relation, Vec<(Fact, Vec<Age>)>>;
+pub(super) type Stored = BTreeMap<Relation, Vec<(Fact, Vec<Age>)>>;
 
 /// How new each of the claims `versions` is.
 pub(super) fn ages_of<'a>(versions: impl IntoIterator<Item = &'a Version>) -> Vec<Age> {
@@ -198,7 +229,7 @@ impl<'a> Moves<'a> {
     /// Another device's migration settled all that it knew. So of what it
     /// carried, only what this device had not sent is asked about, and what
     /// rules conclude from that.
-    pub(super) async fn ahead<Env: MigrateEnv>(
+    pub(super) async fn ahead<Env: RegistryEnv>(
         self,
         view: &Snapshot,
         named: impl Future<Output = BTreeSet<Relation>>,
@@ -255,11 +286,26 @@ impl<'a> Moves<'a> {
     }
 }
 
-impl Beside<'_> {
+impl<'a> Beside<'a> {
+    /// What may be read otherwise where all that can be is `stored`: nothing
+    /// else is looked for in what the rules, which are `reads`, conclude.
+    pub(super) fn among(moves: Moves<'a>, reads: Reads, stored: Stored) -> Self {
+        let unsent = moves.unsent.into_iter().flatten();
+        let moved = unsent.map(|(_, the, _)| the.clone()).collect();
+        let whole = reads.1.values().flatten().cloned().collect();
+        Self {
+            moves,
+            moved,
+            reads: Some(reads),
+            whole,
+            stored,
+        }
+    }
+
     /// What `view` stores in a relation that rules conclude, where that may be
     /// read otherwise since the relations `moved` did, and those `aged` hold a
     /// fact that is read at another age, by `ages`.
-    async fn asked<Env: MigrateEnv>(
+    async fn asked<Env: RegistryEnv>(
         &mut self,
         view: &Snapshot,
         moved: &BTreeSet<Relation>,
@@ -327,7 +373,7 @@ impl Beside<'_> {
 
     /// What is read as written at one of the ages `wanted`, by the relation a rule
     /// concluded from it, and still stands in `view`.
-    async fn read_at<Env: MigrateEnv>(
+    async fn read_at<Env: RegistryEnv>(
         &self,
         view: &Snapshot,
         wanted: &[(Relation, Standing)],
@@ -401,7 +447,7 @@ pub(super) fn told(Fact { the, of, is }: &Fact) -> Told {
 ///
 /// What is written again is newer than it was, so what rules conclude from it
 /// is asked about in turn, until nothing is left.
-pub(super) async fn overrule<Env: MigrateEnv>(
+pub(super) async fn overrule<Env: RegistryEnv>(
     view: &Snapshot,
     writes: &Changes,
     mut again: Vec<Fact>,
@@ -511,7 +557,7 @@ fn concluded_from(Reads(reads, derives): &Reads, carried: BTreeSet<Relation>) ->
 
 /// What `view` stores under what the rule index calls `on`, by relation: one,
 /// or every entry of a keyed collection.
-async fn stored<Env: MigrateEnv>(
+async fn stored<Env: RegistryEnv>(
     view: &Snapshot,
     on: &Entity,
     env: &Env,
