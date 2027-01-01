@@ -2420,7 +2420,11 @@ What this changes for you:
   ?n))`, where `?n` was the number, means nothing any more, as `(?shop :shop/item*
   (boo ?n))` does, and neither do `(distinct ?n)`, `(max ?n)` and `(min ?n)` there.
   The first fact of a `select` still takes them. A rule that
-  writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
+  writes, `(rule … (assert …))`, takes the new form too where it reads a command,
+  and counts when the command comes. Without one it is refused, as nothing would
+  fire it when what is counted changes: conclude the count by a rule of its own
+  and read that under a guard, `(unless (?shop :shop/noted ?left))`. Another
+  program's stored rule of this kind is set aside and reported. A
   condition can't set the number beside one of the things counted, `(?n > ?at)`,
   and one read for several variables at once is concluded by a rule of its own.
 - A count written where a concept takes no number, and a set where it takes one of

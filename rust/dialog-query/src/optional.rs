@@ -106,6 +106,13 @@ impl OptionalAttributeQuery {
         }
     }
 
+    /// This left-join of the entity `of`, all else as it is.
+    pub(crate) fn of_entity(self, of: Term<Entity>) -> Self {
+        Self {
+            query: self.query.of_entity(of),
+        }
+    }
+
     /// Unwrap into the scalar lookup, dropping the left-join. The
     /// planner uses this to demote an optional lookup whose value variable was
     /// narrowed to non-optional by rule inference: when a sibling

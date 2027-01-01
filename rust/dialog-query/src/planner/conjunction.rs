@@ -11,7 +11,9 @@ use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::corpus::CorpusRelation;
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
+use crate::notation::is_gathered;
 use crate::optional::OptionalAttributeQuery;
+use crate::recall::Recall;
 use crate::rule::statement::Reach;
 use crate::schema::Requirement;
 use crate::selection::{Match, Run, Selection};
@@ -385,6 +387,72 @@ impl Conjunction {
             }
         }
         plan.with_others(Self::reading_stored)
+    }
+
+    /// This plan where a variable of `named` is the entity it is given with,
+    /// each read of what a step gathers ([`is_gathered`]) for it asking for
+    /// that one. `None` where no step is read for one of them.
+    ///
+    /// A fold reads whole groups, and is made for the groups a read writes out
+    /// and for every one where it writes out none, as the rows that read it
+    /// may each bind another. So an entity the caller writes out has to reach
+    /// the step as one written out.
+    pub(crate) fn gathering_for(&self, named: &[(&str, &Value)]) -> Option<Self> {
+        if named.is_empty() {
+            return None;
+        }
+        let given = |name: Option<&str>| {
+            let (_, value) = named.iter().find(|(given, _)| Some(*given) == name)?;
+            Some((*value).clone())
+        };
+        let gathers = |query: &DynamicAttributeQuery| match query.the() {
+            Term::Constant(Value::Symbol(the)) => is_gathered(the.as_str()),
+            _ => false,
+        };
+        let mut plan: Option<Self> = None;
+        for (at, step) in self.steps.iter().enumerate() {
+            let asking = match step {
+                Plan::Scan(header, query) if gathers(query) => given(query.of().name()).map(|of| {
+                    let query = (**query).clone().of_entity(Term::Constant(of));
+                    Plan::Scan(header.clone(), Box::new(query))
+                }),
+                Plan::OptionalScan(header, query) if gathers(query.query()) => {
+                    given(query.of().name()).map(|of| {
+                        let query = (**query).clone().of_entity(Term::Constant(of));
+                        Plan::OptionalScan(header.clone(), Box::new(query))
+                    })
+                }
+                Plan::Concept(header, query) if query.gathers() => {
+                    let of = query.terms.get("this").and_then(Term::name);
+                    given(of).map(|of| {
+                        let mut query = query.clone();
+                        query.terms.insert("this".into(), Term::Constant(of));
+                        Plan::Concept(header.clone(), query)
+                    })
+                }
+                Plan::Recall(header, recall) if recall.bound => {
+                    let entity = recall.entity.name();
+                    given(Some("this")).and_then(|this| {
+                        let body = recall.body.gathering_for(&[(entity?, &this)])?;
+                        let recall = Recall {
+                            body: Arc::new(body),
+                            ..recall.clone()
+                        };
+                        Some(Plan::Recall(header.clone(), recall))
+                    })
+                }
+                _ => None,
+            };
+            if let Some(asking) = asking {
+                plan.get_or_insert_with(|| self.clone()).steps[at] = asking;
+            }
+        }
+        let others = plan.as_mut().and_then(|plan| plan.others.as_mut());
+        if let Some(others) = others {
+            let asking = |other: &Self| other.gathering_for(named).unwrap_or_else(|| other.clone());
+            *others = Arc::new(others.iter().map(asking).collect());
+        }
+        plan
     }
 
     /// This plan with each named variable narrowed on its scans and nested

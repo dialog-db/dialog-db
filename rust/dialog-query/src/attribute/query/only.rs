@@ -852,6 +852,14 @@ impl AttributeQueryOnly {
         }
     }
 
+    /// See [`AttributeQueryAll::of_entity`].
+    pub(crate) fn of_entity(self, of: Term<Entity>) -> Self {
+        Self {
+            query: self.query.of_entity(of),
+            ranking: self.ranking,
+        }
+    }
+
     /// This query choosing each cell's claim by `ranking` rather than
     /// the newest.
     pub(crate) fn ranked(self, ranking: Ranking) -> Self {
