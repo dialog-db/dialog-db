@@ -123,9 +123,14 @@ pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
     });
     let (head, premises) = match folded {
         Some((subject, named, gather, premises)) => {
-            let mut entries: Vec<_> = subject.into_iter().filter_map(member).collect();
-            entries.push((keyword(&named), gather));
-            (Syntax::Map(entries), premises)
+            let subject = subject.and_then(member);
+            let gather = (keyword(&named), gather);
+            let head = match subject {
+                // A record says a key once.
+                Some((key, subject)) if key == gather.0 => Syntax::Tuple(vec![subject, gather.1]),
+                subject => Syntax::Map(subject.into_iter().chain([gather]).collect()),
+            };
+            (head, premises)
         }
         None => (shown(first, rest), premises(&operand.items)),
     };

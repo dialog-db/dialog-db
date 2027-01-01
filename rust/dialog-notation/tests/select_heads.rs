@@ -364,6 +364,11 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
             4,
         ),
         (
+            "(select (?most :out/most (max ?t)) (?most :g/tag* ?t))",
+            "(select [?most (max ?t)] (?most :g/tag* ?t))",
+            2,
+        ),
+        (
             "(select (?i :out/all (count ?i)) (?i :g/tag* ?t))",
             "(select {:all (count ?i)} (?i :g/tag* ?t))",
             1,

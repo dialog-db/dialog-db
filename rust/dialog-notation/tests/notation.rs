@@ -4417,8 +4417,8 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(concept :k/d :the xyz.k/d :as {:a text})
              (rule (deduce (?x :k/d {:a ?n})) (?x :c/name ?n))
              (concept :out/t :the xyz.out/t :as text)
-             (select {:t ?t :t (max ?v)} (?t :k/d {:a ?v}))",
-            vec![r#"{:t c:1 :t "one"}"#, r#"{:t c:3 :t "three"}"#],
+             (select {:t ?t :m (max ?v)} (?t :k/d {:a ?v}))",
+            vec![r#"{:t c:1 :m "one"}"#, r#"{:t c:3 :m "three"}"#],
         ),
         // A formula reading `?v` leaves the rows as they are.
         (
