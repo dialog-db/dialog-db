@@ -26,7 +26,7 @@
     "alloc.bytes": 287019460,
     "alloc.calls": 420342,
     "free.calls": 419887,
-    "realloc.calls": 2079,
+    "realloc.calls": 2189,
     "realloc.from.bytes": 3975216
   }
 }

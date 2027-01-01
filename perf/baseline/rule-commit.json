@@ -10,7 +10,7 @@
     "archive.get": 0,
     "archive.get.bytes": 0,
     "archive.put": 14,
-    "archive.put.bytes": 677944,
+    "archive.put.bytes": 836152,
     "span.apply_batch_reusing": 10,
     "span.buffer_records": 20,
     "span.commit": 10,

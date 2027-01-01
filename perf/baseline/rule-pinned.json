@@ -16,13 +16,13 @@
     "span.commit": 0,
     "span.hydrate_rule": 0,
     "span.resolve_bundle": 7,
-    "span.resolve_rules": 8,
+    "span.resolve_rules": 18,
     "span.seal_batch": 0,
     "span.settle": 0,
     "span.write_instructions": 0
   },
   "instructions": 5622399,
-  "instructions_outside_allocator": 4073109,
+  "instructions_outside_allocator": 4521983,
   "allocations": {
     "alloc.bytes": 1428558,
     "alloc.calls": 7533,
