@@ -303,6 +303,7 @@ fn gathers_in(premise: &Syntax) -> Option<(&'static str, Syntax)> {
 /// `premise`, a read an author's word folds in its term, `(?l :list/item*
 /// (count ?n))`, as a read of each, the name of that, none of `taken`, and the
 /// premise that names what they come to, `(?n = (count ?each))`.
+#[cfg(feature = "repository")]
 fn apart(premise: &Syntax, taken: &[String]) -> Option<(Syntax, String, Syntax)> {
     let (_, _, value) = fact_parts(premise)?;
     let term = term_of(&value);
