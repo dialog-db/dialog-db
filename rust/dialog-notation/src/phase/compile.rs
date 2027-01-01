@@ -1430,6 +1430,19 @@ pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
 /// that may be missing is refused: `(option …)` marks what a rule goes on
 /// without, and an `unless` goes on with nothing.
 pub(crate) fn written_absent(fact: &Fact) -> Result<Syntax, Error> {
+    never_missing(fact)?;
+    engine_absent(fact)
+}
+
+/// [`written_absent`] of `fact` in a select, a symbol typed as
+/// [`engine_asked`] types it.
+pub(crate) fn asked_absent(fact: &Fact) -> Result<Syntax, Error> {
+    never_missing(fact)?;
+    engine_fact(fact, |_| Syntax::Blank, For::Select)
+}
+
+/// That the value of `fact`, which stands under `unless`, may not be missing.
+fn never_missing(fact: &Fact) -> Result<(), Error> {
     if option(&fact.is).is_some() {
         return Err(Error::Unsupported(format!(
             "{} stands under `unless` and may be missing: name there only what has a value, or \
@@ -1437,7 +1450,7 @@ pub(crate) fn written_absent(fact: &Fact) -> Result<Syntax, Error> {
             fact.form()
         )));
     }
-    engine_absent(fact)
+    Ok(())
 }
 
 /// What must not hold, `premise`, as the engine reads it
@@ -1571,18 +1584,26 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 /// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
 /// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
-    engine_fact(fact, any_key, false)
+    engine_fact(fact, any_key, For::Rule)
+}
+
+/// `fact`, read by a select, as the engine reads one. A symbol is typed, so
+/// that it is looked for among the symbols, as a text is among the texts. In a
+/// rule it stands untyped, which the rule's name is made of, and the engine
+/// types it there.
+pub(crate) fn engine_asked(fact: &Fact) -> Result<Syntax, Error> {
+    engine_fact(fact, any_key, For::Select)
 }
 
 /// [`engine_read`] of a fact written: concluded or stored.
 fn engine_write(fact: &Fact) -> Result<Syntax, Error> {
-    engine_fact(fact, any_key, true)
+    engine_fact(fact, any_key, For::Store)
 }
 
 /// `fact` under `unless`, as the engine reads one ([`engine_read`]). What
 /// must not hold binds nothing, so any key, `_`, stays blank.
 pub(crate) fn engine_absent(fact: &Fact) -> Result<Syntax, Error> {
-    engine_fact(fact, |_| Syntax::Blank, false)
+    engine_fact(fact, |_| Syntax::Blank, For::Rule)
 }
 
 /// The variable a key left blank is read at, in the collection of `domain`.
@@ -1590,9 +1611,20 @@ fn any_key(domain: &str) -> Syntax {
     Syntax::Variable(format!("{domain}-key"))
 }
 
+/// What a fact is put into the engine's words for.
+#[derive(Clone, Copy)]
+enum For {
+    /// To be read by a stored rule.
+    Rule,
+    /// To be read by a select.
+    Select,
+    /// To be concluded or stored.
+    Store,
+}
+
 /// `fact` as the engine reads one, a key left blank as `any` says it of the
-/// collection's domain; `written` where it is concluded or stored.
-fn engine_fact(fact: &Fact, any: impl Fn(&str) -> Syntax, written: bool) -> Result<Syntax, Error> {
+/// collection's domain, for what `reader` says.
+fn engine_fact(fact: &Fact, any: impl Fn(&str) -> Syntax, reader: For) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -1638,9 +1670,11 @@ fn engine_fact(fact: &Fact, any: impl Fn(&str) -> Syntax, written: bool) -> Resu
     // read as it is stored (#1145).
     let bare =
         |is: &Syntax| matches!(is, Syntax::Constant(number) if number.data_type().is_number());
-    let kind = match bare(option(&fact.is).unwrap_or(&fact.is)) && !written {
-        true => Some(primitive::NUMBER.to_string()),
-        false => kind,
+    let said = option(&fact.is).unwrap_or(&fact.is);
+    let kind = match reader {
+        For::Rule | For::Select if bare(said) => Some(primitive::NUMBER.to_string()),
+        For::Select if super::is_symbol(said) => Some("symbol".to_string()),
+        _ => kind,
     };
     // What a query gathers, `(distinct ?tags)`, is the field's whole
     // value, as the query machinery reads it: every claim of it, so no

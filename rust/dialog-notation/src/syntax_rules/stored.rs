@@ -216,7 +216,7 @@ pub(super) fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
     });
     let closed = match written_out {
         true => phase::closure::closed_core(rule),
-        false => phase::closure::closed_deduce(rule),
+        false => phase::closure::closed_definition(rule),
     };
     closed.map_err(|errors| match errors.into_iter().next() {
         Some(error) => error,

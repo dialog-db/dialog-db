@@ -846,17 +846,22 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     for rule in written(":out/n*", &format!("{number} (?x :c/n* ?a)")) {
         assert_eq!(refusal(&rule)?, None, "{rule}");
     }
-    // A value written out, or made by a formula, that is no text is held to
-    // the claim beside the text it is tied to.
-    for beside in ["(?a = 3)", "({:of 1 :with 2} math-sum ?a)"] {
-        let body = format!("(?x :ty/t* ?w) (?w = {{:a ?a}}) {beside}");
-        for rule in written(":out/t*", &body) {
-            let refused = refusal(&rule)?;
-            assert!(
-                matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.variable == "?a"),
-                "{rule}: {refused:?}"
-            );
-        }
+    // A value made by a formula that is no text is held to the claim beside
+    // the text it is tied to, and one written out is refused in its place.
+    let made = "(?x :ty/t* ?w) (?w = {:a ?a}) ({:of 1 :with 2} math-sum ?a)";
+    for rule in written(":out/t*", made) {
+        let refused = refusal(&rule)?;
+        assert!(
+            matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.variable == "?a"),
+            "{rule}: {refused:?}"
+        );
+    }
+    for rule in written(":out/t*", "(?x :ty/t* ?w) (?w = {:a ?a}) (?a = 3)") {
+        let refused = refusal(&rule)?;
+        assert!(
+            matches!(&refused, Some(Error::Refused(why)) if why.contains("`3` is no text")),
+            "{rule}: {refused:?}"
+        );
     }
     for rule in written(":out/t*", "(?x :ty/t* ?w) (?w = {:a ?a}) (?a = \"x\")") {
         assert_eq!(refusal(&rule)?, None, "{rule}");

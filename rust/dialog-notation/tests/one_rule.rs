@@ -43,6 +43,7 @@ const CLAIMS: &str = "(concept :c/b :the xyz.c/b :as text)
     (concept :c/other :the xyz.c/other :as any)
     (concept :c/s :the xyz.c/s :as text)
     (concept :c/k :the xyz.c/k :as keyword)
+    (concept :c/word :the xyz.c/word :as symbol)
     (concept :c/n :the xyz.c/n :as integer)
     (concept :c/m :the xyz.c/m :as integer)
     (concept :c/r :the xyz.c/r :as {:x text})
@@ -105,6 +106,26 @@ const CASES: &[Case] = &[
         ],
     ),
     (
+        "a symbol concluded",
+        &[
+            ("'foo/bar", &[B]),
+            ("`foo/bar", &[B]),
+            ("?v", &[B, "(?v = 'foo/bar)"]),
+            ("?v", &[B, "('foo/bar = ?v)"]),
+            ("?v", &[B, "(`foo/bar = ?v)"]),
+            ("?v", &[B, "(?v = ?w)", "(?w = 'foo/bar)"]),
+            ("?v", &[B, "(?v = 'foo/bar)", "(?v = `foo/bar)"]),
+        ],
+    ),
+    (
+        "a symbol of no domain concluded",
+        &[
+            ("'option", &[B]),
+            ("?v", &[B, "(?v = 'option)"]),
+            ("?v", &[B, "('option = ?v)"]),
+        ],
+    ),
+    (
         "a boolean concluded",
         &[
             ("true", &[B]),
@@ -126,6 +147,35 @@ const CASES: &[Case] = &[
             ("?b", &[B, "(?t :c/k :tui)"]),
             ("?b", &[B, "(?t :c/k ?k)", "(?k = :tui)"]),
             ("?b", &[B, "(?t :c/k ?k)", "(:tui = ?k)"]),
+        ],
+    ),
+    (
+        "a symbol read",
+        &[
+            ("?b", &[B, "(?t :c/word 'foo/bar)"]),
+            ("?b", &[B, "(?t :c/word ?w)", "(?w = 'foo/bar)"]),
+            ("?b", &[B, "(?t :c/word ?w)", "(`foo/bar = ?w)"]),
+        ],
+    ),
+    (
+        "a symbol read as any value",
+        &[
+            ("?b", &[B, "(?t :c/other 'foo/bar)"]),
+            ("?b", &[B, "(?t :c/other ?w)", "(?w = 'foo/bar)"]),
+        ],
+    ),
+    (
+        "a symbol read under `unless`",
+        &[
+            ("?b", &[B, "(unless (?t :c/word 'foo/bar))"]),
+            ("?b", &[B, "(unless (?t :c/word ?w))", "(?w = 'foo/bar)"]),
+        ],
+    ),
+    (
+        "a symbol in a list",
+        &[
+            ("?b", &[B, "(?t :c/other ['foo/bar ?x])"]),
+            ("?b", &[B, "(?t :c/other [?w ?x])", "(?w = 'foo/bar)"]),
         ],
     ),
     (
@@ -167,7 +217,19 @@ const CASES: &[Case] = &[
     ),
     (
         "a number concluded",
-        &[("3", &[B]), ("?v", &[B, "(?v = 3)"])],
+        &[
+            ("3", &[B]),
+            ("?v", &[B, "(?v = 3)"]),
+            ("?v", &[B, "(3 = ?v)"]),
+            ("?v", &[B, "(?v = ?w)", "(?w = 3)"]),
+        ],
+    ),
+    (
+        "a number compared with",
+        &[
+            ("?b", &[B, "(?t :c/n ?n)", "(?n > 3)"]),
+            ("?b", &[B, "(?t :c/n ?n)", "(?n > ?m)", "(?m = 3)"]),
+        ],
     ),
     (
         "a number read",
@@ -204,6 +266,120 @@ fn rule(text: &str) -> Result<String> {
 /// premises at `%`. The row and the map of a rule are among them, and so are
 /// a `concept` and a `rule` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
+    (
+        "a list made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [?b 1])) %)", &[B]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "(?w = [?b 1])"]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "([?b 1] = ?w)"]),
+            (
+                "(rule (deduce (?t :out/v ?w)) %)",
+                &[B, "(?w = [?b ?n])", "(?n = 1)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v ?w)}})",
+                &[B, "(?w = [?b 1])"],
+            ),
+        ],
+    ),
+    (
+        "a record made for the head alone",
+        &[
+            (
+                "(rule (deduce (?t :c/card {:name ?b :nick \"n\"})) %)",
+                &[B],
+            ),
+            (
+                "(rule (deduce (?t :c/card ?w)) %)",
+                &[B, "(?w = {:nick \"n\" :name ?b})"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :c/card ?w)}})",
+                &[B, "(?w = {:name ?b :nick \"n\"})"],
+            ),
+        ],
+    ),
+    (
+        "a set and a form made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [#{1 2} `(app/f ?b)])) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v [?s ?f])) %)",
+                &[B, "(?s = #{1 2})", "(?f = `(app/f ?b))"],
+            ),
+        ],
+    ),
+    (
+        "a list in a list made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [[?b 1] 2])) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v [?w 2])) %)",
+                &[B, "(?w = [?b 1])"],
+            ),
+            (
+                "(rule (deduce (?t :out/v ?u)) %)",
+                &[B, "(?w = [?b 1])", "(?u = [?w 2])"],
+            ),
+        ],
+    ),
+    (
+        "an empty set made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v #{})) %)", &[B]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "(?w = #{})"]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "(#{} = ?w)"]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v ?w)}})",
+                &[B, "(?w = #{})"],
+            ),
+        ],
+    ),
+    (
+        "an empty set in a list made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [?b #{}])) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v ?w)) %)",
+                &[B, "(?w = [?b ?e])", "(?e = #{})"],
+            ),
+        ],
+    ),
+    (
+        "a list made for what a rule writes",
+        &[
+            ("(rule (?t :c/go! ?o) % (assert (?t :out/v [?o 1])))", &[B]),
+            (
+                "(rule (?t :c/go! ?o) % (assert (?t :out/v ?w)))",
+                &[B, "(?w = [?o 1])"],
+            ),
+        ],
+    ),
+    (
+        "a number concluded of a type, in the row and the map",
+        &[
+            ("(rule (deduce (?t :c/n 3)) %)", &[B]),
+            ("(rule (deduce (?t :c/n ?v)) %)", &[B, "(?v = 3)"]),
+            ("(deduce {:when #{%} :assert #{(?t :c/n 3)}})", &[B]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :c/n ?v)}})",
+                &[B, "(?v = 3)"],
+            ),
+        ],
+    ),
+    (
+        "a number written, tied",
+        &[
+            (
+                "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :c/n 3)))",
+                &[B],
+            ),
+            (
+                "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :c/n ?v)))",
+                &[B, "(3 = ?v)"],
+            ),
+        ],
+    ),
     (
         "a record picked by a field",
         &[
@@ -627,6 +803,45 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A value made by `=` is put in its place only where that says the same. A
+/// record a premise reads may hold more than is written of it, and is that
+/// record alone after `=`; a `retract` names what is stored; a head that gathers
+/// tells its rows by the variables it names; and what may be missing is said of
+/// a variable.
+#[dialog_common::test]
+async fn it_keeps_a_made_value_that_says_something_else_in_its_place() -> Result<()> {
+    for (made, placed) in [
+        (
+            "(rule (deduce (?t :out/v true)) (?t :c/card ?w) (?w = {:name \"a\"}))",
+            "(rule (deduce (?t :out/v true)) (?t :c/card {:name \"a\"}))",
+        ),
+        (
+            "(rule (deduce (?t :out/v (count ?w))) (?t :c/b ?b) (?w = [?b 1]))",
+            "(rule (deduce (?t :out/v (count ?b))) (?t :c/b ?b))",
+        ),
+        (
+            "(rule (?t :c/go! ?o) (?w = [?o 1]) (retract (?t :c/other ?w)))",
+            "(rule (?t :c/go! ?o) (assert (?t :c/other [?o 1])))",
+        ),
+    ] {
+        assert_ne!(rule(made)?, rule(placed)?, "{made}");
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for text in [
+        "(assert (t:1 :c/card {:name \"a\"})) (assert (t:2 :c/card {:name \"a\" :nick \"n\"}))",
+        "(rule (deduce (?t :out/v \"tied\")) (?t :c/card ?w) (?w = {:name \"a\"}))",
+        "(rule (deduce (?t :c/other \"placed\")) (?t :c/card {:name \"a\"}))",
+    ] {
+        notebook.submit(text).await?;
+    }
+    let (tied, _) = notebook.submit("(select (?t :out/v ?v))").await?;
+    assert_eq!(tied, ["(t:1 :out/v \"tied\")"]);
+    let (placed, _) = notebook.submit("(select (?t :c/other ?v))").await?;
+    assert_eq!(placed.len(), 2, "{placed:?}");
     Ok(())
 }
 

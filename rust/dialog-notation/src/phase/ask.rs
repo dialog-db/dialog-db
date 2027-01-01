@@ -988,8 +988,8 @@ impl Asking<'_> {
                 error => (at, error),
             })?;
         match side {
-            Side::Holds => super::compile::engine_read(&self.keys.borrow_mut().apart(&fact)),
-            Side::Unless => super::compile::written_absent(&fact),
+            Side::Holds => super::compile::engine_asked(&self.keys.borrow_mut().apart(&fact)),
+            Side::Unless => super::compile::asked_absent(&fact),
         }
         .map_err(|error| (member.written(&[]), error))
     }

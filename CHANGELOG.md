@@ -485,6 +485,12 @@ Why: no value that a peer writes may stop a replica.
 
 #### Compatibility and migration
 
+- **A symbol, a number, or a list or a record that is concluded, tied by `=`**
+  (#2796). Nothing is rewritten. A stored rule that holds the `=` keeps its name and answers as before. Written again, the rule is
+  stored under the name of the one with the constant in its place, beside the
+  old one, and both answer alike: uninstall the old one if it is in the way.
+  Only a build of 0.6 before its first tag stored such a rule. An older build
+  reads what this one writes.
 - Nothing is rewritten, and there is nothing to run. A key with no type, or
   one that may be a text, compiles to the same bytes as before.
 
@@ -1376,6 +1382,62 @@ into its place. A row was lost and nothing said so.
   Rows that hold no list keep their entity.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
+
+### Breaking: a constant tied by `=` is the constant written in its place, a symbol and a number too
+
+[#2811](https://github.com/dialog-db/dialog-db/pull/2811), for #2796.
+
+`(?t :task/sort ?s) (?s = 'task/due)` is the same rule as
+`(?t :task/sort 'task/due)`, as it already was for a text, a name, an entity
+and a boolean. A symbol kept its `=`, and so did a number that a map, an
+`induce` or a rule that writes concludes, and a list, a set, a record or a form
+that any rule concludes or writes. So one rule written in two ways was stored
+twice.
+
+What this changes for you:
+
+- A rule, a `deduce`, a rule that writes or an `induce` that ties a symbol to a
+  variable is stored under the name of the one with the symbol in its place, by
+  either quote and with either side of the `=` first.
+- `(deduce {:when #{(?t :task/title _) (?n = 3)} :assert #{(?t :task/size ?n)}})`
+  is stored under the name of the one that says `(?t :task/size 3)`, as
+  `(rule (deduce …) …)` was. So is a number compared with or computed with.
+- `(rule (deduce (?t :task/tags ?w)) (?t :task/title ?n) (?w = [1 ?n]))` is
+  stored under the name of the one that says `(?t :task/tags [1 ?n])`. So is a
+  set, a record or a form, in what a rule concludes or writes. The `=` stays
+  where a condition reads the variable: a record in a condition matches one that
+  holds more, and after `=` it is that record and no other.
+- `(?w = #{?b})`, a set made with a variable in it, is taken where a rule
+  concludes or writes `?w`. It was refused as a pattern.
+- Three results differ, each to what `(rule (deduce …) …)` gave already. A map
+  whose variable is tied to `1.0` and to `1` concludes `1`. A number tied only
+  into a comparison is compared as it is written. A map that ties what
+  `math-sum` gives to `3` concludes `3`, where it concluded `3.0`.
+- `('task/due = ?s)` is taken. It was refused as no condition, though
+  `("due" = ?s)` was taken.
+- What can never hold is refused where it is written, as for a text: a symbol
+  tied to a variable of another type, `(integer ?s)`, or a variable tied to two
+  symbols. Each was stored and answered nothing, or left nothing out under
+  `unless`.
+- A symbol written in a `select` is looked for among the symbols, as a stored
+  rule looks for it. Where a thing had both a text and a symbol under a relation
+  of any type, the select found the symbol only if it was the one that wins
+  among all of them. An `unless` in a select kept such a thing for the same
+  reason.
+- What a `coalesce` gives may be compared with a constant of another type than
+  its fallback, `({:source ?a :fallback 0} coalesce ?w) (?w = 3.0)`, in every
+  form. `(rule (deduce …) …)` refused it.
+- The `=` stays where it says something else: beside a type written on the
+  variable, `(symbol ?s)`, and where the variable is a part of a form after a
+  backtick. It also stays for a symbol that spells a variable, `'?x`.
+- This is done by the notation. A rule built in Rust or read from JSON with a
+  text tied by `=`, or with two variables tied to each other, is still another
+  rule than the one with the text in place or with one variable. A `deduce`
+  stored both ways answers the same. An `induce` stored both ways runs once for
+  each.
+
+Why: a rule is one rule however it is written, so that two people who write it
+in different ways store one.
 
 ### Breaking: a `deduce` concludes a relation a concept declares, never an attribute's name in full
 
