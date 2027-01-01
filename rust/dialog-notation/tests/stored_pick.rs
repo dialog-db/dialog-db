@@ -33,13 +33,13 @@ const ORDERS: [[i64; 3]; 6] = [
 fn readers(pick: &str) -> [(String, &'static str); 3] {
     [
         (
-            format!("(rule (deduce (?x :o/m* ?v)) (?x :k/r* ({pick} ?v)))"),
+            format!("(rule (deduce (?x :o/m* ?v)) (?x :k/r* ?each) (?v = ({pick} ?each)))"),
             "(select (?x :o/m* ?v))",
         ),
         (
             format!(
                 "(concept :o/c :the mx.o/c :as {{:at integer}})
-                     (rule (deduce (?x :o/c {{:at ?v}})) (?x :k/r* ({pick} ?v)))"
+                     (rule (deduce (?x :o/c {{:at ?v}})) (?x :k/r* ?each) (?v = ({pick} ?each)))"
             ),
             "(select (?x :o/c {:at ?v}))",
         ),
@@ -120,7 +120,7 @@ async fn it_ranks_the_values_of_the_layers_a_read_names() -> Result<()> {
                     notebook
                         .submit(&format!(
                             "{CLAIMS} {rule}
-                             (rule (deduce (?x :o/m* ?v)) (?x :k/r* ({pick} ?v){layer}))"
+                             (rule (deduce (?x :o/m* ?v)) (?x :k/r* ?each{layer}) (?v = ({pick} ?each)))"
                         ))
                         .await?;
                     for (values, layer) in [(branch, ""), (session, " :in :session")] {

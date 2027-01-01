@@ -8,18 +8,18 @@ use crate::repository::branch::transaction::succession::Deferred;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
-    Snapshot, TreeReference, origin_of,
+    Snapshot, TreeEnv, TreeReference, origin_of,
 };
 use dialog_capability::identity::Fields;
 use dialog_capability::{Did, Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{
     Context, Edition, Origin, RevisionRecord, TreeHistory, Version, extend_skips,
 };
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, Stamp, WriteScope};
+use dialog_corpus::{ArchiveDelta, BufferedBatch, Changes};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Fact, Instruction, Key, NUMBER_BAND, State};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -667,6 +667,38 @@ where
     }
 }
 
+/// Read what writing `changes` over the primary at `view` reads: the claims
+/// they succeed and the nodes they are buffered into or carried to, by
+/// writing them into a tree that is dropped. The commit then finds those
+/// nodes held. It takes the round trips of a write, so it is run beside a
+/// read the commit waits for before it may write.
+///
+/// What fails here is left to the commit to fail. The rules of the commit may
+/// write more than `changes`, which it then reads for itself.
+pub(crate) async fn read_where_it_writes(view: &View<'_>, changes: Changes, store: &dyn TreeEnv) {
+    let Some(base) = view.revision() else {
+        return;
+    };
+    let mut changes = changes;
+    // Neither lands in the primary's tree.
+    changes.take_assets();
+    changes.take_shares();
+    let tree = Index::at(view.subject(), NodeHash::from(*base.tree.hash()));
+    // The version decides nothing that is read but where the history of the
+    // write goes, which is past every version of the line.
+    let version = Version::new(base.version().origin, base.edition.successor());
+    let written = BufferedBatch::apply(
+        &tree,
+        &store,
+        Some(version),
+        changes.into_stream(),
+        WriteScope::Machinery,
+    );
+    if let Ok(batch) = written.await {
+        let _ = batch.seal(&store, &mut ArchiveDelta::zero(), false).await;
+    }
+}
+
 /// A revision minted by [`Mint`] and persisted, but not yet adopted:
 /// the branch adopts it through its head cell, a snapshot by value.
 pub(crate) struct Minted {
@@ -920,7 +952,7 @@ where
             None => Stamp::Fresh(version),
         };
         let deferring = self.deferred.is_some();
-        let mut batch = dialog_corpus::BufferedBatch::apply_telling(
+        let mut batch = BufferedBatch::apply_telling(
             source.spine(),
             &tree,
             &store,

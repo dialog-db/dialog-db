@@ -231,12 +231,12 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
         ),
         // A count of what a starred condition finds is one.
         (
-            "(induce {:when #{(_ :c/go! {:p ?p}) (?p :p/tag* (count ?n))} :assert #{(?p :o/n ?n)}})",
+            "(induce {:when #{(_ :c/go! {:p ?p}) (?p :p/tag* ?n-each) (?n = (count ?n-each))} :assert #{(?p :o/n ?n)}})",
             "(:c/go! {:p p:1})",
             "(p:1 :o/n* 2)",
         ),
         (
-            "(rule (_ :c/go! {:p ?p}) (?p :p/tag* (max ?t)) (assert (?p :o/t ?t)))",
+            "(rule (_ :c/go! {:p ?p}) (?p :p/tag* ?t-each) (?t = (max ?t-each)) (assert (?p :o/t ?t)))",
             "(:c/go! {:p p:1})",
             "(p:1 :o/t* \"b\")",
         ),
@@ -310,7 +310,7 @@ async fn it_runs_a_stored_rule_that_writes_several() -> Result<()> {
     let mut transaction = notebook.branch.transaction();
     for step in compile(&definition)?.steps {
         if let Step::Induce(rule) = step {
-            transaction = transaction.assert(*rule);
+            transaction = transaction.assert(rule.rule);
         }
     }
     transaction

@@ -22,13 +22,14 @@ use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Relation, Term,
+    TypeError,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Repository, RulesUpgraded};
+use crate::{QueryLayer, Repository, RulesUpgraded};
 
 use super::rule_field_identity_tests::withdraw_stored;
 use super::rule_layer_tests::{install, rule_facts, sources, toggle, toggled};
@@ -132,7 +133,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "under its identity, with the body this release writes"
     );
     assert_eq!(
@@ -161,7 +162,12 @@ const WIDE_BOUND_BEFORE: &str = "a26472756c65a2647768656e82a2657768657265a262233
 
 /// The rule [`WIDE_BOUND_BEFORE`] holds, its type spelled `is`.
 fn demanding(is: serde_json::Value) -> Result<DeductiveRule> {
-    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+    Ok(demand(is)?.compile()?)
+}
+
+/// The rule [`demanding`] compiles, as it is written.
+fn demand(is: serde_json::Value) -> Result<DeductiveRuleDescriptor> {
+    Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
         "when": [
             {
@@ -173,31 +179,30 @@ fn demanding(is: serde_json::Value) -> Result<DeductiveRule> {
             },
             { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
         ]
-    }))?;
-    Ok(rule.compile()?)
+    }))?)
 }
 
-/// A body the release before stored, whose type is bounded past 64 bits,
-/// lands under an entity that is not its identity; `migrate`
-/// reinstalls it under the identity of the bounded rule, not the
-/// unbounded one, with the body this release writes for the bounded
-/// rule, so the bound survives the upgrade.
+/// The rule [`demand`] spells with `is`, a type with a bound, laid over a
+/// query: no definition says it.
+fn bounded(is: serde_json::Value) -> Result<DeductiveRule> {
+    Ok(demand(is)?.compile_unstored()?)
+}
+
+/// A body the release before stored, whose type is bounded past 64 bits.
+/// No definition says a type's bound, so `migrate` leaves the body
+/// where it is and lists it, and installs no rule without the bound.
 async fn wide_bound_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let bounded = demanding(serde_json::json!({
-        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
-    }))?;
     let unbounded = demanding(serde_json::json!({ "type": { "uint": {} } }))?;
-    assert_ne!(bounded.this(), unbounded.this(), "the bound is the rule's");
-
     let earlier = Entity::new()?;
+    let body = Value::Bytes(unhex(WIDE_BOUND_BEFORE));
     let mut changes = Changes::new();
     AttributeStatement {
         the: Relation::from(source_attr()),
         of: earlier.clone(),
-        is: Value::Bytes(unhex(WIDE_BOUND_BEFORE)),
+        is: body.clone(),
         cardinality: Some(Cardinality::Many),
     }
     .assert(&mut changes);
@@ -206,50 +211,42 @@ async fn wide_bound_scenario<S: PeerSpace>(
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
-    let upgraded = branch.migrate().perform(session).await?.rules;
-    assert_eq!(
-        upgraded.reinstalled,
-        vec![(earlier.clone(), bounded.this())],
-        "{upgraded:?}"
-    );
-    assert_eq!(
-        sources(&repo, session, &bounded.this()).await?,
-        vec![Value::Bytes(bounded.encode())],
-        "under the bounded rule's identity, with its body"
-    );
-    assert_eq!(
-        sources(&repo, session, &unbounded.this()).await?,
-        Vec::<Value>::new(),
-        "nothing under the unbounded rule's"
-    );
-    let stored = DeductiveRule::decode(&bounded.encode()).map_err(anyhow::Error::msg)?;
-    assert_eq!(
-        stored.this(),
-        bounded.this(),
-        "the stored body reads back bounded"
-    );
+    let left = RulesUpgraded {
+        undecodable: vec![earlier.clone()],
+        ..RulesUpgraded::default()
+    };
+    for _ in 0..2 {
+        assert_eq!(branch.migrate().perform(session).await?.rules, left);
+        assert_eq!(sources(&repo, session, &earlier).await?, vec![body.clone()]);
+        assert!(
+            sources(&repo, session, &unbounded.this()).await?.is_empty(),
+            "nothing under the unbounded rule's"
+        );
+    }
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.migrate().perform(session).await?.rules;
-    assert_eq!(
-        again,
-        RulesUpgraded::default(),
-        "a second upgrade finds nothing"
+    let errors = diagnosed(&branch, session, "dialog.rule/error").await?;
+    assert!(
+        matches!(errors.as_slice(), [(rule, error)]
+            if *rule == earlier && error.contains("there is no word for the type")),
+        "{errors:?}"
     );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_volatile_branch() -> Result<()> {
+async fn it_leaves_a_bound_past_64_bits_where_it_is_on_upgrade_on_a_volatile_branch() -> Result<()>
+{
     let (session, peer) = test_session_with_peer().await;
     wide_bound_scenario(&session, &peer).await
 }
 
 /// Native only, as below; the web run of
-/// `it_keeps_a_bound_past_64_bits_through_a_migration_on_a_volatile_branch`
+/// `it_leaves_a_bound_past_64_bits_where_it_is_on_upgrade_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_filesystem_branch() -> Result<()> {
+async fn it_leaves_a_bound_past_64_bits_where_it_is_on_upgrade_on_a_filesystem_branch() -> Result<()>
+{
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     wide_bound_scenario(&session, &peer).await
@@ -296,18 +293,14 @@ async fn it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_a_filesystem_branch(
 /// its body with the bit masks, under the entity computed from them, with
 /// its indexes. The migration lists it, and retracting it there withdraws the
 /// body with every index, so nothing is left to install again and the rule
-/// stays retracted. Run for the
-/// toggle, which induces, and for the rule bounded past 64 bits, which
-/// deduces.
+/// stays retracted. Run for the toggle, which induces, and for a rule of a typed value, which deduces.
 async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     inductive: bool,
 ) -> Result<()> {
     let toggle = toggle(Some("channel:"))?;
-    let bounded = demanding(serde_json::json!({
-        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
-    }))?;
+    let typed = demanding(serde_json::json!({ "type": { "uint": {} } }))?;
     let (before, bytes_before, this): (Entity, Vec<u8>, Entity) = if inductive {
         (
             TOGGLE_ENTITY_BEFORE.parse()?,
@@ -315,7 +308,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
             toggle.this(),
         )
     } else {
-        (Entity::new()?, unhex(WIDE_BOUND_BEFORE), bounded.this())
+        (Entity::new()?, typed.encode(), typed.this())
     };
     assert_ne!(this, before, "the rule's identity moved");
 
@@ -325,7 +318,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     let transaction = if inductive {
         transaction.assert(&toggle)
     } else {
-        transaction.assert(&bounded)
+        transaction.assert(&typed)
     };
     transaction.commit().publish().perform(session).await?;
     let mut changes = Changes::new();
@@ -376,7 +369,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
         );
     } else {
         assert!(
-            kept(&repo, session, &bounded).await?.is_empty(),
+            kept(&repo, session, &typed).await?.is_empty(),
             "and the rule derives nothing"
         );
     }
@@ -416,11 +409,19 @@ pub(super) async fn kept<S: PeerSpace>(
     rule: &DeductiveRule,
 ) -> Result<Vec<(Entity, Value)>> {
     let branch = repo.branch("main").load().perform(session).await?;
+    kept_by(branch.query(), session, rule).await
+}
+
+/// What `rule` concludes, as `query` reads it.
+async fn kept_by<S: PeerSpace>(
+    query: QueryLayer<'_>,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<Vec<(Entity, Value)>> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("value".into(), Term::var("value"));
-    let rows = branch
-        .query()
+    let rows = query
         .select(ConceptQuery {
             predicate: rule.conclusion().clone(),
             terms,
@@ -439,88 +440,82 @@ pub(super) async fn kept<S: PeerSpace>(
         .collect())
 }
 
-/// Each numeric member, the whole bound its rule is written with, and a
-/// value above it. The integer's bound is below zero, under which an
-/// integer is derived as the integer it is stored as; above one that is not
-/// negative it is derived as a natural
-/// (`it_reads_an_integer_type_whose_lower_bound_is_not_negative`).
-const BOUND_SPELLINGS: [(&str, i64, Value); 3] = [
-    ("int", -5, Value::SignedInt(-3)),
-    ("float", 5, Value::Float(7.5)),
-    ("uint", 5, Value::UnsignedInt(7)),
-];
+/// Each numeric member and a bound of it: whole, and as the float.
+const BOUNDS: [(&str, i64); 3] = [("int", -5), ("float", 5), ("uint", 5)];
 
-/// A bound written as a whole number and as the float of that number is
-/// one bound: the two spellings are one rule, with one identity and one
-/// body, so installing both stores one body, which fires, and
-/// `migrate` finds nothing to do.
+/// A type with a bound has no word in a definition, so a rule that states one
+/// is refused as it is compiled, whichever number the bound is written as, and
+/// the refusal names the type. One stored as an earlier release spelled it,
+/// also in both spellings under one entity, is left where it is.
 async fn bound_spelling_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    for (member, bound, value) in BOUND_SPELLINGS {
-        let whole = demanding(serde_json::json!({ "type": { member: {} }, ">=": bound }))?;
-        let float = demanding(serde_json::json!({ "type": { member: {} }, ">=": bound as f64 }))?;
-        assert_eq!(whole.this(), float.this(), "{member}: one identity");
-        assert_eq!(whole.encode(), float.encode(), "{member}: one body");
-
+    for (member, bound) in BOUNDS {
+        let mut changes = Changes::new();
+        let earlier = Entity::new()?;
+        let mut bodies = Vec::new();
+        for spelled in [serde_json::json!(bound), serde_json::json!(bound as f64)] {
+            let is = serde_json::json!({ "type": { member: {} }, ">=": spelled });
+            let refused = demand(is.clone())?.compile();
+            assert!(
+                matches!(&refused, Err(TypeError::NoDefinition { why, .. })
+                    if why.to_string().contains("there is no word for the type")),
+                "{member} {spelled}: {:?}",
+                refused.err()
+            );
+            bodies.push(Value::Bytes(bounded(is)?.encode()));
+        }
+        assert_eq!(bodies[0], bodies[1], "{member}: one body");
+        let Value::Bytes(written) = &bodies[0] else {
+            unreachable!("a body of bytes");
+        };
+        bodies[1] = Value::Bytes(respelled_bound(written)?);
+        assert_ne!(bodies[0], bodies[1], "{member}: the other spelling");
+        for body in &bodies {
+            AttributeStatement {
+                the: Relation::from(source_attr()),
+                of: earlier.clone(),
+                is: body.clone(),
+                cardinality: Some(Cardinality::Many),
+            }
+            .assert(&mut changes);
+        }
         let repo = test_repo(session, peer).await;
         let branch = repo.branch("main").open().perform(session).await?;
-        let this = Entity::new()?;
-        branch
-            .transaction()
-            .assert(&whole)
-            .assert(AttributeStatement {
-                the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
-                of: this.clone(),
-                is: value.clone(),
-                cardinality: Some(Cardinality::Many),
-            })
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-        branch
-            .transaction()
-            .assert(&float)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-        assert_eq!(
-            sources(&repo, session, &whole.this()).await?,
-            vec![Value::Bytes(whole.encode())],
-            "{member}: one body under the rule's identity"
-        );
-        assert_eq!(
-            kept(&repo, session, &whole).await?,
-            vec![(this, value)],
-            "{member}: the rule fires, once"
-        );
-        let branch = repo.branch("main").load().perform(session).await?;
-        let upgraded = branch.migrate().perform(session).await?.rules;
+        arrive(&branch, session, changes).await?;
+        branch.refresh(session).await?;
+        let mut upgraded = branch.migrate().perform(session).await?.rules;
+        upgraded.undecodable.dedup();
         assert_eq!(
             upgraded,
-            RulesUpgraded::default(),
-            "{member}: nothing to upgrade"
+            RulesUpgraded {
+                undecodable: vec![earlier.clone()],
+                ..RulesUpgraded::default()
+            },
+            "{member}"
         );
+        let mut held = sources(&repo, session, &earlier).await?;
+        held.sort_by_key(|value| format!("{value:?}"));
+        bodies.sort_by_key(|value| format!("{value:?}"));
+        assert_eq!(held, bodies, "{member}: both where they were");
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_stores_a_bound_written_whole_or_as_a_float_as_one_body_on_a_volatile_branch()
+async fn it_refuses_a_bound_written_whole_or_as_a_float_and_keeps_a_stored_one_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     bound_spelling_scenario(&session, &peer).await
 }
 
 /// Native only, as above; the web run of
-/// `it_stores_a_bound_written_whole_or_as_a_float_as_one_body_on_a_volatile_branch`
+/// `it_refuses_a_bound_written_whole_or_as_a_float_and_keeps_a_stored_one_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_stores_a_bound_written_whole_or_as_a_float_as_one_body_on_a_filesystem_branch()
+async fn it_refuses_a_bound_written_whole_or_as_a_float_and_keeps_a_stored_one_on_a_filesystem_branch()
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
@@ -550,10 +545,9 @@ fn keeping_where_other_is(other: serde_json::Value) -> Result<DeductiveRule> {
 }
 
 /// A constant in a premise written as a whole number and as its float
-/// (#1006) is one rule with two bodies, so installing both stores two
-/// bodies under one entity. Retracting either withdraws both, with every
-/// index, so the rule derives nothing and `migrate` finds nothing
-/// to reinstall.
+/// (#1006) is one rule with one body, so installing both stores one.
+/// Retracting either withdraws it, with every index, so the rule derives
+/// nothing and `migrate` finds nothing to reinstall.
 async fn two_constant_spellings_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -561,7 +555,7 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
     let whole = keeping_where_other_is(serde_json::json!(5))?;
     let float = keeping_where_other_is(serde_json::json!(5.0))?;
     assert_eq!(whole.this(), float.this(), "one identity");
-    assert_ne!(whole.encode(), float.encode(), "two bodies");
+    assert_eq!(whole.stored(), float.stored(), "one body");
 
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
@@ -594,8 +588,8 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
         .await?;
     assert_eq!(
         sources(&repo, session, &whole.this()).await?.len(),
-        2,
-        "two bodies under one entity"
+        1,
+        "one body under one entity"
     );
     assert_eq!(
         kept(&repo, session, &whole).await?,
@@ -615,7 +609,7 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
     assert_eq!(
         rule_facts(&branch, session, &whole.this()).await?,
         Vec::<Fact>::new(),
-        "both bodies and every index withdrawn"
+        "the body and every index withdrawn"
     );
     assert_eq!(
         kept(&repo, session, &whole).await?,
@@ -628,18 +622,18 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
 }
 
 #[dialog_common::test]
-async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch()
+async fn it_withdraws_the_body_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     two_constant_spellings_scenario(&session, &peer).await
 }
 
 /// Native only, as above; the web run of
-/// `it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch`
+/// `it_withdraws_the_body_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_filesystem_branch()
+async fn it_withdraws_the_body_of_a_constant_written_whole_and_as_a_float_on_a_filesystem_branch()
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
@@ -683,103 +677,6 @@ fn respelled_bound(body: &[u8]) -> Result<Vec<u8>> {
     Ok(serde_ipld_dagcbor::to_vec(&json)?)
 }
 
-/// A branch holding one rule under one identity with both spellings of
-/// its bound, as a build that wrote `>= 5` and `>= 5.0` apart stored it
-/// when both were installed: two bodies under one entity.
-/// `migrate` rewrites the body in the other spelling into the one
-/// this build writes, after which the entity holds one body, the rule
-/// fires once, and a second upgrade finds nothing.
-async fn two_bound_spellings_scenario<S: PeerSpace>(
-    session: &Peer<S, Session>,
-    peer: &Peer<S>,
-) -> Result<()> {
-    for (member, bound, value) in BOUND_SPELLINGS.into_iter().take(2) {
-        let rule = demanding(serde_json::json!({ "type": { member: {} }, ">=": bound }))?;
-        let other = respelled_bound(&rule.encode())?;
-        assert_ne!(other, rule.encode(), "{member}: the other spelling");
-        assert_eq!(
-            DeductiveRule::decode(&other)
-                .map_err(anyhow::Error::msg)?
-                .this(),
-            rule.this(),
-            "{member}: of one rule"
-        );
-
-        let repo = test_repo(session, peer).await;
-        let branch = repo.branch("main").open().perform(session).await?;
-        let this = Entity::new()?;
-        branch
-            .transaction()
-            .assert(&rule)
-            .assert(AttributeStatement {
-                the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
-                of: this.clone(),
-                is: value.clone(),
-                cardinality: Some(Cardinality::Many),
-            })
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-        let mut changes = Changes::new();
-        AttributeStatement {
-            the: Relation::from(source_attr()),
-            of: rule.this(),
-            is: Value::Bytes(other.clone()),
-            cardinality: Some(Cardinality::Many),
-        }
-        .assert(&mut changes);
-        arrive(&branch, session, changes).await?;
-        branch.refresh(session).await?;
-        let mut stored = sources(&repo, session, &rule.this()).await?;
-        stored.sort_by_key(|value| format!("{value:?}"));
-        let mut both = vec![Value::Bytes(rule.encode()), Value::Bytes(other)];
-        both.sort_by_key(|value| format!("{value:?}"));
-        assert_eq!(stored, both, "{member}: two bodies under one entity");
-
-        let branch = repo.branch("main").load().perform(session).await?;
-        let upgraded = branch.migrate().perform(session).await?.rules;
-        assert_eq!(
-            upgraded.rewritten,
-            vec![rule.this()],
-            "{member}: {upgraded:?}"
-        );
-        assert!(upgraded.reinstalled.is_empty(), "{member}: {upgraded:?}");
-        assert!(upgraded.undecodable.is_empty(), "{member}: {upgraded:?}");
-        assert_eq!(
-            sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
-            "{member}: one body after the upgrade"
-        );
-        assert_eq!(
-            kept(&repo, session, &rule).await?,
-            vec![(this, value)],
-            "{member}: the rule fires, once"
-        );
-        let branch = repo.branch("main").load().perform(session).await?;
-        let again = branch.migrate().perform(session).await?.rules;
-        assert_eq!(again, RulesUpgraded::default(), "{member}: nothing again");
-    }
-    Ok(())
-}
-
-#[dialog_common::test]
-async fn it_rewrites_a_bound_stored_in_the_other_spelling_on_a_volatile_branch() -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    two_bound_spellings_scenario(&session, &peer).await
-}
-
-/// Native only, as above; the web run of
-/// `it_rewrites_a_bound_stored_in_the_other_spelling_on_a_volatile_branch`
-/// pins the same scenario there.
-#[cfg(not(target_arch = "wasm32"))]
-#[dialog_common::test]
-async fn it_rewrites_a_bound_stored_in_the_other_spelling_on_a_filesystem_branch() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    two_bound_spellings_scenario(&session, &peer).await
-}
-
 /// [`WIDE_BOUND_BEFORE`] with its type's interval replaced: the members
 /// `bits` and one bound, `value` under `slot` (`lower` or `upper`),
 /// inclusive, written as the release before wrote an interval, by the
@@ -815,7 +712,7 @@ fn bounded_before(bits: u16, slot: &str, value: &Value) -> Result<Vec<u8>> {
 /// `migrate` lists its entity under `undecodable`, leaves the body
 /// where it is and installs nothing, and a second upgrade lists it again
 /// and writes nothing. The rule is answered under `dialog.rule/error` as
-/// `ill-typed`, and under `dialog.rule/invalid` with the same reason.
+/// `older`, and under `dialog.rule/invalid` with the same reason.
 async fn refused_bound_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -879,7 +776,7 @@ async fn refused_bound_scenario<S: PeerSpace>(
             *rule, earlier,
             "{value:?}: the error is the body's entity's"
         );
-        assert!(error.starts_with("ill-typed: "), "{value:?}: {error}");
+        assert!(error.starts_with("older: "), "{value:?}: {error}");
         let invalid = diagnosed(&branch, session, "dialog.rule/invalid").await?;
         let [(rule, reason)] = invalid.as_slice() else {
             anyhow::bail!("{value:?}: one body answered under dialog.rule/invalid: {invalid:?}");
@@ -888,11 +785,7 @@ async fn refused_bound_scenario<S: PeerSpace>(
             *rule, earlier,
             "{value:?}: the reason is the body's entity's"
         );
-        assert_eq!(
-            reason.strip_prefix("undecodable: "),
-            error.strip_prefix("ill-typed: "),
-            "{value:?}: both give the analysis's reason"
-        );
+        assert_eq!(reason, error, "{value:?}: both give the analysis's reason");
     }
     Ok(())
 }
@@ -1074,7 +967,7 @@ async fn infinite_bound_scenario<S: PeerSpace>(
         );
         assert_eq!(
             sources(&repo, session, &int.this()).await?,
-            vec![Value::Bytes(int.encode())],
+            vec![int.stored()],
             "{label}: one body, {{int}}'s"
         );
         let branch = repo.branch("main").load().perform(session).await?;
@@ -1445,7 +1338,7 @@ async fn shared_entity_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &integer.this()).await?,
-        vec![Value::Bytes(integer.encode())],
+        vec![integer.stored()],
         "{left:?}: the moved rule is under its identity, in the body this release writes"
     );
     let mut derived = kept(&repo, session, &integer).await?;
@@ -1519,32 +1412,15 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
     peer: &Peer<S>,
     bound: i64,
 ) -> Result<Vec<Value>> {
-    let rule = demanding(serde_json::json!({ "type": { "int": {} }, ">=": bound }))?;
-    let repo = test_repo(session, peer).await;
-    let branch = repo.branch("main").open().perform(session).await?;
-    let mut transaction = branch.transaction().assert(&rule);
-    for value in [
+    let rule = bounded(serde_json::json!({ "type": { "int": {} }, ">=": bound }))?;
+    let values = [
         Value::SignedInt(7),
         Value::SignedInt(-1),
         Value::SignedInt(-7),
         Value::UnsignedInt(7),
         Value::UnsignedInt(0),
-    ] {
-        transaction = transaction.assert(AttributeStatement {
-            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
-            of: Entity::new()?,
-            is: value,
-            cardinality: Some(Cardinality::Many),
-        });
-    }
-    transaction.commit().publish().perform(session).await?;
-    let mut kept: Vec<Value> = kept(&repo, session, &rule)
-        .await?
-        .into_iter()
-        .map(|(_, value)| value)
-        .collect();
-    kept.sort_by_key(|value| format!("{value:?}"));
-    Ok(kept)
+    ];
+    derived_from(session, peer, &rule, &values).await
 }
 
 /// An integer type with a lower bound reads the integers, one stored as a
@@ -1607,7 +1483,7 @@ async fn it_reads_an_integer_type_beside_a_comparison_as_one_with_the_bound() ->
         Value::UnsignedInt(7),
         Value::String("7".into()),
     ];
-    let stated = demanding(serde_json::json!({ "type": { "int": {} }, ">=": 0 }))?;
+    let stated = bounded(serde_json::json!({ "type": { "int": {} }, ">=": 0 }))?;
     let expected = vec![Value::UnsignedInt(7), Value::UnsignedInt(7)];
     assert_eq!(
         derived_from(&session, &peer, &stated, &values).await?,
@@ -1627,7 +1503,7 @@ async fn it_reads_an_integer_type_beside_a_comparison_as_one_with_the_bound() ->
             "when": when
         }))?;
         assert_eq!(
-            derived_from(&session, &peer, &rule.compile()?, &values).await?,
+            derived_from(&session, &peer, &rule.compile_unstored()?, &values).await?,
             expected,
             "{order:?}"
         );
@@ -1673,7 +1549,7 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
             }]
         }))?;
         assert_eq!(
-            derived_from(&session, &peer, &rule.compile()?, &values).await?,
+            derived_from(&session, &peer, &rule.compile_unstored()?, &values).await?,
             vec![Value::Float(7.5), Value::String("7".into())],
             "{kind}"
         );
@@ -1736,7 +1612,7 @@ async fn it_counts_what_a_natural_field_reads_among_the_integers() -> Result<()>
         }))?;
         let expected = if admits { values.to_vec() } else { vec![] };
         assert_eq!(
-            derived_from(&session, &peer, &rule.compile()?, &values).await?,
+            derived_from(&session, &peer, &rule.compile_unstored()?, &values).await?,
             expected,
             "{when:?} unless {unless:?}"
         );
@@ -1745,7 +1621,8 @@ async fn it_counts_what_a_natural_field_reads_among_the_integers() -> Result<()>
 }
 
 /// What `rule` derives from `values`, each of its own thing under
-/// `demo.t/value`, sorted by spelling.
+/// `demo.t/value`, sorted by spelling: laid over the query, and installed
+/// where a definition says it, which answer the same.
 async fn derived_from<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1754,7 +1631,7 @@ async fn derived_from<S: PeerSpace>(
 ) -> Result<Vec<Value>> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let mut transaction = branch.transaction().assert(rule);
+    let mut transaction = branch.transaction();
     for value in values {
         transaction = transaction.assert(AttributeStatement {
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
@@ -1764,12 +1641,23 @@ async fn derived_from<S: PeerSpace>(
         });
     }
     transaction.commit().publish().perform(session).await?;
-    let mut derived: Vec<Value> = kept(&repo, session, rule)
-        .await?
-        .into_iter()
-        .map(|(_, value)| value)
-        .collect();
-    derived.sort_by_key(|value| format!("{value:?}"));
+    let sorted = |rows: Vec<(Entity, Value)>| {
+        let mut values: Vec<Value> = rows.into_iter().map(|(_, value)| value).collect();
+        values.sort_by_key(|value| format!("{value:?}"));
+        values
+    };
+    let branch = repo.branch("main").load().perform(session).await?;
+    let derived = sorted(kept_by(branch.query().with(rule), session, rule).await?);
+    if let Ok(rule) = rule.descriptor().compile() {
+        branch
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(sorted(kept(&repo, session, &rule).await?), derived);
+    }
     Ok(derived)
 }
 
@@ -1808,11 +1696,9 @@ fn below_zero(attribute: Option<&str>, kind: Option<&str>) -> Result<DeductiveRu
 /// premise reads:
 ///
 /// - a variable typed `int` keeps -3;
-/// - a variable typed `uint` keeps -3 as well: the type a variable is
-///   given where an attribute premise binds it holds back no value the
-///   attribute holds (the release before named types read such a premise
-///   so too: its typed premises derive every value), so the comparison
-///   alone filters, and -3 is below zero;
+/// - a variable typed `uint` keeps nothing: a definition says the type at the
+///   read, `(natural ?0)`, which means there what it means anywhere, and no
+///   natural is below zero;
 /// - an attribute declared `natural:` reads naturals alone, and keeps
 ///   nothing.
 #[dialog_common::test]
@@ -1834,8 +1720,8 @@ async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
     let uint = below_zero(None, Some("uint"))?;
     assert_eq!(
         derived_from(&session, &peer, &uint, &values).await?,
-        vec![Value::SignedInt(-3)],
-        "the variable's type holds back no value the attribute holds"
+        Vec::<Value>::new(),
+        "a read of naturals reads no -3"
     );
     let natural = below_zero(Some("natural:"), None)?;
     assert_eq!(
@@ -1853,7 +1739,7 @@ async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
 async fn it_admits_a_value_past_a_type_bound() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let values = [Value::SignedInt(3), Value::SignedInt(7)];
-    let bounded = demanding(serde_json::json!({ "type": { "int": {} }, "<=": 5 }))?;
+    let bounded = bounded(serde_json::json!({ "type": { "int": {} }, "<=": 5 }))?;
     let plain = demanding(serde_json::json!({ "type": { "int": {} } }))?;
     let admitted = derived_from(&session, &peer, &plain, &values).await?;
     assert_eq!(admitted, values.to_vec(), "{{int}} admits both");
@@ -2012,9 +1898,10 @@ async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_filesys
 
 /// A deduction concluding into a channel, `channel:` or a named one: a
 /// channel fact lasts one invocation, and a deduction holds while its
-/// premises hold. Written by this replica it is refused at the commit,
-/// `CommitError::InvalidRule` with `RuleError::ChannelConclusion`, and
-/// nothing is written. A peer's arrives already written: pulled, the
+/// premises hold. No definition says it, so its author is refused where it
+/// is compiled. One made without a definition is refused at the commit,
+/// `CommitError::InvalidRule`, and nothing is written. A peer's arrives
+/// already written: pulled, the
 /// replica opens, reports the rule's own error under `dialog.rule/invalid`
 /// and `dialog.rule/error`, the channel's consumer receives no fact from
 /// it, a deduction beside it still answers and an unrelated read answers
@@ -2026,7 +1913,7 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
     use crate::rules::error::{RuleError, judge};
     for name in ["channel:", "channel:outbox"] {
         let layer: Entity = name.parse()?;
-        let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": name } } },
             "when": [{
                 "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
@@ -2036,12 +1923,17 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
                 }
             }]
         }))?;
-        let id = rule.this();
-        let reason = RuleError::ChannelConclusion {
-            layer: layer.clone(),
-        };
+        let compiled = descriptor.clone().compile();
         assert!(
-            matches!(judge(&id, &rule.encode()), Err(RuleError::ChannelConclusion { layer: found }) if found == layer)
+            matches!(&compiled, Err(dialog_query::TypeError::NoDefinition { why, .. }) if why.to_string().contains("channel")),
+            "{name}: {compiled:?}"
+        );
+        let rule = descriptor.compile_unstored()?;
+        let id = rule.this();
+        let reason = judge(&id, &rule.stored()).expect_err("no rule");
+        assert!(
+            matches!(&reason, RuleError::IllTyped { reason } if reason.contains("channel")),
+            "{name}: {reason:?}"
         );
 
         let beside: DeductiveRule = serde_json::from_value(serde_json::json!({
@@ -2078,10 +1970,7 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
         assert!(
             matches!(
                 &refused,
-                Err(crate::CommitError::InvalidRule {
-                    reason: RuleError::ChannelConclusion { layer: found },
-                    ..
-                }) if *found == layer
+                Err(crate::CommitError::InvalidRule { reason: found, .. }) if *found == reason
             ),
             "{name}: {refused:?}"
         );
@@ -2113,10 +2002,14 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
             )
             .perform(operator)
             .await?;
-        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+        let invalid = reason.invalid_reason().expect("an error of its own");
+        for (attribute, said) in [
+            ("dialog.rule/invalid", invalid),
+            ("dialog.rule/error", reason.to_string()),
+        ] {
             assert_eq!(
                 diagnosed(stack.primary(), operator, attribute).await?,
-                vec![(id.clone(), reason.to_string())],
+                vec![(id.clone(), said)],
                 "{attribute}"
             );
         }

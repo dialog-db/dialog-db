@@ -86,49 +86,6 @@ impl Concatenate {
     }
 }
 
-/// The value beside each key's first standing in `of`, a list of pairs
-/// `[key value]`, in the order those stand in: a member listed under two
-/// positions is one member, where it first stands. No row where `of` is
-/// no list of pairs.
-#[derive(Debug, Clone, Formula)]
-pub struct Firsts {
-    /// The list of pairs, `[key value]`.
-    pub of: Value,
-    /// The list of values, one a key.
-    #[output]
-    pub is: Value,
-}
-
-impl Firsts {
-    /// The one list of each key's first value.
-    pub fn compute(input: Input<Self>) -> Vec<Self> {
-        let Some(pairs) = list(&input.of) else {
-            return Vec::new();
-        };
-        let mut met = BTreeSet::new();
-        let mut firsts = Vec::with_capacity(pairs.len());
-        for pair in pairs.items() {
-            let Some(pair) = list(&pair) else {
-                return Vec::new();
-            };
-            let mut parts = pair.items();
-            let (Some(key), Some(value), None) = (parts.next(), parts.next(), parts.next()) else {
-                return Vec::new();
-            };
-            if met.insert(key.identity_key()) {
-                firsts.push(value);
-            }
-        }
-        Composite::tuple(firsts)
-            .map(|is| Firsts {
-                of: input.of.clone(),
-                is: is.into(),
-            })
-            .into_iter()
-            .collect()
-    }
-}
-
 /// The record `of` where it holds every key the list `with` names, and the
 /// empty record where it lacks one: what is there together or not at all.
 /// `{:note "ripe" :unit "kg"}` with `["note" "unit"]` is itself, and `{:unit
@@ -324,12 +281,6 @@ mod tests {
         rows.map(|row| row.is).collect()
     }
 
-    /// The first value of each key of `pairs`, as the formula gives it.
-    fn firsts(pairs: Value) -> Vec<Value> {
-        let rows = Firsts::compute(FirstsInput { of: pairs }).into_iter();
-        rows.map(|row| row.is).collect()
-    }
-
     fn tuple(items: impl IntoIterator<Item = Value>) -> anyhow::Result<Value> {
         Ok(Composite::tuple(items)?.into())
     }
@@ -345,20 +296,6 @@ mod tests {
         let set = Value::from(Composite::set([text("a")])?);
         assert!(concatenated(one.clone(), set).is_empty());
         assert!(concatenated(text("a"), one).is_empty());
-        Ok(())
-    }
-
-    #[dialog_common::test]
-    fn it_gives_the_first_value_of_each_key() -> anyhow::Result<()> {
-        let pair = |key: &str, value: &str| tuple([text(key), text(value)]);
-        assert_eq!(
-            firsts(tuple([pair("k", "a")?, pair("j", "b")?, pair("k", "c")?])?)[..],
-            [tuple([text("a"), text("b")])?]
-        );
-        assert_eq!(firsts(tuple([])?)[..], [tuple([])?]);
-        assert!(firsts(tuple([pair("k", "a")?, text("k")])?).is_empty());
-        assert!(firsts(tuple([tuple([text("k")])?])?).is_empty());
-        assert!(firsts(text("k")).is_empty());
         Ok(())
     }
 }

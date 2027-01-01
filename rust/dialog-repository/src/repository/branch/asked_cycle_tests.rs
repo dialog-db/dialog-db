@@ -2,28 +2,30 @@
 //! it answers as it does of the same rules drawn out into a chain with no
 //! cycle. One that names the cause, the same constant for every fact, does not
 //! fail either, and a replica that pulls the two halves from two others goes on
-//! committing.
+//! committing. No definition says a rule that names the cause: a branch holds
+//! none, and commits beside the body of one.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Entity, Relation as CorpusRelation, Value};
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::descriptor::ConceptConclusion;
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
-use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor, body::WRITES_FORMAT};
 use dialog_query::{
     AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters,
-    Proposition, Relation, Term,
+    Proposition, Relation, Term, TypeError,
 };
 use serde_json::{Value as Json, json};
 
+use super::unsaid::{assert_never_fires, invalid, laying};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::{Branch, Download};
 
 fn relation(the: &str) -> Relation {
@@ -249,8 +251,46 @@ async fn it_answers_of_a_cycle_as_of_a_chain_on_a_filesystem_branch() -> Result<
 
 /// `ring/seen(this) = value` for each `ring/a(this) = value` that was deduced,
 /// or, where `cause`, that `ring/source` holds, the two joined on their
-/// cause, which is the same constant for every fact. Where it is not there.
+/// cause, which is the same constant for every fact: that one is refused as no
+/// definition says it, and is read from the body an older release stored. Where it is not there.
 fn effect(cause: bool) -> Result<InductiveRule> {
+    let when = asking_of_the_ring(cause)?;
+    let rule = json!({
+        "when": when,
+        "unless": [reads("ring/seen", "this", "value")],
+        "induce": { "assert": [seen()] }
+    });
+    let descriptor: InduceDescriptor = serde_json::from_value(rule.clone())?;
+    if !cause {
+        return Ok(descriptor.compile()?);
+    }
+    let refused = descriptor.compile();
+    assert!(
+        matches!(&refused, Err(TypeError::NoDefinition { rule, .. }) if rule.contains("ring/seen")),
+        "{refused:?}"
+    );
+    let body = serde_ipld_dagcbor::to_vec(&json!({ "format": WRITES_FORMAT, "rule": rule }))?;
+    InductiveRule::read_unstored(&body).ok_or_else(|| anyhow::anyhow!("the body holds no rule"))
+}
+
+/// What [`effect`] writes of the ring, as a rule that a read lays concludes it.
+fn deduction(cause: bool) -> Result<DeductiveRule> {
+    let when = asking_of_the_ring(cause)?;
+    let rule = json!({ "when": when, "deduce": [seen()] });
+    Ok(serde_json::from_value::<DeduceDescriptor>(rule)?.compile_unstored()?)
+}
+
+/// `ring/seen(this) = value`.
+fn seen() -> Json {
+    json!({
+        "attribute": { "the": "ring/seen", "as": "text:", "cardinality": "many" },
+        "of": variable("this"),
+        "is": variable("value")
+    })
+}
+
+/// The premises of [`effect`].
+fn asking_of_the_ring(cause: bool) -> Result<Vec<Json>> {
     let mut when = vec![serde_json::to_value(Proposition::from(asks(
         "ring/a",
         None,
@@ -273,22 +313,17 @@ fn effect(cause: bool) -> Result<InductiveRule> {
             ),
         ))?);
     }
-    let descriptor: InduceDescriptor = serde_json::from_value(json!({
-        "when": when,
-        "unless": [reads("ring/seen", "this", "value")],
-        "induce": { "assert": [{
-            "attribute": { "the": "ring/seen", "as": "text:", "cardinality": "many" },
-            "of": variable("this"),
-            "is": variable("value")
-        }] }
-    }))?;
-    Ok(descriptor.compile()?)
+    Ok(when)
 }
 
 /// One replica saves an effect that asks of `ring/a`, another the ring. Each is
 /// accepted, and whichever pulls the other goes on: a commit of an unrelated
 /// fact lands, and the effect fires on what the ring derives after. So does one
 /// that saves both itself.
+///
+/// An effect that names the cause is no rule here. What an older release stored
+/// of it arrives in its place: the replica goes on as well, writes nothing by
+/// it and reports it, and a read that lays the same rule answers by the ring.
 async fn effect_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repository = test_repo(session, peer).await;
     let plain = |the: &str| asks(the, None, Cardinality::Many, Term::blank(), false);
@@ -315,8 +350,16 @@ async fn effect_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
             if way == "ring first" {
                 install(&other, session, &ring()?).await?;
             }
-            let saved = one.transaction().assert(&effect(cause)?).commit().publish();
-            saved.perform(session).await?;
+            let effect = effect(cause)?;
+            if cause {
+                let mut stored = Changes::new();
+                (&effect).assert(&mut stored);
+                arrive(&one, session, stored).await?;
+                one.refresh(session).await?;
+            } else {
+                let saved = one.transaction().assert(&effect).commit().publish();
+                saved.perform(session).await?;
+            }
             if way != "ring first" {
                 install(&other, session, &ring()?).await?;
             }
@@ -336,14 +379,27 @@ async fn effect_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                 "{way} {cause}"
             );
             commit(here, session, vec![claim("ring/source", "new", "new")]).await?;
-            let seen = rows(here, session, plain("ring/seen")).await?;
+            let mut seen = rows(here, session, plain("ring/seen")).await?;
+            if cause {
+                assert!(seen.is_empty(), "{way}: {seen:?}");
+                let aside = invalid(here, session).await?;
+                assert!(aside.contains(&effect.this()), "{way}: {aside:?}");
+                let read = plain("ring/seen");
+                let select = bound(&read);
+                let query = PremiseQuery::new(vec![read.into()], select.iter().copied())?;
+                let deduction = deduction(cause)?;
+                let layer = laying(here.query(), [&deduction]);
+                let found = layer.select(query).perform(session).try_vec().await?;
+                seen = spelled(found, &select);
+            }
             assert!(
                 seen.contains(&"id:new new".to_string()),
                 "{way} {cause}: {seen:?}"
             );
         }
     }
-    Ok(())
+    let apart = repository.branch("apart").open().perform(session).await?;
+    assert_never_fires(&apart, session, &effect(true)?).await
 }
 
 #[dialog_common::test]

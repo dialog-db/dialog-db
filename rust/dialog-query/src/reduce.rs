@@ -402,7 +402,9 @@ impl ReduceSpec {
 
     /// The fold a concept field declaring the selective aggregator
     /// `aggregate` reads its claims
-    /// through: `of` the claims, ranked by `listed` under `top`.
+    /// through: `of` the claims, ranked by `listed` under `top`. A `max` or
+    /// a `min` over no listing ranks by the claim itself, so any two rank, as
+    /// they do where no rule derives the claims.
     pub fn selective(aggregate: Selective, of: Term<Any>, listed: Vec<Value>) -> Self {
         let apply = match aggregate {
             Selective::Last => Aggregator::Last,
@@ -410,11 +412,13 @@ impl ReduceSpec {
             Selective::Min => Aggregator::Min,
             Selective::Top => Aggregator::Top,
         };
+        let by = (matches!(apply, Aggregator::Max | Aggregator::Min) && listed.is_empty())
+            .then(|| of.clone());
         ReduceSpec {
             apply,
             of,
             listed,
-            by: None,
+            by,
             with: Vec::new(),
             fits: None,
         }
@@ -1321,7 +1325,7 @@ fn by_width(one: &Value, other: &Value) -> Ordering {
 /// Where a position stands among others: by its type, numbers of every
 /// type as one, and then as its values order, texts as texts and numbers
 /// as numbers. A tuple stands by its parts, the first first, each as it
-/// would alone. Every replica orders any two positions alike, and two
+/// would alone, a tuple among them by its own. Every replica orders any two positions alike, and two
 /// stand together exactly when they are one value
 /// ([`Value::identity_key`]).
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -1329,14 +1333,14 @@ enum Place {
     /// Any value but a tuple.
     One(Vec<u8>),
     /// A tuple, part by part.
-    Parts(Vec<Vec<u8>>),
+    Parts(Vec<Place>),
 }
 
 impl Place {
     fn of(position: &Value) -> Self {
         match position {
             Value::Composite(parts) if parts.is_tuple() => {
-                Self::Parts(parts.items().map(|part| part.identity_key()).collect())
+                Self::Parts(parts.items().map(|part| Self::of(&part)).collect())
             }
             one => Self::One(one.identity_key()),
         }
@@ -2650,6 +2654,12 @@ mod tests {
             text(""),
             text("a"),
             Value::Float(1.0),
+        ]);
+        // A tuple among the parts stands by its own.
+        orders(vec![
+            tuple(vec![Value::UnsignedInt(1), text("Eggs")]),
+            tuple(vec![Value::UnsignedInt(2), text("Air")]),
+            tuple(vec![Value::UnsignedInt(12), text("A")]),
         ]);
     }
 

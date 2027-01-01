@@ -114,7 +114,7 @@ async fn it_takes_the_concept_the_refusal_names() -> Result<()> {
 async fn it_keeps_a_rule_stored_of_a_relation_nothing_declares() -> Result<()> {
     // The rule `(rule (deduce (?p :t.zork/zork ?n)) (?p :t/name ?n))` was
     // stored as while it was taken.
-    const STORED: &str = "rule:CxBfZG";
+    const STORED: &str = "deduce:1:6WkiAA";
     let core = "(deduce {:when #{(?p :t/name ?n)}
                          :assert #{(_ claim-one {:the :t.zork/zork :of ?p :is ?n})}})";
     let mut notebook = Notebook::open().await?;
@@ -217,7 +217,7 @@ fn it_stores_a_view_named_in_full_as_it_did() -> Result<()> {
     assert_eq!(
         stored,
         [(
-            "rule:HDA9CqCeiWDxMNuZBTvaXdnbzkUJRHYJ48ueZJrMqJ6b".to_string(),
+            "deduce:1:4HeFwWCJQ42RkmyLKkGTgwXBHqSgNa3frSvHXStFBBQ9".to_string(),
             "t.zork/page".to_string()
         )]
     );
@@ -239,7 +239,7 @@ async fn it_draws_a_view_named_in_full_through_a_concept() -> Result<()> {
     let after = notebook.submit(stored).await?.0;
     let new: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
     assert!(
-        matches!(new.as_slice(), [view] if view.contains("(view/html (?p :t.zork/page")),
+        matches!(new.as_slice(), [view] if view.contains("(view/html (?0 :t.zork/page")),
         "{new:?}"
     );
     let drawn = notebook

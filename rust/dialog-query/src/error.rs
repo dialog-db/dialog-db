@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::attribute::Keyed;
 use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
+use crate::definition::BuildError;
 pub use crate::environment::Environment;
 use crate::premise::Premise;
 pub use crate::proposition::Proposition;
@@ -364,19 +365,6 @@ pub enum TypeError {
         rule: Box<Rule>,
     },
 
-    /// A rule negates its own conclusion concept: a negative
-    /// self-loop no stratification can order (the rule would derive
-    /// a row exactly when it doesn't). Cycles through negation that
-    /// span multiple rules are the global stratification pass's
-    /// job; this is the local, always detectable case.
-    #[error("Rule {rule} negates its own conclusion {concept}")]
-    SelfNegation {
-        /// The offending rule.
-        rule: Box<Rule>,
-        /// The conclusion concept's URI.
-        concept: String,
-    },
-
     /// A premise under `unless` that is more than one: a read or a formula
     /// that holds a pattern, or a read by a key it binds, runs as a read and
     /// what takes its value apart, and a negation is of one premise.
@@ -624,6 +612,23 @@ pub enum TypeError {
         premise: Box<Premise>,
         /// The slot of the constraint the blank stands in.
         input: &'static str,
+    },
+
+    /// A rule that no definition says, so there is nothing to store it as.
+    #[error("The rule that writes {rule} cannot be stored: {why}")]
+    NoDefinition {
+        /// The relations the rule writes.
+        rule: String,
+        /// What the rule says that no definition does.
+        why: Box<BuildError>,
+    },
+
+    /// A rule that has a definition, which has no canonical value, so there is
+    /// no name for the rule.
+    #[error("The rule has no name to be stored under: {reason}")]
+    Unnamed {
+        /// Why.
+        reason: String,
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
@@ -1378,16 +1383,6 @@ pub enum AnalysisError {
     /// be vacuously false.
     #[error("negation over an optional (maybe) premise is always false")]
     NegatedOptional,
-    /// A rule negates its own conclusion concept: a negative
-    /// self-loop no stratification can order. The local, always
-    /// detectable case of recursion through negation; cycles
-    /// spanning multiple rules are the global stratification
-    /// pass's job.
-    #[error("rule negates its own conclusion {concept}")]
-    SelfNegation {
-        /// The conclusion concept's URI.
-        concept: String,
-    },
     /// A premise holds a formula or resolver the engine declares and
     /// another crate supplies, which no rule may hold. See
     /// [`TypeError::SuppliedInRule`].

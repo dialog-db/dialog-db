@@ -32,6 +32,8 @@ mod answers;
 mod answers_kept;
 #[path = "any_as_stored.rs"]
 mod any_as_stored;
+#[path = "any_number_heads.rs"]
+mod any_number_heads;
 #[path = "apply.rs"]
 mod apply;
 #[path = "asked_of_a_cycle.rs"]
@@ -90,12 +92,18 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "count_used.rs"]
+mod count_used;
 #[path = "counts_in_layers.rs"]
 mod counts_in_layers;
+#[path = "counts_up.rs"]
+mod counts_up;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_read_otherwise.rs"]
+mod cycle_read_otherwise;
 #[path = "cycle_trips.rs"]
 mod cycle_trips;
 #[path = "declared_names.rs"]
@@ -246,6 +254,7 @@ mod inherited;
 mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+mod kept_as_written;
 #[path = "kept_rule.rs"]
 mod kept_rule;
 #[path = "key_range_trips.rs"]
@@ -310,6 +319,8 @@ mod levels;
 mod lines;
 #[path = "list_values.rs"]
 mod list_values;
+#[path = "listed_cases.rs"]
+mod listed_cases;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -368,6 +379,8 @@ mod node_commands;
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "nothing_counted.rs"]
+mod nothing_counted;
 #[path = "number_bounds.rs"]
 mod number_bounds;
 #[path = "number_grid.rs"]
@@ -397,6 +410,8 @@ mod one_name;
 mod one_rule;
 #[path = "one_text.rs"]
 mod one_text;
+#[path = "one_written_one_stored.rs"]
+mod one_written_one_stored;
 #[path = "opened_again.rs"]
 mod opened_again;
 #[path = "option_select.rs"]
@@ -648,6 +663,8 @@ mod view_shapes;
 mod views;
 #[path = "whole_record.rs"]
 mod whole_record;
+#[path = "whole_records.rs"]
+mod whole_records;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]

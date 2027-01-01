@@ -1,5 +1,5 @@
 //! `(max ?v)` and `(min ?v)` of a concept that reads itself, `(?x :k/r*
-//! (max ?v))` in a rule's body, answer the greatest and the least value of
+//! ?each) (?v = (max ?each))` in a rule's body, answer the greatest and the least value of
 //! each entity (#1378), in every order and split of the document, asked once
 //! and kept live. `last` stands in no premise, and is refused where it is
 //! written. Run on the volatile and the filesystem providers.
@@ -53,7 +53,8 @@ async fn it_picks_of_a_concept_that_reads_itself_in_any_order() -> Result<()> {
     let base = "(rule (deduce (?x :k/r* ?v)) (?x :c/n* ?v))";
     for (recursive, expected) in DEFINITIONS {
         for (pick, expected) in [("max", expected), ("min", ["(p:1 :out/any* 1)", ""])] {
-            let reader = format!("(rule (deduce (?x :out/any* ?v)) (?x :k/r* ({pick} ?v)))");
+            let reader =
+                format!("(rule (deduce (?x :out/any* ?v)) (?x :k/r* ?each) (?v = ({pick} ?each)))");
             for order in ORDERS {
                 let forms = order.map(|at| [base, recursive, reader.as_str()][at]);
                 // In one document, and each form in one of its own.
@@ -91,7 +92,7 @@ async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
                     .submit(&format!(
                         "{CLAIMS}
                          (rule (deduce (?x :k/r* ?v)) (?x :c/n* ?v)) {recursive}
-                         (rule (deduce (?x :out/any* ?v)) (?x :k/r* ({pick} ?v)))
+                         (rule (deduce (?x :out/any* ?v)) (?x :k/r* ?each) (?v = ({pick} ?each)))
                          (concept :out/head :the app.out/head :as {{:at any}})
                          (rule (deduce (?x :out/head {{:at ({pick} ?v)}})) (?x :k/r* ?v))
                          (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"
@@ -155,7 +156,7 @@ async fn picks_live<E: Writer>(mut notebook: Notebook<E>, select: &str) -> Resul
             notebook
                 .submit(&format!(
                     "{CLAIMS} (rule (deduce (?x :k/r* ?v)) (?x :c/n* ?v)) {}
-                     (rule (deduce (?x :out/any* ?v)) (?x :k/r* (max ?v)))",
+                     (rule (deduce (?x :out/any* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))",
                     DEFINITIONS[1].0
                 ))
                 .await?;

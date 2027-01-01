@@ -170,7 +170,7 @@ impl<E: Writer> Space<E> {
         let mut arriving = Changes::new();
         for step in checked.steps() {
             match step {
-                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                Step::Deduce(rule) => rule.rule.clone().assert(&mut arriving),
                 _ => return Err(refused),
             }
         }

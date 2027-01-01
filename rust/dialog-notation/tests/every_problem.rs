@@ -189,8 +189,10 @@ fn it_says_the_part_as_written_of_a_form_read_as_another() -> Result<()> {
         "(rule (deduce (?c :it/counts {:n ?n :all ?s})) %)",
         &[
             "(?c :no/name _)",
-            "(?c :c/score* (count ?n))",
-            "(?c :no/score* (distinct ?s))",
+            "(?c :c/score* ?a)",
+            "(?n = (count ?a))",
+            "(?c :no/score* ?b)",
+            "(?s = (distinct ?b))",
         ],
         &[":no/name", ":no/score*"],
     )?;

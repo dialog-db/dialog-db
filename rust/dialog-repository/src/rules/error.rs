@@ -26,10 +26,10 @@ use dialog_corpus::{
 use dialog_query::attribute::The;
 use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE, MAX_WEIGHT};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
-use dialog_query::definition::{NamedError, VERSION, names_definition};
+use dialog_query::definition::{LowerError, Lowered, NamedDefinition, NamedError, Place, VERSION};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::Write;
-use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
+use dialog_query::rule::body::{BodyError, FORMAT, Stamp};
 use dialog_query::session::{
     Absence, Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason, SelfTest, Tested,
 };
@@ -40,7 +40,7 @@ use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::repository::branch::transaction::Withdrawn;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
-use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
+use crate::rules::{derives_attr, is_body, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
 use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
 use dialog_query::rule::statement::{index_attrs, on_entity, reads_entities};
@@ -371,12 +371,12 @@ impl From<SyntaxRuleError> for RuleError {
 }
 
 /// The rule about syntax stored as `value` under `entity`, or why there is
-/// none. A value that is neither bytes nor a definition is no rule at all.
-pub(crate) fn judge_definition(entity: &Entity, value: &Value) -> Result<SyntaxRule, RuleError> {
-    if !matches!(value, Value::Composite(_)) {
-        return Err(RuleError::Undecodable {
-            reason: "it is neither a rule's body nor a definition".into(),
-        });
+/// none: [`RuleError::NotAboutSyntax`] where it is a rule over facts, which
+/// takes no part in a compile.
+pub(crate) fn judge_syntax(entity: &Entity, value: &Value) -> Result<SyntaxRule, RuleError> {
+    let named = NamedDefinition::read(entity, value).map_err(SyntaxRuleError::Named)?;
+    if !named.definition().is_about_syntax() {
+        return Err(RuleError::NotAboutSyntax);
     }
     Ok(SyntaxRule::read(entity, value)?)
 }
@@ -718,7 +718,8 @@ impl RuleError {
     pub(crate) fn advised(&self, left: Option<&str>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
-                "{}: the body is in format {format}, which `migrate` rewrites to {FORMAT}",
+                "{}: the body is in format {format}, which `migrate` stores again as its \
+                 definition",
                 self.code()
             ),
             (RuleError::Older { format }, Some(why)) => format!(
@@ -1033,79 +1034,134 @@ impl Error for RuleError {}
 
 /// A stored body read as the rule it is: deductive or inductive.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Hydrated {
     /// A deductive rule.
     Deductive(DeductiveRule),
     /// An inductive rule.
     Inductive(InductiveRule),
+    /// A rule about syntax, which a compile runs and no query does.
+    Syntax(Box<SyntaxRule>),
 }
 
-/// What the body `bytes` stored under `entity` is on this release: the
-/// rule, or why it is none, judged once whichever way it falls. A body
-/// in a format older than the current reads when it decodes as it
-/// stands under its identity, and is otherwise left for the upgrade.
-pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
+/// What `body`, stored under `entity`, is on this release: the rule, or why
+/// it is none, judged once whichever way it falls.
+///
+/// A rule is stored as its definition. Bytes are what a release before this
+/// one stored, which `Branch::migrate` stores again as the definition:
+/// they are no rule here until it has.
+pub(crate) fn judge(entity: &Entity, body: &Value) -> Result<Hydrated, RuleError> {
     #[cfg(test)]
     judged::note();
+    match body {
+        Value::Bytes(bytes) => Err(judge_earlier(entity, bytes)),
+        Value::Composite(_) => {
+            let named = NamedDefinition::read(entity, body).map_err(SyntaxRuleError::Named)?;
+            if named.definition().is_about_syntax() {
+                return Ok(Hydrated::Syntax(Box::new(SyntaxRule::read(entity, body)?)));
+            }
+            hydrate(&named)
+        }
+        _ => Err(RuleError::Undecodable {
+            reason: "it is no definition".into(),
+        }),
+    }
+}
+
+/// [`judge`] of a rule laid over a read by its caller, which no branch holds.
+/// It may be one that an engine evaluates and no definition says, as the
+/// notation lowers its rules about syntax to.
+pub(crate) fn judge_laid(entity: &Entity, body: &Value) -> Result<Hydrated, RuleError> {
+    if let Value::Bytes(bytes) = body
+        && let Some(rule) = DeductiveRule::read_unstored(bytes)
+        && rule.stored_as(entity)
+    {
+        #[cfg(test)]
+        judged::note();
+        return concluding(rule);
+    }
+    judge(entity, body)
+}
+
+/// The rule over facts that `named` is, compiled, in the `hydrate_rule` span:
+/// one per definition compiled, which the cost matrix counts.
+#[tracing::instrument(skip_all, name = "hydrate_rule")]
+fn hydrate(named: &NamedDefinition) -> Result<Hydrated, RuleError> {
+    let rule = match named.lower() {
+        Ok(Lowered::Deduce(rule)) => *rule,
+        Ok(Lowered::Induce(rule)) => return Ok(Hydrated::Inductive(*rule)),
+        Err(LowerError::Misplaced {
+            place: Place::Layer,
+            found,
+        }) => return Err(RuleError::Placed { layer: found }),
+        Err(error) => {
+            return Err(RuleError::IllTyped {
+                reason: error.to_string(),
+            });
+        }
+    };
+    concluding(rule)
+}
+
+/// `rule`, or why it is none for what it concludes.
+fn concluding(rule: DeductiveRule) -> Result<Hydrated, RuleError> {
+    // A deduction into the reserved namespace would forge what every reader
+    // of it sees: it is no rule here, whoever wrote it, and a peer's is set
+    // aside and reported as any invalid rule is.
+    if let Some(attribute) = reserved_conclusion(&rule) {
+        return Err(RuleError::Reserved { attribute });
+    }
+    // A deduction concludes in a layer that holds facts: not in a channel,
+    // which its handlers read, and not in what is no layer.
+    if let Some(layer) = rule
+        .concluded()
+        .into_iter()
+        .filter_map(|field| field.descriptor().constant_layer())
+        .find(is_channel)
+    {
+        return Err(RuleError::ChannelConclusion { layer });
+    }
+    let no_layer = |layer: &&Term<Entity>| matches!(layer, Term::Constant(Value::Entity(layer)) if !is_layer(layer));
+    let named = rule.concluded().into_iter();
+    let mut named = named.filter_map(|field| field.descriptor().layer());
+    if let Some(layer) = rule.misplaced().or_else(|| named.find(no_layer)) {
+        let layer = said_layer(layer);
+        return Err(RuleError::Placed { layer });
+    }
+    Ok(Hydrated::Deductive(rule))
+}
+
+/// Why `bytes`, the body of a rule in a format of a release before this one,
+/// are no rule here: one the upgrade stores again, or none of its entity's.
+fn judge_earlier(entity: &Entity, bytes: &[u8]) -> RuleError {
     // The stamp is read once and handed to both readers: reading it
     // skips the whole rule.
     let stamp = Stamp::of(bytes);
     let format = stamp.format();
     if let Some(format) = format.filter(|format| *format > FORMAT) {
-        return Err(RuleError::Newer { format });
+        return RuleError::Newer { format };
     }
-    let deductive = match hydrate_deductive(stamp) {
-        Ok(rule) if rule.stored_as(entity) => {
-            // A deduction into the reserved namespace would forge what
-            // every reader of it sees: it is no rule here, whoever wrote
-            // it, and a peer's is set aside and reported as any invalid
-            // rule is.
-            if let Some(attribute) = reserved_conclusion(&rule) {
-                return Err(RuleError::Reserved { attribute });
-            }
-            // A deduction concludes in a layer that holds facts: not in a
-            // channel, which its handlers read, and not in what is no layer.
-            if let Some(layer) = rule
-                .concluded()
-                .into_iter()
-                .filter_map(|field| field.descriptor().constant_layer())
-                .find(is_channel)
-            {
-                return Err(RuleError::ChannelConclusion { layer });
-            }
-            let no_layer = |layer: &&Term<Entity>| matches!(layer, Term::Constant(Value::Entity(layer)) if !is_layer(layer));
-            let named = rule.concluded().into_iter();
-            let mut named = named.filter_map(|field| field.descriptor().layer());
-            if let Some(layer) = rule.misplaced().or_else(|| named.find(no_layer)) {
-                let layer = said_layer(layer);
-                return Err(RuleError::Placed { layer });
-            }
-            return Ok(Hydrated::Deductive(rule));
-        }
-        other => other,
-    };
-    let inductive = match InductiveRule::read_stamped(stamp) {
-        Ok(rule) if rule.stored_as(entity) => return Ok(Hydrated::Inductive(rule)),
-        other => other,
-    };
-    if let Some(format) = format.filter(|format| *format < TERMS_FORMAT) {
-        return Err(RuleError::Older { format });
-    }
-    match (deductive, inductive) {
-        // A body in an earlier format that decodes but is not stored
-        // under its identity is, on a replica the previous release
-        // wrote, a rule whose identity moved when this release began
-        // hashing its writes: `migrate` reinstalls it under its
-        // identity. Only a body in the current format, whose identity is
-        // the one this release gives it, is forged.
-        (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
-            Some(format) => Err(RuleError::Older { format }),
-            None => Err(RuleError::Forged),
+    let deductive = DeductiveRule::read_stamped(stamp).map(|rule| rule.earlier_identity());
+    let read = match deductive {
+        Ok(identity) => Ok(identity),
+        Err(ill @ BodyError::IllTyped(_)) => Err(ill),
+        Err(deductive) => match InductiveRule::read_stamped(stamp) {
+            Ok(rule) => Ok(rule.earlier_identity()),
+            Err(ill @ BodyError::IllTyped(_)) => Err(ill),
+            Err(_) => Err(deductive),
         },
-        (Err(BodyError::IllTyped(reason)), _) | (_, Err(BodyError::IllTyped(reason))) => {
-            Err(RuleError::IllTyped { reason })
-        }
-        (Err(BodyError::Undecodable(reason)), Err(_)) => Err(RuleError::Undecodable { reason }),
+    };
+    let ours = matches!(&read, Ok(identity) if identity == entity);
+    let older = format.unwrap_or(FORMAT);
+    // A body in an earlier format that is not stored under its identity is a
+    // rule whose identity moved since. One in the last such format is forged.
+    if ours || older < FORMAT {
+        return RuleError::Older { format: older };
+    }
+    match read {
+        Ok(_) => RuleError::Forged,
+        Err(BodyError::IllTyped(reason)) => RuleError::IllTyped { reason },
+        Err(BodyError::Undecodable(reason)) => RuleError::Undecodable { reason },
     }
 }
 
@@ -1350,46 +1406,43 @@ pub(crate) fn refuse_invalid_rules(
             })
         });
     for (layer, rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
-        if matches!(body, Value::Composite(_)) && names_definition(&rule) {
-            syntax.extend(refuse_definition(rule, &body, layer, written)?);
-            continue;
-        }
         match refuse_body(rule.clone(), &body, cache, written)? {
             Hydrated::Deductive(judged) => deductive.push(judged),
             // Only an inductive rule's head writes.
             Hydrated::Inductive(judged) => refuse_heads(&rule, &judged)?,
+            Hydrated::Syntax(judged) => {
+                syntax.extend(refuse_definition(rule, *judged, layer, written)?);
+            }
         }
     }
     refuse_maps(written)?;
     Ok((deductive, syntax))
 }
 
-/// Refuse the definition `value` written under `rule` unless it is a rule
-/// about syntax, written to the branch and not into a layer, with the index
+/// Refuse the rule about syntax `read` written under `rule` unless it is
+/// written to the branch and not into a layer, with the index
 /// facts it says and no others: what a commit takes, every compile finds. One
 /// with none of them is written and uninstalled at once: it is stored, and is no
 /// rule, `None`.
 fn refuse_definition(
     rule: Entity,
-    value: &Value,
+    read: SyntaxRule,
     layer: Option<Entity>,
     written: &Staged,
 ) -> Result<Option<SyntaxRule>, CommitError> {
-    let judged = match layer {
-        Some(layer) => Err(RuleError::SyntaxInLayer { layer }),
-        None => judge_definition(&rule, value).and_then(|read| {
-            let facts = written.scan(&Selector::new().of(rule.clone()));
-            let indexes = index_attrs();
-            if !facts.iter().any(|fact| indexes.contains(&fact.the)) {
-                return Ok(None);
-            }
-            match misindexed(&read, facts.iter().map(|fact| (&fact.the, &fact.is))) {
-                Some(error) => Err(error),
-                None => Ok(Some(read)),
-            }
-        }),
-    };
-    judged.map_err(|reason| CommitError::InvalidRule { rule, reason })
+    if let Some(layer) = layer {
+        let reason = RuleError::SyntaxInLayer { layer };
+        return Err(CommitError::InvalidRule { rule, reason });
+    }
+    let facts = written.scan(&Selector::new().of(rule.clone()));
+    let indexes = index_attrs();
+    if !facts.iter().any(|fact| indexes.contains(&fact.the)) {
+        return Ok(None);
+    }
+    match misindexed(&read, facts.iter().map(|fact| (&fact.the, &fact.is))) {
+        Some(reason) => Err(CommitError::InvalidRule { rule, reason }),
+        None => Ok(Some(read)),
+    }
 }
 
 /// Refuse every source map a commit's writes `written` assert, bound for
@@ -1797,7 +1850,7 @@ pub(crate) fn source() -> &'static Relation {
 
 /// Refuse `body` written under `rule` unless it is a rule there, and one
 /// naming no layer whose name is no layer (see [`unknown_layer`]). A
-/// value that is not bytes is no rule's body: `dialog.rule/source` takes
+/// value that is no [body](is_body) is refused so: `dialog.rule/source` takes
 /// a rule's body alone, and any other value there is a write into what
 /// Dialog-DB keeps, refused as one
 /// ([`DialogCorpusError::ReservedRelation`]), as the notation's check
@@ -1813,10 +1866,12 @@ fn refuse_body(
         // read from the source map the commit writes beside the rule, where it
         // writes one.
         CommitError::InvalidRule { rule, reason } => {
-            let map = match (reason.stored_variable(), body) {
-                (Some(name), Value::Bytes(bytes)) => written_in(written, &rule, bytes, name),
-                _ => None,
+            let reason = match reason {
+                RuleError::Older { .. } => unstorable(body).unwrap_or(reason),
+                reason => reason,
             };
+            let map =
+                (reason.stored_variable()).and_then(|name| written_in(written, &rule, body, name));
             let reason = match map {
                 Some(map) => reason.written(&map),
                 None => reason,
@@ -1832,20 +1887,39 @@ fn refuse_body(
     Ok(hydrated)
 }
 
+/// Why the rule `body` spells in bytes is not one a branch stores, if it is
+/// not. One just written is stored so where no definition says it, and that is
+/// what its author can act on. No release before this one wrote it.
+fn unstorable(body: &Value) -> Option<RuleError> {
+    let Value::Bytes(bytes) = body else {
+        return None;
+    };
+    let deductive = DeductiveRule::read(bytes).err()?;
+    let inductive = InductiveRule::read(bytes).err()?;
+    Some(match (deductive, inductive) {
+        (BodyError::IllTyped(reason), _) | (_, BodyError::IllTyped(reason)) => {
+            RuleError::IllTyped { reason }
+        }
+        (BodyError::Undecodable(reason), _) => RuleError::IllTyped {
+            reason: format!("no definition says it: {reason}"),
+        },
+    })
+}
+
 /// The rule `body` is under `rule`, or why a commit storing it there is
 /// refused: it is no rule this release reads, or it names what is no layer.
 fn read_body(rule: &Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated, CommitError> {
     // What a commit writes is stored: a body concluding a relation only
     // the notation lays is no rule there.
-    let Value::Bytes(bytes) = body else {
+    if !is_body(body) {
         return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
             format!(
-                "{} of {rule}, which takes a rule's body as bytes, not {body:?}",
+                "{} of {rule}, which takes a rule's definition, not {body:?}",
                 source()
             ),
         )));
-    };
-    let hydrated = (cache.stored(rule, bytes)).map_err(|reason| CommitError::InvalidRule {
+    }
+    let hydrated = (cache.stored(rule, body)).map_err(|reason| CommitError::InvalidRule {
         rule: rule.clone(),
         reason,
     })?;
@@ -1885,15 +1959,6 @@ pub(crate) fn install(
     cache: &RuleCache,
 ) -> Result<Changes, CommitError> {
     let mut changes = Changes::new();
-    if matches!(body, Value::Composite(_)) && names_definition(rule) {
-        let definition =
-            judge_definition(rule, body).map_err(|reason| CommitError::InvalidRule {
-                rule: rule.clone(),
-                reason,
-            })?;
-        definition.assert(&mut changes);
-        return Ok(changes);
-    }
     let hydrated = read_body(rule, body, cache)?;
     refuse_need_unread(rule, &hydrated)?;
     match hydrated {
@@ -1902,6 +1967,7 @@ pub(crate) fn install(
             refuse_heads(rule, &inductive)?;
             inductive.assert(&mut changes);
         }
+        Hydrated::Syntax(definition) => (*definition).assert(&mut changes),
     }
     Ok(changes)
 }
@@ -1929,7 +1995,7 @@ pub(crate) fn need_unread(rule: &DeductiveRule) -> Option<String> {
 /// against the body `body` and holds the variable `name`
 /// ([`source::pick`]). The commit's own maps are its author's, so a map
 /// the branch held before is not asked.
-fn written_in(written: &Staged, rule: &Entity, body: &[u8], name: &str) -> Option<SourceMap> {
+fn written_in(written: &Staged, rule: &Entity, body: &Value, name: &str) -> Option<SourceMap> {
     let mut facts = written.scan(&source::maps_of(rule));
     let names = names_attr();
     for (_, share) in written.shares() {
@@ -1956,6 +2022,7 @@ pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
     let (head, analysis) = match rule {
         Hydrated::Deductive(rule) => (Head::deductive(rule), rule.analysis()),
         Hydrated::Inductive(rule) => (Head::inductive(rule), rule.analysis()),
+        Hydrated::Syntax(_) => return None,
     };
     let mut unknown = None;
     each_layer_named(head, analysis, &mut |place, value| {
@@ -1970,13 +2037,6 @@ pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
     unknown
 }
 
-/// The deductive rule `bytes` hold, in the `hydrate_rule` span: one per
-/// body decoded as a deductive rule, which the cost matrix counts.
-#[tracing::instrument(skip_all, name = "hydrate_rule")]
-fn hydrate_deductive(stamp: Stamp<'_>) -> Result<DeductiveRule, BodyError> {
-    DeductiveRule::read_stamped(stamp)
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -1986,6 +2046,7 @@ mod tests {
     use crate::RuleCache;
     use dialog_corpus::Entity;
     use dialog_query::DeductiveRule;
+    use dialog_query::Value;
     use dialog_query::rule::DeductiveRuleDescriptor;
 
     /// `doc/tag(x) := label :- doc/label(x) = label`.
@@ -2009,25 +2070,25 @@ mod tests {
     #[dialog_common::test]
     fn it_judges_a_body_by_what_it_is() {
         let rule = rule();
-        let bytes = rule.encode();
+        let stored = rule.stored();
         assert!(matches!(
-            judge(&rule.this(), &bytes),
+            judge(&rule.this(), &stored),
             Ok(Hydrated::Deductive(_))
         ));
-        let elsewhere: Entity = "rule:elsewhere".parse().expect("an entity");
-        assert!(matches!(judge(&elsewhere, &bytes), Err(RuleError::Forged)));
-        assert!(matches!(
-            judge(&elsewhere, &[0xff, 0x00]),
-            Err(RuleError::Undecodable { .. })
-        ));
+        let elsewhere: Entity = "deduce:1:elsewhere".parse().expect("an entity");
+        assert!(matches!(judge(&elsewhere, &stored), Err(RuleError::Forged)));
+        for no_rule in [Value::Bytes(vec![0xff, 0x00]), Value::from(true)] {
+            assert!(matches!(
+                judge(&elsewhere, &no_rule),
+                Err(RuleError::Undecodable { .. })
+            ));
+        }
     }
 
-    /// A body the previous release wrote (format 4, or 5 holding a
-    /// pattern) that decodes, stored under an entity that is not its
-    /// identity on this release, is older, not forged: on a replica that
-    /// release wrote, that is every rule until `migrate` reinstalls
-    /// it. The same body under its identity is the rule, and a body in
-    /// the current format under another entity is forged.
+    /// A body an earlier release wrote is older, not forged, whichever entity
+    /// it is under: on a replica that release wrote, that is every rule until
+    /// `migrate` stores it again. One in the last format of bytes named
+    /// its rule by what it said, so under another entity it is forged.
     #[dialog_common::test]
     fn it_judges_an_earlier_body_under_its_earlier_entity_older() {
         use dialog_query::rule::body::{FORMAT, PATTERN_FORMAT, TERMS_FORMAT, format_of};
@@ -2045,19 +2106,21 @@ mod tests {
                 rule: rule.descriptor(),
             })
             .expect("a body");
+            let bytes = Value::Bytes(bytes);
             let judged = judge(&earlier, &bytes);
             assert!(
                 matches!(judged, Err(RuleError::Older { format: named }) if named == format),
                 "format {format}: {judged:?}"
             );
-            assert!(matches!(
-                judge(&rule.this(), &bytes),
-                Ok(Hydrated::Deductive(_))
-            ));
         }
-        let current = rule.encode();
-        assert_eq!(format_of(&current), Some(FORMAT));
-        assert!(matches!(judge(&earlier, &current), Err(RuleError::Forged)));
+        let last = rule.encode();
+        assert_eq!(format_of(&last), Some(FORMAT));
+        let last = Value::Bytes(last);
+        assert!(matches!(
+            judge(&rule.earlier_identity(), &last),
+            Err(RuleError::Older { format: FORMAT })
+        ));
+        assert!(matches!(judge(&earlier, &last), Err(RuleError::Forged)));
     }
 
     /// A rule cache remembers a body that is no rule as it remembers one
@@ -2066,7 +2129,7 @@ mod tests {
     fn it_remembers_a_body_that_is_no_rule() {
         let cache = RuleCache::default();
         let garbage: Entity = "rule:garbage".parse().expect("an entity");
-        let bytes = [0xff, 0x00];
+        let bytes = Value::Bytes(vec![0xff, 0x00]);
         assert!(cache.failure(&garbage, &bytes).is_none());
         let first = cache.judged(&garbage, &bytes).err();
         assert!(matches!(first, Some(RuleError::Undecodable { .. })));
@@ -2074,7 +2137,7 @@ mod tests {
         assert_eq!(cache.judged(&garbage, &bytes).err(), first);
 
         let rule = rule();
-        let body = rule.encode();
+        let body = rule.stored();
         assert!(matches!(
             cache.judged(&rule.this(), &body),
             Ok(Hydrated::Deductive(_))

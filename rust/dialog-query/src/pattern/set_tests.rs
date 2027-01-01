@@ -1397,8 +1397,8 @@ fn it_writes_its_parts_under_set_and_runs() {
 fn summary() -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": {
-            "asserted": { "the": "change/asserted", "as": "composite:list", "cardinality": "many" },
-            "kinds": { "the": "change/kinds", "as": "composite:list", "cardinality": "many" },
+            "asserted": { "the": "change/asserted", "cardinality": "many" },
+            "kinds": { "the": "change/kinds", "cardinality": "many" },
         }
     }))
     .expect("a concept")
@@ -1416,7 +1416,7 @@ fn summary_rule(order: &[usize]) -> DeductiveRule {
     let effects = Pattern::set(order.iter().map(|at| parts[*at].clone())).expect("a pattern");
     let concluding = |field: &str| {
         let attribute: AttributeDescriptor = serde_json::from_value(serde_json::json!({
-            "the": format!("change/{field}"), "as": "composite:list", "cardinality": "many"
+            "the": format!("change/{field}"), "cardinality": "many"
         }))
         .expect("an attribute");
         Write::new(
@@ -1427,7 +1427,7 @@ fn summary_rule(order: &[usize]) -> DeductiveRule {
     };
     DeductiveRule::deduce(
         vec![concluding("asserted"), concluding("kinds")],
-        vec![read("change/effects", "composite:list", effects)],
+        vec![read("change/effects", super::tests::ANY, effects)],
     )
     .expect("compiles")
 }
@@ -1499,7 +1499,8 @@ async fn it_reads_stored_sets_by_a_rule_that_is_one_rule_in_every_order() -> any
     let first = summary_rule(&[0, 1, 2]);
     let (named, stored) = (first.this(), first.encode());
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
-    assert_eq!(decoded.this(), named.clone());
+    let restored = DeductiveRule::restore(&first.stored()).expect("it is restored");
+    assert_eq!(restored.this(), named.clone());
     assert_eq!(decoded.encode(), stored);
 
     let stored_set = set(&[
@@ -1590,8 +1591,8 @@ fn it_gives_a_rule_that_builds_a_set_one_identity_under_every_naming() {
                     DeductiveRule::deduce(
                         vec![Write::new(attribute, Term::<Any>::var("this"), head(x, y))],
                         vec![
-                            read(relations[0], "composite:list", var(x)),
-                            read(relations[1], "composite:list", var(y)),
+                            read(relations[0], super::tests::ANY, var(x)),
+                            read(relations[1], super::tests::ANY, var(y)),
                         ],
                     )
                     .expect("compiles")

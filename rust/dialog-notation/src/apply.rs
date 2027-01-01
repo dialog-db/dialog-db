@@ -560,15 +560,22 @@ fn unending(
     let Some(form) = form else {
         return ApplyError::Commit(CommitError::EffectHolds { effect, held });
     };
-    let facts = held.iter().map(|fact| {
-        let the = fact.the.to_string();
+    // What a step of the rule gathered is no fact its author wrote.
+    let written = held
+        .iter()
+        .map(|fact| (fact, fact.the.to_string()))
+        .filter(|(_, the)| !dialog_query::notation::is_gathered(the));
+    let facts = written.map(|(fact, the)| {
         let claims = analyzer.relations().kept_under(&the);
         let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
         let name = names.min().unwrap_or(&the);
         let is = crate::compile::written(&fact.is);
         format!("`({} :{name} {is})`", fact.of)
     });
-    let facts = facts.collect::<Vec<_>>().join(" and ");
+    let mut facts = facts.collect::<Vec<_>>().join(" and ");
+    if facts.is_empty() {
+        facts = "what it gathers".to_string();
+    }
     let path = vec![crate::Segment::Item(form)];
     let mut refused = Diagnostic::refused(None, path, Error::Unending(facts));
     refused.span = refused.place(&checked.written);
@@ -644,7 +651,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             report.did.push(Did::Repeats(*earlier));
         }
     }
-    let standing = crate::names::standing(checked, &transaction, env).await;
+    let standing = crate::names::standing(checked, owed, &transaction, env).await;
     let mut left: Vec<Diagnostic> = standing.overlapping;
     left.extend(standing.competing);
     // One the branch stores is not written again: a text that is applied at
@@ -787,9 +794,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                         && matches!(&claim.is, dialog_corpus::Value::Entity(on)
                             if on.to_string().starts_with(&folded))
                 }) && facts.iter().any(|claim| {
-                    matches!(&claim.is, Value::Bytes(body)
-                        if dialog_query::DeductiveRule::decode(body)
-                            .is_ok_and(|rule| dialog_query::notation::fold::names(&rule)))
+                    dialog_query::DeductiveRule::restore(&claim.is)
+                        .is_ok_and(|rule| dialog_query::notation::fold::names(&rule))
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }
@@ -854,14 +860,14 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(made(Installation::Deduction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert((**rule).clone()),
+                    false => transaction.assert(rule.rule.clone()),
                 }
             }
             Step::Induce(rule) => {
                 did.push(made(Installation::Induction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert((**rule).clone()),
+                    false => transaction.assert(rule.rule.clone()),
                 }
             }
             Step::Syntax(rule) => {
@@ -900,13 +906,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 for rule in &shaped.stored {
                     did.push(made(Installation::Deduction, rule.this()));
                     if !stored_already(&rule.this()) {
-                        transaction = transaction.assert(rule.clone());
+                        transaction = transaction.assert(rule.rule.clone());
                     }
-                }
-                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source)
-                    && !stored_already(&rule.this())
-                {
-                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
                 }
                 transaction
             }
@@ -1158,11 +1159,19 @@ fn is_newer(entity: &Entity, claim: &dialog_query::Claim) -> bool {
 fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
     match &claim.is {
         Value::Bytes(body) => {
-            dialog_query::DeductiveRule::decode(body).is_ok_and(|rule| rule.this() == *entity)
-                || dialog_query::InductiveRule::decode(body)
-                    .is_ok_and(|rule| rule.this() == *entity)
+            // One of an earlier release, under the name it had there or the one
+            // it has now.
+            let deduces = dialog_query::DeductiveRule::decode(body);
+            let writes = dialog_query::InductiveRule::decode(body);
+            deduces.is_ok_and(|rule| [rule.this(), rule.earlier_identity()].contains(entity))
+                || writes.is_ok_and(|rule| [rule.this(), rule.earlier_identity()].contains(entity))
         }
-        body => dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok(),
+        body => {
+            dialog_query::DeductiveRule::restore(body).is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::InductiveRule::restore(body)
+                    .is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok()
+        }
     }
 }
 

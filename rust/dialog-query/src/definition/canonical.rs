@@ -80,7 +80,9 @@
 //! shape `S' = h(S, R(path), R(member))`, the path the one to the set and each
 //! variable in the member `?`: it holds what the set stands in at `R(0)`, itself
 //! at `R(1)`, and each variable at the path to it from the member. A member of a
-//! set in it is one such again, with the member in the premise's place.
+//! set in it is one such again, with the member in the premise's place. An `=`
+//! that a set holds, among the conditions of a gather, and whose sides are the
+//! same but for their variables, holds the two as a set does its members.
 //!
 //! Colours and references are ordered as bytes. Two orders that say the same
 //! give one value, so of the variables that can be exchanged [`Graph`] tries
@@ -135,13 +137,38 @@ impl Definition {
     /// names of its variables, in the order of its parts, or in a way to say
     /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
+        Ok(self.canonical_parts()?.value()?)
+    }
+
+    /// [`canonical`](Self::canonical), not made yet.
+    pub(super) fn canonical_parts(&self) -> Result<Draft, CanonicalError> {
         let mut parts = settled(self)?.draft()?;
-        let shared = numbered(&mut parts, usize::MAX)?;
-        let value = parts.value()?;
-        if shared {
-            numbered(&mut opened(&value), BOUND)?;
+        if numbered(&mut parts, usize::MAX)? {
+            // Counted over the canonical value, whose sets are in its order.
+            numbered(&mut opened(&parts.value()?), BOUND)?;
         }
-        Ok(value)
+        Ok(parts)
+    }
+
+    /// The number each variable has in [`canonical`](Self::canonical), by its
+    /// name here.
+    pub(crate) fn numbers(&self) -> Result<BTreeMap<String, String>, CanonicalError> {
+        let mut parts = settled(self)?.draft()?;
+        let names = names_in(&mut parts)?;
+        let rule = Rule::new(&mut parts)?;
+        let Numbered { order, .. } = rule.graph.number(usize::MAX)?;
+        let named = order.into_iter().filter(|at| *at < rule.variables);
+        let numbers: BTreeMap<usize, String> = (named.enumerate())
+            .map(|(number, at)| (at, number.to_string()))
+            .collect();
+        Ok((names.into_iter().zip(&rule.places))
+            .filter_map(|(name, at)| Some((name, numbers.get(at)?.clone())))
+            .collect())
+    }
+
+    /// The names of its variables.
+    pub(crate) fn variables(&self) -> Result<BTreeSet<String>, CanonicalError> {
+        Ok(names_in(&mut opened(&self.write()?))?.into_iter().collect())
     }
 
     /// The definition that has `value` as its canonical value, which is how a
@@ -315,14 +342,36 @@ fn variables<'a>(
             }
         }
         Draft::Tuple(items) | Draft::List(items) => {
+            // Those of a premise that no set holds are told apart by [`twins`].
+            let held = path.iter().any(|step| matches!(step, Step::Member(..)));
+            let sides = match held && mode == Mode::Plain && sides(items)? {
+                true => Some(blanked(&items[0])?),
+                false => None,
+            };
             for (at, item) in items.iter_mut().enumerate() {
-                path.push(Step::Item(at));
+                path.push(match sides {
+                    Some(shape) if at != 1 => Step::Member(at, shape),
+                    _ => Step::Item(at),
+                });
                 variables(item, mode, path, each)?;
                 path.pop();
             }
         }
     }
     Ok(())
+}
+
+/// The name at each place of a definition where a variable stands, in the
+/// order [`members`] and [`variables`] meet them in.
+fn names_in(value: &mut Draft) -> Result<Vec<String>, WriteError> {
+    let mut names = Vec::new();
+    for (_, member) in members(value) {
+        variables(member, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+            names.push(variable(held).unwrap_or_default().to_string());
+            Ok(())
+        })?;
+    }
+    Ok(names)
 }
 
 /// The members of the sets of a definition, each with the key it is under.
@@ -387,6 +436,16 @@ fn numbered_word(number: &str) -> Result<Value, WriteError> {
     symbol(&format!("?{number}")).ok_or_else(|| WriteError::Name(number.to_string()))
 }
 
+/// Whether `items` are an `=` whose sides differ in their variables alone.
+fn sides(items: &[Draft]) -> Result<bool, WriteError> {
+    Ok(match items {
+        [left, Draft::Value(is), right] => {
+            word::is_equality(is) && blanked(left)? == blanked(right)?
+        }
+        _ => false,
+    })
+}
+
 /// Where the sides of `member` are, if it is an `=` whose sides differ in
 /// their variables alone: under `unless`, or not.
 fn twins(member: &Draft) -> Result<Option<usize>, WriteError> {
@@ -400,14 +459,7 @@ fn twins(member: &Draft) -> Result<Option<usize>, WriteError> {
         [opens, held] if said(opens) == Some(word::UNLESS) => (1, parts(held)),
         held => (0, held),
     };
-    Ok(match held {
-        [left, Draft::Value(is), right]
-            if word::is_equality(is) && blanked(left)? == blanked(right)? =>
-        {
-            Some(depth)
-        }
-        _ => None,
-    })
+    Ok(sides(held)?.then_some(depth))
 }
 
 /// Puts the sides of a member that [`twins`] holds of, numbered, in one order.
@@ -424,6 +476,34 @@ fn order(member: &mut Draft) -> Result<(), WriteError> {
             _ => Ok(()),
         },
         _ => Ok(()),
+    }
+}
+
+/// Puts the sides of each `=` that a set in `value` holds, numbered, in one
+/// order ([`sides`]).
+fn order_held(value: &mut Draft, held: bool) -> Result<(), WriteError> {
+    match value {
+        Draft::List(items) => {
+            if matches!(
+                items.first().and_then(said),
+                Some(word::QUOTE | word::QUASIQUOTE)
+            ) {
+                return Ok(());
+            }
+            for item in items.iter_mut() {
+                order_held(item, held)?;
+            }
+            if held && sides(items)? {
+                order(value)?;
+            }
+            Ok(())
+        }
+        Draft::Set(items) => items.iter_mut().try_for_each(|item| order_held(item, true)),
+        Draft::Tuple(items) => items.iter_mut().try_for_each(|item| order_held(item, held)),
+        Draft::Map(entries) => entries
+            .iter_mut()
+            .try_for_each(|(_, item)| order_held(item, held)),
+        Draft::Value(_) => Ok(()),
     }
 }
 
@@ -598,6 +678,7 @@ impl Rule {
             if *twins {
                 self::order(member)?;
             }
+            order_held(member, false)?;
         }
         Ok(())
     }

@@ -27,14 +27,16 @@ use crate::proposition::Proposition;
 use crate::proposition::shaped;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
+use crate::rule::deductive::rename::{Rename, rename_premises};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::type_system::wire::{uninhabited, unspellable};
 use crate::types::Any;
 use crate::{Environment, Type};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter;
+use std::slice::from_ref;
 use std::sync::Arc;
 
 /// Rule analysis: inference and dependency graph over premises.
@@ -90,6 +92,7 @@ pub use write::{Deduce, DeduceDescriptor, Induce, InduceDescriptor, Write, Write
 /// reference the in-progress rule via this enum so the same error
 /// type works for both kinds.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Rule {
     /// A deductive rule: yields tuples on query.
     Deductive(DeductiveRule),
@@ -158,11 +161,13 @@ pub enum RuleKind {
 /// shared analysis pipeline (planner + unbound-variable check).
 pub trait Compile: Sized + Into<Rule> {
     /// Which rule kind this type compiles as. Analysis is shared
-    /// except where the kinds genuinely differ: a deductive rule may
-    /// not negate its own conclusion (a same-instant paradox), while
-    /// for an inductive rule that same shape is the standard
-    /// idempotence guard ("create one unless one exists") because the
-    /// negation reads the pre-transition state.
+    /// except where the kinds genuinely differ. A rule of either kind
+    /// may negate what it concludes: for an inductive rule that is the
+    /// standard idempotence guard ("create one unless one exists"),
+    /// because the negation reads the pre-transition state, and a
+    /// deductive one is a cycle through an absence test, which the
+    /// program analysis sets aside as it does every other, whichever
+    /// way the premise reads the relation.
     const KIND: RuleKind;
 
     /// Build the rule from its analysis. Called by
@@ -187,9 +192,8 @@ pub trait Compile: Sized + Into<Rule> {
 
     /// Analyze a rule's conclusion and premises into a verified,
     /// plannable rule. The default impl is shared by both kinds;
-    /// [`Self::KIND`] parameterizes the one structural check where
-    /// they differ (self-negation), and evaluation semantics differ
-    /// at runtime.
+    /// [`Self::KIND`] parameterizes the checks where they differ, and
+    /// evaluation semantics differ at runtime.
     ///
     /// Runs type inference + narrowing, the required-head and Coalesce
     /// contract checks, and the dependency-graph build (all in
@@ -256,6 +260,15 @@ pub(crate) fn compile_writes<T: Compile>(
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
     compile_writes_as::<T>(conclusion, writes, premises, Spelling::Stored)?.readable()
+}
+
+/// [`compile_writes`] for a rule read from its definition (see
+/// [`Spelling::Defined`]).
+pub(crate) fn compile_defined<T: Compile>(
+    writes: Writes,
+    premises: Vec<Premise>,
+) -> Result<T, TypeError> {
+    compile_writes_as::<T>(None, writes, premises, Spelling::Defined)?.readable()
 }
 
 /// [`compile_writes`] for a rule the engine rebuilds while it reads (one
@@ -407,6 +420,10 @@ enum Spelling {
     /// is what the body holds, so it is planned as the reader will plan
     /// it.
     Stored,
+    /// On first ask, for a rule read from its [definition](crate::definition):
+    /// a stored rule, checked as one, whose definition names it and spells its
+    /// variables, so it runs under those.
+    Defined,
     /// As it compiles, for a rule the engine writes for itself while it
     /// reads (a covering, selecting or respelled rule, a head split
     /// from a source): its identity is asked for, but no body stores
@@ -415,6 +432,13 @@ enum Spelling {
     /// On first ask: a rule the engine writes for itself, built for
     /// every concept a query reads and rarely stored.
     Deferred,
+}
+
+impl Spelling {
+    /// Whether a body stores the rule, and so it is checked as one.
+    fn is_stored(self) -> bool {
+        matches!(self, Spelling::Stored | Spelling::Defined)
+    }
 }
 
 /// Refuses `premises` where one is a constraint holding a blank in a slot it
@@ -467,6 +491,22 @@ pub(crate) fn compile_internal<T: Compile>(
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
     compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now, None)
+}
+
+/// [`compile_internal`] for a head of a rule read from its definition, which
+/// names it and spells its variables. The head runs under those, so its own
+/// spelling is taken where somebody asks for it: a rule has a head or more, all
+/// of them are made whenever it is read, and few are ever asked. One too
+/// symmetric to be spelled is a head all the same
+/// ([`CanonicalSpelling::identity`](canonical::CanonicalSpelling::identity)).
+pub(crate) fn compile_defined_head(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+) -> Result<DeductiveRule, TypeError> {
+    let writes = Writes::of_concept(&conclusion, Polarity::Assert);
+    let spelling = Spelling::Deferred;
+    let head = compile_rule_as::<DeductiveRule>(conclusion, premises, Vec::new(), spelling, None)?;
+    Ok(head.spelled_later(writes))
 }
 
 /// [`compile_internal`] for a selecting rule some of whose fields read a
@@ -551,6 +591,7 @@ fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, 
                 canonical
                     .premises
                     .push(Premise::Unless(Negation::not(proposition)));
+                canonical.renames = None;
             }
         }
     }
@@ -686,7 +727,7 @@ fn compile_rule_as<T: Compile>(
     // nowhere but under a run of a set in the head. Asked of every rule
     // its writer compiles, one a peer stored among them, and of none the
     // engine rebuilds of one, whose patterns may be lowered.
-    if spelling == Spelling::Stored {
+    if spelling.is_stored() {
         collected::check(&premises, writes.as_ref(), &reduce)?;
     }
     let mut number = 0u64;
@@ -721,7 +762,7 @@ fn compile_rule_as<T: Compile>(
     };
     let authored_reduce = reduce.clone();
     encodable_constants(&conclusion, &premises, &reduce)?;
-    if spelling == Spelling::Stored {
+    if spelling.is_stored() {
         readable_constants(&premises)?;
     }
     if let Some(writes) = &writes {
@@ -738,17 +779,7 @@ fn compile_rule_as<T: Compile>(
         }
     }
     let mut analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
-            .and_then(|analysis| {
-                let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
-                let negated = authored.then(|| {
-                    analyzer::self_negation(&analysis.conclusion, &analysis.premises, unshaped)
-                });
-                match negated.flatten() {
-                    Some(error) => Err(error),
-                    None => Ok(analysis),
-                }
-            }) {
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
             Ok(analysis) => analysis,
             Err(err) => {
                 let rule = T::in_progress(conclusion, display_premises);
@@ -768,10 +799,6 @@ fn compile_rule_as<T: Compile>(
                     }
                     AnalysisError::NegatedOptional => TypeError::NegatedOptional {
                         rule: Box::new(rule.into()),
-                    },
-                    AnalysisError::SelfNegation { concept } => TypeError::SelfNegation {
-                        rule: Box::new(rule.into()),
-                        concept,
                     },
                     AnalysisError::SuppliedInRule { formula } => {
                         TypeError::SuppliedInRule { formula }
@@ -841,7 +868,7 @@ fn compile_rule_as<T: Compile>(
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
     let binds = Planner::binds(&analysis.premises, &analysis.types)?;
-    if spelling == Spelling::Stored {
+    if spelling.is_stored() {
         unsettled::check(&analysis.premises, &analysis.types)?;
     }
 
@@ -950,16 +977,41 @@ fn compile_rule_as<T: Compile>(
     if shaped {
         canonical::reserved(&conclusion)?;
     }
-    analysis.shaped = shaped;
     if spelling == Spelling::Deferred {
-        analysis.writes = writes.map(Arc::new);
-        return Ok(T::from_analysis(analysis));
+        return Ok(T::from_analysis(AnalyzedRule {
+            shaped,
+            writes: writes.map(Arc::new),
+            ..analysis
+        }));
     }
     // The rule as written, which its identity and its body hold: the
     // premises before a shaped one was lowered, and the writes before one
     // holding a pattern was.
     let spelled: &[Premise] = written.as_deref().unwrap_or(&analysis.premises);
     let canonical = match &writes {
+        Some(writes) if spelling == Spelling::Defined => {
+            let running = canonical::running(writes, spelled)?;
+            let spelled = canonical::CanonicalSpelling::later(writes.clone(), spelled.to_vec());
+            let Some(premises) = running else {
+                // It runs as it is written, which is analysed already.
+                analysis.authored = written.map(|premises| {
+                    Arc::new(Authored {
+                        premises,
+                        reduce: analysis.reduce.clone(),
+                        writes: run_writes.as_ref().map(|_| Arc::new(writes.clone())),
+                    })
+                });
+                analysis.writes = Some(Arc::new(run_writes.unwrap_or_else(|| writes.clone())));
+                analysis.canonical = Some(Arc::new(spelled));
+                return Ok(T::from_analysis(analysis));
+            };
+            canonical::Canonical {
+                premises,
+                reduce: authored_reduce.clone(),
+                spelled,
+                renames: None,
+            }
+        }
         // A folding write's fold reads only variables its write names,
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
@@ -990,10 +1042,12 @@ fn compile_rule_as<T: Compile>(
     #[cfg(test)]
     let canonical = spoiled(canonical)?;
     let respelled = canonical.premises != spelled;
+    let renames = canonical.renames;
     let kept = written.is_some();
+    let analyzed = analysis;
     let authored = Authored {
-        premises: written.unwrap_or(analysis.premises),
-        reduce: analysis.reduce,
+        premises: written.unwrap_or_else(|| analyzed.premises.clone()),
+        reduce: analyzed.reduce.clone(),
         writes: run_writes
             .as_ref()
             .and_then(|_| writes.clone())
@@ -1009,25 +1063,36 @@ fn compile_rule_as<T: Compile>(
     } else {
         canonical.premises
     };
-    let unheld = analysis.unheld.take();
-    let mut analysis = analyzer::analyze_head(
-        conclusion.clone(),
-        working,
-        T::KIND,
-        canonical.reduce,
-        unshaped,
-    )
-    .map_err(|error| TypeError::TypeInference {
-        reason: format!("canonical spelling fails analysis: {error:?}"),
-    })?;
-    if respelled {
+    // The working spelling is nearly always the premises as they were
+    // analyzed with their locals renamed, and then so is its analysis, and it
+    // plans as they did.
+    let names = renames.and_then(|_| renaming(&analyzed.premises, &working));
+    let unheld = analyzed.unheld.clone();
+    let renamed = names.is_some();
+    let mut analysis = match names {
+        Some(names) => {
+            let premises = rename_named(&analyzed.premises, &names)?;
+            analyzed.respelled(conclusion.clone(), premises, &names)
+        }
+        None => analyzer::analyze_head(
+            conclusion.clone(),
+            working,
+            T::KIND,
+            canonical.reduce,
+            unshaped,
+        )
+        .map_err(|error| TypeError::TypeInference {
+            reason: format!("canonical spelling fails analysis: {error:?}"),
+        })?,
+    };
+    if respelled && !renamed {
         // The body stores the canonical spelling, and reading it back
         // plans it: one that does not plan (a variable a negation reads
         // and nothing binds, say) is refused here with the error the
         // reader would give, rather than stored and found unreadable. A
         // rule the engine builds while it reads is never stored, so it
         // does not pay for this plan on every read.
-        if spelling == Spelling::Stored {
+        if spelling.is_stored() {
             #[cfg(test)]
             STORED_PLANS.with(|count| count.set(count.get() + 1));
             Planner::binds(&analysis.premises, &analysis.types)?;
@@ -1039,9 +1104,50 @@ fn compile_rule_as<T: Compile>(
     analysis.shaped = shaped;
     analysis.unheld = unheld;
     analysis.writes = run_writes.or(writes).map(Arc::new);
-    analysis.canonical = Some(Arc::new(canonical.identity));
+    analysis.canonical = Some(Arc::new(canonical.spelled));
 
     Ok(T::from_analysis(analysis))
+}
+
+/// `premises` renamed as `names` says, each that names none of them as it is.
+fn rename_named(premises: &[Premise], names: &Rename) -> Result<Vec<Premise>, TypeError> {
+    let mut renamed = Vec::with_capacity(premises.len());
+    for premise in premises {
+        let named = premise.parameters();
+        let mut named = named.leaves().filter_map(Term::name);
+        if named.any(|name| names.contains_key(name)) {
+            renamed.extend(rename_premises(from_ref(premise), names)?);
+        } else {
+            renamed.push(premise.clone());
+        }
+    }
+    Ok(renamed)
+}
+
+/// The renaming that makes `to` of `from`, two lists of premises alike but for
+/// what their variables are called: `None` where one name stands for two.
+fn renaming(from: &[Premise], to: &[Premise]) -> Option<Rename> {
+    if from.len() != to.len() {
+        return None;
+    }
+    let mut names = Rename::new();
+    let mut taken: HashMap<String, String> = HashMap::new();
+    for (from, to) in from.iter().zip(to) {
+        let (from, to) = (from.parameters(), to.parameters());
+        let mut others = to.leaves();
+        for term in from.leaves() {
+            let (Some(one), Some(other)) = (term.name(), others.next()?.name()) else {
+                continue;
+            };
+            let known = names.entry(one.into()).or_insert_with(|| other.into());
+            let back = taken.entry(other.into()).or_insert_with(|| one.into());
+            if known != other || back != one {
+                return None;
+            }
+        }
+    }
+    names.retain(|from, to| from != to);
+    Some(names)
 }
 
 /// Refuse a constant no stored body can carry (see

@@ -255,7 +255,7 @@ pub use apply::{
 };
 pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
-pub use compile::{Premised, Query, Step, Write, compile};
+pub use compile::{Defined, Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED};
 pub use form::{Form, Part, read};
@@ -351,6 +351,7 @@ impl Error {
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
                     .into_iter()
+                    .filter(|name| *name != compile::PARTITION)
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
                     .chain(compile::KEY_FORMULAS)
@@ -769,7 +770,7 @@ fn by_name(name: &str, rules: &[String]) -> String {
     match rules {
         [] => {
             format!(
-                "{refused}, `(uninstall rule:…)`, and a fact is retracted by its subject, relation and value"
+                "{refused}, `(uninstall deduce:1:…)`, and a fact is retracted by its subject, relation and value"
             )
         }
         _ => {
@@ -1330,13 +1331,11 @@ pub enum Error {
          a sum or a mean is a formula over what a field holds"
     )]
     Unfolded(String),
-    /// One variable bound by aggregators in two reads, `(?b :board/score*
-    /// (count ?n))` and `(?b :board/tag* (count ?n))`: what an aggregator
-    /// folds is the one read it stands in.
+    /// Two premises that name what they gather by one variable, `(?n = (count
+    /// ?a))` and `(?n = (count ?b))`.
     #[error(
-        "{1} folds into a variable {0} folds into too: an aggregator folds the one read it \
-         stands in, so give each its own, `(count ?n)` and `(count ?m)`, and compare them, \
-         `(?n = ?m)`"
+        "{1} names what it gathers as {0} does: give each a name of its own, `(?n = (count ?a))` \
+         and `(?m = (count ?b))`, and compare them, `(?n = ?m)`"
     )]
     Twofold(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.
@@ -1380,7 +1379,7 @@ pub enum Error {
     /// member approves two rules, with an `assert` written out.
     #[error(
         "`:syntax-approved-with*` says that a member approved two rules together, and no rule \
-         says it: write it yourself, `(assert (rule:… :syntax-approved-with* rule:…))`"
+         says it: write it yourself, `(assert (deduce:… :syntax-approved-with* deduce:…))`"
     )]
     Approves,
     /// A rule whose stored body reads back as another rule, or as none, which
@@ -1506,8 +1505,8 @@ pub enum Error {
     #[error(
         "?{1} can take several values each time this rule runs, and {0} is written as one: write \
          {star} to keep each of them, or read the one ?{1} that is meant, by a name with no `*` \
-         for its last value, or, where ?{1} is the value a condition reads, by `(max ?{1})` or \
-         `(min ?{1})`",
+         for its last value, or, where ?{1} is a value that has an order, by \
+         `(?one = (max ?{1}))` or `(?one = (min ?{1}))`, and write `?one`",
         star = with_star(.0)
     )]
     SeveralWritten(String, String),
@@ -1695,7 +1694,7 @@ pub enum Error {
     /// as written: `retract` takes facts alone.
     #[error(
         "`(retract {0})` says no fact: a fact is retracted by its subject, relation and value, \
-         and a definition is taken out by its entity, `(uninstall rule:…)`"
+         and a definition is taken out by its entity, `(uninstall deduce:1:…)`"
     )]
     Uninstalls(String),
     /// An uninstall of an entity no definition in force is stored under.

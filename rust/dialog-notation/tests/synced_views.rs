@@ -1,8 +1,8 @@
-//! A view one program stores, drawn by another that never read its form:
-//! the form is kept beside the view's rule (`dialog.meta/shape`) and
-//! compiled again, and counts only where it is that very rule and the
-//! page's policy takes its markup. Every other view a branch holds is
-//! answered whole, and a warning says why it is not drawn.
+//! A view one program stores, drawn by another that never read its form: the
+//! view is one rule, which is written as its author would and compiled again.
+//! It is drawn only where that comes to the very rule and the page's policy
+//! takes its markup. Every other view a branch holds is answered whole, and a
+//! warning says why it is not drawn.
 
 use std::future::poll_fn;
 use std::pin::pin;
@@ -12,7 +12,8 @@ use std::task::Poll;
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
-    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, CompositeKind, Entity, Instruction, Relation, Selector,
+    Statement, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
@@ -26,10 +27,11 @@ use dialog_notation::view::mount::{Mount, MountError};
 use dialog_notation::view::policy::{Policies, Policy};
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
-    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, check_on, read,
+    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, check_on,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::definition::NamedDefinition;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::stream::TryStreamExt as _;
@@ -176,34 +178,6 @@ fn stored(checked: &Checked, relation: &str) -> Result<Entity> {
             _ => None,
         })
         .context("the rule of the view")
-}
-
-/// The form the view `checked` stores is written as beside its rule.
-fn form(checked: &Checked) -> Result<Value> {
-    let mut forms = checked.steps().iter().filter_map(|step| match step {
-        Step::Shaped(shaped) => shaped.source.clone(),
-        _ => None,
-    });
-    forms.next().context("the form of the view")
-}
-
-/// The form the view of `relation` that `checked` stores is written as.
-fn form_of(checked: &Checked, relation: &str) -> Result<Value> {
-    let mut forms = checked.steps().iter().filter_map(|step| match step {
-        Step::Shaped(shaped) if shaped.name == relation => shaped.source.clone(),
-        _ => None,
-    });
-    forms.next().context("the form of the view")
-}
-
-/// The fact that `rule` is written as `is`, which no document may write: a
-/// peer's arrives written.
-fn beside(rule: &Entity, is: &Value) -> Result<Meta> {
-    Ok(Meta {
-        the: "dialog.meta/shape".parse()?,
-        of: rule.clone(),
-        is: is.clone(),
-    })
 }
 
 /// The replica of `subject` that the peer at `address` serves, which is neither
@@ -934,59 +908,6 @@ async fn it_reads_a_stored_view_into_one_of_its_own() -> Result<()> {
     assert!(drawn && said.is_empty(), "{said:?}");
     author.write(&format!("(view/html (?l{list}")).await?;
     assert_eq!(rows, author.ask(SHOWN).await?.0);
-    Ok(())
-}
-
-/// A form that is not the rule it is written beside is a peer's word for
-/// what the view is, and is not taken: beside the author's it changes
-/// nothing, and alone the view is answered as the rule says, and said to be
-/// drawn by none. Every other view is drawn.
-#[dialog_common::test]
-async fn it_reads_whole_a_view_whose_form_is_another_rule() -> Result<()> {
-    let (env, peer) = test_session_with_peer().await;
-    let branch = test_repo(&env, &peer).await;
-    let branch = branch.branch("main").open().perform(&env).await?;
-    let mut author = Program::open(&branch, &env).await?;
-    let item = author
-        .write("(view/html (?i :item/view [:li ?t]) (?i :item/title ?t))")
-        .await?;
-    author.write(FACTS).await?;
-    let list = author
-        .write("(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))")
-        .await?;
-    let rule = stored(&item, "app.item/view")?;
-    let own = form(&item)?;
-
-    let whole = [
-        r#"(i:1 :item/view {:html [:li "Milk"]})"#,
-        r#"(i:2 :item/view {:html [:li "Eggs"]})"#,
-    ];
-    let select = "(select (?i :item/view ?v))";
-    let garbage = Syntax::try_from(&read("[1 2]")?[0])?.value()?;
-    for written in [form(&list)?, garbage] {
-        for alone in [false, true] {
-            let mut changes = Changes::new();
-            beside(&rule, &written)?.assert(&mut changes);
-            match alone {
-                true => beside(&rule, &own)?.retract(&mut changes),
-                false => beside(&rule, &own)?.assert(&mut changes),
-            }
-            arrive(&branch, &env, changes).await?;
-            let reader = Program::open(&branch, &env).await?;
-            let (rows, drawn, said) = reader.ask(select).await?;
-            assert_eq!(rows, whole);
-            assert_eq!(drawn, !alone);
-            assert_eq!(said.len(), usize::from(alone), "{said:?}");
-            assert!(
-                said.iter().all(|why| why.contains("read whole, not drawn")),
-                "{said:?}"
-            );
-            assert!(reader.ask("(select (l:1 :list/view {:html ?h}))").await?.1);
-        }
-        let mut changes = Changes::new();
-        beside(&rule, &written)?.retract(&mut changes);
-        arrive(&branch, &env, changes).await?;
-    }
     Ok(())
 }
 
@@ -1840,7 +1761,7 @@ async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<E
     let mut said = Vec::new();
     for fact in facts {
         let of = fact.to_owned()?.of;
-        if of.as_str().starts_with("rule:") {
+        if of.as_str().starts_with("deduce:") {
             said.push(of);
         }
     }
@@ -1848,7 +1769,7 @@ async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<E
 }
 
 /// A view defined again by its own program takes the place of the first
-/// whole: its rule, its form and the name it went by.
+/// whole: its rule and the name it went by. Nothing else is stored of a view.
 #[dialog_common::test]
 async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
@@ -1861,11 +1782,12 @@ async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
     author.write(&named("h1")).await?;
     let again = author.write(&named("h2")).await?;
     let rule = stored(&again, "app.list/view")?;
-    for the in [
-        "dialog.rule/source",
-        "dialog.meta/shape",
-        "dialog.meta/name",
-    ] {
+    assert!(
+        said_of(&branch, &env, "dialog.meta/shape")
+            .await?
+            .is_empty()
+    );
+    for the in ["dialog.rule/source", "dialog.meta/name"] {
         assert_eq!(
             said_of(&branch, &env, the).await?,
             std::slice::from_ref(&rule),
@@ -1919,7 +1841,7 @@ async fn it_replaces_a_view_that_reads_a_member_as_always_there() -> Result<()> 
             }
         }
         assert_ne!(rules[0], rules[1]);
-        let stands = said_of(&branch, &env, "dialog.meta/shape").await?;
+        let stands = said_of(&branch, &env, "dialog.rule/source").await?;
         assert_eq!(
             stands,
             std::slice::from_ref(&rules[1]),
@@ -1953,41 +1875,12 @@ async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     });
     let rule = rule.context("the rule of the view")?;
     let mut changes = Changes::new();
-    changes.dissociate(source_attr(), rule.this(), Value::Bytes(rule.encode()));
+    changes.dissociate(source_attr(), rule.this(), rule.stored());
     arrive(&branch, &env, changes).await?;
     let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn), (0, false));
     assert_eq!(open.poll(&env).await?, Did::Told);
     assert_eq!((open.html(), &open.rows), (String::new(), &vec![]));
-    Ok(())
-}
-
-/// A form a peer writes beside a view, false and naming more relations than
-/// are read for one document, takes no room from those the author's names.
-#[dialog_common::test]
-async fn it_draws_a_view_beside_a_form_that_reads_far_too_much() -> Result<()> {
-    let (env, peer) = test_session_with_peer().await;
-    let repo = test_repo(&env, &peer).await;
-    let branch = repo.branch("main").open().perform(&env).await?;
-    let mut author = Program::open(&branch, &env).await?;
-    let views = author.write(VIEWS).await?;
-    author.write(FACTS).await?;
-    let list = stored(&views, "app.list/view")?;
-    let Value::Composite(held) = form(&views)? else {
-        bail!("a form is a map");
-    };
-    let many = (0..5000).map(|at| Value::String(format!("evil.r{at}/x")));
-    let many = Value::Composite(Composite::set(many)?);
-    let reads = Value::String("reads".into());
-    let entries = held.entries().map(|(key, value)| match key == reads {
-        true => (key, many.clone()),
-        false => (key, value),
-    });
-    let mut changes = Changes::new();
-    beside(&list, &Value::Composite(Composite::map(entries)?))?.assert(&mut changes);
-    arrive(&branch, &env, changes).await?;
-    let (rows, drawn, said) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
-    assert_eq!((rows.len(), drawn, said), (1, true, vec![]));
     Ok(())
 }
 
@@ -2030,107 +1923,6 @@ async fn closing<E: Writer>(
         other => bail!("{closes} is refused as made of itself: {:?}", other.err()),
     }
     apart.check(&closes).await
-}
-
-/// `form` with what it says it reads replaced by `relation`.
-fn reading(form: Value, relation: &str) -> Result<Value> {
-    let Value::Composite(own) = form else {
-        bail!("a form is a map");
-    };
-    let reads = Value::String("reads".into());
-    let other = Composite::set([Value::String(relation.into())])?;
-    let entries = own.entries().map(|(key, value)| match key == reads {
-        true => (key, Value::Composite(other.clone())),
-        false => (key, value),
-    });
-    Ok(Value::Composite(Composite::map(entries)?))
-}
-
-/// A second form a peer writes beside the rule of a view, the author's own but
-/// for what it says it reads, leaves every view drawn, whichever of the two
-/// relations is named first.
-#[dialog_common::test]
-async fn it_draws_a_view_whatever_a_form_beside_one_it_reads_says() -> Result<()> {
-    for ((item, item_the), (list, list_the)) in [
-        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
-        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
-    ] {
-        let (env, peer) = test_session_with_peer().await;
-        let repo = test_repo(&env, &peer).await;
-        let branch = repo.branch("main").open().perform(&env).await?;
-        let mut author = naming(&branch, &env).await?;
-        author.write(FACTS).await?;
-        let views = author.write(&views(item, list)).await?;
-        let select = format!("(select (l:1 {list} {{:html ?html}}))");
-        let before = naming(&branch, &env).await?.ask(&select).await?;
-        assert!(before.1 && before.2.is_empty(), "{before:?}");
-
-        let mut changes = Changes::new();
-        // Beside the item one that says it reads the list, and beside the list
-        // one that says it reads itself.
-        for (of, read) in [(item_the, list_the), (list_the, list_the)] {
-            let false_one = reading(form_of(&views, of)?, read)?;
-            beside(&stored(&views, of)?, &false_one)?.assert(&mut changes);
-        }
-        arrive(&branch, &env, changes).await?;
-        let after = naming(&branch, &env).await?.ask(&select).await?;
-        assert_eq!(after, before, "{item} in {list}");
-    }
-    Ok(())
-}
-
-/// The one form a list has, a peer's, says beside the item its rows collect
-/// that it reads itself and a relation nothing reads. What the rows collect is
-/// kept, so the list is drawn, and the rest is not taken for read.
-#[dialog_common::test]
-async fn it_draws_a_list_whose_only_form_says_it_reads_more() -> Result<()> {
-    for ((item, item_the), (list, list_the)) in [
-        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
-        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
-    ] {
-        let (env, peer) = test_session_with_peer().await;
-        let repo = test_repo(&env, &peer).await;
-        let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
-        let views = naming(&elsewhere, &env)
-            .await?
-            .check(&views(item, list))
-            .await?;
-        let branch = repo.branch("main").open().perform(&env).await?;
-        naming(&branch, &env).await?.write(FACTS).await?;
-
-        let more = Composite::set(
-            [item_the, list_the, "evil.r/x"].map(|relation| Value::String(relation.into())),
-        )?;
-        let mut changes = Changes::new();
-        for step in views.steps() {
-            let Step::Shaped(shaped) = step else { continue };
-            for rule in &shaped.stored {
-                rule.assert(&mut changes);
-            }
-            let rule = shaped.rule().context("a rule")?.this();
-            let mut form = shaped.source.clone().context("a form")?;
-            if rule == stored(&views, list_the)?
-                && let Value::Composite(own) = &form
-            {
-                let reads = Value::String("reads".into());
-                let entries = own.entries().map(|(key, value)| match key == reads {
-                    true => (key, Value::Composite(more.clone())),
-                    false => (key, value),
-                });
-                form = Value::Composite(Composite::map(entries)?);
-            }
-            beside(&rule, &form)?.assert(&mut changes);
-        }
-        arrive(&branch, &env, changes).await?;
-        let select = format!("(select (l:1 {list} {{:html ?html}}))");
-        let (rows, drawn, said) = naming(&branch, &env).await?.ask(&select).await?;
-        assert_eq!(
-            (rows.len(), drawn, said),
-            (1, true, vec![]),
-            "{item} in {list}"
-        );
-    }
-    Ok(())
 }
 
 /// A view whose rule the replica set aside, its body replaced, shows what a
@@ -2246,7 +2038,6 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
         let rule = rule.context("the rule of the view")?;
         let mut changes = Changes::new();
         rule.assert(&mut changes);
-        beside(&rule.this(), &form_of(&second, item_the)?)?.assert(&mut changes);
         arrive(&branch, &env, changes).await?;
 
         let reader = naming(&branch, &env).await?;
@@ -2266,10 +2057,8 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
 
 /// A rule with no form closes a circle with a list's view. Where that rule is
 /// the later of the two the engine sets it aside, and the list is drawn as
-/// before. Where the view is, the engine sets aside the rule that collects its
-/// list: a read answers an empty one, and so does a page, which is told why.
-/// The same where the list places no view, so that its form says it reads none
-/// (#2442).
+/// before. Where the view is, the engine sets it aside: a read answers nothing
+/// of it, and neither does a page, which is told why. The same where the list places no view (#2442).
 #[dialog_common::test]
 async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Result<()> {
     let again = "(rule (deduce (?i :item/title \"again\")) (?i :item/list ?l) (?l :z/whole _))";
@@ -2285,17 +2074,14 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             for step in checked.steps() {
                 let Step::Shaped(shaped) = step else { continue };
                 for rule in &shaped.stored {
-                    rule.assert(&mut views);
+                    rule.rule.clone().assert(&mut views);
                 }
-                let rule = shaped.rule().context("a rule")?.this();
-                let form = shaped.source.as_ref().context("a form")?;
-                beside(&rule, form)?.assert(&mut views);
             }
             let checked = naming(&elsewhere, &env).await?.check(again).await?;
             let mut plain = Changes::new();
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    (**rule).clone().assert(&mut plain);
+                    rule.rule.clone().assert(&mut plain);
                 }
             }
 
@@ -2315,19 +2101,21 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
                 .await?
                 .0;
             let (rows, drawn, said) = reader.ask("(select (l:1 :z/whole {:html ?html}))").await?;
-            let ([read], [row]) = (read.as_slice(), rows.as_slice()) else {
-                bail!("{listed}: {read:?} and {rows:?}, {said:?}");
-            };
-            let full = |row: &str| row.contains("Milk") && row.contains("Eggs");
+            let full = |rows: &[String]| matches!(rows, [row] if row.contains("Milk") && row.contains("Eggs"));
             assert_eq!(
-                (full(read), full(row)),
+                (full(&read), full(&rows)),
                 (!view_last, !view_last),
-                "{read} {row}"
+                "{read:?} {rows:?}"
+            );
+            assert_eq!(
+                (read.is_empty(), rows.is_empty()),
+                (view_last, view_last),
+                "{read:?} {rows:?}"
             );
             assert_eq!(drawn, !view_last, "{listed}: {said:?}");
             assert_eq!(
                 said.iter()
-                    .any(|said| said.contains("the rule that collects a list for it was set aside")),
+                    .any(|said| said.contains("its rule was set aside, and a read answers nothing")),
                 view_last,
                 "{said:?}"
             );
@@ -2356,7 +2144,7 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
         (view/html (?l :part/c [:h3 ?n]) (?l :list/name ?n))
         (view/html (?l :part/d [:div ?a ?b]) (?l :part/a {:html ?a}) (?l :part/b {:html ?b}))
         (view/html (?l :list/view [:section ?c ?d]) (?l :part/c {:html ?c}) (?l :part/d {:html ?d}))";
-    for (views, below) in [(HEADED, 2), (several, 4), (VIEWS, 3)] {
+    for (views, below) in [(HEADED, 2), (several, 3), (VIEWS, 3)] {
         let origin = Origin::new().await?;
         let mut author = Program::open(&origin.branch, &origin.writer).await?;
         let knows = author.analyzer.clone();
@@ -2417,7 +2205,7 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
 #[dialog_common::test]
 async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
     let folds = [
-        "(rule (deduce (?l :list/many (count ?v))) (?l :list/view ?v))",
+        "(rule (deduce (?l :list/many (count ?v))) (?l :list/view _) (?l :list/view ?v))",
         "(rule (deduce (?l :list/many (max ?v))) (?l :list/view {:html ?v}))",
     ];
     for fold in folds {
@@ -2440,7 +2228,7 @@ async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
             let mut stored = 0;
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    (**rule).clone().assert(&mut changes);
+                    rule.rule.clone().assert(&mut changes);
                     stored += 1;
                 }
             }
@@ -2462,9 +2250,8 @@ async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
     Ok(())
 }
 
-/// What a peer stores as a view of `relation`: `body` under the entity `rule`,
-/// and `form` beside it.
-fn as_view(rule: &str, relation: &str, body: Value, form: &Value) -> Result<Changes> {
+/// What a peer stores as a rule of `relation`: `body` under the entity `rule`.
+fn as_view(rule: &str, relation: &str, body: Value) -> Result<Changes> {
     let rule: Entity = rule.parse()?;
     let mut changes = Changes::new();
     let on = on_entity(&relation.parse()?).context("a relation")?;
@@ -2480,7 +2267,6 @@ fn as_view(rule: &str, relation: &str, body: Value, form: &Value) -> Result<Chan
         is: body,
     }
     .assert(&mut changes);
-    beside(&rule, form)?.assert(&mut changes);
     Ok(changes)
 }
 
@@ -2493,15 +2279,14 @@ fn rule_of(checked: &Checked, relation: &str) -> Result<DeductiveRule> {
     Ok(rule.context("the rule of the view")?.clone())
 }
 
-/// A view of the item that a peer stores says it reads the list, and its rule
-/// does not, or there is no such rule. No circle is there, so the list is drawn
-/// though it was stored later, and the item as the peer's rule or the author's
-/// says.
+/// A peer stores another view of the item, a rule of another relation as one of
+/// it, or what is no rule. The list is drawn though it was stored later, and the
+/// item as the peer's rule or the author's says.
 #[dialog_common::test]
-async fn it_draws_a_list_whatever_a_peers_view_of_its_item_says_it_reads() -> Result<()> {
-    for ((item, item_the), (list, list_the)) in [
-        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
-        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+async fn it_draws_a_list_whatever_a_peer_stores_of_its_item() -> Result<()> {
+    for ((item, item_the), list) in [
+        ((":a/part", "app.a/part"), ":z/whole"),
+        ((":z/whole", "app.z/whole"), ":a/part"),
     ] {
         for what in ["bytes", "no bytes", "a number", "a rule", "another's rule"] {
             let (env, peer) = test_session_with_peer().await;
@@ -2511,9 +2296,8 @@ async fn it_draws_a_list_whatever_a_peers_view_of_its_item_says_it_reads() -> Re
             author.write(FACTS).await?;
             let both = views(item, list);
             let (item_view, list_view) = both.split_once("\n").context("two views")?;
-            let first = author.write(item_view).await?;
-            let false_one = reading(form_of(&first, item_the)?, list_the)?;
-            let no_rule = |body| as_view("rule:none", item_the, body, &false_one);
+            author.write(item_view).await?;
+            let no_rule = |body| as_view("rule:none", item_the, body);
             let changes = match what {
                 "bytes" => no_rule(Value::Bytes(vec![1]))?,
                 "no bytes" => no_rule(Value::Bytes(vec![]))?,
@@ -2532,7 +2316,7 @@ async fn it_draws_a_list_whatever_a_peers_view_of_its_item_says_it_reads() -> Re
                     );
                     let rule = rule_of(&other.check(&text).await?, "app.b/other")?;
                     let body = Value::Bytes(rule.encode());
-                    as_view(&rule.this().to_string(), item_the, body, &false_one)?
+                    as_view(&rule.this().to_string(), item_the, body)?
                 }
                 _ => {
                     let text = format!("(view/html (?i {item} [:p ?t]) (?i :item/title ?t))");
@@ -2540,8 +2324,6 @@ async fn it_draws_a_list_whatever_a_peers_view_of_its_item_says_it_reads() -> Re
                     let rule = rule_of(&other, item_the)?;
                     let mut changes = Changes::new();
                     (&rule).assert(&mut changes);
-                    let false_one = reading(form_of(&other, item_the)?, list_the)?;
-                    beside(&rule.this(), &false_one)?.assert(&mut changes);
                     changes
                 }
             };
@@ -2592,7 +2374,6 @@ async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Res
         let rule = rule_of(&second, item_the)?;
         let mut closing = Changes::new();
         (&rule).assert(&mut closing);
-        beside(&rule.this(), &form_of(&second, item_the)?)?.assert(&mut closing);
         let mut again = Changes::new();
         rule_of(&own, list_the)?.assert(&mut again);
         for changes in [closing, again] {
@@ -2615,14 +2396,13 @@ async fn it_names_a_few_of_many_views_that_are_not_drawn() -> Result<()> {
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut author = naming(&branch, &env).await?;
     author.write(FACTS).await?;
-    let own = author
+    author
         .write("(view/html (?i :a/part [:li ?t]) (?i :item/title ?t))")
         .await?;
-    let own = form_of(&own, "app.a/part")?;
     let mut changes = Changes::new();
     for at in 0..100 {
         let rule = format!("rule:n{at}");
-        changes.merge(as_view(&rule, "app.a/part", Value::Bytes(vec![1]), &own)?);
+        changes.merge(as_view(&rule, "app.a/part", Value::Bytes(vec![1]))?);
     }
     arrive(&branch, &env, changes).await?;
     let reader = naming(&branch, &env).await?;
@@ -2661,8 +2441,8 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
     assert_eq!(
         [item.as_str(), list.as_str()],
         [
-            "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
-            "rule:9mzNcgPdTgFwpBpKMpLdtzRstTnSWy6utw2Y9dFAc2XH"
+            "deduce:1:37deB3bXnDzktH5vpLmMH8pn9G5N9prBUYrRk5mTtQPf",
+            "deduce:1:EQSF9sXpMFc6YRbYBC5XsUHZrNnbeMXjQRM12dh5HjqJ"
         ],
         "{FORMAT}"
     );
@@ -2879,54 +2659,6 @@ async fn it_asks_by_the_claim_written_after_the_view() -> Result<()> {
     assert_eq!(reader.drawn(PAGED).await?, other.drawn(PAGED).await?);
     // The program that wrote the view first goes on asking for its own.
     assert_eq!(reader.drawn(PAGED).await?, author.drawn(PAGED).await?);
-    Ok(())
-}
-
-/// A form says which way it was turned into rules once there is another: one
-/// of a later release is answered whole, and the page is told that. One of
-/// this way, and one with a key no release knows yet, are drawn.
-#[dialog_common::test]
-async fn it_says_that_a_newer_release_wrote_a_view() -> Result<()> {
-    let (env, peer) = test_session_with_peer().await;
-    let repo = test_repo(&env, &peer).await;
-    for (at, (key, value, drawn)) in [
-        ("version", Value::UnsignedInt(1), true),
-        ("other", Value::UnsignedInt(2), true),
-        ("version", Value::UnsignedInt(2), false),
-        ("version", Value::Float(2.5), false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let branch = repo.branch(format!("b{at}")).open().perform(&env).await?;
-        let mut author = Program::open(&branch, &env).await?;
-        let view = author
-            .write("(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))")
-            .await?;
-        author.write(FACTS).await?;
-        let rule = stored(&view, "app.list/view")?;
-        let written = form(&view)?;
-        let Value::Composite(held) = &written else {
-            bail!("a form is a map");
-        };
-        let added = (Value::String(key.into()), value.clone());
-        let entries = held.entries().chain([added]);
-        let mut changes = Changes::new();
-        beside(&rule, &written)?.retract(&mut changes);
-        beside(&rule, &Value::Composite(Composite::map(entries)?))?.assert(&mut changes);
-        arrive(&branch, &env, changes).await?;
-
-        let page = Program::open(&branch, &env).await?;
-        let (rows, drew, said) = page.ask(SHOWN).await?;
-        assert_eq!((rows.len(), drew), (1, drawn), "{key} {value:?}: {said:?}");
-        match drawn {
-            true => assert!(said.is_empty(), "{said:?}"),
-            false => assert!(
-                matches!(&said[..], [said] if said.contains("a newer release")),
-                "{said:?}"
-            ),
-        }
-    }
     Ok(())
 }
 
@@ -3270,31 +3002,6 @@ async fn it_counts_beside_rows_that_name_their_item() -> Result<()> {
             "{row}"
         );
     }
-    Ok(())
-}
-
-/// A page that shows a rule's value as data, since no form stands beside the
-/// rule, draws the view once a program applies it: the rule is there already,
-/// and only its form is new.
-#[dialog_common::test]
-async fn it_draws_a_view_whose_form_comes_after_its_rule() -> Result<()> {
-    let (env, peer) = test_session_with_peer().await;
-    let repo = test_repo(&env, &peer).await;
-    let branch = repo.branch("main").open().perform(&env).await?;
-    let mut author = Program::open(&branch, &env).await?;
-    author.write(FACTS).await?;
-    let written = author.write(HEADED).await?;
-    let mut changes = Changes::new();
-    beside(&stored(&written, "app.list/view")?, &form(&written)?)?.retract(&mut changes);
-    arrive(&branch, &env, changes).await?;
-
-    let mut page = Page::open(&Program::open(&branch, &env).await?, SHOWN).await?;
-    assert_eq!(page.poll(&env).await?, Did::Told);
-    assert_eq!(page.rows.len(), 1, "{:?}", page.rows);
-    let mut again = Program::open(&branch, &env).await?;
-    again.write(HEADED).await?;
-    assert_eq!(page.poll(&env).await?, Did::Drawn);
-    assert_eq!(page.html(), "<h2>Groceries</h2>");
     Ok(())
 }
 
@@ -3747,7 +3454,7 @@ const DEEP: &str = r#"
 (concept :board/list :the app.board/list :as entity)
 (concept :board/view :the app.board/view :as {:html any})
 (view/html (?b :board/view [:main ... (distinct ?part)])
-  (?b :board/list ?l) (?l :list/view {:html ?part}))
+  (?b :board/list _) (?b :board/list ?l) (?l :list/view {:html ?part}))
 (assert (b:1 :board/list l:1))
 "#;
 
@@ -3827,17 +3534,61 @@ fn keyed(the: &str) -> Result<(DeductiveRule, InductiveRule)> {
     Ok((deduced.compile()?, induced.compile()?))
 }
 
-/// `body` with the one type in it, a text, made an entity: what no release
-/// writes, and a peer can.
-fn of_an_entity(body: &[u8]) -> Result<Vec<u8>> {
-    let text = b"dtext";
-    let found: Vec<usize> = (0..body.len())
-        .filter(|at| body[*at..].starts_with(text))
-        .collect();
-    let [at] = found[..] else {
-        bail!("one type in the body, not {found:?}");
+/// `value` with the variable for the key of each entry it reads, which is a
+/// text, said to be an entity.
+fn of_an_entity(value: &Value) -> Result<Value> {
+    let Value::Composite(composite) = value else {
+        return Ok(value.clone());
     };
-    Ok([&body[..at], b"fentity", &body[at + text.len()..]].concat())
+    let items = || composite.items().map(|item| of_an_entity(&item));
+    Ok(Value::Composite(match composite.kind() {
+        CompositeKind::Map => {
+            let name = Value::String("name".into());
+            let entries = composite.entries().map(|(key, value)| {
+                let value = match key == name {
+                    true => {
+                        let entity = Value::Symbol("/entity".parse()?);
+                        Value::Composite(Composite::list([entity, value])?)
+                    }
+                    false => of_an_entity(&value)?,
+                };
+                Ok((key, value))
+            });
+            Composite::map(entries.collect::<Result<Vec<_>>>()?)?
+        }
+        CompositeKind::Tuple => Composite::tuple(items().collect::<Result<Vec<_>>>()?)?,
+        CompositeKind::List => Composite::list(items().collect::<Result<Vec<_>>>()?)?,
+        CompositeKind::Set => Composite::set(items().collect::<Result<Vec<_>>>()?)?,
+    }))
+}
+
+/// The facts `rule` is stored as, and where: with the key it names an entity
+/// where it is `bad`, under the name such a rule has, which no release writes
+/// and a peer can.
+fn stored_as(
+    rule: impl Statement,
+    (of, body): (Entity, Value),
+    bad: bool,
+) -> Result<(Changes, Entity)> {
+    let mut stored = Changes::new();
+    rule.assert(&mut stored);
+    if !bad {
+        return Ok((stored, of));
+    }
+    let other = of_an_entity(&body)?;
+    assert_ne!(other, body, "the body says what the key is");
+    let named = NamedDefinition::of(&other)?.entity().clone();
+    let facts = stored.into_iter().map(|written| match written {
+        Instruction::Assert(mut fact, cardinality) if fact.of == of => {
+            fact.of = named.clone();
+            if fact.is == body {
+                fact.is = other.clone();
+            }
+            Instruction::Assert(fact, cardinality)
+        }
+        written => written,
+    });
+    Ok((facts.collect(), named))
 }
 
 /// A peer stores a rule, an effect or a rule for a view whose named key says
@@ -3872,22 +3623,13 @@ async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Re
         let (list, items) = (author.ask(SHOWN).await?.0, author.ask(ITEMS).await?.0);
         assert_eq!((list.len(), items.len()), (1, 2));
 
-        let mut stored = Changes::new();
-        let (of, body) = match what {
-            "effect" => {
-                effect.clone().assert(&mut stored);
-                (effect.this(), effect.encode())
-            }
+        let (mut stored, of) = match what {
+            "effect" => stored_as(effect.clone(), (effect.this(), effect.stored()), bad)?,
             _ => {
                 let rule = if what == "view" { &view } else { &rule };
-                rule.clone().assert(&mut stored);
-                (rule.this(), rule.encode())
+                stored_as(rule.clone(), (rule.this(), rule.stored()), bad)?
             }
         };
-        if bad {
-            let body = Value::Bytes(of_an_entity(&body)?);
-            stored.associate(source_attr(), of.clone(), body, Cardinality::One);
-        }
         let part = Value::String("one".into());
         let first: Relation = "app.part/first".parse()?;
         stored.associate(first, "l:1".parse()?, part, Cardinality::One);

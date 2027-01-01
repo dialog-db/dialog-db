@@ -26,7 +26,7 @@ fn compiled(word: &str) -> DeductiveRule {
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{text}: {:?}", checked.diagnostics()))
@@ -47,6 +47,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             of: term("p", None),
             is,
             deduced: None,
+            among: Vec::new(),
         }))
     };
     let kind = Kind::Type(TypeWord::new(kind).expect("a word"));
@@ -69,6 +70,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             the: the("xyz.c/out"),
             of: term("p", None),
             is: Written::Each(Shape::Term(term("w", None))),
+            among: Vec::new(),
         }],
         names: Names::new(),
     });
@@ -105,7 +107,7 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
         let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         });
         let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
@@ -163,7 +165,7 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
             &format!("{claims} (deduce {{:when #{{{body}}} :assert #{{{head}}}}})"),
         );
         let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         });
         let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
@@ -194,18 +196,18 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
          (concept :c/out8 :the xyz.c/out8 :as integer8) (concept :c/outn :the xyz.c/outn :as natural)";
     let mut moved = Vec::new();
     for body in [
+        "(rule (deduce (?p :c/r {:k ?n :m (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in :session)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in ?l)) (?p :c/n ?n :in ?l))",
         "(rule (deduce (?p :c/outn (max ?n) :in :session)) (?p :c/n ?n))",
-        "(rule (deduce (?p :c/outn (count ?n) :in ?l)) (?p :c/n ?n :in ?l))",
+        "(rule (deduce (?p :c/outn (count ?n) :in ?l)) (?p :c/n _ :in ?l) (?p :c/n ?n :in ?l))",
         "(rule (deduce (?p :c/out ?t)) (?p :c/n 3) (?p :c/t ?t))",
         "(rule (deduce (?p :c/out 1)) (?p :c/t _))",
         "(rule (deduce (?p :c/out -4)) (?p :c/t _))",
         "(rule (deduce (?p :c/outs* 1.5)) (?p :c/out _))",
         "(rule (deduce (?p :c/out {:n ?n :t (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out {:n ?n :in {:t (option ?t)}})) (?p :c/n ?n) (?p :c/t (option ?t)))",
-        "(rule (deduce (?p :c/r {:k ?n :m (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n) (unless (?p :c/t _)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
         "(rule (deduce (?p :c/out ?k)) (?p :c/r {:k ?k}))",
@@ -219,7 +221,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/outs* ?n)) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out8 ?n)) (?p :c/n8 ?n) (?p :c/i8 ?n))",
         "(rule (deduce (?p :c/out8 ?n)) (?p :c/i8 ?n) (?p :c/n8 ?n))",
-        "(rule (deduce (?p :c/out (count ?n))) (?p :c/many* ?n))",
+        "(rule (deduce (?p :c/out (count ?n))) (?p :c/many* _) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (min ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/t ?t))",
@@ -227,25 +229,32 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/outn (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/case (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/out ?t))",
         "(rule (deduce (?p :c/outr (max ?r))) (?p :c/outs* ?r))",
-        "(rule (deduce (?p :c/outn (count ?n))) (?p :c/many* ?n))",
+        "(rule (deduce (?p :c/outn (count ?n))) (?p :c/many* _) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out [?n ?t])) (?p :c/n ?n) (?p :c/t ?t))",
         "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ({:of ?n :by 2} math-quotient ?s))",
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
         let Some(rule) = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         }) else {
             moved.push(format!("{body}\n  {:?}", checked.diagnostics()));
             continue;
         };
-        let written = Definition::try_from(&rule).expect("a definition");
-        let value = written.canonical().expect("a value");
+        // One that gathers is what it is stored as: the engine runs it in steps.
+        let defined = |rule: &DeductiveRule| match rule.steps() {
+            [] => Definition::try_from(rule).expect("a definition"),
+            _ => {
+                let named = rule.named_definition().expect("a definition");
+                named.definition().clone()
+            }
+        };
+        let value = defined(&rule).canonical().expect("a value");
         let canonical = Definition::read(&value).expect("a definition");
         match canonical.lower() {
             Ok(Lowered::Deduce(lowered)) => {
-                let again = Definition::try_from(lowered.as_ref()).expect("a definition");
+                let again = defined(&lowered);
                 let same = again.canonical().expect("a value") == value;
                 if lowered.this() != rule.this() || !same {
                     moved.push(format!("{body}\n  {canonical:?}"));

@@ -1932,7 +1932,7 @@ pub fn is_engine_written(the: &str) -> bool {
 const DECLARED: [&str; 3] = ["dialog.layer/type", "dialog.command/status", APPROVED_WITH];
 
 /// The attribute a member approves two rules about syntax together by,
-/// `rule:A dialog.syntax/approved-with rule:B`: both may expand one form
+/// `deduce:A dialog.syntax/approved-with deduce:B`: both may expand one form
 /// and nobody needs to be warned of it. A member writes it, and no rule
 /// does ([`is_withheld_from_rules`]).
 pub const APPROVED_WITH: &str = "dialog.syntax/approved-with";

@@ -95,6 +95,9 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
 /// its templates write ([`misnamed`]).
 pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     let relations = claimed_by(claims);
+    if let Some(error) = phase::fold::misspelled(rule) {
+        return Err(error);
+    }
     match misnamed(rule, &relations) {
         Some(error) => Err(error),
         None => stored_by(rule, claims, &relations),
@@ -228,7 +231,7 @@ pub(super) fn stored_by(
     claims: &[Syntax],
     relations: &Relations,
 ) -> Result<SyntaxRule, Error> {
-    let rule = &one_spelling(rule)?;
+    let rule = &one_spelling(&phase::fold::as_stored(rule)?)?;
     let read = lower::read(rule, &phase::Words::new())?;
     let read = by_author(read, relations);
     let stored = defined(&read, &attributes(claims)).map_err(|error| match error {
@@ -758,13 +761,10 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
     let Definition::Deduce(rule) = rule else {
         return BTreeSet::new();
     };
-    let read = rule.when.iter().filter_map(|member| match member {
-        Member::Holds(Premise::Fact(fact)) | Member::Unless(Premise::Fact(fact)) => {
-            Some((&fact.the, fact.pick))
-        }
-        Member::Holds(Premise::Gathered(read)) | Member::Unless(Premise::Gathered(read)) => {
-            Some((&read.the, read.pick))
-        }
+    let read = rule.when.iter().flat_map(Member::premises);
+    let read = read.filter_map(|premise| match premise {
+        Premise::Fact(fact) => Some((&fact.the, fact.pick)),
+        Premise::Gathered(read) => Some((&read.the, read.pick)),
         _ => None,
     });
     let concluded = rule.assert.iter().map(|write| (&write.the, write.pick));

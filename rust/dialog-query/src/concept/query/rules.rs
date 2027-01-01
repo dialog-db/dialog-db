@@ -19,7 +19,7 @@ use crate::DeductiveRule;
 use crate::Entity;
 use crate::attribute::layer::HeadLayer;
 use crate::attribute::{LayersRead, The};
-use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::CorpusRelation;
 use crate::environment::Environment;
 use crate::parameters::Parameters;
@@ -27,6 +27,7 @@ use crate::planner::Header;
 use crate::planner::{Conjunction, Disjunction, Plan};
 use crate::recall::Recall;
 use crate::rule::deductive::Origin;
+use crate::rule::deductive::together::{Source, SourceKey, Sources};
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use crate::unmade::Maker;
@@ -500,9 +501,79 @@ impl ConceptRules {
         }
     }
 
+    /// This bundle with each rule reading together the facts of one entity that
+    /// one source gives
+    /// ([`reading_together`](DeductiveRule::reading_together)), where `source`
+    /// gives the source of a fact, if there is one alone. For a concept on no cycle:
+    /// the rules of a cycle are followed by the relation each premise reads.
+    pub fn reading_together(
+        mut self,
+        source: &dyn Fn(&ConceptFieldDescriptor) -> Option<Source>,
+    ) -> Self {
+        let read = |rule: &DeductiveRule| {
+            let mut sources: Sources = rule
+                .beside()
+                .into_iter()
+                .map(|field| source(field).map(|source| source.key()))
+                .collect();
+            if sources.iter().flatten().count() < 2 {
+                return None;
+            }
+            // Two rules may have one head, and what is made of each names the
+            // rule it is a head of.
+            let head_of = rule.origin().map(|origin| origin.rule.this());
+            sources.push(head_of.map(SourceKey::Rule));
+            sources.push(Some(SourceKey::Rule(rule.this())));
+            (self.plan_cache).get_or_read_together(rule, sources, || rule.reading_together(source))
+        };
+        let exact = self.exact.as_ref().and_then(|exact| {
+            Some(Exact {
+                rule: read(&exact.rule)?,
+                attributes: exact.attributes.clone(),
+                source: exact.source.clone(),
+            })
+        });
+        let rules: Vec<Option<DeductiveRule>> = self.installed.iter().map(read).collect();
+        if let Some(exact) = exact {
+            self.exact = Some(Arc::new(exact));
+        }
+        if rules.iter().all(Option::is_none) {
+            return self;
+        }
+        for (at, rule) in rules.into_iter().enumerate() {
+            let Some(rule) = rule else { continue };
+            let before = self.installed[at].clone();
+            // What is reported of it names the rule that is held.
+            if rule.this() != before.this() {
+                let held = Self::held_at(&mut self.held, at);
+                if held.is_empty() {
+                    held.push(before);
+                }
+            }
+            Arc::make_mut(&mut self.installed)[at] = rule;
+        }
+        self.forget();
+        self
+    }
+
+    /// Whether the concept is one relation read through the keyed collection
+    /// it is an entry of, which rules conclude entries of.
+    pub fn reads_an_entry(&self) -> bool {
+        self.selecting && self.implicit.conclusion().attribute_field().is_some()
+    }
+
+    /// Whether a rule derives what the concept reads.
+    pub(crate) fn derive(&self) -> bool {
+        !self.installed().is_empty()
+            || self.reads_an_entry()
+            || self.recursion().is_some()
+            || self.reducing().next().is_some()
+            || self.exact().is_some()
+    }
+
     /// Drop what was made of the installed rules, which changed: the
-    /// plans and the index by guard. Each is replaced, not emptied, so a clone holding the rules as
-    /// they were keeps what was made of those.
+    /// plans and the index by guard. Each is replaced, not emptied, so a clone
+    /// holding the rules as they were keeps what was made of those.
     fn forget(&mut self) {
         self.plans = Plans::default();
         self.guards = Arc::default();

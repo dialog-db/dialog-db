@@ -1,7 +1,7 @@
 /// Base EAV scan query (Cardinality::Many).
 pub mod all;
 /// Reading on while a question about the read is on its way.
-mod beside;
+pub(crate) mod beside;
 /// Type-erased attribute query dispatching between cardinality variants.
 pub mod dynamic;
 /// What a scan asks for ahead: its range, or the ends of it.

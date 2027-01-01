@@ -252,7 +252,7 @@ async fn assert_read<S: PeerSpace>(
 async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = concept_rule()?;
     assert_eq!(
-        rule.this().to_string(),
+        rule.earlier_identity().to_string(),
         IDENTITY,
         "the identity an earlier release stored it under"
     );

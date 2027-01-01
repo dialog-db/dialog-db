@@ -408,8 +408,7 @@ impl Sorted {
             }
         }
         for (anew, changes) in moved {
-            let called = anew.called.into_iter();
-            (self.concepts).extend(called.map(|earlier| (earlier, anew.concept.clone())));
+            self.concepts.extend(anew.called);
             self.put(changes, found);
         }
         if let Some(installed) = installed {

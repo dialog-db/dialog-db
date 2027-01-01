@@ -229,7 +229,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?m))
          (rule (deduce (?f :syntax-expansion* `(app/members #{... ?all})))
            (?f :syntax-form `(app/set ?any))
-           (?f :t/member* (distinct ?all)))",
+           (?f :t/member* ?each) (?all = (distinct ?each)))",
         &["(app/set #{1 2 3})", "(app/set #{})"],
     ),
     (
@@ -240,7 +240,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?m))
          (rule (deduce (?f :syntax-expansion* `(app/list ... ?all)))
            (?f :syntax-form `(app/set ?any))
-           (?f :t/member* (distinct ?all)))",
+           (?f :t/member* ?each) (?all = (distinct ?each)))",
         &["(app/set #{1 2 3})"],
     ),
     (
@@ -414,7 +414,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?effect = `(assert ?fact)))
          (rule (deduce (?f :syntax-expansion* `(app/asserted #{... ?all})))
            (?f :syntax-form `(app/part ?any))
-           (?f :t/asserted* (distinct ?all)))",
+           (?f :t/asserted* ?each) (?all = (distinct ?each)))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
             "(app/part #{(retract 2)})",
@@ -587,7 +587,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?b))
          (rule (deduce (?f :syntax-expansion* `(app/list ... ?all)))
            (?f :syntax-form `(app/pairs ?any))
-           (?f :t/pair* (distinct ?all)))",
+           (?f :t/pair* ?each) (?all = (distinct ?each)))",
         &["(app/pairs #{1 2})"],
     ),
     (
@@ -598,7 +598,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?m))
          (rule (deduce (?f :syntax-expansion* `(app/both #{:more ... ?all} [:first ... ?all])))
            (?f :syntax-form `(app/set ?any))
-           (?f :t/member* (distinct ?all)))",
+           (?f :t/member* ?each) (?all = (distinct ?each)))",
         &["(app/set #{1 (two) 3})", "(app/set #{})"],
     ),
     // Keys a form may leave out, more than a rule for each choice of them
@@ -757,7 +757,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(concept :t/key :the app.t/key :as any)
          (rule (deduce (?f :t/key* [?key ?value])) (?f :syntax-form `(app/every 1 {?key ?value ... _})))
          (rule (deduce (?f :syntax-expansion* `(app/list ... ?all)))
-           (?f :syntax-form `(app/every ... _)) (?f :t/key* (distinct ?all)))",
+           (?f :syntax-form `(app/every ... _)) (?f :t/key* ?each) (?all = (distinct ?each)))",
         &["(app/every 1 {:a 1 :b 2})", "(app/every 1 {:a 1})"],
     ),
     (
@@ -867,7 +867,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?x))
          (rule (deduce (?f :t/count ?n))
            (?f :syntax-form `(app/bag ?any))
-           (?f :t/item* (count ?n)))
+           (?f :t/item* ?each) (?n = (count ?each)))
          (rule (deduce (?f :syntax-expansion* `(app/empty)))
            (?f :syntax-form `(app/bag ?any))
            (unless (?f :t/count ?n)))",
@@ -882,7 +882,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?x))
          (rule (deduce (?f :t/count ?n))
            (?f :syntax-form `(app/bag ?any))
-           (?f :t/item* (count ?n)))
+           (?f :t/item* ?each) (?n = (count ?each)))
          (rule (deduce (?f :syntax-expansion* `(app/counted ?n)))
            (?f :syntax-form `(app/bag ?any))
            (?f :t/count ?n))",
@@ -959,9 +959,9 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?members collection-member ?m))
          (rule (deduce (?f :syntax-expansion* `(app/members #{... ?all}))) @name :app/gather
            (?f :syntax-form `(app/set ?any))
-           (?f :t/member* (distinct ?all)))
+           (?f :t/member* ?each) (?all = (distinct ?each)))
          (rule (deduce (?form :syntax-expansion* `(app/members #{... ?every})))
-           (?form :t/member* (distinct ?every))
+           (?form :t/member* ?each) (?every = (distinct ?each))
            (?form :syntax-form `(app/set ?whole)))
          (rule (deduce (?form :t/member* ?one))
            (?form :syntax-form `(app/set #{... ?every}))

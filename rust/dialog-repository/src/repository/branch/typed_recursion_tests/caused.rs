@@ -148,7 +148,8 @@ async fn reading_scenario<S: PeerSpace>(
 
 /// Over a peer's cycle typing `x/v` as an integer and as text, a commit
 /// adding one more rule of either type is accepted, whichever rule has
-/// the least identity: the cycle has both types without it. One adding a
+/// the least identity, where the rule that closed the cycle is the one left
+/// out: the cycle has both types without it. One adding a
 /// third type is refused, and names the rule adding it, where the rules
 /// that answer are a cycle, and accepted where the rule that closed it is
 /// the one left out.
@@ -176,9 +177,12 @@ async fn widening_scenario<S: PeerSpace>(
                 })
                 .ok_or_else(|| anyhow::anyhow!("no rule of {as_} with least {least}"))??;
             let name = format!("{}-{least}", as_.replace(':', ""));
-            let (branch, committed) =
-                committed_over(&repo, operator, &name, &base, &[], &[&more]).await?;
-            committed?;
+            // The rule that closes the cycle came last, so it is the one
+            // set aside, whatever the rules are named.
+            let branch = seeded(&repo, operator, &name).await?;
+            plant(&branch, operator, &[&i1, &i2, &t]).await?;
+            plant(&branch, operator, &[&r]).await?;
+            install(&branch, operator, &[&more]).await?;
             let every = [&i1, &i2, &r, &t, &more];
             quarantined(&repo, operator, &name, &branch, &every).await?;
         }
@@ -598,7 +602,8 @@ async fn order_free<S: PeerSpace>(
 /// rule beside it; for a text cycle through a negation with an integer
 /// rule beside it, which the negation alone has refused; and for a program
 /// with both, a cycle typed twice sharing a rule with a cycle through a
-/// negation.
+/// negation. That program without its rule of text is accepted: the cycle
+/// reads `x/v` as text and concludes it an integer alone.
 async fn ordering_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -634,8 +639,14 @@ async fn ordering_scenario<S: PeerSpace>(
     let closing = negating("y/w", "text:", "x/v", "y/u")?;
     let from_w = copy(order, "y/u", Some("text:"), "y/w", Some("text:"))?;
     assert_eq!(
-        order_free(&repo, operator, "both", &[&closing, &from_w, &i2]).await?,
-        vec![vec![0, 1], vec![0, 1, 2], vec![0, 2]]
+        order_free(&repo, operator, "both", &[&closing, &from_w, &i2, &t]).await?,
+        vec![
+            vec![0, 1],
+            vec![0, 1, 2],
+            vec![0, 1, 2, 3],
+            vec![0, 1, 3],
+            vec![0, 2, 3]
+        ]
     );
     Ok(())
 }
@@ -644,7 +655,8 @@ async fn ordering_scenario<S: PeerSpace>(
 /// the cycle: the first, in the order of their identities, that the rules
 /// before it do not land with. Of rules that are all needed for it, that
 /// is the greatest; of those each enough alone, the least; and one that
-/// is not needed, as I1 is not beside I2, is never named.
+/// is not needed, as I1 is not beside I2, or R2, which concludes no `x/v`,
+/// is never named.
 async fn naming_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -652,6 +664,7 @@ async fn naming_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, t, r2 } = Program::new(order)?;
+    let more = copy(order, "x/v", Some("text:"), "x/m", Some("text:"))?;
     let least = |rules: &[&DeductiveRule]| rules.iter().map(|rule| rule.this()).min();
     let greatest = |rules: &[&DeductiveRule]| rules.iter().map(|rule| rule.this()).max();
     for (name, base, rules, named) in [
@@ -664,8 +677,8 @@ async fn naming_scenario<S: PeerSpace>(
         (
             "texts",
             vec![&i1, &i2, &r],
-            vec![&t, &r2],
-            least(&[&t, &r2]),
+            vec![&t, &more, &r2],
+            least(&[&t, &more]),
         ),
         (
             "program",
@@ -749,13 +762,11 @@ pub(super) fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<Deducti
 }
 
 /// A cycle through an entry of a keyed collection, its head naming the
-/// entry or binding the key: typed twice, by another head or by its own
-/// read, it is refused in every order and as one commit, and from a peer
+/// entry or binding the key: typed twice by another head, it is refused in
+/// every order and as one commit, and from a peer
 /// a rule of it is set aside, the same one in every order of arrival, and
-/// stops no commit. A read of the relation `k.d/c` runs none of the
-/// collection's rules, so rules reading an entry so close no cycle: they
-/// are accepted in every order, and nothing is set aside. That the read
-/// runs none of them is a fault (#1082); once it does, they close one.
+/// stops no commit. So it is whether the cycle's rule reads the entry of the
+/// collection or the relation `k.d/c`, which runs the collection's rules too.
 async fn keyed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -771,26 +782,9 @@ async fn keyed_scenario<S: PeerSpace>(
             let integers = entry_from(order, key, "integer:", "y/w")?;
             let texts = entry_from(order, key, "text:", "x/s")?;
             let reads = from_entry(order, "integer:", keyed)?;
-            let reads_text = from_entry(order, "text:", keyed)?;
-            if !keyed {
-                let rules = [&integers, &reads, &texts, &reads_text];
-                let name = format!("{head}-apart");
-                assert_eq!(
-                    order_free(&repo, operator, &name, &rules).await?,
-                    Vec::<Vec<usize>>::new()
-                );
-                let branch = seeded(&repo, operator, &name).await?;
-                install(&branch, operator, &rules).await?;
-                read(&branch, operator, "y/w", None).await?;
-                assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
-                continue;
-            }
-            let cases = [
-                ("head", vec![&integers, &reads, &texts]),
-                ("read", vec![&integers, &reads_text]),
-            ];
+            let cases = [("head", vec![&integers, &reads, &texts])];
             for (what, rules) in cases {
-                let name = format!("{head}-{what}");
+                let name = format!("{head}-{what}-{keyed}");
                 let every: Vec<usize> = (0..rules.len()).collect();
                 let mut orders = orders(&every);
                 for positions in &orders {

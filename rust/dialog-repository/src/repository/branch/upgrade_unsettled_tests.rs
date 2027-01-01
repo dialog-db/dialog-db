@@ -182,7 +182,7 @@ async fn branch_of<S: PeerSpace>(
     let source = source_attr().to_string();
     let bodies: Vec<_> = stored
         .iter()
-        .map(|(of, rule)| (source.as_str(), *of, Value::Bytes(rule.encode())))
+        .map(|(of, rule)| (source.as_str(), *of, rule.stored()))
         .collect();
     arrived(&branch, session, &bodies).await?;
     let zero = Value::UnsignedInt(0);

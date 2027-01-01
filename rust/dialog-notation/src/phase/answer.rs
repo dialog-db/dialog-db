@@ -28,9 +28,12 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
+use crate::view::shape::ShapeError;
+use crate::view::shape::branches::{Branches, Names, Premises, rooting};
 use crate::written::Segment;
 
 use super::claim::Relations;
+use super::fold::{Named, names, names_a_gather, shows_in};
 use super::{Refusal, apply, apply_parts, fact_parts, is_fact, keyword, option, set, wrapped};
 
 /// The words a head gathers by.
@@ -307,16 +310,11 @@ fn gathers_by(part: &Syntax) -> Option<&'static str> {
     GATHERS.into_iter().find(|known| held && *known == word)
 }
 
-/// Into `found`, the variables each gather inside `tree` is over.
-fn within(tree: &Syntax, found: &mut Vec<String>) {
-    match gathers_by(tree) {
-        Some(_) => tree.variables(found),
-        None => parts(tree).into_iter().for_each(|part| within(part, found)),
-    }
-}
-
 /// The word a spread of rows is gathered under.
 const SPREAD: &str = "spread";
+
+/// The word of what a list is of, where that is a combination of values.
+const GROUP: &str = "group";
 
 /// `head` with the variable each gather's value is held in in its place
 /// ([`holds`]), and the gathers, each once.
@@ -393,8 +391,11 @@ pub(crate) struct Lifted {
 impl Lifted {
     /// The short name of a relation of the select's own, claimed: what the
     /// gather `at` of the head is worked out in.
+    /// What a combination is says one thing of it, and any other relation is of
+    /// each value it has.
     fn claimed(&mut self, word: &str, at: usize, domain: &str, short: &str) -> String {
-        let relation = format!("{short}/{word}-{at}*");
+        let star = if word == GROUP { "" } else { "*" };
+        let relation = format!("{short}/{word}-{at}{star}");
         self.claims.push(apply(
             "concept",
             vec![
@@ -414,28 +415,27 @@ fn made(tag: &str) -> Syntax {
     Syntax::Variable(crate::syntax::tagged("", tag))
 }
 
-/// The variable of the entity that stands for one combination of the values
-/// of `names`, tagged `tag`, and into `stands` the premises that say it. A
-/// value that may be missing is told apart by one that stands for it.
-fn stands_for(
-    tag: &str,
-    names: &[String],
-    missing: &BTreeSet<String>,
-    stands: &mut Vec<Syntax>,
-) -> Syntax {
-    let mut parts = Vec::new();
+/// The variable of the entity that stands for one combination of the values of
+/// `names`, what it is made of, and the premises that say so, the last that it
+/// is made of those. A value that may be missing is told apart by one that
+/// stands for it.
+fn stands_for(names: &[String], missing: &BTreeSet<String>) -> (Syntax, Vec<Syntax>, Vec<Syntax>) {
+    let (mut parts, mut stands) = (Vec::new(), Vec::new());
     for (at, name) in names.iter().enumerate() {
         let mut part = Syntax::Variable(name.clone());
         if missing.contains(name) {
-            let known = made(&format!("{tag}-known-{at}"));
+            let known = made(&format!("gathered-known-{at}"));
             stands.push(coalesced(part, own("none"), known.clone()));
             part = known;
         }
-        parts.push((keyword(&at.to_string()), part));
+        parts.push(part);
     }
-    let of = made(tag);
-    stands.push(apply_parts(Syntax::Map(parts), "entity-from", of.clone()));
-    of
+    let of = made("gathered");
+    let made_of = parts.iter().enumerate();
+    let made_of = made_of.map(|(at, part)| (keyword(&at.to_string()), part.clone()));
+    let made_of = Syntax::Map(made_of.collect());
+    stands.push(apply_parts(made_of, "entity-from", of.clone()));
+    (of, parts, stands)
 }
 
 /// The value of `name` as a row holds it, marked where it may be missing.
@@ -445,6 +445,92 @@ fn marked(name: &str, missing: &BTreeSet<String>) -> Syntax {
         true => apply("option", vec![variable]),
         false => variable,
     }
+}
+
+/// The select `tree` with each gather a premise names and no other one reads,
+/// `(?n = (count ?tag))`, said in the head in the place of its name; `None`
+/// where there is none. The two spellings are one select, as they are one rule.
+pub(crate) fn saying(tree: &Syntax) -> Option<Syntax> {
+    let (head, premises) = head(tree)?;
+    let found = premises.iter().enumerate();
+    let found = found.filter_map(|(at, premise)| Some((at, names_a_gather(premise)?)));
+    let found: Vec<(usize, Named)> = found.collect();
+    let alone = |(at, one): &&(usize, Named)| {
+        let mut others = premises.iter().enumerate().filter(|(other, _)| other != at);
+        named(head).contains(&one.name)
+            && shows_in(head, &one.name)
+            && !others.any(|(_, premise)| names(premise).contains(&one.name))
+    };
+    let shown: Vec<&(usize, Named)> = found.iter().filter(alone).collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let gathers = shown.iter().map(|(_, one)| {
+        let gather = apply(one.word, vec![Syntax::Variable(one.of.clone())]);
+        (one.name.clone(), gather)
+    });
+    let head = crate::pattern::replaced(head, &gathers.collect());
+    let left = premises.iter().enumerate();
+    let left = left.filter(|(at, _)| !shown.iter().any(|(other, _)| other == at));
+    let left = left.map(|(_, premise)| premise.clone());
+    Some(apply("select", std::iter::once(head).chain(left).collect()))
+}
+
+/// Of `premises`, those that have to hold for an answer of the values of
+/// `groups` to be there, and those each of `gathers` is made of. Which are
+/// which is a rule's to say ([`Branches`]), and as in a rule something that has
+/// to hold says which values of `groups` there are.
+fn parted(
+    groups: &[String],
+    gathers: &[(&'static str, Syntax)],
+    premises: &[Syntax],
+) -> Result<(Premises, Vec<Premises>), Error> {
+    let read: Vec<Vec<String>> = premises.iter().map(names).collect();
+    let binds: Vec<bool> = premises.iter().map(super::fold::binds).collect();
+    let root: Names = groups.iter().cloned().collect();
+    let shows = |(_, part): &(&'static str, Syntax)| -> Names {
+        let held = names(part).into_iter();
+        held.filter(|name| !root.contains(name)).collect()
+    };
+    let shows: Vec<Names> = gathers.iter().map(shows).collect();
+    let all: Premises = (0..premises.len()).collect();
+    let branches = Branches {
+        read: &read,
+        binds: &binds,
+    };
+    let (moved, mut led) = branches.apart(&all, &all, &Premises::new(), &root, &shows, &shows);
+    let mut there: Premises = all.difference(&moved).copied().collect();
+    let finds = |there: &Premises, name: &String| {
+        there
+            .iter()
+            .any(|at| binds[*at] && read[*at].contains(name))
+    };
+    // What has a greatest is there.
+    if !groups.iter().all(|name| finds(&there, name)) {
+        for ((word, _), led) in gathers.iter().zip(&led) {
+            if matches!(*word, "max" | "min") {
+                there.extend(led);
+            }
+        }
+    }
+    if let Some(free) = groups.iter().find(|name| !finds(&there, name))
+        && let Some(reads) = all
+            .iter()
+            .find(|at| binds[**at] && read[**at].contains(free))
+    {
+        return Err(ShapeError::Unrooted {
+            free: free.clone(),
+            line: rooting(&premises[*reads], free).to_string(),
+        }
+        .into());
+    }
+    // What the head says beside its gather too is there, and is its own.
+    for (shows, led) in shows.iter().zip(&mut led) {
+        if shows.is_empty() {
+            led.extend(&there);
+        }
+    }
+    Ok((there, led))
 }
 
 /// The select `tree` with each gather of its head worked out by a rule of its
@@ -462,9 +548,9 @@ fn marked(name: &str, missing: &BTreeSet<String>) -> Syntax {
 ///   premise… ({:0 ?item} entity-from ?of) (?of :count-0* ?gathered))
 /// ```
 ///
-/// A combination stands only where the premises hold, so a gather over no
-/// match gives no answer. One whose variable is read by `(option ?tag)` holds
-/// where there is none, and gives `0`, `#{}` or no rows.
+/// What leads only to the thing gathered may find nothing, as in a rule
+/// ([`Branches`]), and the gather is `0`, `#{}` or `[]` there. There is no
+/// greatest of nothing, and no answer there.
 pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Lifted>, Refusal> {
     let Some((head, premises)) = head(tree) else {
         return Ok(None);
@@ -479,17 +565,22 @@ pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Li
     groups.retain(|name| !crate::syntax::unwritten(name));
     // The entity that stands for one combination, and the premises that say
     // it. A value that may be missing is told apart by one that stands for it.
-    let mut stands = Vec::new();
-    let subject = match groups.is_empty() {
-        true => own("answer"),
-        false => stands_for("gathered", &groups, &missing, &mut stands),
+    let (subject, parts, stands) = match groups.is_empty() {
+        true => (own("answer"), Vec::new(), Vec::new()),
+        false => stands_for(&groups, &missing),
     };
     let mut lifted = Lifted {
         tree: Syntax::Blank,
         claims: Vec::new(),
         rules: Vec::new(),
     };
-    let mut reads = premises.to_vec();
+    let (there, led) = parted(&groups, &gathers, premises).map_err(|error| {
+        let refusal: Refusal = (vec![Segment::Item(0)], error);
+        refusal
+    })?;
+    let those =
+        |held: &Premises| -> Vec<Syntax> { held.iter().map(|at| premises[*at].clone()).collect() };
+    let mut reads = those(&there);
     reads.extend(stands.iter().cloned());
     for (at, (word, part)) in gathers.iter().enumerate() {
         let over = part.operand().and_then(|operand| operand.items.first());
@@ -508,58 +599,31 @@ pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Li
             _ if *word == SPREAD => Syntax::Tuple(vec![part.clone()]),
             _ => part.clone(),
         };
-        let mut body = premises.to_vec();
+        let mut body = those(&there.union(&led[at]).copied().collect());
         if let Some(over) = optional {
             body = body.iter().map(|premise| present(premise, over)).collect();
         }
         body.extend(stands.iter().cloned());
         if *word == SPREAD && !groups.is_empty() {
-            // The levels a spread is kept by are of an entity its rule reads,
-            // so the rows of each combination are facts of it first.
-            let rows = lifted.claimed("rows", at, domain, short);
-            let group = lifted.claimed("group", at, domain, short);
-            let there = Syntax::Constant(Value::Boolean(true));
-            let there = fact(&subject, &group, there);
-            lifted.rules.push(deduce(body.clone(), there.clone()));
-            // Each row is a thing of its own, so two that show the same are
-            // two in the list.
-            let bound = premises.iter().filter(|it| it.applies() != Some("unless"));
-            let mut bound: Vec<String> = bound.flat_map(named).collect();
-            let mut seen = BTreeSet::new();
-            bound.retain(|name| seen.insert(name.clone()));
-            // What a row gathers itself, `... {?at [:li ?i (count ?t)]}`, is
-            // of the row: no value of it makes another.
-            let mut inside = Vec::new();
-            let row = part.operand().and_then(|operand| operand.items.first());
-            row.into_iter().for_each(|row| within(row, &mut inside));
-            let (inside, bound): (Vec<String>, Vec<String>) =
-                bound.into_iter().partition(|name| inside.contains(name));
-            let row = stands_for("row", &bound, &missing, &mut body);
-            let holds = lifted.claimed("row", at, domain, short);
-            let members = bound.iter().enumerate();
-            let members = members.map(|(at, name)| {
-                let member = keyword(&super::ask::row_field(at));
-                (member, marked(name, &missing))
-            });
-            let mut held = vec![
-                fact(&subject, &rows, row.clone()),
-                fact(&row, &holds, Syntax::Map(members.collect())),
-            ];
-            for (each, name) in inside.iter().enumerate() {
-                let relation = lifted.claimed(&format!("row-{each}"), at, domain, short);
-                held.push(fact(&row, &relation, marked(name, &missing)));
-            }
-            for fact in &held {
-                lifted.rules.push(deduce(body.clone(), fact.clone()));
-            }
-            body = [vec![there], held].concat();
+            // A list is of something its rule reads, so what stands for the
+            // combination is a thing that says which one it is.
+            let group = lifted.claimed(GROUP, at, domain, short);
+            let members = parts.iter().enumerate();
+            let members =
+                members.map(|(at, part)| (keyword(&super::ask::row_field(at)), part.clone()));
+            let says = fact(&subject, &group, Syntax::Map(members.collect()));
+            lifted.rules.push(deduce(body.clone(), says.clone()));
+            // It is found by what it says from here on, and is there whether or
+            // not the list has anything in it.
+            body.pop();
+            body.extend([fact(&subject, &group, Syntax::Blank), says]);
         }
         lifted
             .rules
             .push(deduce(body, fact(&subject, &relation, value)));
         let held = holds(at);
         let read = |value| fact(&subject, &relation, value);
-        if optional.is_none() {
+        if matches!(*word, "max" | "min") && optional.is_none() {
             reads.push(read(match elects {
                 true => apply(word, vec![held]),
                 false => held,
@@ -570,11 +634,14 @@ pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Li
             "count" => Syntax::Constant(
                 crate::syntax::number("0").map_err(|error| (vec![Segment::Item(0)], error))?,
             ),
-            "distinct" => {
-                // The empty set is built by an equality.
+            "distinct" | SPREAD => {
+                // The empty set is built by an equality, as the list is.
                 let none = made(&format!("none-{at}"));
-                let empty = apply_parts(none.clone(), "=", crate::select::empty_set());
-                reads.push(empty);
+                let empty = match *word {
+                    SPREAD => Syntax::Tuple(Vec::new()),
+                    _ => crate::select::empty_set(),
+                };
+                reads.push(apply_parts(none.clone(), "=", empty));
                 none
             }
             _ => {
@@ -630,6 +697,17 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
         return refused(format!(
             "{head} says ?{name}, which no condition of the select binds"
         ));
+    }
+    // What a condition names of all that others find is one value already.
+    let found = premises.iter().filter_map(names_a_gather);
+    let found: Vec<String> = found.map(|one| one.name).collect();
+    for (_, part) in &gathers {
+        let of = part.operand().and_then(|operand| operand.items.first());
+        if let Some(Syntax::Variable(of)) = of
+            && found.contains(of)
+        {
+            return refuse(super::fold::one_of_all(part, of));
+        }
     }
     let held: Vec<&Syntax> = premises.iter().collect();
     let mut unmarked = super::optional::unmarked_head(head, &held, relations).into_iter();

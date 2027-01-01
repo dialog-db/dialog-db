@@ -12,13 +12,13 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Query, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
-use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
+use dialog_repository::{Branch, CommitError, LayerDeclaration, LayerType, RuleError, Stack};
 
 const CLAIMS: &str = r#"
 (concept :e/up :the app.edge/up :as entity)
@@ -108,8 +108,12 @@ fn rule(draw: &mut Draw) -> String {
     let (fact, of, is) = (draw.one(&FACTS), draw.one(&DERIVED), draw.one(&DERIVED));
     // One value a subject, where the relation holds one.
     let z = match head {
-        ":r/c" => "(max ?z)",
+        ":r/c" => "?each",
         _ => "?z",
+    };
+    let greatest = match head {
+        ":r/c" => " (?z = (max ?each))",
+        _ => "",
     };
     let body = match draw.below(7) {
         0 | 1 => format!("(?x :e/up* {z}{fact})"),
@@ -119,7 +123,7 @@ fn rule(draw: &mut Draw) -> String {
         5 => format!("(?x {one} {z}{of})"),
         _ => format!(r#"(?x {one} {z}{of}) (unless (?x :e/off* "off"{fact}))"#),
     };
-    format!("(rule (deduce (?x {head} ?z)) {body})")
+    format!("(rule (deduce (?x {head} ?z)) {body}{greatest})")
 }
 
 /// A rule of a recursion through two relations that may conclude in a layer,
@@ -229,8 +233,10 @@ impl<E: Writer> Space<E> {
             bail!("{text}: {}", refused.message);
         }
         let transaction = self.stack.transaction();
-        let (staged, _) = stage(transaction, &self.analyzer, &checked, &self.env).await?;
-        staged.commit().publish().perform(&self.env).await?;
+        let staged = stage(transaction, &self.analyzer, &checked, &self.env).await;
+        let (staged, _) = staged.with_context(|| text.to_string())?;
+        let landed = staged.commit().publish().perform(&self.env).await;
+        landed.with_context(|| text.to_string())?;
         self.analyzer.applied(&checked);
         self.branch.refresh(&self.env).await?;
         Ok(())
@@ -295,6 +301,18 @@ impl<E: Writer> Space<E> {
     }
 }
 
+/// Whether a commit is refused for a rule that closes a cycle through what
+/// asks for all of it.
+fn closes(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref(),
+        Some(CommitError::InvalidRule {
+            reason: RuleError::Closes { .. },
+            ..
+        })
+    )
+}
+
 fn said(query: &Query, rows: &[ConceptConclusion]) -> Result<Vec<String>> {
     let mut said = rows
         .iter()
@@ -317,12 +335,16 @@ async fn it_answers_as_a_query_asked_anew_whatever_layer_each_premise_reads() ->
         while rules.len() < count {
             let rule = rule(&mut draw);
             if space.takes(&rule) {
-                space.submit(&rule).await?;
-                rules.push(rule);
+                match space.submit(&rule).await {
+                    Ok(()) => rules.push(rule),
+                    // The greatest of what a cycle concludes is no rule.
+                    Err(error) if closes(&error) => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         electing += (rules.iter())
-            .filter(|rule| rule.contains("(max ?z)"))
+            .filter(|rule| rule.contains("(max ?each)"))
             .count();
         moved += space
             .follows(&rules, &SELECTS, &mut draw, 16, false)

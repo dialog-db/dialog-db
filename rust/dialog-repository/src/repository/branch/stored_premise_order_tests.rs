@@ -189,7 +189,19 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         fact.assert(&mut changes);
     }
     arrive(&holding, session, changes).await?;
-    answers(&holding, session, 1, "arrived").await?;
+    // Neither rule answers until the upgrade stores it as a definition.
+    let invalid = json!({ "the": "dialog.rule/invalid", "as": "text:" });
+    let waiting = rows(&holding, session, invalid).await?;
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+
+    // It keeps the one, and leaves and lists the other.
+    let upgraded = holding.migrate().perform(session).await?.rules;
+    assert_eq!(
+        upgraded.undecodable,
+        vec![entity("three-by-one-and-a-half")],
+        "{upgraded:?}"
+    );
+    answers(&holding, session, 1, "upgraded").await?;
 
     // A replica that opens it reads the same, and commits.
     let loaded = repo.branch("holding").load().perform(session).await?;
@@ -200,15 +212,6 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     }
     transaction.commit().publish().perform(session).await?;
     answers(&loaded, session, 2, "committed").await?;
-
-    // The upgrade of its rules keeps the one, and leaves and lists the other.
-    let upgraded = loaded.migrate().perform(session).await?.rules;
-    assert_eq!(
-        upgraded.undecodable,
-        vec![entity("three-by-one-and-a-half")],
-        "{upgraded:?}"
-    );
-    answers(&loaded, session, 2, "upgraded").await?;
 
     // So does a replica that pulls it.
     let pulling = repo.branch("pulling").open().perform(session).await?;

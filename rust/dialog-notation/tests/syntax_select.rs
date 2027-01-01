@@ -154,8 +154,8 @@ async fn a_premise_with_two_expansions_means_either() -> Result<()> {
         ),
         // Dialog's own count, over its relation alone.
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/tag* (count ?n)) (?n > 1) (app/over ?t))",
-            &ROWS[..1],
+            "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/tag* ?each) (?n = (count ?each)) (?n > 1) (app/over ?t))",
+            &TITLES[..1],
         ),
     ] {
         let (answers, warned) = asked(ask).await?;
@@ -208,7 +208,7 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
             ],
         ),
         (
-            "(select {:t ?t :n ?n} (?t :todo/tag* (count ?n)) (app/over ?t))",
+            "(select {:t ?t :n (count ?n)} (?t :todo/tag* ?n) (?t :todo/title _) (app/over ?t))",
             &["{:t t:1 :n 2}", "{:t t:2 :n 1}", "{:t t:3 :n 0}"],
         ),
     ] {

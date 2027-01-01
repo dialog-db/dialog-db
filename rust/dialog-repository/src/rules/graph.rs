@@ -46,14 +46,14 @@ use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 
 use dialog_common::Blake3Hash;
-use dialog_corpus::{Cardinality, Change, Changes, Value};
+use dialog_corpus::{Cardinality, Change, Changes};
 use dialog_query::session::{Named, ProgramAnalysis, RuleNames};
 use dialog_query::{DeductiveRule, Entity, Type};
 use hashbrown::hash_map::EntryRef;
 use hashbrown::{HashMap, HashSet};
 
 use super::error::{Hydrated, RuleError, stored};
-use super::{Root, RuleCache, builtin_rules, derives_attr, reads_attr, source_attr};
+use super::{Root, RuleCache, builtin_rules, derives_attr, is_body, reads_attr, source_attr};
 
 /// What an entity holding rule bodies is, in one line or layer.
 pub(crate) struct Body {
@@ -142,7 +142,7 @@ impl RuleEdit {
     fn held(judged: Result<Hydrated, RuleError>, shared: &mut Shared) -> Option<Self> {
         match judged {
             Ok(Hydrated::Deductive(rule)) => Some(Self::written(&rule, shared)),
-            Ok(Hydrated::Inductive(_))
+            Ok(Hydrated::Inductive(_) | Hydrated::Syntax(_))
             | Err(
                 RuleError::Forged
                 | RuleError::Reserved { .. }
@@ -181,14 +181,15 @@ impl RuleEdit {
                 }
                 continue;
             }
-            let Value::Bytes(bytes) = change.value() else {
+            let body = change.value();
+            if !is_body(body) {
                 continue;
-            };
+            }
             // One the commit was asked to write was judged a stored rule
             // before it was let in.
             let edit = match own.names(of) {
                 Some(names) => Some(Self::Written(names.clone())),
-                None => Self::held(stored(cache.judged(of, bytes)), &mut shared),
+                None => Self::held(stored(cache.judged(of, body)), &mut shared),
             };
             let edit = match (change, edit) {
                 (_, Some(Self::Unread)) => return None,
@@ -1122,7 +1123,10 @@ mod tests {
             names.reads().cloned().collect::<HashSet<_>>()
         };
         for body in bodies {
-            let rule = rule(body.clone()).with_context(|| body.to_string())?;
+            // No definition says a relation that is a variable, so such a rule
+            // is only laid over a read.
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(body.clone())?;
+            let rule = (rule.compile_unstored()).with_context(|| body.to_string())?;
             let read = ProgramAnalysis::reads(&rule, &|_| true, &|_| true, &|_| false);
             let nodes: HashSet<Entity> = read.iter().map(ProgramAnalysis::node).collect();
             let known = HashSet::from_iter(["on:x/n".parse::<Entity>()?]);
@@ -1139,9 +1143,23 @@ mod tests {
     fn it_follows_rules_that_wait() -> Result<()> {
         let needs = |rule: DeductiveRule, need: &str| rule.needing(vec![need.to_string()]);
         let turn = copy(&relation("x/v"), &relation("y/w"))?;
-        let back = needs(copy(&relation("y/w"), &relation("x/v"))?, "q/e")?;
-        let next = needs(copy(&relation("q/e"), &relation("x/n"))?, "q/d")?;
-        let first = copy(&relation("q/d"), &relation("x/n"))?;
+        // A rule needs what it folds, which it reads, and nothing else.
+        let waiting = |to: &str, from: &str, need: &str| -> Result<DeductiveRule> {
+            let read = |the: &str, is: serde_json::Value| {
+                json!({
+                    "assert": { "with": { "value": relation(the) } },
+                    "where": { "this": var("this"), "value": is }
+                })
+            };
+            let body = json!({
+                "deduce": { "with": { "v": relation(to) } },
+                "when": [read(from, var("v")), read(need, json!({ "?": {} }))]
+            });
+            Ok(needs(rule(body)?, need)?)
+        };
+        let back = waiting("y/w", "x/v", "dialog.n.f.e/v")?;
+        let next = waiting("dialog.n.f.e/v", "x/n", "dialog.n.f.d/v")?;
+        let first = copy(&relation("dialog.n.f.d/v"), &relation("x/n"))?;
         let held = graph(&[&turn, &back, &next]);
         assert!(may_recur(&[held], from_ref(&first)));
         let held = graph(&[&turn, &next]);

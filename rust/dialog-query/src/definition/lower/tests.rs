@@ -2,7 +2,7 @@ use super::*;
 use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
 use crate::definition::tests::{collect, replaced, value};
-use crate::definition::{BuildError, Claimed, Names, TypeWord, Unsayable};
+use crate::definition::{BuildError, Claimed, Names, Part, ReadError, TypeWord, Unsayable};
 use crate::premise::Premise as EnginePremise;
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
@@ -54,13 +54,17 @@ fn read(the: &str, cardinality: &str, of: Json, is: Json) -> Json {
 
 /// The deduction of `:c/d` of `?0`, `?1`, as the engine's own spelling says it.
 fn spelled(when: Json, unless: Json) -> DeductiveRule {
-    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+    let compiled = said_by_the_engine(when, unless).compile();
+    compiled.expect("a rule that plans")
+}
+
+fn said_by_the_engine(when: Json, unless: Json) -> DeduceDescriptor {
+    serde_json::from_value(json!({
         "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"), "is": var("?1") }],
         "when": when,
         "unless": unless,
     }))
-    .expect("a rule");
-    descriptor.compile().expect("a rule that plans")
+    .expect("a rule")
 }
 
 /// The guide's effect is the rule the engine's own spelling of it is,
@@ -343,9 +347,8 @@ fn it_refuses_what_the_engine_does_not_run() {
         (of_a("(distinct ?2)"), OfSyntax::Gathered),
         ("(keyword ?1)".into(), OfSyntax::Node),
         ("(unless (keyword ?1))".into(), OfSyntax::Node),
-        (of_a("`(a ... (b ?2))"), OfSyntax::Spread),
-        (of_a("`(... ?2 b)"), OfSyntax::Spread),
-        (of_a("`(a #{?2 1})"), OfSyntax::Set),
+        (of_a("`(... ?2 b ... ?3)"), OfSyntax::Spread),
+        (of_a("`(a #{(... (... ?2 b ... ?3))})"), OfSyntax::Spread),
         (of_a("`(a {?2 ?3})"), OfSyntax::Entry),
         (of_a("`(a {:k ?4 ... {?2 ?3}})"), OfSyntax::Entry),
     ] {
@@ -356,8 +359,7 @@ fn it_refuses_what_the_engine_does_not_run() {
         );
     }
     for (written, said) in [
-        ("`(a #{?1 1})", OfSyntax::Set),
-        ("`(... ?1 b)", OfSyntax::Spread),
+        ("`(... ?1 b ... ?1)", OfSyntax::Spread),
         ("`(a {?1 1})", OfSyntax::Entry),
     ] {
         let error = is(written);
@@ -461,8 +463,7 @@ fn it_lowers_or_refuses_whatever_is_read() {
             };
             match definition.lower() {
                 Ok(Lowered::Induce(rule)) => {
-                    let bytes = rule.encode();
-                    let back = InductiveRule::decode(&bytes).expect("it reads back");
+                    let back = InductiveRule::restore(&rule.stored()).expect("it reads back");
                     assert_eq!(back.this(), rule.this(), "{definition:?}");
                     lowered += 1;
                 }
@@ -614,7 +615,10 @@ fn it_lowers_the_layer_a_deduction_concludes_in() {
     if let Definition::Deduce(rule) = &mut said {
         rule.assert[0].layer = Layer::Named(memory_layer());
     }
-    assert_eq!(rule(&said).this(), deduced(&placed("_", one)).this());
+    assert!(
+        matches!(said.lower(), Err(LowerError::Unnamed(_))),
+        "a conclusion there is written `_`, and in no other way"
+    );
     for (layer, when, expected) in [
         (
             ":session",
@@ -753,7 +757,9 @@ async fn it_divides_as_floats_and_by_no_zero() -> anyhow::Result<()> {
 
 /// A whole float past 64 bits is a rule's constant, as written and as read
 /// back, though a whole number so large is none that a stored rule holds. One
-/// that no float is stays refused.
+/// that no float is stands as a decimal of its digits, as the notation gives
+/// the engine one: it was refused here, so a rule holding one was saved by a
+/// text and was no rule once read back.
 #[dialog_common::test]
 fn it_lowers_a_whole_float_past_64_bits() {
     let writing = |large: Value| {
@@ -772,13 +778,16 @@ fn it_lowers_a_whole_float_past_64_bits() {
         let back = Definition::read(&stored).expect("a definition");
         assert_eq!(rule(&written).this(), rule(&back).this(), "{large}");
     }
-    let refused = writing(Value::UnsignedInt(u128::from(u64::MAX) + 2)).lower();
+    // One that no float is goes to the engine by its digits.
+    let past = Value::UnsignedInt(u128::from(u64::MAX) + 2);
+    let written = writing(past.clone());
+    let back = Definition::read(&written.write().expect("a form")).expect("a definition");
+    assert_eq!(rule(&written).this(), rule(&back).this());
+    let lowered = rule(&written);
+    let concluded = lowered.writes().expect("a head").assert[0].value();
     assert!(
-        matches!(
-            refused,
-            Err(LowerError::Rule(TypeError::UnencodableConstant { .. }))
-        ),
-        "{refused:?}"
+        matches!(concluded, EngineTerm::Constant(value) if value.same_number(&past)),
+        "{concluded:?}"
     );
 }
 
@@ -1208,8 +1217,10 @@ async fn it_answers_for_a_record_without_the_member() -> anyhow::Result<()> {
 }
 
 /// A result that an `=` already compares gets no other: the rule read back
-/// from what was lowered lowers to the same one. One that another premise
-/// reads, or that is written, does get one.
+/// from what was lowered lowers to the same one. One that no other premise
+/// reads is compared with nothing and gets none, so that a rule a compile
+/// gives without one, as it does under `integer8`, comes back as it is. One
+/// that another premise reads does get one.
 #[dialog_common::test]
 fn it_ties_a_result_once() -> anyhow::Result<()> {
     let read = "(_ dialog/claim-one {:the :a/n :of ?0 :is (natural ?1)})";
@@ -1220,7 +1231,9 @@ fn it_ties_a_result_once() -> anyhow::Result<()> {
             .matches("Equality(Equality")
             .count()
     };
-    assert_eq!(equalities(&format!("{read} {sum}"), "?2"), 1);
+    assert_eq!(equalities(&format!("{read} {sum}"), "?2"), 0);
+    let beside = "(_ dialog/claim-one {:the :a/o :of ?0 :is (natural ?2)})";
+    assert_eq!(equalities(&format!("{read} {sum} {beside}"), "?2"), 1);
     assert_eq!(
         equalities(&format!("{read} {sum} (?2 dialog/= ?3)"), "?3"),
         1
@@ -1231,6 +1244,8 @@ fn it_ties_a_result_once() -> anyhow::Result<()> {
     for when in [
         format!("{read} {sum}"),
         format!("{read} {sum} (?2 dialog/= ?3)"),
+        format!("{read} {sum} {beside}"),
+        twice,
     ] {
         let first = Definition::try_from(&deduced(&concluding(&when, "?2")))?;
         let again = Definition::try_from(&rule(&first))?;
@@ -1587,7 +1602,7 @@ async fn it_reads_a_constant_in_a_cell_as_a_variable_tied_to_it() -> anyhow::Res
 /// What the engine has beside a quotient or a difference is no part of the
 /// definition: that of the lowered rule is the one it was lowered from. Each
 /// result is tied to what the rule reads by an equality, as a compiled rule
-/// has it: lowering adds one where there is none, to any arithmetic.
+/// has it: lowering adds one where there is none and another premise reads it.
 #[dialog_common::test]
 fn it_gives_back_the_definition_of_arithmetic() {
     let read = "(_ dialog/claim-one {:the :a/f :of ?0 :is (float ?1)})
@@ -1614,10 +1629,11 @@ fn it_gives_back_the_definition_of_arithmetic() {
     }
 }
 
-/// The engine's own quotient of two whole numbers is a whole number, which no
-/// quotient of a definition is, so a rule that holds one has none.
+/// The engine's own quotient of two whole numbers is a whole number, 9 by 2 is
+/// 4, as a rule stored by an earlier release has it. It has a word of its own
+/// beside the quotient of floats, and comes back answering the same.
 #[dialog_common::test]
-fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
+async fn it_says_a_quotient_of_whole_numbers() -> anyhow::Result<()> {
     let quotient = |kind: &str, by: Json| {
         spelled(
             json!([
@@ -1632,12 +1648,31 @@ fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
         quotient("float", json!(2)),
         quotient("natural", var("?2")),
     ] {
-        let why = match Definition::try_from(&rule) {
-            Err(BuildError::Premise { why, .. }) => why,
-            other => panic!("{other:?}"),
+        let said = format!("{:?}", rule.stored());
+        assert!(said.contains("dialog/math-divide"), "{said}");
+        let restored = DeductiveRule::restore(&rule.stored())?;
+        assert_eq!(restored.this(), rule.this());
+        let facts = [
+            Value::UnsignedInt(9),
+            Value::UnsignedInt(0),
+            Value::Float(4.5),
+        ];
+        let answered = async |rule| -> anyhow::Result<BTreeSet<String>> {
+            let answered = concluded(vec![rule], &facts).await?;
+            Ok(answered.iter().map(|value| format!("{value:?}")).collect())
         };
-        assert!(matches!(why, Unsayable::WholeQuotient), "{why}");
+        assert_eq!(answered(restored).await?, answered(rule).await?);
     }
+    let nine = quotient("natural", json!(2));
+    let answered = concluded(vec![nine], &[Value::UnsignedInt(9)]).await?;
+    let halves = "(_ dialog/claim-one {:the :a/n :of ?0 :is (natural ?2)})
+                  ({:of ?2 :by 2} dialog/math-quotient ?1)";
+    let floats = rule(&definition(&concluding(halves, "?1")));
+    assert_ne!(
+        answered,
+        concluded(vec![floats], &[Value::UnsignedInt(9)]).await?
+    );
+    Ok(())
 }
 
 /// The numbers a `coalesce` falls back on and gives can be of two types, as
@@ -1724,6 +1759,285 @@ async fn it_keeps_the_type_a_coalesce_gives_its_value_through() -> anyhow::Resul
     Ok(())
 }
 
+/// A definition says each pattern a rule is written with: what each of the
+/// items after a rest is, the last items, and the parts of a set. Its rule
+/// reads what the pattern says, and gives back the same definition.
+#[dialog_common::test]
+async fn it_reads_items_and_members_by_a_pattern() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?9})";
+    let holding = [
+        value("[1 2 3]"),
+        value("[1 [2 5] [3 5]]"),
+        value("[[2 5]]"),
+        value("(1 2 3)"),
+        value("#{1 2 3}"),
+        value("#{1 [2 5] [3 5]}"),
+        value("7"),
+    ];
+    for (is, concluded, expected) in [
+        ("[1 ... ?1 3]", "?1", vec![value("[2]")]),
+        ("[... _ 3]", "true", vec![value("true")]),
+        ("[1 ... [?1 5]]", "?1", vec![value("[2 3]")]),
+        ("[... [?1 5]]", "?1", vec![value("[2]")]),
+        ("[1 ... [?1 5] [3 5]]", "?1", vec![value("[2]")]),
+        ("`(1 ... ?1 3)", "?1", vec![value("(2)")]),
+        (
+            "`#{1 (... ?1)}",
+            "?1",
+            vec![value("#{2 3}"), value("#{[2 5] [3 5]}")],
+        ),
+        (
+            // A variable of what each member is is not one value, and is written
+            // as what it is of each.
+            "`#{1 (... [?1 5])}",
+            "`#{0 (... ?1)}",
+            vec![value("#{0 2 3}")],
+        ),
+    ] {
+        for text in [
+            concluding(&one.replace("?9", is), concluded),
+            concluding(&format!("{one} (?9 dialog/= {is})"), concluded),
+        ] {
+            let form = definition(&text);
+            let found = answers(&text, &holding).await?;
+            let mut expected = expected.clone();
+            expected.sort_by_key(|value| format!("{value:?}"));
+            assert_eq!(found, expected, "{text}");
+            let back = Definition::try_from(&deduced(&text))?;
+            assert_eq!(back.canonical(), form.canonical(), "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// A set that is written is the set of what its parts are, and one in a premise
+/// has parts that say which members each takes.
+#[dialog_common::test]
+async fn it_writes_the_set_of_what_its_parts_are() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let text = concluding(one, "`#{1 ?1}");
+    let facts = [Value::UnsignedInt(1), Value::UnsignedInt(2)];
+    assert_eq!(
+        answers(&text, &facts).await?,
+        [value("#{1 2}"), value("#{1}")]
+    );
+    let back = Definition::try_from(&deduced(&text))?;
+    assert_eq!(back.canonical(), definition(&text).canonical());
+    let error = refused(&concluding(&one.replace("?1", "`#{1 ?1}"), "true"));
+    assert!(matches!(error, LowerError::Set(_)), "{error}");
+    Ok(())
+}
+
+/// A `coalesce` takes the set of what its parts are, alone or in a list, which
+/// no premise beside it says. A list of terms is said beside it, so it is
+/// refused in the cell.
+#[dialog_common::test]
+async fn it_falls_back_on_the_set_of_what_its_parts_are() -> anyhow::Result<()> {
+    let facts = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})
+                 (_ dialog/claim-one {:the :a/b :of ?0 :is (option ?2)})";
+    let made = |fallback: &str| {
+        let taken = format!("({{:source ?2 :fallback {fallback}}} dialog/coalesce ?3)");
+        concluding(&format!("{facts} {taken}"), "?3")
+    };
+    for (fallback, is) in [("`#{1 ?1}", "#{1 2}"), ("[`#{?1} 3]", "[#{2} 3]")] {
+        let text = made(fallback);
+        assert_eq!(
+            answers(&text, &[Value::UnsignedInt(2)]).await?,
+            [value(is)],
+            "{fallback}"
+        );
+        let back = Definition::try_from(&deduced(&text))?;
+        assert_eq!(
+            back.canonical(),
+            definition(&text).canonical(),
+            "{fallback}"
+        );
+    }
+    let error = refused(&made("[?1 3]"));
+    assert!(
+        matches!(
+            error,
+            LowerError::Misplaced {
+                place: Place::Coalesced,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Under `unless` a blank equals a record or a list of values, which holds
+/// wherever each is there.
+#[dialog_common::test]
+async fn it_asks_whether_a_record_is_a_value() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})
+               (_ dialog/claim-one {:the :a/b :of ?0 :is (option ?2)})";
+    for (held, count) in [
+        ("(unless (_ dialog/= {:k ?1}))", 0),
+        // A member that is not there leaves a record of the others, and no list.
+        ("(unless ({:k ?2} dialog/= _))", 0),
+        ("(unless ([?2 2] dialog/= _))", 1),
+        ("(unless (_ dialog/= [?1 2]))", 0),
+    ] {
+        let text = concluding(&format!("{one} {held}"), "true");
+        let found = answers(&text, &[Value::UnsignedInt(1)]).await?;
+        assert_eq!(found.len(), count, "{held}");
+        let back = Definition::try_from(&deduced(&text))?;
+        assert_eq!(back.canonical(), definition(&text).canonical(), "{held}");
+    }
+    Ok(())
+}
+
+/// A form a rule writes or reads, a list, holds what may be left out under a
+/// key, and data that would read as a variable there. Its definition says the
+/// first as a form does, `(option ?0)`, and the second beside the list, once
+/// however often the data stands.
+#[dialog_common::test]
+async fn it_says_what_a_form_may_leave_out_and_data_like_a_variable() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})
+               (_ dialog/claim-one {:the :a/b :of ?0 :is (option ?2)})";
+    let form = "`(:a/do {:n ?1 :note (option ?2)})";
+    let text = concluding(one, form);
+    let facts = [Value::UnsignedInt(1)];
+    assert_eq!(answers(&text, &facts).await?, [value("(:a/do {:n 1})")]);
+    let back = Definition::try_from(&deduced(&text))?;
+    assert_eq!(back.canonical(), definition(&text).canonical());
+
+    let taken = concluding(
+        &format!(
+            "(_ dialog/claim-one {{:the :a/n :of ?0 :is {}}})",
+            form.replace("?1", "1")
+        ),
+        "{:note (option ?2)}",
+    );
+    let facts = [value("(:a/do {:n 1})"), value("(:a/do {:n 1 :note 5})")];
+    let found = answers(&taken, &facts).await?;
+    assert_eq!(found, [value("{:note 5}"), value("{}")]);
+    let back = Definition::try_from(&deduced(&taken))?;
+    assert_eq!(back.canonical(), definition(&taken).canonical());
+
+    // The engine's rule holds the data in the list.
+    let data = Pattern::from(value("(f ?who)"));
+    let held = |name: &str| {
+        Pattern::list([
+            data.clone(),
+            Pattern::from(EngineTerm::<Any>::var(name.to_string())),
+        ])
+    };
+    let mut rules = Vec::new();
+    for twice in [false, true] {
+        let mut read = AttributeDescriptor::over(
+            Attribute::Relation(attribute::Relation::from("a/n".parse::<CorpusRelation>()?)),
+            "",
+            Cardinality::One,
+            None,
+        );
+        read = read.in_layer(EngineTerm::from(memory_layer()));
+        let write = write::Write::new(read, EngineTerm::<Any>::var("e"), held("x"));
+        let mut when: Vec<Proposition> = vec![
+            serde_json::from_value(
+                json!({ "assert": { "the": { "symbol:": "a/b" }, "cardinality": "one" },
+                        "where": { "of": var("e"), "is": var("x") } }),
+            )?,
+            constraint::Constraint::Equality(Equality::between(
+                EngineTerm::<Any>::var("y"),
+                held("x"),
+            ))
+            .into(),
+        ];
+        if twice {
+            when.push(when[1].clone());
+        }
+        let descriptor = InduceDescriptor {
+            induce: write::Induce {
+                when,
+                unless: Vec::new(),
+                assert: vec![write],
+                retract: Vec::new(),
+                needs: Vec::new(),
+                label: Label {
+                    trigger: Trigger::new(["a/b".to_string()]),
+                },
+            },
+        };
+        let form = Definition::try_from(&descriptor.compile()?)?;
+        let Lowered::Induce(lowered) = form.lower()? else {
+            panic!("an induction");
+        };
+        assert_eq!(
+            Definition::try_from(&*lowered)?.canonical(),
+            form.canonical()
+        );
+        rules.push(form.canonical()?);
+    }
+    assert_eq!(rules[0], rules[1]);
+    Ok(())
+}
+
+/// The parts of a set have no order: a definition is the same in whatever one
+/// they are written, read or written, and so is the rule it is of.
+#[dialog_common::test]
+fn it_is_one_definition_however_the_parts_of_a_set_are_written() {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let parts = ["1", "[2 5]", "(... [?2 5])", "(... {:k ?3})", "(... ?4)"];
+    let mut read = BTreeSet::new();
+    let mut lowered = BTreeSet::new();
+    for turn in 0..parts.len() {
+        let mut turned = parts;
+        turned.rotate_left(turn);
+        for parts in [
+            turned.join(" "),
+            turned.map(|part| part.replace("?2", "?7")).join(" "),
+        ] {
+            let text = concluding(
+                &format!("{one} (?1 dialog/= `#{{{parts}}})"),
+                "`#{(... ?4)}",
+            );
+            let form = definition(&text);
+            read.insert(form.canonical().expect("a value").reference().to_string());
+            let back = Definition::try_from(&rule(&form)).expect("a definition");
+            lowered.insert(back.canonical().expect("a value").reference().to_string());
+        }
+    }
+    assert_eq!(read.len(), 1);
+    assert_eq!(read, lowered);
+}
+
+/// What an effect stores is compared through the number type of its relation,
+/// and through none where the relation has none. The two are two rules, also
+/// where a fact gives the variable that type, and each comes back as itself.
+#[dialog_common::test]
+fn it_gives_back_the_number_type_an_effect_writes_through() -> anyhow::Result<()> {
+    for section in ["assert", "retract"] {
+        let form = |is: &str| {
+            definition(&format!(
+                "(induce {{:when #{{(:memory: dialog/claim-one
+                               {{:the :a/n :of ?0 :is (integer ?1)}})}}
+                  :{section} #{{(:memory: dialog/claim-one {{:the :a/o :of ?0 :is {is}}})}}}})"
+            ))
+        };
+        for is in ["(integer ?1)", "?1"] {
+            let form = form(is);
+            let Lowered::Induce(rule) = form.lower()? else {
+                panic!("{is}: an effect");
+            };
+            let writes = rule.writes();
+            let write = writes.assert.iter().chain(&writes.retract).next();
+            let kind = write.and_then(|write| write.attribute.content_type());
+            assert_eq!(
+                kind,
+                is.starts_with('(').then_some(ValueType::SignedInt),
+                "{section} {is}"
+            );
+            let back = Definition::try_from(&*rule)?;
+            assert_eq!(back.canonical()?, form.canonical()?, "{section} {is}");
+        }
+        assert_ne!(form("(integer ?1)").canonical()?, form("?1").canonical()?);
+    }
+    Ok(())
+}
+
 /// A `coalesce` built in Rust may say the type of any of its cells. The rule of
 /// its definition answers as it does, whichever say one and whether it must
 /// hold or must not, and two that answer differently are two definitions.
@@ -1805,5 +2119,498 @@ async fn it_answers_by_the_types_of_the_cells_of_a_coalesce() -> anyhow::Result<
     // What must hold is compiled where the source may be missing, the types
     // agree and what it gives is always there.
     assert_eq!((holds, not), (23, 125));
+    Ok(())
+}
+
+/// A concept of several fields under `unless` leaves out what holds all of them,
+/// and not what holds one. The definition says it as one `unless`, and the rule
+/// it lowers to answers as the one built from the concept does.
+#[dialog_common::test]
+async fn it_leaves_out_what_holds_all_the_facts_of_one_unless() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    let held = [None, Some(3u128), Some(5)];
+    for (row, one, other) in held.iter().enumerate().flat_map(|(at, one)| {
+        held.iter()
+            .enumerate()
+            .map(move |(on, is)| (3 * at + on, one, is))
+    }) {
+        let of: Entity = format!("t:{row}").parse()?;
+        for (the, is) in [("a/e", Some(3)), ("a/s", *one), ("a/f", *other)] {
+            if let Some(is) = is {
+                transaction = transaction.assert(AttributeStatement {
+                    the: attribute::Relation::from(the.parse::<CorpusRelation>()?),
+                    of: of.clone(),
+                    is: Value::UnsignedInt(is),
+                    cardinality: Some(Cardinality::One),
+                });
+            }
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let answers = async |rule: DeductiveRule| {
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), EngineTerm::var("this"));
+        let predicate = serde_json::from_value(json!({ "with": { "d": { "the": "c/d" } } }))?;
+        let rows = ConceptQuery { terms, predicate }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let this = EngineTerm::<Any>::var("this");
+        let rows = rows
+            .iter()
+            .map(|row| Ok(format!("{:?}", row.lookup(&this)?.content()?)));
+        rows.collect::<anyhow::Result<BTreeSet<_>>>()
+    };
+    let blank = || json!({ "?": {} });
+    let mut names = BTreeSet::new();
+    for (this, one, other, count) in [
+        (var("?0"), blank(), blank(), 5),
+        (var("?0"), var("?1"), blank(), 7),
+        (var("?0"), var("?1"), var("?1"), 8),
+        (var("?0"), json!(5), json!(3), 8),
+        (blank(), blank(), blank(), 0),
+        (blank(), var("?1"), json!(5), 0),
+    ] {
+        for (first, second) in [("x", "y"), ("y", "x")] {
+            let unless = json!([{
+                "assert": { "with": { first: { "the": "a/s" }, second: { "the": "a/f" } } },
+                "where": { "this": this, first: one, second: other },
+            }]);
+            let said = unless.to_string();
+            let rule = spelled(json!([read("a/e", "one", var("?0"), var("?1"))]), unless);
+            let form = Definition::try_from(&rule)?;
+            let restored = DeductiveRule::restore(&rule.stored())?;
+            let rows = answers(rule).await?;
+            assert_eq!(rows.len(), count, "{said}");
+            assert_eq!(answers(restored).await?, rows, "{said}");
+            names.insert(format!("{:?}", form.canonical()?));
+        }
+    }
+    assert_eq!(names.len(), 6);
+    Ok(())
+}
+
+/// What a rule writes is known by the concept it was written as: a command is
+/// found by it, and the rules of a cycle agree on the types it says. So the rule
+/// read back from what is stored has the same, whether a fact gives the variable
+/// a type or the relation has one, and with an optional field that no premise
+/// gives a value.
+#[dialog_common::test]
+fn it_restores_the_concept_a_rule_writes() -> anyhow::Result<()> {
+    let types = [None, Some("text:"), Some("natural:")];
+    let field = |the: &str, kind: Option<&str>, optional: bool| {
+        let mut field = json!({ "the": the });
+        if let Some(kind) = kind {
+            field["as"] = json!(kind);
+        }
+        if optional {
+            field["optional"] = json!(true);
+        }
+        field
+    };
+    let mut names = BTreeSet::new();
+    for (written, read, optional) in types.iter().flat_map(|written| {
+        let pairs = types.iter().map(move |read| (*written, *read));
+        pairs.flat_map(|(written, read)| [false, true].map(|optional| (written, read, optional)))
+    }) {
+        // A text into a natural is refused where the rule is compiled.
+        if written.is_some() && read.is_some() && written != read {
+            continue;
+        }
+        let head = || {
+            let mut with = json!({ "v": field("out/v", written, false) });
+            if optional {
+                with["w"] = field("out/w", written, true);
+            }
+            json!({ "with": with })
+        };
+        let when = json!([{
+            "assert": { "with": { "v": field("in/v", read, false) } },
+            "where": { "this": var("this"), "v": var("v") },
+        }]);
+        let said = format!("{written:?} {read:?} {optional}");
+        let rule: DeductiveRule =
+            serde_json::from_value(json!({ "deduce": head(), "when": when }))?;
+        let restored = DeductiveRule::restore(&rule.stored())?;
+        assert_eq!(
+            restored.conclusion().this(),
+            rule.conclusion().this(),
+            "{said}"
+        );
+        assert_eq!(restored.this(), rule.this(), "{said}");
+        names.insert(rule.this());
+        let rule: InductiveRule =
+            serde_json::from_value(json!({ "assert!": head(), "when": when }))?;
+        let restored = InductiveRule::restore(&rule.stored())?;
+        assert_eq!(
+            restored.conclusion().this(),
+            rule.conclusion().this(),
+            "{said}"
+        );
+        assert_eq!(restored.this(), rule.this(), "{said}");
+        names.insert(rule.this());
+    }
+    assert_eq!(names.len(), 28);
+    Ok(())
+}
+
+/// The types of the cells of a `coalesce` are said however its cells are bound:
+/// the source missing or always there, the fallback always there or missing, and
+/// one variable in two of the cells. Each rule answers as its definition does and
+/// two that answer differently have two names. A type of a fallback that may be
+/// missing is one no definition says, and that rule is refused.
+#[dialog_common::test]
+async fn it_answers_by_the_types_of_a_coalesce_however_it_is_bound() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    let held = [
+        None,
+        Some(Value::UnsignedInt(3)),
+        Some(Value::SignedInt(-3)),
+        Some(Value::Float(3.5)),
+        Some(Value::String("x".into())),
+    ];
+    for source in &held {
+        for fallback in &held {
+            let of = Entity::new()?;
+            for (the, is) in [
+                ("a/e", Some(Value::Entity(of.clone()))),
+                ("a/s", source.clone()),
+                ("a/f", fallback.clone()),
+            ] {
+                if let Some(is) = is {
+                    transaction = transaction.assert(AttributeStatement {
+                        the: attribute::Relation::from(the.parse::<CorpusRelation>()?),
+                        of: of.clone(),
+                        is,
+                        cardinality: Some(Cardinality::One),
+                    });
+                }
+            }
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let answers = async |rule: DeductiveRule| {
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), EngineTerm::var("this"));
+        terms.insert("d".into(), EngineTerm::var("d"));
+        let predicate = serde_json::from_value(json!({ "with": { "d": { "the": "c/d" } } }))?;
+        let rows = ConceptQuery { terms, predicate }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let cell = |row: &Match, name| {
+            let held = row.lookup(&EngineTerm::<Any>::var(name))?.content()?;
+            Ok::<_, anyhow::Error>(format!("{held:?}"))
+        };
+        let rows = rows
+            .iter()
+            .map(|row| Ok((cell(row, "this")?, cell(row, "d")?)));
+        rows.collect::<anyhow::Result<BTreeSet<_>>>()
+    };
+
+    let natural = Kind::from(crate::Type::UnsignedInt);
+    let text = Kind::from(crate::Type::String);
+    let kinds = [
+        None,
+        Some(natural.clone()),
+        Some(text.clone()),
+        Some(natural.optional()),
+        Some(text.optional()),
+    ];
+    let cell = |name: &str, kind: &Option<Kind>| match kind {
+        Some(kind) => EngineTerm::<Any>::typed_var(name, kind.clone()),
+        None => EngineTerm::var(name),
+    };
+    let read = |the: &str, optional: bool, is: &str| -> Result<Proposition, serde_json::Error> {
+        let mut read = read(the, "one", var("?0"), var(is));
+        if optional {
+            read["assert"]["optional"] = json!(true);
+        }
+        serde_json::from_value(read)
+    };
+    let mut answered = BTreeMap::new();
+    let mut unsaid = 0;
+    for (missing_source, missing_fallback, [source, fallback, is]) in [
+        (true, false, ["a", "b", "?1"]),
+        (true, true, ["a", "b", "?1"]),
+        (false, false, ["a", "b", "?1"]),
+        (true, false, ["a", "b", "b"]),
+        (true, false, ["a", "b", "a"]),
+        (true, false, ["a", "a", "?1"]),
+    ] {
+        for (must, types) in [true, false].into_iter().flat_map(|must| {
+            let types = kinds.iter().flat_map(|source| {
+                let pairs = kinds
+                    .iter()
+                    .flat_map(|of| kinds.iter().map(move |is| (of, is)));
+                pairs.map(move |(of, is)| (source, of, is))
+            });
+            types.map(move |types| (must, types))
+        }) {
+            // Nothing else binds what it gives under `unless`.
+            let gives = match (must || is != "?1", types.2) {
+                (true, kind) => cell(is, kind),
+                (false, None) => EngineTerm::blank(),
+                (false, Some(kind)) => EngineTerm::blank().with_kind(kind.clone()),
+            };
+            let coalesce = Proposition::Constraint(constraint::Constraint::Coalesce(
+                Coalesce::new(cell(source, types.0), cell(fallback, types.1), gives),
+            ));
+            let mut descriptor: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"),
+                             "is": var(if must { is } else { "e" }) }],
+                "when": [],
+            }))?;
+            descriptor.deduce.when = vec![
+                read("a/e", false, "e")?,
+                read("a/s", missing_source, "a")?,
+                read("a/f", missing_fallback, "b")?,
+            ];
+            match must {
+                true => descriptor.deduce.when.push(coalesce),
+                false => descriptor.deduce.unless.push(coalesce),
+            }
+            let said = format!("{source} {fallback} {is} {missing_fallback} {must} {types:?}");
+            let rule = match descriptor.compile() {
+                Ok(rule) => rule,
+                Err(TypeError::NoDefinition { why, .. }) => {
+                    let BuildError::Premise { why, .. } = *why else {
+                        panic!("{said}: {why}");
+                    };
+                    assert_eq!(why, Unsayable::TypeOfMissing(fallback.into()), "{said}");
+                    unsaid += 1;
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let form = Definition::try_from(&rule)?;
+            let lowered = self::rule(&form);
+            let name = form.canonical()?;
+            let back = Definition::try_from(&lowered)?.canonical()?;
+            assert_eq!(back, name, "{said}");
+            let rows = answers(rule).await?;
+            assert_eq!(answers(lowered).await?, rows, "{said}");
+            let same = answered.entry(format!("{name:?}"));
+            assert_eq!(same.or_insert_with(|| rows.clone()), &rows, "{said}");
+        }
+    }
+    assert_eq!(unsaid, 16);
+    Ok(())
+}
+
+/// The facts of one entity an effect fires on are read together, but not two
+/// of one relation, which one fact would be taken for, and not one it does not
+/// fire on. Those of a deduction are read apart: whether a cycle settles is
+/// judged by each relation.
+#[dialog_common::test]
+fn it_reads_the_facts_an_effect_has_of_one_entity_together() {
+    let fact = |the: &str, of: &str, is: &str| {
+        format!("(_ dialog/claim-many {{:the {the} :of {of} :is {is}}})")
+    };
+    let fields = |premises: &[EnginePremise]| -> Vec<usize> {
+        let mut fields: Vec<_> = (premises.iter())
+            .map(|premise| match premise {
+                EnginePremise::Assert(Proposition::Concept(query)) => {
+                    query.predicate.with().iter().count()
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        fields.sort_unstable();
+        fields
+    };
+    let read = [
+        (":a/n", "?0", "?1"),
+        (":a/m", "?0", "?2"),
+        (":a/k", "?1", "?2"),
+    ];
+    let twice = [
+        (":a/n", "?0", "?1"),
+        (":a/n", "?0", "?2"),
+        (":a/m", "?0", "?2"),
+    ];
+    for (facts, on, together) in [
+        (read, "", vec![1, 2]),
+        (read, ":on #{:a/n :a/m}", vec![1, 2]),
+        (read, ":on #{:a/n :a/k}", vec![1, 1, 1]),
+        (read, ":on :a/n", vec![1, 1, 1]),
+        (twice, "", vec![1, 2]),
+    ] {
+        let when = facts.map(|(the, of, is)| fact(the, of, is)).join(" ");
+        let write = "(:memory dialog/claim-many {:the :c/d :of ?0 :is ?2})";
+        let Ok(Lowered::Induce(effect)) = definition(&format!(
+            "(induce {{:when #{{{when}}} :assert #{{{write}}} {on}}})"
+        ))
+        .lower() else {
+            panic!("an induction of {when}");
+        };
+        let found = fields(&effect.analysis().premises);
+        assert_eq!(found, together, "{when} {on}");
+        let rule = deduced(&concluding(&when, "?2"));
+        assert_eq!(fields(&rule.analysis().premises), [1, 1, 1], "{when}");
+    }
+}
+
+/// A read of an attribute that lists its values takes the first or the last of
+/// them that is held, and its definition says the list. `top` is `min` over it,
+/// so the two are one rule; the other order, or the other end, is another.
+#[dialog_common::test]
+fn it_says_the_values_a_read_ranks_by() -> anyhow::Result<()> {
+    let reading = |listed: Json, pick: &str, denied: bool| -> anyhow::Result<DeductiveRule> {
+        let read = json!({
+            "assert": { "with": { "v": { "the": "in/v", "as": listed, "pick": pick } } },
+            "where": { "this": var("this"), "v": if denied { json!("a") } else { var("v") } },
+        });
+        let every = json!({
+            "assert": { "with": { "v": { "the": "in/w" } } },
+            "where": { "this": var("this"), "v": var("v") },
+        });
+        let head = json!({ "with": { "v": { "the": "out/v" } } });
+        Ok(serde_json::from_value(match denied {
+            true => json!({ "deduce": head, "when": [every], "unless": [read] }),
+            false => json!({ "deduce": head, "when": [read] }),
+        })?)
+    };
+    for denied in [false, true] {
+        let first = reading(json!(["a", "b"]), "min", denied)?;
+        let rules = [
+            first.this(),
+            reading(json!(["a", "b"]), "max", denied)?.this(),
+            reading(json!(["b", "a"]), "min", denied)?.this(),
+            reading(json!("text:"), "min", denied)?.this(),
+        ];
+        assert_eq!(rules.iter().collect::<BTreeSet<_>>().len(), rules.len());
+        assert_eq!(
+            first.this(),
+            reading(json!(["a", "b"]), "top", denied)?.this()
+        );
+        let restored = DeductiveRule::restore(&first.stored())?;
+        assert_eq!(restored.this(), first.this());
+    }
+    let said = |body: &str, pick: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-{pick} {{:the :in/v :of ?0 :is ?1 {body}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :out/v :of ?0 :is ?1}})}}}})"
+        ));
+        Definition::read(&rule).map(|definition| definition.write() == Ok(rule))
+    };
+    for pick in ["min", "max"] {
+        assert_eq!(said(r#":among ["b" "a"]"#, pick), Ok(true));
+        for wrong in [":among []", ":among ?1", ":among [?1]", r#":among "a""#] {
+            let refused = said(wrong, pick);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(ReadError::Expected {
+                        expected: Part::Listed,
+                        ..
+                    })
+                ),
+                "{wrong}: {refused:?}"
+            );
+        }
+    }
+    let refused = said(r#":among ["b" "a"]"#, "one");
+    assert!(
+        matches!(
+            &refused,
+            Err(ReadError::Expected {
+                expected: Part::Listed,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A command is known by the claim it is written through, which the values the
+/// claim lists are a part of, so an effect says them. What a rule concludes is
+/// found by its relation and type, whatever a claim lists.
+#[dialog_common::test]
+fn it_says_the_values_an_effect_writes_among() -> anyhow::Result<()> {
+    let rule = |kind: &str, listed: Json| {
+        json!({
+            kind: { "with": { "v": { "the": "out/v", "as": listed } } },
+            "when": [{
+                "assert": { "with": { "v": { "the": "in/v", "as": "text:" } } },
+                "where": { "this": var("this"), "v": var("v") },
+            }],
+        })
+    };
+    let lists = [json!("text:"), json!(["a", "b"]), json!(["b", "a"])];
+    let mut effects = BTreeSet::new();
+    for kind in ["assert!", "retract!"] {
+        for listed in &lists {
+            let effect: InductiveRule = serde_json::from_value(rule(kind, listed.clone()))?;
+            let restored = InductiveRule::restore(&effect.stored())?;
+            assert_eq!(restored.conclusion().this(), effect.conclusion().this());
+            assert_eq!(restored.this(), effect.this());
+            effects.insert(effect.this());
+        }
+    }
+    assert_eq!(effects.len(), 6);
+    let mut deductions = BTreeSet::new();
+    for listed in &lists {
+        let deduction: DeductiveRule = serde_json::from_value(rule("deduce", listed.clone()))?;
+        deductions.insert(deduction.this());
+    }
+    assert_eq!(deductions.len(), 1);
+    Ok(())
+}
+
+/// A field read in each layer, with the layer bound to nothing, is said with a
+/// variable of its own: `_` would read what rules conclude too.
+#[dialog_common::test]
+fn it_names_the_layer_a_read_of_each_layer_leaves_unbound() -> anyhow::Result<()> {
+    let reading = |layer: Option<&str>| -> anyhow::Result<DeductiveRule> {
+        let mut read = json!({
+            "assert": { "with": { "v": { "the": "in/v", "in": var("where") } } },
+            "where": { "this": var("this"), "v": var("v") },
+        });
+        if let Some(layer) = layer {
+            read["where"]["where"] = var(layer);
+        }
+        Ok(serde_json::from_value(json!({
+            "deduce": { "with": { "v": { "the": "out/v" } } },
+            "when": [read],
+        }))?)
+    };
+    let unbound = reading(None)?;
+    assert_eq!(unbound.this(), reading(Some("l"))?.this());
+    assert_eq!(
+        DeductiveRule::restore(&unbound.stored())?.this(),
+        unbound.this()
+    );
+    Ok(())
+}
+
+/// An effect that needs two commands is listed by each once its stored
+/// definition is read again, whichever of the two it says it fires on.
+#[dialog_common::test]
+fn it_is_listed_by_each_command_it_needs() -> anyhow::Result<()> {
+    for on in ["a/go", "a/rename"] {
+        let named = super::super::text::named(&format!(
+            "(induce {{:on :{on}
+                      :when #{{(:channel dialog/claim-one {{:the :a/go :of _ :is (entity ?0)}})
+                              (:channel dialog/claim-one {{:the :a/rename :of ?0 :is (text ?1)}})}}
+                      :assert #{{(:memory dialog/claim-one {{:the :a/title :of ?0 :is (text ?1)}})}}}})"
+        ));
+        let rule = InductiveRule::restore(named.value())?;
+        let listed: BTreeSet<&str> = rule.triggers().collect();
+        assert_eq!(listed, BTreeSet::from(["a/go", "a/rename"]), "on {on}");
+    }
     Ok(())
 }

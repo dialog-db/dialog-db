@@ -119,12 +119,12 @@ impl Fold {
         })
     }
 
-    /// The relation named for it: by the spelling that tells apart whatever
-    /// answers differently, which is one for every order its premises are
-    /// written in and whatever its variables are called.
+    /// The relation named for it: by its definition, which tells apart
+    /// whatever answers differently, and is one for every order its premises
+    /// are written in and whatever its variables are called.
     fn name(self) -> Option<String> {
         let rule = self.held_out.compile().ok()?;
-        let body = rule.exact_spelling().unwrap_or_else(|| rule.encode());
+        let body = rule.stored().reference().as_bytes().to_vec();
         let framed = [Value::String("fold rule".to_string()), Value::Bytes(body)];
         let reference = Value::from(Composite::tuple(framed).ok()?).reference();
         let domain = domain(FOLDED, reference.as_bytes().as_slice());
@@ -220,7 +220,7 @@ mod tests {
         // The name is part of what a replica stores: it never moves.
         assert_eq!(
             name(&rule).as_deref(),
-            Some("dialog.n.f.26l4btt7rqt5qv4sp2ua74eddi/count"),
+            Some("dialog.n.f.tt7ww3igf3izhjcm2h73kswjiq/count"),
             "a stored fold keeps its name"
         );
         // A stored body keeps no name its author wrote.
@@ -320,8 +320,8 @@ mod tests {
     }
 
     /// A fold whose body holds an equality of one variable, or of two that
-    /// nothing tells apart, keeps the name it had before sides had keys of
-    /// their own: a branch takes a stored fold under no other.
+    /// nothing tells apart, keeps its name: a branch takes a stored fold under
+    /// no other.
     #[dialog_common::test]
     fn it_names_a_fold_with_an_equality_as_it_did() -> Result<()> {
         let var = |name: &str| json!({"?": {"name": name}});
@@ -334,9 +334,9 @@ mod tests {
         assert_eq!(
             given,
             [
-                "dialog.n.f.7r2qilrtqktnxx7ycah35l5bau/count",
-                "dialog.n.f.56w3ltkzqpyfx7cmn4crui2xfq/count",
-                "dialog.n.f.4bdgywcldn3nzzuw5bxelxvixq/count",
+                "dialog.n.f.43heb37fvl5c6yasldev2b4764/count",
+                "dialog.n.f.mziucnkra4tcxs4m72ckpsm3aq/count",
+                "dialog.n.f.asvahvs4za2ly4podioi2725au/count",
             ]
         );
         Ok(())

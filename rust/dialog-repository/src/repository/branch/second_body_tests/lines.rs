@@ -36,21 +36,27 @@ enum Tested {
 impl Tested {
     const BOTH: [Tested; 2] = [Tested::Effect, Tested::Deduction];
 
-    /// The rows this release stores of the rule, its entity, and its body
-    /// as v0.5.0 writes it.
-    fn stored(self) -> Result<(Changes, Entity, Vec<u8>)> {
+    /// The rows this release stores of the rule, its entity, and what v0.5.0
+    /// stored of it: an entity of its own and its body.
+    fn stored(self) -> Result<(Changes, Entity, (Entity, Value))> {
         let mut rows = Changes::new();
-        let (entity, descriptor) = match self {
+        let (entity, earlier, descriptor) = match self {
             Tested::Effect => {
                 let rule = inducing(FIRED, "person/name")?;
                 rule.clone().assert(&mut rows);
                 let spelled = rule.concept_descriptor().expect("one concept's head");
-                (rule.this(), serde_json::to_value(spelled)?)
+                let earlier = rule.earlier_identity();
+                (rule.this(), earlier, serde_json::to_value(spelled)?)
             }
             Tested::Deduction => {
                 let rule = deducing("person.display/name", "person/name")?;
                 rule.clone().assert(&mut rows);
-                (rule.this(), serde_json::to_value(rule.descriptor())?)
+                let earlier = rule.earlier_identity();
+                (
+                    rule.this(),
+                    earlier,
+                    serde_json::to_value(rule.descriptor())?,
+                )
             }
         };
         let older = serde_ipld_dagcbor::to_vec(&json!({ "format": 3, "rule": descriptor }))?;
@@ -59,7 +65,7 @@ impl Tested {
             Tested::Deduction => DeductiveRule::decode(&older).map(|rule| rule.this()),
         };
         assert_eq!(read, Ok(entity.clone()), "the older body is the rule's");
-        Ok((rows, entity, older))
+        Ok((rows, entity, (earlier, Value::Bytes(older))))
     }
 
     /// The rows of the rule, those of its body or the others.
@@ -82,7 +88,8 @@ enum Held {
     Nothing,
     /// Its rows as a commit of this release stores them.
     Whole,
-    /// What v0.5.0 leaves of those when it withdraws the rule: its body.
+    /// Its body, and none of the rows that name it, as a release that does not
+    /// know its form leaves it.
     Withdrawn,
     /// The index rows that name it. No release leaves them so.
     Named,
@@ -99,7 +106,7 @@ async fn hold<S: PeerSpace>(
     tested: Tested,
     held: Held,
 ) -> Result<()> {
-    let (rows, entity, older) = tested.stored()?;
+    let (rows, entity, _) = tested.stored()?;
     match held {
         Held::Nothing => return Ok(()),
         Held::Whole => {
@@ -108,15 +115,13 @@ async fn hold<S: PeerSpace>(
         Held::Withdrawn => {
             arrive(branch, session, rows).await?;
             branch.refresh(session).await?;
-            // v0.5.0's `retract`: the index rows, and the body as that
-            // release writes it, which is not the one stored.
+            // The index rows alone.
             let mut withdrawal = Changes::new();
             for row in tested.half(false)?.into_instructions() {
                 if let Instruction::Assert(fact, _) = row {
                     withdrawal.dissociate(fact.the, fact.of, fact.is);
                 }
             }
-            withdrawal.dissociate(source_attr(), entity.clone(), Value::Bytes(older));
             arrive(branch, session, withdrawal).await?;
             branch.refresh(session).await?;
             assert_eq!(bodies(branch, session, &entity).await?.len(), 1, "the body");
@@ -334,18 +339,29 @@ async fn it_fires_a_withdrawn_rule_asserted_again_in_any_layer() -> Result<()> {
     Ok(())
 }
 
-/// A rule held in an older format is withdrawn whole here: neither its body
-/// nor a row that names it is left.
+/// A rule held in an older format is withdrawn whole here once it is upgraded:
+/// neither its body nor a row that names it is left, under either entity. The
+/// upgrade puts the rule in force, so an effect fires on what came meanwhile.
 #[dialog_common::test]
 async fn it_withdraws_a_rule_held_in_an_older_format_whole() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     for tested in Tested::BOTH {
         let branch = older(&session, &peer, tested).await?;
-        let (_, entity, _) = tested.stored()?;
-        assert_eq!(fired(&branch, &session, "Alice").await?, ["Alice"]);
+        let (_, entity, (earlier, _)) = tested.stored()?;
+        // It is set aside until an upgrade stores it again.
+        assert!(fired(&branch, &session, "Alice").await?.is_empty());
+        let upgraded = branch.migrate().perform(&session).await?.rules;
+        assert_eq!(upgraded.reinstalled, [(earlier.clone(), entity.clone())]);
+        branch.refresh(&session).await?;
+        // An upgrade takes the rules it moves to have run where they stood, so
+        // neither fires for what is older than it.
+        let met = ["Bob"];
+        assert_eq!(fired(&branch, &session, "Bob").await?, met, "{tested:?}");
         withdraw(&branch, &session, tested).await?;
-        assert_eq!(left(&branch, &session, &entity).await?, 0, "{tested:?}");
-        assert_eq!(fired(&branch, &session, "Bob").await?, ["Alice"]);
+        for rule in [&entity, &earlier] {
+            assert_eq!(left(&branch, &session, rule).await?, 0, "{tested:?}");
+        }
+        assert_eq!(fired(&branch, &session, "Carol").await?, met, "{tested:?}");
     }
     Ok(())
 }
@@ -356,10 +372,30 @@ async fn older<S: PeerSpace>(
     peer: &Peer<S>,
     tested: Tested,
 ) -> Result<Branch> {
-    let branch = over(session, peer, tested, &[Held::Named]).await?;
-    let (_, entity, body) = tested.stored()?;
-    arrives(&branch, session, &entity, body).await?;
+    let branch = over(session, peer, tested, &[Held::Nothing]).await?;
+    older_rows(&branch, session, tested).await?;
     Ok(branch)
+}
+
+/// Lands what v0.5.0 stores of `tested`, under the entity it gave it.
+async fn older_rows<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    tested: Tested,
+) -> Result<()> {
+    let (rows, _, (earlier, body)) = tested.stored()?;
+    let mut older = Changes::new();
+    for row in rows.into_instructions() {
+        if let Instruction::Assert(fact, cardinality) = row
+            && fact.the != source_attr()
+        {
+            older.associate(fact.the, earlier.clone(), fact.is, cardinality);
+        }
+    }
+    older.associate(source_attr(), earlier, body, Cardinality::Many);
+    arrive(branch, session, older).await?;
+    branch.refresh(session).await?;
+    Ok(())
 }
 
 /// Withdraws `tested` from the branch, as an application does.
@@ -408,13 +444,16 @@ async fn it_leaves_a_rule_whole_where_an_upgrade_meets_a_withdrawal() -> Result<
         }
         transaction.commit().publish().perform(&session).await?;
         a.refresh(&session).await?;
-        hold(&a, &session, tested, Held::Named).await?;
-        let (_, entity, body) = tested.stored()?;
-        arrives(&a, &session, &entity, body).await?;
+        older_rows(&a, &session, tested).await?;
+        let (_, entity, (earlier, _)) = tested.stored()?;
         pull(&b, &a, &session).await?;
 
         let upgraded = a.migrate().perform(&session).await?.rules;
-        assert_eq!(upgraded.rewritten, vec![entity.clone()], "{tested:?}");
+        assert_eq!(
+            upgraded.reinstalled,
+            vec![(earlier.clone(), entity.clone())],
+            "{tested:?}"
+        );
         a.refresh(&session).await?;
         withdraw(&b, &session, tested).await?;
         for _ in 0..4 {

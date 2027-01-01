@@ -66,8 +66,8 @@ use crate::{
 /// other form, with [`Error::Reserved`].
 ///
 /// Two rules that conclude different forms of one form are not warned of
-/// where the text approves them together, `(assert (rule:A
-/// :syntax-approved-with* rule:B))`. A form a rule makes that approves two
+/// where the text approves them together, `(assert (deduce:A
+/// :syntax-approved-with* deduce:B))`. A form a rule makes that approves two
 /// is refused, [`Error::Approves`], unless the author asserts the same two
 /// in the form the rule takes.
 ///
@@ -790,7 +790,11 @@ impl Own {
         let mut theirs = theirs;
         for (at, tree) in from.iter().zip(&mut theirs) {
             if about.contains(at) {
-                match one_spelling(tree) {
+                let spelled = match phase::fold::misspelled(tree) {
+                    Some(error) => Err(error),
+                    None => phase::fold::as_stored(tree),
+                };
+                match spelled.and_then(|tree| one_spelling(&tree)) {
                     Ok(rule) => *tree = rule,
                     Err(error) => own.refused.push(refusal(*at, error)),
                 }

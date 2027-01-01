@@ -677,11 +677,11 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
              (concept :h/tagged :the app.h/tagged :as {{:s any}})
              (concept :h/alone :the app.h/alone :as {{:n any}})
              (concept :h/short :the app.h/short :as {{:n any}})
-             (rule (deduce (?t :h/counted {{:n ?n}})) (?t :todo/title _) (?t :todo/tag* (count ?n) {named}))
-             (rule (deduce (?t :h/tagged {{:s ?s}})) (?t :todo/title _) (?t :todo/tag* (distinct ?s) {named}))
-             (rule (deduce (?t :h/alone {{:n ?n}})) (?t :todo/tag* (count ?n) {named}))
+             (rule (deduce (?t :h/counted {{:n ?n}})) (?t :todo/title _) (?t :todo/tag* ?each {named}) (?n = (count ?each)))
+             (rule (deduce (?t :h/tagged {{:s ?s}})) (?t :todo/title _) (?t :todo/tag* ?each {named}) (?s = (distinct ?each)))
+             (rule (deduce (?t :h/alone {{:n ?n}})) (?t :todo/tag* _ {named}) (?t :todo/tag* ?each {named}) (?n = (count ?each)))
              (rule (deduce (?t :h/short* {{:n ?n}})) (?t :todo/goal ?n :in _)
-               (unless (?t :todo/tag* (count ?n) {named})))"
+               (?t :todo/tag* ?each {named}) (?c = (count ?each)) (unless (?c = ?n)))"
         );
         let mut notebook = Notebook::open().await?;
         notebook

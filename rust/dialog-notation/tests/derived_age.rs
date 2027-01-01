@@ -34,7 +34,7 @@ const COUNT: &str = "
 (assert (item:a :grocery/shop shop:x))
 (assert (item:b :grocery/shop shop:x))
 (assert (item:c :grocery/shop shop:x))
-(deduce {:when #{(?i :grocery/shop ?s)} :assert #{(?s :grocery/total (count ?i))}})";
+(deduce {:when #{(_ :grocery/shop ?s) (?i :grocery/shop ?s)} :assert #{(?s :grocery/total (count ?i))}})";
 
 /// The same, of the items that have a tag, whatever it is.
 const TAGGED: &str = r#"
@@ -43,7 +43,7 @@ const TAGGED: &str = r#"
 (concept :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x)) (assert (item:a :grocery/tag* "m"))
 (assert (item:b :grocery/shop shop:x)) (assert (item:b :grocery/tag* "m"))
-(deduce {:when #{(?i :grocery/shop ?s) (?i :grocery/tag* _)}
+(deduce {:when #{(_ :grocery/shop ?s) (?i :grocery/shop ?s) (?i :grocery/tag* _)}
          :assert #{(?s :grocery/total (count ?i))}})"#;
 
 const TOTAL: &str = "(select (shop:x :grocery/total ?t))";
@@ -96,7 +96,7 @@ const BIDS: &str = "
 (concept :grocery/best :the demo.grocery/best :as natural)
 (assert (item:milk :grocery/bid* 5))
 (assert (item:milk :grocery/bid* 9))
-(deduce {:when #{(?i :grocery/bid* (max ?n))} :assert #{(?i :grocery/best ?n)}})";
+(deduce {:when #{(?i :grocery/bid* ?n-each) (?n = (max ?n-each))} :assert #{(?i :grocery/best ?n)}})";
 
 const BEST: &str = "(select (item:milk :grocery/best ?n))";
 
@@ -139,7 +139,7 @@ const OFFERED: &str = "
 (concept :grocery/quote :the demo.grocery/quote :as natural)
 (concept :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/shop* ?s) (?s :grocery/offer ?n)} :assert #{(?i :grocery/offered* ?n)}})
-(deduce {:when #{(?i :grocery/offered* (max ?n))} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/offered* ?n-each) (?n = (max ?n-each))} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/shop* _)} :assert #{(?i :grocery/price ?n)}})";
 
 /// A definition, a select, and writes made one after another, each with what

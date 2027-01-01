@@ -31,6 +31,7 @@ use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
+use crate::definition::{BuildError, Definition, NamedDefinition};
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
 use crate::formula::decimal::{self, bound, declaration};
@@ -41,9 +42,11 @@ use crate::proposition::Proposition;
 use crate::query::about_head;
 use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
+use crate::rule::DeductiveRule;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
-use crate::rule::canonical::{Identity, Label, Trigger};
+use crate::rule::canonical::{CanonicalSpelling, Label, Trigger};
+use crate::rule::deductive::rename::{Rename, rename_term};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
@@ -53,6 +56,8 @@ use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Entity, Environment, Premise};
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -195,6 +200,21 @@ impl DependencyGraph {
 
         Self { usage, requires }
     }
+
+    /// The graph of a body that is this one's with its variables renamed, all
+    /// at once, as `names` says.
+    fn respelled(&self, names: &Rename) -> Self {
+        let name = |of: &String| names.get(of).unwrap_or(of).clone();
+        let named = |vars: &BTreeSet<String>| vars.iter().map(name).collect();
+        let usage = self.usage.iter().map(|vars| PremiseVars {
+            binds: named(&vars.binds),
+            needs: named(&vars.needs),
+        });
+        Self {
+            usage: usage.collect(),
+            requires: self.requires.clone(),
+        }
+    }
 }
 
 /// A rule that has passed analysis. Carries the conclusion, the
@@ -235,7 +255,14 @@ pub struct AnalyzedRule {
     /// hashes, when it was taken as the rule compiled: a rule its writer
     /// compiles. `None` for a rule the engine writes for itself, which takes
     /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
-    pub canonical: Option<Arc<Identity>>,
+    pub canonical: Option<Arc<CanonicalSpelling>>,
+    /// The definition the rule is stored as and named by, for a rule its
+    /// writer compiles or one read from where it is stored. `None` for a rule
+    /// the engine writes for itself.
+    pub definition: Option<Arc<NamedDefinition>>,
+    /// The rules that work out what this one gathers, each after those it
+    /// reads: its definition says them, and nothing stores one apart.
+    pub steps: Vec<DeductiveRule>,
     /// The rule's head as a set of writes, over the working spelling's
     /// variables: what it asserts and retracts. `None` for a folding
     /// rule, whose head is `conclusion` and its folds.
@@ -274,10 +301,73 @@ pub struct Authored {
 }
 
 impl AnalyzedRule {
+    /// This analysis with the name of the definition `definition` gives, where
+    /// it has none yet; the refusal of a rule that no definition says, which
+    /// names the rule by its `writes`.
+    pub(crate) fn defined(
+        &mut self,
+        definition: Result<Definition, BuildError>,
+    ) -> Result<(), TypeError> {
+        let definition = definition.map_err(|why| TypeError::NoDefinition {
+            rule: self.writes().map(Writes::relations).unwrap_or_default(),
+            why: Box::new(why),
+        })?;
+        let named = definition.named().map_err(|error| TypeError::Unnamed {
+            reason: error.to_string(),
+        })?;
+        self.definition = Some(Arc::new(named));
+        Ok(())
+    }
+
     /// Whether the head writes the number `name` holds into fields that read
     /// it differently ([`Self::several`]).
     pub(crate) fn writes_differently(&self, name: &str) -> bool {
         (self.several.as_ref()).is_some_and(|several| several.contains(name))
+    }
+
+    /// The analysis of the rule that concludes `conclusion` from `premises`,
+    /// where both are this rule's with the variables renamed, all at once, as
+    /// `names` says: what analyzing it anew would find. The types and the
+    /// dependencies of a body say nothing of what its variables are called.
+    /// `conclusion` is the head, whose operands the variables are named by.
+    pub(crate) fn respelled(
+        &self,
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+        names: &Rename,
+    ) -> Self {
+        AnalyzedRule {
+            conclusion,
+            premises,
+            types: Arc::new(self.types.respelled(names)),
+            graph: self.graph.respelled(names),
+            reduce: self.folds_as(names),
+            authored: None,
+            canonical: None,
+            definition: None,
+            writes: None,
+            shaped: true,
+            unheld: None,
+            // A step is a rule of its own, and says nothing by these names.
+            steps: self.steps.clone(),
+            several: self.several.as_ref().map(|several| {
+                let named = several.iter().map(|of| names.get(of).unwrap_or(of).clone());
+                Box::new(named.collect())
+            }),
+        }
+    }
+
+    /// The folds of this rule, its variables renamed as `names` says.
+    pub(crate) fn folds_as(&self, names: &Rename) -> Vec<ReduceEntry> {
+        let term = |term: &Term<Any>| rename_term(term, names);
+        let entries = self.reduce.iter().map(|entry| ReduceEntry {
+            field: names.get(&entry.field).unwrap_or(&entry.field).clone(),
+            input: term(&entry.input),
+            by: entry.by.as_ref().map(term),
+            with: entry.with.iter().map(term).collect(),
+            ..entry.clone()
+        });
+        entries.collect()
     }
 
     /// The relations this rule needs derived (see
@@ -286,7 +376,7 @@ impl AnalyzedRule {
     pub(crate) fn needs(&self) -> &[String] {
         self.canonical
             .as_ref()
-            .map(|identity| identity.needs.as_slice())
+            .map(|spelled| spelled.needs())
             .unwrap_or_default()
     }
 
@@ -319,10 +409,10 @@ impl AnalyzedRule {
                     actual: need.clone(),
                 })?;
         }
-        let Some(identity) = self
+        let Some(spelled) = self
             .canonical
             .as_ref()
-            .filter(|identity| identity.writes.is_some())
+            .filter(|spelled| spelled.of_writes())
         else {
             return Err(TypeError::TypeInference {
                 reason: "only a rule whose head is a set of writes needs a relation derived"
@@ -330,10 +420,8 @@ impl AnalyzedRule {
             });
         };
         let mut analysis = self.clone();
-        analysis.canonical = Some(Arc::new(Identity {
-            needs,
-            ..(**identity).clone()
-        }));
+        analysis.definition = None;
+        analysis.canonical = Some(Arc::new(spelled.with(needs, spelled.label().clone())));
         Ok(Some(analysis))
     }
 
@@ -347,24 +435,22 @@ impl AnalyzedRule {
                     actual: name.to_string(),
                 })?;
         }
-        let Some(identity) = self
+        let Some(spelled) = self
             .canonical
             .as_ref()
-            .filter(|identity| identity.writes.is_some())
+            .filter(|spelled| spelled.of_writes())
         else {
             return Err(TypeError::TypeInference {
                 reason: "only a rule whose head is a set of writes takes a trigger: leave it out"
                     .to_string(),
             });
         };
-        if identity.label == label {
+        if *spelled.label() == label {
             return Ok(None);
         }
         let mut analysis = self.clone();
-        analysis.canonical = Some(Arc::new(Identity {
-            label,
-            ..(**identity).clone()
-        }));
+        analysis.definition = None;
+        analysis.canonical = Some(Arc::new(spelled.with(spelled.needs().to_vec(), label)));
         Ok(Some(analysis))
     }
 
@@ -381,6 +467,8 @@ impl AnalyzedRule {
             reduce: Vec::new(),
             authored: None,
             canonical: None,
+            definition: None,
+            steps: Vec::new(),
             writes: None,
             shaped: true,
             unheld: None,
@@ -405,13 +493,11 @@ impl AnalyzedRule {
 
     /// The concepts this rule negates: its *negative IDB edges*.
     /// One entry per `unless` premise over a concept, identified by
-    /// the concept's content-addressed URI. Deductive self-negation
-    /// is rejected at analysis, so for a deductive rule none of
-    /// these is its own conclusion; the global stratification pass
-    /// consumes these edges to order (or reject) cycles that span
-    /// multiple rules. (An inductive rule may negate its own
-    /// conclusion — the idempotence guard — but inductive rules
-    /// never feed that pass.)
+    /// the concept's content-addressed URI. The global stratification
+    /// pass consumes these edges to order rules, and sets aside one
+    /// of a cycle through them, a rule that negates its own
+    /// conclusion among them. (An inductive rule may do so — the
+    /// idempotence guard — and never feeds that pass.)
     pub fn negated_concepts(&self) -> impl Iterator<Item = Entity> + '_ {
         self.premises.iter().filter_map(|premise| match premise {
             Premise::Unless(Negation(Proposition::Concept(query))) => Some(query.predicate.this()),
@@ -634,14 +720,7 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
-    let analysis = analyze_head(conclusion, premises, kind, reduce, None)?;
-    let negated = (kind == RuleKind::Deductive)
-        .then(|| self_negation(&analysis.conclusion, &analysis.premises, None))
-        .flatten();
-    match negated {
-        Some(error) => Err(error),
-        None => Ok(analysis),
-    }
+    analyze_head(conclusion, premises, kind, reduce, None)
 }
 
 /// One variable a head reads, with what the head declares of it: the
@@ -731,56 +810,6 @@ fn head_keys(
     }
 }
 
-/// The concept `conclusion` and `writes` conclude that one of `premises`
-/// tests the absence of, if one does.
-///
-/// A *deductive* rule that negates its own conclusion is a negative
-/// self-loop: it would derive a row exactly when it doesn't, and no
-/// stratification can order it. This is the local, always detectable case;
-/// negation over *other* derived concepts is a negative IDB edge, surfaced
-/// per rule by [`AnalyzedRule::negated_concepts`] for the global
-/// stratification pass to consume.
-///
-/// Asked of a rule its author wrote, who is refused. Not of one the engine
-/// writes for itself while it reads: a head split from a rule of several
-/// relations may negate the one it concludes where the rule as written
-/// negates part of its conclusion, and the program analysis is what sets
-/// that rule aside. An error here would fail the read instead.
-///
-/// An *inductive* rule is exempt: its `unless` reads the pre-transition
-/// state while its head asserts into the next one, so "assert P unless P
-/// exists" is the standard idempotence guard (Dedalus `P@next :- body, not
-/// P@now`), stratified by the time step rather than paradoxical. Inductive
-/// rules never join deductive resolution, so the head is base data to the
-/// same-instant program and no global negative edge arises either.
-pub(crate) fn self_negation(
-    conclusion: &ConceptDescriptor,
-    premises: &[Premise],
-    writes: Option<&Writes>,
-) -> Option<AnalysisError> {
-    // A head of writes concludes each write's relation, and its concept is
-    // the one its writes form: negating either is negating what the rule
-    // concludes.
-    let mut concluded: Vec<Entity> = vec![conclusion.this()];
-    if let Some(writes) = writes {
-        concluded.extend(
-            writes
-                .iter()
-                .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
-        );
-    }
-    premises.iter().find_map(|premise| match premise {
-        Premise::Unless(Negation(Proposition::Concept(query)))
-            if concluded.contains(&query.predicate.this()) =>
-        {
-            Some(AnalysisError::SelfNegation {
-                concept: query.predicate.this().to_string(),
-            })
-        }
-        _ => None,
-    })
-}
-
 /// [`analyze_with`] for a rule whose head is a set of writes, when
 /// `writes` is given: the head's checks read each write's terms, not the
 /// fields of `conclusion`, which is then only how the head is shown.
@@ -791,6 +820,8 @@ pub(crate) fn analyze_head(
     reduce: Vec<(String, ReduceSpec)>,
     writes: Option<&Writes>,
 ) -> Result<AnalyzedRule, AnalysisError> {
+    #[cfg(test)]
+    ANALYSES.with(|count| count.set(count.get() + 1));
     let mut operands = head_operands(&conclusion, writes);
     let several = match kind {
         RuleKind::Deductive => several_types(&premises, &operands),
@@ -1260,11 +1291,25 @@ fn analyze_operands(
         reduce: entries,
         authored: None,
         canonical: None,
+        definition: None,
+        steps: Vec::new(),
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         unheld,
         several: None,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bodies this thread analyzed.
+    static ANALYSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many bodies this thread analyzed.
+#[cfg(test)]
+pub(crate) fn analyses() -> usize {
+    ANALYSES.with(Cell::get)
 }
 
 #[cfg(test)]

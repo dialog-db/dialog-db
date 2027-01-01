@@ -189,7 +189,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
             let gathers =
                 format!("(rule (deduce (?x :k/size {{:n ({word} ?v)}})) (?x :k/on _) {reads})");
             let each = format!("(rule (deduce (?x :k/each* ?v)) {reads})");
-            let instead = format!("(?x :k/on true) (?x :k/each* ({word} ?n))");
+            let instead = format!("(?x :k/on true) (?x :k/each* ?each) (?n = ({word} ?each))");
             for (rules, select) in [
                 (
                     each.clone(),
@@ -404,7 +404,8 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
             &analyzer,
             &format!(
                 "(rule (deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}}))
-                   (?b :board/name ?name) (?t :todo/board ?b) (?t :todo/title ?title))"
+                   (?b :board/name _) (?b :board/name ?name) (?t :todo/board ?b)
+                   (?t :todo/title ?title))"
             ),
         );
         let refusal = refused

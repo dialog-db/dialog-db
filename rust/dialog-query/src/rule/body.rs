@@ -1,5 +1,11 @@
-//! The stored form of a rule body: the dag-cbor of its descriptor in an
-//! envelope that names the format it is written in.
+//! The form a rule body was stored in before a rule was stored as its
+//! definition ([`definition`](crate::definition)): the dag-cbor of its
+//! descriptor in an envelope that names the format it is written in.
+//!
+//! Nothing stores a rule in it now. A replica may hold rules that an earlier
+//! release stored so. `Branch::migrate` reads them here and stores each
+//! again as its definition, and until then they are inert. What follows tells
+//! the formats apart as they were.
 //!
 //! ```text
 //! { "format": 6, "rule": { "deduce": writes, "when": [...] } }

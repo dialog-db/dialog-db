@@ -20,6 +20,7 @@ use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, T
 use futures_util::StreamExt as _;
 use serde_json::json;
 
+use super::unsaid::folding;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -307,15 +308,33 @@ async fn cycle_reported<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
-/// A rule needing a relation derived (`DeductiveRule::needing`) that no
-/// rule derives is set aside and reported, `RuleError::Needs` naming the
+/// `doc/seen(x) := label :- doc/label(x) = label`, where `of` holds something
+/// of `x`: it needs that relation derived.
+fn seen_once(of: &str) -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "value": { "the": "doc/seen", "as": "text:" } } },
+        "when": [{
+            "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
+            "where": { "this": var("this"), "label": var("value") }
+        }, {
+            "assert": { "the": { "symbol:": of }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": {} } }
+        }]
+    }))?;
+    Ok(descriptor.compile()?.needing(vec![of.to_string()])?)
+}
+
+/// A rule needing a relation derived (`DeductiveRule::needing`), the relation
+/// of a fold, that no rule derives is set aside and reported, `RuleError::Needs` naming the
 /// relation, in the report of a query reaching it and under
-/// `dialog.rule/error`, and answers nothing; once a rule deriving the
+/// `dialog.rule/error`, and answers nothing; once the fold deriving the
 /// relation is installed it answers and nothing is reported.
 async fn needs_reported<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let needing = relay("seen", "derived")?.needing(vec!["doc/derived".into()])?;
+    let (deriving, derived) = folding("doc/label")?;
+    let needing = seen_once(&derived)?;
     let install = |rule: DeductiveRule| {
         let branch = branch.clone();
         async move {
@@ -356,18 +375,18 @@ async fn needs_reported<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         entries.iter().any(|entry| matches!(
             entry,
             Entry::RuleSkipped { rule, reason: RuleError::Needs { relation }, .. }
-                if *rule == needing.this() && relation == "doc/derived"
+                if *rule == needing.this() && *relation == derived
         )),
         "{entries:?}"
     );
     let errors = rule_errors(&branch, session).await?;
     assert!(
         matches!(errors.as_slice(), [(rule, error)] if *rule == needing.this()
-            && error.starts_with("needs:") && error.contains("doc/derived")),
+            && error.starts_with("needs:") && error.contains(&derived)),
         "{errors:?}"
     );
 
-    install(relay("derived", "label")?).await?;
+    install(deriving).await?;
     let (rows, report) = branch
         .query()
         .select(seen)

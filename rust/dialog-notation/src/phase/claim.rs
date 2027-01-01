@@ -2354,7 +2354,7 @@ pub(crate) struct Defined {
 }
 
 /// The relation a member approves two rules about syntax together by, as
-/// a document names it: `(assert (rule:A :syntax-approved-with* rule:B))`.
+/// a document names it: `(assert (deduce:A :syntax-approved-with* deduce:B))`.
 pub(crate) const APPROVED: &str = "syntax-approved-with*";
 
 /// The claim of [`APPROVED`], which every document has without writing it;

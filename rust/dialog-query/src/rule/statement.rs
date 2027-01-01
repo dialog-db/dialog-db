@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 
 use crate::attribute::The;
 use crate::corpus::{Entity, Value};
+use crate::notation::is_gathered;
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
@@ -123,7 +124,7 @@ pub fn finding_attrs() -> [CorpusRelation; 3] {
 }
 
 /// The attributes a stored rule is indexed by: every fact a rule is stored as
-/// but its body. A document's `(uninstall rule:…)` takes these alone. The body
+/// but its body. A document's `(uninstall deduce:1:…)` takes these alone. The body
 /// stays to be read, and no read, dispatch or compile comes to it.
 pub fn index_attrs() -> [CorpusRelation; 7] {
     [
@@ -384,13 +385,15 @@ fn premise_trigger_entities<'p>(
 /// an index an older release or a peer wrote decides nothing.
 pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor().induce;
-    premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
+    let on = premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()));
+    gathering(on, rule.steps())
 }
 
 /// The trigger-index entities of the premises an inductive rule reads
 /// where they must hold, `when`: what an effect's trigger is one of.
 pub fn when_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
-    premise_trigger_entities(rule.descriptor().induce.when.iter())
+    let on = premise_trigger_entities(rule.descriptor().induce.when.iter());
+    gathering(on, rule.steps())
 }
 
 /// The head-index entities for an inductive rule: one per relation any
@@ -409,10 +412,28 @@ pub fn induces_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
 /// deductive rules reading it → their conclusions, closing the trigger
 /// footprint over derivation. A direct read whose relation is a
 /// variable has no entry: a write to whatever relation it binds does
-/// not reach the rules reading this one's conclusion.
+/// not reach the rules reading this one's conclusion. What the rule
+/// gathers is read by it, and the relation a step of it concludes, which
+/// no fact is of, has no entry.
 pub fn reads_entities(rule: &DeductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor();
-    premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
+    let read = premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()));
+    gathering(read, rule.steps())
+}
+
+/// `read`, by a rule of the steps `steps`, with what those read in place of
+/// the relations they conclude.
+fn gathering(mut read: BTreeSet<Entity>, steps: &[DeductiveRule]) -> BTreeSet<Entity> {
+    if !steps.is_empty() {
+        read.extend(steps.iter().flat_map(reads_entities));
+        read.retain(|on| !is_step(on));
+    }
+    read
+}
+
+/// Whether `on` is the entity of a relation a step of a rule concludes.
+fn is_step(on: &Entity) -> bool {
+    on.as_str().strip_prefix("on:").is_some_and(is_gathered)
 }
 
 /// The head-index entities for a deductive rule: one per attribute of
@@ -526,7 +547,7 @@ impl Statement for &DeductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            self.stored(),
             dialog_corpus::Cardinality::Many,
         );
         for reads in reads_entities(self) {
@@ -557,11 +578,7 @@ impl Statement for &DeductiveRule {
             rule_entity.clone(),
             Value::Entity(self.conclusion().this()),
         );
-        update.unrecord(
-            source_attr(),
-            rule_entity.clone(),
-            Value::Bytes(self.encode()),
-        );
+        update.unrecord(source_attr(), rule_entity.clone(), self.stored());
         for reads in reads_entities(self) {
             update.unrecord(reads_attr(), rule_entity.clone(), Value::Entity(reads));
         }
@@ -597,7 +614,7 @@ impl Statement for &InductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            self.stored(),
             dialog_corpus::Cardinality::Many,
         );
         for induces in induces_entities(self) {
@@ -628,11 +645,7 @@ impl Statement for &InductiveRule {
 
     fn retract(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.unrecord(
-            source_attr(),
-            rule_entity.clone(),
-            Value::Bytes(self.encode()),
-        );
+        update.unrecord(source_attr(), rule_entity.clone(), self.stored());
         for induces in induces_entities(self) {
             update.unrecord(induces_attr(), rule_entity.clone(), Value::Entity(induces));
         }
@@ -800,7 +813,7 @@ mod tests {
             ["on:thing/blocked", "on:thing/color", "on:thing/size"]
         );
 
-        let variable = DeductiveRule::new(
+        let variable = DeductiveRule::unstored(
             probe(),
             vec![
                 read(Term::from(the!("thing/kind")), Term::var("the")).into(),

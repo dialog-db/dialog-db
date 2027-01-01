@@ -76,6 +76,7 @@ fn read(the: &str) -> Json {
 /// one key, and the last two go round a cycle, one of them by denying what the
 /// other concludes. A commit that brings the second of them is refused, so it
 /// arrives as a peer's ([`lands`]), and a rule is set aside where both are.
+#[allow(clippy::large_enum_variant)]
 enum Rule {
     Deduces(DeductiveRule),
     Induces(InductiveRule),

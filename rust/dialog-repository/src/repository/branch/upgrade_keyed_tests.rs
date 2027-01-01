@@ -189,6 +189,8 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         ("x/k", "id:bob", "d"),
         ("k.d/own", "id:bob", "later"),
     ];
+    // What the effect wrote for alice when 0.5.0 saved her entry.
+    let copied = [("x/to", "id:alice", "held")];
     // The entries, and the values of `x/to` once alice's facts stand and
     // once bob's do too.
     for (bodies, rules, entries, values) in [
@@ -215,7 +217,7 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         if bodies == [COPIES] {
             // What the effect wrote as 0.5.0 ran it: the migration runs no
             // rule for what was there before.
-            commit(&old, session, &[("x/to", "id:alice", "held")]).await?;
+            commit(&old, session, &copied).await?;
         }
         arrive(&old, session, stored(&bodies)?).await?;
         arrive(&new, session, written(rules)?).await?;

@@ -5,7 +5,8 @@
 
 use anyhow::Result;
 use dialog_corpus::Composite;
-use dialog_notation::{Error, Syntax};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Syntax};
 use dialog_query::{AttributeStatement, Cardinality, Entity, Value, the};
 use dialog_repository::CommitError;
 
@@ -104,7 +105,7 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     Ok(())
 }
 
-/// What the `list` aggregate gives is a tuple, which is written back, and
+/// What a list of rows gives is a tuple, which is written back, and
 /// matched, as the answer says it, whatever its first item is.
 #[dialog_common::test]
 async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
@@ -118,7 +119,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(concept :t/g :the xyz.t/g :as any) (concept :t/k :the xyz.t/k :as any) \
                  (concept :t/p :the xyz.t/p :as any) (concept :o/u :the xyz.o/u :as any) \
-                 (rule (deduce (?g :o/u (list ?v :by ?k))) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (rule (deduce (?g :o/u [... {?k ?v}])) (_ :t/g ?g) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
@@ -142,6 +143,123 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(&format!("(select (?x :t/p {folded}))"))
             .await?;
         assert_eq!(rows, vec![format!("(x:back :t/p {folded})")], "{said:?}");
+    }
+    Ok(())
+}
+
+/// The claims of a list whose entries say an item, a position and a tag.
+const ENTRIES: &str = "(concept :l/entry :the xyz.l/entry :as entity) (concept :l/name :the xyz.l/name :as text) \
+     (concept :e/item :the xyz.e/item :as entity) (concept :e/at :the xyz.e/at :as natural) \
+     (concept :i/title :the xyz.i/title :as text) (concept :i/tag :the xyz.i/tag :as text) \
+     (concept :l/titles :the xyz.l/titles :as any)";
+
+/// Two titles at position 1, one of them of two items; one title at 2 and at 3.
+/// An item is found through each of its tags.
+const HELD: &str = r#"(assert (l:1 :l/name "l")) (assert (l:1 :l/entry* e:1)) (assert (l:1 :l/entry* e:2))
+    (assert (l:1 :l/entry* e:3)) (assert (l:1 :l/entry* e:4)) (assert (l:1 :l/entry* e:5))
+    (assert (e:1 :e/item i:a :e/at 2)) (assert (e:2 :e/item i:b :e/at 1))
+    (assert (e:3 :e/item i:a :e/at 3)) (assert (e:4 :e/item i:c :e/at 1))
+    (assert (e:5 :e/item i:d :e/at 1))
+    (assert (i:a :i/title "a")) (assert (i:b :i/title "b"))
+    (assert (i:c :i/title "c")) (assert (i:d :i/title "b"))
+    (assert (i:a :i/tag* "x")) (assert (i:a :i/tag* "y")) (assert (i:b :i/tag* "x"))
+    (assert (i:c :i/tag* "x")) (assert (i:d :i/tag* "x"))"#;
+
+/// The rule that concludes `value` of a list over its entries, beside `named`.
+fn of_entries(value: &str, named: &str) -> String {
+    format!(
+        "(rule (deduce (?l :l/titles {value})) (?l :l/name _) (?l :l/entry* ?e) (?e :e/item ?i) (?e :e/at ?at) \
+         (?i :i/title ?t) (?i :i/tag* _) {named})"
+    )
+}
+
+/// A spread holds an item for each entry it is read of, in the order of the
+/// key: a title of two items twice, and an item at two positions twice. What an
+/// entry is found through besides, each tag of its item, adds none. It is there
+/// for a list with entries where nothing else names the list, and empty for one
+/// without where something does.
+#[dialog_common::test]
+async fn it_spreads_an_item_for_each_entry() -> Result<()> {
+    let key = "(?key = [?at ?t])";
+    for (value, beside, listed) in [
+        ("[... {?at ?t}]", "", r#"["b" "c" "b" "a" "a"]"#),
+        (
+            "{:all [... {?at ?t}]}",
+            "",
+            r#"{:all ["b" "c" "b" "a" "a"]}"#,
+        ),
+        ("[0 ... {?at ?t}]", "", r#"[0 "b" "c" "b" "a" "a"]"#),
+        ("[... {?at ?i}]", "", "[i:b i:c i:d i:a i:a]"),
+        ("[... {?key ?i}]", key, "[i:b i:d i:c i:a i:a]"),
+        ("{:n (count ?i)}", "", "{:n 4}"),
+        (
+            "{:n (count ?t) :all (distinct ?t)}",
+            "",
+            r#"{:all #{"a" "b" "c"} :n 3}"#,
+        ),
+    ] {
+        for (named, of_none) in [("(?l :l/name _)", true), ("(?l :l/entry* _)", false)] {
+            let mut notebook = Notebook::open().await?;
+            let rule = of_entries(value, beside).replace("(?l :l/name _)", named);
+            notebook.submit(&format!("{ENTRIES} {rule}")).await?;
+            notebook.submit(HELD).await?;
+            notebook.submit(r#"(assert (l:2 :l/name "none"))"#).await?;
+            let (rows, said) = notebook.submit("(select (?l :l/titles _))").await?;
+            assert_eq!(
+                rows.first().map(String::as_str),
+                Some(format!("(l:1 :l/titles {listed})").as_str()),
+                "{rule}: {said:?}"
+            );
+            assert_eq!(rows.len(), 1 + usize::from(of_none), "{rule}: {rows:?}");
+        }
+    }
+    Ok(())
+}
+
+/// An item that stands at two keys of a keyed collection is spread at each, and
+/// two at one key both stand there. A set of the same rows holds each once.
+#[dialog_common::test]
+async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :l/slot :the xyz.l.slot :as {keyword keyword})
+             (concept :l/all :the xyz.l/all :as {:list any :set any})
+             (rule (deduce (?l :l/all {:list [... {?k ?v}] :set [... (distinct ?v)]}))
+               (?l :l/slot* {_ _}) (?l :l/slot* {?k ?v}))
+             (assert (l:1 :l/slot* {:a :A})) (assert (l:1 :l/slot* {:a :B})) (assert (l:1 :l/slot* {:b :B}))",
+        )
+        .await?;
+    let (rows, said) = notebook.submit("(select (?l :l/all ?all))").await?;
+    assert_eq!(
+        rows,
+        ["(l:1 :l/all {:list [:A :B :B] :set [:A :B]})"],
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// `list` is no word of a rule: each spelling of it is refused with the spread
+/// that says it.
+#[dialog_common::test]
+fn it_refuses_a_list_with_the_spread_that_says_it() -> Result<()> {
+    let spread = "`[... {?at ?t}]`";
+    for (value, beside, says) in [
+        ("(list ?t :by ?at)", "", spread),
+        ("(list {?at ?t})", "", spread),
+        ("{:all (list {?at ?t})}", "", spread),
+        ("(list {:of ?t :order ?at})", "", spread),
+        ("(list ?t)", "", spread),
+        ("?xs", "(?xs = (list {?at ?t}))", spread),
+        ("?xs", "(?xs = (list {:of ?t :order ?at}))", spread),
+    ] {
+        let rule = of_entries(value, beside);
+        let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));
+        let said: Vec<_> = checked.refusals().map(|it| it.message.clone()).collect();
+        assert!(
+            matches!(said.as_slice(), [said] if said.contains(says)),
+            "{value} {beside}: {said:?}"
+        );
     }
     Ok(())
 }

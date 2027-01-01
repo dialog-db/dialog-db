@@ -761,12 +761,27 @@ async fn it_ends_the_report_of_a_long_ring_whichever_rule_is_withdrawn() -> Resu
 /// them.
 async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let (a, _) = pair(replicas);
-    let ring = [turns("w", "v")?, turns("v", "w")?];
-    a.commit(rules(&ring)).await?;
     // Enough of others that the bodies stand in blocks of their own.
-    let others: Vec<InductiveRule> = (0..600)
+    let others: Vec<InductiveRule> = (0..2400)
         .map(|at| copies(&format!("doc.many/n{at}"), &format!("doc.copied/n{at}")))
         .collect::<Result<_>>()?;
+    // The first and the last of the bodies share a block with what is indexed
+    // beside them, so a ring is taken whose rules are named among the others.
+    let among = |rule: &InductiveRule| {
+        let before = others.iter().filter(|it| it.this() < rule.this()).count();
+        (200..400).contains(&before)
+    };
+    let mut rings = (0..).map(|at| -> Result<_> {
+        let to = format!("v{at}");
+        Ok([turns("w", &to)?, turns(&to, "w")?])
+    });
+    let ring = loop {
+        let ring = rings.next().context("a ring")??;
+        if ring.iter().all(among) {
+            break ring;
+        }
+    };
+    a.commit(rules(&ring)).await?;
     let mut layered = rules(&ring);
     layered.merge(rules(&others));
     a.commit(layered.into_layer(notes())).await?;

@@ -63,6 +63,7 @@ pub mod policy;
 pub(crate) mod policy;
 pub mod shape;
 pub(crate) mod stored;
+#[cfg(feature = "repository")]
 pub(crate) mod synced;
 
 pub(crate) use markup::shape;

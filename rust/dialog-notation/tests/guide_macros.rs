@@ -104,7 +104,7 @@ const MENDED_IS: &str = "deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3";
 
 /// The effect Bob's rule made of the weekly line, by the name the chapter
 /// retracts it by.
-const OLD_EFFECT: &str = "rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742";
+const OLD_EFFECT: &str = "induce:1:8Y7ufaAGi2HuqhX31sKGWKAWSY8csq7QZccS2DFgyo1g";
 
 /// A rule for the word whose effect differs visibly from Bob's: it sets the
 /// flag of an item that has a name.
@@ -406,7 +406,10 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_an_effect_that_a_retracted_rule_made() -> Result<()> {
     let (by_hand, _) = defined(&format!("{LIST} {COPIED}")).await?;
-    assert!(by_hand.iter().any(|effect| effect == OLD_EFFECT));
+    assert!(
+        by_hand.iter().any(|effect| effect == OLD_EFFECT),
+        "{by_hand:?}"
+    );
 
     let mut notebook = Notebook::open().await?;
     run(&mut notebook, &format!("{LIST} {TOGGLE} {LINE}")).await?;

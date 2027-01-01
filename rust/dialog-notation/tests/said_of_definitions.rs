@@ -221,7 +221,9 @@ async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<
     )
     .await?;
     // The claim the document reads through has a name too: its own.
-    let of_the_rule = one.iter().filter(|row| row.starts_with("(rule:"));
+    let of_the_rule = one
+        .iter()
+        .filter(|row| row.starts_with("(induce:") || row.starts_with("(deduce:"));
     assert_eq!(of_the_rule.count(), 1, "{one:?}");
     Ok(())
 }

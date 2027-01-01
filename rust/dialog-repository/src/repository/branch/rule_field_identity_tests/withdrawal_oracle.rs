@@ -299,7 +299,7 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
         bodies.push(body(&rules.alike.before));
     }
     if shape.alike == Fate::Reinstated {
-        bodies.push(body(&rules.alike.rule.encode()));
+        bodies.push((source.clone(), rules.alike.rule.stored()));
     }
     let channel_left = stays(shape.channel);
     if channel_left {
@@ -387,10 +387,8 @@ fn named_facts(rules: &Rules, facts: &[(String, Value)]) -> Vec<String> {
     facts
         .iter()
         .map(|(the, is)| match is {
+            is if *is == rules.alike.rule.stored() => format!("{the}=alike"),
             Value::Bytes(bytes) if *bytes == rules.alike.before => format!("{the}=alike-before"),
-            Value::Bytes(bytes) if *bytes == rules.alike.rule.encode() => {
-                format!("{the}=alike")
-            }
             Value::Bytes(bytes) if *bytes == rules.channel.before => format!("{the}=channel"),
             Value::Bytes(bytes) if *bytes == rules.archive.before => format!("{the}=archive"),
             Value::Bytes(bytes) if *bytes == JUNK => format!("{the}=junk"),

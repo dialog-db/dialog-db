@@ -276,37 +276,37 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
     Ok(())
 }
 
-/// A stored rule keeps its name: a rule whose symbol a build before this one
-/// read from a bare name is the one that is now written with a quote. The
-/// names are those that build gave.
+/// A rule that holds a symbol is one, and is stored under one name, whichever
+/// quote its symbol is written with.
 #[dialog_common::test]
-fn it_names_a_rule_that_holds_a_symbol_as_before() -> Result<()> {
+fn it_names_a_rule_that_holds_a_symbol_the_same_under_either_quote() -> Result<()> {
     let claims = "(concept :p/any :the t.p/any :as any) (concept :o/any :the t.o/any :as any) \
          (concept :o/s :the t.o/s :as symbol) (concept :c/go :the t.c/go :as {:p entity})";
+    let mut moved = Vec::new();
     for (rule, name) in [
         (
             "(rule (deduce (?p :o/any 'foo/bar)) (?p :p/any 1))",
-            "rule:3fiXnejxA27dvGAoPvR5Fdw2dFNzMnDsDgTsxarBEEpe",
+            "deduce:1:4Rv4F1JCaEvjnmAuuRkBuVgvZHsXxymTSJU3nxhDkLqV",
         ),
         (
             "(rule (deduce (?p :o/s 'foo/bar)) (?p :p/any 1))",
-            "rule:D4RxSkEPmJ13jvUcv8ApmzDMPuUD5tbdNxgq9vS9Sx2s",
+            "deduce:1:2H8EUQ33LZxnPN5fntyUrwnQhd6XSV3Bgb4DDKSEB2N9",
         ),
         (
             "(rule (deduce (?p :o/any 1)) (?p :p/any 'foo/bar))",
-            "rule:GiE6q9bReoFwwga3jVC9duJWccvcFoguF7baAbmEAa8F",
+            "deduce:1:B1kWRe8bYxCA3TkBbhha4jy4rPAv1FLVX9rhVGav3nmF",
         ),
         (
             "(rule (deduce (?p :o/any ?x)) (?p :p/any ?x) (?x = 'foo/bar))",
-            "rule:69pcjGB8U2Wm8TuHGbNc36uytcsf3mehf9EusdPHp8gn",
+            "deduce:1:3JpeRa42Zz1opFbbcY7ds499wXcLx3Dp8UdsYh4wd1pt",
         ),
         (
             "(rule (deduce (?p :o/any {:a 'foo/bar})) (?p :p/any ['foo/bar ?y]))",
-            "rule:CHxyNi4xmPvkFKuVHaRXX8r7UXbW4KZ12G7N4kY3tgS4",
+            "deduce:1:A9mHYLcmKzHwTH7LrvFVW9h63ZrfpMJNhnbB18HCr3nJ",
         ),
         (
             "(rule (_ :c/go! {:p ?p}) (assert (?p :o/any 'foo/bar)))",
-            "rule:BD43xeg53eupm5DCniee4x8CfZHtmvPCJaxYmtdVgsHF",
+            "induce:1:7G7B2MPmP1hQQUzfexwpZcqkiGkrtqsZg76j94ykd7DR",
         ),
     ] {
         for rule in [rule.to_string(), rule.replace('\'', "`")] {
@@ -322,8 +322,11 @@ fn it_names_a_rule_that_holds_a_symbol_as_before() -> Result<()> {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(names, [name], "{rule}");
+            if names != [name] {
+                moved.push(format!("{rule} {names:?}"));
+            }
         }
     }
+    assert!(moved.is_empty(), "{moved:#?}");
     Ok(())
 }

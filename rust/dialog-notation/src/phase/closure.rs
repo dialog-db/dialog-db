@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::phase::place::Places;
-use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
+use crate::primitive::{FOLDS, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::spread::{Gather, is_rows, parts};
 
@@ -959,7 +959,7 @@ fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
 
 /// Whether `word` is one a head folds by.
 fn is_fold(word: &str) -> bool {
-    FOLDS.contains(&word) || word == LIST || word == "distinct"
+    FOLDS.contains(&word) || word == "distinct"
 }
 
 /// Into `found`, the variables `row` shows itself, and not those of a row it
@@ -1005,7 +1005,7 @@ fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
 }
 
 /// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
-/// `(list ?v :by ?at)`: of a record it picks, what it is picked by.
+/// `(max ?v :by ?at)`: of a record it picks, what it is picked by.
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {

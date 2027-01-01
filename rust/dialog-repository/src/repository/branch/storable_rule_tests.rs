@@ -102,7 +102,7 @@ async fn stored_body<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<u8>> {
+) -> Result<Value> {
     let branch = repo.branch("main").load().perform(session).await?;
     let selector: Selector<Constrained> = Selector::new().of(rule.clone()).the(source_attr());
     let sources: Vec<Fact> = branch
@@ -116,10 +116,7 @@ async fn stored_body<S: PeerSpace>(
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body is stored for the rule, found {}", sources.len());
     };
-    let Value::Bytes(bytes) = &source.is else {
-        anyhow::bail!("the body is bytes");
-    };
-    Ok(bytes.clone())
+    Ok(source.is.clone())
 }
 
 /// The names `the` holds by entity, as `name`, loaded afresh, reads the
@@ -173,9 +170,7 @@ async fn deductive_scenario<S: PeerSpace>(
 
     let body = stored_body(&repo, session, &identity).await?;
     assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        DeductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     assert_eq!(
@@ -207,9 +202,7 @@ async fn inductive_scenario<S: PeerSpace>(
 
     let body = stored_body(&repo, session, &identity).await?;
     assert!(
-        InductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        InductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     Ok(())
@@ -234,9 +227,7 @@ async fn implicit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 
     let body = stored_body(&repo, session, &identity).await?;
     assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        DeductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     Ok(())
@@ -309,7 +300,7 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
         let body = as_upgrade_reads(stored_body);
         if let Ok(rule) = DeductiveRule::decode(&body) {
             let identity = rule.this();
-            let decoded = DeductiveRule::decode(&rule.encode())
+            let decoded = DeductiveRule::restore(&rule.stored())
                 .unwrap_or_else(|error| panic!("{case}: the body decodes: {error}"));
             assert!(
                 decoded.stored_as(&identity),
@@ -318,7 +309,7 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
             stored.push(case);
         } else if let Ok(rule) = InductiveRule::decode(&body) {
             let identity = rule.this();
-            let decoded = InductiveRule::decode(&rule.encode())
+            let decoded = InductiveRule::restore(&rule.stored())
                 .unwrap_or_else(|error| panic!("{case}: the body decodes: {error}"));
             assert!(
                 decoded.stored_as(&identity),
@@ -491,8 +482,9 @@ fn it_reads_no_stored_concept_application_as_an_attribute_read() {
 /// Every fixture body decodes to the rule it decoded to before rule
 /// bodies in the current formats were read strictly: the same entity,
 /// pinned here, so the same premises. The entities were re-pinned when a
-/// rule's head became a set of writes, which moved every rule's
-/// identity. The two that are no rule here are refused as they were.
+/// rule's head became a set of writes, and again when a rule was named by its
+/// definition, each of which moved every rule's identity. Two are no rule
+/// here, as before.
 #[dialog_common::test]
 fn every_fixture_body_decodes_to_the_rule_it_did() {
     let read: Vec<(String, Option<String>)> = fixture_bodies()
@@ -514,57 +506,57 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
         vec![
             (
                 "v0.4.0 flag_from_ranked_state".to_string(),
-                rule("rule:2M8F65Cfc9AKe7exwUt8UoiWQRGV2G5gxJNEJRu7URwC")
+                rule("deduce:1:8NBeKKPSyF2mKJ4RhAoK7pt93KYRepdhyMC7AmqPNRY7"),
             ),
             ("v0.4.0 reach_from_contact".to_string(), None),
             (
                 "v0.4.0 salary_from_bonus".to_string(),
-                rule("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL")
+                rule("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv")
             ),
             (
                 "v0.4.0 state_from_raw".to_string(),
-                rule("rule:E2necMg6qLwQtd2CZbFRZXvM7ZGMN2zhQeeY3aALBC4u")
+                rule("deduce:1:GfnMrcJybU2VCEGABkpvBbnqxuVjhS3Na2rhgxYA81pT")
             ),
             (
                 "v0.4.0 tag_from_label".to_string(),
-                rule("rule:5gzyoSpG86HjQSkewzdtBEJnXytk17932MjwKxA3sxey")
+                rule("deduce:1:ATTiMDjpnEZjConFDSJYQFJMwkC56krmK5ofiDWWwbfw")
             ),
             (
                 "v0.4.0 tagger".to_string(),
-                rule("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn")
+                rule("induce:1:5ZKbzpTxPEHWdjjUYxwcpSV6fUqgMDF18Y5pDwKYj4zf")
             ),
             (
                 "v0.4.0 top_from_salary".to_string(),
-                rule("rule:9PnTkX172pF6wLyfj3gbWcUrert2HiQ9fSTrJneX926M")
+                rule("deduce:1:D3MrXLTxdGjwLqWvRjSYVvYRiAC3exdse6fWrookuJVP")
             ),
             (
                 "main-120fba8 salary_from_bonus".to_string(),
-                rule("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL")
+                rule("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv")
             ),
             (
                 "main-120fba8 tagger".to_string(),
-                rule("rule:HxEN57EnFxuk2bCUhWCbZG23tdwfVjkRq8GepSLDQ8K2")
+                rule("induce:1:HiR9DPibjckV2A5C7TbWBi38AogBKhAoUNYjfyLrjU4t")
             ),
             ("main-f8f2655 text-into-integer".to_string(), None),
             (
                 "v0.5.0-optional optional_bound_again".to_string(),
-                rule("rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA")
+                rule("deduce:1:8paPZJsJh2ShRbn6r3yAXgx4zuyntsQkNBZFqTMMbVfp")
             ),
             (
                 "v0.5.0-optional optional_bound_once".to_string(),
-                rule("rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR")
+                rule("deduce:1:7U7VL8GnjLTXPJgUwRtAEcuFT7Dej5hBS6iPADMJ3qyH")
             ),
             (
                 "v0.5.0-optional optional_bound_once_induced".to_string(),
-                rule("rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc")
+                rule("induce:1:Eeg9T6gHz7gg5zVQiHbxbyxjrs6dHA5WeGwZbeWLcEWg")
             ),
             (
                 "v0.5.0-optional-blank optional_left_blank".to_string(),
-                rule("rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR")
+                rule("deduce:1:7U7VL8GnjLTXPJgUwRtAEcuFT7Dej5hBS6iPADMJ3qyH")
             ),
             (
                 "v0.5.0-optional-blank optional_left_blank_induced".to_string(),
-                rule("rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc")
+                rule("induce:1:Eeg9T6gHz7gg5zVQiHbxbyxjrs6dHA5WeGwZbeWLcEWg")
             ),
         ],
         "every fixture body decodes to the rule it did"

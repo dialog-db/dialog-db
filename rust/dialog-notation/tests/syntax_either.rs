@@ -224,7 +224,7 @@ async fn an_effect_fires_where_either_expansion_holds() -> Result<()> {
 #[dialog_common::test]
 async fn a_premise_that_counts_stands_beside_one_that_means_either() -> Result<()> {
     let (rows, _) = answers(
-        "(rule (deduce (?t :todo/found* ?n)) (?t :todo/tag* (count ?n)) (app/over ?t))",
+        "(rule (deduce (?t :todo/found* ?n)) (?t :todo/tag* ?each) (?n = (count ?each)) (app/over ?t))",
         "(select (?t :todo/found* ?n))",
     )
     .await?;

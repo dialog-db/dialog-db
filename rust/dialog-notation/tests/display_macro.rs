@@ -1027,16 +1027,36 @@ async fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
             "text",
             "entity",
         ),
-        (say, "(?p :board/score* (count ?n))", "text", "natural"),
-        (say, "(?p :board/num* (max ?n))", "text", "natural"),
-        (say, "(?p :board/num* (min ?n))", "text", "natural"),
         (
             say,
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
+            "(?p :board/score* ?each) (?n = (count ?each))",
             "text",
             "natural",
         ),
-        (say, "(?p :board/num* (distinct ?n))", "text", "a set"),
+        (
+            say,
+            "(?p :board/num* ?n-each) (?n = (max ?n-each))",
+            "text",
+            "natural",
+        ),
+        (
+            say,
+            "(?p :board/num* ?n-each) (?n = (min ?n-each))",
+            "text",
+            "natural",
+        ),
+        (
+            say,
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :with 1} math-sum ?n)",
+            "text",
+            "natural",
+        ),
+        (
+            say,
+            "(?p :board/num* ?each) (?n = (distinct ?each))",
+            "text",
+            "a set",
+        ),
         (natural, "(?n = [1 2])", "natural", "a list"),
     ] {
         let refusals = refusals_of(&sending(send, binds)).await?;
@@ -1094,15 +1114,19 @@ async fn it_types_a_sent_list_or_record_holding_a_variable() -> Result<()> {
 #[dialog_common::test]
 async fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
     for (send, binds, mistyped) in [
-        ("(:app/n! {:n ?n})", "(?p :board/score* (count ?n))", None),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) (?x math-floor ?n)",
+            "(?p :board/score* ?each) (?n = (count ?each))",
+            None,
+        ),
+        (
+            "(:app/n! {:n ?n})",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) (?x math-floor ?n)",
             Some(("natural", "integer")),
         ),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :with 1} math-sum ?n)",
             None,
         ),
         ("(:app/i! {:n ?n})", "(?n = 5)", None),
@@ -1113,7 +1137,11 @@ async fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
             r#"({:text ?t :pattern "H*"} text-like ?n)"#,
             None,
         ),
-        ("(:app/a! {:v ?n})", "(?p :board/num* (distinct ?n))", None),
+        (
+            "(:app/a! {:v ?n})",
+            "(?p :board/num* ?each) (?n = (distinct ?each))",
+            None,
+        ),
     ] {
         let refusals = refusals_of(&sending(send, binds)).await?;
         match mistyped {
@@ -1139,8 +1167,8 @@ async fn it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of() -> Re
         "(?n = x:1)",
         "(?n = :foo)",
         "({:relation :demo.app/title :payload ?t} entity-from ?n)",
-        "(?p :board/score* (count ?n))",
-        "(?p :board/num* (max ?n))",
+        "(?p :board/score* ?each) (?n = (count ?each))",
+        "(?p :board/num* ?n-each) (?n = (max ?n-each))",
     ] {
         let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
         notebook

@@ -16,15 +16,15 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{
-    ConceptDescriptor, ConceptQuery, DeductiveRule, EvaluationError, Output as _, Parameters, Term,
-    the,
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, EvaluationError,
+    Output as _, Parameters, Term, TypeError, the,
 };
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, arrive, test_repo};
-use crate::{Branch, CommitError, Download, RuleError};
+use crate::{Branch, CommitError, Download, RuleError, session_layer};
 
 /// A rule the store refuses: its code, its reason's end, the relation it
 /// concludes and the rule.
@@ -46,7 +46,11 @@ fn copy(to: Json, from: &str) -> Result<DeductiveRule> {
             "where": { "this": var("this"), "value": var("v"), "layer": var("place") }
         }]
     }))?;
-    Ok(descriptor.compile()?)
+    match descriptor.clone().compile() {
+        // No definition says one that concludes in a channel.
+        Err(TypeError::NoDefinition { .. }) => Ok(descriptor.compile_unstored()?),
+        compiled => Ok(compiled?),
+    }
 }
 
 /// One rule of each kind. The one concluding in what its body binds to a
@@ -221,14 +225,16 @@ async fn stored_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         let committed = transaction.commit().publish().perform(session).await;
         let variant = match &committed {
             Err(CommitError::InvalidRule { reason, .. }) => match reason {
-                RuleError::ChannelConclusion { .. } => "channel-conclusion",
+                RuleError::IllTyped { .. } => "unnamed",
                 RuleError::Placed { .. } => "placed",
                 RuleError::Reserved { .. } => "reserved",
                 _ => "another",
             },
             _ => "none",
         };
-        assert_eq!(variant, code, "{name}: {committed:?}");
+        // What no definition says has no name to be stored by.
+        let expected = rule.named_definition().map_or("unnamed", |_| code);
+        assert_eq!(variant, expected, "{name}: {committed:?}");
         assert_eq!(branch.revision(), before, "{name}: nothing is written");
 
         let mut changes = Changes::new();
@@ -241,6 +247,71 @@ async fn stored_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         assert_eq!(rows.try_vec().await?.len(), 1, "{name}: a peer's");
     }
     Ok(())
+}
+
+/// A rule an engine evaluates and no branch stores ([`DeductiveRule::laid`])
+/// answers the read it is laid over. A commit that brings it, to the branch or
+/// into a session layer, is refused, and writes nothing.
+async fn unnamed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = seeded(&repo, session, "unnamed".into()).await?;
+    let named = copy(json!({ "the": "z/o", "as": "text:" }), "x/s")?;
+    let rule = named.clone().laid();
+    assert!(named.named_definition().is_some());
+    assert!(rule.named_definition().is_none());
+    let before = branch.revision();
+    for layer in [None, Some(session_layer())] {
+        let transaction = match &layer {
+            None => branch.transaction().assert(&rule),
+            Some(layer) => branch.transaction().assert(rule.clone().at(layer.clone())),
+        };
+        let committed = transaction.commit().publish().perform(session).await;
+        assert!(
+            matches!(
+                &committed,
+                Err(CommitError::InvalidRule { rule: refused, reason: RuleError::Older { .. } })
+                    if *refused == rule.this()
+            ),
+            "{layer:?}: {committed:?}"
+        );
+        assert_eq!(branch.revision(), before, "{layer:?}: nothing is written");
+        let query_layer = branch.query();
+        let rows = query_layer.select(query()?).perform(session);
+        assert_eq!(rows.try_vec().await?.len(), 1, "{layer:?}: its own alone");
+    }
+    let layer = branch.query().with(&rule);
+    let rows = layer.select(query()?).perform(session).try_vec().await?;
+    assert_eq!(rows.len(), 1, "one text is elected: {rows:?}");
+    let said = |rows: &[ConceptConclusion]| {
+        let values = rows.iter().map(|row| {
+            let value = row.source().value_of("value").cloned();
+            (row.entity().clone(), value)
+        });
+        values.collect::<Vec<_>>()
+    };
+    let concluded = said(&rows);
+    assert!(
+        concluded.iter().all(|(_, value)| value.is_some()),
+        "{rows:?}"
+    );
+    let layer = branch.query().with(&named);
+    let rows = layer.select(query()?).perform(session).try_vec().await?;
+    assert_eq!(concluded, said(&rows), "as the rule with a name");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stores_no_rule_without_a_name_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unnamed_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_no_rule_without_a_name_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unnamed_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]

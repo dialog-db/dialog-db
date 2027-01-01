@@ -124,7 +124,7 @@ fn marked(
     if cell_first {
         premises.reverse();
     }
-    Ok(DeductiveRule::new(
+    Ok(DeductiveRule::unstored(
         concept("head/value", None, "many"),
         premises,
     )?)
@@ -133,7 +133,7 @@ fn marked(
 /// `cell(this) := v :- copied(this) = v`: the cells are a rule's
 /// conclusions.
 fn copying(declared: Option<&str>, cardinality: &str) -> anyhow::Result<DeductiveRule> {
-    Ok(DeductiveRule::new(
+    Ok(DeductiveRule::unstored(
         concept("cell/value", declared, cardinality),
         vec![Premise::Assert(Proposition::Concept(read(
             concept("copied/value", None, "many"),

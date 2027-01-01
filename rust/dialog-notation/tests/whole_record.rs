@@ -810,15 +810,15 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
     for (rule, expected) in [
         (
             "(rule (deduce (?t :out/r* ?v)) (?t :in/same* ?v :in _))",
-            "rule:CWRVnaecE7YpCoGpUa6uoxT1TVcFP69CGdqq5bEf6vNP",
+            "deduce:1:FXSXv3NRWU8LFBMur4txvom2q8kkU3tJXYpmtLJtXGtp",
         ),
         (
             "(rule (deduce (?t :out/may* ?v)) (?t :in/more* ?v :in _))",
-            "rule:8jbC6d8GvgwR5S2tQufGXFHEMD2Bng5856Q6rGVSp7Yy",
+            "deduce:1:8AAbcaunY5J1Bu2F82hAVWoVStMBUNkRLhkodZSuK3vp",
         ),
         (
             "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
-            "rule:GJyF5uzyXn1xgvJ55KxAp9wf65UmBxYouD91JxLPwmMu",
+            "induce:1:8Yx8qqU7BDunKs577GUvas48Pa29W8LBEuX1cxLbaHNH",
         ),
     ] {
         let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));
@@ -833,9 +833,9 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
             })
             .collect();
         if found != [expected] {
-            moved.push(format!("{rule}: {found:?}"));
+            moved.push(format!("{rule}: {expected} is {found:?}"));
         }
     }
-    assert!(moved.is_empty(), "{moved:#?}");
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
     Ok(())
 }

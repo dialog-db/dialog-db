@@ -988,6 +988,48 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
+/// The first `(?xs = (list ?x))` of the rule `tree`, or with a set of more
+/// than a variable's values, refused: what is on the right of `=` is of the one match the condition is
+/// asked of, and these are of many.
+fn equals_many(tree: &Syntax) -> Option<Refusal> {
+    use crate::primitive::{DISTINCT, LIST, list_in_place};
+    let mut open = vec![(Path::new(), tree)];
+    while let Some((path, node)) = open.pop() {
+        if super::fold::names_a_gather(node).is_some() {
+            continue;
+        }
+        if let Some((left, "=", right)) = super::formula_parts(node) {
+            let why = [left, right].into_iter().find_map(|side| {
+                let word = side.applies()?;
+                match word {
+                    LIST => Some(list_in_place(side)),
+                    DISTINCT => Some(format!(
+                        "{side} is not worked out beside `=`: write it where its value stands in \
+                         the rule's head"
+                    )),
+                    _ => None,
+                }
+            });
+            if let Some(why) = why {
+                return Some((path, Error::Refused(why)));
+            }
+        }
+        if matches!(
+            node.applies(),
+            Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE)
+        ) {
+            continue;
+        }
+        let parts = super::expand::children(node).into_iter().rev();
+        open.extend(parts.map(|(step, part)| {
+            let mut path = path.clone();
+            path.push(step);
+            (path, part)
+        }));
+    }
+    None
+}
+
 /// The first `(quote)` of `tree` with nothing in it, outside what is quoted,
 /// refused: a quote holds one form. The driver of rules about syntax writes
 /// one in the rules it lowers to, for the name a set keeps its members
@@ -1184,7 +1226,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
         } else if !words.is_lowered()
-            && let Some(refusal) = quotes_nothing(tree)
+            && let Some(refusal) = quotes_nothing(tree).or_else(|| equals_many(tree))
         {
             trees[at] = Syntax::Blank;
             refused.push((at, refusal));
@@ -1249,15 +1291,41 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        // What a select's head gathers is worked out by rules of its own,
-        // over its premises, which may fold what they read as any do.
-        let mut reading: Vec<Syntax> = Vec::new();
         if let Some(refusal) =
             super::answer::check(tree, &declared).or_else(|| super::answer::unruled(tree))
         {
             refused.push((at, refusal));
             continue;
         }
+        if let Some(said) = super::answer::saying(tree) {
+            *tree = said;
+        }
+        let mut rules: Vec<Syntax> = Vec::new();
+        match super::fold::lift(tree, &declared, &display) {
+            Ok(Some(lifted)) => {
+                for (fold, domain, name) in lifted.answers {
+                    relations.answer_fold(fold, domain, name);
+                }
+                for (claim, rule) in lifted.claims.iter().zip(lifted.rules) {
+                    if rules.contains(&rule) {
+                        continue;
+                    }
+                    rules.push(rule);
+                    match Claim::held(claim) {
+                        Ok((claim, _)) => relations.declare(claim),
+                        Err(refusal) => refused.push((at, refusal)),
+                    }
+                }
+                *tree = lifted.tree;
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                refused.push((at, refusal));
+                continue;
+            }
+        }
+        // What a select's head gathers is worked out by rules of its own, over
+        // what its premises are read as by now.
         let lifted = super::fold::laid_domain(at)
             .map_err(|error| (Path::new(), error))
             .and_then(|domain| {
@@ -1273,7 +1341,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     }
                 }
                 *tree = lifted.tree;
-                reading = lifted.rules;
+                rules.extend(lifted.rules);
                 phased.laid.insert(at);
                 heads.insert(at, (domain, lifted.claims));
             }
@@ -1283,33 +1351,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 continue;
             }
         }
-        let mut rules: Vec<Syntax> = Vec::new();
-        for form in reading.iter_mut().chain([&mut *tree]) {
-            match super::fold::lift(form, &declared, &display) {
-                Ok(Some(lifted)) => {
-                    for (fold, domain, name) in lifted.answers {
-                        relations.answer_fold(fold, domain, name);
-                    }
-                    for (claim, rule) in lifted.claims.iter().zip(lifted.rules) {
-                        if rules.contains(&rule) {
-                            continue;
-                        }
-                        rules.push(rule);
-                        match Claim::held(claim) {
-                            Ok((claim, _)) => relations.declare(claim),
-                            Err(refusal) => refused.push((at, refusal)),
-                        }
-                    }
-                    *form = lifted.tree;
-                }
-                Ok(None) => {}
-                Err(refusal) => {
-                    refused.push((at, refusal));
-                    break;
-                }
-            }
-        }
-        rules.append(&mut reading);
         if !rules.is_empty() {
             folds.insert(at, rules);
         }
@@ -1599,7 +1640,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             phased.refuse(at, tree, (vec![Segment::Item(0)], error));
             continue;
         }
-        // `(uninstall rule:…)`, a definition's entity alone: what is stored
+        // `(uninstall deduce:1:…)`, a definition's entity alone: what is stored
         // under it is taken out where the document is applied.
         if tree.applies() == Some(UNINSTALL)
             && let Some(entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))) = alone(tree)
@@ -1740,7 +1781,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
 pub(crate) const EFFECT: &str = "rule";
 
 /// The word that takes a stored definition out of force, by its entity,
-/// `(uninstall rule:…)`. Where none is in force under it, the document is
+/// `(uninstall deduce:1:…)`. Where none is in force under it, the document is
 /// refused where it is applied, whole.
 pub(crate) const UNINSTALL: &str = "uninstall";
 

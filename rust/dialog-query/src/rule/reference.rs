@@ -1156,7 +1156,7 @@ mod tests {
     fn compile(json: serde_json::Value) -> DeductiveRule {
         let descriptor: DeductiveRuleDescriptor =
             serde_json::from_value(json).expect("descriptor parses");
-        descriptor.compile().expect("rule compiles")
+        descriptor.compile_unstored().expect("rule compiles")
     }
 
     fn employee(person_description: &str, constant: serde_json::Value) -> serde_json::Value {
@@ -1439,7 +1439,7 @@ mod tests {
     fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
         assert_eq!(
             toggle(None).this().to_string(),
-            "rule:BVfbHob6udwR3jSSjAEQr2qXG8NitdXrgfFBmTzqbbo"
+            "induce:1:DiLboQqhuv9sSjEqVgk8dhew2DEhrw5Gz5skFkKShEyP"
         );
     }
 
@@ -1647,13 +1647,13 @@ mod tests {
         let apart = layers_bound_once(["one", "other"]);
         assert_ne!(shared.this(), apart.this(), "one layer, or one each");
         let running = |rule: &DeductiveRule| {
-            DeductiveRule::new(
+            DeductiveRule::unstored(
                 rule.conclusion().clone(),
                 rule.analysis().premises().cloned().collect(),
             )
             .expect("the premises a rule runs compile")
         };
-        let decoded = DeductiveRule::decode(&shared.encode()).expect("the body decodes");
+        let decoded = DeductiveRule::read_unstored(&shared.encode()).expect("the body decodes");
         assert_eq!(decoded.this(), shared.this(), "the body is the rule");
         assert_eq!(
             running(&shared).this(),
@@ -1726,7 +1726,7 @@ mod tests {
             }))
         };
         let rule = swapped("at", "elsewhere");
-        let decoded = DeductiveRule::decode(&rule.encode()).expect("its body decodes");
+        let decoded = DeductiveRule::read_unstored(&rule.encode()).expect("its body decodes");
         assert_eq!(decoded.this(), rule.this(), "the body round-trips");
         assert_ne!(
             rule.this(),
@@ -2012,7 +2012,7 @@ mod tests {
                         continue;
                     }
                 };
-                let rule = match DeductiveRule::new(head.clone(), vec![bound(), premise]) {
+                let rule = match DeductiveRule::unstored(head.clone(), vec![bound(), premise]) {
                     Ok(rule) => rule,
                     Err(error) => {
                         wrong.push(format!("{what}, {change}: {error}"));
@@ -2020,7 +2020,7 @@ mod tests {
                     }
                 };
                 let entity = rule.this().to_string();
-                let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+                let back = DeductiveRule::read_unstored(&rule.encode()).expect("reads back");
                 assert_eq!(back.this(), rule.this(), "{what}, {change}");
                 if let Some(other) = seen.insert(entity, change.clone()) {
                     wrong.push(format!("{what}: `{change}` and `{other}` are one rule"));
@@ -2044,7 +2044,7 @@ mod tests {
             }]
         }))
         .expect("descriptor parses");
-        descriptor.compile().expect("rule compiles")
+        descriptor.compile_unstored().expect("rule compiles")
     }
 
     /// The layer a concept is read in is part of the rule where a field's
@@ -2088,7 +2088,7 @@ mod tests {
         let mut seen: BTreeMap<String, &str> = BTreeMap::new();
         for (what, conforms) in spelled {
             let rule = conforming(conforms);
-            let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+            let back = DeductiveRule::read_unstored(&rule.encode()).expect("reads back");
             assert_eq!(back.this(), rule.this(), "{what}: reads back as itself");
             let other = seen.insert(rule.this().to_string(), what);
             assert_eq!(other, None, "{what}: one rule with another");
@@ -2157,7 +2157,7 @@ mod tests {
             for rule in &rules {
                 assert_eq!(rule.this(), rules[0].this());
                 assert_eq!(rule.encode(), rules[0].encode());
-                let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+                let back = DeductiveRule::read_unstored(&rule.encode()).expect("reads back");
                 assert_eq!(back.this(), rule.this());
             }
         }
@@ -2195,7 +2195,7 @@ mod tests {
                 ]
             }))
             .expect("descriptor parses");
-            descriptor.compile().expect("rule compiles")
+            descriptor.compile_unstored().expect("rule compiles")
         };
         let first = rule(["title", "title"]);
         for names in [
@@ -2222,7 +2222,7 @@ mod tests {
             "e14c4fabcebe1fd41b06b542d34171c3ba24c567af83f80cd1111396b75f8a11",
         ),
         (
-            "rule:772QzGGYYB4dDXkkxGRGqaD22A6FXUgwLLMvw82g34Ct",
+            "induce:1:8ZWugRoCyKGA1LhUYHWVYXghZ9T3EDETpAt5XiXQXqPd",
             "78fa77eefb7bda5eebcfb87cfbff76a5edd9913b749d99cab915519e41fdb6d4",
         ),
     ];
@@ -2308,15 +2308,15 @@ mod tests {
     /// unchanged by its merge with 2667910a's spelling of slots.
     const CONSTANT_LAYERS: [(&str, &str); 7] = [
         (
-            "rule:BVfbHob6udwR3jSSjAEQr2qXG8NitdXrgfFBmTzqbbo",
+            "induce:1:DiLboQqhuv9sSjEqVgk8dhew2DEhrw5Gz5skFkKShEyP",
             "8d8ab01e56eeb8b29f7149a4dd7d42f011927a2a760efc2590eaa27278c80f90",
         ),
         (
-            "rule:5bi791hrEnpLNnKBMAFLi8E87bmAbR2fgrMDEaeXs9Pt",
+            "induce:1:2hJ4Bkd3zq67WkLcjyiQ58nteKocn1EMm6QDb6kSzPDU",
             "d79796a22fb4e2b60f49761666c421a70eb9f6c448a3acabdca6da883fc44f5e",
         ),
         (
-            "rule:GkFVPrmtmrEEnqfTLTwNLgW6WCNREAeBxSWzQ4xZoFav",
+            "induce:1:3zvqjyDiu7RtGX6A8yMezqLoyB2f5aypLXAasVE7hUcQ",
             "c28dc8545e20c14c6ec8791c0761ef108d8421b34dd87a7cc487f59a45b7a27f",
         ),
         (
@@ -2582,7 +2582,7 @@ mod tests {
 
     /// The body a rule stores reads back as the rule.
     fn round_trips(rule: &DeductiveRule) {
-        let decoded = DeductiveRule::decode(&rule.encode()).expect("the body decodes");
+        let decoded = DeductiveRule::read_unstored(&rule.encode()).expect("the body decodes");
         assert_eq!(decoded.this(), rule.this(), "the body is the rule");
         assert_eq!(decoded.encode(), rule.encode(), "the body writes itself");
     }
@@ -3066,7 +3066,7 @@ mod tests {
             "when": [{ "assert": { "with": fields }, "where": bind }]
         }))
         .expect("descriptor parses");
-        descriptor.compile().expect("rule compiles")
+        descriptor.compile_unstored().expect("rule compiles")
     }
 
     /// A layer slot named like a field is a slot of its own in a rule
@@ -3157,7 +3157,7 @@ mod tests {
                 "when": when
             }))
             .expect("descriptor parses");
-            descriptor.compile().expect("rule compiles")
+            descriptor.compile_unstored().expect("rule compiles")
         };
         let given = cycles("a", &|at| at);
         for other in [

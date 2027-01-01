@@ -695,7 +695,7 @@ impl DynamicAttributeQuery {
     /// The scan of the facts written under the relation, dispatching to
     /// the cardinality variant. Its rows may be left before the last where
     /// it is `partial` ([`Descent::in_part`]).
-    fn scan<'a, Env, M: Selection + 'a>(
+    pub(crate) fn scan<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
@@ -851,11 +851,8 @@ impl DynamicAttributeQuery {
     pub(crate) fn collection(&self) -> Option<(The, Option<String>)> {
         match self.the() {
             Term::Constant(Value::Symbol(relation)) => {
-                let (domain, name) = relation.split().ok()?;
-                Some((
-                    The::collection(domain, Keyed::from(name.shape())),
-                    Some(relation.name().to_string()),
-                ))
+                let (collection, key) = The::holding(relation)?;
+                Some((collection, Some(key)))
             }
             Term::Variable { .. } => {
                 let kind = self.the().kind()?;

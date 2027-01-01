@@ -323,7 +323,10 @@ fn a_current_body_refuses_a_key_beside_a_concept_a_type_conforms_to() {
         ]
     }));
     let stored = rule.encode();
-    assert!(DeductiveRule::read(&stored).is_ok(), "the body as written");
+    assert!(
+        DeductiveRule::read_unstored(&stored).is_some(),
+        "the body as written"
+    );
     let mut body: Value = serde_ipld_dagcbor::from_slice(&stored).expect("a body");
     let entry = body["rule"]["when"]
         .as_array_mut()
@@ -449,7 +452,7 @@ const UNKNOWN: &str = "zz_unknown";
 fn deduce(rule: Value) -> DeductiveRule {
     serde_json::from_value::<DeductiveRuleDescriptor>(rule)
         .expect("a descriptor")
-        .compile()
+        .compile_unstored()
         .expect("the rule compiles")
 }
 
@@ -556,7 +559,7 @@ fn every_body() -> Vec<(String, Vec<u8>)> {
             .into(),
             Premise::Assert(read),
         ];
-        let rule = DeductiveRule::new(probe.clone(), premises).expect("the rule compiles");
+        let rule = DeductiveRule::unstored(probe.clone(), premises).expect("the rule compiles");
         bodies.push((format!("attribute read {name}"), rule.encode()));
     }
     let by: Corpus = Composite::map([(Corpus::String("name".into()), Corpus::String("me".into()))])
@@ -712,7 +715,11 @@ fn read(inductive: bool, bytes: &[u8]) -> Result<(), BodyError> {
     if inductive {
         InductiveRule::read(bytes).map(|_| ())
     } else {
-        DeductiveRule::read(bytes).map(|_| ())
+        match DeductiveRule::read(bytes) {
+            // It reads, as a rule that no definition says.
+            Err(BodyError::IllTyped(_)) if DeductiveRule::read_unstored(bytes).is_some() => Ok(()),
+            read => read.map(|_| ()),
+        }
     }
 }
 

@@ -53,7 +53,7 @@ const DEFINITIONS: [&str; 10] = [
      (unless (?i :item/name \"x\")) (assert (?i :item/label \"big\" :in :session)) (retract (?i :item/tag* :small)))",
     "(rule (deduce (?i :item/card {:name ?n :price (option ?p)})) (?i :item/name ?n) \
      (?i :item/price (option ?p)))",
-    "(rule (deduce (?s :item/count (count ?i))) (?i :item/label ?n) (?s :item/name ?n))",
+    "(rule (deduce (?s :item/count (count ?i))) (?s :item/name _) (?i :item/label ?n) (?s :item/name ?n))",
     "(rule (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
      (assert (?i :item/price ?b)))",
     "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \

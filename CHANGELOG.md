@@ -1085,7 +1085,7 @@ What this changes for you:
   write, `(assert (?p :o/t* ?t))`. A value counts as several where a starred
   condition gives it, directly, by a formula or by what it finds, and where the
   command that fires the rule does not name it. The last value, `(?p :p/tag ?t)`,
-  or a pick, `(?p :p/tag* (max ?t))`, is one.
+  or a pick, `(?one = (max ?t))`, is one.
 - Two constants of one entity under a plain name are refused with
   `Error::TwoWritten`, in an `assert` and in a `deduce`, each in a part of its own
   or in one. They were refused by the engine, in its own terms.
@@ -1591,7 +1591,7 @@ What this changes for you:
   `(assert …)` or `(retract …)`, writes each fact as before.
 - Facts that take one variable as types no value has both of, a text and a
   number, are refused where the rule is written.
-- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
+- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and a list of rows give beside
   another fact what they give in a rule of their own.
 - `(select (?def :syntax ?form))` gives such a rule as `(rule (deduce FACT)
   (deduce FACT) condition…)`. It gave the primitive map. A pattern may name
@@ -1788,6 +1788,107 @@ else.
 
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
+
+### Breaking: a rule that counts or gathers is stored as one
+
+[#2803](https://github.com/dialog-db/dialog-db/pull/2803), for [#2715](https://github.com/dialog-db/dialog-db/issues/2715).
+
+It takes the place of the rules a count was stored as beside the rule that reads it, and of the form a view was stored with, which no release has.
+
+A rule with a `(count ?x)`, a `(distinct ?x)`, a list of rows, or a record that
+`(max ?x)` picks inside a row was stored as several: one for each thing it
+gathered, under a name of dialog's own, and the author's reading them. A view was
+stored with its text beside it. Each could be synced, changed or lost without the
+others. Now what is gathered is a condition of the one rule, and the engine makes
+the steps that work it out when it reads the rule.
+
+What this changes for you:
+
+- A rule or a view is one record under one name, whatever it gathers and however
+  deep. `(uninstall deduce:1:…)` leaves nothing behind, and `(select (?def :syntax
+  ?form))` gives the whole of it. So it does for a rule that concludes `(max ?x)`
+  or `(min ?x)` of a name with a type, which it refused.
+- No relation of dialog's own is listed, and no `dialog.meta/shape` is written.
+  Another program draws a view, and changes what it drew, by its rule alone.
+- Two rules that gather the same share the work, as before, and nothing asks for
+  more round trips.
+- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
+
+  ```clj
+  (rule (deduce (?l :list/titles [... {?at ?t}]))
+    (?l :list/name _)
+    (?i :item/list ?l)
+    (?i :item/title ?t)
+    (?i :item/position ?at))
+  ```
+
+  To order by more than one thing, let the key be a tuple of them,
+  `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
+  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
+  message shows this instead.
+- A spread shows an item once for each key it stands at. One that stood under two
+  keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
+  `["a" "b" "b"]`.
+  In a page, an item whose key changes is moved, not drawn anew.
+- What leads only to the thing counted may be missing, and everything else has to
+  hold. So `(count ?x)` is `0`, `(distinct ?x)` is `#{}` and a list is empty where
+  nothing is found, in a head, in a record, in a page and in each of its rows.
+  Which conditions may find nothing follows from the variables alone: those that
+  lead from what the head names to `?x`, and to nothing else the head names, or
+  only to what another condition ties to it already. Each count has its own, so a
+  project with items and no members has its items counted. What is said of the
+  thing counted itself holds for it, also where a list beside it says it.
+  Something other than what is counted has to say what it is counted for:
+
+  ```clj
+  (rule (deduce (?shop :shop/left (count ?item)))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop))
+  ```
+
+  Without `(?shop :shop/name _)` the rule is refused
+  (`ShapeError::Unrooted { free, line }`, which held the subject's name alone), and
+  the message shows the condition to add. It answered for the shops with an item,
+  and gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
+  nothing, as before.
+- Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
+  ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
+  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
+- What a condition reads of a count, a set, the greatest or the least is named by
+  `=`, and the word means the same in a head and in a condition: `?x` is what is
+  counted.
+
+  ```clj
+  (rule (deduce (?shop :shop/busy true))
+    (?shop :shop/name _)
+    (?item :grocery/shop ?shop)
+    (?n = (count ?item))
+    (?n > 3))
+  ```
+
+  It is grouped by everything else the head names. `(?shop :shop/item* (count
+  ?n))`, where `?n` was the number, means nothing any more, as `(?shop :shop/item*
+  (boo ?n))` does, and neither do `(distinct ?n)`, `(max ?n)` and `(min ?n)` there.
+  The first fact of a `select` still takes them. A rule that
+  writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
+  condition can't set the number beside one of the things counted, `(?n > ?at)`,
+  and one read for several variables at once is concluded by a rule of its own.
+- A count written where a concept takes no number, and a set where it takes one of
+  its members, are refused (`Error::Mistyped`). The rule was taken and concluded
+  nothing.
+- Where a rule that others gather from can't be used, the rule that reads it is set
+  aside whole, and answers nothing. It answered an empty list.
+
+Why: what is written as one thing was several, so half of it could be taken away.
+
+#### Compatibility and migration
+
+- A rule or view that gathers has another name than an unreleased build gave it.
+  What such a build stored still answers. Its views are drawn again once they are
+  saved again, and what they were stored as before is theirs to uninstall.
+- 0.5 has no such rule. An older unreleased build sets the new record aside and says so.
+- A replica refuses a way of gathering it does not know, and says which.
 
 ### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
 
@@ -4085,9 +4186,12 @@ What this changes for you:
 - `1` and `1.0` under one claim are one rule. They were two.
 - A number the claim's type does not have is refused for that, "`1.5` is no
   integer", and not for want of a claim of `float`.
-- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
-  there is a natural.
-- Under a claim of `any` a number keeps the type it is spelled in.
+- A stored rule is shown with the type its number is concluded in,
+  `(integer 1)` or `(natural 1)`.
+- Under a claim of `any` a number is of no type, as in a read of one: `1` and
+  `1.0`, written in the conclusion or tied to its variable, are one rule, and it
+  is stored and shown as `1` (#1045). On a circle of rules it stands beside a
+  text, where the two were refused for being of different types.
 - A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
   is taken in an effect, an assert and a retraction too, which refused it.
 
@@ -4102,7 +4206,10 @@ into, and the claim does.
   the one stored before. Both conclude the same number, so no answer read
   through the claim changes; read through another claim of the relation, of
   `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
-  in the form `(integer 1)` written there already was. To leave one,
+  in the form `(integer 1)` written there already was. A number concluded into
+  `any` moves the same way: a build of 0.6 before this named `1` and `1.0` there
+  as two rules. A rule 0.5 stored with no type for what it concludes gets the
+  name of the rule written anew. To leave one,
   uninstall the older by its entity, `(uninstall rule:…)`.
 
 ### A scan costs less for the rows whose value is in their entry
@@ -4492,6 +4599,108 @@ What this changes for you:
 
 Why: how long a rule is, is its writer's choice, and every replica the rule is synced
 to compiles it.
+
+### A rule may read a relation under another type than its loop concludes it
+
+For [#1630](https://github.com/dialog-db/dialog-db/issues/1630).
+
+Where rules lead back to themselves, a rule that reads `x/v` as `text:` while
+the loop concludes it as `integer:` was refused, or set aside when a peer sent
+it. It is saved now, and reads what it reads outside a loop: the values its type
+admits, a number through the type.
+
+What this changes for you:
+
+- Such a rule is accepted, in any order of saving, and answers. What still is
+  set aside with `QuarantineReason::TypedRecursion` is a loop in which two heads
+  conclude one relation under two types.
+- A rule that takes the greatest or the least of what its own loop concludes is
+  refused where it is saved, and set aside where a peer sent it, whichever way
+  it is written.
+- A rule that tests under `unless` for what it concludes itself is set aside and
+  reported, as any other loop through an `unless`. Written with a concept it was
+  refused, by `TypeError::SelfNegation`. That variant and
+  `AnalysisError::SelfNegation` are gone.
+- A rule that counts up from the one value it reads answers where the count
+  ends, `(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))`
+  over a chain that does. One that never ends is left out of what is read, and
+  reported.
+- 0.6.0-rc.1 refuses that rule at the commit (`closes-cycle`) where it reads the
+  relation itself as one value, as a document does, and takes it where it reads the
+  field of a concept or every value (`:k/a*`). From here on it is taken however it is
+  written, as in 0.5.1. A loop through `unless`, an optional read, a fold, a pick or
+  a value compared with a constant is refused as before.
+
+Why: a stored rule reads each relation as a concept does, and a read's type says
+which rows it takes. It says nothing of what the loop concludes.
+
+Compatibility and migration: nothing stored changes. 0.5.1 saves such a rule and
+answers it with values of the other type too: the integer `1` for a rule that
+reads `text:`.
+
+### Breaking: a rule is stored as its definition, and named by it
+
+[#2496](https://github.com/dialog-db/dialog-db/pull/2496), for [#1630](https://github.com/dialog-db/dialog-db/issues/1630) and [#1664](https://github.com/dialog-db/dialog-db/issues/1664).
+
+A stored rule is the value its author's text stands for, `(deduce {:when … :assert …})`
+or `(induce …)`, and no longer the bytes of the engine's rule. Its entity is
+`deduce:1:` or `induce:1:` and the reference of that value. What runs is made from
+the definition, so what is stored, shown and run are one.
+
+What this changes for you:
+
+- **Every rule has another name.** An `uninstall`, an approval or a description that
+  names a `rule:…` has to name the `deduce:1:…` or `induce:1:…` it is now.
+- Two texts that say the same are one rule, whatever order its parts stand in, what
+  its variables are called and whether a constant is written in its place or tied by
+  `=`. A type is said once, so a write does not say again what a fact of the rule says.
+- `DeductiveRule::stored` and `InductiveRule::stored` give the value, and `restore`
+  reads one. `Step::Deduce` and `Step::Induce` hold a `Defined`, the engine's `rule`
+  with its `definition`; it derefs to the rule.
+- **A rule no definition can say is refused where it is written**, with the rule and
+  what has no word. In a document that is `unless` over a value or a layer nothing
+  binds, over several facts of which one may be missing, is in a layer or fits a
+  concept, a rule that reads a cause or a relation it names by a variable, and a
+  `top` in a head. The refusal comes with the check or the commit, never with a read.
+- `(unless #{fact fact})` is a word of a definition: the facts do not hold together.
+- Four things a rule built in Rust may say have no word an author can write: any kind
+  of number, any kind of record, the quotient of whole numbers, and a pick by a
+  listed order. Such a rule is stored, synced and run. A select of its `:syntax`
+  shows it as a `refusal`, since its text can't be saved as the same rule.
+- **Results differ** where a rule reads a value under no type and hands it to a
+  `natural`: a stored `-3` is no longer among what the rule finds.
+- The definition an author wrote says a type once: a write of a variable that a
+  fact of the rule gives its type does not say it again. An effect's write still
+  says a type of numbers, since it finds what is stored by it.
+- An `induce` with no command fires on the value a retraction uncovers, and typed
+  reads on a cycle of rules are accepted.
+- Three rules that were refused or set aside are kept and answer: one with a `/` in
+  the name of a variable, one that writes a constant to a `natural` and to an
+  `integer`, and one that writes a fact that may be missing to a relation it reads.
+- A concept with a field over one relation finds what a rule concludes under that
+  name in a keyed collection, where no rule in force concludes the relation itself:
+  in a rule, in an effect and read by itself, as a premise that names the attribute
+  did. A cycle of rules through such a read is judged as one through the collection
+  (part of #1082).
+
+Why: a rule was named by the bytes one release encoded it to, so each change of the
+engine's form changed every name, and a tool that shows a rule had to guess the text
+from what the compile had made of it.
+
+#### Compatibility and migration
+
+- **`Branch::migrate`, which a store of an earlier release needs before it can be
+  written, carries its rules.** Run it before the application installs its own. It
+  moves each rule with its command marks and what is said of it, and lists what it
+  moved. Until then a rule of an earlier release answers nothing and fires nothing,
+  and is reported.
+- A rule the upgrade can't carry is left as it is, and the report says why. All 143
+  rules in the stores we have from 0.5 are carried.
+- A rule stored by a build of 0.6 between the merge of this change and the tag may
+  have to be stored again.
+- An effect that was upgraded fires for what came while it was not in force.
+- The names of the rules a view or a shaped rule is stored as change too. No release
+  has stored one.
 
 ### A rule and a select read the search tree
 
@@ -5694,8 +5903,8 @@ What this changes for you:
 
 - A blank is refused on either side of `<`, `<=`, `>` and `>=`, in both sides of
   `=` at any depth, as in `([1 _] = [_ 2])`, in a type test such as
-  `(natural _)`, as either term of `starts-with`, as the source of a `coalesce`
-  and as the `:of` of a `collection-partition`, asserted or under `unless`. It is
+  `(natural _)`, as either term of `starts-with` and as the source of a
+  `coalesce`, asserted or under `unless`. It is
   `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.

@@ -207,7 +207,7 @@ async fn waiting_scenario<S: PeerSpace>(
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let integers = [&i1, &i2, &r];
     let waiting = waiting_copy(order, "x/v", "x/s")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let other = copy(order, "z/i", None, "x/m", None)?;
     let integer = vec![row(&alice, "integer:1")];
 
@@ -260,12 +260,9 @@ async fn waiting_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A cycle that a read of a keyed collection goes round and a read of
-/// `x/v` does not, since `x/v` is read there from the entry by its
-/// relation, which runs none of the collection's rules (a fault, #1082,
-/// whose fix makes this a cycle of `x/v` too): every read
-/// answers the rules concluding `x/v` under both types, so neither is
-/// reported as set aside.
+/// A cycle through an entry of a keyed collection, which a rule reads by its
+/// relation, `k.d/c`: `x/v` is concluded under both types on it, so one of
+/// its rules is reported as set aside, and no read answers that one.
 async fn reported_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -277,16 +274,30 @@ async fn reported_scenario<S: PeerSpace>(
     let branch = seeded(&repo, operator, "main").await?;
     let rules = ["i1", "t", "entry-of-x", "x-of-relation"].map(|name| &pool[name]);
     plant(&branch, operator, &rules).await?;
-    assert_eq!(
-        read(&branch, operator, "x/v", None).await?,
-        vec![row(&alice, "integer:1"), row(&alice, "text:one")]
-    );
-    let entries = read_entries(&branch, operator).await?;
+    let (aside, errors) = set_aside(&branch, operator).await?;
+    let [left_out] = aside.as_slice() else {
+        panic!("one is set aside: {errors:?}");
+    };
     assert!(
+        errors
+            .iter()
+            .all(|(_, error)| error.starts_with("typed-recursion: ")),
+        "{errors:?}"
+    );
+    let mut answers = vec![row(&alice, "integer:1"), row(&alice, "text:one")];
+    if *left_out == pool["t"].this() {
+        answers.pop();
+    }
+    if *left_out == pool["i1"].this() {
+        answers.remove(0);
+    }
+    assert_eq!(read(&branch, operator, "x/v", None).await?, answers);
+    let entries = read_entries(&branch, operator).await?;
+    assert_eq!(
         entries.contains(&row(&alice, "integer:1")),
+        *left_out != pool["i1"].this() && *left_out != pool["entry-of-x"].this(),
         "the entry is derived from the integer: {entries:?}"
     );
-    assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
     Ok(())
 }
 
@@ -475,7 +486,7 @@ fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
             )?,
         ),
         ("waiting", waiting_copy(order, "x/v", "x/m")?),
-        ("deriving", copy(order, "q/d", None, "x/m", None)?),
+        ("deriving", needed()?.0),
         ("entry", entry_from(order, &named, "integer:", "y/w")?),
         ("entry-text", entry_from(order, &named, "text:", "x/s")?),
         ("from-entry", from_entry(order, "integer:", true)?),

@@ -674,7 +674,7 @@ async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E
     let mut changes = Changes::new();
     for step in checked.steps() {
         if let Step::Deduce(rule) = step {
-            (**rule).clone().assert(&mut changes);
+            rule.rule.clone().assert(&mut changes);
         }
     }
     dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;

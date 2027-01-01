@@ -1479,7 +1479,7 @@ A command is invoked, the word (2026-12-24, 23:50Z). His words: "Also don't use 
 
 - So `name: value` is gone from the reader, the printer, the messages and what a macro sees. `store:` is the entity `store:`, wherever it stands. A use says its fields in a struct, `(shop/list "milk" {:store "Corner"})`.
 - A struct is one ordinary part, alone in a call or beside others. `(app/p ?x)` takes `{:a 1}` of `(app/p {:a 1})`, and `(app/p ... ?rest)` fits what `(app/p ... _)` fits. The entry below that says otherwise no longer holds.
-- The position of a listing is `(list ?x :by ?k)`, as in the guide.
+- A listing is a spread, `[... {?k ?x}]`, as in the guide. There is no `list`.
 - What a form is kept as changes with it: its `operand` is the list of its parts, with no `:parameters`, `items` or `terms`.
 - Ours: a struct of `:of` alone is that struct after a word too, `(todo {:of 3})`, where it was `(todo 3)`. So the pattern `(?w {:of ?v})` says one thing, and the two readings #1916 gave it are gone.
 - Ours: where a core form is applied to a struct alone, `(todo {:of ?t :state :done})`, the reader still holds the fields by name for the notation's own forms. Nothing outside the notation shows it.

@@ -384,7 +384,7 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     Ok(())
 }
 
-/// A concept whose premise elects a claim, `(?a :account/status* (min ?s))`,
+/// A concept whose premise elects a claim, `(?a :account/status* ?s-each) (?s = (min ?s-each))`,
 /// kept standing, follows the claims it elects among: each poll after a write
 /// or a retract answers what a select asked once answers, one row an account.
 /// The statuses are entities, which go by their names. Over a listing of cases
@@ -398,7 +398,7 @@ async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
             "(concept :account/status :the xyz.account/status
                :as entity)
              (concept :account/standing :the xyz.account/standing :as {:status entity})
-             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* (min ?s)))",
+             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* ?s-each) (?s = (min ?s-each)))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

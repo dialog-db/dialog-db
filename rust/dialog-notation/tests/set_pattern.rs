@@ -1,4 +1,4 @@
-//! A set pattern, and `collection-partition`, in rules over data: a set
+//! A set pattern in rules over data: a set
 //! a fact holds is parted by the patterns of its members, the same in
 //! whatever order the parts are written, and a set pattern whose parts
 //! do not say which of them holds a member is refused where the rule is
@@ -80,12 +80,10 @@ const ORDERS: &str = r#"
          :assert #{(?o :order/with-a ?a)}})
 (rule (deduce (?o :order/others ?others))
   (?o :order/effects #{... ["assert" ?a] ... ?others}))
-(rule (deduce (?o :order/kept ?kept))
-  (?o :order/effects ?effects)
-  ({:of ?effects :by ["assert" _]} collection-partition {:match ?kept :rest ?left}))
-(rule (deduce (?o :order/left ?left))
-  (?o :order/effects ?effects)
-  ({:of ?effects :by ["assert" _]} collection-partition {:match _ :rest ?left}))"#;
+(rule (deduce (?o :order/kept #{... ["assert" ?a]}))
+  (?o :order/effects #{... ["assert" ?a] ... ?left}))
+(rule (deduce (?o :order/left #{... ?left}))
+  (?o :order/effects #{... ["assert" _] ... ?left}))"#;
 
 /// The rows `select` answers over [`ORDERS`], sorted.
 async fn rows(select: &str) -> Result<Vec<String>> {
@@ -237,10 +235,10 @@ async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
     Ok(())
 }
 
-/// `collection-partition` gives the members that fit its pattern and
-/// the others, each a set as what it was given is.
+/// The members that fit a part of a set pattern, and the others, are each
+/// a set again in what the rule concludes.
 #[dialog_common::test]
-async fn a_rule_parts_a_set_by_a_pattern_it_names() -> Result<()> {
+async fn a_rule_concludes_each_part_of_a_set_it_parts() -> Result<()> {
     assert_eq!(
         rows("(select (?o :order/kept ?kept))").await?,
         [
@@ -628,6 +626,37 @@ async fn a_rule_that_builds_a_set_is_one_rule_under_every_naming() -> Result<()>
             entities.iter().all(|entity| *entity == entities[0]),
             "{rule}: {entities:?}"
         );
+    }
+    Ok(())
+}
+
+/// The partition the engine parts a set by has no name in the notation: what
+/// is written by the one it had, or by the engine's own, is refused as any
+/// name of no formula is.
+#[dialog_common::test]
+fn it_knows_no_formula_that_parts_a_collection() -> Result<()> {
+    let told = |name: &str| -> Result<Vec<Error>> {
+        let checked = checked(&format!(
+            r#"(rule (deduce (?o :order/first ?kept))
+              (?o :order/effects ?all)
+              ({{:of ?all :by ["assert" _]}} {name} {{:match ?kept :rest ?left}}))"#
+        ))?;
+        let refusals = checked.refusals();
+        Ok(refusals
+            .filter_map(|refused| refused.refusal.clone())
+            .collect())
+    };
+    let unknown = format!("{:?}", told("no-such-formula")?);
+    assert_ne!(unknown, "[]");
+    for name in [
+        "collection-partition",
+        "dialog/collection-partition",
+        "collection/partition",
+    ] {
+        let found = format!("{:?}", told(name)?);
+        // A refusal says a name of the language as an author writes it.
+        let said = name.strip_prefix("dialog/").unwrap_or(name);
+        assert_eq!(found, unknown.replace("no-such-formula", said), "{name}");
     }
     Ok(())
 }

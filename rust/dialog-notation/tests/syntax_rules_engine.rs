@@ -69,8 +69,8 @@ const DO_RULES: [&str; 3] = [
     r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts})))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app-do/assert* (distinct ?asserts))
-  (?f :app-do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each))
+  (?f :app-do/retract* ?each2) (?retracts = (distinct ?each2)))"#,
 ];
 
 /// The claims and the rules of `app/do`, the rules in the order written
@@ -359,7 +359,7 @@ const EACH_RULES: [&str; 2] = [
     r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app.each/do
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
-  (?f :app-each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* ?each) (?effects = (distinct ?each)))"#,
 ];
 
 /// The rules of `app/do` and of `app/assert-each` together.
@@ -1698,13 +1698,13 @@ const CORE_RULES: [&str; 14] = [
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/writes true)
-  (?f :app-do/assert* (distinct ?asserts))
-  (?f :app-do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each))
+  (?f :app-do/retract* ?each2) (?retracts = (distinct ?each2)))"#,
     r#"(rule (deduce (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives})))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/derives true)
-  (?f :app-do/derive* (distinct ?derives)))"#,
+  (?f :app-do/derive* ?each) (?derives = (distinct ?each)))"#,
     // The effect each fact of a form over `do` stands for.
     r#"(rule (deduce (?f :app-each/effect* `(assert ?fact))) @name :app.each/assert
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
@@ -1719,15 +1719,15 @@ const CORE_RULES: [&str; 14] = [
     r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app/assert-each
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
-  (?f :app-each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* ?each) (?effects = (distinct ?each)))"#,
     r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app/retract-each
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
-  (?f :app-each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* ?each) (?effects = (distinct ?each)))"#,
     r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app/derive-each
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
-  (?f :app-each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* ?each) (?effects = (distinct ?each)))"#,
 ];
 
 /// Deriving one fact, the last of the fixture's forms over `do`.
@@ -1925,8 +1925,8 @@ const PORT_DO: [(&str, &str); 11] = [
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app-do/writes* true)
-  (?f :app-do/assert* (distinct ?asserts))
-  (?f :app-do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* ?each) (?asserts = (distinct ?each))
+  (?f :app-do/retract* ?each2) (?retracts = (distinct ?each2)))"#,
     ),
     (
         "app.do/deduce",
@@ -1934,7 +1934,7 @@ const PORT_DO: [(&str, &str); 11] = [
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app-do/derives* true)
-  (?f :app-do/derive* (distinct ?derives)))"#,
+  (?f :app-do/derive* ?each) (?derives = (distinct ?each)))"#,
     ),
 ];
 
@@ -2955,7 +2955,7 @@ fn two_words(reversed: bool) -> String {
 (rule (deduce (?f :syntax-induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}})))
   @name :{named}/induce
   (?f :syntax-form `({word} {{:when (option #{{... ?premises}}) ... ?keys}}))
-  (?f :pair/assert* (distinct ?asserts)))"#
+  (?f :pair/assert* ?each) (?asserts = (distinct ?each)))"#
         )
     };
     let mut words = [word("pair/left"), word("pair/right")];
@@ -3137,7 +3137,7 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
              (rule (deduce (?f :app/key* ?one)) (?f :syntax-form `(app/ask #{... ?w}))
                (?w collection-member ?one) (keyword ?one))
              (rule (deduce (?f :syntax-expansion* `(app/keys #{... ?keys})))
-               (?f :syntax-form `(app/ask #{... ?w})) (?f :app/key* (distinct ?keys)))",
+               (?f :syntax-form `(app/ask #{... ?w})) (?f :app/key* ?each) (?keys = (distinct ?each)))",
             eval,
         )?;
         let made = rules

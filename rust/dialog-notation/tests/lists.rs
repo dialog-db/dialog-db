@@ -564,8 +564,8 @@ async fn keeps_the_view_as_a_shape<E: Writer>(branch: &Branch, operator: &E) -> 
         .ok_or_else(|| anyhow!("no view"))?;
     let first = installed(&did)[at].clone();
     ensure!(
-        first.len() == 2 && matches!(did[at].as_slice(), [Did::Shaped, ..]),
-        "the view installs its rows and itself: {:?}",
+        first.len() == 1 && matches!(did[at].as_slice(), [Did::Shaped, ..]),
+        "the view installs one rule: {:?}",
         did[at]
     );
     let shown = submit(&mut analyzer, branch, operator, SHOWN).await?.0;
@@ -584,7 +584,7 @@ async fn keeps_the_view_as_a_shape<E: Writer>(branch: &Branch, operator: &E) -> 
     ensure!(
         did[at]
             .iter()
-            .any(|did| matches!(did, Did::Uninstalled(rule) if *rule == first[1])),
+            .any(|did| matches!(did, Did::Uninstalled(rule) if *rule == first[0])),
         "{:?}",
         did[at]
     );
@@ -643,32 +643,14 @@ fn identities(text: &str) -> Result<Vec<Entity>> {
         .collect())
 }
 
-/// The haiku todo list's view of a list as it was written by hand: a
-/// deduction folding the rows into `:list/rows`, and a view reading them.
-/// The rows hold no handler: markup a rule computes as a value is drawn
-/// by nothing, so a handler in it is refused (`Error::Handler`).
-const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
-(deduce {:when   #{(?list :list/item {?position ?todo})
-                   (?todo :todo/title ?title :todo/status ?status)
-                   (?row = [:li [:span ?status] ?title
-                            [:button "Done"]])}
-         :assert #{(?list :list/rows (list ?row :by ?position))}})
-(concept :list/view :the app.list/view :as {:html any})
-(view/html (?list :list/view ?view)
-  (?list :list/name ?name)
-  (?list :list/rows ?rows)
-  (?view = [:section [:h1 ?name] [:ul ?rows]]))"#;
-
-/// A view that repeats is stored as a rule folding its rows and one that
-/// reads them, the same two however its variables are named. One reading a
-/// list an author folds by hand into a relation of its own repeats
-/// nothing, and is one rule beside the author's.
+/// A view that repeats is stored as one rule, the same however its variables
+/// are named.
 #[dialog_common::test]
 fn it_stores_the_same_rules_of_a_view_however_its_variables_are_named() -> Result<()> {
     let view = view()?.to_string();
     let claim = "(concept :list/view :the app.list/view :as {:html any})";
     let stored = identities(&format!("{claim}\n{view}"))?;
-    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert_eq!(stored.len(), 1, "{stored:?}");
     let respelled = [
         ("?list", "?l"),
         ("?view", "?markup"),
@@ -682,8 +664,6 @@ fn it_stores_the_same_rules_of_a_view_however_its_variables_are_named() -> Resul
     .fold(view.clone(), |text, (from, to)| text.replace(from, to));
     ensure!(respelled != view);
     assert_eq!(identities(&format!("{claim}\n{respelled}"))?, stored);
-    let by_hand = identities(HAND_WRITTEN)?;
-    assert_eq!(by_hand.len(), 2, "{by_hand:?}");
     Ok(())
 }
 
@@ -769,7 +749,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
         assert!(
             match text == inside {
                 true => matches!(refused.as_slice(),
-                    [Error::Shape(ShapeError::Unrooted(subject))] if subject == "list"),
+                    [Error::Shape(ShapeError::Unrooted { free: subject, .. })] if subject == "list"),
                 false => matches!(refused.as_slice(),
                     [Error::Unsupported(message)] if message.contains("in the rule's head")),
             },

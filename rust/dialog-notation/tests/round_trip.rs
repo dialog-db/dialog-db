@@ -86,16 +86,6 @@ const KEYED: &str = "(concept :list/item :the app.list.item :as {text entity})
 (induce {:when   #{(?list :list/item {?position ?todo})}
          :assert #{(?todo :todo/listed* ?position)}})";
 
-/// A deduction folding its writes' values over each list's entries: the
-/// titles in the order of their positions, and how many there are.
-const FOLDED: &str = "(concept :list/item :the app.list.item :as {text entity})
-(concept :todo/title :the app.todo/title :as text)
-(concept :list/titles :the app.list/titles :as any)
-(concept :list/size :the app.list/size :as natural)
-(deduce {:when   #{(?list :list/item {?position ?todo}) (?todo :todo/title ?title)}
-         :assert #{(?list :list/titles (list ?title :by ?position))
-                   (?list :list/size (count ?todo))}})";
-
 /// A record read with no `...`, a typed member among them, which is
 /// stored open ([`open_reads`]); and one with `... _`, a member typed and
 /// blank.
@@ -530,7 +520,6 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("schedule", SCHEDULE, 2),
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
-        ("folded", FOLDED, 1),
         ("sized", SIZED, 2),
         // Its view repeats, and is kept as a shape: no rule of it is stored.
         ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),

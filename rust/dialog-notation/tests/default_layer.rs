@@ -271,8 +271,7 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
 /// A rule stored by the release before decision A', grocery's toggle,
 /// whose premise reading `:grocery/item` named no layer and so was stored
 /// with a blank one, arrives through a pull as a peer's data does and is
-/// held under the identity `rule_identities.rs` recorded for it on
-/// `feat/m1.2`, `rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL`. It
+/// held under the name of its definition (`rule:Be38…` on `feat/m1.2`). It
 /// answers exactly as before: its premise reads the item, whose own read every layer, so
 /// an item whose `:grocery/done` the session alone holds is read, and the
 /// toggle writes its flip into the primary. Written now, as the core
@@ -281,7 +280,7 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
 /// another rule, which reads the primary and would not fire here.
 #[dialog_common::test]
 async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()> {
-    const STORED: &str = "rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL";
+    const STORED: &str = "induce:1:A5GDyjxSQwNAfLbtE4SmoboG4hRMT9ube9Hkapp5virV";
     const CLAIMS: &str = r#"(concept :grocery/name :the demo.grocery/name
                               :as text)
         (concept :grocery/done :the demo.grocery/done :as boolean)
@@ -305,7 +304,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::Induce(rule) => Some(rule.clone()),
+                Step::Induce(rule) => Some(Box::new(rule.rule.clone())),
                 _ => None,
             })
             .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))
@@ -369,9 +368,9 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         (concept :todo/poke :the app.todo/poke :as {:item entity})
         (concept :todo/counted :the app.todo/counted :as natural)
         (concept :todo/tagged :the app.todo/tagged :as any)
-        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (count ?n))}
+        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* ?each) (?n = (count ?each))}
                  :assert #{(?t :todo/counted ?n)}})
-        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (distinct ?s))}
+        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* ?each) (?s = (distinct ?each))}
                  :assert #{(?t :todo/tagged ?s)}})"#;
     let mut notebook = titled().await?;
     notebook
@@ -413,50 +412,31 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
     Ok(())
 }
 
-/// A fold in a `rule`'s premise is refused at the check, saying a fold
-/// stands only in a head that derives or as the term of a read in a
-/// premise, and nothing of the document is written: an effect's premises
-/// are not lifted to a fold's relation (#1154). A fold in a map-form
-/// `induce`'s premise is, and reads the primary where it names no layer
-/// (`it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer`).
+/// A rule that writes counts in its conditions as one that deduces does: what
+/// it writes is the count as it stands, `0` where nothing is counted.
 #[dialog_common::test]
-async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
-    let document = r#"(concept :todo/tag :the app.todo/tag :as text)
+async fn it_counts_in_the_premises_of_a_rule_that_writes() -> Result<()> {
+    let mut notebook = titled().await?;
+    for text in [
+        r#"(concept :todo/tag :the app.todo/tag :as text)
         (concept :todo/poke :the app.todo/poke :as {:item entity})
         (concept :todo/counted :the app.todo/counted :as natural)
-        (concept :todo/note :the app.todo/note :as text)
-        (assert (todo:9 :todo/note "beside"))
-        (rule (_ :todo/poke! {:item ?t}) @name :app.todo/count
-          (?t :todo/tag* (count ?n))
-          (assert (?t :todo/counted ?n)))"#;
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        document,
-    );
-    assert!(
-        checked.refusals().any(|refused| matches!(
-            &refused.refusal,
-            Some(Error::Refused(why)) if why.starts_with("(count …) is a fold")
-        )),
-        "{:?}",
-        checked.diagnostics()
-    );
-    let mut notebook = titled().await?;
-    let refused = notebook
-        .submit(document)
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&refused, Err(Ok(Error::Refused(why))) if why.starts_with("(count …) is a fold")),
-        "{refused:?}"
-    );
+        (assert (todo:8 :todo/tag* "a")) (assert (todo:8 :todo/tag* "b"))"#,
+        r#"(rule (_ :todo/poke! {:item ?t})
+          (?t :todo/tag* ?each) (?n = (count ?each))
+          (assert (?t :todo/counted ?n)))"#,
+        "(:todo/poke! {:item todo:8})",
+        "(:todo/poke! {:item todo:9})",
+    ] {
+        notebook.submit(text).await?;
+    }
     let held = notebook
-        .submit(
-            "(concept :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
-        )
+        .submit("(select (?t :todo/counted ?n :in _))")
         .await?
         .0;
-    assert!(held.is_empty(), "nothing is written: {held:?}");
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert!(held[0].contains("(todo:8 :todo/counted 2"), "{held:?}");
+    assert!(held[1].contains("(todo:9 :todo/counted 0"), "{held:?}");
     Ok(())
 }
 

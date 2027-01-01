@@ -12,8 +12,16 @@ use serde_json::{Value as Json, json};
 /// Things that count, and people that do not.
 const THINGS: usize = 400;
 
-/// The round trips of a first read of the counts, judging included.
-const JUDGING_TRIPS: usize = 3;
+/// What the things are named by. Where a tree is cut follows its keys, and with
+/// it how many trips one read takes, so what is held to a number is the sum over
+/// these names.
+const NAMES: [&str; 10] = ["thing", "a", "b", "c", "f", "k", "m", "p", "t", "x"];
+
+/// The most round trips of the first reads, over all [`NAMES`] and in one of
+/// them, counted at 54529e146 with no room on top: of what the rules
+/// leave aside, of the counts of an endless rule, judging included, and of the
+/// counts of one that ends, which reads `n/more` as well.
+const TRIPS: [(usize, usize); 3] = [(40, 4), (32, 4), (61, 10)];
 
 /// What every key and identifier of these branches derives from. Where a tree
 /// is cut follows them, and with it how many trips a read of it takes: over
@@ -59,11 +67,11 @@ fn asking(the: &str) -> Result<ConceptQuery> {
 /// What a replica that holds nothing but the head fetches to answer `the`,
 /// then again, and then `n/count` after a commit that it does not read:
 /// blocks, and the round trips they take.
-async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usize); 3]> {
+async fn fetched(s3: &S3Address, of: &str, endless: bool, the: &str) -> Result<[(u64, usize); 3]> {
     let seed = Seed::new(SEED);
     let _entropy = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
-    let name = format!("endless-{endless}-{}", the.replace('/', "-"));
+    let name = format!("endless-{of}-{endless}-{}", the.replace('/', "-"));
     // A key for each, since they share a bucket.
     let alice_repo = profile
         .space(seed.name(&name))
@@ -89,13 +97,13 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
     }
     counts(Json::Array(when))?.assert(&mut held);
     for thing in 0..THINGS {
-        let of: Entity = format!("thing:{thing}").parse()?;
+        let named: Entity = format!("{of}:{thing}").parse()?;
         let mut put = |the: &str, of: &Entity, is: Value| -> Result<()> {
             held.associate(the.parse()?, of.clone(), is, Cardinality::Many);
             Ok(())
         };
-        put("n/start", &of, Value::from(0u128))?;
-        put("n/more", &of, Value::from(0u128))?;
+        put("n/start", &named, Value::from(0u128))?;
+        put("n/more", &named, Value::from(0u128))?;
         let person = format!("person:{thing}").parse()?;
         put("user/name", &person, Value::String(format!("{thing}")))?;
     }
@@ -130,7 +138,7 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
             let mut typed = Changes::new();
             typed.associate(
                 "n/typed".parse()?,
-                "thing:1".parse()?,
+                format!("{of}:1").parse()?,
                 Value::from(1u128),
                 Cardinality::Many,
             );
@@ -164,20 +172,29 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
 /// `it_judges_no_more_for_a_change_the_recursion_does_not_read`.
 #[dialog_common::test]
 async fn it_fetches_for_judging_what_the_recursion_reads(s3: S3Address) -> Result<()> {
-    let aside = fetched(&s3, true, "user/name").await?;
-    let beside_ending = fetched(&s3, false, "user/name").await?;
-    let judged = fetched(&s3, true, "n/count").await?;
-    let ending = fetched(&s3, false, "n/count").await?;
-    println!("FETCHED aside {aside:?} {beside_ending:?} judged {judged:?} {ending:?}");
-    for found in [aside, beside_ending, judged, ending] {
-        assert!(found[0].0 > 0, "a part is fetched");
-        assert_eq!(found[1], (0, 0), "asked again");
-        assert_eq!(found[2], (0, 0), "after a commit of something else");
+    let mut trips = [(0, 0); 3];
+    for of in NAMES {
+        let aside = fetched(&s3, of, true, "user/name").await?;
+        let beside_ending = fetched(&s3, of, false, "user/name").await?;
+        let judged = fetched(&s3, of, true, "n/count").await?;
+        let ending = fetched(&s3, of, false, "n/count").await?;
+        for found in [aside, beside_ending, judged, ending] {
+            assert!(found[0].0 > 0, "a part is fetched");
+            assert_eq!(found[1], (0, 0), "asked again");
+            assert_eq!(found[2], (0, 0), "after a commit of something else");
+        }
+        assert_eq!(aside[0].1, beside_ending[0].1, "rounds of a read aside");
+        for (sum, found) in trips.iter_mut().zip([aside, judged, ending]) {
+            sum.0 += found[0].1;
+            sum.1 = found[0].1.max(sum.1);
+        }
     }
-    assert_eq!(aside[0].1, beside_ending[0].1, "rounds of a read aside");
-    // The rule that ends reads `n/more` as well, once it holds the counts,
-    // which is the one trip it takes more.
-    assert_eq!(judged[0].1, JUDGING_TRIPS, "rounds of judging");
-    assert_eq!(ending[0].1, JUDGING_TRIPS + 1, "rounds of a rule that ends");
+    println!("TRIPS {trips:?}");
+    for (read, most) in trips.iter().zip(TRIPS) {
+        assert!(
+            read.0 <= most.0 && read.1 <= most.1,
+            "{trips:?} for {TRIPS:?}"
+        );
+    }
     Ok(())
 }

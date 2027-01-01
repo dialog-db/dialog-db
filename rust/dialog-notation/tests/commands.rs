@@ -337,7 +337,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     );
     let written = steps(&claims, head)?;
     assert_eq!(written.len(), 1, "{written:?}");
-    assert!(written[0].starts_with("induce rule:"), "{written:?}");
+    assert!(written[0].starts_with("induce induce:1:"), "{written:?}");
     assert_eq!(steps(&claims, primitive)?, written);
     // A variable of the form's own is never taken for the entity.
     assert_eq!(

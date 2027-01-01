@@ -149,7 +149,7 @@ fn built(checked: &Checked) -> Result<Definition, BuildError> {
     let Some(rule) = rule else {
         panic!("a rule: {said:?}");
     };
-    Definition::try_from(&**rule)
+    Definition::try_from(&rule.rule)
 }
 
 fn refused(checked: &Checked) -> Error {

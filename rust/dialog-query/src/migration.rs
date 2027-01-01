@@ -25,7 +25,7 @@
 //! | 0 | 0.1.0 | blake3 of dag-cbor `{domain, name, cardinality, type}`, the type by its legacy name (`Text`) | blake3 of dag-cbor, each attribute's generation 0 URI to `{optional, conforms}` | blake3 of its encoded body |
 //! | none | 0.2.0 | blake3 of dag-cbor `{domain, name, then, type, pick, among}` | as generation 0, over these attribute URIs | blake3 of dag-cbor of its canonical descriptor |
 //! | 1 | 0.3.0, 0.4.0, 0.5.0 | merkle reference under [`ATTRIBUTE`](crate::identity::ATTRIBUTE) of `{the: [relations], pick, as, among}` | merkle reference under [`CONCEPT`](crate::identity::CONCEPT) of each attribute's reference to the field's options | merkle reference under [`RULE`](crate::identity::RULE) of its head, premises and reduce, over generation 1 concepts and attributes |
-//! | 2 | the next release | merkle reference under `ATTRIBUTE` of `{the, cardinality, as, among}` ([`AttributeDescriptor::reference`]) | as generation 1, over these attribute references, a field's `pick` among its options ([`ConceptDescriptor::reference`]) | merkle reference under `RULE` of its kind (`deduce`, `induce`) to its set of writes, and its premises, over these concepts and attributes ([`rule_identity_v2`]) |
+//! | 2 | the next release | merkle reference under `ATTRIBUTE` of `{the, cardinality, as, among}` ([`AttributeDescriptor::reference`]) | as generation 1, over these attribute references, a field's `pick` among its options ([`ConceptDescriptor::reference`]) | `deduce:1:` or `induce:1:` and the reference of the value it is stored as, its [definition](crate::definition) ([`rule_identity_v2`]) |
 //!
 //! The functions for each generation:
 //!
@@ -1022,7 +1022,7 @@ mod tests {
     fn patterned() -> anyhow::Result<DeductiveRule> {
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
             "deduce": { "with": {
-                "card": { "the": "note/card", "as": "composite:map", "cardinality": "many" }
+                "card": { "the": "note/card", "cardinality": "many" }
             } },
             "when": [
                 {
@@ -1114,9 +1114,9 @@ mod tests {
                 ],
                 "concept:AfWxzEqSu1uz9W9JsB6m2QXrQP2QeVo62SiyFRZsYVfh".to_string(),
                 [
-                    Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
-                    Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
-                    Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
+                    Some("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv".to_string()),
+                    Some("deduce:1:4RPV5a63Hour4nmws9mLR5buoDGF6JSKqn7rRqGY4HFY".to_string()),
+                    Some("induce:1:5ZKbzpTxPEHWdjjUYxwcpSV6fUqgMDF18Y5pDwKYj4zf".to_string()),
                 ],
             )
         );
@@ -1151,9 +1151,9 @@ mod tests {
                 rule(rule_identity_v2(&inductive()?)),
             ],
             [
-                Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
-                Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
-                Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
+                Some("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv".to_string()),
+                Some("deduce:1:4RPV5a63Hour4nmws9mLR5buoDGF6JSKqn7rRqGY4HFY".to_string()),
+                Some("induce:1:5ZKbzpTxPEHWdjjUYxwcpSV6fUqgMDF18Y5pDwKYj4zf".to_string()),
             ]
         );
         Ok(())
