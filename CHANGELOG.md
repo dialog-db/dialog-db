@@ -883,7 +883,7 @@ What this changes for you:
   long form, `(variant [:open :done])`, are refused, `Error::Cases`.
 - A choice where a value stands is refused, `Error::ChoiceForValue`.
 - `variant` is a word of the notation's own, so no macro can take it. A macro
-  matches and writes `#[… ]` as a call of it, `#[... ?cases]` too.
+  matches and writes `#[…]` as a call of it, `#[... ?cases]` too.
 - Rules, concepts and errors are printed with `#[:open :done]`.
 
 Why: `[…]` can then be the type of a tuple, and a choice reads apart from a
