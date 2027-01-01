@@ -35,6 +35,7 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use core::mem;
+use dialog_corpus::Relation;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -70,6 +71,8 @@ pub struct Planner {
     /// number type reads from what they bind. See
     /// [`concluding`](Self::concluding).
     conclusions: Vec<Conclusion>,
+    /// What [`beginning_with`](Self::beginning_with) names.
+    begins: Option<Relation>,
 }
 
 impl Planner {
@@ -86,6 +89,7 @@ impl Planner {
             proved: None,
             relative: None,
             conclusions: Vec::new(),
+            begins: None,
         }
     }
 
@@ -101,6 +105,16 @@ impl Planner {
     /// range. See [`ranged`](Self::ranged).
     pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
         self.ranged = ranged.filter(|ranged| !ranged.is_empty());
+        self
+    }
+
+    /// This planner, which of premises that nothing but their names tells
+    /// apart takes the one that reads `relation` first: what a change moved,
+    /// where the body is read for that change. What the premise reads is then
+    /// known to have moved, and what the others read may be held by the time
+    /// they are asked.
+    pub fn beginning_with(mut self, relation: Relation) -> Self {
+        self.begins = Some(relation);
         self
     }
 
@@ -1145,6 +1159,7 @@ impl From<Vec<Premise>> for Planner {
             proved: None,
             relative: None,
             conclusions: Vec::new(),
+            begins: None,
         }
     }
 }
