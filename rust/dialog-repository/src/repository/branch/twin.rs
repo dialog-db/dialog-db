@@ -25,11 +25,12 @@
 
 use std::collections::BTreeSet;
 use std::future::ready;
+use std::mem;
 use std::sync::Arc;
 
 use dialog_corpus::history::{
-    Context, Edition, History as _, Origin, TreeHistory, Version, Watermark, context_of as walk,
-    region_in,
+    Context, Edition, History as _, Origin, RevisionRecord, TreeHistory, Version, Watermark,
+    context_of as walk, region_in,
 };
 use dialog_corpus::{
     COVERAGE_KEY_TAG, Datum, DialogCorpusError, HISTORY_KEY_TAG, Key, State, history_key_version,
@@ -39,11 +40,13 @@ use dialog_effects::authority::{Identify, OperatorExt as _};
 use dialog_search_tree::{Change, Differential, Prefetch};
 use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::context::{Whose, region_context};
-use super::migrate::aligned;
+use super::migrate::{Lines, aligned, migrates_on};
 use super::pull::raced;
 use super::upstream::{ClaimSetAside, Target};
 use crate::repository::archive::TreeEnv;
@@ -55,6 +58,8 @@ pub(super) struct Side {
     whose: Whose,
     context: Arc<Context>,
     tree: Index,
+    /// The migrations' lines among the commits asked about.
+    lines: Mutex<Lines>,
 }
 
 impl Side {
@@ -64,6 +69,7 @@ impl Side {
             whose,
             context,
             tree: tree.clone(),
+            lines: Mutex::default(),
         }
     }
 
@@ -254,7 +260,13 @@ impl Side {
         version: &Version,
         store: &dyn TreeEnv,
     ) -> Result<bool, DialogCorpusError> {
-        signed_in(&self.tree, version, store).await
+        let record = record_in(&self.tree, version, store).await?;
+        if let Some(record) = &record
+            && migrates_on(&record.branch)
+        {
+            self.lines.lock().insert(version.origin);
+        }
+        Ok(record.is_some())
     }
 }
 
@@ -281,6 +293,9 @@ pub(super) struct Twins {
     /// earlier pull (see `Bases::checked`). A claim that goes no further is
     /// not asked about again.
     pub(super) checked: Context,
+    /// Told the lines of the migrations that `theirs` brings, once they are
+    /// known, where somebody asks.
+    pub(super) moved: Mutex<Option<oneshot::Sender<Lines>>>,
 }
 
 /// Whether `tree` holds the record of `version`, signed by the key it names.
@@ -291,14 +306,23 @@ pub(super) async fn signed_in(
     version: &Version,
     store: &dyn TreeEnv,
 ) -> Result<bool, DialogCorpusError> {
+    Ok(record_in(tree, version, store).await?.is_some())
+}
+
+/// The record [`signed_in`] asks for.
+async fn record_in(
+    tree: &Index,
+    version: &Version,
+    store: &dyn TreeEnv,
+) -> Result<Option<RevisionRecord>, DialogCorpusError> {
     let history = TreeHistory::new(tree.clone(), store);
     match history.revision_record(version).await {
-        Ok(record) => Ok(record.is_some()),
+        Ok(record) => Ok(record),
         Err(
             DialogCorpusError::InvalidSignature(_)
             | DialogCorpusError::InvalidValue(_)
             | DialogCorpusError::OtherRelease(_),
-        ) => Ok(false),
+        ) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -628,6 +652,9 @@ impl Twins {
         .await?;
         let shared = shared.into_iter().filter(|version| ours.contains(version));
         theirs.extend(self.theirs.unsigned(shared.collect(), store).await?);
+        if let Some(tell) = self.moved.lock().take() {
+            let _ = tell.send(mem::take(&mut *self.theirs.lines.lock()));
+        }
         if ours.is_empty() && theirs.is_empty() {
             return Ok(None);
         }
