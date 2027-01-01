@@ -307,16 +307,64 @@ async fn it_says_what_is_left_out_of_some_of_many() -> Result<()> {
     Ok(())
 }
 
-/// The round trips and the blocks a live query waits for once `given` tasks
-/// were given to people it hasn't read, on a replica that holds the tasks.
-async fn trips(derived: bool, given: usize, order: Order) -> Result<(usize, usize)> {
-    let owned = || {
+/// What a live query over the tasks reads, and how many tasks change at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reads {
+    /// The owner and the owner's name.
+    Joined,
+    /// That name as a rule derives it.
+    Derived,
+    /// The owner, and an age that the owner may not have.
+    Maybe,
+    /// The title, unless a rule derives it.
+    Unless,
+}
+
+impl Reads {
+    fn query(self) -> Result<PremiseQuery> {
+        let owner = || read("task/owner", "task", "who");
+        match self {
+            Self::Joined => about_tasks(
+                vec![owner(), read("person/name", "who", "name")],
+                vec![],
+                &["who", "name"],
+            ),
+            Self::Derived => {
+                about_tasks(vec![read("task/known", "task", "name")], vec![], &["name"])
+            }
+            Self::Maybe => {
+                let mut age = read("person/age", "who", "age");
+                age["assert"]["cardinality"] = json!("one");
+                age["assert"]["optional"] = json!(true);
+                about_tasks(vec![owner(), age], vec![], &["who", "age"])
+            }
+            Self::Unless => about_tasks(
+                vec![read("task/title", "task", "name")],
+                vec![read("task/known", "task", "name")],
+                &["name"],
+            ),
+        }
+    }
+}
+
+/// The waves of fetches, and the blocks fetched, that a live query waits for
+/// once the first `given` tasks were given to people it hasn't read, each the
+/// person `to` says, on a replica that holds the tasks.
+async fn waits(
+    reads: Reads,
+    given: usize,
+    to: fn(usize) -> usize,
+    order: Order,
+) -> Result<(usize, usize)> {
+    let known = deducing(
+        "task/known",
+        "task",
+        var("name"),
         vec![
             read("task/owner", "task", "who"),
             read("person/name", "who", "name"),
-        ]
-    };
-    let known = deducing("task/known", "task", var("name"), owned())?;
+        ],
+    )?;
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut changes = Changes::new();
         known.assert(&mut changes);
@@ -329,65 +377,91 @@ async fn trips(derived: bool, given: usize, order: Order) -> Result<(usize, usiz
             )?;
         }
         for at in 0..TASKS {
-            put(
-                &mut changes,
-                "task/owner",
-                &format!("task:{at}"),
-                person(0)?,
-            )?;
+            let task = format!("task:{at}");
+            put(&mut changes, "task/owner", &task, person(0)?)?;
+            put(&mut changes, "task/title", &task, text(format!("{at}")))?;
         }
         let commit = upstream.transaction().integrate(changes).commit();
         commit.publish().perform(operator).await?;
         Ok(())
     })
     .await?;
-    let query = match derived {
-        true => about_tasks(vec![read("task/known", "task", "name")], vec![], &["name"])?,
-        false => about_tasks(owned(), vec![], &["name"])?,
-    };
-    let mut live = branch.subscribe(query);
+    let query = reads.query()?;
+    let mut live = branch.subscribe(query.clone());
     live.poll(&env).await?;
     let mut changes = Changes::new();
     for at in 0..given {
-        put(
-            &mut changes,
-            "task/owner",
-            &format!("task:{at}"),
-            person(1 + at * 5)?,
-        )?;
+        let task = format!("task:{at}");
+        put(&mut changes, "task/owner", &task, person(to(at))?)?;
     }
     let commit = branch.transaction().integrate(changes).commit();
     commit.publish().perform(&env).await?;
     env.reset();
     let (polled, rounds) = env.rounds(order, live.poll(&env)).await;
-    let moved = polled?.expect("the change is covered");
-    assert_eq!(moved.asserted.len(), given);
-    assert_eq!(
-        (live.results().len(), live.recomputes()),
-        (TASKS + given, 1)
-    );
+    polled?;
+    assert_eq!(live.recomputes(), 1);
+    let fresh: Vec<PremiseRow> = branch.select(query).perform(&env).try_vec().await?;
+    assert_eq!(live.results().len(), fresh.len());
     Ok((rounds.len(), rounds.iter().sum()))
 }
 
-/// One query for each entity, sixteen at a time, took 2, 3 and 7 trips over
-/// these changes, with the rule and without, and fetched the same blocks. One
-/// for many never waits longer, and for 500 it waits less: it asks for what
-/// they all point at together.
+/// A person for each task.
+fn apart(at: usize) -> usize {
+    1 + at * 5
+}
+
+/// Nine people, far from one another in the tree, in turn.
+fn nine(at: usize) -> usize {
+    1 + (at % 9) * 333
+}
+
+/// What one query for each entity, sixteen at a time, waited for before
+/// several were asked for together. A query for several that waits for the
+/// network asks for some of their blocks one after the other, so it is asked
+/// of what the replica holds alone.
 #[dialog_common::test]
 async fn it_waits_no_longer_for_many_than_a_query_for_each_did() -> Result<()> {
-    let given = [1, 40, 500];
-    let blocks = [2, 14, 18];
-    for (derived, most) in [(false, [2, 2, 2]), (true, [2, 3, 4])] {
+    type To = fn(usize) -> usize;
+    let changes: [(usize, To); 6] = [
+        (1, apart),
+        (17, apart),
+        (17, nine),
+        (40, apart),
+        (150, nine),
+        (500, apart),
+    ];
+    let before = [
+        (
+            Reads::Joined,
+            [(2, 2), (2, 11), (2, 7), (3, 14), (2, 7), (7, 18)],
+        ),
+        (
+            Reads::Derived,
+            [(2, 2), (2, 11), (2, 7), (3, 14), (2, 7), (7, 18)],
+        ),
+        (
+            Reads::Maybe,
+            [(1, 1), (1, 10), (1, 6), (2, 13), (1, 6), (6, 17)],
+        ),
+        (
+            Reads::Unless,
+            [(2, 2), (2, 2), (2, 2), (2, 6), (2, 6), (2, 4)],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (reads, before) in before {
         for order in Order::ALL {
-            for ((given, blocks), most) in given.into_iter().zip(blocks).zip(most) {
-                let (rounds, fetched) = trips(derived, given, order).await?;
-                assert!(
-                    rounds <= most && fetched <= blocks,
-                    "{given} given, by a rule: {derived}, {order:?}: \
-                     {rounds} trips for {fetched} blocks, not {most} for {blocks}"
-                );
+            for ((given, to), (most, blocks)) in changes.into_iter().zip(before) {
+                let (waves, fetched) = waits(reads, given, to, order).await?;
+                if waves > most || fetched > blocks {
+                    wrong.push(format!(
+                        "{reads:?}, {given} given, {order:?}: {waves} waves for \
+                         {fetched} blocks, not {most} for {blocks}"
+                    ));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

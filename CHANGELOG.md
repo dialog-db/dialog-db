@@ -199,22 +199,23 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
-### A live query that a change touches in many entities is kept by a few queries
+### A live query that a change touches in many entities derives them together
 
-[#2802](https://github.com/dialog-db/dialog-db/pull/2802), for [#2792](https://github.com/dialog-db/dialog-db/issues/2792).
+[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for [#2792](https://github.com/dialog-db/dialog-db/issues/2792).
 
 A live query over premises that names its entity (a view of the notation is one)
 derived each entity a change touches by a query of its own. Where more than
-sixteen are touched it now asks sixteen queries, each for its share of them.
+sixteen are touched it now asks for sixteen of them by one query, as long as the
+replica holds what that query reads. Where it doesn't, each is asked for as
+before.
 
 What this changes for you:
 
-- A live view answers sooner after a change of many entities: 49 ms and not 112
-  for 500 tasks changed, natively.
-- On a replica that fetches what it reads, such a change waits for fewer round
-  trips: 2 and not 7 for 500 tasks each given to another person, or 4 where a rule
-  derives what the view shows. It fetches the same blocks, and never waits for
-  more, also where one entity changed.
+- A live view answers sooner after a change of many entities. For 500 tasks
+  changed, natively: 18 ms and not 49 for a view of two fields, 67 and not 131
+  for one of five.
+- Nothing waits longer: the waves of fetches and the blocks are at most those of
+  before, and fewer where a view says `unless`.
 - `Application::restrict_to_each` is new, for a query type of your own. Without it
   the entities are derived one by one, as before.
 - What is answered and what is reported as left out are the same.
