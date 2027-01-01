@@ -79,7 +79,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
         ),
         (
             r#"(select {:a [1 ?n {:b ?i}] :s #{?n} "k" true} (?i :g/name ?n) (?i :g/pos 1))"#,
-            &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} "k" true}"#],
+            &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
         ),
         (
             "(select {:x ?x} (item:1 :g/pos ?p) ({:of ?p :with 1} math-sum ?x))",
@@ -347,6 +347,16 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
             2,
         ),
         (
+            "(select (?i :out/most (max ?t)) (?i :g/name _) (?i :g/tag* (option ?t)))",
+            "(select {:i ?i :most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            2,
+        ),
+        (
+            "(select (?i :out/all (count ?i)) (?i :g/tag* ?t))",
+            "(select {:all (count ?i)} (?i :g/tag* ?t))",
+            1,
+        ),
+        (
             "(select (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
             "(select {:i ?i :n ?n :t (option ?t)} \
              (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
@@ -379,6 +389,29 @@ async fn it_answers_a_value_that_an_equality_names_first() -> Result<()> {
         let (rows, _) = notebook.submit(&select).await?;
         assert_eq!(rows, [r#"["Oat"]"#], "{select}");
     }
+    Ok(())
+}
+
+/// A gather of what the head says beside it is of one thing at a time, which
+/// nobody means. It is refused as a rule's is, showing what to write.
+#[dialog_common::test]
+async fn it_refuses_a_gather_of_what_the_head_says_beside_it() -> Result<()> {
+    let mut notebook = held().await?;
+    for word in ["count", "distinct", "max", "min"] {
+        for (head, more) in [
+            (format!("[?n ({word} ?n)]"), String::new()),
+            (format!("{{:n ?n :of {{:m ({word} ?n)}}}}"), String::new()),
+            ("{:n ?n :of ?m}".into(), format!(" (?m = ({word} ?n))")),
+        ] {
+            let select = format!("(select {head} (?i :g/name ?n){more})");
+            let why = refused(&mut notebook, &select).await?;
+            let beside = matches!(&why, Error::Shape(ShapeError::Beside(_, of)) if of == "n");
+            assert!(beside, "{select}: {why:?}");
+        }
+    }
+    let written = "(select [?n (count ?each)] (?i :g/name ?n) (_ :g/name ?each))";
+    let (rows, _) = notebook.submit(written).await?;
+    assert_eq!(rows, [r#"["Oat" 2]"#, r#"["Rye" 2]"#]);
     Ok(())
 }
 

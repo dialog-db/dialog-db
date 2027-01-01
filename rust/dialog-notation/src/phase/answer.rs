@@ -92,23 +92,32 @@ pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
     // `(?t :out/most (max ?v))` over premises that bind `?v` said what to
     // gather, and read nothing.
     let folded = fact_parts(first).and_then(|(subject, relation, value)| {
-        let word = GATHERS.iter().find(|word| {
-            wrapped(&value, word).is_some_and(|held| match held {
-                Syntax::Variable(name) => rest.iter().any(|premise| binds(premise, name)),
-                _ => false,
-            })
-        })?;
+        let bound = |held: &Syntax| match held {
+            Syntax::Variable(name) => rest.iter().any(|premise| binds(premise, name)),
+            _ => false,
+        };
+        let mut words = GATHERS.iter();
+        let word = words.find(|word| wrapped(&value, word).is_some_and(bound))?;
+        let of = wrapped(&value, word)?;
         let named = relation.as_label()?.rsplit('/').next()?;
         let named = named.trim_end_matches('*').to_string();
-        let gather = apply(word, vec![wrapped(&value, word)?.clone()]);
-        let subject = subject.filter(|subject| matches!(subject, Syntax::Variable(_)));
-        Some((subject.cloned(), named, gather))
+        let gather = apply(word, vec![of.clone()]);
+        // It is of all of them, and not of one ([`check`]).
+        let subject = subject.filter(|it| matches!(it, Syntax::Variable(_)) && *it != of);
+        // Nothing is the greatest of none, so it is read where it is there.
+        let rest: Vec<Syntax> = match of {
+            Syntax::Variable(over) if matches!(*word, "max" | "min") => {
+                rest.iter().map(|premise| present(premise, over)).collect()
+            }
+            _ => rest.to_vec(),
+        };
+        Some((subject.cloned(), named, gather, premises(&rest)))
     });
     let (head, premises) = match folded {
-        Some((subject, named, gather)) => {
+        Some((subject, named, gather, premises)) => {
             let mut entries: Vec<_> = subject.into_iter().filter_map(member).collect();
             entries.push((keyword(&named), gather));
-            (Syntax::Map(entries), premises(rest))
+            (Syntax::Map(entries), premises)
         }
         None => (shown(first, rest), premises(&operand.items)),
     };
@@ -700,14 +709,23 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
         ));
     }
     // What a condition names of all that others find is one value already.
-    let found = premises.iter().filter_map(names_a_gather);
-    let found: Vec<String> = found.map(|one| one.name).collect();
-    for (_, part) in &gathers {
-        let of = part.operand().and_then(|operand| operand.items.first());
-        if let Some(Syntax::Variable(of)) = of
-            && found.contains(of)
-        {
+    let found = premises.iter().enumerate();
+    let found = found.filter_map(|(at, premise)| Some((at, names_a_gather(premise)?)));
+    let found: Vec<(usize, Named)> = found.collect();
+    let beside = named(&read);
+    if let Some((at, one)) = found.iter().find(|(_, one)| beside.contains(&one.of)) {
+        let why = ShapeError::Beside(premises[*at].to_string(), one.of.clone());
+        return Some((vec![Segment::Item(at + 1)], why.into()));
+    }
+    for (word, part) in &gathers {
+        let Some(Syntax::Variable(of)) = wrapped(part, word) else {
+            continue;
+        };
+        if found.iter().any(|(_, one)| one.name == *of) {
             return refuse(super::fold::one_of_all(part, of));
+        }
+        if beside.contains(of) {
+            return refuse(ShapeError::Beside(part.to_string(), of.clone()).into());
         }
     }
     let held: Vec<&Syntax> = premises.iter().collect();
@@ -843,6 +861,20 @@ pub(crate) fn filled(
     fill(head, &held).ok_or_else(nothing)
 }
 
+/// The key `written` in a head, filled. A text or a type word that names a
+/// member is its keyword, as in a record that is stored and read back.
+fn fill_key(written: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Option<Syntax> {
+    let name = match written {
+        Syntax::Constant(Value::String(name)) if crate::compile::label(name) => Some(name),
+        Syntax::Reference(name) if super::is_type_word(name) => Some(name),
+        _ => None,
+    };
+    match name {
+        Some(name) => Some(keyword(name)),
+        None => fill(written, held),
+    }
+}
+
 /// `head` with the value of each variable `held` has in its place, and each
 /// member or item whose variable it has none for left out.
 fn fill(head: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Option<Syntax> {
@@ -852,7 +884,7 @@ fn fill(head: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Opt
         Syntax::Map(entries) => {
             let mut filled: Vec<(Syntax, Syntax)> = Vec::with_capacity(entries.len());
             for (key, value) in entries {
-                let Some(entry) = fill(key, held).zip(fill(value, held)) else {
+                let Some(entry) = fill_key(key, held).zip(fill(value, held)) else {
                     continue;
                 };
                 // A set holds a member once.
