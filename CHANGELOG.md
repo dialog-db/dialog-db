@@ -1004,6 +1004,8 @@ What this changes for you:
   set, a record or a form, in what a rule concludes or writes. The `=` stays
   where a condition reads the variable: a record in a condition matches one that
   holds more, and after `=` it is that record and no other.
+- `(?w = #{?b})`, a set made with a variable in it, is taken where a rule
+  concludes or writes `?w`. It was refused as a pattern.
 - Three results differ, each to what `(rule (deduce …) …)` gave already. A map
   whose variable is tied to `1.0` and to `1` concludes `1`. A number tied only
   into a comparison is compared as it is written. A map that ties what

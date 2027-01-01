@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Closed, folds, list_bound, optional_fields, put, repeated};
 use crate::phase::member;
 use crate::primitive::{QUASIQUOTE, QUOTE};
+use crate::select::is_empty_set;
 use crate::syntax::Syntax;
 
 /// `head` with each such value in the place of its variable, and `body`
@@ -81,6 +82,7 @@ fn is_plain(made: &Syntax) -> bool {
     match made {
         Syntax::Variable(_) | Syntax::Constant(_) => true,
         Syntax::Tuple(items) => items.iter().all(is_plain),
+        _ if is_empty_set(made) => true,
         Syntax::Map(entries) => entries.iter().all(|(key, value)| {
             let of_a_set = matches!(key, Syntax::Reference(name) if name.is_empty());
             let of_a_record = matches!(key, Syntax::Constant(_)) || member(key).is_some();
@@ -101,6 +103,7 @@ fn is_plain_form(form: &Syntax) -> bool {
         Syntax::Variable(_) | Syntax::Constant(_) => true,
         Syntax::Reference(name) => name != "...",
         Syntax::Tuple(items) => items.iter().all(is_plain_form),
+        _ if is_empty_set(form) => true,
         Syntax::Map(entries) => entries
             .iter()
             .all(|(key, value)| is_plain_form(key) && is_plain_form(value)),

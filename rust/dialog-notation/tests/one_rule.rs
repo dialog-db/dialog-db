@@ -341,6 +341,28 @@ const WHOLE: &[Case] = &[
         ],
     ),
     (
+        "an empty set made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v #{})) %)", &[B]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "(?w = #{})"]),
+            ("(rule (deduce (?t :out/v ?w)) %)", &[B, "(#{} = ?w)"]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v ?w)}})",
+                &[B, "(?w = #{})"],
+            ),
+        ],
+    ),
+    (
+        "an empty set in a list made for the head alone",
+        &[
+            ("(rule (deduce (?t :out/v [?b #{}])) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v ?w)) %)",
+                &[B, "(?w = [?b ?e])", "(?e = #{})"],
+            ),
+        ],
+    ),
+    (
         "a list made for what a rule writes",
         &[
             ("(rule (?t :c/go! ?o) % (assert (?t :out/v [?o 1])))", &[B]),
