@@ -3150,12 +3150,10 @@ mod tests {
             .plan(&Environment::new())?;
             assert_eq!(plan.merge_variable().as_deref(), Some("this"));
             for (may_repeat, merged) in [(true, true), (false, merged)] {
-                let balanced = plan.scans_balanced_below(&Match::new(), &env, may_repeat);
-                assert_eq!(
-                    balanced.await?,
-                    merged,
-                    "{one} beside {other}, {may_repeat}"
-                );
+                let balanced = plan
+                    .scans_balanced_below(&Match::new(), &env, may_repeat)
+                    .await?;
+                assert_eq!(balanced, merged, "{one} beside {other}, {may_repeat}");
             }
         }
         Ok(())
