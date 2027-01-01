@@ -347,7 +347,7 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
     ),
     (
         "todo/status",
-        "(concept :todo/status :the app.todo/status :as [:todo :done])",
+        "(concept :todo/status :the app.todo/status :as #[:todo :done])",
     ),
     (
         "html/render",

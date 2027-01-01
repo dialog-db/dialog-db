@@ -29,7 +29,7 @@ const OUTER: [&str; 9] = [
     "boolean",
     "natural8",
     "any",
-    "[:done :b]",
+    "#[:done :b]",
 ];
 
 /// The types the relation read is claimed of.

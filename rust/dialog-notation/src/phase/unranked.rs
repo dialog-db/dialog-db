@@ -1,7 +1,7 @@
 //! The least and the greatest of a listing's cases, which have no order.
 //!
 //! A listing means the same in whatever order its cases are written, so
-//! `(max ?p)` where `?p` is one of `[:low :mid :high]` asks for what is not
+//! `(max ?p)` where `?p` is one of `#[:low :mid :high]` asks for what is not
 //! said. Dialog-DB would answer by the names, `:mid`, which no reader of the
 //! listing expects, so the check refuses it. A rule a peer stored so is run as
 //! it stands.

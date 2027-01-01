@@ -24,8 +24,8 @@ const CLAIMS: &str = "(concept :out/r :the xyz.out/r :as {:a text})
     (concept :in/kind :the xyz.in/kind :as {:a natural})
     (concept :in/any :the xyz.in/any :as {:a any})
     (concept :out/both :the xyz.out/both :as {:a text :b natural})
-    (concept :out/l :the xyz.out/l :as {:a [:x :y]})
-    (concept :in/list :the xyz.in/list :as {:a [:x :y]})
+    (concept :out/l :the xyz.out/l :as {:a #[:x :y]})
+    (concept :in/list :the xyz.in/list :as {:a #[:x :y]})
     (concept :in/t :the xyz.in/t :as text)
     (concept :in/n :the xyz.in/n :as natural)
     (concept :do/clean :the xyz.do/clean :as {:on entity})";
@@ -203,7 +203,7 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
     let mut wrong = Vec::new();
     for (out, all, takes, expected) in [
         ("out/r*", "out/every*", "{:a text}", &text[..]),
-        ("out/l*", "out/every-l*", "{:a [:x :y]}", &["{:a :x}"]),
+        ("out/l*", "out/every-l*", "{:a #[:x :y]}", &["{:a :x}"]),
         (
             "out/k*",
             "out/every-k*",
@@ -504,7 +504,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     }
     let listed = |fallback: &str| {
         format!(
-            "(rule (deduce (?t :out/l* ?w)) (?t :in/any* {{:a (option ([:x :y] ?u))}})
+            "(rule (deduce (?t :out/l* ?w)) (?t :in/any* {{:a (option (#[:x :y] ?u))}})
                ({{:source ?u :fallback {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
         )
     };
@@ -600,8 +600,8 @@ fn is(value: &str, word: &str) -> bool {
     match word {
         "text" => value == "t",
         "natural" => value == "1",
-        "[:x]" => value == "x",
-        "[:x :y]" => matches!(value, "x" | "y"),
+        "#[:x]" => value == "x",
+        "#[:x :y]" => matches!(value, "x" | "y"),
         _ => true,
     }
 }
@@ -674,12 +674,12 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
         None,
         Some(("text", false)),
         Some(("text", true)),
-        Some(("[:x]", false)),
-        Some(("[:x :y]", false)),
-        Some(("[:x :y]", true)),
+        Some(("#[:x]", false)),
+        Some(("#[:x :y]", false)),
+        Some(("#[:x :y]", true)),
         Some(("any", false)),
         Some(("any", true)),
-        Some(("[:x]", true)),
+        Some(("#[:x]", true)),
     ];
     let b: [Written; 3] = [None, Some(("natural", false)), Some(("natural", true))];
     let records: Vec<[Written; 2]> = a

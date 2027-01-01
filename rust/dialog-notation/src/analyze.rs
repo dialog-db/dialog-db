@@ -364,7 +364,7 @@ impl State {
 /// Each spelling in `tree` the design records and this release does not
 /// build, in the order written, and what it is ([`Error::Unbuilt`]): a ranked
 /// sentinel, an application of a list of values to a variable,
-/// `([:draft :published] ?state)` (A2), wherever it does not type the
+/// `(#[:draft :published] ?state)` (A2), wherever it does not type the
 /// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form. A list of cases in what is written types no read, and is
@@ -406,9 +406,19 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
                     .and_then(|operand| operand.items.first())
                     .is_some_and(|head| holds(head, part))
         };
+        if operator.applies() == Some(crate::primitive::VARIANT)
+            && crate::phase::cases(operator).is_none()
+        {
+            found.push((part, Error::Cases(operator.to_string())));
+            continue;
+        }
         let recorded = crate::phase::recorded(part).map(|(_, typed)| typed);
         let typed = crate::phase::listing(part).map(|(_, typed)| typed);
-        if (matches!(&**operator, Syntax::Tuple(_)) || recorded.is_some()) && !equated {
+        if (matches!(&**operator, Syntax::Tuple(_))
+            || crate::phase::cases(operator).is_some()
+            || recorded.is_some())
+            && !equated
+        {
             if let Some(typed) = typed.or(recorded)
                 && (written(tree, words).iter().any(|write| holds(write, part))
                     || recorded.is_some() && concluded(part))
@@ -429,6 +439,13 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
                     }
                 };
                 found.push((part, Error::TypesNoRead(part.to_string(), instead)));
+                continue;
+            }
+            if let Syntax::Tuple(cases) = &**operator
+                && crate::phase::labels(cases).is_some()
+            {
+                let instead = crate::phase::variant(cases.clone()).to_string();
+                found.push((part, Error::ListForChoice(operator.to_string(), instead)));
                 continue;
             }
             if recorded.is_none() {
@@ -527,7 +544,7 @@ fn holds(tree: &Syntax, part: &Syntax) -> bool {
 }
 
 /// Into `found`, each part of `tree` that types the value of a read by a
-/// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
+/// listing, `(?t :todo/state (#[:done :todo] ?state))`, or a member of its
 /// record, of any relation the fact says: in a premise of a definition, of
 /// a view or of a select, within `unless` there, and in the `:when` of a
 /// definition written by its clauses. In a head, a write or a

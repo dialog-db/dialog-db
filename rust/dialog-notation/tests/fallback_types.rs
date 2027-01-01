@@ -13,17 +13,17 @@ use dialog_notation::{Analyzer, Error};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(concept :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n any})
-    (concept :c/one :the xyz.c/one :as [:done :todo])
-    (concept :c/some :the xyz.c/some :as [:done])
-    (concept :c/wide :the xyz.c/wide :as [:done :todo :huge])
+const CLAIMS: &str = "(concept :c/r :the xyz.c/r :as {:m (option #[:done :todo]) :n any})
+    (concept :c/one :the xyz.c/one :as #[:done :todo])
+    (concept :c/some :the xyz.c/some :as #[:done])
+    (concept :c/wide :the xyz.c/wide :as #[:done :todo :huge])
     (concept :c/keyword :the xyz.c/keyword :as keyword)
     (concept :c/any :the xyz.c/any :as any)
     (concept :c/text :the xyz.c/text :as text)
     (concept :c/n :the xyz.c/n :as natural)
-    (concept :out/v :the xyz.out/v :as [:done :todo])
-    (concept :out/record :the xyz.out/record :as {:state [:done :todo] :n any})
-    (concept :out/keyed :the xyz.out.keyed :as {text [:done :todo]})
+    (concept :out/v :the xyz.out/v :as #[:done :todo])
+    (concept :out/record :the xyz.out/record :as {:state #[:done :todo] :n any})
+    (concept :out/keyed :the xyz.out.keyed :as {text #[:done :todo]})
     (concept :out/n :the xyz.out/n :as natural)
     (concept :out/any :the xyz.out/any :as any)
     (concept :k/any :the demo.k/any :as any)
@@ -100,7 +100,7 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
                 "(?t :c/wide ?f)",
                 "({:source ?u :fallback ?f} coalesce ?v)",
             ],
-            "[:done :todo :huge]",
+            "#[:done :todo :huge]",
         ),
         (
             vec![
@@ -125,12 +125,12 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
                 let error = refused(&text)?;
                 assert!(
                     matches!(&error, Some(Error::Unlisted(unlisted))
-                        if unlisted.bound == named && unlisted.listing == "[:done :todo]"),
+                        if unlisted.bound == named && unlisted.listing == "#[:done :todo]"),
                     "{text}: {error:?}"
                 );
                 let said = error.map(|error| error.to_string()).unwrap_or_default();
                 assert!(
-                    said.contains(named) && said.contains("[:done :todo]"),
+                    said.contains(named) && said.contains("#[:done :todo]"),
                     "{said}"
                 );
             }
@@ -175,7 +175,7 @@ fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
     let error = refused(&format!("(rule (deduce (?t :out/v* ?v)) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Mistyped(mistyped))
-            if mistyped.bound == "natural" && mistyped.declared.starts_with('[')),
+            if mistyped.bound == "natural" && mistyped.declared.starts_with("#[")),
         "{error:?}"
     );
     let claim = "(concept :out/text :the xyz.out/text :as text)";
@@ -229,7 +229,7 @@ fn it_refuses_a_set_where_a_concept_takes_a_member() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()> {
     let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :huge} coalesce ?v)";
-    let command = "(concept :c/set :the xyz.c/set :as {:to [:done :todo]})
+    let command = "(concept :c/set :the xyz.c/set :as {:to #[:done :todo]})
                    (concept :c/page :the xyz.c/page :as {:html any})";
     for text in [
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/v* ?v)}}}})"),
@@ -259,8 +259,8 @@ fn it_takes_what_a_coalesce_gives_that_is_listed() -> Result<()> {
     for premises in [
         "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :todo} coalesce ?v)",
         "(?t :c/some ?f) (?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback ?f} coalesce ?v)",
-        "(?t :c/any ([:done] ?u)) ({:source ?u :fallback :todo} coalesce ?v)",
-        "(?t :c/text _) (?t :c/any (option ([:done] ?u))) ({:source ?u :fallback :todo} coalesce ?v)",
+        "(?t :c/any (#[:done] ?u)) ({:source ?u :fallback :todo} coalesce ?v)",
+        "(?t :c/text _) (?t :c/any (option (#[:done] ?u))) ({:source ?u :fallback :todo} coalesce ?v)",
         "(?t :c/one ?v) (?t :c/r {:m (option ?u) :n ?n}) \
          ({:source ?u :fallback :huge} coalesce ?v)",
     ] {
@@ -300,7 +300,7 @@ const RECORDS: &str = "(concept :c/z :the xyz.c/z :as natural)
     (concept :rec/more :the xyz.rec/more :as {:a text :b (option natural)})
     (concept :out/a :the xyz.out/a :as {:a text})
     (concept :out/more :the xyz.out/more :as {:a text :b (option natural)})
-    (concept :out/s :the xyz.out/s :as {:s [:done :todo]})";
+    (concept :out/s :the xyz.out/s :as {:s #[:done :todo]})";
 
 /// A member of a record written by an equality is held as one written in
 /// place is.
@@ -577,7 +577,7 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/text (option ?u)) \
              ({:source ?u :fallback :done} coalesce ?v))"
                 .into(),
-            "no read of ?u is a value of [:done :todo], so give another variable",
+            "no read of ?u is a value of #[:done :todo], so give another variable",
             "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/one (option ?u)) \
              ({:source ?u :fallback :done} coalesce ?v))"
                 .into(),
@@ -639,13 +639,13 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
             "(rule (deduce (?t :out/v* ?v)) (?t :c/r {:m (option ?u) :n _}) (?t :c/keyword ?f) \
              ({:source ?u :fallback ?f} coalesce ?v))",
             "its fallback is ?f, read as keyword: read ?f as the cases where it is read, \
-             `([:done :todo] ?f)`",
+             `(#[:done :todo] ?f)`",
         ),
         (
             "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/any (option ?u)) \
              ({:source ?u :fallback :done} coalesce ?v))",
             "its source is ?u, read as any: read ?u as the cases where it is read, \
-             `([:done :todo] ?u)`",
+             `(#[:done :todo] ?u)`",
         ),
         (
             "(rule (deduce (?t :out/v* ?v)) (?t :c/one ?u) ({:source ?u :fallback :huge} coalesce ?v))",
@@ -669,10 +669,10 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     );
     // What it tells the author to write is taken.
     for text in [
-        "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/any (option ([:done :todo] ?u))) \
+        "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/any (option (#[:done :todo] ?u))) \
          ({:source ?u :fallback :done} coalesce ?v))",
         "(rule (deduce (?t :out/v* ?v)) (?t :c/r {:m (option ?u) :n _}) \
-         (?t :c/keyword ([:done :todo] ?f)) ({:source ?u :fallback ?f} coalesce ?v))",
+         (?t :c/keyword (#[:done :todo] ?f)) ({:source ?u :fallback ?f} coalesce ?v))",
     ] {
         assert_eq!(refused(&format!("{RECORDS} {text}"))?, None, "{text}");
     }

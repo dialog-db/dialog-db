@@ -19,7 +19,7 @@ const CLAIMS: &str = "(concept :t/any :the xyz.t/any :as any) \
      (concept :t/symbol :the xyz.t/symbol :as symbol) \
      (concept :t/entity :the xyz.t/entity :as entity) \
      (concept :t/text :the xyz.t/text :as text) \
-     (concept :t/case :the xyz.t/case :as [:open :done]) \
+     (concept :t/case :the xyz.t/case :as #[:open :done]) \
      (concept :t/record :the xyz.t/record :as {:word symbol :to entity}) \
      (concept :t/go :the xyz.t/go :as {:to entity})";
 

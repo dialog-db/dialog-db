@@ -1673,7 +1673,7 @@ fn engine_fact(fact: &Fact, any: impl Fn(&str) -> Syntax, written: bool) -> Resu
             ))?)),
             Parameters {
                 items: vec![held],
-                terms: BTreeMap::from([("cases".into(), said.form())]),
+                terms: BTreeMap::from([("cases".into(), said.cell())]),
             },
         );
     }
@@ -1853,9 +1853,9 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     terms.insert("cases".into(), said.clone());
                 }
                 if let Some((cases, _)) = super::listing(right) {
-                    let cases = cases.into_iter().map(keyword).collect();
+                    let cases = cases.into_iter().map(str::to_string).collect();
                     terms.insert("as".into(), Syntax::Reference("entity".into()));
-                    terms.insert("cases".into(), Syntax::Tuple(cases));
+                    terms.insert("cases".into(), super::claim::Type::Enum(cases).cell());
                 }
                 if let Some((source, fallback)) = coalesced_of(left)
                     && source == fallback

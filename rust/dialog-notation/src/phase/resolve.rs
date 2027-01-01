@@ -741,22 +741,14 @@ fn picking(is: Syntax, kind: &Type) -> Syntax {
     Syntax::Application(operator, operand)
 }
 
-/// A value of `kind`, any of them, as a pattern: `(text _)`, `([:low :mid] _)`,
+/// A value of `kind`, any of them, as a pattern: `(text _)`, `(#[:low :mid] _)`,
 /// or a record of its members.
 fn fitting(kind: &Type) -> Syntax {
     match kind {
         Type::Any | Type::Keyed { .. } => Syntax::Blank,
         Type::Keyword => super::apply("entity", vec![Syntax::Blank]),
         Type::Word(word) => super::apply(word, vec![Syntax::Blank]),
-        Type::Enum(cases) => Syntax::Application(
-            Box::new(Syntax::Tuple(
-                cases.iter().map(|case| super::keyword(case)).collect(),
-            )),
-            crate::syntax::Parameters {
-                items: vec![Syntax::Blank],
-                terms: Default::default(),
-            },
-        ),
+        Type::Enum(_) => super::stated(kind, Syntax::Blank),
         Type::Record(members) => Syntax::Map(
             members
                 .iter()
@@ -2140,7 +2132,7 @@ impl Demands {
 }
 
 /// The cases each variable may be that `core` asserts into a claim listing
-/// its cases, `[:done :todo]`: those every such claim lists, and those asked
+/// its cases, `#[:done :todo]`: those every such claim lists, and those asked
 /// of what takes its value ([`aliased`]). What reads the variable is typed by
 /// them ([`guarded`]), so a case that what it reads gains later, by a second
 /// claim or definition, here or from a peer, is not concluded (#1257). They
@@ -2251,7 +2243,7 @@ enum Guard {
 }
 
 /// `is`, a value of `kind` as a fact reads it, with each variable `guards`
-/// names typed by its cases, `([:done :todo] ?v)`, as its author may write it.
+/// names typed by its cases, `(#[:done :todo] ?v)`, as its author may write it.
 fn guarded(
     is: &Syntax,
     kind: &Type,
@@ -2278,15 +2270,10 @@ fn guarded(
     };
     match (term, kind) {
         (Syntax::Variable(name), _) if here => match guards.get(name) {
-            Some(cases) => Syntax::Application(
-                Box::new(Syntax::Tuple(
-                    cases.iter().map(|case| super::keyword(case)).collect(),
-                )),
-                crate::syntax::Parameters {
-                    items: vec![term.clone()],
-                    terms: Default::default(),
-                },
-            ),
+            Some(cases) => {
+                let cases = Type::Enum(cases.iter().cloned().collect());
+                super::stated(&cases, term.clone())
+            }
             None => is.clone(),
         },
         (Syntax::Map(entries), Type::Record(_) | Type::Any) => Syntax::Map(
@@ -2811,7 +2798,7 @@ fn narrowed_premise(
 }
 
 /// Each variable `value`, a fact's as read, types by a listing, itself or
-/// as a member of its record, `([:done :todo] ?v)`, with the listing.
+/// as a member of its record, `(#[:done :todo] ?v)`, with the listing.
 fn listings(value: &Syntax) -> Vec<(String, Type)> {
     let value = option(value).unwrap_or(value);
     if let Some((cases, Syntax::Variable(name))) = listing(value) {
@@ -3092,7 +3079,7 @@ pub(crate) fn unsaid(
 
 /// The refusal of `write`, which writes `value` where `declared` stands,
 /// where a `coalesce` gives it, or a part of it, and may give what
-/// `declared` does not hold: `:huge` where the claim lists `[:done :todo]`
+/// `declared` does not hold: `:huge` where the claim lists `#[:done :todo]`
 /// ([`Error::Unlisted`]), text where it is a natural or a record
 /// ([`Error::Mistyped`]).
 ///
@@ -3743,7 +3730,7 @@ pub(crate) fn fit(declared: &Type, bound: &super::view::Bound) -> Fit {
 }
 
 /// The first write of `asserted` whose value, or a member of its record,
-/// is a variable its claim types with a listing, `[:low :mid :high]`, and
+/// is a variable its claim types with a listing, `#[:low :mid :high]`, and
 /// which the premises `when` do not bind to a listed case
 /// ([`Error::Unlisted`]): a case the listing does not list, `:huge`,
 /// would be stored under the listed type, which no write of a constant
@@ -4759,7 +4746,7 @@ pub(crate) fn nearest(value: &Syntax, kind: &Type) -> Syntax {
 /// body resolved, types the variables each holds: what
 /// the claim to declare for it would say. A variable a fact of the body reads
 /// is typed by the claim the fact fits, `written` the body as written
-/// ([`claimed`]), so a member of an enum is the enum, `[:done :todo]`,
+/// ([`claimed`]), so a member of an enum is the enum, `#[:done :todo]`,
 /// where the type word of its read would say `entity`.
 pub(crate) fn concept_members(
     head: &Syntax,
@@ -5990,7 +5977,7 @@ fn keyed_by_no_key(kind: &Type, value: &Syntax) -> Option<String> {
 }
 
 /// `value` with each type written on a variable left out, `?k` for
-/// `(natural ?k)` or `([:a :b] ?k)`, wherever in it, each put into `types`
+/// `(natural ?k)` or `(#[:a :b] ?k)`, wherever in it, each put into `types`
 /// by its variable.
 fn untyped(value: &Syntax, types: &mut Vec<(String, Type)>) -> Syntax {
     if let Some((word, variable @ Syntax::Variable(name))) = written_type(value) {

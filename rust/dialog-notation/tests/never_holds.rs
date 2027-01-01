@@ -16,7 +16,7 @@ const CLAIMS: &str = "
     (concept :n/nat :the xyz.n/nat :as natural)
     (concept :n/t :the xyz.n/t :as text)
     (concept :n/any :the xyz.n/any :as any)
-    (concept :n/s :the xyz.n/s :as [:a :b])
+    (concept :n/s :the xyz.n/s :as #[:a :b])
     (concept :n/ab :the xyz.n/ab :as {:a text :b natural})
     (concept :n/ba :the xyz.n/ba :as {:a natural :b text})
     (concept :it/is :the xyz.it/is :as {:f float})
@@ -145,7 +145,7 @@ fn it_refuses_a_typed_read_or_a_subject_no_tied_value_is() -> Result<()> {
         ("(?n :n/any (natural8 ?k))", "300", "`300` is no natural8"),
         ("(?n :n/any (text ?k))", "3", "`3` is no text"),
         ("(?n :n/any (keyword ?k))", "3", "`3` is no keyword"),
-        ("(?n :n/any ([:a :b] ?k))", ":c", "`:c` is no "),
+        ("(?n :n/any (#[:a :b] ?k))", ":c", "`:c` is no "),
         // A concept writes the constant in first, and says what it says of
         // `(4 :n/nat _)`: it is no fact.
         ("(?k :n/nat _)", "4", "4"),
@@ -171,7 +171,7 @@ fn it_accepts_an_unless_that_may_match() -> Result<()> {
         ("float", "3"),
         ("keyword", ":a"),
         ("entity", ":a"),
-        ("[:a :b]", ":a"),
+        ("#[:a :b]", ":a"),
         ("any", "3"),
     ] {
         let unless = format!("(unless (?n :n/any ({kind} ?k)))");

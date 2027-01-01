@@ -7,6 +7,7 @@
 //! between tokens.
 
 use crate::Syntax;
+use crate::primitive::VARIANT;
 use crate::syntax::Said;
 use crate::written::{Comment, Note, Path, Point, Segment, Slot, Written};
 
@@ -98,7 +99,7 @@ impl Printer<'_> {
                 self.here.column += 1;
             }
         }
-        self.tight = matches!(text, "(" | "[" | "{" | "#{");
+        self.tight = matches!(text, "(" | "[" | "{" | "#{" | "#[");
         self.commented = false;
     }
 
@@ -148,8 +149,7 @@ impl Printer<'_> {
             // cannot reliably delimit the new arguments. Write a plain call.
             Syntax::Application(_, operand)
                 if let Some(note) = note
-                    && let Some(tag) =
-                        note.spelling.as_deref().and_then(|s| s.strip_prefix('#'))
+                    && let Some(tag) = note.tag()
                     && (tree.applies() != Some(tag)
                         || !said.is_empty()
                         || note.order.len() != operand.items.len() + operand.terms.len()) =>
@@ -189,12 +189,27 @@ impl Printer<'_> {
                 self.node(&operand.items[0], path, false);
                 path.pop();
             }
+            // `#[:open :done]`, where it was written so or is no text at
+            // all: the reader's sugar for `(variant :open :done)`.
+            Syntax::Application(_, operand)
+                if tree.applies() == Some(VARIANT)
+                    && operand.terms.is_empty()
+                    && said.is_empty()
+                    && note.is_none_or(|note| note.spelling.as_deref() == Some("#[")) =>
+            {
+                self.token(start, "#[");
+                for (at, item) in operand.items.iter().enumerate() {
+                    path.push(Segment::Item(at));
+                    self.node(item, path, false);
+                    path.pop();
+                }
+                self.closing(closing, &mut 0, None);
+                self.token(end, "]");
+            }
             Syntax::Application(operator, operand) => {
-                let tag = note
-                    .and_then(|note| note.spelling.as_deref())
-                    .filter(|word| word.starts_with('#'));
+                let tag = note.and_then(Note::tag);
                 if let Some(tag) = tag {
-                    self.token(start, tag);
+                    self.token(start, &format!("#{tag}"));
                 } else {
                     self.token(start, "(");
                     path.push(Segment::Operator);

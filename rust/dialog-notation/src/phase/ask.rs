@@ -539,7 +539,7 @@ fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
 }
 
 /// Whether `tree`, a fact or a part of one, holds a `_` within a type,
-/// `(text _)`, `([:a] _)` or `(option _)`.
+/// `(text _)`, `(#[:a] _)` or `(option _)`.
 fn types_a_blank(tree: &Syntax) -> bool {
     match tree {
         Syntax::Application(_, operand) => {
@@ -554,7 +554,7 @@ fn types_a_blank(tree: &Syntax) -> bool {
 }
 
 /// `value` with its `_` named by `fresh`, where it is a `_`: written bare,
-/// typed, `(text _)` or `([:a] _)`, or one that may be missing,
+/// typed, `(text _)` or `(#[:a] _)`, or one that may be missing,
 /// `(option _)`. `None` for any other value.
 fn named_blank(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Option<Syntax> {
     if *value == Syntax::Blank {

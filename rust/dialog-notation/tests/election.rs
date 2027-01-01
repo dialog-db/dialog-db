@@ -3057,11 +3057,11 @@ async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{SCORES}
 (concept :todo/title :the app.todo/title :as text)
-(concept :todo/status :the app.todo/status :as [:todo :done])
+(concept :todo/status :the app.todo/status :as #[:todo :done])
 (concept :todo/open :the app.todo/open :as {{:title text}})
 (concept :todo/rows :the app.todo/rows :as {{:html any}})
 (concept :board/scores :the app.board/scores :as {{:all any :n any}})
-(concept :todo/item :the app.todo/item :as {{:status [:done :todo] :title text}})
+(concept :todo/item :the app.todo/item :as {{:status #[:done :todo] :title text}})
 (rule (deduce (?t :todo/item {{:status ?s :title ?title}})) (?t :todo/title ?title) (?t :todo/status ?s))
 (rule (deduce (?t :todo/open {{:title ?x}})) (?t :todo/item {{:status :todo :title ?x}}))
 (view/html (?b :todo/rows [:ul ... (distinct [:li ?x])])
