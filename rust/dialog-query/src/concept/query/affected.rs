@@ -745,6 +745,12 @@ impl PremiseReads {
         !self.recurs && !self.folds_beneath
     }
 
+    /// The attributes read, as the terms naming them. One read by several
+    /// rules is among them more than once.
+    pub(crate) fn attributes(&self) -> &[Term<Relation>] {
+        &self.attributes
+    }
+
     /// Whether a fact under `the` is among what is read.
     pub fn includes(&self, the: &dialog_corpus::Relation) -> bool {
         let attribute = Value::from(Relation::from(the.clone()));

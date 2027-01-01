@@ -217,15 +217,17 @@ async fn it_reads_the_items_once_for_a_move_of_a_named_page_s_window() -> Result
     Ok(())
 }
 
-/// Every row is derived through one setting, and either way to answer its
-/// change can be the cheaper: the join where the query begins with every
-/// item and few are kept, one evaluation where it begins with the few.
+/// Every row is derived through one setting, and few items are kept. One
+/// evaluation begins with the few, whichever part says which they are, and
+/// reads less than the join. Where the join is the cheaper,
+/// `it_answers_a_window_over_lists_the_cheaper_way` holds it.
 #[dialog_common::test]
 async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
-    // Now and then a poll finds out whether the way it takes still is the
-    // cheaper. Where one evaluation reads the facts of the few rows alone,
-    // the join cannot be, and is not tried.
-    for (text, read_by_each, again) in [(FEW_OF_MANY, 31, 64), (FEW_FIRST, 13, 13)] {
+    // Where the rule says which items are kept, the first poll tries the join,
+    // and now and then a poll finds out whether the other way still is the
+    // cheaper. Where the query says it, one evaluation reads the facts of the
+    // few rows alone. The join cannot be cheaper, and is not tried.
+    for (text, read_by_each, tried) in [(FEW_OF_MANY, 18, 31), (FEW_FIRST, 13, 13)] {
         for items in [200, 800] {
             let mut kept = Kept::open(text, items).await?;
             let mut read = Vec::new();
@@ -234,14 +236,7 @@ async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
                 read.push(kept.after(&changed).await?);
             }
             let mut pinned = [read_by_each; 20];
-            pinned[16] = again;
-            // One change of the twenty reads one row more, and with 200 items
-            // so does the poll that tries both ways.
-            match (text, items) {
-                (FEW_OF_MANY, 200) => (pinned[2], pinned[16]) = (32, 65),
-                (FEW_OF_MANY, _) => pinned[13] = 32,
-                _ => {}
-            }
+            (pinned[0], pinned[16]) = (tried, tried);
             assert_eq!(read, pinned, "{items} items: {text}");
         }
     }

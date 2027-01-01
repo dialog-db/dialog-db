@@ -22,6 +22,7 @@
 //! Branches, remotes, and sync operations build on this base in
 //! follow-up crates / PRs.
 
+#![recursion_limit = "256"]
 #![warn(missing_docs)]
 // The tests exercise the one-shot `.commit().publish().perform(..)` a
 // commit used to be, which must keep failing on a lost race as it did;

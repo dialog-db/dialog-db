@@ -3,28 +3,33 @@ use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
-use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
+use crate::attribute::query::{DynamicAttributeQuery, PROBE_LOOKAHEAD};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::affected::reads_of_premise;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
+use crate::rule::statement::Reach;
 use crate::selection::{Match, Run, Selection};
+use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
-use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
+use crate::{Binding, Environment, EvaluationError, Parameters, Premise, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
+use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AtHand, Estimate, Likelihood, Narrowest, Preload, PreloadRequest, Select, Selector, Value,
+    AtHand, AtMost, Estimate, Likelihood, Narrowest, Preload, PreloadRequest, Select, Selector,
+    Value,
 };
-use futures_util::future::{self, Either, join_all, try_join, try_join_all};
+use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all};
 use futures_util::stream::Fuse;
-use futures_util::{StreamExt, ready, stream};
-use std::collections::HashSet;
+use futures_util::{FutureExt, StreamExt, TryStreamExt, ready, stream};
+use std::collections::{BTreeSet, HashSet};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
@@ -118,6 +123,17 @@ pub(crate) const LOOKED_UP: usize = 1024;
 /// [`Conjunction::ranges_widely`].
 struct Kept;
 
+/// Up to how many entities the loop drives from beside a read that picks a
+/// claim of each: it looks these up in a group or two, in no more round trips
+/// than a merge takes ([`PROBE_LOOKAHEAD`]).
+const PICKED_FOR: usize = PROBE_LOOKAHEAD;
+
+/// The ratio of the claims to pick from to the entities up to which the two
+/// are merged where the tree is at hand. Above it the loop is the faster
+/// there, and a merge is taken only where the tree is waited for, up to
+/// [`MERGE_FETCHING_BALANCE`].
+const PICKED_BALANCE: usize = 8;
+
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
 /// replica may hold the leaves of these rows alone, and the loop then fetches
@@ -147,6 +163,58 @@ fn asks_a_number(query: &DynamicAttributeQuery, base: &Match) -> bool {
             .and_then(Binding::as_value),
     };
     value.is_some_and(|value| value.data_type().is_number())
+}
+
+/// Whether `step` works on the row it is given and asks the store nothing: a
+/// formula, a constraint, or either under `unless`.
+fn is_computed(step: &Plan) -> bool {
+    match step {
+        Plan::Formula(..) | Plan::Constraint(..) => !step.repeats(),
+        Plan::Negate(_, inner) => is_computed(inner),
+        _ => false,
+    }
+}
+
+/// The computed steps of a plan met so far, and what a read after them needs
+/// of them.
+#[derive(Default)]
+struct Computed<'a> {
+    /// The variables they bind.
+    binds: Vec<&'a Environment>,
+    /// Whether one of them binds nothing, and so only leaves rows out.
+    selects: bool,
+}
+
+impl<'a> Computed<'a> {
+    fn add(&mut self, step: &'a Plan) {
+        match step.binds().is_empty() {
+            true => self.selects = true,
+            false => self.binds.push(step.binds()),
+        }
+    }
+
+    /// Whether `read` has to stay after them. It does where it looks up what
+    /// one of them binds. It does too where one leaves rows out: the loop
+    /// then looks up the rows that are left, which may be few, and a merge
+    /// would read all of them.
+    fn precedes(&self, read: &Plan) -> bool {
+        self.selects
+            || (!self.binds.is_empty()
+                && terms_of(read)
+                    .iter()
+                    .filter_map(|(_, term)| term.name())
+                    .any(|name| self.binds.iter().any(|binds| binds.contains(name))))
+    }
+}
+
+/// The terms of a step that can be an input of a merge.
+fn terms_of(read: &Plan) -> Parameters {
+    match read {
+        Plan::Scan(_, query) => query.parameters(),
+        Plan::OptionalScan(_, optional) => optional.query().parameters(),
+        Plan::Concept(_, query) => query.parameters(),
+        _ => Parameters::new(),
+    }
 }
 
 /// An ordered sequence of [`Plan`] steps produced by the query planner.
@@ -519,7 +587,13 @@ impl Conjunction {
         let merged = self
             .merge_variable()
             .is_some_and(|variable| row.value_of(&variable).is_none());
-        if merged && self.scans_balanced_for(row, env).await {
+        // Begun with the narrowest read, it is that one the loop drives from.
+        let merged = merged
+            && self
+                .scans_balanced_by(row, env, Driver::Narrowest)
+                .await
+                .unwrap_or(false);
+        if merged {
             return true;
         }
         for step in self.steps.iter().filter(|step| step.reads()) {
@@ -551,7 +625,7 @@ impl Conjunction {
     {
         match self.merge_variable() {
             Some(variable) if row.value_of(&variable).is_none() => {
-                self.scans_balanced_for(row, env).await
+                matches!(self.scans_balanced_for(row, env).await, Ok(true))
             }
             _ => false,
         }
@@ -704,11 +778,15 @@ impl Conjunction {
     /// The single variable every step is sorted on, if this conjunction is
     /// *structurally* a merge-eligible equi-join, else `None`.
     ///
-    /// Eligible when there are at least two steps, every one is a positive
-    /// attribute [`Scan`](Plan::Scan) (not optional, not a formula, concept,
-    /// or constraint), and every scan reports the *same* [`SortOrder::On`]
-    /// variable. Because the scans all sort on that shared variable and none
-    /// is a chained probe, they are independent inputs to an intersection.
+    /// Eligible when at least two steps read, and each that does is a scan of
+    /// an attribute, required or optional, or a read of an attribute concept,
+    /// and reports the *same* [`SortOrder::On`] variable. Because they all
+    /// sort on that shared variable and none is a chained probe, they are
+    /// independent inputs to an intersection.
+    ///
+    /// A [computed](is_computed) step reads nothing and is no input: it is run
+    /// over the rows the inputs merge to, wherever it stands, unless an input
+    /// after it needs it ([`Computed::precedes`]).
     ///
     /// This is only the structural test. Whether a merge actually reads fewer
     /// blocks than the nested loop depends on the incoming row's bindings (a
@@ -716,13 +794,19 @@ impl Conjunction {
     /// evaluation; that decision is made per query in
     /// [`evaluate_maybe_merge`](Self::evaluate_maybe_merge).
     fn merge_variable(&self) -> Option<String> {
-        if self.steps.len() < 2 {
+        // Most plans read one relation: said before anything is allocated.
+        if self.steps.iter().filter(|step| !is_computed(step)).count() < 2 {
             return None;
         }
 
         let mut shared: Option<String> = None;
         let mut required = false;
+        let mut computed = Computed::default();
         for step in &self.steps {
+            if is_computed(step) {
+                computed.add(step);
+                continue;
+            }
             let variable = match step {
                 Plan::Scan(_, query) => match query.sort_order() {
                     SortOrder::On(name) => {
@@ -754,10 +838,40 @@ impl Conjunction {
                 Some(existing) if *existing == variable => {}
                 Some(_) => return None,
             }
+            if computed.precedes(step) {
+                return None;
+            }
         }
         // Something must say which entities there are: optional fields
         // alone only widen.
         if required { shared } else { None }
+    }
+
+    /// The [computed](is_computed) steps of this conjunction as one of their
+    /// own, each with its checks, in the order they stand. `None` where it
+    /// has none, as most that merge do.
+    fn computed(&self) -> Option<Conjunction> {
+        let (at, steps): (Vec<usize>, Vec<Plan>) = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| is_computed(step))
+            .map(|(index, step)| (index, step.clone()))
+            .unzip();
+        (!steps.is_empty()).then(|| Conjunction {
+            cost: steps.iter().map(Plan::cost).sum(),
+            steps,
+            binds: self.binds.clone(),
+            env: self.env.clone(),
+            checks: self
+                .checks
+                .as_deref()
+                .and_then(|checks| checks.of_steps(&at)),
+            // The whole plan gives the head its numbers, after its last step.
+            conclusions: None,
+            repeats: false,
+            others: None,
+        })
     }
 
     /// Whether the scans are balanced enough to merge, given a row's
@@ -773,15 +887,42 @@ impl Conjunction {
     /// bound from the tree's per-child [`Scale`](dialog_search_tree::Scale)s
     /// with the edges counted exactly. The
     /// merge is taken only when the widest scan's estimate is within a small
-    /// multiple of the narrowest; a scan a caller pinned to a value estimates
-    /// far narrower and pushes the ratio past the threshold, so the query
-    /// keeps the fold.
+    /// multiple of the one the loop drives from, the first. That one is read
+    /// in full either way, so a scan narrower than it only ever ends the merge
+    /// sooner. A scan a caller pinned to a value is planned first, estimates
+    /// far narrower than the others and pushes the ratio past the threshold,
+    /// so the query keeps the fold.
     ///
     /// A scan that cannot be turned into a selector (no bound field) or that
     /// the store cannot estimate is treated as maximally broad, which keeps
     /// the balanced (all-broad) case eligible and only ever errs toward the
     /// fold.
-    async fn scans_balanced_for<'a, Env>(&self, base: &Match, env: &'a Env) -> bool
+    async fn scans_balanced_for<'a, Env>(
+        &self,
+        base: &Match,
+        env: &'a Env,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        // The rows a plan of plain reads looks up are weighed by the narrowest
+        // of them: where a rule's rows are looked up by entity afterwards, its
+        // loop has fetched the blocks they lie on, and a merge has not.
+        let by = match self.reads_beside() {
+            true => Driver::First,
+            false => Driver::Narrowest,
+        };
+        self.scans_balanced_by(base, env, by).await
+    }
+
+    /// [`scans_balanced_for`](Self::scans_balanced_for), weighed against a
+    /// loop that drives from `by`.
+    async fn scans_balanced_by<'a, Env>(
+        &self,
+        base: &Match,
+        env: &'a Env,
+        by: Driver,
+    ) -> Result<bool, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
@@ -818,7 +959,7 @@ impl Conjunction {
                 })
         });
         if !selectors.is_empty() && point {
-            return true;
+            return Ok(true);
         }
 
         // A required scan pinned to a value or an entity admits a handful of
@@ -836,7 +977,7 @@ impl Conjunction {
             })
         });
         if !optional.is_empty() && pinned {
-            return false;
+            return Ok(false);
         }
 
         // A concept read has no range to estimate before it runs: a rule
@@ -850,8 +991,22 @@ impl Conjunction {
             Plan::Concept(_, query) => MergeInput::relation_pinned(query, base),
             _ => false,
         });
-        if relation_pinned {
-            return false;
+        if relation_pinned || self.picks_for_few(base, env).await {
+            return Ok(false);
+        }
+
+        // An estimate counts what is stored, and says nothing of what a rule
+        // derives. A plan that computes, or that reads an optional field in a
+        // layer it names, is not merged over a derived relation: how much of
+        // it a merge would read for a scan that gives a few is not known.
+        let reads_more = self.steps.iter().any(|step| match step {
+            Plan::OptionalScan(_, optional) => optional.query().layer().is_constant(),
+            _ => is_computed(step),
+        });
+        let mut scans = pin!(self.may_be_derived(env));
+        let at_once = scans.as_mut().now_or_never().transpose()?;
+        if at_once == Some(true) && reads_more {
+            return Ok(false);
         }
 
         let estimate =
@@ -863,11 +1018,6 @@ impl Conjunction {
                     .unwrap_or(u64::MAX),
                 Err(_) => u64::MAX,
             };
-        let mut min_size = u64::MAX;
-        let mut max_size = 0u64;
-        // The narrowest scan, where it is of a number whose rows the loop
-        // would look up in leaves of their own.
-        let mut narrow = None;
         // Each estimate descends the tree on its own, so the descents are made
         // together: one after another each would wait for the one before it.
         let checks: Vec<bool> = selectors
@@ -879,37 +1029,450 @@ impl Conjunction {
             })
             .collect();
         let (queries, selectors): (Vec<_>, Vec<_>) = selectors.into_iter().unzip();
-        let sizes = join_all(selectors.into_iter().map(&estimate)).await;
-        for ((query, checks), size) in queries.into_iter().zip(checks).zip(sizes) {
-            // A selector build failure or an unavailable estimate means
-            // "range size unknown"; treat as maximally broad so an all-broad
-            // join stays eligible and a genuinely selective one is never
-            // wrongly merged on a missing estimate.
-            // The narrowest scan is the one the loop would drive from.
-            if size < min_size {
-                narrow = (!checks && asks_a_number(query, base)).then_some(query);
-            }
-            min_size = min_size.min(size);
-            max_size = max_size.max(size);
+        // The optional fields are weighed against the narrowest required scan,
+        // and estimated beside them all: after, they would be a round trip
+        // more, where a plan that is looped over needs none of it.
+        let mut estimates = pin!(future::join3(
+            join_all(selectors.into_iter().map(&estimate)),
+            join_all(optional.into_iter().map(&estimate)),
+            self.derives_far_more(base, env),
+        ));
+        let made = match at_once {
+            Some(_) => estimates.as_mut().now_or_never(),
+            None => None,
+        };
+        // Asked while the estimates are made, and waited for only where the
+        // choice rests on it. The rules of the first read are read meanwhile,
+        // as either plan reads them: where nothing is waited for, that is
+        // left to the plan.
+        // Side by side with the question begun above: that one may be what
+        // fetches a block these rules are in, and brings it only while it is
+        // polled.
+        let mut asking = pin!(async {
+            let scans = async {
+                match at_once {
+                    Some(derived) => Ok(derived),
+                    None => scans.await,
+                }
+            };
+            let (told, derived) = future::join(self.read_first_rules(env), scans).await;
+            told?;
+            derived
+        });
+        let mut derived = match made {
+            Some(_) => at_once,
+            None => asking.as_mut().now_or_never().transpose()?,
+        };
+        let (sizes, optional, derives) = match made {
+            Some(sizes) => sizes,
+            None => match derived {
+                Some(_) => estimates.await,
+                None => match future::select(asking.as_mut(), estimates).await {
+                    // Where the rules fail to be read, what is under way still
+                    // lands: dropped, the read made again would ask for it
+                    // again.
+                    future::Either::Left((told, estimates)) => {
+                        let sizes = estimates.await;
+                        derived = Some(told?);
+                        sizes
+                    }
+                    future::Either::Right((sizes, _)) => sizes,
+                },
+            },
+        };
+        if derives? {
+            return Ok(false);
         }
-        let within = |balance: usize| max_size <= min_size.saturating_mul(balance as u64);
-        if min_size == 0 {
-            return false;
+        // A selector build failure or an unavailable estimate means
+        // "range size unknown"; treat as maximally broad so an all-broad
+        // join stays eligible and a genuinely selective one is never
+        // wrongly merged on a missing estimate.
+        let narrowest = (0..sizes.len()).min_by_key(|at| sizes[*at]);
+        // The scan the loop drives from. It reads the whole of it, however
+        // narrow the others are, so they are weighed against it. Where a
+        // concept read is what it drives from, or a rule derives one of them,
+        // the narrowest stands for it.
+        let size_of = |at: Option<usize>| at.map_or(u64::MAX, |at| sizes[at]);
+        let widest = sizes.iter().copied().max().unwrap_or(0);
+        let balanced_by = |driven: u64| widest <= driven.saturating_mul(MERGE_COST_BALANCE as u64);
+        let driver = match self.first_scan().filter(|_| by == Driver::First) {
+            Some(_) if balanced_by(size_of(Some(0))) != balanced_by(size_of(narrowest)) => {
+                let derived = match derived {
+                    Some(derived) => derived,
+                    None => *derived.insert(asking.as_mut().await?),
+                };
+                if derived { narrowest } else { Some(0) }
+            }
+            Some(_) if derived != Some(true) => Some(0),
+            _ => narrowest,
+        };
+        let (min_size, driven) = (size_of(narrowest), size_of(driver));
+        // Where it is of a number whose rows the loop would look up in leaves
+        // of their own.
+        let number = driver
+            .filter(|at| !checks[*at] && asks_a_number(queries[*at], base))
+            .map(|at| queries[at]);
+        let within = |balance: usize| widest <= driven.saturating_mul(balance as u64);
+        if driven == 0 {
+            return Ok(false);
         }
         if !within(MERGE_COST_BALANCE) {
-            let fetching = match narrow {
+            let fetching = match number {
                 Some(_) if within(MERGE_NUMBER_BALANCE) => true,
-                Some(narrow) if within(MERGE_FETCHING_BALANCE) => {
-                    !self.probes_at_hand(narrow, base, env).await
+                Some(number) if within(MERGE_FETCHING_BALANCE) => {
+                    !self.probes_at_hand(number, base, env).await
                 }
                 _ => false,
             };
             if !fetching {
-                return false;
+                return Ok(false);
             }
         }
-        for selector in optional {
-            if estimate(selector).await > min_size.saturating_mul(MERGE_COST_BALANCE as u64) {
+        let balances = |size: u64| size <= min_size.saturating_mul(MERGE_COST_BALANCE as u64);
+        if !optional.into_iter().all(balances) {
+            return Ok(false);
+        }
+        // A plan that reads no more than what is estimated may merge whatever
+        // derives its relations.
+        if !reads_more {
+            return Ok(true);
+        }
+        let derived = match derived {
+            Some(derived) => derived,
+            None => asking.await?,
+        };
+        Ok(!derived)
+    }
+
+    /// Whether to merge, by what `row` binds
+    /// ([`scans_balanced_for`](Self::scans_balanced_for)).
+    ///
+    /// Where the plan computes or reads an optional field, what either way
+    /// reads is fetched meanwhile, so that over a cold replica the choice is no
+    /// round trip of its own: such a plan would loop at once if it were not
+    /// weighed. Where the estimates wait for no block, nothing is begun.
+    ///
+    /// The first read is made from its beginning whichever way is chosen: a
+    /// merge steps through it and the loop drives from it. The estimates read
+    /// the leaves its range begins and ends on, and it reads those between.
+    /// Where it ends before the estimates do, it is narrow, and the loop is
+    /// begun over `rows`, the first of the run. Where what is held says
+    /// beforehand that it is ([`is_narrow`](Self::is_narrow)), the loop is
+    /// begun in its place, and looks up for its first rows while its last are
+    /// fetched. So it is where an optional field stands beside several scans
+    /// ([`widens_several`](Self::widens_several)): the loop looks up for the
+    /// first row that comes, which a read of the first scan alone does not.
+    /// So it is beside a read that picks a claim of each entity
+    /// ([`picks`](Self::picks)): the choice waits for how many entities there
+    /// are, and where they are few the lookups are the better plan.
+    /// Neither is done where it is of one number and more than
+    /// [`LOOKED_AT`] rows hold it: such a plan is merged unless the leaves of
+    /// those rows are at hand, and a loop begun and dropped leaves them held,
+    /// so the next read would loop and fetch the rest one row after another.
+    ///
+    /// Handed back with the choice is what is still being read and the plan
+    /// chosen reads too. Dropped, the request it waits for would bring nothing
+    /// and be made again. Where `rows` are the `whole` run, the loop begun is
+    /// the loop: a second one beside it would look up less at a time, since
+    /// what one evaluation holds ahead is shared by its reads
+    /// ([`Lookahead`](dialog_corpus::Lookahead)). Where it ends before the
+    /// estimates do, what it found is the answer, and nothing waits for them.
+    ///
+    /// Either way needs the first read's first row, so an error in place of it
+    /// is the answer, and the block that failed is not asked for again.
+    async fn decide<'a, Env>(
+        &self,
+        rows: &[Match],
+        whole: bool,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Choice<'a>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(row) = rows.first() else {
+            return Ok(Choice::Loop);
+        };
+        let chosen = |balanced: bool| match balanced {
+            true => Choice::Merge,
+            false => Choice::Loop,
+        };
+        let mut estimates = pin!(self.scans_balanced_for(row, env));
+        // Where nothing is estimated nothing is read ahead: a read begun and
+        // dropped is a request that brings nothing.
+        if let Some(balanced) = estimates.as_mut().now_or_never() {
+            return Ok(chosen(balanced?));
+        }
+        let picks = self.picks();
+        if !self.reads_beside() {
+            return Ok(chosen(estimates.await?));
+        }
+        let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
+        let mut looping: Option<Begun<'a>> = None;
+        let balanced = {
+            let fetching = async {
+                if let Some(first) = self.steps.iter().find(|step| !is_computed(step))
+                    && (picks || !self.edges_at_hand(row, env).await)
+                {
+                    let number = self.asks_a_number(row);
+                    let mut narrow = picks
+                        || !number && (self.widens_several() || self.is_narrow(row, env).await);
+                    if !narrow {
+                        let begun = first.clone().evaluate_boxed_within(
+                            row.clone().seed(),
+                            env,
+                            descent.clone(),
+                        );
+                        let begun = reading.insert(Box::pin(begun.take(READ_ON)));
+                        let found = read_on(begun).await?;
+                        reading = None;
+                        narrow = found < READ_ON && (found <= LOOKED_AT || !number);
+                    }
+                    if narrow {
+                        let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
+                        let begun = looping.insert(Begun {
+                            found: Vec::new(),
+                            rest: self.clone().fold_within(rows, env, descent.clone()),
+                            ended: false,
+                        });
+                        begun.read_on().await;
+                        if begun.ended && whole {
+                            return Ok::<(), EvaluationError>(());
+                        }
+                    }
+                }
+                future::pending().await
+            };
+            // The first read is polled first from here: where it and an
+            // estimate wait for one block, an estimate that fails says nothing
+            // of it.
+            match future::select(pin!(fetching), estimates).await {
+                future::Either::Left((ended, estimates)) => {
+                    // As above, what the estimates have under way lands.
+                    if ended.is_err() {
+                        let _ = estimates.await;
+                    }
+                    ended?;
+                    false
+                }
+                future::Either::Right((balanced, _)) => balanced?,
+            }
+        };
+        Ok(match (balanced, looping, reading) {
+            // A merge reads nothing of what the loop looks up.
+            (true, Some(_), _) | (true, None, None) => Choice::Merge,
+            (false, Some(begun), _) if whole => Choice::Looping(begun),
+            (false, Some(begun), _) => Choice::Reading(false, Box::pin(begun.rest.take(READ_ON))),
+            (balanced, None, Some(reading)) => Choice::Reading(balanced, reading),
+            (false, None, None) => Choice::Loop,
+        })
+    }
+
+    /// Whether a rule may derive one of the relations the scans read. One of
+    /// which that cannot be told is taken for derived.
+    ///
+    /// Either plan reads the rules of its first read, so where those of the
+    /// first scan fail to be read, that is the answer: taken for derived, the
+    /// plan chosen would ask for the block that failed again.
+    async fn may_be_derived<'a, Env>(&self, env: &'a Env) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let first = self.steps.iter().position(|step| !is_computed(step));
+        let asked = self.steps.iter().enumerate().filter_map(|(at, step)| {
+            let query = match step {
+                Plan::Scan(_, query) => query.as_ref(),
+                Plan::OptionalScan(_, optional) => optional.query(),
+                _ => return None,
+            };
+            Some((Some(at) == first, query))
+        });
+        let asking = asked.map(async |(first, query)| {
+            let derived = query.may_be_derived(env).await;
+            match first {
+                true => derived,
+                false => Ok(derived.unwrap_or(true)),
+            }
+        });
+        let derived: Vec<bool> = join_all(asking)
+            .await
+            .into_iter()
+            .collect::<Result<_, _>>()?;
+        Ok(derived.contains(&true))
+    }
+
+    /// Read the rules of the first read where it is one of an attribute's
+    /// concept, which is no scan and so not asked by
+    /// [`may_be_derived`](Self::may_be_derived). It says only whether they
+    /// are read: where that fails, it is the answer, as above.
+    async fn read_first_rules<'a, Env>(&self, env: &'a Env) -> Result<(), EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let first = self.steps.iter().find(|step| !is_computed(step));
+        if let Some(Plan::Concept(_, query)) = first
+            && let Some((_, field)) = MergeInput::relation_field(query)
+        {
+            Provider::<DerivesRelation>::execute(env, Reach::of(field.the())).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether a relation this plan reads through a concept is derived from far
+    /// more facts than its first read finds for `row`, more than
+    /// [`MERGE_NUMBER_BALANCE`] times as many. How many rows a rule derives is
+    /// not known, but what its rules read is, at any depth.
+    ///
+    /// A merge derives the whole of each such relation, where the loop asks
+    /// for the entities the first read gives. It is asked only where a step
+    /// computes: a plan of reads alone is merged whatever they are derived
+    /// from. One of which it is not known is taken to be derived from more.
+    async fn derives_far_more<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if !self.steps.iter().any(is_computed) {
+            return Ok(false);
+        }
+        let Some(at) = self.steps.iter().position(|step| !is_computed(step)) else {
+            return Ok(false);
+        };
+        let first = &self.steps[at];
+        let others: Vec<Premise> = self.steps[at + 1..]
+            .iter()
+            .filter(|step| matches!(step, Plan::Concept(..)))
+            .map(Plan::as_premise)
+            .collect();
+        if others.is_empty() {
+            return Ok(false);
+        }
+        let relations = async |premise: Premise| {
+            let reads = reads_of_premise(&premise, env).await?;
+            let relations = reads.attributes().iter().map(|the| match the {
+                Term::Constant(Value::Symbol(the)) => Some(the.clone()),
+                _ => None,
+            });
+            Ok::<Option<BTreeSet<_>>, EvaluationError>(relations.collect())
+        };
+        let begun = async {
+            match first {
+                // One of no bound field is taken for the largest.
+                Plan::Scan(_, query) => {
+                    let selector = query.resolved_selector(row).ok();
+                    Ok((selector.into_iter().collect(), BTreeSet::new()))
+                }
+                step => relations(step.as_premise()).await.map(|known| {
+                    let known = known.unwrap_or_default();
+                    let each = known.iter().cloned();
+                    (each.map(|the| Selector::new().the(the)).collect(), known)
+                }),
+            }
+        };
+        let (begun, others) =
+            future::join(begun, join_all(others.into_iter().map(&relations))).await;
+        // Either plan reads the rules of its first read, and only one that
+        // finds something reads those of the others.
+        let (begun, read) = begun?;
+        let Ok(Some(others)) = others
+            .into_iter()
+            .collect::<Result<Option<Vec<_>>, EvaluationError>>()
+        else {
+            return Ok(true);
+        };
+        // What the first read is of itself makes no other read the larger.
+        let others: BTreeSet<_> = others.into_iter().flatten().collect();
+        let others: Vec<_> = others
+            .difference(&read)
+            .map(|the| Selector::new().the(the.clone()))
+            .collect();
+        if others.is_empty() {
+            return Ok(false);
+        }
+        let largest = async |ranges: Vec<Selector<Constrained>>| {
+            let sizes = ranges.into_iter().map(async |range| {
+                let size = Provider::<Estimate>::execute(env, range).await;
+                size.ok().flatten().unwrap_or(u64::MAX)
+            });
+            join_all(sizes).await.into_iter().max().unwrap_or(u64::MAX)
+        };
+        let (begun, others) = future::join(largest(begun), largest(others)).await;
+        Ok(others > begun.saturating_mul(MERGE_NUMBER_BALANCE as u64))
+    }
+
+    /// The scan the loop drives from and a merge reads first, where the first
+    /// step that reads is one.
+    fn first_scan(&self) -> Option<&DynamicAttributeQuery> {
+        match self.steps.iter().find(|step| !is_computed(step)) {
+            Some(Plan::Scan(_, query)) => Some(query.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Whether the scan the loop drives from, given what `row` binds, gives
+    /// fewer than [`READ_ON`] rows by what is held locally.
+    async fn is_narrow<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(query) = self.first_scan() else {
+            return false;
+        };
+        let Ok(selector) = query.resolved_selector(row) else {
+            return false;
+        };
+        let most = Provider::<AtMost>::execute(env, selector).await;
+        most.is_some_and(|most| most < READ_ON as u64)
+    }
+
+    /// Whether the loop drives from a scan of one number that does not check
+    /// its cells, given what `row` binds: the one
+    /// [`probes_at_hand`](Self::probes_at_hand) is asked of.
+    fn asks_a_number(&self, row: &Match) -> bool {
+        self.first_scan().is_some_and(|query| {
+            asks_a_number(query, row)
+                && !query
+                    .resolved_selector(row)
+                    .is_ok_and(|selector| checks_cells(query, &selector))
+        })
+    }
+
+    /// Whether something stands beside the plain reads of this plan: a step
+    /// that computes, an optional field, or a read that picks a claim of each
+    /// entity.
+    fn reads_beside(&self) -> bool {
+        let beside = |step: &Plan| is_computed(step) || matches!(step, Plan::OptionalScan(..));
+        self.picks() || self.steps.iter().any(beside)
+    }
+
+    /// Whether an optional field stands beside more than one scan that says
+    /// which entities there are.
+    fn widens_several(&self) -> bool {
+        let scans = self
+            .steps
+            .iter()
+            .filter(|step| matches!(step, Plan::Scan(..)));
+        scans.count() > 1 && (self.steps.iter()).any(|step| matches!(step, Plan::OptionalScan(..)))
+    }
+
+    /// Whether every block the estimates read, given what `row` binds, is held
+    /// locally.
+    async fn edges_at_hand<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        for step in &self.steps {
+            let query = match step {
+                Plan::Scan(_, query) => query,
+                Plan::OptionalScan(_, optional) => optional.query(),
+                _ => continue,
+            };
+            if let Ok(selector) = query.resolved_selector(row)
+                && !Provider::<AtHand>::execute(env, selector).await
+            {
                 return false;
             }
         }
@@ -978,7 +1541,7 @@ impl Conjunction {
         // The whole plan is of use only where it merges.
         let merges = async {
             let merges = whole.scans_balanced_for(base, env).await;
-            merges.then_some(()).ok_or(Kept)
+            merges.map_err(|_| Kept)?.then_some(()).ok_or(Kept)
         };
         // Asked side by side, and the first that says no ends the question. An
         // error does too: the read of the range meets it again and reports it.
@@ -998,6 +1561,105 @@ impl Conjunction {
             (found > LOOKED_UP).then_some(()).ok_or(Kept)
         }));
         many.await.is_ok()
+    }
+
+    /// Whether a step picks a claim of each entity (`max`).
+    fn picks(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(step, Plan::Concept(_, query) if query.predicate.picked_relation().is_some())
+        })
+    }
+
+    /// Whether a step picks a claim of each entity (`max`), and the loop
+    /// drives from so few of them that it is the better plan: a merge reads
+    /// every claim there is to pick from.
+    ///
+    /// Asked are the sizes of what the steps read, and beside them the first
+    /// rows the loop drives from, which either plan reads. Where either says
+    /// that there are no more than [`PICKED_FOR`], nothing else is waited for.
+    /// The sizes count the stored claims: of a relation that rules derive the
+    /// size is unknown, and the loop is kept where that is the one it drives
+    /// from.
+    async fn picks_for_few<'a, Env>(&self, base: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        if !self.picks() {
+            return false;
+        }
+        // What each step reads, and the relation a rule may derive.
+        let reads: Option<Vec<_>> = self
+            .steps
+            .iter()
+            .filter(|step| !matches!(step, Plan::OptionalScan(..)))
+            .map(|step| match step {
+                Plan::Scan(_, query) => Some((query.resolved_selector(base).ok()?, None)),
+                Plan::Concept(_, query) => {
+                    let (_, field) = MergeInput::relation_field(query)?;
+                    let The::Relation(the) = field.the() else {
+                        return None;
+                    };
+                    let selector = Selector::new().the(the.into());
+                    Some((selector, Some(Reach::of(field.the()))))
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(reads) = reads else {
+            return true;
+        };
+        let Some((driven, _)) = reads.first().cloned() else {
+            return true;
+        };
+        let size = async |(selector, derived)| {
+            let derived = async {
+                match derived {
+                    Some(reach) => Provider::<DerivesRelation>::execute(env, reach).await,
+                    None => Ok(false),
+                }
+            };
+            let stored = Provider::<Estimate>::execute(env, selector);
+            match future::join(derived, stored).await {
+                (Ok(false), Ok(size)) => size,
+                _ => None,
+            }
+        };
+        let mut reads = reads.into_iter().map(size);
+        let Some(driving) = reads.next() else {
+            return true;
+        };
+        let rows = async {
+            match Provider::<Select>::execute(env, driven).await {
+                Ok(rows) => rows.take(PICKED_FOR + 1).count().await,
+                // The plan that is chosen meets the error again.
+                Err(_) => 0,
+            }
+        };
+        // Whichever says first that there are few.
+        let driving = async {
+            match future::select(pin!(driving), pin!(rows)).await {
+                future::Either::Left((driving, _)) => driving,
+                future::Either::Right((rows, _)) if rows <= PICKED_FOR => None,
+                future::Either::Right((_, driving)) => driving.await,
+            }
+            .filter(|driving| *driving > PICKED_FOR as u64)
+        };
+        let mut sizes = pin!(async {
+            match future::select(pin!(driving), pin!(join_all(reads))).await {
+                future::Either::Left((driving, others)) => Some((driving?, others.await)),
+                future::Either::Right((others, driving)) => Some((driving.await?, others)),
+            }
+        });
+        // Sizes that are waited for are of a tree that is not at hand.
+        let (sizes, balance) = match sizes.as_mut().now_or_never() {
+            Some(sizes) => (sizes, PICKED_BALANCE),
+            None => (sizes.await, MERGE_FETCHING_BALANCE),
+        };
+        let Some((driving, others)) = sizes else {
+            return true;
+        };
+        let widest = others.into_iter().flatten().max().unwrap_or(driving);
+        widest > driving.saturating_mul(balance as u64)
     }
 
     /// Whether what the loop would look up for the first rows of `narrow`,
@@ -1072,15 +1734,18 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         // Erased at the entry; see `ConceptQuery::evaluate`.
-        self.evaluate_maybe_merge_erased(Box::pin(selection), env, variable, descent)
+        self.evaluate_maybe_merge_erased(Box::pin(selection), env, variable, descent, None)
     }
 
+    /// [`evaluate_maybe_merge`](Self::evaluate_maybe_merge), where `chosen`
+    /// says whether to merge once that is known.
     fn evaluate_maybe_merge_erased<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         variable: String,
         descent: Descent<'a>,
+        chosen: Option<bool>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -1118,6 +1783,7 @@ impl Conjunction {
                         Some(MergeInput::Relation(query.clone(), header.narrowing.clone()))
                     }
                     Plan::OptionalScan(..) => None,
+                    step if is_computed(step) => None,
                     // merge_variable already proved every step merges.
                     _ => unreachable!("merge eligibility guarantees every step merges"),
                 })
@@ -1130,6 +1796,9 @@ impl Conjunction {
                     _ => None,
                 })
                 .collect();
+
+            // The steps that read nothing, run over what the inputs merge to.
+            let computed = self.computed();
 
             // What each scan will read given a row's bindings. Every row of
             // a selection shares one binding PATTERN, but the bound VALUES
@@ -1144,7 +1813,7 @@ impl Conjunction {
             let fingerprint = |row: &Match| -> Vec<Option<Selector<Constrained>>> {
                 scans.iter().map(|scan| scan.resolved_selector(row)).collect()
             };
-            let mut decided: Option<bool> = None;
+            let mut decided = chosen;
             // Joined on a number, no read is in order: each reads the numbers
             // it finds through its own type, and an index may keep those of one
             // type apart from those of another.
@@ -1182,16 +1851,56 @@ impl Conjunction {
                     || optional
                         .iter()
                         .any(|optional| optional.query().resolved_selector(&first).is_err());
+                let mut run = vec![first];
                 let balanced = match decided {
                     _ if dependent => false,
                     Some(balanced) => balanced,
                     None => {
-                        let balanced = self.scans_balanced_for(&first, env).await;
-                        decided = Some(balanced);
-                        balanced
+                        // The rows of the run that are here, and whether they
+                        // are all of it.
+                        let whole = loop {
+                            match selection.as_mut().peek().now_or_never() {
+                                Some(Some(Ok(next))) if fingerprint(next) == shape => {}
+                                Some(_) => break true,
+                                None => break false,
+                            }
+                            if let Some(Some(Ok(next))) = selection.next().now_or_never() {
+                                run.push(next);
+                            }
+                        };
+                        match Box::pin(self.decide(&run, whole, env, &descent)).await? {
+                            Choice::Reading(balanced, reading) => {
+                                let run = stream::iter(run.into_iter().map(Ok));
+                                let rows = self.clone().evaluate_maybe_merge_erased(
+                                    Box::pin(run.chain(selection)),
+                                    env,
+                                    variable,
+                                    descent,
+                                    Some(balanced),
+                                );
+                                for await row in reading_beside(rows, reading) {
+                                    yield row?;
+                                }
+                                return;
+                            }
+                            Choice::Looping(begun) => {
+                                // One that ended first left the choice open.
+                                if !begun.ended {
+                                    decided = Some(false);
+                                }
+                                for row in begun.found {
+                                    yield row?;
+                                }
+                                for await row in begun.rest {
+                                    yield row?;
+                                }
+                                continue;
+                            }
+                            Choice::Merge => *decided.insert(true),
+                            Choice::Loop => *decided.insert(false),
+                        }
                     }
                 };
-                let mut run = vec![first];
                 loop {
                     let same = match selection.as_mut().peek().await {
                         Some(Ok(next)) => fingerprint(next) == shape,
@@ -1212,12 +1921,15 @@ impl Conjunction {
                 // is a check of one entity's fact, which the fold makes. So is
                 // an Absent-claimed `deduced`. One the row holds as a value is
                 // half of the facts, and the merge compares it.
+                // A layer the premise names itself is no more than where the
+                // field is read, as every premise of a rule names one.
                 let free = run.iter().all(|row| {
                     optional.iter().all(|optional| {
                         let query = optional.query();
                         !row.contains(query.is())
                             && !row.contains(&Term::<Any>::from(query.cause()))
-                            && !row.contains(&Term::<Any>::from(query.layer()))
+                            && (query.layer().is_constant()
+                                || !row.contains(&Term::<Any>::from(query.layer())))
                             && query
                                 .deduced()
                                 .name()
@@ -1308,7 +2020,8 @@ impl Conjunction {
                                         scan.answers_unsorted(env, &variable, &base).await
                                     }
                                     MergeInput::Relation(query, narrowing) => {
-                                        Ok(MergeInput::relation_unsorted(query, narrowing.as_deref()))
+                                        Ok(MergeInput::relation_unsorted(query, narrowing.as_deref())
+                                            || MergeInput::picks_derived(query, env).await?)
                                     }
                                 });
                                 let optional = optional.iter().map(async |optional| {
@@ -1399,14 +2112,20 @@ impl Conjunction {
                             repeats,
                         ))
                     };
-                    for await row in merged {
-                        let row = row?;
-                        // Fold the joined bindings back onto the incoming row
-                        // so the caller's context (and provenance) is
-                        // preserved.
-                        if let Some(merged) = base.clone().combine(&row) {
-                            yield merged;
+                    // Fold the joined bindings back onto the incoming row
+                    // so the caller's context (and provenance) is
+                    // preserved.
+                    let merged: Pin<Box<dyn Selection + 'a>> = Box::pin(
+                        merged.try_filter_map(move |row| ready(Ok(base.clone().combine(&row)))),
+                    );
+                    let rows = match &computed {
+                        Some(computed) => {
+                            computed.clone().fold_within(merged, env, descent.clone())
                         }
+                        None => merged,
+                    };
+                    for await row in rows {
+                        yield row?;
                     }
                 }
             }
@@ -1421,6 +2140,91 @@ fn reads_numbers(query: &DynamicAttributeQuery, variable: &str) -> bool {
             let read = kind.primitive_part();
             read.intersect(Primitive::NUMBERS).is_some()
         })
+}
+
+/// The scan a loop would drive from, which a merge is weighed against.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Driver {
+    /// The first of the plan.
+    First,
+    /// The one that finds fewest, which another plan may begin with.
+    Narrowest,
+}
+
+/// How a conjunction is read for a run of rows ([`Conjunction::decide`]).
+enum Choice<'a> {
+    /// By a merge of its reads.
+    Merge,
+    /// Each read looked up for the rows of the one before it.
+    Loop,
+    /// By a loop, which is begun over the whole run.
+    Looping(Begun<'a>),
+    /// By a merge, or else by a loop, beside a read that is under way and
+    /// brings blocks the plan reads.
+    Reading(bool, Pin<Box<dyn Selection + 'a>>),
+}
+
+/// A read that is begun, and what it found until now.
+struct Begun<'a> {
+    /// The rows found, an error last.
+    found: Vec<Result<Match, EvaluationError>>,
+    /// Those that follow.
+    rest: Pin<Box<dyn Selection + 'a>>,
+    /// Whether there is no more to read.
+    ended: bool,
+}
+
+impl Begun<'_> {
+    /// Reads on to the end, an error or [`READ_ON`] rows.
+    async fn read_on(&mut self) {
+        while !self.ended && self.found.len() < READ_ON {
+            let row = self.rest.next().await;
+            self.ended = !matches!(row, Some(Ok(_)));
+            self.found.extend(row);
+        }
+    }
+}
+
+/// How many rows are read on for while a plan is chosen: enough to be through
+/// the leaf a scan begins on, and so to ask for the next ones.
+const READ_ON: usize = 1024;
+
+/// Reads `rows` for the blocks they lie on, up to an error after the first of
+/// them, and says how many there were. An error in place of the first is the
+/// answer.
+async fn read_on<'a>(rows: &mut Pin<Box<dyn Selection + 'a>>) -> Result<usize, EvaluationError> {
+    let mut found = 0;
+    while let Some(row) = rows.next().await {
+        match row {
+            Err(error) if found == 0 => return Err(error),
+            // The plan that is chosen meets it if it reads that far.
+            Err(_) => return Ok(READ_ON),
+            Ok(_) => found += 1,
+        }
+    }
+    Ok(found)
+}
+
+/// `rows`, with `reading` read on for the blocks its rows lie on whenever
+/// `rows` waits.
+fn reading_beside<'a>(
+    mut rows: Pin<Box<dyn Selection + 'a>>,
+    reading: Pin<Box<dyn Selection + 'a>>,
+) -> Pin<Box<dyn Selection + 'a>> {
+    let mut reading = Some(reading);
+    Box::pin(stream::poll_fn(move |context| {
+        let row = rows.poll_next_unpin(context);
+        if row.is_pending() {
+            while let Some(begun) = &mut reading {
+                match begun.poll_next_unpin(context) {
+                    Poll::Ready(Some(Ok(_))) => {}
+                    Poll::Ready(_) => reading = None,
+                    Poll::Pending => break,
+                }
+            }
+        }
+        row
+    }))
 }
 
 /// What `question` answers, and `inputs`, which have read on towards their
@@ -1540,13 +2344,36 @@ enum MergeInput {
 }
 
 impl MergeInput {
+    /// The field of the one attribute that `query` reads, one that picks a
+    /// claim of each entity among them.
+    fn relation_field(query: &ConceptQuery) -> Option<(&str, &ConceptFieldDescriptor)> {
+        let concept = &query.predicate;
+        let mut fields = concept.with().iter();
+        concept
+            .attribute_field()
+            .or_else(|| concept.picked_relation().and_then(|_| fields.next()))
+    }
+
+    /// Whether a rule derives the relation that `query` picks claims of. Such
+    /// a read answers in the order the relation's candidates are gathered in.
+    async fn picks_derived<Env>(query: &ConceptQuery, env: &Env) -> Result<bool, EvaluationError>
+    where
+        Env: Provider<DerivesRelation> + ConditionalSync,
+    {
+        let picked = query.predicate.picked_relation();
+        let Some((_, field)) = picked.and_then(ConceptDescriptor::attribute_field) else {
+            return Ok(false);
+        };
+        Provider::<DerivesRelation>::execute(env, Reach::of(field.the())).await
+    }
+
     /// The variable an attribute concept read is sorted on: its entity
     /// term's name, when the read is over an attribute concept with a
     /// named entity variable. A set-widened read is not an input: it
     /// yields a row for an entity nothing matched, so it extends the
     /// other inputs' rows rather than intersecting with them.
     fn relation_variable(query: &ConceptQuery) -> Option<String> {
-        query.predicate.attribute_field()?;
+        Self::relation_field(query)?;
         if query.widens() {
             return None;
         }
@@ -1563,7 +2390,7 @@ impl MergeInput {
     /// leads its index: the entry, for a read of a keyed collection at more
     /// than one key, or the value, where a kind bounds it.
     fn relation_unsorted(query: &ConceptQuery, narrowing: Option<&ConceptNarrowing>) -> bool {
-        let Some((name, field)) = query.predicate.attribute_field() else {
+        let Some((name, field)) = Self::relation_field(query) else {
             return true;
         };
         let bounds = |kind: Option<&Kind>| kind.is_some_and(|kind| kind.refinement().is_some());
@@ -1587,7 +2414,7 @@ impl MergeInput {
     /// ([`ConceptQuery::reads_one_entry`]): it reads what a read of the
     /// relation of that entry's name does, and merges as that one does.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
-        let Some((name, _)) = query.predicate.attribute_field() else {
+        let Some((name, _)) = Self::relation_field(query) else {
             return false;
         };
         let pins = |operand: &str| {
@@ -1642,8 +2469,8 @@ mod tests {
     use crate::types::Any;
     use crate::{
         AttributeDescriptor, Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor,
-        ConceptQuery, Environment, EvaluationError, Formula, Negation, Parameters, Premise,
-        Proposition, Term, Type, Value,
+        ConceptQuery, DeductiveRule, Environment, EvaluationError, Formula, Negation, Parameters,
+        Premise, Proposition, Term, Type, Value,
     };
     use dialog_corpus::Entity;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
@@ -1715,7 +2542,7 @@ mod tests {
         // comparably sized, so the estimates are balanced and the merge is
         // taken.
         assert!(
-            plan.scans_balanced_for(&Match::new(), &env).await,
+            plan.scans_balanced_for(&Match::new(), &env).await?,
             "with no value pinned the ranges are comparable and should merge"
         );
 
@@ -1730,7 +2557,7 @@ mod tests {
             Value::String("name-7".to_string()),
         )?;
         assert!(
-            !plan.scans_balanced_for(&pinned, &env).await,
+            !plan.scans_balanced_for(&pinned, &env).await?,
             "with the name value pinned the name scan is selective and should fold"
         );
 
@@ -1771,6 +2598,9 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
 
+        // The planner is told what the rows bind, so the loop drives from it.
+        let mut bound = Environment::new();
+        bound.add("pinned");
         let role = Value::String("role-1".to_string());
         let rank = Value::UnsignedInt(1);
         let cold = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
@@ -1796,16 +2626,16 @@ mod tests {
                 scan(the!("thing/name"), "name", "c1"),
                 scan(pinned_by.clone(), "pinned", "c2"),
             ])
-            .plan(&Environment::new())?;
+            .plan(&bound)?;
             let mut pinned = Match::new();
             pinned.bind(&Term::<Any>::var("pinned"), value.clone())?;
             assert_eq!(
-                plan.scans_balanced_for(&pinned, &env).await,
+                plan.scans_balanced_for(&pinned, &env).await?,
                 held,
                 "at hand: {cardinality:?} {pinned_by} {value:?}"
             );
             assert_eq!(
-                plan.scans_balanced_for(&pinned, &cold).await,
+                plan.scans_balanced_for(&pinned, &cold).await?,
                 merges,
                 "to fetch: {cardinality:?} {pinned_by} {value:?}"
             );
@@ -2120,13 +2950,13 @@ mod tests {
         assert_eq!(plan.merge_variable().as_deref(), Some("this"));
 
         assert!(
-            plan.scans_balanced_for(&Match::new(), &env).await,
+            plan.scans_balanced_for(&Match::new(), &env).await?,
             "nothing pinned: the reads merge on the entity"
         );
         let mut pinned = Match::new();
         pinned.bind(&Term::<Any>::var("title"), Value::String("Milk".into()))?;
         assert!(
-            !plan.scans_balanced_for(&pinned, &env).await,
+            !plan.scans_balanced_for(&pinned, &env).await?,
             "the title pinned: the fold drives from it"
         );
         Ok(())
@@ -2191,8 +3021,8 @@ mod tests {
         };
         // A broad value merges, a unique one folds: the runs below are
         // decided differently.
-        assert!(plan.scans_balanced_for(&pinned("even")?, &env).await);
-        assert!(!plan.scans_balanced_for(&pinned("solo-7")?, &env).await);
+        assert!(plan.scans_balanced_for(&pinned("even")?, &env).await?);
+        assert!(!plan.scans_balanced_for(&pinned("solo-7")?, &env).await?);
 
         let rows = vec![
             pinned("even")?,
@@ -2906,6 +3736,174 @@ mod tests {
         fold: Result<Vec<Match>, EvaluationError>,
     }
 
+    fn variable(name: &str) -> serde_json::Value {
+        serde_json::json!({ "?": { "name": name } })
+    }
+
+    /// The read `(?this the ?is)`.
+    fn read_of(the: &str, is: &str) -> serde_json::Value {
+        serde_json::json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": variable(is) }
+        })
+    }
+
+    /// A formula or a constraint of `terms`.
+    fn computed_of(name: &str, terms: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "assert": name, "where": terms })
+    }
+
+    /// The rule that concludes `r` of `when` and not of `unless`.
+    fn concluding_r(
+        when: Vec<serde_json::Value>,
+        unless: Vec<serde_json::Value>,
+    ) -> anyhow::Result<DeductiveRule> {
+        let mut rule = serde_json::json!({
+            "deduce": { "with": { "r": { "the": "cell/seen" } } },
+            "when": when
+        });
+        if !unless.is_empty() {
+            rule["unless"] = unless.into();
+        }
+        Ok(serde_json::from_value(rule)?)
+    }
+
+    /// Two numbers of a cell, of which either may lack, a zero among them.
+    async fn cells() -> anyhow::Result<(TestPeer, Branch)> {
+        fixture(|mut tx| {
+            for at in 0..FILLER as u128 {
+                let of: Entity = format!("id:cell-{at:04}").parse().expect("an entity");
+                if at % 7 != 0 {
+                    tx = tx.assert(the!("cell/one").of(of.clone()).is(at % 13));
+                }
+                if at % 5 != 0 {
+                    tx = tx.assert(the!("cell/two").of(of).is(at % 11));
+                }
+            }
+            tx
+        })
+        .await
+    }
+
+    /// What is computed of the numbers two reads give is computed of the
+    /// rows they merge to, and answers what the fold does: a formula, a chain
+    /// of them, a comparison, a coalesce, and each under `unless`, asked for
+    /// every number or for one.
+    #[dialog_common::test]
+    async fn it_merges_reads_beside_what_is_computed_of_them() -> anyhow::Result<()> {
+        let (operator, branch) = cells().await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let v = variable;
+        let reads = || vec![read_of("cell/one", "a"), read_of("cell/two", "b")];
+        let sum = |of: &str, with: serde_json::Value, is: &str| {
+            computed_of(
+                "math/sum",
+                serde_json::json!({ "of": v(of), "with": with, "is": v(is) }),
+            )
+        };
+        let quotient = computed_of(
+            "math/quotient",
+            serde_json::json!({ "of": v("a"), "by": v("b"), "is": v("r") }),
+        );
+        let compared =
+            |name: &str| computed_of(name, serde_json::json!({ "of": v("a"), "with": v("b") }));
+        let coalesce = computed_of(
+            "coalesce",
+            serde_json::json!({ "source": v("a"), "fallback": v("b"), "is": v("r") }),
+        );
+        let ten = computed_of(
+            "math/sum",
+            serde_json::json!({ "of": v("a"), "with": v("b"), "is": 10 }),
+        );
+        let same =
+            |name: &str| computed_of("==", serde_json::json!({ "this": v("r"), "is": v(name) }));
+        for (computed, unless) in [
+            (vec![sum("a", v("b"), "r")], vec![]),
+            (vec![sum("a", v("b"), "c"), sum("c", v("a"), "r")], vec![]),
+            (vec![sum("a", 1.into(), "r")], vec![]),
+            (vec![quotient], vec![]),
+            (vec![compared("<="), same("a")], vec![]),
+            (vec![same("b")], vec![compared("<=")]),
+            (vec![same("b")], vec![ten.clone()]),
+            (vec![ten, same("a")], vec![]),
+            (vec![coalesce], vec![]),
+        ] {
+            let when: Vec<_> = reads().into_iter().chain(computed).collect();
+            let rule = concluding_r(when.clone(), unless.clone())?;
+            for asked in [None, Some(3u128), Some(400)] {
+                let mut row = Match::new();
+                let mut scope = Environment::new();
+                if let Some(asked) = asked {
+                    row.bind(&Term::var("r"), Value::UnsignedInt(asked))?;
+                    scope.add("r");
+                }
+                let plan = rule.plan(&scope);
+                let told = |rows: &[Match]| {
+                    let mut told = shown(rows, &["this", "a", "b", "r"]);
+                    told.sort();
+                    told
+                };
+                if asked.is_none() {
+                    assert_eq!(
+                        plan.merge_variable().as_deref(),
+                        Some("this"),
+                        "{when:?} {unless:?}"
+                    );
+                    assert!(plan.scans_balanced_for(&row, &env).await?, "{when:?}");
+                }
+                let merge: Vec<Match> = plan
+                    .clone()
+                    .evaluate(row.clone().seed(), &env)
+                    .try_collect()
+                    .await?;
+                let fold: Vec<Match> = plan.into_fold(row.seed(), &env).try_collect().await?;
+                assert_eq!(told(&merge), told(&fold), "{when:?} {unless:?} {asked:?}");
+                assert_eq!(
+                    merge.is_empty(),
+                    asked == Some(400),
+                    "{when:?} {unless:?} {asked:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads are not merged where one looks up what a formula makes, nor
+    /// where a condition on what one gives says which rows the other is
+    /// looked up for.
+    #[dialog_common::test]
+    fn it_folds_a_read_that_needs_what_is_computed_before_it() -> anyhow::Result<()> {
+        let v = variable;
+        let made = computed_of(
+            "math/sum",
+            serde_json::json!({ "of": v("a"), "with": 1, "is": v("r") }),
+        );
+        let asked = computed_of(
+            "math/sum",
+            serde_json::json!({ "of": v("a"), "with": 1, "is": 5 }),
+        );
+        for computed in [made, asked] {
+            let rule = concluding_r(
+                vec![
+                    read_of("cell/one", "a"),
+                    computed.clone(),
+                    read_of("cell/two", "r"),
+                ],
+                vec![],
+            )?;
+            let mut plan = rule.plan(&Environment::new());
+            let at = plan
+                .steps
+                .iter()
+                .position(super::is_computed)
+                .expect("a computed step");
+            let step = plan.steps.remove(at);
+            plan.steps.insert(1, step);
+            assert_eq!(plan.merge_variable(), None, "{computed}");
+        }
+        Ok(())
+    }
+
     /// Plan `premises`, check `optionals` optional steps survive planning
     /// and that `rows` take the left merge (merge eligible on `?e`,
     /// balanced, and the `free` check holds since `rows` bind none of the
@@ -2942,7 +3940,7 @@ mod tests {
         );
         for row in &rows {
             assert!(
-                plan.scans_balanced_for(row, env).await,
+                plan.scans_balanced_for(row, env).await?,
                 "expected the scans to be balanced so the left merge is taken"
             );
         }
