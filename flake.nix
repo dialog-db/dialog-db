@@ -186,6 +186,19 @@
           "--lib ${args}"
         ];
 
+        # The notation's `suite` is the next largest: one compiler that
+        # holds 9 GB for half an hour. Left to cargo it runs beside three
+        # other test programs, and the runner stands at 15 of its 16 GB
+        # through those minutes; test jobs lost their runner then. So it is
+        # compiled in a step of its own after the library tests, and the
+        # archive is left the small test programs.
+        #
+        # `--test suite` over the whole workspace, not `--package
+        # dialog-notation`: the packages selected decide the features, so a
+        # step that selects one package compiles other builds of its
+        # dependencies. dialog-soak's program of the same name is small.
+        largestAlone = args: features: repositoryAlone args features ++ [ "--test suite ${args}" ];
+
         # The packages with cross-target tests: those that declare the
         # `web-integration-tests` feature, read from the manifests so a
         # crate that gains the feature is picked up. The cross-target
@@ -421,27 +434,27 @@
           tests-native-debug = buildTestArchive {
             name = "native-debug";
             args = testArguments.native-debug;
-            first = repositoryAlone "--workspace --features integration-tests" "dialog-repository/integration-tests";
+            first = largestAlone "--workspace --features integration-tests" "dialog-repository/integration-tests";
           };
 
           tests-native-release = buildTestArchive {
             name = "native-release";
             args = testArguments.native-release;
-            first = repositoryAlone "--workspace --release --features integration-tests" "dialog-repository/integration-tests";
+            first = largestAlone "--workspace --release --features integration-tests" "dialog-repository/integration-tests";
           };
 
           tests-web-debug = buildTestArchive {
             name = "web-debug";
             args = testArguments.web-debug;
             target = "wasm32-unknown-unknown";
-            first = repositoryAlone webWorkspace "dialog-remote-ucan/helpers";
+            first = largestAlone webWorkspace "dialog-remote-ucan/helpers";
           };
 
           tests-web-release = buildTestArchive {
             name = "web-release";
             args = testArguments.web-release;
             target = "wasm32-unknown-unknown";
-            first = repositoryAlone "${webWorkspace} --release" "dialog-remote-ucan/helpers";
+            first = largestAlone "${webWorkspace} --release" "dialog-remote-ucan/helpers";
           };
 
           tests-cross-integration = buildTestArchive {
