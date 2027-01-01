@@ -66,6 +66,7 @@ use std::task::Poll;
 use tokio::sync::OnceCell;
 
 use super::held_nowhere::{held_nowhere_attr, listed};
+use super::migrate::Ages;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{
@@ -1127,6 +1128,9 @@ pub(crate) struct QueryEnv<'a> {
     /// without, by its concepts, where it keeps them
     /// ([`keeping_judged`](Self::keeping_judged)).
     judged: Option<Judgements>,
+    /// The age some claims are read at in the place of their own
+    /// ([`dating`](Self::dating)): of a migration alone.
+    ages: Option<Arc<Ages>>,
     env: &'a Erased<'a>,
 }
 
@@ -1351,8 +1355,15 @@ impl<'a> QueryEnv<'a> {
             plans: None,
             verdict: None,
             judged: None,
+            ages: None,
             env,
         }
+    }
+
+    /// This environment reading each claim `ages` names at the age it says.
+    pub(crate) fn dating(mut self, ages: Arc<Ages>) -> Self {
+        self.ages = Some(ages);
+        self
     }
 
     /// This environment keeping the rule sets it assembles in `kept`,
@@ -1721,6 +1732,7 @@ impl<'a> QueryEnv<'a> {
             plans: None,
             verdict: None,
             judged: None,
+            ages: self.ages.clone(),
             env: self.env,
         }
     }
@@ -2222,6 +2234,7 @@ impl Clone for QueryEnv<'_> {
             ahead: self.ahead.clone(),
             memo: Memo::default(),
             judged: self.judged.clone(),
+            ages: self.ages.clone(),
             own: self.own.clone(),
             plans: self.plans.clone(),
             env: self.env,
@@ -2844,6 +2857,15 @@ impl<'a> QueryEnv<'a> {
                         .chain(changes)
                         .collect()
                 };
+            if let Some(ages) = &self.ages {
+                streams = streams
+                    .into_iter()
+                    .map(|rows| -> FactStream<'a> {
+                        let ages = Arc::clone(ages);
+                        Box::pin(rows.map_ok(move |row| ages.aged(row)))
+                    })
+                    .collect();
+            }
             // A read naming no relation (its relation unbound, a prefix
             // of one, a name or a range) answers no stored fact under a
             // relation of the notation's own, as a read naming one does
@@ -5083,6 +5105,7 @@ impl QueryEnv<'_> {
             verdict,
             own,
             plans,
+            ages,
             ..
         } = self.clone();
         QueryEnv {
@@ -5102,6 +5125,7 @@ impl QueryEnv<'_> {
             plans,
             verdict,
             judged: None,
+            ages,
             env: near,
         }
     }

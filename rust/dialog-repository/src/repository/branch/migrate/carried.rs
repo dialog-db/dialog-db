@@ -14,6 +14,10 @@
 //! - Where nobody did, and another value of the cell is later than they are,
 //!   that value is written again, so it is read, as it would be over them.
 //!
+//! A value that a migration wrote again, for a rule that reads a reference
+//! ([`overruled`](super::overruled)) or for an edit, counts for the one it was
+//! written over. The commit took that back as well, and its record says so.
+//!
 //! A reference a person wrote is no carried claim, whatever it names: the
 //! commit that wrote it withdrew no earlier name.
 //!
@@ -31,23 +35,28 @@ use std::sync::Arc;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::history::{Claim, Context, History as _, Origin, Record, Version};
+use dialog_corpus::history::{
+    Claim, Context, Edition, History as _, HistorySelector, Origin, Record, TreeHistory, Version,
+};
 use dialog_corpus::merge::history_scope;
-use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::tree::is_reserved;
+use dialog_corpus::tree::{META_NAME, WRITTEN_AGAIN};
 use dialog_corpus::{
     DialogCorpusError, Entity, Fact, FactView, Instruction, Relation, Selector, State, Value,
     history_key_version,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{Change, Prefetch};
-use futures_util::future::{try_join, try_join_all};
+use futures_util::future::{join, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
-use super::{MigrateEnv, holds_many};
+use super::holds_many;
+use super::overruled::{Age, Ages, ages_of};
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::branch::Branch;
 use crate::repository::branch::context::full_context;
+use crate::repository::branch::registry::RegistryEnv;
 use crate::repository::branch::upgrade::{concepts_of, moved_to};
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{RULE_FACTS, source_attr};
@@ -55,7 +64,7 @@ use crate::stack::durable::{standing, unreadable_content};
 use crate::{CommitError, Index, Revision};
 
 /// A relation of an entity.
-type Cell = (Relation, Entity);
+pub(super) type Cell = (Relation, Entity);
 
 /// What a cell holds: each value, and the versions of its claims.
 pub(super) type Held = Vec<(Value, Vec<Version>)>;
@@ -68,8 +77,8 @@ type Taken = Vec<(Version, Vec<Version>)>;
 pub(super) struct Settled {
     /// The carried references that go.
     pub(super) withdrawn: Vec<Fact>,
-    /// The values written again.
-    pub(super) again: Vec<Fact>,
+    /// The values written again, each with how new it is by what it stands for.
+    pub(super) again: Vec<(Fact, Option<Age>)>,
 }
 
 /// What was called one thing, and is called another now. One name may have
@@ -115,7 +124,7 @@ impl Names {
     }
 
     /// Whether a carried fact that says `now` may have said `was`.
-    fn says(&self, was: &Value, now: &Value) -> bool {
+    pub(super) fn says(&self, was: &Value, now: &Value) -> bool {
         match (was, now) {
             (Value::Entity(was), Value::Entity(now)) => self.value_now(was).any(|to| to == now),
             _ => false,
@@ -124,7 +133,7 @@ impl Names {
 
     /// The cells that a fact in `cell` may have been carried from: it, and the
     /// same relation of what its entity was called.
-    fn sources(&self, cell: &Cell) -> Vec<Cell> {
+    pub(super) fn sources(&self, cell: &Cell) -> Vec<Cell> {
         let of = self.was.get(&cell.1).into_iter().flatten();
         let of = of.map(|from| (cell.0.clone(), from.clone()));
         [cell.clone()].into_iter().chain(of).collect()
@@ -134,31 +143,34 @@ impl Names {
 /// Settle the facts that a migration carried, here or on another device, and
 /// the edits that met them in `view`: `arrived` is what came since the rules
 /// here last ran, at `mark`, `records` the history of that, and `names` what
-/// was called otherwise.
+/// was called otherwise. `ages` is how new each claim is that such a migration
+/// wrote. `own` is the writer this device is, where it merged
+/// what came, and `unsent` what whoever wrote that had not seen.
 ///
 /// Reads nothing but `arrived` where no carried fact came whose earlier form
 /// this device did not hold.
-pub(super) async fn settle<Env: MigrateEnv>(
+pub(super) async fn settle<Env: RegistryEnv>(
     view: &Snapshot,
-    mark: Option<&Revision>,
-    (arrived, records): (&[Instruction], &[(Version, Record)]),
+    (mark, own, unsent): (Option<&Revision>, Option<Origin>, Option<&[Unsent]>),
+    (arrived, records, (Carried { again, .. }, ages)): (&[Instruction], &[Came], (&Carried, &Ages)),
     names: &Names,
     env: &Env,
 ) -> Result<Settled, CommitError> {
     let Some(mark) = mark else {
         return Ok(Settled::default());
     };
-    // A device that had migrated may hold the reference, and the edit came.
-    let moved = has_moved(mark);
+    let taking = takes(mark, records, &made_here(own, unsent));
     let edits = async {
-        if !moved {
+        if taking.is_empty() {
             return Ok(BTreeMap::new());
         }
-        Box::pin(covered(view, records, names, env)).await
+        let covered = covered(view, &taking, (names, again.keys()), env);
+        Box::pin(covered).await
     };
     let came: BTreeSet<Cell> = came(arrived, names);
     let covered = edits.await?;
-    let cells: BTreeSet<Cell> = came.iter().chain(covered.keys()).cloned().collect();
+    let cells = came.iter().chain(covered.keys()).chain(again.keys());
+    let cells: BTreeSet<Cell> = cells.cloned().collect();
     if cells.is_empty() {
         return Ok(Settled::default());
     }
@@ -190,14 +202,17 @@ pub(super) async fn settle<Env: MigrateEnv>(
             let earlier = |source: &Cell, is: &Value| {
                 names.says(is, value) || (*source != cell && is == value)
             };
-            let from = carried_from(view, &sources, earlier, versions, env).await?;
+            let from = match written_over(again.get(&cell), value, versions) {
+                Some(from) => Some(from),
+                None => carried_from(view, &sources, earlier, versions, env).await?,
+            };
             if let Some(from) = &from
                 && (gone(&seen, &was, from, versions) || taken(covered.get(&cell), from, versions))
             {
                 settled.withdrawn.push(fact(value));
                 continue;
             }
-            let since = standing(from.as_deref().unwrap_or(versions));
+            let since = ages.of(&fact(value), &ages_of(from.as_ref().unwrap_or(versions)));
             stay.push((value, standing(versions), since));
         }
         // The one to be read, where another is for having been carried alone.
@@ -207,7 +222,7 @@ pub(super) async fn settle<Env: MigrateEnv>(
             && latest.2 > read.2
             && !holds_many(view, &cell.0, env).await?
         {
-            settled.again.push(fact(latest.0));
+            settled.again.push((fact(latest.0), latest.2));
         }
         Ok::<_, CommitError>(settled)
     });
@@ -255,13 +270,199 @@ fn came(arrived: &[Instruction], names: &Names) -> BTreeSet<Cell> {
         .collect()
 }
 
+/// A history record that came: the commit it is of, what it says, and whether
+/// that commit took the value back and wrote it again.
+#[derive(Clone)]
+pub(crate) struct Came {
+    pub(super) version: Version,
+    pub(super) record: Record,
+    again: bool,
+}
+
+/// What the migrations of other devices wrote, by the history that came.
+#[derive(Default)]
+pub(super) struct Carried {
+    /// Each fact they carried or wrote again.
+    pub(super) dated: Vec<Dated>,
+    /// Each value they wrote again, by its cell: the commit that did, and the
+    /// claims it was written over.
+    again: BTreeMap<Cell, Vec<Written>>,
+    /// Each reference that was there where a commit of theirs took another's
+    /// place with it, and that commit. Which of the claims it is from are a
+    /// migration's too, and older than they say, is for whoever asks to read.
+    pub(super) mixed: Vec<(Fact, Version)>,
+}
+
+/// A fact that a migration wrote, how new its claim is, and the age of what that
+/// stands for. The same fact at another age is a person's.
+#[derive(Clone)]
+pub(super) struct Dated {
+    pub(super) fact: Fact,
+    pub(super) at: Age,
+    pub(super) since: Age,
+    /// The claims it stands for.
+    pub(super) from: Vec<Version>,
+}
+
+/// A value, the commit that wrote it again, and the claims it had before.
+type Written = (Value, Version, Vec<Version>);
+
+/// Find in `records` what was carried by `names`, and what the commits that did
+/// wrote again. In the commits of `lines`, which are migrations', whatever took
+/// the place of another reference was carried from that.
+pub(super) fn carried_in(records: &[Came], names: &Names, lines: &BTreeSet<Origin>) -> Carried {
+    let mut commits: BTreeMap<Version, (BTreeMap<Cell, Vec<&Claim>>, Vec<_>)> = BTreeMap::new();
+    // A person may take a value back and write it in one commit as well. Theirs
+    // does not say that a migration did, and cannot.
+    let says = |came: &&Came| {
+        let written = matches!(came.record, Record::Assert(_));
+        written && came.record.claim().the.as_str() == WRITTEN_AGAIN
+    };
+    let ours: BTreeSet<Version> = records
+        .iter()
+        .filter(says)
+        .map(|came| came.version)
+        .collect();
+    for Came {
+        version,
+        record,
+        again,
+    } in records
+    {
+        let (withdrawn, written) = commits.entry(*version).or_default();
+        let claim = record.claim();
+        if is_reserved(claim.the.as_str()) {
+            continue;
+        }
+        match record {
+            Record::Retract(_) => {
+                let cell = (claim.the.clone(), claim.of.clone());
+                withdrawn.entry(cell).or_default().push(claim);
+            }
+            Record::Assert(_) => written.push((claim, *again, ours.contains(version))),
+        }
+    }
+    let mut carried = Carried::default();
+    for (version, (withdrawn, written)) in commits {
+        for (claim, again, says) in written {
+            let cell = (claim.the.clone(), claim.of.clone());
+            let fact = Fact {
+                the: claim.the.clone(),
+                of: claim.of.clone(),
+                is: claim.is.clone(),
+            };
+            let sources = names.sources(&cell);
+            let moves = lines.contains(&version.origin);
+            let refers = |was: &Value| {
+                let both = matches!((was, &claim.is), (Value::Entity(_), Value::Entity(_)));
+                both && *was != claim.is
+            };
+            let from = sources.iter().flat_map(|source| {
+                let claims = withdrawn.get(source).into_iter().flatten();
+                claims.filter(|was| {
+                    names.says(&was.is, &claim.is)
+                        || (*source != cell && was.is == claim.is)
+                        || (moves && *source == cell && refers(&was.is))
+                })
+            });
+            let from = from.flat_map(|was| was.cause.versions()).copied();
+            let mut from: BTreeSet<Version> = from.collect();
+            // One that was there as well is also what it was there. A person may
+            // have chosen it over the other.
+            if moves && again && !from.is_empty() {
+                from.extend(claim.cause.versions());
+                carried.mixed.push((fact.clone(), version));
+            }
+            let from: Vec<Version> = from.into_iter().collect();
+            let Some(at) = standing(from_ref(&version)) else {
+                continue;
+            };
+            if let Some(since) = standing(&from) {
+                carried.dated.push(Dated {
+                    fact,
+                    at,
+                    since,
+                    from,
+                });
+            } else if let Some(since) = standing(claim.cause.versions())
+                && again
+                && says
+            {
+                let held = carried.again.entry(cell).or_default();
+                let from = claim.cause.versions().to_vec();
+                held.push((fact.is.clone(), version, from.clone()));
+                carried.dated.push(Dated {
+                    fact,
+                    at,
+                    since,
+                    from,
+                });
+            }
+        }
+    }
+    // What a value was written over may be another migration's too. Each of those
+    // claims is as new as what it stands for, and the value as the newest.
+    carried.dated.sort_by_key(|dated| dated.at);
+    let mut ages = Ages::default();
+    for dated in &mut carried.dated {
+        if let Some(since) = ages.of(&dated.fact, &ages_of(&dated.from)) {
+            dated.since = since;
+        }
+        ages.stands(dated);
+    }
+    carried
+}
+
+/// The claims that `is` was written over, where each of its `versions` is of a
+/// commit that wrote it `again`.
+fn written_over(
+    again: Option<&Vec<Written>>,
+    is: &Value,
+    versions: &[Version],
+) -> Option<Vec<Version>> {
+    let mut over = Vec::new();
+    for version in versions {
+        let mut again = again?.iter();
+        let (.., from) = again.find(|(value, by, _)| by == version && value == is)?;
+        over.extend(from);
+    }
+    (!over.is_empty()).then_some(over)
+}
+
+/// The commits this device made that whoever wrote what came last had not seen,
+/// by `unsent`: `own` is the writer it is, where it merged that. None where that
+/// is not known.
+fn made_here(own: Option<Origin>, unsent: Option<&[Unsent]>) -> BTreeSet<Version> {
+    let unsent = unsent.into_iter().flatten().map(|(version, ..)| *version);
+    unsent.filter(|by| own == Some(by.origin)).collect()
+}
+
+/// Those of `records`, the history since `mark`, that may take out what a
+/// migration carried and `mark` does not tell of. `made` are the commits this
+/// device had not sent.
+///
+/// On a device that had migrated by then it is any: it may hold the reference,
+/// and the edit came. Another one knows by what it held at the mark, but for
+/// what it took out itself after that: the rules did not run up to a save where
+/// the process ended right after it (#2794).
+fn takes<'a>(mark: &Revision, records: &'a [Came], made: &BTreeSet<Version>) -> Vec<&'a Came> {
+    let moved = has_moved(mark);
+    let taking = records.iter().filter(|came| {
+        let claim = came.record.claim();
+        let itself = made.contains(&came.version) && !claim.cause.versions().is_empty();
+        moved || itself && (claim.the == source_attr() || !is_reserved(claim.the.as_str()))
+    });
+    taking.collect()
+}
+
 /// The claims that what came, whose history is `records`, took out of each cell
 /// that holds what may be carried, by `names`, or of what that may be carried
-/// from, by the revision that took them.
-async fn covered<Env: MigrateEnv>(
+/// from, and of the cells `again` that a migration wrote a value of again, by
+/// the revision that took them.
+async fn covered<Env: RegistryEnv>(
     view: &Snapshot,
-    records: &[(Version, Record)],
-    names: &Names,
+    records: &[&Came],
+    (names, again): (&Names, impl Iterator<Item = &Cell>),
     env: &Env,
 ) -> Result<BTreeMap<Cell, Taken>, CommitError> {
     let named = names.targets().into_iter();
@@ -275,7 +476,10 @@ async fn covered<Env: MigrateEnv>(
     }));
     let facts = facts.await?;
     let mut takes: BTreeMap<Cell, Taken> = BTreeMap::new();
-    for (version, record) in records {
+    for Came {
+        version, record, ..
+    } in records
+    {
         let claim = record.claim();
         let cell = (claim.the.clone(), claim.of.clone());
         let taken = claim.cause.versions().to_vec();
@@ -286,7 +490,7 @@ async fn covered<Env: MigrateEnv>(
         .flatten()
         .filter(|fact| !is_reserved(fact.the.as_str()))
         .map(|fact| (fact.the, fact.of));
-    let cells: BTreeSet<Cell> = cells.collect();
+    let cells: BTreeSet<Cell> = cells.chain(again.cloned()).collect();
     let covered = cells.into_iter().filter_map(|cell| {
         let sources = names.sources(&cell);
         let taken = sources.iter().filter_map(|cell| takes.get(cell)).flatten();
@@ -302,7 +506,7 @@ pub(in crate::repository::branch) async fn came_since(
     mark: &Revision,
     now: &Revision,
     store: &dyn TreeEnv,
-) -> Result<Vec<(Version, Record)>, CommitError> {
+) -> Result<Vec<Came>, CommitError> {
     if mark.tree == now.tree {
         return Ok(Vec::new());
     }
@@ -331,16 +535,89 @@ pub(in crate::repository::branch) async fn came_since(
             Err(error) if unreadable_content(&error) => return Ok(None),
             read => read?,
         };
+        let again = datum.is_written_again();
         let record = Record::try_from_key_datum_with_value(&key, datum, spilled);
         let read = history_key_version(&key).ok().zip(record.ok());
-        Ok::<_, CommitError>(read)
+        Ok::<_, CommitError>(read.map(|(version, record)| Came {
+            version,
+            record,
+            again,
+        }))
     });
     let records = try_join_all(records).await?;
     Ok(records.into_iter().flatten().collect())
 }
 
+/// A write that whoever wrote what came last had not seen: the commit, and the
+/// cell it wrote.
+pub(crate) type Unsent = (Version, Relation, Entity);
+
+/// What `tip`, the head of `branch`, holds that whoever wrote what came last had
+/// not seen: nothing where this device took their head as it came, and what it
+/// had not sent where it `merged` that into its own.
+///
+/// `None` where what they had seen is not remembered from the merge, which only
+/// costs a migration more to ask.
+pub(in crate::repository::branch) async fn unsent(
+    branch: &Branch,
+    tip: &Revision,
+    merged: Option<Origin>,
+    store: &dyn TreeEnv,
+) -> Result<Option<Vec<Unsent>>, CommitError> {
+    let Some(own) = merged else {
+        return Ok(Some(Vec::new()));
+    };
+    let subject = branch.subject();
+    let root = tip.tree.hash();
+    let history = TreeHistory::from_root(subject, root, store).with_record_cache(branch.records());
+    let contexts = branch.contexts();
+    let Some(record) = history.revision_record(&tip.version()).await? else {
+        return Ok(None);
+    };
+    let (ours, theirs): (Vec<Version>, Vec<Version>) = record
+        .parents
+        .iter()
+        .partition(|parent| parent.origin == own);
+    let ([_], [theirs]) = (&ours[..], &theirs[..]) else {
+        return Ok(None);
+    };
+    let head = tip.version();
+    let known = join(contexts.cached(&head), contexts.cached(theirs));
+    let (Some(all), Some(theirs)) = known.await else {
+        return Ok(None);
+    };
+    match written_beyond(&history, &all, &theirs).await {
+        Ok(writes) => Ok(Some(writes)),
+        Err(error) if unreadable_content(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// What the commits that `all` has seen and `theirs` has not wrote, by `history`.
+pub(super) async fn written_beyond(
+    history: &TreeHistory<&dyn TreeEnv>,
+    all: &Context,
+    theirs: &Context,
+) -> Result<Vec<Unsent>, DialogCorpusError> {
+    let spans = all.iter().filter_map(|(origin, held)| {
+        let seen = theirs.get(origin).map(|seen| seen.edition);
+        let first = seen.map_or(Edition::new(0), |seen| seen.successor());
+        let first = Version::new(*origin, first);
+        (first.edition <= held.edition).then(|| (first, Version::new(*origin, held.edition)))
+    });
+    let writes = spans.map(async |(first, last)| {
+        let records = history.select(HistorySelector::Between(first, last));
+        let writes = records.map_ok(|(version, record)| {
+            let claim = record.claim();
+            (version, claim.the.clone(), claim.of.clone())
+        });
+        writes.try_collect::<Vec<Unsent>>().await
+    });
+    Ok(try_join_all(writes).await?.into_iter().flatten().collect())
+}
+
 /// What the head `mark`, which `before` reads, had seen.
-async fn seen<Env: MigrateEnv>(
+async fn seen<Env: RegistryEnv>(
     view: &Snapshot,
     before: &Snapshot,
     mark: &Revision,
@@ -354,7 +631,7 @@ async fn seen<Env: MigrateEnv>(
 }
 
 /// What `view` holds in `cell`.
-pub(super) async fn held<Env: MigrateEnv>(
+pub(super) async fn held<Env: RegistryEnv>(
     view: &Snapshot,
     (the, of): &Cell,
     env: &Env,
@@ -372,7 +649,7 @@ pub(super) async fn held<Env: MigrateEnv>(
 /// The claims that one written at `versions` was carried from: those of a value
 /// that is `earlier` in one of the cells `was`, which the same commits withdrew.
 /// `None` where a person wrote any of it.
-async fn carried_from<Env: MigrateEnv>(
+pub(super) async fn carried_from<Env: RegistryEnv>(
     view: &Snapshot,
     was: &[Cell],
     earlier: impl Fn(&Cell, &Value) -> bool,
@@ -442,12 +719,14 @@ pub(in crate::repository::branch) struct Strays {
 /// Find what is said of rules that a migration moved, here or on another
 /// device, and was written or taken back where that one did not know of it.
 /// `arrived` is what came since the rules here last ran, at `mark`, `records`
-/// the history of that, and `merged` the writer this device is, where it merged that with what it had written.
-pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
+/// the history of that, and `merged` the writer this device is, where it merged
+/// that with what it had written. `unsent` is what whoever wrote that had not
+/// seen.
+pub(in crate::repository::branch) async fn strays<Env: RegistryEnv>(
     view: &Snapshot,
     mark: Option<&Revision>,
-    (arrived, records): (&[Instruction], &[(Version, Record)]),
-    merged: Option<Origin>,
+    (arrived, records): (&[Instruction], &[Came]),
+    (merged, unsent): (Option<Origin>, Option<&[Unsent]>),
     env: &Env,
 ) -> Result<Strays, CommitError> {
     let Some(mark) = mark else {
@@ -467,16 +746,18 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
         .map(|fact| fact.of.clone())
         .filter(|rule| !moved.iter().any(|moved| moved.to == *rule))
         .collect();
-    let mut covers: &[(Version, Record)] = &[];
+    let covers = &takes(mark, records, &made_here(merged, unsent))[..];
     if has_moved(mark) {
         moved.extend(moved_here(view, env).await?);
-        covers = records;
     } else if let Some(own) = merged {
         moved.extend(moved_with(&came, records, own));
     }
     // The bodies that what came took out, by the rule that was made of each.
     let mut bodies_taken: BTreeMap<Entity, Taken> = BTreeMap::new();
-    for (version, record) in covers {
+    for Came {
+        version, record, ..
+    } in covers
+    {
         let Record::Retract(claim) = record else {
             continue;
         };
@@ -582,7 +863,10 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
     }
 
     let mut covered: BTreeMap<Cell, Taken> = BTreeMap::new();
-    for (version, record) in covers {
+    for Came {
+        version, record, ..
+    } in covers
+    {
         let claim = record.claim();
         if rules.contains_key(&claim.of) && !claim.the.as_str().starts_with(RULE_FACTS) {
             let cell = (claim.the.clone(), claim.of.clone());
@@ -656,7 +940,7 @@ pub(in crate::repository::branch) async fn strays<Env: MigrateEnv>(
 }
 
 /// A value to tell it from others by.
-fn value(is: &Value) -> (u8, Vec<u8>) {
+pub(super) fn value(is: &Value) -> (u8, Vec<u8>) {
     (is.data_type().into(), is.to_bytes())
 }
 
@@ -722,7 +1006,7 @@ struct Known<'a> {
 /// removed where that one did not know of it: a side had seen those bodies, and
 /// held neither them nor the rule. `new` is whether the rule came, and `taken`
 /// what came took of those bodies.
-async fn returned<Env: MigrateEnv>(
+async fn returned<Env: RegistryEnv>(
     Known { view, before, mark }: Known<'_>,
     (rule, earlier): (&Entity, &BTreeSet<Entity>),
     (new, taken): (bool, Option<&Taken>),
@@ -761,20 +1045,28 @@ async fn returned<Env: MigrateEnv>(
 /// The rules that other writers than `own` moved to one of `came`, by the
 /// history of what came: a commit that stored such a rule withdrew the body it
 /// was made from.
-fn moved_with(came: &BTreeSet<Entity>, records: &[(Version, Record)], own: Origin) -> Vec<Moved> {
-    let stored = records.iter().filter_map(|(version, record)| {
-        let stores = !matches!(record, Record::Retract(_));
-        let claim = record.claim();
-        let ours = claim.the == source_attr() && came.contains(&claim.of);
-        (stores && ours && version.origin != own).then_some(*version)
-    });
+fn moved_with(came: &BTreeSet<Entity>, records: &[Came], own: Origin) -> Vec<Moved> {
+    let stored = records.iter().filter_map(
+        |Came {
+             version, record, ..
+         }| {
+            let stores = !matches!(record, Record::Retract(_));
+            let claim = record.claim();
+            let ours = claim.the == source_attr() && came.contains(&claim.of);
+            (stores && ours && version.origin != own).then_some(*version)
+        },
+    );
     let by: BTreeSet<Version> = stored.collect();
-    let moved = records.iter().filter_map(|(version, record)| {
-        let Record::Retract(claim) = record else {
-            return None;
-        };
-        by.contains(version).then(|| withdrawn(claim)).flatten()
-    });
+    let moved = records.iter().filter_map(
+        |Came {
+             version, record, ..
+         }| {
+            let Record::Retract(claim) = record else {
+                return None;
+            };
+            by.contains(version).then(|| withdrawn(claim)).flatten()
+        },
+    );
     moved.collect()
 }
 
@@ -786,7 +1078,7 @@ fn withdrawn(claim: &Claim) -> Option<Moved> {
 
 /// The rules that the commits which stored those of `view` moved: such a commit
 /// withdrew the body a rule was made from.
-async fn moved_here<Env: MigrateEnv>(
+async fn moved_here<Env: RegistryEnv>(
     view: &Snapshot,
     env: &Env,
 ) -> Result<Vec<Moved>, CommitError> {

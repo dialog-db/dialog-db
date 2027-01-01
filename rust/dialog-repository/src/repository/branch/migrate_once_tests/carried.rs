@@ -18,13 +18,13 @@ use futures_util::stream;
 use super::*;
 use crate::repository::branch::upgrade::{Decoded, moved};
 
-const VIEW: (&str, &str) = ("view/over", "id:view");
+pub(super) const VIEW: (&str, &str) = ("view/over", "id:view");
 const NAME: &str = "dialog.meta/name";
 const ABOUT: &str = "app.about/rule";
 
 /// How the device with the edit meets the one that migrates.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     /// It pulls what that one migrated.
     Pulls,
     /// What it wrote is pulled by that one, which had migrated.
@@ -33,7 +33,7 @@ enum Way {
 
 /// Every way, each where the two stand level and where the one that migrates
 /// wrote more.
-const MEETINGS: [(Way, usize); 4] = [
+pub(super) const MEETINGS: [(Way, usize); 4] = [
     (Way::Pulls, 0),
     (Way::Pulls, 3),
     (Way::IsPulled, 0),
@@ -43,7 +43,7 @@ const MEETINGS: [(Way, usize); 4] = [
 /// Says that `branch` is on 0.5.0 and its rules ran over all it holds. What a
 /// test lands there is minted by this release, so the mark is given the format
 /// 0.5.0 gives one, that of `wrote`.
-async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
+pub(super) async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
     let cell = branch.induction_cell();
     cell.resolve().perform(&store.session).await?;
     let head = branch.revision().expect("a head");
@@ -55,20 +55,20 @@ async fn ran(store: &Store, branch: &Branch, wrote: &Revision) -> Result<()> {
 
 /// Two devices on 0.5.0 that are level: `a` migrates, and a person writes on
 /// `b`.
-struct Two {
-    store: Store,
-    a: Branch,
-    b: Branch,
+pub(super) struct Two {
+    pub(super) store: Store,
+    pub(super) a: Branch,
+    pub(super) b: Branch,
     /// What the view names, as 0.5.0 calls it.
-    was: Value,
+    pub(super) was: Value,
     /// The entity 0.5.0 stored a rule under.
     rule: String,
     /// A head 0.5.0 wrote.
-    wrote: Revision,
+    pub(super) wrote: Revision,
 }
 
 impl Two {
-    async fn open(more: usize) -> Result<Self> {
+    pub(super) async fn open(more: usize) -> Result<Self> {
         let store = Store::open(DEVICES).await?;
         let (a, b) = (store.branch("main").await?, store.branch("joined").await?);
         let rule = store.stored(&a).await?[0].to_string();
@@ -99,19 +99,41 @@ impl Two {
     }
 
     /// Writes `is` on `branch` as a person does on 0.5.0.
-    async fn says(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
+    pub(super) async fn says(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
         let said = [(the, of, is, Cardinality::One)];
         self.store.land(branch, &said).await?;
         ran(&self.store, branch, &self.wrote).await
     }
 
     /// Takes `is` back on `branch` as a person does on 0.5.0.
-    async fn takes(&self, branch: &Branch, the: &str, of: &str, is: Value) -> Result<()> {
+    pub(super) async fn takes(
+        &self,
+        branch: &Branch,
+        the: &str,
+        of: &str,
+        is: Value,
+    ) -> Result<()> {
         let mut changes = Changes::new();
         changes.dissociate(the.parse()?, of.parse()?, is);
         arrive(branch, &self.store.session, changes).await?;
         branch.refresh(&self.store.session).await?;
         ran(&self.store, branch, &self.wrote).await
+    }
+
+    /// Where the rules of `branch` last ran.
+    pub(super) async fn mark(&self, branch: &Branch) -> Result<Revision> {
+        let cell = branch.induction_cell();
+        cell.resolve().perform(&self.store.session).await?;
+        Ok(cell.content().expect("a mark"))
+    }
+
+    /// Say that the rules of `branch` last ran at `mark`, as where the process
+    /// ended between a save and that.
+    pub(super) async fn lags(&self, branch: &Branch, mark: Revision) -> Result<()> {
+        let cell = branch.induction_cell();
+        cell.resolve().perform(&self.store.session).await?;
+        cell.publish(mark).perform(&self.store.session).await?;
+        Ok(())
     }
 
     /// Removes the rule, and what is said of it, on `branch`, as a person does
@@ -178,7 +200,7 @@ impl Two {
 
     /// Syncs the two until neither has anything new, each asking after every
     /// pull whether it has to migrate, as an application does.
-    async fn meet(&self, way: Way) -> Result<()> {
+    pub(super) async fn meet(&self, way: Way) -> Result<()> {
         let (a, b) = (&self.a, &self.b);
         let turns = match way {
             Way::IsPulled => [(a, b), (b, a), (a, b), (b, a)],
@@ -524,6 +546,47 @@ async fn it_brings_back_no_rule_that_was_removed() -> Result<()> {
     Ok(())
 }
 
+/// Nor does it, or anything a person took back or wrote anew, where the process
+/// ended right after that save, so that no rule had run up to it.
+#[dialog_common::test]
+async fn it_brings_back_nothing_of_a_save_the_rules_did_not_run_up_to() -> Result<()> {
+    for (way, more) in MEETINGS {
+        for edit in ["removes", "takes", "says"] {
+            let two = Two::open(more).await?;
+            let stored = two.store.stored(&two.a).await?.len();
+            let mark = two.mark(&two.b).await?;
+            let (kept, read) = match edit {
+                "removes" => {
+                    two.removes(&two.b).await?;
+                    (stored - 1, None)
+                }
+                "takes" => {
+                    let was = two.was.clone();
+                    two.takes(&two.b, VIEW.0, VIEW.1, was).await?;
+                    (stored, Some(vec![]))
+                }
+                _ => {
+                    let is = entity("mine:");
+                    two.says(&two.b, VIEW.0, VIEW.1, is.clone()).await?;
+                    (stored, Some(vec![is]))
+                }
+            };
+            two.lags(&two.b, mark).await?;
+            two.store.migrate(&two.a).await?;
+            two.meet(way).await?;
+            for branch in [&two.a, &two.b] {
+                let stored = two.store.stored(branch).await?.len();
+                assert_eq!(stored, kept, "{way:?}, {more}, {edit}");
+                if let Some(read) = &read {
+                    let holds = two.store.values(branch, VIEW.0, VIEW.1).await?;
+                    assert_eq!(holds, *read, "{way:?}, {more}, {edit}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// So it is where each pulls, migrates and pushes as one step: the migration is
 /// minted on a line of its own then, and the device is told by its own writer.
 #[dialog_common::test]
@@ -812,12 +875,12 @@ async fn it_keeps_an_edit_of_what_the_application_renamed() -> Result<()> {
 
 /// What the application's own writes carry in a migration: a page it gives
 /// another name, in a view and in what is said of the page.
-const PAGE: (&str, &str) = ("page:old", "page:new");
+pub(super) const PAGE: (&str, &str) = ("page:old", "page:new");
 
 /// A migration in which the application writes what it finds under the earlier
 /// name of [`PAGE`] by itself, and says so. It asks to migrate as often as it is
 /// told to.
-async fn converts(store: &Store, branch: &Branch, to: &str) -> Result<()> {
+pub(super) async fn converts(store: &Store, branch: &Branch, to: &str) -> Result<()> {
     let session = &store.session;
     let begun = branch.migration().perform(session).await?;
     let mut batch = begun.expect("a head").batch;
