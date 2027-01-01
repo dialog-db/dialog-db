@@ -206,6 +206,29 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A page that is opened again reads none of its stored rules anew
+
+PULL, for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
+
+A page asks for a view, and the check of that select reads each stored rule the
+view needs and turns it back into the form it compiles. Each rule was compiled
+three times over for that, at every opening, since a rule is stored as its
+definition ([#2822](https://github.com/dialog-db/dialog-db/pull/2822)). A
+program now reads each once and keeps the form, which weighs far less than the
+compiled rule it kept before, so the rules of a large page no longer drive one
+another out. That a plain rule comes to no view is kept too.
+
+What this changes for you:
+
+- A page opens sooner. Tonk's list of 13 spaces, reloaded at 100 ms a request,
+  took 1,265 ms and takes 1,009; 0.5.1 takes 860.
+- A view composed of other views gains the most: it is one large page to the
+  check, where nested displays are several small ones.
+- Nothing else: the same answers, the same waves of fetches, no stored form
+  changes.
+
+Why: a page is opened far more often than its views change.
+
 ### Breaking: a select says what an answer is, and its conditions follow
 
 [#2746](https://github.com/dialog-db/dialog-db/pull/2746).

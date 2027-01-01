@@ -740,10 +740,12 @@ fn gathers(body: &Value) -> bool {
 /// `of`, which is the definition stored, with the notation's names for the
 /// words of it.
 pub(crate) fn stored_form(of: &Entity, body: &Value) -> Result<Syntax, Error> {
-    let lowered = NamedDefinition::of(body).ok().map(|named| named.lower());
+    let lowered = NamedDefinition::of(body)
+        .ok()
+        .and_then(|named| named.lower().ok());
     let named = match lowered {
-        Some(Ok(Lowered::Deduce(rule))) => rule.stored_as(of),
-        Some(Ok(Lowered::Induce(rule))) => rule.stored_as(of),
+        Some(Lowered::Deduce(rule)) => rule.stored_as(of),
+        Some(Lowered::Induce(rule)) => rule.stored_as(of),
         _ => {
             let unread = InductiveRule::restore(body).err();
             let unread = unread.map(|error| error.to_string()).unwrap_or_default();

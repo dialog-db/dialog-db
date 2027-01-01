@@ -43,7 +43,15 @@ const FORMS_HELD: usize = 8 << 20;
 /// The most kept of stored rules, by [`weight`].
 const RULES_HELD: usize = 2 << 20;
 
+/// How much the forms that come to no shape may weigh.
+const SHAPELESS_HELD: usize = 2 << 20;
+
 static FORMS: Mutex<Kept<Entry>> = Mutex::new(Kept::new(FORMS_HELD));
+
+/// The forms that come to no shape, as a plain rule's do, or to another rule
+/// than they stand beside. They are kept apart, so that as many as a peer
+/// writes take no room from a view.
+static SHAPELESS: Mutex<Kept<Entry>> = Mutex::new(Kept::new(SHAPELESS_HELD));
 
 static RULES: Mutex<Kept<(Value, Stored)>> = Mutex::new(Kept::new(RULES_HELD));
 
@@ -132,6 +140,12 @@ pub(crate) fn compiled(
     if let Some(entry) = open(&FORMS).find(|entry| entry.is_of(rule, form, &by)) {
         return Ok(entry.shaped.clone());
     }
+    let shapeless = open(&SHAPELESS)
+        .find(|entry| entry.is_of(rule, form, &by))
+        .is_some();
+    if shapeless {
+        return Ok(Vec::new());
+    }
     let steps = crate::compile::compiled_with(form, shapes)?;
     let shaped = steps.into_iter().filter_map(|step| match step {
         Step::Shaped(shaped) => Some(*shaped),
@@ -140,13 +154,13 @@ pub(crate) fn compiled(
     let shaped: Vec<Shaped> = shaped
         .filter(|shaped| shaped.rule().is_some_and(|own| own.this() == *rule))
         .collect();
-    // A form that is another rule is a peer's word for it, and is kept out:
-    // as many as there are, they take no room from a view.
-    if !shaped.is_empty() {
-        let entry = Entry::new(rule, form, &by, &shaped);
-        let weight = weight(&entry);
-        open(&FORMS).keep(entry, weight);
-    }
+    let kept = match shaped.is_empty() {
+        true => &SHAPELESS,
+        false => &FORMS,
+    };
+    let entry = Entry::new(rule, form, &by, &shaped);
+    let weight = weight(&entry);
+    open(kept).keep(entry, weight);
     Ok(shaped)
 }
 
@@ -271,7 +285,10 @@ mod tests {
 
     use dialog_corpus::{Entity, Value};
 
-    use super::{Entry, FORMS_HELD, Kept, MOST, stored, was_read, weight};
+    use super::{
+        Entry, FORMS_HELD, Kept, MOST, READ_HELD, Stored, derives_entities, form_of, stored,
+        was_read, weight,
+    };
     use crate::phase::compile::Shapes;
     use crate::view::shape::{Shaped, shapes_reached};
     use crate::{Analyzer, Error, Step, Syntax};
@@ -474,6 +491,38 @@ mod tests {
             assert!(stored(&card.this(), &none).is_none());
         }
         Ok(())
+    }
+
+    /// A page's rules are kept as the forms it compiles them by, which is what
+    /// reading their definitions anew gives, and weigh less than compiled.
+    #[test]
+    fn it_keeps_a_stored_rule_as_its_form() -> Result<(), Error> {
+        let (_, shapes) = forms("[:b ?ct]")?;
+        for shaped in shapes.values() {
+            let rule = shaped.rule().expect("a rule");
+            let (entity, body) = (rule.this(), rule.stored());
+            let first = stored(&entity, &body).expect("a rule");
+            let again = stored(&entity, &body).expect("a rule");
+            let of = |stored: &Stored| stored.form.as_deref().cloned();
+            assert!(of(&first).is_some());
+            assert_eq!(of(&first), form_of(&entity, &body));
+            assert_eq!(of(&first), of(&again));
+            assert_eq!(first.concludes, derives_entities(rule));
+            assert!(2 * weight(&first) < weight(rule));
+        }
+        Ok(())
+    }
+
+    /// A rule that was read is handed on once, and to its own entity only.
+    #[test]
+    fn it_hands_a_read_rule_on_once() {
+        let mut read = Kept::new(READ_HELD);
+        read.keep(("card", 1), 10);
+        read.keep(("list", 2), 10);
+        assert_eq!(read.take(|(of, _)| *of == "page"), None);
+        assert_eq!(read.take(|(of, _)| *of == "card"), Some(("card", 1)));
+        assert_eq!(read.take(|(of, _)| *of == "card"), None);
+        assert_eq!((read.entries.len(), read.weight), (1, 10));
     }
 
     /// What a form comes to is read back from its definition unless that was

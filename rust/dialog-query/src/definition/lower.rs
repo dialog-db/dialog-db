@@ -19,6 +19,8 @@
 //! plans, and one that does not is refused here, with the reason.
 
 use std::borrow::Cow;
+#[cfg(feature = "count-rows")]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
@@ -409,6 +411,19 @@ fn misplaced<T>(place: Place, found: impl Into<Found>) -> Result<T, LowerError> 
     Err(LowerError::Misplaced { place, found })
 }
 
+#[cfg(feature = "count-rows")]
+thread_local! {
+    /// The definitions lowered on this thread.
+    static LOWERED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The definitions lowered on this thread, so far: what a test bounds by how
+/// often a stored rule is read. Behind the `count-rows` feature.
+#[cfg(feature = "count-rows")]
+pub fn definitions_lowered() -> usize {
+    LOWERED.with(Cell::get)
+}
+
 impl Definition {
     /// The rule this is to the engine, planned, or why it is none. It has the
     /// name of this definition.
@@ -421,6 +436,8 @@ impl Definition {
     }
 
     fn lowered(&self) -> Result<Lowered, LowerError> {
+        #[cfg(feature = "count-rows")]
+        LOWERED.with(|lowered| lowered.set(lowered.get() + 1));
         match self {
             Definition::Deduce(rule) => rule.lower().map(|rule| Lowered::Deduce(Box::new(rule))),
             Definition::Induce(rule) => rule.lower().map(|rule| Lowered::Induce(Box::new(rule))),
