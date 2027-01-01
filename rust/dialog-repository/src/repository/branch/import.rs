@@ -44,7 +44,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::{
-    CLAIM_VALUE, CorpusNode, META, META_NAME, is_attribute_storage, is_reserved, is_rule_storage,
+    CLAIM_VALUE, CorpusNode, META, META_MOVED_FROM, META_NAME, is_attribute_storage, is_reserved,
+    is_rule_storage,
 };
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Fact, Importer, Instruction, Update as _,
@@ -329,6 +330,7 @@ impl Sorted {
         // rule is the rule, and the rest are no part of it. An earlier release
         // gave several rules one entity, and each of those is one still.
         bodies.sort_by_cached_key(|fact| fact.is.to_bytes());
+        let from = rule.clone();
         let mut installed = None;
         let mut moved: Vec<(Anew, Changes)> = Vec::new();
         let mut unmoved: Vec<String> = Vec::new();
@@ -408,6 +410,10 @@ impl Sorted {
             }
         }
         for (anew, changes) in moved {
+            if let Ok(the) = META_MOVED_FROM.parse() {
+                let (of, is) = (anew.rule.clone(), Value::Entity(from.clone()));
+                self.meta.push(Fact { the, of, is });
+            }
             self.concepts.extend(anew.called);
             self.put(changes, found);
         }
