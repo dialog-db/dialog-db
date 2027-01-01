@@ -169,7 +169,7 @@ impl Two {
         let transaction = match body.expect("the rule is stored") {
             Decoded::Deductive(rule) => transaction.retract(rule),
             Decoded::Inductive(rule) => transaction.retract(rule),
-            Decoded::Syntax(_) => panic!("no rule about syntax is stored here"),
+            Decoded::Syntax(rule) => transaction.retract(*rule),
         };
         transaction.commit().publish().perform(session).await?;
         branch.refresh(session).await?;

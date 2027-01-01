@@ -4,8 +4,9 @@
 //!
 //! While a document is compiled the fold is a rule, so a premise reads it as
 //! it reads any derived value, in a select, a concept, a `deduce` or a view.
-//! A read folding `(?s REL VALUE)` derives a relation of the notation's
-//! own, named by a hash of what the read reads as resolved (the
+//! Inside the compiler such a read is `(?s REL (count ?n))`, which an author
+//! writes in the one fact of a select alone. It derives a relation of the
+//! notation's own, named by a hash of what the read reads as resolved (the
 //! attribute its claim keeps it under, the star, the key and the layer),
 //! so every premise folding one read alike reads one rule, and a fold
 //! of another attribute written by the same name, on another replica, is
@@ -25,10 +26,10 @@
 
 mod named;
 
-#[cfg(feature = "repository")]
-pub(crate) use named::misspelled;
 use named::said as said_as;
-pub(crate) use named::{as_authored, as_lowered, as_stored, binds, names_a_gather, told_of};
+#[cfg(feature = "repository")]
+pub(crate) use named::{as_authored, as_lowered, as_stored, misspelled};
+pub(crate) use named::{binds, names_a_gather, told_of};
 
 use std::collections::{BTreeMap, BTreeSet};
 

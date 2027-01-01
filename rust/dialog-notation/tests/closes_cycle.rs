@@ -97,16 +97,19 @@ const NUMBERS: &str = "(concept :t/base :the app.t/base :as natural)\n\
 async fn it_refuses_a_loop_through_an_optional_read() -> Result<()> {
     let one = "(rule (deduce (?t :t/q* ?v)) (?t :t/base _) (?t :t/p (option ?u)) \
                ({:source ?u :fallback 0} coalesce ?v))";
-    let other = "(rule (deduce (?t :t/p (count ?v))) (?t :t/q* ?v))";
+    let other = "(rule (deduce (?t :t/p (count ?v))) (?t :t/base _) (?t :t/q* ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }
 
-/// A fold over what the loop concludes.
+/// A fold over what the loop concludes, and a pick of one of its values.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_a_fold() -> Result<()> {
-    let one = "(rule (deduce (?t :t/p (count ?v))) (?t :t/q* ?v))";
     let other = "(rule (deduce (?t :t/q* ?v)) (?t :t/p ?v))";
-    refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
+    for folded in ["(count ?v)", "(max ?v)"] {
+        let one = format!("(rule (deduce (?t :t/p {folded})) (?t :t/base _) (?t :t/q* ?v))");
+        refused(&[NUMBERS, &one, other], ASKED, &["app.t/p", "app.t/q"]).await?;
+    }
+    Ok(())
 }
 
 /// The refusal is told with where the rule that closes the loop is written,
@@ -171,11 +174,10 @@ async fn answering(claim: &str, rules: &str, asked: &str) -> Result<usize> {
     Ok(rows.len())
 }
 
-/// A value computed on the way, the depth of a node from that of the one above
-/// it: a rule passes on what it reads, so every node answers its own, whether
-/// its depth is held as one value or as several.
+/// A value computed on the way is no such loop: read as the one value of each
+/// thing or as several, the depth of every node answers, and is its own.
 #[dialog_common::test]
-async fn it_answers_a_depth_computed_on_the_way() -> Result<()> {
+async fn it_answers_a_depth_counted_on_from_one_value_or_from_several() -> Result<()> {
     let claim = "(concept :t/depth :the app.t/depth :as natural)";
     for depth in [":t/depth", ":t/depth*"] {
         let rules = format!(
@@ -183,8 +185,8 @@ async fn it_answers_a_depth_computed_on_the_way() -> Result<()> {
              (rule (deduce (?t {depth} ?d)) (?t :t/up ?u) (?u {depth} ?p) \
              ({{:of ?p :with 1}} math-sum ?d))"
         );
-        let all = format!("(select (?t {depth} ?d))");
-        assert_eq!(answering(claim, &rules, &all).await?, 4, "{depth}");
+        let all = answering(claim, &rules, &format!("(select (?t {depth} ?d))")).await?;
+        assert_eq!(all, 4, "{depth}");
         for at in 0..4 {
             let asked = format!("(select (t:{} {depth} {at}) (t:1 :t/top ?v))", at + 1);
             assert_eq!(answering(claim, &rules, &asked).await?, 1, "{asked}");
@@ -193,9 +195,9 @@ async fn it_answers_a_depth_computed_on_the_way() -> Result<()> {
     Ok(())
 }
 
-/// The cure the error names for a value only handed on: read into a variable
-/// and concluded, the flag of the top reaches every node beneath it. `*` does
-/// as well.
+/// The second cure the error names, for a value only handed on: read into a variable and
+/// concluded, the flag of the top reaches every node beneath it. The first
+/// cure does as well.
 #[dialog_common::test]
 async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
     let claim = "(concept :t/hidden :the app.t/hidden :as boolean)";

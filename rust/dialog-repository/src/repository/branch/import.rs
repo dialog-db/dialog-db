@@ -422,8 +422,7 @@ impl Sorted {
             }
         }
         for (anew, changes) in moved {
-            let called = anew.called.into_iter();
-            (self.concepts).extend(called.map(|earlier| (earlier, anew.concept.clone())));
+            self.concepts.extend(anew.called);
             self.put(changes, found);
         }
         // How a rule was written is said of its own body: of one an earlier

@@ -28,6 +28,7 @@ const CLAIMS: &str = r#"
 (concept :item/note :the app.item/note :as text)
 (concept :item/tag :the app.item/tag :as keyword)
 (concept :item/check :the app.item/check :as {:item entity})
+(concept :list/card :the app.list/card :as {:text text :note (option text) :tone (option text)})
 (concept :out/any :the app.out/any :as any)
 (concept :out/n :the app.out/n :as {:n any})
 (concept :out/two :the app.out/two :as {:n any :m any})
@@ -38,6 +39,7 @@ const CLAIMS: &str = r#"
 const FACTS: &str = r#"
 (assert (l:1 :list/name "One")) (assert (l:2 :list/name "None"))
 (assert (l:1 :list/item* i:1)) (assert (l:1 :list/item* i:2)) (assert (l:1 :list/item* i:3))
+(assert (l:1 :list/card {:text "c" :note "n"}))
 (assert (l:1 :list/size 3)) (assert (l:2 :list/size 1))
 (assert (l:1 :list/slot {"a" i:2})) (assert (l:1 :list/slot {"b" i:1}))
 (assert (i:1 :item/title "b" :item/at 2 :item/note "n"))
@@ -63,6 +65,10 @@ fn cases() -> Vec<(String, &'static str)> {
     };
     let page = |markup: &str, more: &str| {
         format!("(view/html (?l :out/page {markup}) {NAME} {ITEMS} {more})")
+    };
+    let card = |markup: &str| {
+        let read = "(?l :list/card {:text ?c :note (option ?n) :tone (option ?o)})";
+        format!("(view/html (?l :out/page {markup}) {NAME} {read})")
     };
     let by_name = "(?key = [?t ?at])";
     vec![
@@ -207,6 +213,15 @@ fn cases() -> Vec<(String, &'static str)> {
                 "(?i :item/note (option ?note)) (?i :item/tag* ?g)",
             ),
             r#"{:html [:ul [:li "a" [:button {:onclick (:item/check! {:item i:2})} 0]] [:li "b" [:em "n"] [:button {:onclick (:item/check! {:item i:1})} 2]] [:li "b" [:button {:onclick (:item/check! {:item i:3})} 1]]]}"#,
+        ),
+        // A member of a record that may be missing, shown where it is there.
+        (
+            card("[:p ?c [:b (option ?n)] [:i (option ?o)]]"),
+            r#"{:html [:p "c" [:b "n"] [:i]]}"#,
+        ),
+        (
+            card("[:p (option ?n) (option [:b ?c ?n]) (option [:i ?n ?o])]"),
+            r#"{:html [:p "n" [:b "c" "n"]]}"#,
         ),
     ]
 }

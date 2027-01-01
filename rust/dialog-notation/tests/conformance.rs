@@ -1784,7 +1784,7 @@ const KEYED_LEVELS: &[Level] = &[
     root("(app:main :app/name _)"),
     ordered(
         "(app:main :app/items {?k ?i}) (?i :item/title ?t)",
-        &["k"],
+        &["i", "k"],
         &["k"],
     ),
 ];
@@ -1801,51 +1801,51 @@ const KEYED_STEPS: [(&str, &str, &str, &[&str]); 8] = [
            (assert (i:2 :item/title "b"))"#,
         r#"{:items [{:title "b"} {:title "a"}]}"#,
         &[
-            r#"(add [:items (... "c")] {:title "b"} :after nil)"#,
-            r#"(add [:items (... "m")] {:title "a"} :after "c")"#,
+            r#"(add [:items (... [i:2 "c"])] {:title "b"} :after nil)"#,
+            r#"(add [:items (... [i:1 "m"])] {:title "a"} :after [i:2 "c"])"#,
         ],
     ),
     (
         "a row at a key before both",
         r#"(assert (app:main :app/items {"a" i:3})) (assert (i:3 :item/title "c"))"#,
         r#"{:items [{:title "c"} {:title "b"} {:title "a"}]}"#,
-        &[r#"(add [:items (... "a")] {:title "c"} :after nil)"#],
+        &[r#"(add [:items (... [i:3 "a"])] {:title "c"} :after nil)"#],
     ),
     (
         "a key changed alone: the row moves, and nothing in it is set",
         r#"(retract (app:main :app/items {"a" i:3})) (assert (app:main :app/items {"z" i:3}))"#,
         r#"{:items [{:title "b"} {:title "a"} {:title "c"}]}"#,
-        &[r#"(move [:items (... "a")] [:items (... "z")] :after "m")"#],
+        &[r#"(move [:items (... [i:3 "a"])] [:items (... [i:3 "z"])] :after [i:1 "m"])"#],
     ),
     (
         "a title changed alone: the row is set where it stands",
         r#"(assert (i:2 :item/title "z"))"#,
         r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
-        &[r#"(set [:items (... "c") :title] "z")"#],
+        &[r#"(set [:items (... [i:2 "c"]) :title] "z")"#],
     ),
     (
         "a member put under a second key: it is a row at each",
         r#"(assert (app:main :app/items {"zz" i:2}))"#,
         r#"{:items [{:title "z"} {:title "a"} {:title "c"} {:title "z"}]}"#,
-        &[r#"(add [:items (... "zz")] {:title "z"} :after "z")"#],
+        &[r#"(add [:items (... [i:2 "zz"])] {:title "z"} :after [i:3 "z"])"#],
     ),
     (
         "its first key taken back: the row at the other stays",
         r#"(retract (app:main :app/items {"c" i:2}))"#,
         r#"{:items [{:title "a"} {:title "c"} {:title "z"}]}"#,
-        &[r#"(remove [:items (... "c")])"#],
+        &[r#"(remove [:items (... [i:2 "c"])])"#],
     ),
     (
         "a member put under a key before all others: a row more, at the start",
         r#"(assert (app:main :app/items {"b" i:2}))"#,
         r#"{:items [{:title "z"} {:title "a"} {:title "c"} {:title "z"}]}"#,
-        &[r#"(add [:items (... "b")] {:title "z"} :after nil)"#],
+        &[r#"(add [:items (... [i:2 "b"])] {:title "z"} :after nil)"#],
     ),
     (
         "a row's entry taken back: the row goes",
         r#"(retract (app:main :app/items {"m" i:1}))"#,
         r#"{:items [{:title "z"} {:title "c"} {:title "z"}]}"#,
-        &[r#"(remove [:items (... "m")])"#],
+        &[r#"(remove [:items (... [i:1 "m"])])"#],
     ),
 ];
 

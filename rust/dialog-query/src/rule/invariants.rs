@@ -200,6 +200,15 @@ fn assert_restored(name: &str, rule: &DeductiveRule) -> bool {
     assert_eq!(restored.this(), named.this(), "{name}: one name");
     assert_eq!(restored.stored(), named.stored(), "{name}: one value");
     assert!(restored.plan_key().is_some(), "{name}: its plans are kept");
+    let heads = (restored.heads()).unwrap_or_else(|error| panic!("{name}: has heads: {error}"));
+    let mut keys = vec![restored.plan_key()];
+    for head in &heads {
+        let key = head.rule.plan_key();
+        assert!(key.is_some(), "{name}: the plans of a head are kept");
+        assert!(!keys.contains(&key), "{name}: apart from those of others");
+        keys.push(key);
+        assert_spelled_late(name, head.rule.analysis());
+    }
     assert_spelled_late(name, restored.analysis());
     let compiled = (restored.descriptor().compile())
         .unwrap_or_else(|error| panic!("{name}: compiles as restored: {error}"));

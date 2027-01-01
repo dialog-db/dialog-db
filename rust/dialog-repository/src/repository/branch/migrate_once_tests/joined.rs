@@ -117,7 +117,7 @@ impl Joined {
     }
 
     /// Migrates as an application does that replaces its whole library, and
-    /// pushes that.
+    /// pushes that. The new effects write to a relation in `name` as well.
     async fn replaces(&self, rules: usize, name: &str) -> Result<()> {
         let (branch, env) = (&self.branch, &self.env);
         let begun = branch.migration().perform(env).await?;

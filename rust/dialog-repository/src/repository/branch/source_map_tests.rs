@@ -2020,7 +2020,8 @@ async fn unread_names_scenario<S: PeerSpace>(
     // The next head, which holds those nodes still.
     write_bodies(&branch, operator, 1, "second").await?;
     let failing = Failing::new(operator.clone());
-    nodes.into_iter().for_each(|node| failing.fail(node));
+    let nodes_failing = nodes.clone().into_iter();
+    nodes_failing.for_each(|node| failing.fail(node));
     let mut subscription = branch.subscribe(query_of("mail/body")?);
     subscription.poll(&failing).await?;
     let (answered, report) = branch
@@ -2057,7 +2058,29 @@ async fn unread_names_scenario<S: PeerSpace>(
         );
     }
 
+    // With one node of them lost, the rules whose names lie in it are said in
+    // their stored names, and the others as written.
     failing.heal();
+    let mut some = false;
+    for (at, node) in nodes.into_iter().enumerate() {
+        write_bodies(&branch, operator, 1, &format!("{at}-lost")).await?;
+        let failing = Failing::new(operator.clone());
+        failing.fail(node);
+        let reader = branch.query();
+        let query = reader.select(query_of("mail/body")?);
+        let (rows, report) = query.perform(&failing).try_report().await?;
+        assert_eq!(texts(&rows).len(), DOCUMENTS);
+        let entries = report.entries();
+        let unread = (entries.iter()).filter(|entry| matches!(entry, Entry::NamesUnread { .. }));
+        let unread = unread.count();
+        let said = left_out(&report);
+        let stored = said.iter().filter(|said| in_stored_names(said)).count();
+        assert_eq!((said.len(), stored), (LEFT_OUT, unread), "{entries:?}");
+        some |= 0 < unread && unread < LEFT_OUT;
+    }
+    assert!(some, "a node holds the names of some rules and not of all");
+
+    write_bodies(&branch, operator, 1, "healed").await?;
     let (_, report) = branch
         .query()
         .select(query_of("mail/body")?)

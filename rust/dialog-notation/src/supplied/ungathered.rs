@@ -671,6 +671,20 @@ impl Writing {
                 let Some(needs) = value_of(needed).map(plain) else {
                     continue;
                 };
+                // A member of a record, which both read of the one record.
+                if let Syntax::Map(_) = needs {
+                    for form in &mut self.when {
+                        let mut each = BTreeMap::new();
+                        if let Some(whole) = with_member(form, needed, &mut each) {
+                            *form = whole;
+                            same.extend(each);
+                            self.said.push(needed.clone());
+                            self.optional.insert(at);
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let Syntax::Variable(name) = needs else {
                     continue;
                 };
@@ -968,6 +982,62 @@ fn present(tree: &Syntax, name: &str) -> Syntax {
             Syntax::Application(operator.clone(), operand)
         }
         other => other.clone(),
+    }
+}
+
+/// `whole`, a read of the one record that `needed` reads too, with each member
+/// named that `needed` names. The names of `needed` for what `whole` names
+/// already go into `same`. `None` where `needed` needs no member that `whole`
+/// may miss, or where the two read anything else apart.
+fn with_member(
+    whole: &Syntax,
+    needed: &Syntax,
+    same: &mut BTreeMap<String, Syntax>,
+) -> Option<Syntax> {
+    let pick = whole.operand()?.items.first();
+    if !matches!(pick, Some(Syntax::Reference(pick)) if pick == "claim-one") {
+        return None;
+    }
+    let held = value_of(whole)?;
+    let mut as_whole = needed.clone();
+    replace(&mut as_whole, "is", held.clone());
+    let mut needs = false;
+    let named = named_member(held, value_of(needed)?, same, &mut needs)?;
+    let mut all = whole.clone();
+    replace(&mut all, "is", named);
+    (needs && as_whole == *whole).then_some(all)
+}
+
+/// The value `whole` of [`with_member`]. `needs` says whether `needed` needs
+/// what `whole` may miss.
+fn named_member(
+    whole: &Syntax,
+    needed: &Syntax,
+    same: &mut BTreeMap<String, Syntax>,
+    needs: &mut bool,
+) -> Option<Syntax> {
+    if let (Syntax::Map(held), Syntax::Map(asked)) = (whole, needed) {
+        let each = held.iter().map(|(key, held)| {
+            let (_, asked) = asked.iter().find(|(name, _)| name == key)?;
+            Some((key.clone(), named_member(held, asked, same, needs)?))
+        });
+        let each = each.collect::<Option<_>>()?;
+        return (held.len() == asked.len()).then_some(Syntax::Map(each));
+    }
+    let held = option(whole).unwrap_or(whole);
+    let asked = option(needed).unwrap_or(needed);
+    *needs |= held != whole && asked == needed;
+    match (plain(held), plain(asked)) {
+        (Syntax::Blank, Syntax::Variable(_)) if held == whole => Some(asked.clone()),
+        (Syntax::Blank, Syntax::Variable(_)) => Some(apply("option", vec![asked.clone()])),
+        (Syntax::Variable(_), Syntax::Blank) => Some(whole.clone()),
+        (is @ Syntax::Variable(held), Syntax::Variable(asked)) => {
+            let other = held != asked;
+            let before = other.then(|| same.insert(asked.clone(), is.clone()));
+            let agrees = before.flatten().is_none_or(|before| before == *is);
+            agrees.then(|| whole.clone())
+        }
+        (held, asked) => (held == asked).then(|| whole.clone()),
     }
 }
 

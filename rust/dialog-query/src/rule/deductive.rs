@@ -941,9 +941,14 @@ impl DeductiveRule {
         // the definition does not: a rule as written and the same one as read
         // name them differently.
         if self.analysis.canonical.as_ref()?.is_later() {
-            // Its variables are the definition's.
-            let named = self.analysis.definition.as_ref()?;
-            return Some((named.entity().clone(), Vec::new()));
+            // Its variables are the definition's. Those of a head are too, but
+            // for the ones it renames, which go by the write it is of.
+            let (rule, at) = match self.origin() {
+                Some(origin) => (&origin.rule, format!("head {}", origin.at)),
+                None => (self, String::new()),
+            };
+            let named = rule.analysis.definition.as_ref()?;
+            return Some((named.entity().clone(), at.into_bytes()));
         }
         Some((self.identity(), self.spelling()))
     }
@@ -1086,6 +1091,23 @@ impl DeductiveRule {
                 bound.is_some_and(|bound| !bound.primitive_part().contains(crate::Type::Entity))
             }
         })
+    }
+
+    /// This rule, which was compiled with no spelling, taking that of `writes`
+    /// from its premises on first ask.
+    pub(crate) fn spelled_later(mut self, writes: Writes) -> Self {
+        let analysis = Arc::make_mut(&mut self.analysis);
+        let premises = analysis.premises.clone();
+        analysis.canonical = Some(Arc::new(CanonicalSpelling::later(writes, premises)));
+        self
+    }
+
+    /// Whether this rule was read from its definition, whose variables it runs
+    /// under.
+    pub(crate) fn is_as_defined(&self) -> bool {
+        let analysis = &self.analysis;
+        let later = (analysis.canonical.as_ref()).is_some_and(|spelled| spelled.is_later());
+        later && analysis.definition.is_some()
     }
 
     /// This rule marked as a head split from `origin`.

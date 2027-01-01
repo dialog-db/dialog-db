@@ -170,7 +170,7 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
 
 /// The rule `definition` is, a deduction whose facts count, `(count ?x)`, or
 /// gather a set, `(distinct ?x)`: each is a query of its own over the premises
-/// that lead to `?x`, one value for each value of what the facts name beside,
+/// that lead to `?x`, one value for each value of what its fact names beside,
 /// and 0 or the empty set where it finds nothing. `None` where none does.
 ///
 /// A fact that picks the greatest or the least, `(max ?p)`, is there of what
@@ -187,7 +187,10 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     }
     let mut heads = Heads::default();
     let mut facts = definition.assert.clone();
+    // What each fact names beside what it counts, and which counts it holds.
+    let mut groups: Vec<(BTreeSet<String>, BTreeSet<usize>)> = Vec::new();
     for fact in &mut facts {
+        heads.held.clear();
         fact.is = heads.apart(&fact.is);
         for tree in [&fact.of, &fact.layer] {
             tree.variables(&mut heads.group);
@@ -195,6 +198,7 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
         if let The::Entry { key, .. } = &fact.the {
             key.variables(&mut heads.group);
         }
+        groups.push((heads.group.drain(..).collect(), heads.held.clone()));
     }
     if heads.counted.is_empty() {
         return Ok(None);
@@ -202,48 +206,71 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     let premises = engine_premises(definition)?;
     let mut whole = premises.clone();
     whole.extend(definition.assert.iter().map(|fact| fact.is.clone()));
-    let group: BTreeSet<String> = heads.group.drain(..).collect();
-    let group = crate::view::shape::placed(group, &[], &premises, &whole);
-    let group: Vec<Syntax> = group.into_iter().map(Syntax::Variable).collect();
-    let entries = heads.counted.iter().map(|(name, gather)| {
-        let name = Syntax::Constant(Value::String(name.clone()));
-        (name, gather.clone())
-    });
-    let value = Syntax::Map(entries.collect());
-    let subject = match group.as_slice() {
-        [one] => one.clone(),
-        _ => Syntax::Tuple(group),
+    let mut given = crate::view::stored::Given::default();
+    let mut counted = |group: BTreeSet<String>, held: &BTreeSet<usize>| {
+        let group = crate::view::shape::placed(group, &[], &premises, &whole);
+        let group: Vec<Syntax> = group.into_iter().map(Syntax::Variable).collect();
+        let entries = held.iter().map(|at| {
+            let (name, gather) = &heads.counted[*at];
+            let name = Syntax::Constant(Value::String(name.clone()));
+            (name, gather.clone())
+        });
+        let value = Syntax::Map(entries.collect());
+        let subject = match group.as_slice() {
+            [one] => one.clone(),
+            _ => Syntax::Tuple(group),
+        };
+        let explained = |refused| crate::view::shape::explained(refused, &value, &premises);
+        let (shown, read, needed) = crate::view::shape::elided(
+            &subject,
+            &value,
+            premises.clone(),
+            crate::view::shape::For::Rules,
+        )
+        .map_err(explained)?;
+        let beside = shape::Beside {
+            needed,
+            ..Default::default()
+        };
+        let shaped = shape::Shaped::new("app/counted", &subject, &shown, read, &beside)
+            .map_err(explained)?;
+        crate::view::stored::gathers(&shaped, &mut given)
     };
-    let explained = |refused| crate::view::shape::explained(refused, &value, &premises);
-    let (shown, read, needed) = crate::view::shape::elided(
-        &subject,
-        &value,
-        premises.clone(),
-        crate::view::shape::For::Rules,
-    )
-    .map_err(explained)?;
-    let beside = shape::Beside {
-        needed,
-        ..Default::default()
+    // What a fact counts is told by what that fact names beside, and the rule
+    // holds of what all of them name.
+    let mut each: BTreeMap<BTreeSet<String>, BTreeSet<usize>> = BTreeMap::new();
+    for (group, held) in &groups {
+        if !held.is_empty() {
+            each.entry(group.clone()).or_default().extend(held);
+        }
+    }
+    let of_all: BTreeSet<String> = groups.iter().flat_map(|(group, _)| group.clone()).collect();
+    let (mut when, mut within) = (None, Vec::new());
+    let mut gives: BTreeMap<BTreeSet<String>, BTreeMap<String, Syntax>> = BTreeMap::new();
+    for (group, held) in each {
+        let made = counted(group.clone(), &held)?;
+        if group == of_all {
+            when = Some(made.when);
+        }
+        within.extend(made.within);
+        let names = held.iter().map(|at| heads.counted[*at].0.clone());
+        gives.insert(group, names.zip(made.gives).collect());
+    }
+    let when = match when {
+        Some(when) => when,
+        None => counted(of_all, &(0..heads.counted.len()).collect())?.when,
     };
-    let shaped =
-        shape::Shaped::new("app/counted", &subject, &shown, read, &beside).map_err(explained)?;
-    let counted = crate::view::stored::gathers(&shaped)?;
     let mut read = Vec::new();
-    counted
-        .when
-        .iter()
-        .for_each(|form| form.variables(&mut read));
+    when.iter().for_each(|form| form.variables(&mut read));
     if heads.picked.iter().any(|name| !read.contains(name)) {
         return Ok(None);
     }
-    let names = heads.counted.into_iter().map(|(name, _)| name);
-    let gives = names.zip(counted.gives).collect();
-    for fact in &mut facts {
-        fact.is = crate::pattern::replaced(&fact.is, &gives);
+    for (fact, (group, _)) in facts.iter_mut().zip(&groups) {
+        if let Some(gives) = gives.get(group) {
+            fact.is = crate::pattern::replaced(&fact.is, gives);
+        }
     }
-    let taken = counted.taken;
-    let made = super::defined::gathering(&counted.when, counted.within, &facts, taken)?;
+    let made = super::defined::gathering(&when, within, &facts, given.taken)?;
     crate::view::stored::deduced(made).map(Some)
 }
 
@@ -269,7 +296,9 @@ struct Heads {
     /// Each count and set they hold, once, beside the variable that stands in
     /// its place.
     counted: Vec<(String, Syntax)>,
-    /// The variables they name beside those.
+    /// Which of them the fact being read holds.
+    held: BTreeSet<usize>,
+    /// The variables it names beside those.
     group: Vec<String>,
     /// The variables of what they pick by, `?p` of `(max ?p)`, or add up.
     picked: Vec<String>,
@@ -279,16 +308,14 @@ impl Heads {
     /// `value` with a variable in the place of each count and set.
     fn apart(&mut self, value: &Syntax) -> Syntax {
         if let Some(gather) = spread::Gather::node(value) {
-            let known = self.counted.iter().find(|(_, held)| *held == gather);
-            let name = match known {
-                Some((name, _)) => name.clone(),
-                None => {
-                    let name = syntax::tagged("counted", &self.counted.len().to_string());
-                    self.counted.push((name.clone(), gather));
-                    name
-                }
-            };
-            return Syntax::Variable(name);
+            let known = self.counted.iter().position(|(_, held)| *held == gather);
+            let at = known.unwrap_or(self.counted.len());
+            if known.is_none() {
+                let name = syntax::tagged("counted", &at.to_string());
+                self.counted.push((name, gather));
+            }
+            self.held.insert(at);
+            return Syntax::Variable(self.counted[at].0.clone());
         }
         if value
             .applies()
