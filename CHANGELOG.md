@@ -105,6 +105,8 @@ What this changes for you:
 - So does a rule that puts a record or a list together of what it reads. Two
   conditions that some 1,000 things each meet, and 2 both, take 5 waves where
   they took 9.
+- And so does a rule that concludes of one thing, where the read names that
+  thing: how many of 1,000 meet both conditions takes 5 waves where it took 9.
 - What a rule derives is derived whole beside a computed step, unless the rule
   reads more than 20 times the facts the first read finds. A field that 12 of
   4,800 things have, compared with what a rule derives of all of them, is still
