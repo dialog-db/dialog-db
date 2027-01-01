@@ -102,7 +102,7 @@ All four are read from the stored facts, so two devices that hold the same facts
 
 ## One view at two addresses
 
-The list is worth two addresses to Bob, `/shop/shop:market` and the short `/market`. A page has one path, so each address is a page, and what they show is a view both read:
+The list is worth two addresses to Bob, `/shop/shop:market` and the short `/market`. `view/route` gives a page one path, so each address is a page, and what they show is a view both read:
 
 ```clj
 ; The market, at an address short enough to type.

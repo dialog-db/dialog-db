@@ -4,8 +4,8 @@
 //! A rule whose head's value is a literal with holes and spreads of rows,
 //!
 //! ```clj
-//! (rule (?b :app.board/view {:name  ?bn
-//!                            :lists [... (distinct {:name ?ln})]})
+//! (rule (deduce (?b :app.board/view {:name  ?bn
+//!                                    :lists [... (distinct {:name ?ln})]}))
 //!   (?b :board/name ?bn)
 //!   (?l :list/board ?b) (?l :list/name ?ln))
 //! ```

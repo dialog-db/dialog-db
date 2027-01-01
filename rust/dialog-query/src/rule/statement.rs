@@ -482,7 +482,7 @@ fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
 /// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
 /// engine's own ([`Update::record`]): what an upgrade or an `(uninstall
-/// rule:…)` withdraws one fact at a time, having read it from a branch.
+/// deduce:…)` withdraws one fact at a time, having read it from a branch.
 /// A fact of a rule's source map
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
 /// own too, but asserted as an application's, which a commit refuses: a map

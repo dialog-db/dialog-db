@@ -1,6 +1,6 @@
-# Notation
+# The data form of concepts and rules
 
-Dialog uses two notations for describing domain models:
+People write Dialog in the notation [the guide](../guide/src/definitions.md) teaches, `(rule (deduce (?note :note/open true)) (?note :note/done false))`. This note is about the form under it: a concept or a rule as plain data, which `dialog-query` reads and a tool can build. It has two spellings:
 
 - **Formal notation** is the explicit representation. It can be expressed in either JSON or YAML; both forms correspond one to one. Every field is explicit and every reference is structural. The JSON schema defines the formal notation.
 

@@ -29,7 +29,7 @@
 //!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
 //! ; is stored with
-//! :names {app/greeting #{{:the :demo.app/greeting :many false :type text}}}
+//! :names {:app/greeting #{{:the :demo.app/greeting :many false :type text}}}
 //! ```
 //!
 //! So the rule means one thing wherever it is used, and two authors who claim
