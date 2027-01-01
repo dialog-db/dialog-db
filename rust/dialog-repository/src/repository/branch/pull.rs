@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::pin::Pin;
 use std::slice;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 
 use dialog_capability::Did;
@@ -33,6 +33,7 @@ use futures_util::future::{
     Either, MaybeDone, join, join_all, maybe_done, poll_fn, ready, select, try_join, try_join_all,
 };
 use futures_util::{TryStreamExt as _, poll, stream};
+use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::context::{
@@ -40,19 +41,20 @@ use super::context::{
 };
 use super::fetch::examine_one;
 use super::held_nowhere::{Answers, Found, HeldNowhere};
-use super::migrate::aligned;
+use super::migrate::{aligned, met, weigh};
 use super::repair::repaired;
 use super::resolve::resolve;
-use super::transaction::stored_before;
+use super::transaction::{awaits_migration, stored_before};
 use super::twin::{self, Doubted, Doubts, Side, Twins, Verdict};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::remote::Examined;
+use crate::untyped::Untyped;
 use crate::{
-    Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
-    TreeReference, Upstream, UpstreamBranch,
+    Branch, Checkpoint, CommitError, Download, DownloadBranch, Index, PublishError, PullError,
+    Revision, TreeReference, Upstream, UpstreamBranch,
 };
 use crate::{RemoteFallback, RemoteSite, ResolveEnv};
 
@@ -1096,6 +1098,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base: (base.as_ref())
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
                     checked: branch.based().checked(),
+                    moved: None.into(),
                 };
                 // Whether our tree holds that head, or our head only says so,
                 // on the word of a peer it took the claim over from.
@@ -1279,6 +1282,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // it moves or remembers anything (see `twin`). A merge asks while it
         // integrates: both start from the two contexts, so what tells is read
         // in the round trips the merge takes.
+        let (tell, lines) = oneshot::channel();
         let twins = local_revision
             .as_ref()
             .filter(|_| doubts.is_none())
@@ -1291,6 +1295,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base: (base.as_ref())
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
                     checked: branch.based().checked(),
+                    moved: Some(tell).into(),
                 })
             });
 
@@ -1304,11 +1309,41 @@ async fn reconcile<'a, Env: ResolveEnv>(
             checked.merge(theirs);
             checked
         });
-        let asked = async {
-            match &twins {
-                Some(twins) => Box::pin(twins.refuse(branch, store, env)).await,
-                None => Ok(None),
+        // What the migration of another device brings, of a branch that is
+        // migrated itself: the next migration weighs it on one that is not.
+        // Beside the question above, which finds out whether one comes.
+        let (ours_seen, theirs_seen) = (local_context.clone(), upstream_context.clone());
+        let mover = local_revision
+            .clone()
+            .filter(|local| twins.is_some() && !awaits_migration(branch, Some(local), local));
+        let moved = OnceLock::new();
+        let bringing = async {
+            if let (Some(local), Some(theirs)) = (&mover, &theirs_seen) {
+                let heads = ((local, &*ours_seen), (&upstream_revision, &**theirs));
+                let met: Untyped<'_, _> = Box::pin(met(branch, heads.0, heads.1, lines, env));
+                let _ = moved.set(tolerated(met.await)?.flatten());
             }
+            Ok::<_, PullError>(())
+        };
+        let asked = async {
+            let Some(twins) = &twins else {
+                return Ok(None);
+            };
+            let refuse = Box::pin(twins.refuse(branch, store, env));
+            Ok::<_, PullError>(try_join(refuse, bringing).await?.0)
+        };
+        // Weigh that against what this branch changed, on top of a merge.
+        let weighed = async |merged: Revision, mut context: Context| {
+            let met = moved.get().and_then(Option::as_ref);
+            if let (Some(local), Some(met)) = (&mover, met) {
+                let weigh: Untyped<'_, _> =
+                    Box::pin(weigh(branch, met, (local, &ours_seen), &merged, env));
+                if let Some(Some(revision)) = tolerated(weigh.await)? {
+                    context.record(revision.version());
+                    return Ok((revision, context));
+                }
+            }
+            Ok::<_, PullError>((merged, context))
         };
 
         // The merges below run three ways from the sync base: they take
@@ -1717,6 +1752,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 .await?;
 
                 persist(&subject, &mut delta, env).await?;
+                let (revision, context) = weighed(revision, context).await?;
 
                 return Ok(PreparedPull::Merged(Box::new(Merged {
                     branch,
@@ -1900,6 +1936,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 .await?;
 
                 persist(&subject, &mut delta, env).await?;
+                let (revision, context) = weighed(revision, context).await?;
 
                 return Ok(PreparedPull::Merged(Box::new(Merged {
                     branch,
@@ -1954,6 +1991,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         } = integrated?;
         let merged_tree = TreeReference::from(*merged.root().as_bytes());
         let had_local_head = local_revision.is_some();
+        let stood = local_revision.as_ref().map(|local| local.tree.clone());
         let new_revision = match local_revision {
             // Merging produced the upstream tree verbatim (fast-forward):
             // adopt the upstream revision — there's nothing novel to
@@ -2040,13 +2078,14 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // base records may be in neither side is a branch with no head
         // but a stale nonempty sync base — an inconsistent state; skip
         // the memo and let the next pull derive by the walk.
-        let context = (had_local_head || base.is_none()).then(|| {
-            let mut context = merged_context;
-            branch
-                .dropped()
-                .advance(&mut context, new_revision.version());
-            Arc::new(context)
-        });
+        let known = had_local_head || base.is_none();
+        let mut context = merged_context;
+        branch
+            .dropped()
+            .advance(&mut context, new_revision.version());
+
+        let minted = new_revision.tree != upstream_revision.tree
+            && Some(&new_revision.tree) != stood.as_ref();
 
         // Persist the merged tree's pending nodes to the local archive
         // before referencing its root in a revision. The whole flush
@@ -2055,6 +2094,11 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // providers with native batching persist it in a single round
         // trip.
         persist(&subject, &mut delta, env).await?;
+        let (new_revision, context) = match minted {
+            true => weighed(new_revision, context).await?,
+            false => (new_revision, context),
+        };
+        let context = known.then(|| Arc::new(context));
 
         Ok(PreparedPull::Merged(Box::new(Merged {
             branch,
@@ -2068,6 +2112,23 @@ async fn reconcile<'a, Env: ResolveEnv>(
             verdict: Verdict::sound(&checked),
             found: None,
         })))
+    }
+}
+
+/// What was `read` of another device's migration, or `None` where this device
+/// can never read it: that must not stop the pull. What may come yet fails it.
+fn tolerated<T>(read: Result<T, CommitError>) -> Result<Option<T>, PullError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error) if error.unfetched() => Err(match error {
+            CommitError::Fact(error) => error.into(),
+            CommitError::Tree(error) => error.into(),
+            error => DialogCorpusError::Storage(error.to_string()).into(),
+        }),
+        Err(error) => {
+            warn!(%error, "what a migration elsewhere wrote again is not weighed");
+            Ok(None)
+        }
     }
 }
 

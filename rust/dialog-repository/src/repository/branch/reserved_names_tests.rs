@@ -51,7 +51,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A name under each prefix an application wrote before, each the
 /// engine's alone now.
-const KEPT: [&str; 9] = [
+const KEPT: [&str; 10] = [
     "dialog.rule/conclusion",
     "dialog.rule/invalid",
     "dialog.concept/transient",
@@ -61,6 +61,7 @@ const KEPT: [&str; 9] = [
     "dialog.provider/command",
     "dialog.branch/revision",
     "dialog.meta/moved-from",
+    "dialog.migration/written-again",
 ];
 
 /// A deduction concluding `attribute`'s text from `doc/title`.
