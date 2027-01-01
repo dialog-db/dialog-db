@@ -1007,16 +1007,21 @@ fn few(all: &[String], between: &str) -> String {
 }
 
 /// The claim to write for `relation`, as a use names it: a star says how many
-/// values that use means, and is no part of a claim's name.
+/// values that use means, and is no part of a claim's name. Nor is the `!` a
+/// command is sent with, and what one carries is its author's to say.
 fn declaration(relation: &str) -> String {
+    let (relation, kind) = match relation.strip_suffix('!') {
+        Some(command) => (command, "{…}"),
+        None => (relation, "text"),
+    };
     let relation = relation.trim_end_matches('*');
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
-            "(concept :{}/{rest} :the {name} :as text)",
+            "(concept :{}/{rest} :the {name} :as {kind})",
             domain.rsplit('.').next().unwrap_or(domain)
         ),
-        _ => format!("(concept {relation} :the domain.name/name :as text)"),
+        _ => format!("(concept {relation} :the domain.name/name :as {kind})"),
     }
 }
 
@@ -1486,7 +1491,7 @@ pub enum Error {
     /// one given: the star is the short name's, and says how many values
     /// a subject holds; the attribute is kept without it.
     #[error(
-        "`:the` {0} ends in `*`: the star belongs to the short name, `(:todo/tag* text)`, and \
+        "`:the` {0} ends in `*`: the star belongs to the short name where it is used, `(?t :todo/tag* ?tag)`, and \
          the attribute its facts are kept under is written without it, `:app.todo/tag`"
     )]
     Starred(String),

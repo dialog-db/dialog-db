@@ -23,15 +23,15 @@
 //!                  (?item :grocery/done ?done)
 //!                  (?done boolean-not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
-//!          :on :grocery/toggle!})
+//!          :on _})
 //!
 //! ; resolved: the primitive form
 //! (induce {:when #{(:channel claim-one
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
-//!                  (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//!                  (:memory claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean-not ?flipped)}
 //!          :assert #{(:memory claim-one
-//!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
+//!                      {:the :demo.grocery/done :of ?item :is ?flipped})}
 //!          :on :demo.grocery/toggle})
 //! ```
 //!

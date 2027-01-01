@@ -463,6 +463,26 @@ async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
     Ok(())
 }
 
+/// The refusal of a send says the concept to write, under its plain name:
+/// with that, and what the command carries in place of `…`, it is sent.
+#[dialog_common::test]
+async fn it_says_the_concept_an_undeclared_command_needs() -> Result<()> {
+    let send = "(:todo/archive! {:todo todo:1})";
+    let mut notebook = Notebook::open().await?;
+    let refused = notebook.submit(send).await.expect_err("it is refused");
+    let Some(undeclared @ Error::Undeclared(name)) = refused.downcast_ref::<Error>() else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(name, ":todo/archive!");
+    let concept = "(concept :todo/archive :the domain.name/name :as {…})";
+    let said = undeclared.to_string();
+    assert!(said.contains(&format!("`{concept}`")), "{said}");
+
+    let declared = concept.replace("{…}", "{:todo entity}");
+    notebook.submit(&format!("{declared}\n{send}")).await?;
+    Ok(())
+}
+
 /// A command declared, sent and received: a ping, its receipt, the rule
 /// that sends it, the button whose handler sends it, and the entity its
 /// payload derives, asked of the engine.
