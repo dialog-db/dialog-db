@@ -111,8 +111,9 @@ opens no space of that peer any more
    to send or to fetch, and write nothing on 0.5 after that. Edits that a device
    still held are kept when it moves later, and the limits are below.
 2. **On this release, ask each branch when it is opened and after every pull,**
-   and never remember the answer. Until a branch is migrated it reads and pulls,
-   and a commit is refused with `CommitError::NeedsMigration`.
+   and never remember the answer. Until a branch is migrated, its stored facts
+   are read and it pulls. Its rules answer nothing, so views and deduced values
+   are missing, and a commit or a push is refused with `NeedsMigration`.
 
    ```rust
    if branch.needs_migration(&env).await? {
@@ -122,19 +123,27 @@ opens no space of that peer any more
 
    This pulls, migrates and pushes, and the branch goes forward only once the
    remote took it. If it fails, call it again. It needs the remote, and the right
-   to write there: a device without either waits, and goes on reading.
+   to write there: a device without either waits, and shows stored facts alone.
 3. **If your app stores rules of its own,** use this in place of step 2: pull,
-   begin with `branch.migration().to_push()`, retract your old rules and install
-   the new ones in its `batch`, say with `batch.replaces(old, new)` which takes the
-   place of which, and end with `batch.migrate().push(&branch)`. If the push is
-   refused, pull and begin again.
+   ask `needs_migration`, and only where it says yes
+   - begin with `branch.migration().to_push().perform(&env)`;
+   - in one commit of its `batch`, retract your old rules and install the new
+     ones;
+   - say with `batch.replaces(old, new)` which takes the place of which. Say
+     every pair in every migration, on every device, also where the old rule
+     isn't found there: otherwise a rule that somebody removed can come back;
+   - end with `batch.migrate().push(&branch).perform(&env)`.
+
+   After any error of the push, pull and ask `needs_migration` again before you
+   begin another: the remote may have taken this one.
 4. **If the branch has no remote,** `branch.migrate().perform(&env)` is enough.
    With a remote it is refused. If the remote has taken nothing of the branch
    yet and no other device has it, use `branch.migrate().alone()`. Devices that
    share a branch and each moved by `alone()` can undo each other's edits
    ([#2676](https://github.com/dialog-db/dialog-db/issues/2676)).
-5. **Read what it returns.** `Migrated::rules` names the rules it could not
-   convert, `layers` those left in durable layers, and `set_aside` those that did
+5. **Read what it returns.** `Migrated::rules` says what became of every rule:
+   those it could not convert are in `rules.undecodable` and `rules.unmapped`.
+   `layers` names those left in durable layers, and `set_aside` those that did
    not run for some fact.
 
 #### Known issues
@@ -161,6 +170,7 @@ A rule from 0.5 can stop answering after the move; the facts stay:
 | A rule in a durable layer (`memory:<name>`) is not moved ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)) | Install it again in that layer |
 | A rule that reads a keyed collection under `max`, `min`, `top` or a list of values is not converted ([#2504](https://github.com/dialog-db/dialog-db/pull/2504)) | Write it again, with `(max ?v)` or `(min ?v)` in its head |
 | A rule that somebody removed on 0.5 comes back where the application replaced its replacement once more before the devices met ([#2842](https://github.com/dialog-db/dialog-db/issues/2842)) | Remove it again |
+| A rule or a view that somebody removed on 0.5 comes back where another device moved first and the app was killed twice: right after that save, and again between the pull and the migration ([#2794](https://github.com/dialog-db/dialog-db/issues/2794)) | Save once more on that device before it moves, or remove it again |
 | Of several rules that write a keyed collection and read it in a loop, another one may be set aside than on 0.5.1 ([#2635](https://github.com/dialog-db/dialog-db/issues/2635)) | Uninstall another rule of the loop and install it again |
 
 A read can answer wrongly:
@@ -187,8 +197,12 @@ Only a program that uses the Rust API meets these:
   spellings: a text tied by `=` and the same text in its place, or two variables
   tied and one used twice. A rule that writes then writes once for each, so pick
   one spelling. Rules written as notation are not affected.
-- A concept with two optional fields that are read in any layer loses an entity
+- A concept with two optional fields that name their layer by the same variable
+  loses an entity that has only one of the two
   ([#2120](https://github.com/dialog-db/dialog-db/issues/2120)).
+- A subscription to an attribute query keeps the old value after a pull, where a
+  rule reads that value through a link. One to a concept follows it
+  ([#2593](https://github.com/dialog-db/dialog-db/issues/2593)).
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
@@ -2660,12 +2674,13 @@ migration, in which no rule fires for what was there before.
 // First, where the branch has a remote: another device may have migrated.
 branch.pull(Download::MinimalRanges).perform(&env).await?;
 if branch.needs_migration(&env).await?
-    && let Some(migration) = branch.migration().perform(&env).await?
+    && let Some(migration) = branch.migration().to_push().perform(&env).await?
 {
     // Withdraw the rules your application stored on 0.5.0, found by your own
     // record or in `migration.rules`, and install those that take their place.
     let batch = migration.batch.transaction()/* … */.commit().perform(&env).await?;
-    batch.migrate().perform(&env).await?;
+    // Without a remote: `batch.migrate().perform(&env)`, begun without `to_push`.
+    batch.migrate().push(&branch).perform(&env).await?;
 }
 ```
 
