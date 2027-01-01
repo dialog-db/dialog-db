@@ -563,6 +563,8 @@ mod star;
 mod star_at_use;
 #[path = "store.rs"]
 mod store;
+#[path = "stored_constants.rs"]
+mod stored_constants;
 #[path = "stored_pick.rs"]
 mod stored_pick;
 #[path = "stored_shapes.rs"]

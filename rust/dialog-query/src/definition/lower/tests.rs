@@ -2614,3 +2614,29 @@ fn it_is_listed_by_each_command_it_needs() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A constant written is read among the values the engine compares it with
+/// ([`Kind::of_equal`]), whichever type it is of: read among every value, it
+/// is not found once the entity holds a later one of another type. A map, a
+/// tuple, a list and a set say no type here, since those are told apart by
+/// their shapes.
+#[dialog_common::test]
+fn it_reads_a_constant_among_the_values_of_its_type() -> anyhow::Result<()> {
+    for value in [
+        Value::Bytes(vec![1, 2]),
+        Value::Entity("e:1".parse()?),
+        Value::Boolean(true),
+        Value::String("a".into()),
+        Value::UnsignedInt(1),
+        Value::SignedInt(-1),
+        Value::Float(1.5),
+        Value::Decimal("1.25".parse()?),
+        Value::Record(vec![1, 2]),
+        Value::Symbol("foo/bar".parse()?),
+    ] {
+        let read = read_type(&value).map(Kind::from);
+        assert_eq!(read, Some(Kind::of_equal(&value)), "{value:?}");
+    }
+    assert_eq!(read_type(&value("[1 2]")), None);
+    Ok(())
+}
