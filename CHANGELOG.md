@@ -14,24 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A persona's handover that was stopped is finished by the next one
-
-[#2785](https://github.com/dialog-db/dialog-db/pull/2785), for [#2784](https://github.com/dialog-db/dialog-db/issues/2784).
-
-A handover recorded the new owner of a space before the space delegated to it.
-If the program stopped between the two, the next handover passed the space over,
-and the owner could not prove authority over it. Now a principal delegates
-first, each of its grants by itself, and the owner is recorded after that.
-
-What this changes for you:
-
-- Hand the persona over again after a stop, until it answers `Ok`: the owner
-  then proves everything the persona held, and the persona no longer does.
-- A space the new owner had shared with the persona it takes over is no longer
-  shared with it afterwards.
-- Sharing a principal that was granted something since it was last shared with
-  the same holder passes on the new grant too.
-
 ### What a rule derives is looked up for many things at once
 
 [#2730](https://github.com/dialog-db/dialog-db/pull/2730), with [#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
@@ -120,6 +102,9 @@ What this changes for you:
 - An optional field that is looked up for each row is asked for ahead, for up
   to 256 rows at once, as a plain read is. Beside what a rule derives and
   computes, 4,800 things take 3 waves where they took 19.
+- So does a rule that puts a record or a list together of what it reads. Two
+  conditions that some 1,000 things each meet, and 2 both, take 5 waves where
+  they took 9.
 - What a rule derives is derived whole beside a computed step, unless the rule
   reads more than 20 times the facts the first read finds. A field that 12 of
   4,800 things have, compared with what a rule derives of all of them, is still
@@ -135,6 +120,25 @@ read row by row.
 #### Compatibility and migration
 
 Nothing stored is rewritten, and no result differs.
+
+### A persona's handover that was stopped is finished by the next one
+
+[#2785](https://github.com/dialog-db/dialog-db/pull/2785), for [#2784](https://github.com/dialog-db/dialog-db/issues/2784).
+
+A handover recorded the new owner of a space before the space delegated to it.
+If the program stopped between the two, the next handover passed the space over,
+and the owner could not prove authority over it. Now a principal delegates
+first, each of its grants by itself, and the owner is recorded after that.
+
+What this changes for you:
+
+- Hand the persona over again after a stop, until it answers `Ok`: the owner
+  then proves everything the persona held, and the persona no longer does.
+- A space the new owner had shared with the persona it takes over is no longer
+  shared with it afterwards.
+- Sharing a principal that was granted something since it was last shared with
+  the same holder passes on the new grant too.
+
 ### 0.6.0-rc.1 in short
 
 **This candidate is for trying out. Don't move a space you keep to it.** Below
