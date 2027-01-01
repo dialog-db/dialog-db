@@ -19,7 +19,7 @@ use session::Notebook;
 
 const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
     (concept :k/e :the xyz.k/e :as any) (concept :k/x :the xyz.k/x :as any)
-    (concept :k/w :the xyz.k/w :as integer)
+    (concept :k/w :the xyz.k/w :as integer) (concept :k/y :the xyz.k/y :as any)
     (assert (w:1 :k/w 5))";
 
 /// A value a cell holds, one written after it, a read of the cell, and
@@ -190,6 +190,10 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
 /// Each arrangement is a test of its own, since all of them together take a
 /// browser longer than one test may run.
 async fn elects_in_every_form(rule: &str, from: &str, to: &str) -> Result<()> {
+    // Relations concluded from each other hand on the value they are read to
+    // hold, the second, and nothing hands `:k/e` the first: a copy answers as
+    // one that holds the second alone. So it does off a ring (#2769).
+    let handed_on = rule == CYCLE && from != to;
     let mut wrong = Vec::new();
     for (first, second, reads, expected) in CASES {
         let mut text = format!("{CLAIMS} {rule}");
@@ -258,14 +262,31 @@ async fn elects_in_every_form(rule: &str, from: &str, to: &str) -> Result<()> {
         }
         for (place, (notebook, kept)) in [&mut here, &mut there].into_iter().zip(&kept).enumerate()
         {
+            if handed_on {
+                notebook
+                    .submit(&format!("(assert (t:1 :k/y {second}))"))
+                    .await?;
+            }
             for ((read, select), (_, live)) in selects.iter().zip(kept) {
+                let mut expected = *expected;
+                if handed_on {
+                    // What was given the first value still finds it.
+                    let given = read.replace(":k/e", &format!(":{from}"));
+                    let given = notebook.submit(&format!("(select {given})")).await?.0;
+                    if given.is_empty() == expected {
+                        wrong.push(format!("{first} then {second}, {given:?} of {from}"));
+                    }
+                    let alone = read.replace(":k/e", ":k/y");
+                    let alone = notebook.submit(&format!("(select {alone})")).await?.0;
+                    expected = !alone.is_empty();
+                }
                 // An effect and an `induce` wrote while the first value
                 // was the newest, so only what they missed is wrong.
                 let wrote = ["effect", "head", "induce"]
                     .iter()
                     .any(|form| select.contains(&format!(":out/{form}")));
                 let anew = notebook.submit(select).await?.0.len();
-                if (anew > 0) != *expected && !(wrote && anew > 0) {
+                if (anew > 0) != expected && !(wrote && anew > 0) {
                     wrong.push(format!(
                         "{first} in {from}, then {second} in {to}, rule {rule}, place {place}, \
                              {read}, {select}: {anew}",
@@ -318,7 +339,8 @@ async fn it_elects_among_stored_values_in_a_ring_of_rules_in_every_form() -> Res
     elects_in_every_form(CYCLE, "k/e", "k/e").await
 }
 
-/// The first value is one a ring of rules concludes, the second is stored.
+/// The first value is one a ring of rules concludes, the second is stored: the
+/// ring hands the second on, and the first stays where it was given.
 #[dialog_common::test]
 async fn it_elects_a_stored_value_after_one_of_a_ring_in_every_form() -> Result<()> {
     elects_in_every_form(CYCLE, "k/x", "k/e").await

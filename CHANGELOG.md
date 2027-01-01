@@ -14,6 +14,115 @@ says how to cut a release.
 
 ## Unreleased
 
+### What a rule derives is looked up for many things at once
+
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), with [#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+A read of a relation that a rule derives answered the rows of a join one after
+another and asked for nothing ahead of the row in hand, so a replica that holds
+none of the tree waited for one leaf at a time. It now asks for what the next
+rows will read meanwhile, as a read of a stored relation does. An optional field
+that a rule derives is answered for up to 256 rows at once: where the rule goes
+through another thing, that thing is known only once the first is read.
+
+What this changes for you:
+
+- A list of 2,500 messages, each beside the derived mood of the one it answers,
+  `(select (?m :l/answers ?p) (?p :d/mood ?x))`, took 43 waves of fetches and
+  takes 6, and 5 where the storage fetches ahead. The wait grew with the list,
+  and no longer does. It fetches the same blocks and answers the same.
+- Of 1,790 random reads of rules over rules 987 wait for fewer waves and 36 for
+  more, 28 of these for one more: 16,409 waves in all, and 6,119 now.
+- Not cured (#2773): a field that has to be there and is derived through another
+  thing, written before a computed one and an optional one that a rule derives.
+  It waits longer the more things there are: 10 waves over 2,400 before, and 39
+  now. With the computed field written first it takes 8.
+- A cold read over a derived relation whose reader stops at the first rows may
+  fetch more blocks than before, for rows it does not get to. So may one that
+  names the layer it reads, in the other layers, where those hold much of the
+  same things.
+
+Why: a rule between a read and what is stored should not make the read wait for
+each leaf in turn.
+
+### What `max` and `min` pick is read together with the reads beside it
+
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
+
+A read of the greatest or least value of each entity was looked up beside the
+other reads of a query, a group of entities at a time. The planner now merges
+it with them, as it does a read of every value, once there are more than 256
+entities to pick for.
+
+What this changes for you:
+
+- A cold read of many entities waits for fewer waves of fetches and fetches
+  fewer blocks: `(select (?c :c/n ?k) (?c :c/m* (max ?v)))` over 1,500 entities took
+  9 waves and 50 blocks, and takes 4 and 19.
+- A select that folds its own rows, `(select (?c :c/m* (max ?v)) (?c :c/n ?v))`,
+  took 47 waves and takes 3.
+- What is answered is as before.
+
+Why: which value of an entity is picked is decided by the entity's own claims,
+which a merge has beside each other too.
+
+### A sum or a comparison beside the reads of a rule costs no wave of fetches
+
+[#2730](https://github.com/dialog-db/dialog-db/pull/2730), from [#2178](https://github.com/dialog-db/dialog-db/pull/2178), for [#2048](https://github.com/dialog-db/dialog-db/issues/2048)
+and [#2049](https://github.com/dialog-db/dialog-db/issues/2049).
+
+A rule that reads two relations of one thing and computes of what they hold
+reads each relation once and in order, as the two reads alone do. It looked the
+second relation up for each row of the first. An optional field a rule reads
+beside another is read in order again too.
+
+A wave is a set of fetches that go out together and that the next step waits
+for.
+
+What this changes for you:
+
+- `(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?x)` over 2,000 things
+  takes a replica that holds none of them 5 waves where it took 16. The
+  same for a comparison of the two, for `coalesce`, for several computed steps
+  one after another, and for each of them under `unless`.
+- `(?p :a/v ?x) (?p :b/v (option ?f))` over 2,000 things takes 6 where it took
+  19.
+- So does a thing read with many optional fields. With one that is required and
+  twelve that are not, 2,000 things take 7 where they took 42.
+- Two reads of one thing alone take the waves they did. Where few of the things
+  have the second, that is more than with something computed beside them: 7
+  waves for 2,000 things of which 40 do, against 4.
+- Of few things, a rule that computes or reads an optional field may fetch one
+  block more than it did, in no more waves.
+- An optional field beside two or more fields that are required is looked up for
+  the first rows while the choice between a merge and lookups is made. Where it
+  is a merge, those blocks are of no use: `(?d :doc/title ?t) (?d :doc/shared ?l)
+  (?d :doc/note (option ?n) :in ?l)` over 1,000 to 6,000 documents fetched up to
+  6 blocks more, and took one wave less in most shapes and none more.
+- An optional field that is looked up for each row is asked for ahead, for up
+  to 256 rows at once, as a plain read is. Beside what a rule derives and
+  computes, 4,800 things take 3 waves where they took 19.
+- So does a rule that puts a record or a list together of what it reads. Two
+  conditions that some 1,000 things each meet, and 2 both, take 5 waves where
+  they took 9.
+- And so does a rule that concludes of one thing, where the read names that
+  thing: how many of 1,000 meet both conditions takes 5 waves where it took 9.
+- What a rule derives is derived whole beside a computed step, unless the rule
+  reads more than 20 times the facts the first read finds. A field that 12 of
+  4,800 things have, compared with what a rule derives of all of them, is still
+  looked up for the 12.
+- Of 9,584 random reads 6,580 wait for fewer waves and 39 for more: 35 of them
+  for one more, two for two and two for three.
+- A rule that compares with a constant, `(?x < 4000)`, reads as before.
+- The rows are the same, and may come in another order.
+
+Why: what is computed of a row asks the store nothing, so it is no reason to
+read row by row.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no result differs.
+
 ### A persona's handover that was stopped is finished by the next one
 
 [#2785](https://github.com/dialog-db/dialog-db/pull/2785), for [#2784](https://github.com/dialog-db/dialog-db/issues/2784).
@@ -217,6 +326,42 @@ Only a program that uses the Rust API meets these:
   fraction out ([#2005](https://github.com/dialog-db/dialog-db/issues/2005)).
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
+
+### Breaking: what a recursion concludes from a relation of one value comes from the value a read gives
+
+[#2824](https://github.com/dialog-db/dialog-db/pull/2824), for [#2769](https://github.com/dialog-db/dialog-db/issues/2769).
+
+```clj
+(concept :t/from :the app.t/from :as natural)
+(concept :t/up :the app.t/up :as entity)
+(concept :t/also :the app.t/also :as entity)
+(concept :t/depth :the app.t/depth :as natural)
+(rule (deduce (?t :t/depth ?v)) (?t :t/from ?v))
+(rule (deduce (?t :t/depth ?v)) (?t :t/up ?u) (?u :t/depth ?v))
+(rule (deduce (?t :t/depth ?v)) (?t :t/also ?u) (?u :t/depth ?v))
+```
+
+Where `t:c` is under one thing that says 1 and also under one that says 5, it
+reads as one of the two. What is under `t:c` reads as the same now. In some
+orders of writing it read as the other.
+
+What this changes for you:
+
+- A value that lost gives nothing to what reads its relation in the same
+  recursion, also where a rule counts on from it.
+- Things that are under each other in a ring come to one answer, the same on
+  every device that holds the same facts.
+- Two relations copied into each other, one given `[4 5]` and the other `4`
+  later: both read as `4`, as before. Asked for a tuple, the one that was given
+  `[4 5]` still answers it, and the one that only copies it answers nothing,
+  as it does without the ring.
+- A recursion in which one thing has several candidates, and another reads it,
+  takes longer to evaluate, and a live query over it is worked out as a whole
+  after each change. One in which no thing has several costs what it did.
+
+Nothing stored changes.
+
+Why: a thing that has its value from another has to agree with it.
 
 ### A live query that a change touches in many entities derives them together
 
@@ -1171,6 +1316,26 @@ an author chose say what a rule is about, and nothing else stored says them.
 - Embedders: nothing to run. A rule stored before has no map, and gets none when
   its form is submitted again, since that writes nothing.
 
+### A rule that puts a record together reads its conditions side by side
+
+[#2829](https://github.com/dialog-db/dialog-db/pull/2829).
+
+Where a rule's conditions are about one entity and each is met by many, Dialog
+reads them side by side and keeps the entities that meet all. It did so only
+where the rule did nothing but read. A rule that concludes a record, a list or
+a constant has a step more, and looked up each entity the first condition found
+in the second instead.
+
+What this changes for you:
+
+- Such a rule waits less on a replica that holds only part of a space. Two
+  conditions that some 1,000 entities each meet, and 2 both, took 9 waves of
+  requests and 162 blocks, and take 5 and 10.
+- The answers are the same. Nothing stored changes.
+
+Why: the value is made of what the conditions find, so none of them has to
+wait for it.
+
 ### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -1566,6 +1731,55 @@ Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet t
 
 - Nothing stored or synced changes, and the wire's version stays 5. An embedder with an
   applier of its own does the same (`dialog_html::wire`, `Set`).
+
+### Breaking: a select says what an answer is, and its conditions follow
+
+[#2746](https://github.com/dialog-db/dialog-db/pull/2746).
+
+`(select HEAD premise…)` takes a record or a list, filled in for each answer.
+It is a rule asked once and not kept:
+
+```clj
+(select {:query :shops :shop ?shop :items (count ?item)}
+  (?shop :shop/name _)
+  (?item :grocery/shop ?shop))
+; {:query :shops :shop shop:bakery :items 2}
+```
+
+What this changes for you:
+
+- `(select FACT)` alone is as it was, answers included.
+- `(select FACT premise…)` is refused, `Error::Conditioned`, and the message
+  shows the select to write. A fact that was read stays as the first condition:
+  `(select (?i :g/name ?n) (?i :g/tag* ?t))` becomes
+  `(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))`, and
+  `(select (?i :out/most (max ?v)) (?i :g/v* ?v))` becomes
+  `(select {:i ?i :most (max ?v)} (?i :g/v* ?v))`. Its answers are records, no
+  longer facts, so code that reads them has to change too.
+- A head may hold constants (`{:query :shops …}`), be a list
+  (`[?shop ?item]`), nest records, lists and sets, and gather with `count`,
+  `distinct`, `max`, `min` and `[... {?at ?row}]`. It gathers for each
+  combination of the other variables in it, and equal answers are one. It
+  needs no concept, and nothing is stored.
+- It gathers as a rule does. Nothing to gather is `0`, `#{}` or `[]`, `max` and
+  `min` of nothing give no answer, and a condition of its own has to say what
+  is counted for, or the select is refused with the line to add.
+  `(?c = (count ?x))` as a condition is the same count, and another condition
+  can compare it.
+- A gather of a variable the head says beside it, `[?q (count ?q)]`, is refused
+  as in a rule: there is one of each.
+- A variable read by `(option ?x)` is written `(option ?x)` in the head, and
+  its member is left out where it has no value.
+- `(select (_ :g/tag* "a"))` is taken, and each answer shows the entity it is
+  of: the facts `(retract (_ :g/tag* "a"))` takes. `_` as the subject of what a
+  rule writes is refused as before.
+- A macro that writes a select of a fact with conditions is refused where it is
+  defined. One already stored is refused where it is used, and the message shows
+  the select to write and says to define the macro again.
+
+Why: the first fact of a select was read and reported, so a question whose
+answer was no stored relation needed a concept declared for it, and one word
+in it, `max`, turned the read into a conclusion.
 
 ### A record saved whole where a rule puts it together gets a warning
 
@@ -2206,7 +2420,11 @@ What this changes for you:
   ?n))`, where `?n` was the number, means nothing any more, as `(?shop :shop/item*
   (boo ?n))` does, and neither do `(distinct ?n)`, `(max ?n)` and `(min ?n)` there.
   The first fact of a `select` still takes them. A rule that
-  writes, `(rule … (assert …))`, takes the new form too, and refused the old one. A
+  writes, `(rule … (assert …))`, takes the new form too where it reads a command,
+  and counts when the command comes. Without one it is refused, as nothing would
+  fire it when what is counted changes: conclude the count by a rule of its own
+  and read that under a guard, `(unless (?shop :shop/noted ?left))`. Another
+  program's stored rule of this kind is set aside and reported. A
   condition can't set the number beside one of the things counted, `(?n > ?at)`,
   and one read for several variables at once is concluded by a rule of its own.
 - A count written where a concept takes no number, and a set where it takes one of
@@ -27580,6 +27798,9 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
+- **A select with conditions** (#2746) has another spelling. No select is stored and no
+  rule changes its form or its name, so nothing is rewritten. A stored macro that
+  writes the old spelling is refused at each use until it is defined again.
 - **`(option …)` around a constant** (#2755). Nothing is rewritten, and no rule
   gets another identity. A stored rule or macro that holds one loads and answers
   as before: there it means the constant. Only writing it again is refused.
