@@ -186,7 +186,7 @@ async fn it_filters_before_the_election() -> Result<()> {
     main.submit("(assert (t:1 :x/state :published))").await?;
     for case in ["draft", "published"] {
         let rule =
-            format!("(rule (deduce (?t :out/v* [:{case} ?v])) (?t :x/state ([:{case}] ?v)))");
+            format!("(rule (deduce (?t :out/v* [:{case} ?v])) (?t :x/state (#[:{case}] ?v)))");
         main.submit(&rule).await?;
     }
     main.branch
@@ -203,7 +203,7 @@ async fn it_filters_before_the_election() -> Result<()> {
     let mut passed = 0;
     for case in ["draft", "published"] {
         let listed = main
-            .submit(&format!("(select (?t :x/state ([:{case}] ?v)))"))
+            .submit(&format!("(select (?t :x/state (#[:{case}] ?v)))"))
             .await?
             .0;
         assert_eq!(listed, [format!("(t:1 :x/state :{case})")]);
@@ -678,29 +678,29 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
     // Each body, and how many of `t:1` and `t:2` it holds of.
     let mut asked = Vec::new();
     for case in ["done", "todo"] {
-        let listed = format!("(?t :c/any ([:{case}] ?v))");
+        let listed = format!("(?t :c/any (#[:{case}] ?v))");
         asked.extend([
             (format!("(?t :c/text* _) {listed}"), 1),
             (format!("(?t :c/text* _) {listed} (?v = :{case})"), 1),
             (format!("(?t :c/text* _) (?t :c/entity* ?v) {listed}"), 1),
             (format!("(?t :c/text* _) {listed} (?t :c/entity* ?v)"), 1),
             (
-                format!("(?t :c/text* _) (?t :c/any ([:{case} :huge] ?v))"),
+                format!("(?t :c/text* _) (?t :c/any (#[:{case} :huge] ?v))"),
                 1,
             ),
             ("(?t :c/text* _) (?t :c/any (#[:huge] ?v))".into(), 0),
             (
-                format!("(?t :c/text* _) (unless (?t :c/any ([:{case}] _)))"),
+                format!("(?t :c/text* _) (unless (?t :c/any (#[:{case}] _)))"),
                 1,
             ),
             (
                 format!(
-                    "(?t :c/text* _) (?t :c/r* {{:n (option ([:{case} :huge] ?v))}}) (entity ?v)"
+                    "(?t :c/text* _) (?t :c/r* {{:n (option (#[:{case} :huge] ?v))}}) (entity ?v)"
                 ),
                 1,
             ),
             (
-                format!("(?t :c/text* _) (?t :c/keyed* {{\"k\" ([:{case}] ?v)}})"),
+                format!("(?t :c/text* _) (?t :c/keyed* {{\"k\" (#[:{case}] ?v)}})"),
                 1,
             ),
             (
@@ -708,7 +708,7 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
                 0,
             ),
             (
-                format!("(?t :c/text* _) (?t :c/r* {{:m ?m :n (option ([:{case}] ?v))}})"),
+                format!("(?t :c/text* _) (?t :c/r* {{:m ?m :n (option (#[:{case}] ?v))}})"),
                 1,
             ),
         ]);
@@ -908,7 +908,7 @@ async fn it_filters_before_the_election_within_unless() -> Result<()> {
             for (term, expected) in [("?v", vec![rest]), ("_", vec![])] {
                 at += 1;
                 let body =
-                    format!("(?t :c/n* ?v) (unless (?t :{relation}/one ([:{case}] {term})))");
+                    format!("(?t :c/n* ?v) (unless (?t :{relation}/one (#[:{case}] {term})))");
                 main.submit(&format!("(rule (deduce (?t :out/v* [{at} ?v])) {body})"))
                     .await?;
                 let rule = main
@@ -1026,14 +1026,14 @@ async fn it_elects_a_record_by_its_member_and_within_unless_by_the_listing_outsi
     for case in ["a", "b"] {
         let elected = one[0].contains(&format!(":{case})"));
         for (body, holds) in [
-            (format!("(?t :c/r {{:m ([:{case}] ?v)}})"), true),
-            (format!("(?t :c/n* ([:{case}] ?v)) (?t :c/one ?v)"), true),
+            (format!("(?t :c/r {{:m (#[:{case}] ?v)}})"), true),
+            (format!("(?t :c/n* (#[:{case}] ?v)) (?t :c/one ?v)"), true),
             (
-                format!("(?t :c/n* ([:{case}] ?v)) (unless (?t :c/one ?v))"),
+                format!("(?t :c/n* (#[:{case}] ?v)) (unless (?t :c/one ?v))"),
                 false,
             ),
             (
-                format!("(?t :c/one ?v) (unless (?t :c/n* ([:{case}] ?v)))"),
+                format!("(?t :c/one ?v) (unless (?t :c/n* (#[:{case}] ?v)))"),
                 !elected,
             ),
         ] {

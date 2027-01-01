@@ -22,7 +22,7 @@ use spellings::orders;
 fn listings(cases: &[&str]) -> Vec<String> {
     orders(cases)
         .iter()
-        .map(|order| format!("[{}]", order.join(" ")))
+        .map(|order| format!("#[{}]", order.join(" ")))
         .collect()
 }
 
@@ -581,7 +581,7 @@ fn it_takes_a_case_as_a_keyword_and_a_keyword_as_an_entity() -> Result<()> {
     ] {
         for (name, write) in WRITES {
             let refused = refusal(&claims(from, into), write)?;
-            let unlisted = into.starts_with('[');
+            let unlisted = into.starts_with("#[");
             assert!(
                 match &refused {
                     None => taken,
@@ -807,7 +807,7 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         assert!(message.contains(said), "{from} {into}: {message}");
         assert_eq!(message.contains(nothing), said == nothing, "{message}");
         assert_eq!(
-            message.contains(&match into.starts_with('[') {
+            message.contains(&match into.starts_with("#[") {
                 true => format!("read ?v as the cases where it is read, `({into} ?v)`"),
                 false => format!("read ?v through a concept of `{into}` over"),
             }),

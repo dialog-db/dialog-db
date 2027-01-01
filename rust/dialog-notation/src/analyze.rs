@@ -414,7 +414,9 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
         }
         let recorded = crate::phase::recorded(part).map(|(_, typed)| typed);
         let typed = crate::phase::listing(part).map(|(_, typed)| typed);
-        if (matches!(&**operator, Syntax::Tuple(_)) || typed.is_some() || recorded.is_some())
+        if (matches!(&**operator, Syntax::Tuple(_))
+            || crate::phase::cases(operator).is_some()
+            || recorded.is_some())
             && !equated
         {
             if let Some(typed) = typed.or(recorded)

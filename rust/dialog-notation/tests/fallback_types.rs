@@ -175,7 +175,7 @@ fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
     let error = refused(&format!("(rule (deduce (?t :out/v* ?v)) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Mistyped(mistyped))
-            if mistyped.bound == "natural" && mistyped.declared.starts_with('[')),
+            if mistyped.bound == "natural" && mistyped.declared.starts_with("#[")),
         "{error:?}"
     );
     let claim = "(concept :out/text :the xyz.out/text :as text)";

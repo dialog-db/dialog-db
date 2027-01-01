@@ -310,7 +310,7 @@ fn it_builds_a_listing() {
             )
             .into(),
         ],
-        "(_ dialog/claim-one {:the :demo.probe/state :of ?e :is (#[:done :open] ?state)})",
+        "(_ dialog/claim-one {:the :demo.probe/state :of ?e :is ([:done :open] ?state)})",
     );
 }
 
