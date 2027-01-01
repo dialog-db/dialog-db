@@ -282,10 +282,6 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
     EvaluationError::ReadsItself { concept, cycle }
 }
 
-/// How many reads inside one another may derive what they read more than once
-/// ([`Descent::repeating`]).
-const REPEATED: u8 = 3;
-
 /// The descent the reads of one evaluation are polled on: what a read
 /// is given to know how deep it is polled, and to be handed to the
 /// driver past [`INLINE`] reads (see the [module](self)).
@@ -310,10 +306,6 @@ pub(crate) struct Descent<'a> {
     unsplit: bool,
     /// See [`in_part`](Self::in_part).
     partly: bool,
-    /// See [`repeating`](Self::repeating).
-    repeated: u8,
-    /// See [`read_ahead`](Self::read_ahead).
-    ahead: bool,
     /// See [`allowed`](Self::allowed).
     allowance: Option<Arc<Allowance>>,
 }
@@ -408,39 +400,6 @@ impl<'a> Descent<'a> {
             partly: true,
             ..self
         }
-    }
-
-    /// This descent, for reads of which several may derive the same: those a
-    /// merge makes side by side. Each makes the reads below it again, so their
-    /// number is multiplied at every rule of a chain that does so.
-    pub(crate) fn repeating(self) -> Self {
-        Descent {
-            repeated: self.repeated.saturating_add(1),
-            ..self
-        }
-    }
-
-    /// Whether the reads made on this may be [repeated](Self::repeating) once
-    /// more, as they may [`REPEATED`] times from the outermost read down. That
-    /// saves the first links their waits, and leaves the work of a chain
-    /// proportional to its length.
-    pub(crate) fn may_repeat(&self) -> bool {
-        self.repeated < REPEATED
-    }
-
-    /// This descent, for what is read below a plan that was chosen while its
-    /// reads were begun, derived ones too.
-    pub(crate) fn read_ahead(self) -> Self {
-        Descent {
-            ahead: true,
-            ..self
-        }
-    }
-
-    /// Whether no read above these began what rules derive before it was
-    /// chosen how to read ([`read_ahead`](Self::read_ahead)).
-    pub(crate) fn reads_ahead(&self) -> bool {
-        !self.ahead
     }
 
     /// This descent, for the reads of a rule that is read beside others: the

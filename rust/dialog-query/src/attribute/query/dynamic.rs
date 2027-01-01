@@ -515,16 +515,6 @@ impl DynamicAttributeQuery {
         self.resolved_selector(row).ok()
     }
 
-    /// The scan of stored facts this read makes for `row`, to be asked for
-    /// ahead of its turn. The facts are read whether or not a rule derives the
-    /// relation too.
-    pub(crate) fn probe(&self, row: &Match) -> Option<Selector<Constrained>> {
-        match self {
-            DynamicAttributeQuery::All(query) => query.probe(row),
-            DynamicAttributeQuery::Only(query) => query.probe(row),
-        }
-    }
-
     /// What a rule has to conclude for this read to answer more than its
     /// scan does: a named relation, or a variable one over the entries of a
     /// keyed collection. `None` for a read that is its scan whatever the
@@ -571,15 +561,6 @@ impl DynamicAttributeQuery {
         if !self.walks_in_order(variable, row) {
             return Ok(true);
         }
-        self.may_be_derived(env).await
-    }
-
-    /// Whether a rule may answer this read with rows that are not stored
-    /// under what it scans.
-    pub(crate) async fn may_be_derived<Env>(&self, env: &Env) -> Result<bool, EvaluationError>
-    where
-        Env: Provider<DerivesRelation> + ConditionalSync,
-    {
         match self.reach() {
             Some(reach) => Provider::<DerivesRelation>::execute(env, reach).await,
             None => Ok(false),

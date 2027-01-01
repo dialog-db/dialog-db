@@ -945,22 +945,6 @@ pub trait CorpusExt {
             + ConditionalSync
             + Clone;
 
-    /// At most how many facts the `selector`'s key range spans, told from the
-    /// nodes this replica holds (see `PersistentTree::range_at_most`).
-    /// Nothing is fetched.
-    async fn at_most<S>(
-        self,
-        store: S,
-        selector: Selector<Constrained>,
-    ) -> Result<Option<u64>, DialogCorpusError>
-    where
-        Self: Sized,
-        S: Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSend
-            + ConditionalSync
-            + Clone;
-
     /// Read the nodes that a scan of `one` and a scan of `other` both begin
     /// with, so that the two can then run at once and find them in the node
     /// cache (see `PersistentTree::read_shared_route`).
@@ -1232,32 +1216,6 @@ impl CorpusExt for Corpus {
         let mut upper = range.end().as_ref().to_vec();
         upper.push(0);
         Ok(self.range_extent(lower, upper))
-    }
-
-    async fn at_most<S>(
-        self,
-        store: S,
-        selector: Selector<Constrained>,
-    ) -> Result<Option<u64>, DialogCorpusError>
-    where
-        S: Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSend
-            + ConditionalSync
-            + Clone,
-    {
-        let tree = self.locally();
-        let storage = store;
-        // The range must be built under the manifest the facts were written
-        // with, the same requirement `scan` has.
-        let manifest = tree.manifest(&storage).await?;
-        let selector = selector.for_manifest(&manifest);
-        let range = selector_range(&selector, &manifest);
-        // As for `estimate`, the successor of the last key.
-        let lower = range.start().as_ref();
-        let mut upper = range.end().as_ref().to_vec();
-        upper.push(0);
-        Ok(tree.range_at_most(lower, &upper, &storage).await?)
     }
 
     async fn read_shared_route<S>(

@@ -107,19 +107,6 @@ impl PlanChecks {
         self.steps.get(index).cloned().flatten()
     }
 
-    /// The checks of the steps at `indexes` alone, as those of a plan of
-    /// these steps. `None` where none of them needs one.
-    pub(crate) fn of_steps(&self, indexes: &[usize]) -> Option<Arc<Self>> {
-        let steps: Vec<Checks> = indexes.iter().map(|index| self.step(*index)).collect();
-        steps.iter().any(Option::is_some).then(|| {
-            Arc::new(PlanChecks {
-                steps,
-                all: None,
-                conclusion: None,
-            })
-        })
-    }
-
     /// The checks of every step together.
     pub(crate) fn all(&self) -> Checks {
         self.all.clone()

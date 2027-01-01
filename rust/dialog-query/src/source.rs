@@ -440,14 +440,6 @@ pub(crate) mod test {
         }
     }
 
-    /// Asked only where an estimate waits, which none does without a remote.
-    #[dialog_capability::provider]
-    impl Provider<dialog_corpus::AtMost> for TestEnv<'_> {
-        async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
-            None
-        }
-    }
-
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::EachAtHand> for TestEnv<'_> {
         async fn execute(&self, _: Vec<Selector<Constrained>>) -> bool {

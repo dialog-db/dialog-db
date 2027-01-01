@@ -188,8 +188,8 @@ fn cost(
 /// Every document keeps a row for each layer it is shared with, in every
 /// order of the premises and at one cost: the read merges its three ranges,
 /// and takes the note of a row's layer from the range, so a thousand rows
-/// ask for the ranges and what the first rows look up. A read one scan drives
-/// probes the note of each row, and keeps the row where its layer holds none.
+/// ask no more than the ranges hold. A read one scan drives probes the note
+/// of each row, and keeps the row where its layer holds none.
 ///
 /// The requests are counted for the whole process, so it takes its turn with
 /// the other tests that count them.
@@ -208,24 +208,17 @@ fn it_reads_an_optional_field_in_a_bound_layer_for_the_cost_of_its_ranges() -> R
     // demand, and 5, 4, 9, 9, 7 and 7 fetching ahead, and one request less in
     // each shape: 10 for 11 in the first, and so on. That request goes out
     // beside others, and waits for nothing.
-    //
-    // Before #2730 a read no one scan drives took 4, 5 and 5 round trips on
-    // demand, and 2, 3 and 3 fetching ahead, with 11, 23 and 25 requests
-    // either way. It looks up its first rows while the ranges are estimated,
-    // which saves a round trip in all but the fourth, and a merge has no use
-    // for what it found: up to 5 requests here, and up to 6 of 2,000 and of
-    // 6,000 documents.
     for (layers, every, pinned, ahead, most) in [
-        (1, false, false, false, (3, 13)),
+        (1, false, false, false, (4, 11)),
         (1, false, true, false, (5, 17)),
-        (3, false, false, false, (4, 26)),
-        (3, true, false, false, (4, 28)),
+        (3, false, false, false, (7, 23)),
+        (3, true, false, false, (7, 25)),
         (3, false, true, false, (5, 23)),
         (3, true, true, false, (7, 26)),
-        (1, false, false, true, (2, 16)),
+        (1, false, false, true, (2, 11)),
         (1, false, true, true, (2, 17)),
-        (3, false, false, true, (2, 27)),
-        (3, true, false, true, (2, 30)),
+        (3, false, false, true, (5, 23)),
+        (3, true, false, true, (5, 25)),
         (3, false, true, true, (3, 23)),
         (3, true, true, true, (3, 26)),
     ] {

@@ -50,10 +50,6 @@ const CLAIMS: &str = "
 (rule (deduce (?x :c/by-key* {:b ?b :v ?v})) (?x :m/b* ?b) (?x :m/e* {:k7 ?v}))
 (concept :c/by-name :the xyz.c/by-name :as {:b natural :v natural})
 (rule (deduce (?x :c/by-name* {:b ?b :v ?v})) (?x :m/b* ?b) (?x :m/k7* ?v))
-(concept :c/both :the xyz.c/both :as {:v natural :w natural})
-(rule (deduce (?x :c/both* {:v ?v :w ?w})) (?x :m/k7* ?v) (?x :m/k8* ?w))
-(concept :c/many :the xyz.c/many :as natural)
-(rule (deduce (big:0 :c/many* (count ?v))) (?x :m/k7* ?v) (?x :m/k8* ?w))
 ";
 
 /// The same read by the entry's key and by the relation of its name, of the
@@ -346,53 +342,6 @@ async fn cost_of(
         ensure!(answered.len() == rows, "{select}: {answered:?}");
     }
     Ok([costs[0], costs[1]])
-}
-
-/// Two conditions of one entity, each met by some thousand entities and both
-/// by two, are read side by side where a row puts a record or a list together
-/// of them, and where it gathers what they find: in a select as in a stored
-/// rule, and however the row is made. They take the waves of the one that
-/// takes more alone, and one more where the row is gathered or a stored rule is
-/// looked up first, and the blocks that hold both.
-#[tokio::test(start_paused = true)]
-async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
-    let _counted = simulation::counting().await;
-    let held = Held {
-        entries: ENTRIES,
-        database: 0,
-    };
-    let site = site(1, held).await?;
-    let each = 2 + ENTRIES / 20;
-    for ahead in [false, true] {
-        let [alone, _] = cost(&site, 1, "(?x :m/k7* ?v)", each, ahead).await?;
-        let [other, _] = cost(&site, 1, "(?x :m/k8* ?w)", each, ahead).await?;
-        for (select, rows, more) in [
-            ("[?x ?v] (?x :m/e* {:k7 ?v}) (?x :m/e* {:k8 ?w})", 2, 0),
-            ("[?x ?v ?w] (?x :m/k7* ?v) (?x :m/k8* ?w)", 2, 0),
-            ("{:v ?v} (?x :m/k7* ?v) (?x :m/k8* ?w)", 1, 0),
-            ("{:n (count ?v)} (?x :m/k7* ?v) (?x :m/k8* ?w)", 1, 1),
-            ("(?x :c/both* {:v ?v :w ?w})", 2, 1),
-            ("(big:0 :c/many* ?n)", 1, 2),
-        ] {
-            let [both, again] =
-                cost_of(&site, 1, &format!("(select {select})"), rows, ahead).await?;
-            assert!(
-                both.trips <= alone.trips.max(other.trips) + more,
-                "{select}: {both:?}, alone {alone:?} and {other:?}"
-            );
-            assert!(
-                both.blocks <= alone.blocks + other.blocks,
-                "{select}: {both:?}, alone {alone:?} and {other:?}"
-            );
-            assert_eq!(again.requests, 0, "{select}");
-        }
-        // Of another entity the rule says nothing, which is known before its
-        // conditions are read.
-        let [none, _] = cost(&site, 1, "(few:0 :c/many* ?n)", 0, ahead).await?;
-        // The five are those of the rule.
-        assert!(none.blocks <= 5, "{none:?}");
-    }
-    Ok(())
 }
 
 /// A read that names the entry by its key waits and asks for no more than the

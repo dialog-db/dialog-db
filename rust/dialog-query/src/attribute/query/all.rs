@@ -572,15 +572,6 @@ impl AttributeQueryAll {
         self.bind_written(candidate)
     }
 
-    /// The scan this read makes for `base`, to be asked for ahead of its turn.
-    /// `None` where it makes none.
-    pub(crate) fn probe(&self, base: &Match) -> Option<Selector<Constrained>> {
-        if self.absent_blocked(base) {
-            return None;
-        }
-        self.selecting(&self.resolve(base), base).ok()
-    }
-
     /// True when the row pins one of this scan's named parameters to
     /// [`Binding::Absent`](crate::Binding::Absent). A scalar lookup
     /// demands present values in every slot, so such a row can match
@@ -1033,7 +1024,12 @@ impl AttributeQueryAll {
         // a cold replica replicates them concurrently instead of paying
         // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
+            if hinted.absent_blocked(base) {
+                return None;
+            }
+            hinted.selecting(&hinted.resolve(base), base).ok()
+        });
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the

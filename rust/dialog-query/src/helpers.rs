@@ -672,14 +672,6 @@ impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> 
     }
 }
 
-// Asked only where an estimate waits, which none does here.
-#[dialog_capability::provider]
-impl<Env: ConditionalSync> Provider<dialog_corpus::AtMost> for JoinEnv<'_, Env> {
-    async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
-        None
-    }
-}
-
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::EachAtHand> for JoinEnv<'_, Env> {
     async fn execute(&self, _: Vec<Selector<Constrained>>) -> bool {

@@ -27,22 +27,6 @@ impl Command for Estimate {
     type Output = Result<Option<u64>, DialogCorpusError>;
 }
 
-/// Command for asking at most how many facts a selector's key range spans, by
-/// what is held locally and without fetching anything.
-///
-/// It is told as an [`Estimate`] is, a block on an edge of the range that is
-/// not held counting whole.
-///
-/// A planner uses it to begin on a small range while an estimate that has to
-/// fetch is under way.
-pub struct AtMost;
-
-impl Command for AtMost {
-    type Input = Selector<Constrained>;
-    /// `None` where it cannot be told.
-    type Output = Option<u64>;
-}
-
 /// Command for asking whether what a selector reads is held locally, without
 /// fetching anything: `false` where a scan of it would have to ask a remote
 /// for a block first.

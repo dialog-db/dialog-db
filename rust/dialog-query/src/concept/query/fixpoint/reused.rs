@@ -481,7 +481,7 @@ impl Reused {
         // What is left is read under what the row found, which a merge does not
         // look at. A row that found nothing has nothing left to read, and is not
         // asked about: to tell whether its reads merge takes reads of its own.
-        if !joined.is_empty() && rest.is_some() && plan.merges(partial, env).await? {
+        if !joined.is_empty() && rest.is_some() && plan.merges(partial, env).await {
             return Ok(None);
         }
         Ok(Some((joined, rest.as_ref())))
