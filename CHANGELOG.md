@@ -509,8 +509,8 @@ What this changes for you:
   something that a rule reads, or a reference, and had not sent it. Any other pull
   waits as often as before.
 - This holds where devices migrate with `migrate().sync(..)`, or push what
-  `migration().to_push()` began. A plain `migrate()` on a branch that devices
-  share is not recognized, and can still undo such a change.
+  `migration().to_push()` began. A move by `migrate().alone()` is not recognized,
+  and can still undo such a change where other devices share the branch.
 - A value that a rule concludes only by a rule that came with the same pull is not
   compared.
 
@@ -554,6 +554,8 @@ What this changes for you:
   reads may wait twice more.
 - A value that two people had saved, or that one migration wrote again after
   another, is as new as what the people saved, and not as the migration.
+- Where two people had stored a value over a rule's, and one changed what the rule
+  reads after both, the rule's value is read.
 - What a person took back on 0.5.0 stays so where the app ended right after that
   save: a rule, a reference to a concept, and a value stored over a rule's
   ([#2794](https://github.com/dialog-db/dialog-db/issues/2794)).
