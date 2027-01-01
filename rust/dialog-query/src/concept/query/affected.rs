@@ -52,7 +52,7 @@
 //! set is every head, and the caller must fall back to full
 //! re-evaluation, which is always sound.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
 use std::mem;
 use std::pin::pin;
@@ -921,7 +921,8 @@ struct Readings {
     /// The rules of each concept, and whether a body reading it keeps one
     /// of its values.
     rules: HashMap<TargetKey, (Vec<Reading>, bool)>,
-    /// The concepts, each after every concept its rules apply.
+    /// The concepts, each after every concept its rules apply, and
+    /// otherwise as they are found.
     order: Vec<TargetKey>,
 }
 
@@ -939,9 +940,13 @@ impl Readings {
         Env: crate::Scope<'a>,
     {
         let mut rules_of: HashMap<TargetKey, (Vec<Reading>, bool)> = HashMap::new();
-        let mut targets_of: HashMap<TargetKey, HashSet<TargetKey>> = HashMap::new();
-        let mut queue = roots;
-        while let Some(target) = queue.pop() {
+        // In the order they are found, that of the premises. Which of two is
+        // looked at first decides what is read where the caller gives up over
+        // the cost, so it may not be the order of a hash map, which differs
+        // from one process to the next.
+        let mut targets_of: Vec<(TargetKey, HashSet<TargetKey>)> = Vec::new();
+        let mut queue = VecDeque::from(roots);
+        while let Some(target) = queue.pop_front() {
             let key = target.key();
             if rules_of.contains_key(&key) {
                 continue;
@@ -961,7 +966,7 @@ impl Readings {
                     if let Some((query, _)) = concept_premise(premise) {
                         let target = Target::of(query);
                         targets.insert(target.key());
-                        queue.push(target);
+                        queue.push_back(target);
                     }
                 }
                 let premises = &rule.analysis().premises;
@@ -971,7 +976,7 @@ impl Readings {
                 derived.retain(|read| read.target.concept.this() != key.0);
                 for read in &derived {
                     targets.insert(read.target.key());
-                    queue.push(read.target.clone());
+                    queue.push_back(read.target.clone());
                 }
                 rules.push((rule, derived));
             }
@@ -981,7 +986,7 @@ impl Readings {
             // is read by no body.
             let derived = rules.len() > 1 || rules.iter().any(|(_, reads)| !reads.is_empty());
             let keeps_one = asked != Some(&key) && (picks || (one_valued && derived));
-            targets_of.insert(key.clone(), targets);
+            targets_of.push((key.clone(), targets));
             rules_of.insert(key, (rules, keeps_one));
         }
 
@@ -990,7 +995,7 @@ impl Readings {
         while order.len() < rules_of.len() {
             let ready: Vec<TargetKey> = targets_of
                 .iter()
-                .filter(|(entity, targets)| !placed.contains(*entity) && targets.is_subset(&placed))
+                .filter(|(entity, targets)| !placed.contains(entity) && targets.is_subset(&placed))
                 .map(|(entity, _)| entity.clone())
                 .collect();
             if ready.is_empty() {
@@ -2077,6 +2082,46 @@ mod tests {
             ],
         )?;
         Ok((unmentored, rule))
+    }
+
+    /// The concepts of a rule are looked at in the order of its premises,
+    /// each time: where a caller gives up over the cost, the first of them
+    /// is what was paid for.
+    #[dialog_common::test]
+    async fn it_looks_at_the_concepts_of_a_rule_in_the_order_of_its_premises() -> anyhow::Result<()>
+    {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        let named = concept("name", "report/name", Type::String);
+        let managed = concept("manager", "report/manager", Type::Entity);
+        let mentoring = concept("mentor", "report/mentor", Type::Entity);
+        let badged = concept("badge", "credential/badge", Type::String);
+        let (mentored, rule) = mentored(&named, &managed, &mentoring, &badged)?;
+        let mut expected: Vec<TargetKey> = Vec::new();
+        for (query, _) in rule.analysis().premises().filter_map(concept_premise) {
+            let key = Target::of(query).key();
+            if !expected.contains(&key) {
+                expected.push(key);
+            }
+        }
+        assert_eq!(expected.len(), 4, "{expected:?}");
+        let root = Target::of(&applied(&mentored));
+        expected.push(root.key());
+
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+        // A hash map of four has 24 orders, and each one made has its own.
+        for _ in 0..16 {
+            let readings = Readings::from(vec![root.clone()], None, &env).await?;
+            assert_eq!(
+                readings.map(|readings| readings.order),
+                Some(expected.clone())
+            );
+        }
+        Ok(())
     }
 
     /// Two facts retracted together, each under a different premise of
