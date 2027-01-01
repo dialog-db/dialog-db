@@ -24,7 +24,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::body::{WRITES_FORMAT, format_of};
+use dialog_query::rule::body::format_of;
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
     AttributeStatement, Cardinality, ConceptDescriptor, DeductiveRule, InductiveRule, Parameters,
@@ -347,8 +347,8 @@ async fn upgraded_scenario<S: PeerSpace>(
         ),
     ];
     let identity = |rule: &Rule| match rule {
-        Rule::Deductive(rule) => (rule.this(), rule.encode()),
-        Rule::Inductive(rule) => (rule.this(), rule.encode()),
+        Rule::Deductive(rule) => (rule.this(), rule.stored()),
+        Rule::Inductive(rule) => (rule.this(), rule.stored()),
     };
 
     // The index facts `indexes` names, re-keyed to each earlier entity,
@@ -360,7 +360,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         let (this, body) = identity(rule);
         let before: Entity = before.parse()?;
         assert_ne!(this, before, "its identity moved");
-        assert_ne!(body, unhex(bytes), "and so did its body");
+        assert_ne!(body, Value::Bytes(unhex(bytes)), "and so did its body");
         assert_eq!(
             format_of(&unhex(bytes)),
             Some(4),
@@ -420,8 +420,7 @@ async fn upgraded_scenario<S: PeerSpace>(
             .filter(|fact| fact.the == source_attr())
             .map(|fact| fact.is)
             .collect();
-        assert_eq!(sources, vec![Value::Bytes(body.clone())]);
-        assert_eq!(format_of(&body), Some(WRITES_FORMAT));
+        assert_eq!(sources, vec![body]);
         assert_eq!(
             rule_facts(&branch, session, &before.parse()?).await?,
             Vec::<Fact>::new(),
@@ -750,14 +749,18 @@ async fn constant_layers_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let identity = |rule: &Rule| match rule {
-        Rule::Deductive(rule) => (rule.this(), rule.encode()),
-        Rule::Inductive(rule) => (rule.this(), rule.encode()),
+        Rule::Deductive(rule) => (rule.this(), rule.stored()),
+        Rule::Inductive(rule) => (rule.this(), rule.stored()),
+    };
+    let earlier = |rule: &Rule| match rule {
+        Rule::Deductive(rule) => rule.earlier_identity(),
+        Rule::Inductive(rule) => rule.earlier_identity(),
     };
     for (rule, now) in constant_layer_rules("control:")?
         .iter()
         .zip(CONSTANT_LAYERS_NOW)
     {
-        assert_eq!(identity(rule).0.to_string(), now, "the format 6 pin");
+        assert_eq!(earlier(rule).to_string(), now, "the format 6 pin");
     }
     // A rule naming `control:` is renamed `channel:` by the upgrade, and
     // the layers a rule names are part of its identity: these are the
@@ -820,10 +823,14 @@ async fn constant_layers_scenario<S: PeerSpace>(
     let branch = repo.branch("main").load().perform(session).await?;
     let mut now = now;
     now.sort();
+    // The head that names `memory:` and the one that names no layer are one
+    // definition.
+    now.dedup();
+    assert_eq!(now.len(), 6);
     assert_eq!(
         rule_entities(&branch, session).await?,
         now,
-        "exactly the seven format 6 identities hold a body"
+        "exactly the rules' identities hold a body"
     );
     for (rule, (before, _)) in rules.iter().zip(CONSTANT_LAYERS_BEFORE) {
         let (this, body) = identity(rule);
@@ -833,8 +840,7 @@ async fn constant_layers_scenario<S: PeerSpace>(
             .filter(|fact| fact.the == source_attr())
             .map(|fact| fact.is)
             .collect();
-        assert_eq!(sources, vec![Value::Bytes(body.clone())]);
-        assert_eq!(format_of(&body), Some(WRITES_FORMAT));
+        assert_eq!(sources, vec![body]);
         assert_eq!(
             rule_facts(&branch, session, &before.parse()?).await?,
             Vec::<Fact>::new(),

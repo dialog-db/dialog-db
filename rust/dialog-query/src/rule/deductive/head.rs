@@ -30,7 +30,7 @@ use crate::rule::analyzer::Authored;
 use crate::rule::canonical::{canonicalize, canonicalize_writes};
 use crate::rule::deductive::{DeductiveRule, Origin};
 use crate::rule::write::{Polarity, Write, Writes};
-use crate::rule::{compile_internal, compile_selective};
+use crate::rule::{compile_defined_head, compile_internal, compile_selective};
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind, reads_concluded};
 use crate::types::Any;
@@ -411,6 +411,14 @@ impl DeductiveRule {
             return Ok(None);
         }
         let reduce = analysis.folds_as(map);
+        // Its locals go by the names its definition gives them.
+        if reduce.is_empty() && self.is_as_defined() {
+            let head = analysis.respelled(conclusion.clone(), body.to_vec(), map);
+            let writes = Writes::of_concept(conclusion, Polarity::Assert);
+            return Ok(Some(
+                DeductiveRule::from_analysis(head).spelled_later(writes),
+            ));
+        }
         let canonical = if reduce.is_empty() {
             let writes = Writes::of_concept(conclusion, Polarity::Assert);
             canonicalize_writes(&writes, body)?
@@ -443,7 +451,7 @@ impl DeductiveRule {
                 writes: None,
             }));
         }
-        head.canonical = Some(Arc::new(canonical.identity));
+        head.canonical = Some(Arc::new(canonical.spelled));
         Ok(Some(DeductiveRule::from_analysis(head)))
     }
 
@@ -499,6 +507,13 @@ impl DeductiveRule {
                 map.insert(operand.clone(), fresh);
             }
         }
+        // Its only write, and no premise beside the body's: the head is this
+        // rule with its variables renamed, and is reported under its name.
+        let whole = !write.optional
+            && equated.is_empty()
+            && self.writes().is_none_or(|writes| writes.len() == 1)
+            && self.conclusion().with().iter().count() == 1;
+        let named = self.analysis.definition.as_ref().filter(|_| whole);
         let mut body = rename_premises(premises, &map)?;
         for (operand, term) in equated {
             let term = rename_term(&term, &map);
@@ -533,14 +548,19 @@ impl DeductiveRule {
             None => relation,
         };
         let conclusion = ConceptDescriptor::of_attribute(&relation);
-        let rule = match self.renamed_onto(&conclusion, &body, &map)? {
+        let compiled = match self.renamed_onto(&conclusion, &body, &map)? {
             Some(rule) => Ok(rule),
+            None if self.is_as_defined() => compile_defined_head(conclusion, body),
             None => compile_internal::<DeductiveRule>(conclusion, body),
         };
-        match rule {
+        match compiled {
             Ok(rule) => Ok(Some(Head {
                 field: write.field(),
-                rule: rule.with_origin(Origin {
+                rule: match named {
+                    Some(definition) => rule.defined_as(definition.clone()),
+                    None => rule,
+                }
+                .with_origin(Origin {
                     rule: self.clone(),
                     at,
                     entity: write.of.clone(),
@@ -692,8 +712,8 @@ mod tests {
             )?;
             let (made, compiled) = (head.analysis(), compiled.analysis());
             assert_eq!(
-                head.this(),
-                DeductiveRule::from_analysis(compiled.clone()).this()
+                head.earlier_identity(),
+                DeductiveRule::from_analysis(compiled.clone()).earlier_identity()
             );
             let shown = |premises: &[Premise]| {
                 let shown = premises.iter().map(|premise| premise.to_string());

@@ -273,15 +273,16 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
 /// the head's fact is in, `memory:`, and that is a part of the identity.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_quotient() {
+    let mut moved = Vec::new();
     let analyzer = Analyzer::new().expect("an analyzer");
     for (kind, identity) in [
         (
             "natural8",
-            "rule:8o4gg4S1FvW3isTz4bfXb5GYpGCMP3KDwbFFpMaZ13oM",
+            "deduce:1:ERNNPLi9JJaTG1zYgFNjt9ta9ZJhXVCoeztLiZXQ9bpS",
         ),
         (
             "natural",
-            "rule:HAAoyfevYe4XCCB9jpMdbxwsxMboCsKw4sKDdj3P93JZ",
+            "deduce:1:Fb9wKJBuf5S7C1WNagh8NUVSFffqwJnsa9TiZvrHZxfB",
         ),
     ] {
         let text = format!(
@@ -293,8 +294,11 @@ fn it_keeps_the_identity_of_a_quotient() {
             Step::Deduce(rule) => Some(rule.this().to_string()),
             _ => None,
         });
-        assert_eq!(rule.as_deref(), Some(identity), "{kind}");
+        if rule.as_deref() != Some(identity) {
+            moved.push(format!("{kind}: {identity} is {rule:?}"));
+        }
     }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
 }
 
 /// A type a premise says of a variable is what a quotient divides, over a

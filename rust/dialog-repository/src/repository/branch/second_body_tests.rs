@@ -18,9 +18,10 @@ mod many;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Composite, Entity, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::definition;
 use dialog_query::proposition::Proposition;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
@@ -78,7 +79,7 @@ fn inducing(to: &str, from: &str) -> Result<InductiveRule> {
 /// What stands beside the rule's own body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Other {
-    /// Bytes that are no rule.
+    /// Bytes or a tuple, which are no rule.
     Garbage,
     /// The body of another rule that is well formed.
     Rule,
@@ -98,23 +99,35 @@ enum Place {
 
 /// The `n`th body of the kind `other` that is not the rule's. Bodies are
 /// read in the order of their bytes, so these begin apart.
-fn another(other: Other, n: u8) -> Result<Vec<u8>> {
+fn another(other: Other, n: u8) -> Result<Value> {
     Ok(match other {
-        Other::Garbage => [&[n * 8 + 7][..], b"no rule"].concat(),
+        // Both are read before a definition.
+        Other::Garbage if n.is_multiple_of(2) => Value::Bytes([&[n][..], b"no rule"].concat()),
+        Other::Garbage => Composite::tuple(["no rule".to_string().into()])?.into(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
-            let (to, from) = (format!("{domain}{n}/name"), format!("{domain}{n}.of/name"));
-            // A rule that writes sorts after one that deduces.
+            // A longer relation is read after a shorter one.
+            let domain = match n % 4 < 2 {
+                true => format!("{domain}{n}"),
+                false => format!("{domain}{n}.longer.than.those.of.the.rules"),
+            };
+            let (to, from) = (format!("{domain}/name"), format!("{domain}.of/name"));
+            // One that deduces is read before one that induces.
             match n % 2 {
-                0 => deducing(&to, &from)?.encode(),
-                _ => inducing(&to, &from)?.encode(),
+                0 => deducing(&to, &from)?.stored(),
+                _ => inducing(&to, &from)?.stored(),
             }
         }
-        // A map of more keys sorts after one of fewer.
+        Other::Newer if n.is_multiple_of(2) => Value::Bytes(serde_ipld_dagcbor::to_vec(
+            &BTreeMap::from([("format", FORMAT + 1)]),
+        )?),
+        // A later version says more parts than this one has, so it is read
+        // after a definition of this one.
         Other::Newer => {
-            let mut body = BTreeMap::from([("format".to_string(), FORMAT + 1)]);
-            body.extend((0..n % 8).map(|at| (format!("later{at}"), u64::from(n))));
-            serde_ipld_dagcbor::to_vec(&body)?
+            let more = ('a'..='z').take(n.into());
+            let more: String = more.map(|at| format!(" :later-part-{at} {n}")).collect();
+            let value = format!("(induce {{:version \"2\" :later-version {n}{more}}} :later/v{n})");
+            definition::text::value(&value)
         }
     })
 }
@@ -124,7 +137,7 @@ async fn bodies<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<Vec<Value>> {
     let facts: Vec<_> = branch
         .claims()
         .select(source_selector(rule))
@@ -133,13 +146,7 @@ async fn bodies<S: PeerSpace>(
         .await?
         .try_collect()
         .await?;
-    Ok(facts
-        .into_iter()
-        .filter_map(|fact| match fact.is {
-            Value::Bytes(bytes) => Some(bytes),
-            _ => None,
-        })
-        .collect())
+    Ok(facts.into_iter().map(|fact| fact.is).collect())
 }
 
 /// `body` stored under `rule`, as a peer's arrives.
@@ -147,15 +154,10 @@ async fn arrives<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &Entity,
-    body: Vec<u8>,
+    body: Value,
 ) -> Result<()> {
     let mut changes = Changes::new();
-    changes.associate(
-        source_attr(),
-        rule.clone(),
-        Value::Bytes(body),
-        Cardinality::Many,
-    );
+    changes.associate(source_attr(), rule.clone(), body, Cardinality::Many);
     arrive(branch, session, changes).await?;
     branch.refresh(session).await?;
     Ok(())
@@ -167,16 +169,16 @@ async fn placed<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
-    own: &[u8],
+    own: &Value,
     (other, place): (Other, Place),
-) -> Result<Vec<u8>> {
+) -> Result<Value> {
     let scratch = repo.branch("scratch").open().perform(session).await?;
-    arrives(&scratch, session, rule, own.to_vec()).await?;
+    arrives(&scratch, session, rule, own.clone()).await?;
     for n in 0..32 {
         let body = another(other, n)?;
         arrives(&scratch, session, rule, body.clone()).await?;
         let held = bodies(&scratch, session, rule).await?;
-        let at = |body: &[u8]| held.iter().position(|held| held == body);
+        let at = |body: &Value| held.iter().position(|held| held == body);
         let found = match at(&body) < at(own) {
             true => Place::Before,
             false => Place::After,
@@ -185,7 +187,7 @@ async fn placed<S: PeerSpace>(
             return Ok(body);
         }
     }
-    anyhow::bail!("no body of 32 is read {place:?} the rule's own")
+    anyhow::bail!("no body of 32 is read {place:?} the rule's own: {other:?}")
 }
 
 /// The names a query's rows hold, sorted.
@@ -257,10 +259,10 @@ async fn person<S: PeerSpace>(
     Ok(())
 }
 
-/// Every kind of body, at each place.
-const CASES: [(Other, Place); 6] = [
+/// Every kind of body, at each place it can be. A rule's own body is a list,
+/// which bytes and tuples come before.
+const CASES: [(Other, Place); 5] = [
     (Other::Garbage, Place::Before),
-    (Other::Garbage, Place::After),
     (Other::Rule, Place::Before),
     (Other::Rule, Place::After),
     (Other::Newer, Place::Before),
@@ -306,8 +308,8 @@ async fn beside_a_rule_in_force<S: PeerSpace>(
         assert_eq!(names(live.results()), ["Alice"], "{case:?}: before");
 
         for (rule, own) in [
-            (display.this(), display.encode()),
-            (copy.this(), copy.encode()),
+            (display.this(), display.stored()),
+            (copy.this(), copy.stored()),
         ] {
             let body = placed(&repo, session, &rule, &own, case).await?;
             arrives(&branch, session, &rule, body).await?;
@@ -371,8 +373,8 @@ async fn over_another_body<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         let branch = repo.branch("main").open().perform(session).await?;
         let mut others = Vec::new();
         for (rule, own) in [
-            (display.this(), display.encode()),
-            (copy.this(), copy.encode()),
+            (display.this(), display.stored()),
+            (copy.this(), copy.stored()),
         ] {
             let body = placed(&repo, session, &rule, &own, case).await?;
             arrives(&branch, session, &rule, body.clone()).await?;
@@ -399,7 +401,7 @@ async fn over_another_body<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 
         let mut changes = Changes::new();
         for (rule, body) in others {
-            changes.dissociate(source_attr(), rule, Value::Bytes(body));
+            changes.dissociate(source_attr(), rule, body);
         }
         the!("person/name")
             .of(Entity::new()?)
@@ -408,8 +410,8 @@ async fn over_another_body<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         arrive(&branch, session, changes).await?;
         branch.refresh(session).await?;
         for (rule, own) in [
-            (display.this(), display.encode()),
-            (copy.this(), copy.encode()),
+            (display.this(), display.stored()),
+            (copy.this(), copy.stored()),
         ] {
             assert_eq!(bodies(&branch, session, &rule).await?, [own], "{case:?}");
         }

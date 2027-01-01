@@ -403,16 +403,30 @@ async fn trips(from: bool, few: usize, begun: usize) -> Result<(usize, usize)> {
 /// waits for alone.
 #[dialog_common::test]
 async fn it_waits_for_the_blocks_that_the_rows_ask_for_and_no_other() -> Result<()> {
-    for (from, few, begun, planned) in [
-        (true, 60, 300, (26, 26)),
-        (true, 1_000, 2, (10, 12)),
-        (false, 60, 300, (37, 79)),
+    let cases = [
+        (true, 60, 300),
+        (true, 1_000, 2),
+        (false, 60, 300),
         // Enough rows to keep all that the things of the kind link to.
-        (false, 5_000, 100, (37, 98)),
-        (false, 1_000, 2, (13, 75)),
-    ] {
-        let read = trips(from, few, begun).await?;
-        assert_eq!(read, planned, "{begun} to {few}, from them: {from}");
+        (false, 5_000, 100),
+        (false, 1_000, 2),
+    ];
+    let mut read = Vec::new();
+    for (from, few, begun) in cases {
+        read.push(trips(from, few, begun).await?);
     }
+    assert_eq!(read, [(25, 26), (9, 12), (18, 61), (22, 84), (11, 74)]);
+
+    let released = Limits::RELEASED;
+    let _set = Limits {
+        joined: 0,
+        ..released
+    }
+    .set();
+    let mut each = Vec::new();
+    for (from, few, begun) in cases {
+        each.push(trips(from, few, begun).await?);
+    }
+    assert_eq!(read, each, "each row read by itself");
     Ok(())
 }

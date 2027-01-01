@@ -213,14 +213,14 @@ async fn it_keeps_a_rewrite_beside_rules_that_close_a_cycle() -> Result<()> {
     Ok(())
 }
 
-/// What reads another cell of the relation, or makes a value of the one it
-/// read, is no such rewrite, and is set aside as it was.
+/// What reads another cell of the relation is no such rewrite, and is set aside
+/// as it was. One that counts up from the value it read is left out by a read
+/// it does not end in (`inherited`).
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_another_cell() -> Result<()> {
-    let aside: [&[&str]; 6] = [
+    let aside: [&[&str]; 5] = [
         &[r#"(rule (deduce (?p :n/e "yes")) (?p :n/up ?q) (?q :n/e "open"))"#],
         &[r#"(rule (deduce (a:1 :n/e "yes")) (a:2 :n/e "shut"))"#],
-        &["(rule (deduce (?p :n/r ?m)) (?p :n/r ?n) ({:of ?n :with 1} math-sum ?m))"],
         &[r#"(rule (deduce (?p :n/s {"k" "yes"})) (?p :n/s {_ "open"}))"#],
         &[r#"(rule (deduce (?p :n/s {?k "yes"})) (?p :n/s {?k _}) (?p :n/s {?j "open"}))"#],
         &[

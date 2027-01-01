@@ -268,14 +268,14 @@ fn valid_rule() -> Result<DeductiveRule> {
 
 /// A valid rule's body, as the bytes the engine stores under
 /// `dialog.rule/source`, and the rule's entity.
-fn valid_body() -> Result<(Entity, Vec<u8>)> {
+fn valid_body() -> Result<(Entity, Value)> {
     let mut changes = Changes::new();
     valid_rule()?.assert(&mut changes);
     changes
         .iter()
         .find_map(|(of, the, change)| match change {
-            Change::Assert(Value::Bytes(bytes), _) if the.to_string() == "dialog.rule/source" => {
-                Some((of.clone(), bytes.clone()))
+            Change::Assert(body, _) if the.to_string() == "dialog.rule/source" => {
+                Some((of.clone(), body.clone()))
             }
             _ => None,
         })
@@ -312,10 +312,10 @@ async fn committed_body<S: PeerSpace>(
     Ok((committed, branch.revision() != before))
 }
 
-/// Every value that is not bytes, a valid rule's JSON text among them,
+/// Every value that is no body, a valid rule's JSON text among them,
 /// is refused under `dialog.rule/source` as a write into what Dialog-DB
 /// keeps, and nothing is written; bytes that are no rule's body are
-/// refused as no rule; a valid body as bytes is refused as a write into
+/// refused as no rule; a valid body is refused as a write into
 /// what Dialog-DB keeps, the API's install being the engine's own (R39).
 async fn rule_body_commit_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
@@ -368,9 +368,9 @@ async fn rule_body_commit_scenario<S: PeerSpace>(
         "bytes that are no body: {committed:?}"
     );
     assert!(!moved, "bytes that are no body: the branch moved");
-    // A valid body as bytes, written as an application's fact, is
+    // A valid body, written as an application's fact, is
     // refused too: a rule's storage is the engine's to write (R39).
-    let (committed, moved) = committed_body(&branch, operator, &rule, Value::Bytes(body)).await?;
+    let (committed, moved) = committed_body(&branch, operator, &rule, body).await?;
     assert!(
         matches!(
             &committed,
@@ -378,9 +378,9 @@ async fn rule_body_commit_scenario<S: PeerSpace>(
                 dialog_corpus::DialogCorpusError::ReservedRelation(said)
             )) if said == "dialog.rule/source"
         ),
-        "a valid body as bytes: {committed:?}"
+        "a valid body: {committed:?}"
     );
-    assert!(!moved, "a valid body as bytes: the branch moved");
+    assert!(!moved, "a valid body: the branch moved");
     Ok(())
 }
 

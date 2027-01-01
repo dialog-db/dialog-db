@@ -50,11 +50,9 @@ const PREMISES: [(&str, &str, &[&str]); 15] = [
         "({:of ?y :with 0.0} math-sum ?r)",
         &["t:beyond", "t:edge"],
     ),
-    (
-        "9007199254740993",
-        "({:of ?r :with 0.0} math-sum ?y)",
-        &["t:beyond", "t:edge"],
-    ),
+    // A sum of written numbers alone is exact, and `0.0` is `0` (#2344): it is
+    // the number itself, which no float is.
+    ("9007199254740993", "({:of ?r :with 0.0} math-sum ?y)", &[]),
     (
         "9007199254740993",
         "({:of ?n :by 1} math-quotient ?r)",

@@ -1,6 +1,7 @@
 //! Every rule goes to its canonical value and back: the definition the engine
 //! runs it by, written as a value, read and lowered to a rule, is the
-//! definition of that rule (#1663).
+//! definition of that rule (#1663). The definition the notation makes of what was
+//! written is read back as it is, and lowers (#1664).
 
 use std::collections::BTreeMap;
 
@@ -21,14 +22,72 @@ enum Came {
 
 fn definition(step: &Step) -> Option<Result<Definition, BuildError>> {
     match step {
-        Step::Deduce(rule) => Some(Definition::try_from(rule.as_ref())),
-        Step::Induce(rule) => Some(Definition::try_from(rule.as_ref())),
+        Step::Deduce(rule) => Some(Definition::try_from(&rule.rule)),
+        Step::Induce(rule) => Some(Definition::try_from(&rule.rule)),
         _ => None,
     }
 }
 
-/// Takes each rule of `checked` round, or says what went wrong with it.
+/// The definitions the notation made of the rules `step` installs, of what was
+/// written, the levels of a shaped rule too.
+fn written(step: &Step) -> Vec<&Option<Definition>> {
+    match step {
+        Step::Deduce(rule) => vec![&rule.definition],
+        Step::Induce(rule) => vec![&rule.definition],
+        Step::Shaped(shaped) => shaped.stored.iter().map(|rule| &rule.definition).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Takes `definition` to its canonical value and back.
+fn goes_round(definition: &Definition) -> Result<(), String> {
+    let value = definition
+        .canonical()
+        .map_err(|error| format!("no canonical value: {error}: {definition:?}"))?;
+    let read = Definition::read(&value).map_err(|error| format!("unread: {error}"))?;
+    let lowered = read
+        .lower()
+        .map_err(|error| format!("not lowered: {error}: {value:?}"))?;
+    let again = match lowered {
+        Lowered::Deduce(rule) => Definition::try_from(rule.as_ref()),
+        Lowered::Induce(rule) => Definition::try_from(rule.as_ref()),
+    }
+    .map_err(|error| format!("no definition once lowered: {error}: {value:?}"))?;
+    let back = again
+        .canonical()
+        .map_err(|error| format!("no canonical value once lowered: {error}: {again:?}"))?;
+    if back != value {
+        return Err(format!("another value: {value:?}\n is now {back:?}"));
+    }
+    Ok(())
+}
+
+/// Reads `definition` back from its canonical value, and lowers it. The rule it
+/// comes to may say more than was written, a variable the engine ties to a
+/// result for one, so its own definition is not compared.
+fn stands(definition: &Definition) -> Result<(), String> {
+    let value = definition
+        .canonical()
+        .map_err(|error| format!("no canonical value: {error}: {definition:?}"))?;
+    let read = Definition::read(&value).map_err(|error| format!("unread: {error}"))?;
+    let again = read
+        .canonical()
+        .map_err(|error| format!("no canonical value once read: {error}: {read:?}"))?;
+    if again != value {
+        return Err(format!("another value: {value:?}\n is now {again:?}"));
+    }
+    read.lower()
+        .map_err(|error| format!("not lowered: {error}: {value:?}"))?;
+    Ok(())
+}
+
+/// Takes the definition of each rule of `checked` round, or says what went wrong
+/// with it. The one the notation made of what was written is read and lowered.
 fn round(checked: &Checked) -> Result<Vec<Came>, String> {
+    for made in checked.steps().iter().flat_map(written) {
+        let made = made.as_ref().ok_or("no definition of what was written")?;
+        stands(made).map_err(|why| format!("as it was written: {why}"))?;
+    }
     let mut came = Vec::new();
     for built in checked.steps().iter().filter_map(definition) {
         let definition = match built {
@@ -48,24 +107,7 @@ fn round(checked: &Checked) -> Result<Vec<Came>, String> {
             }
             Err(error) => return Err(format!("no definition: {error}")),
         };
-        let value = definition
-            .canonical()
-            .map_err(|error| format!("no canonical value: {error}: {definition:?}"))?;
-        let read = Definition::read(&value).map_err(|error| format!("unread: {error}"))?;
-        let lowered = read
-            .lower()
-            .map_err(|error| format!("not lowered: {error}: {value:?}"))?;
-        let again = match lowered {
-            Lowered::Deduce(rule) => Definition::try_from(rule.as_ref()),
-            Lowered::Induce(rule) => Definition::try_from(rule.as_ref()),
-        }
-        .map_err(|error| format!("no definition once lowered: {error}: {value:?}"))?;
-        let back = again
-            .canonical()
-            .map_err(|error| format!("no canonical value once lowered: {error}: {again:?}"))?;
-        if back != value {
-            return Err(format!("another value: {value:?}\n is now {back:?}"));
-        }
+        goes_round(&definition)?;
         came.push(Came::Back);
     }
     Ok(came)
@@ -303,6 +345,22 @@ fn it_takes_the_rules_of_whole_notebooks_round() {
         assert!(!came.is_empty(), "{name}");
         assert!(came.iter().all(|came| *came == Came::Back), "{name}");
     }
+}
+
+/// So do the rules a shaped rule is stored as, one of each level.
+#[dialog_common::test]
+fn it_takes_the_rules_of_a_shaped_rule_round() {
+    let text = "(concept :list/title :the xyz.list/title :as text)
+        (concept :list/item :the xyz.list.item :as {position entity})
+        (concept :item/name :the xyz.item/name :as text)
+        (concept :list/shown :the xyz.list/shown :as any)
+        (rule (deduce (?l :list/shown {:title ?title :items [... {?at {:name ?name}}]}))
+          (?l :list/title ?title) (?l :list/item* {?at ?i}) (?i :item/name ?name))";
+    let checked = check(&Analyzer::new().expect("an analyzer"), text);
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    let made: Vec<_> = checked.steps().iter().flat_map(written).collect();
+    assert!(made.len() > 1, "{:?}", checked.steps());
+    round(&checked).unwrap_or_else(|why| panic!("{why}"));
 }
 
 /// What a `coalesce` falls back on is of any type, and the claim of what the

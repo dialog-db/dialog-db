@@ -15,7 +15,7 @@
     "span.commit": 1,
     "span.hydrate_rule": 0,
     "span.resolve_bundle": 1,
-    "span.resolve_rules": 2,
+    "span.resolve_rules": 4,
     "span.seal_batch": 1,
     "span.settle": 1,
     "span.settle_cell": 0,

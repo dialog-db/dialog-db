@@ -66,7 +66,7 @@ use crate::placement::{declaration, layer_type_attr};
 use crate::rules::error::install;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
-use dialog_query::rule::statement::{index_attrs, name_attr};
+use dialog_query::rule::statement::{index_attrs, moved_from_attr, name_attr};
 
 use super::attributes::stored;
 use super::transaction::refuse_unwritable_value;
@@ -329,6 +329,7 @@ impl Sorted {
         // rule is the rule, and the rest are no part of it. An earlier release
         // gave several rules one entity, and each of those is one still.
         bodies.sort_by_cached_key(|fact| fact.is.to_bytes());
+        let from = rule.clone();
         let mut installed = None;
         let mut moved: Vec<(Anew, Changes)> = Vec::new();
         let mut unmoved: Vec<String> = Vec::new();
@@ -408,8 +409,10 @@ impl Sorted {
             }
         }
         for (anew, changes) in moved {
-            let called = anew.called.into_iter();
-            (self.concepts).extend(called.map(|earlier| (earlier, anew.concept.clone())));
+            let (of, is) = (anew.rule.clone(), Value::Entity(from.clone()));
+            let the = moved_from_attr();
+            self.meta.push(Fact { the, of, is });
+            self.concepts.extend(anew.called);
             self.put(changes, found);
         }
         if let Some(installed) = installed {

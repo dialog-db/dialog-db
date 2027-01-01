@@ -19,7 +19,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, Transient};
 use anyhow::Result;
-use dialog_corpus::{Entity, Relation as CorpusRelation, Selector, Value};
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
 use dialog_query::query::Output as _;
@@ -545,7 +545,7 @@ async fn an_upgrade_installs_no_rule_uninstalled_before_it() -> Result<()> {
             install(&branch, &operator, installed_by_main(name)).await?;
             uninstall(&branch, &operator, &rule.this()).await?;
             let body = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
-            assert_eq!(body, vec![Value::Bytes(rule.encode())]);
+            assert_eq!(body, vec![rule.stored()]);
         } else {
             uninstall(&branch, &operator, &earlier).await?;
         }
@@ -660,12 +660,12 @@ async fn an_uninstall_takes_what_is_beside_a_rule_and_leaves_other_rules() -> Re
     let repo = test_repo(&operator, &profile).await;
     let name = "salary_from_bonus";
     let rule = DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?;
-    let own = Value::Bytes(rule.encode());
+    let own = rule.stored();
     let mut spelled = serde_json::to_value(&rule)?.to_string();
     spelled = spelled.replace("org/bonus", "org/award");
     let other: DeductiveRule = serde_json::from_str(&spelled)?;
     assert_ne!(other.this(), rule.this());
-    let copied = Value::Bytes(other.encode());
+    let copied = other.stored();
     for (at, beside) in [
         ("bytes", Value::Bytes(b"no rule".to_vec())),
         ("another", copied),
@@ -916,7 +916,7 @@ async fn an_upgraded_rule_is_stored_in_the_current_format() -> Result<()> {
         .map_err(anyhow::Error::msg)?;
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(main.encode())],
+        vec![main.stored()],
         "one body, in the current format"
     );
     assert_ne!(
@@ -928,9 +928,9 @@ async fn an_upgraded_rule_is_stored_in_the_current_format() -> Result<()> {
 }
 
 /// A body stored under its identity in format 2, as the release before
-/// this one wrote it with the author's spelling, is rewritten in the
-/// current format by the upgrade and still derives. A second run finds
-/// nothing.
+/// this one wrote it with the author's spelling, is stored again as its
+/// definition by the upgrade, under the entity that names, and derives. A
+/// second run finds nothing.
 #[dialog_common::test]
 async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -939,49 +939,31 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     let alice: Entity = "id:alice".parse()?;
     let rule = DeductiveRule::decode(&source_from_main("salary_from_bonus"))
         .map_err(anyhow::Error::msg)?;
-    let identity = rule.this();
+    let earlier = rule.earlier_identity();
     // Format 2 wrote the authored descriptor in the dag-cbor envelope.
     let format2 = serde_ipld_dagcbor::to_vec(&json!({
         "format": 2,
         "rule": serde_json::to_value(rule.descriptor())?,
     }))?;
-    branch
-        .transaction()
-        .assert(&rule)
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
-    branch.refresh(&operator).await?;
-    // The body rewritten in format 2, as the earlier release's engine
-    // wrote it: no application writes a rule's storage (R39).
-    let body = |is: Value| RuleFact {
-        the: "dialog.rule/source".parse().expect("an attribute"),
-        of: identity.clone(),
-        is,
-    };
-    branch
-        .transaction()
-        .retract(body(Value::Bytes(rule.encode())))
-        .assert(body(Value::Bytes(format2.clone())))
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
-    branch.refresh(&operator).await?;
-    assert_eq!(
-        stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(format2)]
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        earlier.clone(),
+        Value::Bytes(format2),
+        Cardinality::Many,
     );
+    arrive(&branch, &operator, changes).await?;
+    branch.refresh(&operator).await?;
 
     let upgraded = upgrade(&branch, &operator).await?;
-    assert_eq!(upgraded.rewritten, vec![identity.clone()]);
-    assert!(upgraded.reinstalled.is_empty());
-    assert_eq!(
-        stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(rule.encode())],
-        "the format 2 body is gone and the current one is stored"
-    );
+    assert_eq!(upgraded.reinstalled, vec![(earlier.clone(), rule.this())]);
+    for (entity, held) in [(earlier, vec![]), (rule.this(), vec![rule.stored()])] {
+        assert_eq!(
+            stored(&branch, &operator, "dialog.rule/source", &entity).await?,
+            held,
+            "the format 2 body is gone and the current one is stored"
+        );
+    }
     commit(
         &branch,
         &operator,
@@ -1037,7 +1019,7 @@ async fn a_respelled_rule_shares_its_body() -> Result<()> {
     }
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(first.encode())],
+        vec![first.stored()],
         "one body for both spellings"
     );
     branch

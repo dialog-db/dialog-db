@@ -49,7 +49,16 @@ fn value(tree: &Syntax) -> Value {
         Syntax::Reference(name) => symbol(name),
         Syntax::Blank => symbol("_"),
         Syntax::Constant(held) => held.clone(),
-        Syntax::Tuple(items) => Composite::tuple(all(items)).expect("a tuple").into(),
+        // `...` before a part is an item of its own.
+        Syntax::Tuple(items) => {
+            let items = items.iter().flat_map(|item| match item.operand() {
+                Some(operand) if item.applies() == Some("...") => {
+                    [vec![symbol("...")], all(&operand.items)].concat()
+                }
+                _ => vec![value(item)],
+            });
+            Composite::tuple(items).expect("a tuple").into()
+        }
         Syntax::Application(operator, operand) => {
             let mut items = vec![value(operator)];
             items.extend(all(&operand.items));
@@ -99,8 +108,8 @@ fn written(text: &str) -> Definition {
         panic!("one rule: {refused:?}");
     };
     match step {
-        Step::Deduce(rule) => Definition::try_from(&**rule),
-        Step::Induce(rule) => Definition::try_from(&**rule),
+        Step::Deduce(rule) => Definition::try_from(&rule.rule),
+        Step::Induce(rule) => Definition::try_from(&rule.rule),
         other => panic!("a rule: {other:?}"),
     }
     .expect("a definition")
@@ -123,13 +132,27 @@ fn form(text: &str) -> Definition {
 fn agree(built: Result<Definition, BuildError>, others: &[Definition]) {
     let canonical = |definition: &Definition| definition.canonical().expect("a canonical value");
     let built = canonical(&built.expect("a definition"));
+    let shown = |value: &Value| Syntax::try_from(value).expect("a form").to_string();
     for other in others {
-        assert_eq!(built, canonical(other));
+        let other = canonical(other);
+        assert_eq!(shown(&built), shown(&other));
+        assert_eq!(built, other);
     }
 }
 
 fn deduced(conclusion: ConceptDescriptor, when: Vec<Premise>) -> Result<Definition, BuildError> {
-    Definition::try_from(&DeductiveRule::new(conclusion, when).expect("a rule"))
+    said(DeductiveRule::new(conclusion, when))
+}
+
+/// The definition of `rule`, or why there is none, for which it does not
+/// compile.
+#[track_caller]
+fn said(rule: Result<DeductiveRule, TypeError>) -> Result<Definition, BuildError> {
+    match rule {
+        Ok(rule) => Definition::try_from(&rule),
+        Err(TypeError::NoDefinition { why, .. }) => Err(*why),
+        Err(other) => panic!("a rule: {other}"),
+    }
 }
 
 fn var(name: &str) -> Term<Any> {
@@ -184,7 +207,7 @@ fn named() -> Premise {
 }
 
 const NAMED: &str = "(_ dialog/claim-one {:the :demo.probe/name :of ?e :is (text ?out)})";
-const OUT: &str = "#{(_ dialog/claim-one {:the :demo.probe/out :of ?e :is ?out})}";
+const OUT: &str = "#{(_ dialog/claim-one {:the :demo.probe/out :of ?e :is (text ?out)})}";
 
 /// A rule of `named` and `premise`, against `text` beside its form.
 #[track_caller]
@@ -702,14 +725,20 @@ fn it_refuses_the_type_of_a_part_of_a_list_that_must_not_hold() {
     );
 }
 
-/// `?0` as data reads as a variable in a list that holds one.
+/// `?x` as data reads as a variable in a list that holds one, so it stands
+/// beside the list.
 #[dialog_common::test]
-fn it_refuses_a_mark_as_data_in_a_list() {
+fn it_builds_a_mark_as_data_beside_its_list() {
     let mark = Term::<Any>::Constant(symbol("?x"));
-    assert_eq!(
-        refused(payload(Pattern::list([mark, var("second")]))),
-        Unsayable::PartOfList("?x".into())
-    );
+    let built = |mark: Term<Any>| {
+        let premise = payload(Pattern::list([mark, var("second")]));
+        let built = deduced(out(), vec![named(), premise]).expect("a definition");
+        built.canonical().expect("a canonical value")
+    };
+    let marked = built(mark);
+    assert_ne!(marked, built(var("x")), "it is no variable");
+    let back = Definition::read_canonical(&marked).expect("a definition");
+    assert_eq!(back.canonical().expect("a canonical value"), marked);
 }
 
 mod person {
@@ -777,7 +806,7 @@ fn it_builds_a_rule_of_the_derived_types() {
         rule(Named::descriptor(), greeted(Query::<Named>::default())),
         "(deduce {:when #{(_ dialog/claim-one {:the :demo.person/name :of ?e :is (text ?name)})
                           (_ dialog/claim-one {:the :demo.person/age :of ?e :is (natural32 _)})}
-                  :assert #{(_ dialog/claim-one {:the :demo.person/name :of ?e :is ?name})}})",
+                  :assert #{(_ dialog/claim-one {:the :demo.person/name :of ?e :is (text ?name)})}})",
     );
 }
 
@@ -868,17 +897,23 @@ fn it_builds_a_concept_of_one_field_that_must_not_hold() {
 }
 
 #[dialog_common::test]
-fn it_refuses_a_concept_of_several_facts_that_must_not_hold() {
-    let several = Query::<Person> {
-        this: Term::var("this"),
-        name: Term::blank(),
-        age: Term::blank(),
-        tag: Term::blank(),
-    };
-    assert_eq!(
-        refused(!Premise::from(several)),
-        Unsayable::Together(vec!["demo.person/age".into(), "demo.person/name".into()])
+fn it_builds_a_concept_of_several_facts_that_must_not_hold_together() {
+    beside_form(
+        vec![!Premise::from(Query::<Person> {
+            this: Term::var("this"),
+            name: Term::blank(),
+            age: Term::blank(),
+            tag: Term::blank(),
+        })],
+        "(unless #{(_ dialog/claim-one {:the :demo.person/age :of ?e :is (natural32 _)}) \
+                   (_ dialog/claim-one {:the :demo.person/name :of ?e :is (text _)})})",
     );
+}
+
+/// One `unless` is of facts of one entity. Those of a field's own concept are of
+/// another.
+#[dialog_common::test]
+fn it_refuses_a_concept_of_several_entities_that_must_not_hold() {
     let managed = Query::<Managed> {
         this: Term::var("this"),
         manager: Term::blank(),
@@ -890,6 +925,55 @@ fn it_refuses_a_concept_of_several_facts_that_must_not_hold() {
             "demo.person/manager".into(),
             "demo.person/name".into(),
         ])
+    );
+}
+
+/// A read of a concept whose field is in the layer a slot names, left blank.
+fn in_a_blank_layer() -> Premise {
+    let layered = ConceptDescriptor::try_from([(
+        "age",
+        attribute(the!("demo.probe/age"), Cardinality::One, None).in_layer(Term::var("layer")),
+    )])
+    .expect("a concept");
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), var("this"));
+    Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate: layered,
+        terms,
+    }))
+}
+
+/// It reads the facts of each layer, and none that rules conclude, so it is a
+/// variable no other part names.
+#[dialog_common::test]
+fn it_builds_a_read_in_a_layer_nothing_names() {
+    beside_form(
+        vec![in_a_blank_layer()],
+        "(?l dialog/claim-one {:the :demo.probe/age :of ?e :is _})",
+    );
+}
+
+/// The fields a concept reads in one slot are read in one layer, also where
+/// nothing binds the slot, and those of another slot in one of their own.
+#[dialog_common::test]
+fn it_builds_the_reads_in_one_slot_in_one_layer() {
+    let read = |the, slot: &str| attribute(the, Cardinality::One, None).in_layer(Term::var(slot));
+    let predicate = ConceptDescriptor::try_from([
+        ("age", read(the!("demo.probe/age"), "layer")),
+        ("tag", read(the!("demo.probe/tag"), "layer")),
+        ("other", read(the!("demo.probe/other"), "beside")),
+    ])
+    .expect("a concept");
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), var("this"));
+    beside_form(
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate,
+            terms,
+        }))],
+        "(?l dialog/claim-one {:the :demo.probe/age :of ?e :is _}) \
+         (?l dialog/claim-one {:the :demo.probe/tag :of ?e :is _}) \
+         (?m dialog/claim-one {:the :demo.probe/other :of ?e :is _})",
     );
 }
 
@@ -915,21 +999,10 @@ fn it_refuses_a_read_the_grammar_does_not_have() {
         )),
         Unsayable::VariableRelation
     ));
-    // A concept whose field is read in the layer a slot names, left blank.
-    let layered = ConceptDescriptor::try_from([(
-        "age",
-        attribute(the!("demo.probe/age"), Cardinality::One, None).in_layer(Term::var("layer")),
-    )])
-    .expect("a concept");
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), var("this"));
-    assert!(matches!(
-        refused(Premise::Assert(Proposition::Concept(ConceptQuery {
-            predicate: layered,
-            terms,
-        }))),
-        Unsayable::UnboundLayer
-    ));
+    // An `unless` over a concept whose field is read in the layer a slot names,
+    // left blank.
+    let premise = !in_a_blank_layer();
+    assert!(matches!(refused(premise), Unsayable::UnboundLayer));
     assert!(matches!(refused(var("out").textual()), Unsayable::Type(_)));
     assert!(matches!(
         refused(read(
@@ -953,7 +1026,7 @@ fn it_builds_an_inductive_rule() {
         Definition::try_from(&rule),
         &format!(
             "(induce {{:when #{{{NAMED}}}
-                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})}}}})"
+                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is (text ?out)}})}}}})"
         ),
     );
     let rule = InductiveRule::retracting(out(), vec![named()]).expect("a rule");
@@ -961,7 +1034,7 @@ fn it_builds_an_inductive_rule() {
         Definition::try_from(&rule),
         &format!(
             "(induce {{:when #{{{NAMED}}}
-                      :retract #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})}}}})"
+                      :retract #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is (text ?out)}})}}}})"
         ),
     );
 }
@@ -997,7 +1070,7 @@ fn it_builds_an_inductive_rule_of_several_writes() {
         Definition::try_from(&rule),
         &format!(
             "(induce {{:when #{{{NAMED}}}
-                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})
+                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is (text ?out)}})
                                  (:channel dialog/claim-many {{:the :demo.probe/sent :of ?e :is true}})}}
                       :retract #{{(:memory dialog/claim-one {{:the :demo.probe/name :of ?e :is _}})}}}})"
         ),
@@ -1066,7 +1139,7 @@ fn it_builds_an_effect() {
         Definition::try_from(&rule),
         &[form(&format!(
             "(induce {{:when #{{{NAMED} (:channel dialog/claim-one {{:the :demo.probe/ask :of ?c :is ?e}})}}
-                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})}}
+                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is (text ?out)}})}}
                       :on :demo.probe/ask}})"
         ))],
     );
@@ -1106,27 +1179,24 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
         var("this"),
         var("out"),
     );
-    let rule = DeductiveRule::deduce(vec![layered], vec![named()]).expect("a rule");
     assert_eq!(
-        Definition::try_from(&rule),
+        said(DeductiveRule::deduce(vec![layered], vec![named()])),
         Err(BuildError::Write {
             the: "demo.probe/out".into(),
             why: Unsayable::ChannelConclusion,
         })
     );
     let rule = DeductiveRule::new(out(), vec![named()])
-        .and_then(|rule| rule.needing(vec!["demo.probe/name".into()]))
-        .expect("a rule");
+        .and_then(|rule| rule.needing(vec!["demo.probe/name".into()]));
     assert!(matches!(
-        Definition::try_from(&rule),
+        said(rule),
         Err(BuildError::Rule(Unsayable::Needs(_)))
     ));
     // No premise of it says that it needs this one.
     let rule = DeductiveRule::new(out(), vec![named()])
-        .and_then(|rule| rule.needing(vec!["dialog.n.f.abc/count".into()]))
-        .expect("a rule");
+        .and_then(|rule| rule.needing(vec!["dialog.n.f.abc/count".into()]));
     assert_eq!(
-        Definition::try_from(&rule),
+        said(rule),
         Err(BuildError::Rule(Unsayable::Needs(
             "dialog.n.f.abc/count".into()
         )))
@@ -1169,7 +1239,7 @@ fn scored(field: ConceptFieldDescriptor, is: impl Into<Pattern>) -> Premise {
 }
 
 #[dialog_common::test]
-fn it_refuses_a_field_the_grammar_does_not_have() {
+fn it_builds_a_read_that_ranks_by_a_listing() {
     let score = attribute(
         the!("demo.probe/score"),
         Cardinality::Many,
@@ -1183,16 +1253,23 @@ fn it_refuses_a_field_the_grammar_does_not_have() {
     let ranked = ConceptFieldDescriptor::required(ranked)
         .picking(Selective::Max)
         .expect("a field");
-    assert_eq!(
-        refused(scored(ranked, var("score"))),
-        Unsayable::ListedOrder
+    let rule = DeductiveRule::new(out(), vec![named(), scored(ranked, var("score"))]);
+    let form = form(&format!(
+        "(deduce {{:when #{{{NAMED}
+                          (_ dialog/claim-max {{:the :demo.probe/score :of ?e
+                                         :is (text ?score) :among [\"low\" \"high\"]}})}}
+                  :assert {OUT}}})"
+    ));
+    agree(
+        Definition::try_from(&rule.expect("a rule")),
+        from_ref(&form),
     );
 }
 
-/// The grammar has these patterns under a quasiquote alone, so the refusal
-/// names the one that was written.
+/// Each member of a list, what stands after a run, and the members of a set
+/// that fit.
 #[dialog_common::test]
-fn it_refuses_a_pattern_the_grammar_does_not_have() {
+fn it_builds_every_pattern_over_the_members_of_a_collection() {
     let member = || Pattern::Term(var("member"));
     let each = Pattern::List(ListPattern::new([]).with_each(Pattern::tuple([member()])));
     let last = Pattern::List(
@@ -1201,12 +1278,15 @@ fn it_refuses_a_pattern_the_grammar_does_not_have() {
             .with_after([member()]),
     );
     let set = Pattern::set([SetPart::run(member())]).expect("a set pattern");
-    for pattern in [each, last, set] {
-        let written = pattern.to_string();
-        match refused(payload(pattern)) {
-            Unsayable::Pattern(named) => assert_eq!(named, written),
-            other => panic!("a refusal of {written}: {other:?}"),
-        }
+    for (pattern, is) in [
+        (each, "`(... [?member])"),
+        (last, "`(... ?before ?member)"),
+        (set, "`#{... ?member}"),
+    ] {
+        beside_form(
+            vec![payload(pattern)],
+            &format!("(_ dialog/claim-one {{:the :demo.probe/payload :of ?e :is {is}}})"),
+        );
     }
 }
 
@@ -1335,9 +1415,12 @@ fn it_refuses_a_constant_its_relation_does_not_have() {
                 assert: vec![write],
                 retract: Vec::new(),
             };
-            Definition::try_from(&InductiveRule::induce(writes, vec![named()]).expect("a rule"))
+            match InductiveRule::induce(writes, vec![named()]) {
+                Err(TypeError::NoDefinition { why, .. }) => Err(*why),
+                other => panic!("no definition says it: {other:?}"),
+            }
         } else {
-            Definition::try_from(&deduced.expect("a rule"))
+            said(deduced)
         };
         match built {
             Err(BuildError::Write { why, .. }) => assert_eq!(why, wants),

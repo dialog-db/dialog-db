@@ -212,6 +212,8 @@ mod endless_rule_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
+mod entry_rewrite_tests;
+#[cfg(test)]
 mod equality_sides_tests;
 #[cfg(test)]
 mod first_entry_rule_tests;
@@ -249,6 +251,8 @@ mod last_across_layers_tests;
 mod layer_rules_tests;
 #[cfg(test)]
 mod list_rule_tests;
+#[cfg(test)]
+mod listed_cases_tests;
 #[cfg(test)]
 mod live_recursion_tests;
 #[cfg(test)]
@@ -408,6 +412,8 @@ mod unmet_bounds_tests;
 mod unparsed_key_tests;
 #[cfg(test)]
 mod unread_record_tests;
+#[cfg(test)]
+mod unsaid;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]

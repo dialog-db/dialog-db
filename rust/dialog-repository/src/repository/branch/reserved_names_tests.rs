@@ -51,7 +51,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A name under each prefix an application wrote before, each the
 /// engine's alone now.
-const KEPT: [&str; 8] = [
+const KEPT: [&str; 9] = [
     "dialog.rule/conclusion",
     "dialog.rule/invalid",
     "dialog.concept/transient",
@@ -60,6 +60,7 @@ const KEPT: [&str; 8] = [
     "dialog.command/invoked",
     "dialog.provider/command",
     "dialog.branch/revision",
+    "dialog.meta/moved-from",
 ];
 
 /// A deduction concluding `attribute`'s text from `doc/title`.
@@ -444,14 +445,14 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
     let retracting: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
         "retract!": { "with": { "body": {
-            "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many"
+            "the": "dialog.rule/source", "cardinality": "many"
         } } },
         "when": [{
             "assert": { "with": {
                 "target": { "the": "kill/target" },
-                "bytes": { "the": "kill/bytes", "as": "bytes:" }
+                "body": { "the": "kill/body" }
             } },
-            "where": { "this": var("cmd"), "target": var("this"), "bytes": var("body") }
+            "where": { "this": var("cmd"), "target": var("this"), "body": var("body") }
         }]
     }))?;
     let retracting = retracting.compile()?;
@@ -469,9 +470,9 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
             cardinality: Some(Cardinality::Many),
         })
         .assert(AttributeStatement {
-            the: "kill/bytes".parse()?,
+            the: "kill/body".parse()?,
             of: command,
-            is: Value::Bytes(unrelated.encode()),
+            is: unrelated.stored(),
             cardinality: Some(Cardinality::Many),
         })
         .commit()

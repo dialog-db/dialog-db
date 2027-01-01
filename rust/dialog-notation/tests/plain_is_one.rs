@@ -310,7 +310,7 @@ async fn it_runs_a_stored_rule_that_writes_several() -> Result<()> {
     let mut transaction = notebook.branch.transaction();
     for step in compile(&definition)?.steps {
         if let Step::Induce(rule) = step {
-            transaction = transaction.assert(*rule);
+            transaction = transaction.assert(rule.rule);
         }
     }
     transaction

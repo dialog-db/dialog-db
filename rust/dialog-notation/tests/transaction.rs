@@ -38,7 +38,7 @@ fn staged(branch: &Branch, steps: Vec<Step>) -> Transaction<&Branch> {
         transaction = match step {
             Step::Assert(statement) => transaction.assert(statement),
             Step::Retract(statement) => transaction.retract(statement),
-            Step::Deduce(rule) => transaction.assert(*rule),
+            Step::Deduce(rule) => transaction.assert(rule.rule),
             other => panic!("{other:?}"),
         };
     }

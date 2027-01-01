@@ -70,10 +70,10 @@ fn turned(body: &mut Json) {
 
 /// `facts`, those of an installed rule, landing under `rule` with `body` as
 /// the source, as a pull lands what a peer stored.
-fn stored(rule: &Entity, facts: &[Fact], body: &[u8], changes: &mut Changes) {
+fn stored(rule: &Entity, facts: &[Fact], body: &Value, changes: &mut Changes) {
     for fact in facts {
         let is = if fact.the == source_attr() {
-            Value::Bytes(body.to_vec())
+            body.clone()
         } else {
             fact.is.clone()
         };
@@ -124,9 +124,14 @@ async fn upgraded_scenario<S: PeerSpace>(
     let earlier = Entity::new()?;
     let two = Entity::new()?;
     let mut changes = Changes::new();
-    stored(&earlier, &facts, &before, &mut changes);
+    stored(
+        &earlier,
+        &facts,
+        &Value::Bytes(before.clone()),
+        &mut changes,
+    );
     if installed {
-        stored(&rule.this(), &facts, &rule.encode(), &mut changes);
+        stored(&rule.this(), &facts, &rule.stored(), &mut changes);
     }
     for (of, is) in [(Entity::new()?, 1), (two.clone(), 2)] {
         AttributeStatement {
@@ -158,7 +163,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "under its identity, with the body this release writes"
     );
     assert!(
@@ -172,7 +177,8 @@ async fn upgraded_scenario<S: PeerSpace>(
 
     let late = Entity::new()?;
     let mut changes = Changes::new();
-    stored(&late, &facts, &before, &mut changes);
+    let late_body = Value::Bytes(before);
+    stored(&late, &facts, &late_body, &mut changes);
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
     assert_eq!(

@@ -702,7 +702,7 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     space.submit(cycle).await?;
     kept.poll(&space.env).await?;
 
-    let withdrawal = space.stack.transaction().retract(&**rule);
+    let withdrawal = space.stack.transaction().retract(&rule.rule);
     withdrawal.commit().publish().perform(&space.env).await?;
     space.branch.refresh(&space.env).await?;
     for write in ["(assert (e:2 :g/a 5))", "(assert (e:2 :g/a 6))"] {

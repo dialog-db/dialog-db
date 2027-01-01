@@ -1,8 +1,11 @@
 //! Partition constraint: a list or a set parted by a pattern.
 //!
 //! ```text
-//! ({:of ?effects :by ["assert" _]} collection-partition {:match ?asserts :rest ?others})
+//! partition(?effects, ["assert", _]) -> (?asserts, ?others)
 //! ```
+//!
+//! It is the engine's own: an author says a set pattern, and no definition
+//! says this.
 //!
 //! `match` is the members of `of` that fit the pattern `by`, and
 //! `rest` the others: two collections from the one, each of the kind
@@ -486,7 +489,7 @@ mod tests {
     /// `asserts(this, asserts) :- effects(this, effects),
     /// partition(effects, by) -> (asserts, _)`.
     fn rule(by: Pattern, of: &str) -> Result<DeductiveRule, TypeError> {
-        DeductiveRule::new(
+        DeductiveRule::unstored(
             concept("asserts", "change/asserts", "composite:list"),
             vec![
                 reading(
@@ -505,7 +508,46 @@ mod tests {
         )
     }
 
-    /// A rule that holds a partition is stored and read back, and is
+    /// A partition of a blank would part nothing any row holds, and is
+    /// refused where the rule is made.
+    #[dialog_common::test]
+    fn it_refuses_a_partition_of_a_blank() {
+        let refused = DeductiveRule::unstored(
+            concept("asserts", "change/asserts", "composite:list"),
+            vec![
+                reading(
+                    the!("change/effects"),
+                    Term::var("this"),
+                    Term::var("asserts"),
+                    None,
+                ),
+                Premise::from(Constraint::Partition(Partition::new(
+                    Term::blank(),
+                    asserts("fact"),
+                    Term::blank(),
+                    Term::blank(),
+                ))),
+            ],
+        );
+        assert!(
+            matches!(&refused, Err(TypeError::BlankInput { .. })),
+            "{refused:?}"
+        );
+    }
+
+    /// No definition says a partition, so a rule that holds one is refused
+    /// where it is made to be stored.
+    #[dialog_common::test]
+    fn it_is_said_by_no_definition() {
+        let engine = rule(asserts("fact"), "effects").expect("compiles");
+        let refused = engine.defined();
+        assert!(
+            matches!(&refused, Err(TypeError::NoDefinition { .. })),
+            "{refused:?}"
+        );
+    }
+
+    /// A rule that holds a partition is written out and read back, and is
     /// one rule whatever the variables of its pattern are called: two
     /// rules that part by different patterns are two. A rule that parts
     /// a variable nothing binds is refused where it is made.
@@ -513,7 +555,7 @@ mod tests {
     fn it_is_one_rule_whatever_the_variables_of_its_pattern_are_called() {
         let first = rule(asserts("fact"), "effects").expect("compiles");
         let stored = first.encode();
-        let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
+        let decoded = DeductiveRule::read_unstored(&stored).expect("the body reads back");
         assert_eq!(decoded.this(), first.this());
         assert_eq!(decoded.encode(), stored);
 

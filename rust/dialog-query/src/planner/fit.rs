@@ -468,7 +468,7 @@ mod tests {
             "deduce": [{ "attribute": { "the": "app/out" }, "of": var(of), "is": var("out") }],
             "when": when
         }))?
-        .compile()?;
+        .compile_unstored()?;
         let mut bound = Environment::new();
         for name in scope {
             bound.add(*name);
@@ -604,7 +604,7 @@ mod tests {
                 "deduce": [{ "attribute": { "the": "app/out" }, "of": var("this"), "is": var("out") }],
                 "when": when
             }))?
-            .compile()?;
+            .compile_unstored()?;
             let typed = rule.analysis().types.typed_slots();
             assert!(typed.is_some(), "the body types every slot");
             for scope in [

@@ -26,7 +26,8 @@ use dialog_credentials::Credential;
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::error::EvaluationError;
-use dialog_query::{ConceptQuery, DeductiveRule};
+use dialog_query::{ConceptQuery, DeductiveRule, InductiveRule};
+use serde_json::json;
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
@@ -273,6 +274,19 @@ const PATHS: [Path; 4] = [
     Path::Succession,
 ];
 
+/// An inductive rule that reads the command `unseen/p` and nothing beside it:
+/// what a rule reads of one entity it reads together, so one that reads a fact
+/// nobody stored as well would not come to read the cycle.
+fn watching() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "seen": { "the": "unseen/seen", "as": "boolean:" } } },
+        "when": [{
+            "assert": { "with": { "p": { "the": "unseen/p", "as": "boolean:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "p": { "?": { "name": "seen" } } }
+        }]
+    }))?)
+}
+
 /// A fresh branch as it stands before the commit of `path` that goes
 /// round the cycle.
 async fn prepared<S: PeerSpace>(
@@ -289,7 +303,7 @@ async fn prepared<S: PeerSpace>(
         Path::WithoutCommand => {
             branch
                 .transaction()
-                .assert(seeing()?)
+                .assert(watching()?)
                 .assert(Transient(
                     read_of("unseen/p", "p", "boolean:")?.predicate.this(),
                 ))

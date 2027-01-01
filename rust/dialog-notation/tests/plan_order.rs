@@ -10,8 +10,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
 use dialog_query::constraint::Constraint;
-use dialog_query::rule::TypeEnv;
+use dialog_query::rule::{DeduceDescriptor, TypeEnv};
 use dialog_query::{Conjunction, Environment, Plan, Planner, Premise, Proposition};
+use serde_json::{Value as Json, json};
 
 #[path = "support/session.rs"]
 mod session;
@@ -130,7 +131,7 @@ fn read_by(premise: &Premise) -> Option<String> {
     }
 }
 
-/// A rule that parts the forms of a syntax by patterns has one plan, in
+/// A rule the engine is given that parts the forms of a syntax by patterns has one plan, in
 /// every order of its premises and whatever its variables are called. Two of
 /// the partitions here part the same forms and cost the same, so it is by
 /// their patterns that one runs before the other. Each runs as soon as what
@@ -147,46 +148,53 @@ fn it_plans_partitions_of_syntax_alike_however_written() -> Result<()> {
         // The variable a pattern writes twice is kept as `0`.
         ["2", "1", "0", "4", "3", "6", "5"],
     ];
-    let claims = "(concept :s/forms :the app.s/forms :as any) (concept :s/note :the app.s/note :as any) \
-                  (concept :s/parted :the app.s/parted :as any)";
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, cardinality: &str, of: &str, is: &str| {
+        json!({ "assert": { "the": { "symbol:": the }, "cardinality": cardinality },
+                "where": { "of": var(of), "is": var(is) } })
+    };
+    let part = |of: &str, by: Json, matched: Json, rest: &str| {
+        json!({ "assert": "collection/partition",
+                "where": { "of": var(of), "by": { "match": { "tuple": by } },
+                           "match": matched, "rest": var(rest) } })
+    };
     let mut first = None;
     for [m, forms, asserts, rest, retracts, others, note] in names {
-        let rule = format!(
-            "{claims} (deduce {{:when #{{\
-               (?{m} :s/forms ?{forms}) \
-               ({{:of ?{forms} :by ['assert _]}} collection-partition \
-                 {{:match ?{asserts} :rest ?{rest}}}) \
-               ({{:of ?{rest} :by ['retract [?same ?same]]}} collection-partition \
-                 {{:match ?{retracts} :rest ?{others}}}) \
-               ({{:of ?{forms} :by ['retract _]}} collection-partition {{:match _ :rest ?{note}}}) \
-               (?{m} :s/note* ?{note})}} \
-             :assert #{{(?{m} :s/parted [?{asserts} ?{retracts} ?{others}])}}}})"
-        );
-        let checked = check(&Analyzer::new()?, &rule);
-        if let Some(refused) = checked.refusals().next() {
-            bail!("{rule}: {}", refused.message);
-        }
-        let steps_of = checked.steps().iter();
-        let analysis = steps_of
-            .filter_map(|step| match step {
-                Step::Deduce(rule) => Some(rule.analysis()),
-                _ => None,
-            })
-            .next()
-            .context("a rule")?;
+        let write = |the: &str, is: &str| json!({ "attribute": { "the": the }, "of": var(m), "is": var(is) });
+        let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [
+                write("app.s/asserts", asserts),
+                write("app.s/retracts", retracts),
+                write("app.s/others", others),
+            ],
+            "when": [
+                read("app.s/forms", "one", m, forms),
+                part(forms, json!([{ "text:": "assert" }, { "?": {} }]), var(asserts), rest),
+                part(
+                    rest,
+                    json!([{ "text:": "retract" }, { "tuple": [var("same"), var("same")] }]),
+                    var(retracts),
+                    others,
+                ),
+                part(forms, json!([{ "text:": "retract" }, { "?": {} }]), json!({ "?": {} }), note),
+                read("app.s/note", "many", m, note),
+            ],
+        }))?;
+        let rule = descriptor.compile_unstored()?;
+        let analysis = rule.analysis();
         let mut whole = None;
         for order in every_order(analysis.premises.len()) {
             let plan =
                 listed(&analysis.premises, &order, &analysis.types).plan(&Environment::new())?;
             let found = steps(&plan);
             let whole = whole.get_or_insert_with(|| found.clone());
-            assert_eq!(&found, whole, "{rule}, listed {order:?}");
+            assert_eq!(&found, whole, "{m}, listed {order:?}");
 
             let premises: Vec<Premise> = plan.steps.iter().map(Plan::as_premise).collect();
             let costs = plan.steps.iter().map(Plan::cost);
             let read: Vec<_> = premises.iter().map(read_by).zip(costs).collect();
             let first = first.get_or_insert_with(|| read.clone());
-            assert_eq!(&read, first, "{rule}, listed {order:?}");
+            assert_eq!(&read, first, "{m}, listed {order:?}");
 
             let parts = |premise: &Premise| {
                 matches!(

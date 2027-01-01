@@ -498,15 +498,20 @@ async fn it_fetches_nothing_to_say_what_is_left_out() -> Result<()> {
     let rule = deducing(
         "s/joined",
         listing("n"),
-        vec![read("s/holds", "t", "n"), read("s/tagged", "t", "g")],
+        vec![
+            read("s/holds", "t", "n"),
+            read("s/next", "t", "b"),
+            read("s/tagged", "b", "g"),
+        ],
     )?;
     let written = rule.clone();
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut facts = Changes::new();
         written.assert(&mut facts);
         put(&mut facts, "s/holds", "t:2999", nested(MAX_DEPTH)?)?;
+        put(&mut facts, "s/next", "t:2999", entity("z:2999"))?;
         for at in 0..4000 {
-            put(&mut facts, "s/tagged", &format!("t:{at}"), text("yes"))?;
+            put(&mut facts, "s/tagged", &format!("z:{at}"), text("yes"))?;
         }
         arrive(upstream, operator, facts).await?;
         Ok(())
@@ -532,10 +537,11 @@ async fn it_fetches_nothing_to_say_what_is_left_out() -> Result<()> {
     let source = branch.query();
     let tagged = source.select(tags).perform(&env);
     assert_eq!(tagged.try_collect::<Vec<_>>().await?.len(), 4000);
-    let holds: Entity = "t:2999".parse()?;
-    let of = branch.claims().select(Selector::new().of(holds));
-    let of: Vec<_> = of.perform(&env).await?.try_collect().await?;
-    assert_eq!(of.len(), 2);
+    for (thing, facts) in [("t:2999", 2), ("z:2999", 1)] {
+        let of = Selector::new().of(thing.parse::<Entity>()?);
+        let of = branch.claims().select(of).perform(&env).await?;
+        assert_eq!(of.try_collect::<Vec<_>>().await?.len(), facts);
+    }
     let missing = left_out(Some(&rule.this()), ValueLimit::Depth);
     assert_eq!(asked().await?, vec![missing]);
     Ok(())

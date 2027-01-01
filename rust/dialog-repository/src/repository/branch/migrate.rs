@@ -143,7 +143,7 @@ use crate::repository::branch::push::Pushed;
 use crate::repository::branch::transaction::{Replacing, awaits_migration};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
-use crate::rules::{is_rule_attribute, on_attr, source_attr};
+use crate::rules::{is_body, is_rule_attribute, on_attr, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, standing, tree_named};
 use crate::untyped::Untyped;
 use crate::{
@@ -902,15 +902,13 @@ impl BeginMigration<'_> {
 /// that wrote a relation it writes. An application replaced its rules on another
 /// device, and those ran here: what they wrote is not written again.
 fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
-    let (mut entered, mut left) = (BTreeSet::new(), Vec::new());
+    let (mut entered, mut left) = (Vec::new(), Vec::new());
     for row in came {
         let Fact { of, is, .. } = row.fact();
-        if let Value::Bytes(body) = is {
+        if is_body(is) {
             match row {
-                Instruction::Retract(_) => left.push(body),
-                _ => {
-                    entered.insert((of, body));
-                }
+                Instruction::Retract(_) => left.push(is),
+                _ => entered.push((of, is)),
             }
         }
     }
@@ -921,7 +919,7 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
     }
     let mut now: BTreeSet<Entity> = unrun.keys().cloned().collect();
     for (of, body) in bodies {
-        if let Value::Bytes(body) = body
+        if is_body(body)
             && !entered.contains(&(of, body))
             && let Some(ran) = moved(body)
         {
@@ -930,7 +928,7 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
         }
     }
     let mut went = BTreeMap::new();
-    for ran in left.into_iter().filter_map(|body| moved(body)) {
+    for ran in left.into_iter().filter_map(moved) {
         if now.contains(&ran.identity()) {
             unrun.remove(&ran.identity());
         } else if matches!(ran, Decoded::Inductive(_)) {
@@ -944,7 +942,7 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
                 let shares = ran.concludes().iter().any(|the| writes.contains(the));
                 shares.then(|| effect.clone())
             }
-            Decoded::Deductive(_) => None,
+            Decoded::Deductive(_) | Decoded::Syntax(_) => None,
         });
         went.collect()
     };
@@ -966,16 +964,20 @@ async fn stored_rules(
     // one's body as well: withdrawing that one leaves it.
     let mut kept: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
     for (entity, body) in bodies {
-        let Value::Bytes(bytes) = &body else {
+        if !is_body(&body) {
             continue;
-        };
-        let concludes = match Decoded::read(bytes) {
+        }
+        let concludes = match Decoded::read(&body) {
             Read::Rule(rule) if rule.identity() == entity => {
                 let kept = kept.entry(entity).or_default();
                 kept.push((source_attr(), body.clone()));
                 kept.extend(written_by(&rule));
                 continue;
             }
+            // No earlier release stored a definition: one that does not read
+            // here is a peer's, or a later release's, and is not withdrawn
+            // with what an earlier release left.
+            _ if matches!(body, Value::Composite(_)) => continue,
             Read::Rule(rule) => rule.concludes(),
             Read::Unmapped(_) | Read::Undecodable(_) => Vec::new(),
         };
@@ -1017,10 +1019,7 @@ async fn stored_rules(
 /// What installing `rule` writes under its identity.
 fn written_by(rule: &Decoded) -> Vec<(Relation, Value)> {
     let mut changes = Changes::new();
-    match rule {
-        Decoded::Deductive(rule) => rule.assert(&mut changes),
-        Decoded::Inductive(rule) => rule.assert(&mut changes),
-    }
+    rule.assert_into(&mut changes);
     let instructions = changes.into_instructions().into_iter();
     instructions
         .map(|instruction| instruction.fact().clone())

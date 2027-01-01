@@ -313,7 +313,7 @@ fn compile(
             }
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    rules.push((at, (**rule).clone()));
+                    rules.push((at, rule.rule.clone().laid()));
                 }
             }
         }
@@ -326,7 +326,7 @@ fn compile(
                         origins.len()
                     ))
                 })?;
-                rules.push((at, (**rule).clone()));
+                rules.push((at, rule.rule.clone().laid()));
             }
         }
     }
@@ -354,7 +354,7 @@ fn compile(
             let checked = check(&alone, &format!("{claims}{text}"));
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    rules.push((at, (**rule).clone()));
+                    rules.push((at, rule.rule.clone().laid()));
                 }
             }
         }

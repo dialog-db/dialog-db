@@ -284,7 +284,7 @@ async fn a_stored_rule_that_writes_plainly_still_answers() -> Result<()> {
     let mut changes = dialog_corpus::Changes::new();
     {
         use dialog_corpus::Statement as _;
-        (**rule).clone().assert(&mut changes);
+        rule.rule.clone().assert(&mut changes);
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;

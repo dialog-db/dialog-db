@@ -311,7 +311,7 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
 async fn identities(notebook: &mut Notebook) -> Result<[Vec<String>; 3]> {
     let mut listed: [Vec<String>; 3] = Default::default();
     for (at, (name, kind)) in [
-        ("source", "bytes"),
+        ("source", "any"),
         ("error", "text"),
         ("quarantined", "entity"),
     ]

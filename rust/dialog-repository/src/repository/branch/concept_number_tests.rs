@@ -232,7 +232,7 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
                     };
                     let expected: Vec<_> = met
                         .iter()
-                        .filter(|(_, other)| other.reads_as(&size))
+                        .filter(|(_, met)| met.reads_as(&size))
                         .map(|(this, _)| this)
                         .filter(|this| every.iter().any(|(other, _)| other == *this))
                         .collect();
@@ -482,8 +482,8 @@ async fn it_scans_for_a_decimal_its_rule_reads_as_written() -> Result<()> {
     Ok(())
 }
 
-/// The same decimal, asked of a rule that has the number from two reads or
-/// from a sum: it is asked of what the rule concludes, which every row it
+/// The same decimal, asked of a rule that has the number from two reads, from
+/// two fields of one, or from a sum: it is asked of what the rule concludes, which every row it
 /// concludes for a number that reads as it answers.
 #[dialog_common::test]
 async fn it_asks_a_rule_that_computes_for_a_decimal_by_its_places() -> Result<()> {
@@ -501,11 +501,19 @@ async fn it_asks_a_rule_that_computes_for_a_decimal_by_its_places() -> Result<()
         "assert": { "with": { "name": { "the": "item/name", "as": "text:" } } },
         "where": { "this": var("this"), "name": var("name") }
     });
+    let fields = json!({
+        "assert": { "with": {
+            "size": { "the": "item/size" },
+            "other": { "the": "item/other" }
+        } },
+        "where": { "this": var("this"), "size": var("size"), "other": var("size") }
+    });
     let bodies = [
         (
             "twice",
             vec![of("item/size", "size"), of("item/other", "size")],
         ),
+        ("together", vec![fields]),
         ("summed", vec![of("item/part", "part"), sum]),
     ];
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
@@ -549,7 +557,11 @@ async fn it_asks_a_rule_that_computes_for_a_decimal_by_its_places() -> Result<()
     let asked = "4.36".parse().map(Value::Decimal)?;
     let asked = asked.viewed_as(ValueDataType::DecimalPlaces(2));
     let asked = asked.expect("a number");
-    for (relation, items) in [("twice", vec!["0", "2"]), ("summed", vec!["0", "1", "2"])] {
+    for (relation, items) in [
+        ("twice", vec!["0", "2"]),
+        ("together", vec!["0", "2"]),
+        ("summed", vec!["0", "1", "2"]),
+    ] {
         let every = rows(&branch, &env, (relation, None), None).await?;
         let expected: Vec<_> = (every.into_iter())
             .filter(|(_, size)| size.reads_as(&asked))

@@ -288,7 +288,10 @@ async fn it_reads_what_another_premise_binds() -> anyhow::Result<()> {
         }))?;
         for premises in orders(&premises) {
             let mut rules = RuleRegistry::new();
-            rules.register(DeductiveRule::new(conclusion.clone(), premises.clone())?)?;
+            rules.register(DeductiveRule::unstored(
+                conclusion.clone(),
+                premises.clone(),
+            )?)?;
             let source = TestEnv::new(&branch, &operator, rules);
             let mut terms = Parameters::new();
             for name in ["this", "name", "nick", "email"] {
@@ -332,7 +335,7 @@ fn it_accepts_a_variable_of_one_optional_read() -> anyhow::Result<()> {
     for place in PLACES {
         let nick = optional(the!("person/nickname"), "nick", place, "one");
         let email = optional(the!("person/email"), "email", place, "two");
-        DeductiveRule::new(person(), vec![named(), nick, email])?;
+        DeductiveRule::unstored(person(), vec![named(), nick, email])?;
     }
     Ok(())
 }
@@ -383,7 +386,10 @@ async fn it_takes_a_read_another_premise_makes_plain_to_say_the_layer() -> anyho
         ];
         for premises in orders(&premises) {
             let mut rules = RuleRegistry::new();
-            rules.register(DeductiveRule::new(conclusion.clone(), premises.clone())?)?;
+            rules.register(DeductiveRule::unstored(
+                conclusion.clone(),
+                premises.clone(),
+            )?)?;
             let source = TestEnv::new(&branch, &operator, rules);
             let mut terms = Parameters::new();
             for name in ["this", "nick", "email"] {

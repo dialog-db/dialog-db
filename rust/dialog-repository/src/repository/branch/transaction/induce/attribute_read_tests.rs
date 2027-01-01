@@ -33,6 +33,7 @@ use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
+use dialog_query::definition::text::value;
 use dialog_query::error::TypeError;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -323,7 +324,7 @@ async fn store_without_its_entry<S: PeerSpace>(
     earlier.record(
         "dialog.rule/source".parse()?,
         rule.this(),
-        Value::Bytes(rule.encode()),
+        rule.stored(),
         Cardinality::Many,
     );
     earlier.record(
@@ -526,28 +527,17 @@ async fn it_refuses_a_stored_inductive_rule_reading_a_variable_relation() -> Res
     let (session, peer) = test_session_with_peer().await;
     let branch = open(&session, &peer).await?;
     let before = branch.revision();
-    let body = serde_ipld_dagcbor::to_vec(&json!({
-        "format": TERMS_FORMAT,
-        "rule": {
-            "assert!": { "with": { "out": { "the": "probe/out", "cardinality": "many" } } },
-            "when": [
-                {
-                    "assert": { "with": { "marker": { "the": "watch/marker", "as": "text:" } } },
-                    "where": { "this": var("this"), "marker": var("marker") }
-                },
-                {
-                    "assert": { "the": var("a"), "cardinality": "many" },
-                    "where": { "of": var("this"), "is": var("out") }
-                }
-            ]
-        }
-    }))?;
-    let rule: Entity = "rule:variable-relation".parse()?;
+    let body = value(
+        "(induce {:when #{(_ dialog/claim-one {:the :watch/marker :of ?0 :is (text ?1)})
+                          (_ dialog/claim-many {:the ?2 :of ?0 :is ?3})}
+                  :assert #{(_ dialog/claim-many {:the :probe/out :of ?0 :is ?3})}})",
+    );
+    let rule: Entity = "induce:1:variable-relation".parse()?;
     let mut changes = Changes::new();
     changes.associate(
         "dialog.rule/source".parse()?,
         rule.clone(),
-        Value::Bytes(body),
+        body,
         Cardinality::Many,
     );
     changes.associate(
@@ -575,8 +565,8 @@ async fn it_refuses_a_stored_inductive_rule_reading_a_variable_relation() -> Res
             &refused,
             Err(CommitError::InvalidRule {
                 rule: refused,
-                reason: RuleError::IllTyped { reason },
-            }) if *refused == rule && reason.contains("?a") && reason.contains("must be a constant")
+                reason: RuleError::Undecodable { .. },
+            }) if *refused == rule
         ),
         "{refused:?}"
     );
@@ -852,7 +842,8 @@ fn keyed(slot: &str, held: Json) -> Json {
 /// as the rule compiles (#1011, #1245): in each such slot, by each kind of
 /// premise that has it, under `when` and `unless`, in either kind of rule.
 /// Accepted, it failed every read of what the rule concludes, or every
-/// commit that wakes it. A constant of the slot's own type compiles.
+/// commit that wakes it. A constant of the slot's own type compiles, but as
+/// the cause of a claim, which no definition says.
 ///
 /// An induction reading a relation that is no constant relation is refused
 /// before, as one that names no relation to wake by.
@@ -886,7 +877,20 @@ fn it_refuses_a_constant_naming_nothing_in_every_slot_a_premise_is_read_by() {
                         painted(kind, "probe/out", from_ref(&read), &[])
                     };
                     let said = compiled(&body);
-                    let expected = if which == takes {
+                    let expected = if which == takes && slot.name == "cause" {
+                        // No definition reads a claim by its cause.
+                        matches!(&said, Err(TypeError::NoDefinition { .. }))
+                    } else if which == takes
+                        && negated
+                        && ["optional", "conforms"]
+                            .iter()
+                            .any(|field| read.to_string().contains(field))
+                    {
+                        // An `unless` of a field that may be missing beside
+                        // another, or of what a field's value conforms to, is
+                        // no set of facts of one entity.
+                        matches!(&said, Err(TypeError::NoDefinition { .. }))
+                    } else if which == takes {
                         said.is_ok()
                     } else if kind == "assert!" && slot.name == "the" {
                         matches!(&said, Err(TypeError::UnnamedRelation { .. }))
@@ -928,7 +932,8 @@ fn it_names_the_same_constant_in_either_order_of_the_premises() {
 /// and under `unless` nothing is denied and it concludes what it reads. No
 /// read fails, no commit does, and an unrelated rule answers beside them.
 ///
-/// An induction's relation is a constant, so `the` is a deduction's alone.
+/// A relation or a cause that is a variable has no definition, so such a rule
+/// is refused as it compiles.
 #[dialog_common::test]
 async fn it_matches_nothing_by_a_variable_holding_what_a_slot_does_not_take() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -943,11 +948,22 @@ async fn it_matches_nothing_by_a_variable_holding_what_a_slot_does_not_take() ->
     let mut concluded = Vec::new();
     for slot in slots().into_iter().filter(|slot| slot.joins) {
         let read = (slot.premise)(var("k"));
+        if matches!(slot.name, "the" | "cause") {
+            let said = compiled(&painted(
+                "deduce",
+                "probe/out",
+                &[given[0].clone(), read],
+                &[],
+            ));
+            assert!(
+                matches!(&said, Err(TypeError::NoDefinition { .. })),
+                "{}: {said:?}",
+                slot.name
+            );
+            continue;
+        }
         for given in &given {
             for kind in ["deduce", "assert!"] {
-                if kind == "assert!" && slot.name == "the" {
-                    continue;
-                }
                 for negated in [false, true] {
                     if negated && !slot.negates {
                         continue;

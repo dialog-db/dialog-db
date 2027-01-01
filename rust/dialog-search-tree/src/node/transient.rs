@@ -1540,6 +1540,23 @@ where
     /// its key along, if it was asked for already; a replacement keeps the
     /// hash the stored key has.
     pub fn upsert(&mut self, entry: impl Into<SegmentEntry<Key, Value>>) {
+        self.upsert_ahead_of(entry, 0);
+    }
+
+    /// Whether one more entry makes the segment grow.
+    pub fn is_full(&self) -> bool {
+        self.entries.len() == self.entries.capacity()
+    }
+
+    /// [`upsert`](Self::upsert), where up to `following` more edits of the
+    /// same batch may land here. A full segment that the entry adds to grows
+    /// once, by as many as can still come and never by more than it holds,
+    /// rather than to twice its size for the last entry of a batch.
+    pub fn upsert_ahead_of(
+        &mut self,
+        entry: impl Into<SegmentEntry<Key, Value>>,
+        following: usize,
+    ) {
         let entry = entry.into();
         match self.entries.binary_search_by(|e| e.key.cmp(&entry.key)) {
             Ok(at) => {
@@ -1551,6 +1568,10 @@ where
             Err(at) => {
                 if let Some(weight) = self.weight.as_mut() {
                     *weight += entry.raw_weight();
+                }
+                if following > 0 && self.is_full() {
+                    let most = self.entries.len().max(4);
+                    self.entries.reserve_exact((following + 1).min(most));
                 }
                 self.entries.insert(at, entry);
             }
