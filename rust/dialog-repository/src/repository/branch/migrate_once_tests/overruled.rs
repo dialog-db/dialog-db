@@ -808,26 +808,23 @@ async fn it_keeps_a_label_that_was_saved_again_after_a_migration() -> Result<()>
 
 /// A device that had not moved saved its view again and then typed a label. Its
 /// migration writes the view again over that save and over what another had
-/// carried, which is no newer than the view was. So the label is the later one,
-/// whatever the lines of the two migrations are called, which is drawn anew.
+/// carried, in a commit that is newer than the label. What was carried is older
+/// than that, so the label is the later one.
 #[dialog_common::test]
 async fn it_dates_a_reference_by_what_each_it_was_written_over_stands_for() -> Result<()> {
     let of = "id:later";
-    for _ in 0..8 {
-        let synced = Synced::open(0, true).await?;
-        let two = &synced.two;
-        let typed = text("typed");
-        two.says(&two.b, VIEW.0, of, two.was.clone()).await?;
-        two.says(&two.b, LABEL, of, typed.clone()).await?;
-        synced.syncs(&two.a).await?;
-        synced.takes(&two.a, LABEL, of, text("hand")).await?;
-        for branch in [&two.b, &two.a, &two.b] {
-            synced.syncs(branch).await?;
-        }
-        let read = rows(&[("id:earlier", "the rule's"), (of, "typed")]);
-        for branch in [&two.a, &two.b] {
-            assert_eq!(shown(two, branch).await?, read);
-        }
+    let synced = Synced::open(0, true).await?;
+    let two = &synced.two;
+    two.takes(&two.b, VIEW.0, of, two.was.clone()).await?;
+    two.says(&two.b, VIEW.0, of, two.was.clone()).await?;
+    two.says(&two.b, LABEL, of, text("typed")).await?;
+    notes(two, &two.a, 4).await?;
+    synced.syncs(&two.a).await?;
+    synced.takes(&two.a, LABEL, of, text("hand")).await?;
+    let read = rows(&[("id:earlier", "the rule's"), (of, "typed")]);
+    for branch in [&two.b, &two.a, &two.b] {
+        synced.syncs(branch).await?;
+        assert_eq!(shown(two, branch).await?, read);
     }
     Ok(())
 }
