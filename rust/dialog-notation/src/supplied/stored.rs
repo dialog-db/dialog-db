@@ -1162,6 +1162,10 @@ fn elected(shown: &Definition) -> Option<Definition> {
         plain = next;
     }
     for at in 0..plain.assert.len() {
+        if let Some((word, of)) = pick(&plain.assert[at].is) {
+            plain.assert[at].is = apply(&word, vec![of]);
+            continue;
+        }
         let Some((word, whole, by)) = election(&plain.assert[at].is) else {
             continue;
         };
@@ -1184,6 +1188,16 @@ fn elected(shown: &Definition) -> Option<Definition> {
         plain.when.remove(premise);
     }
     (plain.form() != shown.form()).then_some(plain)
+}
+
+/// `(max ?0 as (natural _))`, a pick by its own value that says the type of
+/// what it picks, which its concept says: the word, and what it picks.
+fn pick(is: &Syntax) -> Option<(String, Syntax)> {
+    let word = is.applies().filter(|word| matches!(*word, "max" | "min"))?;
+    match is.operand()?.items.as_slice() {
+        [of, Syntax::Reference(fits), _] if fits == "as" => Some((word.to_string(), of.clone())),
+        _ => None,
+    }
 }
 
 /// `(max ?0 by ?1)`, whatever type it says of what it picks: the word, and the

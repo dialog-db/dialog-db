@@ -1635,7 +1635,7 @@ What this changes for you:
   `(assert …)` or `(retract …)`, writes each fact as before.
 - Facts that take one variable as types no value has both of, a text and a
   number, are refused where the rule is written.
-- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and `(list ?x :by ?y)` give beside
+- `(max ?x)`, `(count ?x)`, `(distinct ?x)` and a list of rows give beside
   another fact what they give in a rule of their own.
 - `(select (?def :syntax ?form))` gives such a rule as `(rule (deduce FACT)
   (deduce FACT) condition…)`. It gave the primitive map. A pattern may name
@@ -1850,7 +1850,8 @@ What this changes for you:
 
 - A rule or a view is one record under one name, whatever it gathers and however
   deep. `(uninstall deduce:1:…)` leaves nothing behind, and `(select (?def :syntax
-  ?form))` gives the whole of it.
+  ?form))` gives the whole of it. So it does for a rule that concludes `(max ?x)`
+  or `(min ?x)` of a name with a type, which it refused.
 - No relation of dialog's own is listed, and no `dialog.meta/shape` is written.
   Another program draws a view, and changes what it drew, by its rule alone.
 - Two rules that gather the same share the work, as before, and nothing asks for
@@ -1894,6 +1895,10 @@ What this changes for you:
   the message shows the condition to add. It answered for the shops with an item,
   and gave no number for the others. `(max ?x)` and `(min ?x)` conclude nothing over
   nothing, as before.
+- Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
+  ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
+  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
 - What a condition reads of a count, a set, the greatest or the least is named by
   `=`, and the word means the same in a head and in a condition: `?x` is what is
   counted.

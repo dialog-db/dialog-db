@@ -30,6 +30,8 @@ const CLAIMS: &str = r#"
 (concept :item/check :the app.item/check :as {:item entity})
 (concept :list/card :the app.list/card :as {:text text :note (option text) :tone (option text)})
 (concept :out/any :the app.out/any :as any)
+(concept :out/many :the app.out/many :as any)
+(concept :out/most :the app.out/most :as natural)
 (concept :out/n :the app.out/n :as {:n any})
 (concept :out/two :the app.out/two :as {:n any :m any})
 (concept :out/pick :the app.out/pick :as {:n any :t any})
@@ -65,6 +67,10 @@ fn cases() -> Vec<(String, &'static str)> {
     };
     let page = |markup: &str, more: &str| {
         format!("(view/html (?l :out/page {markup}) {NAME} {ITEMS} {more})")
+    };
+    let beside = |value: &str, other: &str| {
+        let facts = format!("(deduce (?l :out/any {value})) (deduce (?l :out/many* {other}))");
+        format!("(rule {facts} {NAME} {ITEMS})")
     };
     let card = |markup: &str| {
         let read = "(?l :list/card {:text ?c :note (option ?n) :tone (option ?o)})";
@@ -214,6 +220,15 @@ fn cases() -> Vec<(String, &'static str)> {
             ),
             r#"{:html [:ul [:li "a" [:button {:onclick (:item/check! {:item i:2})} 0]] [:li "b" [:em "n"] [:button {:onclick (:item/check! {:item i:1})} 2]] [:li "b" [:button {:onclick (:item/check! {:item i:3})} 1]]]}"#,
         ),
+        // Of a type its concept says, and several facts of one rule.
+        (
+            format!("(rule (deduce (?l :out/most (max ?at))) {NAME} {ITEMS})"),
+            "2",
+        ),
+        (beside("(count ?i)", "?t"), "3"),
+        (beside("[:a ... {?at ?t}]", "(count ?i)"), r#"[:a "a" "b" "b"]"#),
+        (beside("[... {?at ?t}]", "(max ?at)"), r#"["a" "b" "b"]"#),
+        (beside("(distinct ?t)", "?t"), r#"#{"a" "b"}"#),
         // A member of a record that may be missing, shown where it is there.
         (
             card("[:p ?c [:b (option ?n)] [:i (option ?o)]]"),

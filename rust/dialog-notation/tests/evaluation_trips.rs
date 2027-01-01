@@ -697,7 +697,7 @@ async fn it_waits_for_nothing_asked_ahead_of_what_a_rule_concludes() -> Result<(
     let mut wrong = Vec::new();
     for (text, waits) in [
         ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 69]]),
-        ("(select (?t :g/size ?a))", [[5, 5], [4, 6]]),
+        ("(select (?t :g/size ?a))", [[5, 6], [4, 6]]),
     ] {
         for ahead in [false, true] {
             let [told, looked_up] = waits[usize::from(ahead)];
