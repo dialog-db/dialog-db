@@ -515,8 +515,8 @@ async fn edits_a_rule_of_several_facts<E: Writer>(desk: Desk<'_, E>) -> Result<(
         panic!("one rule");
     };
     assert_eq!(*this, old);
-    assert!(form.contains("(deduce (?0 :item/label"), "{form}");
-    assert!(form.contains("(deduce (?0 :item/tag* :named))"), "{form}");
+    // Under the names and in the order it was written.
+    assert_eq!(form, deduced);
     // Saved again in either spelling it is nothing new.
     desk.submit(row).await?;
     desk.submit(form).await?;
