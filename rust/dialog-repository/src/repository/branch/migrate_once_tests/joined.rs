@@ -120,7 +120,7 @@ impl Joined {
     /// pushes that.
     async fn replaces(&self, rules: usize) -> Result<()> {
         let (branch, env) = (&self.branch, &self.env);
-        let begun = branch.migration().perform(env).await?;
+        let begun = branch.migration().alone().perform(env).await?;
         let Migration {
             batch, rules: old, ..
         } = begun.expect("the branch has a head");
