@@ -287,6 +287,10 @@ pub(super) struct Carried {
     /// Each value they wrote again, by its cell: the commit that did, and the
     /// claims it was written over.
     again: BTreeMap<Cell, Vec<Written>>,
+    /// Each reference that was there where a commit of theirs took another's
+    /// place with it, and that commit. Which of the claims it is from are a
+    /// migration's too, and older than they say, is for whoever asks to read.
+    pub(super) mixed: Vec<(Fact, Version)>,
 }
 
 /// A fact that a migration wrote, how new its claim is, and the age of what that
@@ -335,12 +339,12 @@ pub(super) fn carried_in(records: &[Came], names: &Names, lines: &BTreeSet<Origi
                 let cell = (claim.the.clone(), claim.of.clone());
                 withdrawn.entry(cell).or_default().push(claim);
             }
-            Record::Assert(_) => written.push((claim, *again && ours.contains(version))),
+            Record::Assert(_) => written.push((claim, *again, ours.contains(version))),
         }
     }
     let mut carried = Carried::default();
     for (version, (withdrawn, written)) in commits {
-        for (claim, again) in written {
+        for (claim, again, says) in written {
             let cell = (claim.the.clone(), claim.of.clone());
             let fact = Fact {
                 the: claim.the.clone(),
@@ -362,7 +366,14 @@ pub(super) fn carried_in(records: &[Came], names: &Names, lines: &BTreeSet<Origi
                 })
             });
             let from = from.flat_map(|was| was.cause.versions()).copied();
-            let from: Vec<Version> = from.collect();
+            let mut from: BTreeSet<Version> = from.collect();
+            // One that was there as well is also what it was there. A person may
+            // have chosen it over the other.
+            if moves && again && !from.is_empty() {
+                from.extend(claim.cause.versions());
+                carried.mixed.push((fact.clone(), version));
+            }
+            let from: Vec<Version> = from.into_iter().collect();
             let Some(at) = standing(from_ref(&version)) else {
                 continue;
             };
@@ -375,6 +386,7 @@ pub(super) fn carried_in(records: &[Came], names: &Names, lines: &BTreeSet<Origi
                 });
             } else if let Some(since) = standing(claim.cause.versions())
                 && again
+                && says
             {
                 let held = carried.again.entry(cell).or_default();
                 let from = claim.cause.versions().to_vec();

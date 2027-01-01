@@ -735,3 +735,99 @@ async fn it_dates_a_value_by_the_newest_of_what_it_was_written_over() -> Result<
     }
     Ok(())
 }
+
+/// A person chose a view of their own on a device that had not moved, and its
+/// migration wrote that again beside taking out the one another had carried. Who
+/// had carried it took theirs back, and not the one that was chosen: it stays
+/// stored on both, whether either had saved what was there again or not.
+#[dialog_common::test]
+async fn it_keeps_a_view_that_was_chosen_where_another_took_the_carried_one_back() -> Result<()> {
+    let of = "id:later";
+    for way in 0..8 {
+        let [moved_saves, other_saves, twice] = [1, 2, 4].map(|bit| way & bit != 0);
+        let synced = Synced::open(0, true).await?;
+        let two = &synced.two;
+        synced.syncs(&two.a).await?;
+        if twice {
+            two.says(&two.b, VIEW.0, of, entity("mine:before")).await?;
+        }
+        two.says(&two.b, VIEW.0, of, entity("mine:b")).await?;
+        if other_saves {
+            two.takes(&two.b, VIEW.0, of, entity("mine:b")).await?;
+            two.says(&two.b, VIEW.0, of, entity("mine:b")).await?;
+        }
+        synced.syncs(&two.b).await?;
+        for view in two.store.values(&two.a, VIEW.0, of).await? {
+            if moved_saves {
+                synced.takes(&two.a, VIEW.0, of, view.clone()).await?;
+                synced.writes(&two.a, VIEW.0, of, view.clone()).await?;
+            }
+            synced.takes(&two.a, VIEW.0, of, view).await?;
+        }
+        synced.level().await?;
+        for branch in [&two.a, &two.b] {
+            let held = two.store.values(branch, VIEW.0, of).await?;
+            assert_eq!(held, [entity("mine:b")], "{way}");
+        }
+    }
+    Ok(())
+}
+
+/// A device saved a label again that its own migration had written again. Another
+/// migration writes it again too, for the claim that the save took back. The
+/// device still holds the label, so it had not taken it back.
+#[dialog_common::test]
+async fn it_keeps_a_label_that_was_saved_again_after_a_migration() -> Result<()> {
+    let of = "id:later";
+    let synced = Synced::open(0, true).await?;
+    let two = &synced.two;
+    let third = synced.third("third", &two.b).await?;
+    let typed = text("typed");
+    synced.syncs(&two.a).await?;
+    two.says(&third, LABEL, of, text("before")).await?;
+    notes(two, &third, 4).await?;
+    two.says(&third, LABEL, of, typed.clone()).await?;
+    synced.takes(&two.a, LABEL, of, text("hand")).await?;
+    synced.syncs(&third).await?;
+    synced.takes(&third, LABEL, of, typed.clone()).await?;
+    synced.writes(&third, LABEL, of, typed.clone()).await?;
+    two.takes(&two.b, VIEW.0, of, two.was.clone()).await?;
+    two.says(&two.b, VIEW.0, of, two.was.clone()).await?;
+    two.takes(&two.b, LABEL, of, text("hand")).await?;
+    for _ in 0..2 {
+        for branch in [&two.a, &two.b, &third] {
+            synced.syncs(branch).await?;
+        }
+    }
+    for branch in [&two.a, &two.b, &third] {
+        let held = two.store.values(branch, LABEL, of).await?;
+        assert_eq!(held, [typed.clone()]);
+    }
+    Ok(())
+}
+
+/// A device that had not moved saved its view again and then typed a label. Its
+/// migration writes the view again over that save and over what another had
+/// carried, which is no newer than the view was. So the label is the later one,
+/// whatever the lines of the two migrations are called, which is drawn anew.
+#[dialog_common::test]
+async fn it_dates_a_reference_by_what_each_it_was_written_over_stands_for() -> Result<()> {
+    let of = "id:later";
+    for _ in 0..8 {
+        let synced = Synced::open(0, true).await?;
+        let two = &synced.two;
+        let typed = text("typed");
+        two.says(&two.b, VIEW.0, of, two.was.clone()).await?;
+        two.says(&two.b, LABEL, of, typed.clone()).await?;
+        synced.syncs(&two.a).await?;
+        synced.takes(&two.a, LABEL, of, text("hand")).await?;
+        for branch in [&two.b, &two.a, &two.b] {
+            synced.syncs(branch).await?;
+        }
+        let read = rows(&[("id:earlier", "the rule's"), (of, "typed")]);
+        for branch in [&two.a, &two.b] {
+            assert_eq!(shown(two, branch).await?, read);
+        }
+    }
+    Ok(())
+}

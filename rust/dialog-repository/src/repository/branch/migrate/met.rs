@@ -257,7 +257,8 @@ pub(in crate::repository::branch) async fn weigh<Env: RegistryEnv>(
     merged: &Revision,
     env: &Env,
 ) -> Result<Option<Revision>, CommitError> {
-    let came = carried_in(&met.came, &Names::default(), &met.lines).dated;
+    let carried = carried_in(&met.came, &Names::default(), &met.lines);
+    let (came, mixed) = (carried.dated, carried.mixed);
     if came.is_empty() {
         return Ok(None);
     }
@@ -304,7 +305,7 @@ pub(in crate::repository::branch) async fn weigh<Env: RegistryEnv>(
             versions.iter().map(move |version| (fact.clone(), *version))
         })
     });
-    for stood in stood(claims.collect(), &came, &view.history(env)).await? {
+    for stood in stood(claims.chain(mixed).collect(), &came, &view.history(env)).await? {
         ages.stands(&stood);
     }
     let mut writes = Changes::new();
@@ -323,8 +324,10 @@ pub(in crate::repository::branch) async fn weigh<Env: RegistryEnv>(
                 continue;
             };
             let stands = came.iter().find(|came| came.at == at && came.fact == fact);
-            // One that this device had taken back goes.
+            // One that this device had taken back goes, and not one that it had
+            // taken back and stored again.
             if ours
+                && !was.iter().any(|(held, _)| *held == fact.is)
                 && let Some(came) = stands
                 && came.from.iter().all(|version| seen.observes(version))
                 && !was
