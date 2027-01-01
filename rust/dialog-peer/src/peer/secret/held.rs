@@ -205,7 +205,14 @@ impl HeldRevoke {
 ///
 /// The principal is shared with the new holder before it is revoked from
 /// the old, so a hand-over that stops part-way leaves it shared, never
-/// held by no one. A copy of a space's key a peer keeps for itself is not
+/// held by no one. Handing it over to the same holder again finishes the
+/// sharing, and finds no trace of who came before: a peer that keeps a copy
+/// of the key ends with [`HeldReference::revoke`] of the old holder. One that
+/// opens the key through a custodian can't once the new holder is recorded,
+/// and the old one keeps its delegation. Handed over to another holder
+/// instead, the principal may stay delegated to the first, recorded nowhere.
+///
+/// A copy of a space's key a peer keeps for itself is not
 /// handed over: it stays with the peer, as it does through a persona's
 /// hand-over, until the persona is rotated without the peer.
 pub struct HeldHandOver {
@@ -344,6 +351,22 @@ async fn share<S: PeerSpace, M: Mode>(
     peer: &Peer<S, M>,
 ) -> Result<UcanDelegation, CredentialError> {
     let row = held_for(branch, &held.principal, peer).await?;
+    // One a key cannot be sealed to is refused before anything is written.
+    sealable(holder)?;
+    // Delegated before it is recorded: a handover of a persona takes up what
+    // is still recorded for the old one, so what a stop in between left would
+    // otherwise be passed over, held for the new one with no delegation to it.
+    // Each grant the principal holds is delegated on by itself, so a stop may
+    // leave some of them out.
+    let signer = Ed25519Signer::import(&held.seed)
+        .await
+        .map_err(unavailable)?;
+    let delegated = delegated(&held.principal, holder, peer).await?;
+    let delegation = reissue(&signer, holder, &delegated, peer)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| unavailable(format!("{} delegated nothing", held.principal)))?;
     match record {
         Record::Row if row.to != *holder => {
             let sealed = sealable(holder)?
@@ -375,17 +398,7 @@ async fn share<S: PeerSpace, M: Mode>(
         }
         _ => {}
     }
-    if let Some(delegation) = delegated(&held.principal, holder, peer).await? {
-        return Ok(delegation);
-    }
-    let signer = Ed25519Signer::import(&held.seed)
-        .await
-        .map_err(unavailable)?;
-    reissue(&signer, holder, peer)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| unavailable(format!("{} delegated nothing", held.principal)))
+    Ok(delegation)
 }
 
 /// Revoke `held` from `holder`, refusing the last holder. The holder the
@@ -417,10 +430,21 @@ pub(super) async fn revoke<S: PeerSpace, M: Mode>(
     if row.to == *holder {
         share(branch, held, next, Record::Row, peer).await?;
     }
-    secrets::revoke(branch, &held.principal, holder, peer)
+    forget(branch, &held.principal, holder, peer).await
+}
+
+/// Forget the copies of `principal`'s key sealed to `holder`, and retract its
+/// delegations to `holder`. Where there are none, nothing is written.
+pub(super) async fn forget<S: PeerSpace, M: Mode>(
+    branch: &Branch,
+    principal: &Did,
+    holder: &Did,
+    peer: &Peer<S, M>,
+) -> Result<(), CredentialError> {
+    secrets::revoke(branch, principal, holder, peer)
         .await
         .map_err(unavailable)?;
-    for delegation in peer.issued_by(&held.principal).await.map_err(unavailable)? {
+    for delegation in peer.issued_by(principal).await.map_err(unavailable)? {
         if delegation.chain().audience() == holder {
             peer.retract(delegation).await.map_err(unavailable)?;
         }
@@ -456,18 +480,15 @@ async fn held_for<S: PeerSpace, M: Mode>(
         .ok_or_else(|| CredentialError::NotFound(format!("no key held for {principal}")))
 }
 
-/// The delegation `principal` issued to `holder`, if the peer retains one.
+/// The delegations `principal` issued to `holder` that the peer retains.
 async fn delegated<S: PeerSpace, M: Mode>(
     principal: &Did,
     holder: &Did,
     peer: &Peer<S, M>,
-) -> Result<Option<UcanDelegation>, CredentialError> {
-    Ok(peer
-        .issued_by(principal)
-        .await
-        .map_err(unavailable)?
-        .into_iter()
-        .find(|delegation| delegation.chain().audience() == holder))
+) -> Result<Vec<UcanDelegation>, CredentialError> {
+    let mut issued = peer.issued_by(principal).await.map_err(unavailable)?;
+    issued.retain(|delegation| delegation.chain().audience() == holder);
+    Ok(issued)
 }
 
 #[cfg(test)]
@@ -482,7 +503,8 @@ mod tests {
     use crate::{Mode, Peer, PeerSpace, SpaceVaultExt as _};
     use dialog_capability::Subject;
     use dialog_capability::access::{Access, AuthorizeError, Prove};
-    use dialog_credentials::{Ed25519Signer, SignerCredential};
+    use dialog_credentials::key::ExtractableKey;
+    use dialog_credentials::{Ed25519Signer, Extractable, Signer, SignerCredential};
     use dialog_effects::credential::CredentialError;
     use dialog_effects::storage::Location;
     use dialog_identity::OpenCredential;
@@ -491,9 +513,10 @@ mod tests {
     use dialog_storage::Flaky;
     use dialog_storage::provider::storage::{Storage, VolatileSpace};
     use dialog_storage::provider::{Space, Volatile};
-    use dialog_ucan::{Parameters, Scope, Ucan};
+    use dialog_ucan::{Parameters, Scope, Ucan, UcanDelegation};
     use dialog_ucan_core::command::Command as UcanCommand;
     use dialog_ucan_core::subject::Subject as UcanSubject;
+    use dialog_ucan_core::{DelegationBuilder, DelegationChain};
     use dialog_varsig::{Did, Principal as _};
 
     /// A volatile space whose memory loses the publishes it is told to.
@@ -938,8 +961,8 @@ mod tests {
         let persona = peer.authority().await?;
         let other = holder().await?;
 
-        // Sharing is two commits: the key held for the new holder, and
-        // the space's delegation to it. Every commit after those is lost,
+        // Sharing is two commits: the space's delegation to the new holder,
+        // and the key held for it. Every commit after those is lost,
         // so the old holder is never revoked.
         let memory = storage.space(peer.home()).expect("mounted").memory;
         memory.lose_publishes("branch/main", "revision", 2..);
@@ -953,6 +976,84 @@ mod tests {
 
         proves(&peer, &other, &space).await?;
         proves(&peer, &persona, &space).await?;
+        Ok(())
+    }
+
+    /// A hand-over of the persona that stops before the owner is recorded is
+    /// finished by the next one: the owner proves authority over what the
+    /// persona held, and the persona no longer does. A principal with several
+    /// grants, as an invite to two spaces, passes on every one of them.
+    #[dialog_common::test]
+    async fn it_finishes_a_persona_hand_over_that_stopped() -> anyhow::Result<()> {
+        let mut finished = 0;
+        for kept in 0..16 {
+            let storage = test_owned(Storage::<FlakySpace>::new()).await;
+            let (peer, custodian) = onboarded(storage.clone()).await?;
+            let mut spaces = vec![created(&peer).await?];
+            let invite = <Ed25519Signer<Extractable> as ExtractableKey>::generate().await?;
+            for _ in 0..2 {
+                let space = Ed25519Signer::generate().await?;
+                let invited = DelegationBuilder::new()
+                    .issuer(Signer::from(space.clone()))
+                    .audience(&invite.did())
+                    .subject(UcanSubject::Specific(space.did()))
+                    .command(vec!["archive".to_string()])
+                    .try_build()
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                peer.access()
+                    .save(UcanDelegation::new(DelegationChain::new(invited)))
+                    .perform(&peer)
+                    .await?;
+                spaces.push(space.did());
+            }
+            peer.adopt_principal("invite", invite.clone()).await?;
+            let old = peer.authority().await?;
+            let owner = holder().await?;
+            let persona = async || {
+                peer.state()
+                    .vault(PERSONA)
+                    .load()
+                    .via(&custodian)
+                    .perform(&peer)
+                    .await
+            };
+            for space in &spaces {
+                proves(&peer, &old, space).await?;
+            }
+
+            let memory = storage.space(peer.home()).expect("mounted").memory;
+            memory.lose_publishes("branch/main", "revision", kept..);
+            let stopped = persona().await?.hand_over(owner.clone()).perform(&peer);
+            let stopped = stopped.await;
+            memory.lose_publishes("branch/main", "revision", 0..0);
+            if peer.authority().await? == owner {
+                finished += 1;
+            } else {
+                assert!(stopped.is_err(), "{kept} commits were enough");
+                persona()
+                    .await?
+                    .hand_over(owner.clone())
+                    .perform(&peer)
+                    .await?;
+            }
+
+            assert_eq!(peer.authority().await?, owner);
+            for (at, space) in spaces.iter().enumerate() {
+                let proven = proves(&peer, &owner, space).await;
+                assert!(proven.is_ok(), "{at}, stopped after {kept}: {proven:?}");
+                let unproven = proves(&peer, &old, space).await;
+                assert!(
+                    matches!(unproven, Err(AuthorizeError::UnprovenSubject { .. })),
+                    "{at}, stopped after {kept}: {unproven:?}"
+                );
+            }
+            for principal in [&spaces[0], &invite.did()] {
+                let held = secrets::held_principal(peer.state(), principal, &peer).await?;
+                assert_eq!(held.expect("its key is held").to, owner);
+            }
+        }
+        assert!(finished > 0, "every stop up to the owner's record is tried");
         Ok(())
     }
 
