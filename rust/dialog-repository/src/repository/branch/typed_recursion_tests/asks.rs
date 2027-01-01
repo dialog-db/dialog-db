@@ -19,8 +19,10 @@ use serde_json::json;
 
 use super::*;
 
-/// Every detail a read may ask of a fact.
-const EVERY: [FactDetail; 3] = [FactDetail::Cause, FactDetail::Deduced, FactDetail::Pick];
+/// Every detail a stored rule asks of a fact itself. No definition says one
+/// that asks its cause, and one that picks reads the relation's concept, whose
+/// field picks: [`laid_scenario`] lays both over a read.
+const EVERY: [FactDetail; 1] = [FactDetail::Deduced];
 
 /// `to` of an entity from its `from`, the value copied, the read asking
 /// `asked` of the fact. A cause is that of an `x/n` of the entity as well: a variable of one place asks for nothing.
@@ -28,18 +30,24 @@ fn moving(order: Order, to: &str, from: &str, asked: Option<FactDetail>) -> Resu
     order.rule(copying(to, from, asked))
 }
 
-/// [`moving`], which waits for `q/d`.
+/// [`moving`], which waits for what [`needed`] derives.
 fn waiting(order: Order, to: &str, from: &str, asked: Option<FactDetail>) -> Result<DeductiveRule> {
-    let rule = copying_beside(to, from, asked);
-    Ok(order.rule(rule)?.needing(vec!["q/d".to_string()])?)
+    let (_, needed) = needed()?;
+    let rule = copying_beside(to, from, asked, &needed);
+    Ok(order.rule(rule)?.needing(vec![needed])?)
 }
 
-/// What [`moving`] compiles, reading `q/d` beside it.
-fn copying_beside(to: &str, from: &str, asked: Option<FactDetail>) -> serde_json::Value {
+/// What [`moving`] compiles, reading `needed` beside it.
+fn copying_beside(
+    to: &str,
+    from: &str,
+    asked: Option<FactDetail>,
+    needed: &str,
+) -> serde_json::Value {
     let mut rule = copying(to, from, asked);
     let when = rule["when"].as_array_mut();
     when.expect("premises").push(json!({
-        "assert": { "the": { "symbol:": "q/d" }, "cardinality": "many" },
+        "assert": { "the": { "symbol:": needed }, "cardinality": "many" },
         "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "d" } } }
     }));
     rule
@@ -152,7 +160,7 @@ async fn outside_scenario<S: PeerSpace>(
     let base = moving(order, "x/v", "x/n", None)?;
     let on = moving(order, "y/w", "x/v", None)?;
     let back = moving(order, "x/v", "y/w", None)?;
-    for asked in EVERY {
+    for asked in [FactDetail::Deduced, FactDetail::Pick] {
         let asks = moving(order, "z/o", "x/v", Some(asked))?;
         for (at, last) in [&asks, &back].into_iter().enumerate() {
             let branch = seeded(&repo, operator, &format!("{at}-{asked:?}")).await?;
@@ -183,40 +191,41 @@ async fn found_scenario<S: PeerSpace>(
     order: Order,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
-    let cause = Some(FactDetail::Cause);
+    let (derives, needed) = needed()?;
+    let asked = Some(FactDetail::Deduced);
     let base = moving(order, "x/v", "x/n", None)?;
     let back = moving(order, "x/v", "y/w", None)?;
-    let asks = moving(order, "y/w", "x/v", cause)?;
+    let asks = moving(order, "y/w", "x/v", asked)?;
 
     // Rules beside the cycle that read it.
     let branch = seeded(&repo, operator, "beside").await?;
     let after = moving(order, "z/p", "y/w", None)?;
     let other = moving(order, "z/q", "x/v", None)?;
     install(&branch, operator, &[&base, &asks, &after, &other]).await?;
-    refused(&branch, operator, &back, FactDetail::Cause, &[&asks]).await?;
+    refused(&branch, operator, &back, FactDetail::Deduced, &[&asks]).await?;
 
     // The cycle is closed by a rule that waited.
     let branch = seeded(&repo, operator, "waiting").await?;
     let waits = waiting(order, "x/v", "y/w", None)?;
     install(&branch, operator, &[&base, &asks]).await?;
     install(&branch, operator, &[&waits]).await?;
-    let derives = moving(order, "q/d", "x/s", None)?;
-    refused(&branch, operator, &derives, FactDetail::Cause, &[&asks]).await?;
+    refused(&branch, operator, &derives, FactDetail::Deduced, &[&asks]).await?;
 
     // The rule that asks waited, and comes into force.
     let branch = seeded(&repo, operator, "waits").await?;
-    let waits = waiting(order, "y/w", "x/v", cause)?;
+    let waits = waiting(order, "y/w", "x/v", asked)?;
     install(&branch, operator, &[&base, &back]).await?;
     install(&branch, operator, &[&waits]).await?;
-    refused(&branch, operator, &derives, FactDetail::Cause, &[&waits]).await?;
+    refused(&branch, operator, &derives, FactDetail::Deduced, &[&waits]).await?;
 
-    // Two rules held apart, one of which waited, are one that asks.
+    // A rule that reads what a fold concludes waits for it, and says so or
+    // not under one name: the two are one rule that asks.
     let branch = seeded(&repo, operator, "twice").await?;
-    let stands = order.rule(copying_beside("y/w", "x/v", cause))?;
+    let stands = order.rule(copying_beside("y/w", "x/v", asked, &needed))?;
     install(&branch, operator, &[&base, &derives]).await?;
     install(&branch, operator, &[&stands, &waits]).await?;
-    let both = &[&stands, &waits];
-    refused(&branch, operator, &back, FactDetail::Cause, both).await?;
+    assert_eq!(stands.this(), waits.this());
+    refused(&branch, operator, &back, FactDetail::Deduced, &[&stands]).await?;
 
     let branch = seeded(&repo, operator, "withdrawn").await?;
     install(&branch, operator, &[&base, &asks]).await?;
@@ -265,14 +274,14 @@ async fn arriving_scenario<S: PeerSpace>(
         let more = moving(order, "z/p", "x/v", None)?;
         install(&branch, operator, &[&more]).await?;
         left_out().await?;
-        let own = moving(order, "x/v", "x/v", Some(FactDetail::Cause))?;
-        refused(&branch, operator, &own, FactDetail::Cause, &[]).await?;
+        let own = moving(order, "x/v", "x/v", Some(FactDetail::Deduced))?;
+        refused(&branch, operator, &own, FactDetail::Deduced, &[]).await?;
     }
     Ok(())
 }
 
-/// [`copying`] of an entry of the dictionary `app.list`, or of a relation,
-/// into the entry under `key`.
+/// [`copying`] of an entry of the dictionary `app.list`, named as `app.list/`
+/// and its key, or of a relation, into the entry under `key`.
 fn listing(
     order: Order,
     key: &str,
@@ -283,6 +292,12 @@ fn listing(
     let head = &mut rule["deduce"][0];
     head["attribute"]["the"] = json!({ "domain": "app.list", "keyed": "dictionary" });
     head["key"] = json!({ "text:": key });
+    if let Some(entry) = from.strip_prefix("app.list/") {
+        let read = rule["when"].as_array_mut().and_then(|when| when.last_mut());
+        let read = read.expect("the read of `from`");
+        read["assert"]["the"] = json!({ "domain": "app.list", "keyed": "dictionary" });
+        read["where"]["key"] = json!({ "text:": entry });
+    }
     order.rule(rule)
 }
 
@@ -293,6 +308,12 @@ async fn listed<S: PeerSpace>(
     operator: &Peer<S, Session>,
     key: &str,
 ) -> Result<Vec<String>> {
+    let rows = branch.select(entries(key)?);
+    spelled(&rows.perform(operator).try_vec().await?)
+}
+
+/// The query of [`listed`].
+fn entries(key: &str) -> Result<ConceptQuery> {
     let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": { "value": {
         "the": { "domain": "app.list", "keyed": "dictionary" }, "cardinality": "many"
     } } }))?;
@@ -302,8 +323,7 @@ async fn listed<S: PeerSpace>(
     }
     let key = Term::Constant(Value::String(key.to_string()));
     terms.insert("value/key".to_string(), key);
-    let rows = branch.select(ConceptQuery { predicate, terms });
-    spelled(&rows.perform(operator).try_vec().await?)
+    Ok(ConceptQuery { predicate, terms })
 }
 
 /// The same of the entries of a keyed collection that are on a cycle: the
@@ -322,7 +342,7 @@ async fn entries_scenario<S: PeerSpace>(
     let base = listing(order, "x", "x/n", None)?;
     let on = listing(order, "y", "app.list/z", None)?;
     let back = listing(order, "x", "app.list/y", None)?;
-    for asked in [FactDetail::Cause, FactDetail::Deduced] {
+    for asked in [FactDetail::Deduced] {
         let asks = listing(order, "z", "app.list/x", Some(asked))?;
         let name = format!("{asked:?}");
 
@@ -366,14 +386,12 @@ async fn entries_scenario<S: PeerSpace>(
                 "{errors:?}"
             );
             assert_eq!(listed(&branch, operator, "x").await?, one, "{name}");
-            if asked == FactDetail::Deduced {
-                let answers = listed(&branch, operator, "z").await?;
-                let gone = last.this() == asks.this();
-                assert_eq!(answers.is_empty(), gone, "{name}: {answers:?}");
-                let derived = listed(&branch, operator, "y").await?;
-                let gone = gone || last.this() == on.this();
-                assert_eq!(derived.is_empty(), gone, "{name}: {derived:?}");
-            }
+            let answers = listed(&branch, operator, "z").await?;
+            let gone = last.this() == asks.this();
+            assert_eq!(answers.is_empty(), gone, "{name}: {answers:?}");
+            let derived = listed(&branch, operator, "y").await?;
+            let gone = gone || last.this() == on.this();
+            assert_eq!(derived.is_empty(), gone, "{name}: {derived:?}");
         }
 
         let beside = listing(order, "y", "app.list/x", None)?;
@@ -391,9 +409,7 @@ async fn entries_scenario<S: PeerSpace>(
             assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
             assert_eq!(listed(&branch, operator, "x").await?, one, "{name}");
             assert_eq!(listed(&branch, operator, "y").await?, one, "{name}");
-            if asked == FactDetail::Deduced {
-                assert_eq!(listed(&branch, operator, "z").await?, one, "{name}");
-            }
+            assert_eq!(listed(&branch, operator, "z").await?, one, "{name}");
         }
     }
     Ok(())
@@ -463,6 +479,80 @@ async fn revisions_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule of a cycle that asks a fact's cause, of a relation or of an entry, or
+/// that picks, laid over a read of the cycle: it is left out and reported for
+/// that, and the cycle answers. No definition says one that asks a cause, so a
+/// branch that holds the cycle refuses it, and sets aside the body an older
+/// release stored of it.
+async fn laid_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let one = vec![row(&alice, "natural:1")];
+    let relations = [
+        moving(order, "x/v", "x/n", None)?,
+        moving(order, "y/w", "x/v", None)?,
+        moving(order, "x/v", "y/w", None)?,
+    ];
+    let listings = [
+        listing(order, "x", "x/n", None)?,
+        listing(order, "y", "app.list/x", None)?,
+        listing(order, "x", "app.list/y", None)?,
+    ];
+    let (relation, entry) = (query("y/w", None, None)?, entries("y")?);
+    for (name, held, asked, asks, read) in [
+        (
+            "a cause",
+            &relations,
+            FactDetail::Cause,
+            moving(order, "y/w", "x/v", Some(FactDetail::Cause))?,
+            &relation,
+        ),
+        (
+            "an entry's cause",
+            &listings,
+            FactDetail::Cause,
+            listing(order, "y", "app.list/x", Some(FactDetail::Cause))?,
+            &entry,
+        ),
+        (
+            "a pick",
+            &relations,
+            FactDetail::Pick,
+            moving(order, "y/w", "x/v", Some(FactDetail::Pick))?.laid(),
+            &relation,
+        ),
+    ] {
+        let branch = seeded(&repo, operator, &name.replace([' ', '\''], "-")).await?;
+        install(&branch, operator, &held.each_ref()).await?;
+        for turn in ["laid alone", "laid beside its body"] {
+            let layer = laying(branch.query(), [&asks]);
+            let answer = layer.select(read.clone()).perform(operator);
+            let report = answer.report();
+            assert_eq!(spelled(&answer.try_vec().await?)?, one, "{name}, {turn}");
+            let entries = report.entries();
+            assert!(
+                entries.iter().any(|entry| matches!(
+                    entry,
+                    Entry::RuleSkipped { rule, reason: RuleError::Unkept { asked: of, .. }, .. }
+                        if *rule == asks.this() && *of == asked
+                )),
+                "{name}, {turn}: {entries:?}"
+            );
+            if asked == FactDetail::Cause && turn == "laid alone" {
+                assert_never_held(&branch, operator, &asks).await?;
+                let answer = branch.select(read.clone()).perform(operator);
+                assert_eq!(spelled(&answer.try_vec().await?)?, one, "{name}");
+                assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+            }
+        }
+    }
+    Ok(())
+}
+
 macro_rules! cases {
     ($provider:ident, $setup:ident = $root:expr, $session:expr, { $($name:ident => $scenario:ident,)* }) => {
         mod $provider {
@@ -506,6 +596,7 @@ providers!({
     it_keeps_a_rule_outside_a_cycle_that_asks => outside_scenario,
     it_refuses_a_rule_that_asks_beside_rules_that_wait => found_scenario,
     it_sets_a_peers_rule_that_asks_aside => arriving_scenario,
+    it_leaves_out_a_laid_rule_of_a_cycle_that_asks => laid_scenario,
     it_refuses_a_rule_asking_an_entry_of_a_cycle => entries_scenario,
     it_sets_the_same_rule_aside_on_every_replica_where_one_asks => revisions_scenario,
 });

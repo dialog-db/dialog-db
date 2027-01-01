@@ -830,7 +830,9 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 "two heads, one derived",
                 each(1, derived, layers, all),
                 pulled("doc/title"),
-                [FORESEEN, FORESEEN + 1],
+                // One more than two rules of one head: the definition reads
+                // both fields as one concept, the derived one second (#2741).
+                [FORESEEN + 1, FORESEEN + 2],
             ),
         ]);
     }

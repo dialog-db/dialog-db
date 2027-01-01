@@ -182,7 +182,7 @@ impl Two {
         let mut body = None;
         for Fact { the, of, is } in facts {
             match is {
-                Value::Bytes(bytes) if the == source_attr() => body = moved(&bytes),
+                is if the == source_attr() => body = moved(&is),
                 is if the.as_str() == ABOUT => said.dissociate(the, of, is),
                 _ => {}
             }
@@ -191,6 +191,7 @@ impl Two {
         let transaction = match body.expect("the rule is stored") {
             Decoded::Deductive(rule) => transaction.retract(rule),
             Decoded::Inductive(rule) => transaction.retract(rule),
+            Decoded::Syntax(rule) => transaction.retract(*rule),
         };
         transaction.commit().publish().perform(session).await?;
         branch.refresh(session).await?;

@@ -120,8 +120,8 @@ impl Joined {
     }
 
     /// Migrates as an application does that replaces its whole library, and
-    /// pushes that.
-    async fn replaces(&self, rules: usize) -> Result<()> {
+    /// pushes that. The new effects write to a relation in `name` as well.
+    async fn replaces(&self, rules: usize, name: &str) -> Result<()> {
         let (branch, env) = (&self.branch, &self.env);
         let begun = branch.migration().alone().perform(env).await?;
         let Migration {
@@ -134,7 +134,7 @@ impl Joined {
         let batch = transaction.commit().perform(env).await?;
         let mut transaction = batch.transaction();
         for at in (1..rules).step_by(2) {
-            let (out, more) = (format!("app.out/r{at}"), format!("app.more/r{at}"));
+            let (out, more) = (format!("app.out/r{at}"), format!("app.{name}/r{at}"));
             let effect = writer(&format!("app.in/r{at}"), &[&out, &more])?;
             transaction = transaction.assert(effect);
         }
@@ -345,55 +345,81 @@ async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
     Ok(())
 }
 
+/// The most waits over every order together and in one: where no rule had run,
+/// and where the old ones had.
+type ReplaceWaits = [(usize, usize); 2];
+
 /// The most a cold device waits for the space of each fixture where its library
-/// was replaced on another device: where no rule had run on it, and where the old
-/// ones had. The second reads what came since they did, a level of two trees at a
-/// time, and finds in it all that the old and the new effects read. What the old
-/// ones had written is worked out at no wait beyond these.
-const REPLACES: [[usize; 2]; 2] = [[2, 2], [5, 10]];
+/// was replaced on another device, in all of [`Order::ALL`] together and over
+/// each of the names the new effects write to, and the most in one: where no
+/// rule had run on it, and where the old ones had. The second reads what came since they did, a level of
+/// two trees at a time, and finds in it all that the old and the new effects
+/// read. What the old ones had written is worked out at no wait beyond these.
+///
+/// Where a leaf is cut follows the names, and a cut may cost a wait. The small
+/// library is counted over ten. Counted at 54529e146, with no room on top.
+const REPLACES: [(&[&str], ReplaceWaits); 2] = [
+    (
+        &[
+            "more", "mora", "morb", "morc", "mord", "mori", "morj", "mork", "morl", "morm",
+        ],
+        [(80, 2), (100, 4)],
+    ),
+    (&["more"], [(20, 5), (40, 10)]),
+];
 
 /// A device whose application replaced its whole library on another one waits
 /// for the space a number of times that the effects do not set.
 #[dialog_common::test]
 async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
-    for ((rules, packed), most) in SHARED.into_iter().zip(REPLACES) {
-        let first = Joined::open(packed).await?;
-        let ran = first.branch.revision().expect("a head");
-        first.replaces(rules).await?;
+    for ((rules, packed), (names, most)) in SHARED.into_iter().zip(REPLACES) {
+        let mut sums = [(0, 0); 2];
+        for name in names {
+            let first = Joined::open(packed).await?;
+            let ran = first.branch.revision().expect("a head");
+            first.replaces(rules, name).await?;
 
-        let shared = first.shared;
-        for (replaced, most) in [false, true].into_iter().zip(most) {
-            for order in Order::ALL {
-                let device = Joined::again(shared.path()).await?;
-                let cell = device.branch.induction_cell();
-                cell.resolve().perform(&device.env).await?;
-                // Where it ran no rule, no effect went either.
-                let tree = TreeReference::from([0; 32]);
-                let mark = match replaced {
-                    true => ran.clone(),
-                    false => Revision {
-                        tree,
-                        ..ran.clone()
-                    },
-                };
-                cell.publish(mark.clone()).perform(&device.env).await?;
-                // Another, which wrote none of the head: it reads no history.
-                let other = Joined::again_as(shared.path(), 77).await?;
-                let cell = other.branch.induction_cell();
-                cell.resolve().perform(&other.env).await?;
-                cell.publish(mark).perform(&other.env).await?;
-                device.env.reset();
-                let migrate = device.branch.migrate().alone().perform(&device.env);
-                let (migrated, waits) = device.env.rounds(order, migrate).await;
-                migrated?;
-                assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
-                device.branch.refresh(&device.env).await?;
-                assert_eq!(looked_through(&other).await?, 0, "it had no edit");
-                let last = rules - 1;
-                device.writes(&format!("app.in/r{last}"), "b").await?;
-                device.holds(&format!("app.more/r{last}"), &["b"]).await?;
+            let shared = first.shared;
+            for (replaced, sum) in [false, true].into_iter().zip(&mut sums) {
+                for order in Order::ALL {
+                    let device = Joined::again(shared.path()).await?;
+                    let cell = device.branch.induction_cell();
+                    cell.resolve().perform(&device.env).await?;
+                    // Where it ran no rule, no effect went either.
+                    let tree = TreeReference::from([0; 32]);
+                    let mark = match replaced {
+                        true => ran.clone(),
+                        false => Revision {
+                            tree,
+                            ..ran.clone()
+                        },
+                    };
+                    cell.publish(mark.clone()).perform(&device.env).await?;
+                    // Another, which wrote none of the head: it reads no history.
+                    let other = Joined::again_as(shared.path(), 77).await?;
+                    let cell = other.branch.induction_cell();
+                    cell.resolve().perform(&other.env).await?;
+                    cell.publish(mark).perform(&other.env).await?;
+                    device.env.reset();
+                    let migrate = device.branch.migrate().alone().perform(&device.env);
+                    let (migrated, waits) = device.env.rounds(order, migrate).await;
+                    migrated?;
+                    // Seen with `--nocapture`.
+                    println!("{rules} rules, {name}, replaced {replaced}, {order:?}: {waits:?}");
+                    sum.0 += waits.len();
+                    sum.1 = waits.len().max(sum.1);
+                    device.branch.refresh(&device.env).await?;
+                    assert_eq!(looked_through(&other).await?, 0, "it had no edit");
+                    let last = rules - 1;
+                    device.writes(&format!("app.in/r{last}"), "b").await?;
+                    device.holds(&format!("app.{name}/r{last}"), &["b"]).await?;
+                }
             }
         }
+        println!("{rules} rules: {sums:?}");
+        let mut pairs = sums.iter().zip(most);
+        let over = pairs.any(|(sum, most)| sum.0 > most.0 || sum.1 > most.1);
+        assert!(!over, "{rules} rules: {sums:?}, at most {most:?}");
     }
     Ok(())
 }
@@ -431,7 +457,7 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
                 .perform(env)
                 .await?;
 
-            first.replaces(rules).await?;
+            first.replaces(rules, "more").await?;
             env.reset();
             branch.pull(Download::MinimalRanges).perform(env).await?;
             branch.refresh(env).await?;
@@ -448,23 +474,36 @@ async fn it_looks_for_what_a_replaced_library_did_not_know_of_at_no_wait() -> Re
     Ok(())
 }
 
-/// The most a cold device waits for the space of each fixture where a person
+/// The waits of a cold device for the space of each fixture where a person
 /// stored a value over what a rule concludes from a reference that has a new
-/// name: in few cells, and in many. In many it is one more than where nothing is
-/// written again, 4 and 7: which value stands over a rule's is known once the
+/// name, in 30 cells and in 300: in each name of [`CELLS`] and in two orders, all
+/// together, and the most of one. In many cells it waits once more than where
+/// nothing is written again: which value stands over a rule's is known once the
 /// cells are read, and only then where that value lies in the index by value,
 /// which a write of it reads.
-const CONCLUDES: [[usize; 2]; 2] = [[2, 5], [7, 8]];
+///
+/// These three were counted where a rule is stored under a name of its
+/// definition, with no room on top.
+const CONCLUDES: [[Counted; 2]; 2] = [
+    [Counted(40, 2), Counted(130, 8)],
+    [Counted(38, 7), Counted(52, 9)],
+];
 
-/// The most a device waits that held the space on 0.5.0 and pulled it once
-/// another had moved it, where it has nothing of its own, a note, or a reference
-/// by its earlier name: what it waited before anything was read for this.
-const RETURNS: [[usize; 3]; 2] = [[2, 2, 2], [6, 5, 6]];
+/// The same of a device that held the space on 0.5.0 and pulled it once another
+/// had moved it, where it has nothing of its own, a note, or a reference by its
+/// earlier name.
+const RETURNS: [[Counted; 3]; 2] = [
+    [Counted(22, 3), Counted(7, 2), Counted(22, 3)],
+    [Counted(21, 7), Counted(21, 7), Counted(21, 7)],
+];
 
 /// The same where a third person changed what the rule reads, for 30 cells and
-/// for 300. For 300 it is one more than where nothing is written again: a write
-/// reads where the value lies.
-const THIRD: [[usize; 2]; 2] = [[0, 3], [5, 7]];
+/// for 300. For 300 it waits once more than where nothing is written again: a
+/// write reads where the value lies.
+const THIRD: [[Counted; 2]; 2] = [
+    [Counted(3, 1), Counted(25, 3)],
+    [Counted(19, 7), Counted(26, 9)],
+];
 
 /// The name of what the reference names, before a migration and after it.
 const NAMED: (&str, &str) = ("page:old", "page:new");
@@ -474,6 +513,11 @@ const NAMED: (&str, &str) = ("page:old", "page:new");
 /// The device that has it holds none of its
 /// blocks, and its rules last ran on 0.5.0.
 async fn labelled(packed: &[u8], cells: usize) -> Result<Joined> {
+    labelled_in(packed, "cell", cells).await
+}
+
+/// The same with cells that are named by `name`.
+async fn labelled_in(packed: &[u8], name: &str, cells: usize) -> Result<Joined> {
     let first = Joined::open(packed).await?;
     let (branch, env) = (&first.branch, &first.env);
     let then = branch.revision().expect("a head").format;
@@ -481,7 +525,7 @@ async fn labelled(packed: &[u8], cells: usize) -> Result<Joined> {
     dialog_query::Statement::assert(labels()?, &mut library);
     let (mut said, mut hand) = (Changes::new(), Changes::new());
     for at in 0..cells {
-        let (one, of) = (Cardinality::One, cell(at)?);
+        let (one, of) = (Cardinality::One, cell_in(name, at)?);
         said.associate(VIEW.0.parse()?, of.clone(), entity(NAMED.0), one);
         said.associate(TEXT.parse()?, of.clone(), text("the rule's"), one);
         hand.associate(LABEL.parse()?, of, text("hand"), one);
@@ -529,7 +573,39 @@ async fn labelled(packed: &[u8], cells: usize) -> Result<Joined> {
 }
 
 fn cell(at: usize) -> Result<Entity> {
-    Ok(format!("id:cell{at}").parse()?)
+    cell_in("cell", at)
+}
+
+fn cell_in(name: &str, at: usize) -> Result<Entity> {
+    Ok(format!("id:{name}{at}").parse()?)
+}
+
+/// Names for the cells. Where a leaf is cut follows the names, and a cut may
+/// cost a wait, so each of these is counted, fewer in the large library.
+const CELLS: [&[&str]; 2] = [
+    &[
+        "cell", "cela", "celb", "celc", "celd", "cele", "celf", "celg", "celh", "celi",
+    ],
+    &["cell", "cela", "celb"],
+];
+
+/// The waits of every run that was counted together, and the most of one.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Counted(usize, usize);
+
+impl Counted {
+    fn add(&mut self, waits: &[usize]) {
+        self.0 += waits.len();
+        self.1 = self.1.max(waits.len());
+    }
+}
+
+/// None of `counted` is over what it waited when `most` was written.
+fn within<const N: usize>(counted: [[Counted; N]; 2], most: [[Counted; N]; 2]) {
+    println!("{counted:?}");
+    let mut pairs = counted.iter().flatten().zip(most.iter().flatten());
+    let fits = pairs.all(|(counted, most)| counted.0 <= most.0 && counted.1 <= most.1);
+    assert!(fits, "{counted:?}, at most {most:?}");
 }
 
 /// Say that the rules of `branch` last ran at `mark`.
@@ -562,19 +638,20 @@ async fn renames(device: &Joined, order: Order) -> Result<Vec<usize>> {
 /// alone only for where what it writes again lies.
 #[dialog_common::test]
 async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Result<()> {
-    for ((rules, packed), most) in SHARED.into_iter().zip(CONCLUDES) {
-        for (cells, most) in [30, 300].into_iter().zip(most) {
-            for order in [Order::Together, Order::LastFirstAlone] {
-                let device = labelled(packed, cells).await?;
-                let waits = renames(&device, order).await?;
-                println!("{rules} rules, {cells} cells, {order:?}: {waits:?}");
-                assert!(
-                    waits.len() <= most,
-                    "{rules}, {cells}, {order:?}: {waits:?}"
-                );
+    let mut counted = [[Counted::default(); 2]; 2];
+    for (((rules, packed), names), counted) in SHARED.into_iter().zip(CELLS).zip(&mut counted) {
+        for (cells, counted) in [30, 300].into_iter().zip(counted) {
+            for name in names {
+                for order in [Order::Together, Order::LastFirstAlone] {
+                    let device = labelled_in(packed, name, cells).await?;
+                    let waits = renames(&device, order).await?;
+                    println!("{rules} rules, {cells} {name}, {order:?}: {waits:?}");
+                    counted.add(&waits);
+                }
             }
         }
     }
+    within(counted, CONCLUDES);
     Ok(())
 }
 
@@ -582,9 +659,13 @@ async fn it_reads_what_a_person_stored_over_a_rule_in_few_round_trips() -> Resul
 /// the rules only about what it had not sent, and waits no more often for that.
 #[dialog_common::test]
 async fn it_asks_the_rules_only_of_what_a_device_had_not_sent() -> Result<()> {
-    for ((rules, packed), most) in SHARED.into_iter().zip(RETURNS) {
-        for (edit, most) in ["nothing", "a note", "a view"].into_iter().zip(most) {
-            let device = labelled(packed, 30).await?;
+    let mut counted = [[Counted::default(); 3]; 2];
+    for (at, ((rules, packed), names)) in SHARED.into_iter().zip(CELLS).enumerate() {
+        let edits = ["nothing", "a note", "a view"].into_iter().enumerate();
+        for ((edited, edit), name) in
+            edits.flat_map(|edit| names.iter().map(move |name| (edit, name)))
+        {
+            let device = labelled_in(packed, name, 30).await?;
             let (branch, env) = (&device.branch, &device.env);
             let mark = branch.induction_cell();
             mark.resolve().perform(env).await?;
@@ -599,8 +680,8 @@ async fn it_asks_the_rules_only_of_what_a_device_had_not_sent() -> Result<()> {
             let (note, view) = ("plain/note".parse()?, VIEW.0.parse()?);
             match edit {
                 "nothing" => {}
-                "a note" => mine.associate(note, cell(1)?, text("mine"), Cardinality::One),
-                _ => mine.associate(view, cell(1)?, entity(NAMED.0), Cardinality::One),
+                "a note" => mine.associate(note, cell_in(name, 1)?, text("mine"), Cardinality::One),
+                _ => mine.associate(view, cell_in(name, 1)?, entity(NAMED.0), Cardinality::One),
             }
             if edit != "nothing" {
                 arrive(branch, env, mine).await?;
@@ -610,10 +691,11 @@ async fn it_asks_the_rules_only_of_what_a_device_had_not_sent() -> Result<()> {
             pull.perform(env).await?;
             branch.refresh(env).await?;
             let waits = renames(&device, Order::LastFirstAlone).await?;
-            println!("{rules} rules, {edit}: {waits:?}");
-            assert!(waits.len() <= most, "{rules} rules, {edit}: {waits:?}");
+            println!("{rules} rules, {name}, {edit}: {waits:?}");
+            counted[at][edited].add(&waits);
         }
     }
+    within(counted, RETURNS);
     Ok(())
 }
 
@@ -621,9 +703,13 @@ async fn it_asks_the_rules_only_of_what_a_device_had_not_sent() -> Result<()> {
 /// came names it. Of many it waits alone for where they lie, as above.
 #[dialog_common::test]
 async fn it_writes_again_what_a_third_person_changed_in_few_round_trips() -> Result<()> {
-    for ((rules, packed), most) in SHARED.into_iter().zip(THIRD) {
-        for (cells, most) in [30, 300].into_iter().zip(most) {
-            let device = labelled(packed, cells).await?;
+    let mut counted = [[Counted::default(); 2]; 2];
+    for (library, ((rules, packed), names)) in SHARED.into_iter().zip(CELLS).enumerate() {
+        let sizes = [30, 300].into_iter().enumerate();
+        for ((size, cells), name) in
+            sizes.flat_map(|size| names.iter().map(move |name| (size, name)))
+        {
+            let device = labelled_in(packed, name, cells).await?;
             let (branch, env) = (&device.branch, &device.env);
             let mark = branch.induction_cell();
             mark.resolve().perform(env).await?;
@@ -635,7 +721,7 @@ async fn it_writes_again_what_a_third_person_changed_in_few_round_trips() -> Res
             }
             let (mut theirs, mut mine) = (Changes::new(), Changes::new());
             for at in 0..cells {
-                let (one, of) = (Cardinality::One, cell(at)?);
+                let (one, of) = (Cardinality::One, cell_in(name, at)?);
                 theirs.associate(TEXT.parse()?, of.clone(), text("theirs"), one);
                 theirs.dissociate(VIEW.0.parse()?, of.clone(), entity(NAMED.0));
                 mine.associate(VIEW.0.parse()?, of, entity("page:mine"), one);
@@ -676,10 +762,11 @@ async fn it_writes_again_what_a_third_person_changed_in_few_round_trips() -> Res
             pull.perform(env).await?;
             branch.refresh(env).await?;
             let waits = renames(&device, Order::LastFirstAlone).await?;
-            println!("{rules} rules, {cells} cells, a third: {waits:?}");
-            assert!(waits.len() <= most, "{rules} rules, {cells}: {waits:?}");
+            println!("{rules} rules, {cells} {name}, a third: {waits:?}");
+            counted[library][size].add(&waits);
         }
     }
+    within(counted, THIRD);
     Ok(())
 }
 

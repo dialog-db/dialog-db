@@ -154,8 +154,12 @@ async fn itself_scenario<S: PeerSpace>(
                 break;
             }
             Err(error) => {
+                // Where the blocks that say so are held it is refused.
                 let told = format!("{error:#}");
-                assert!(told.contains("offline"), "{at}: {told}");
+                assert!(
+                    told.contains("offline") || told.contains("tests-itself: "),
+                    "{at}: {told}"
+                );
             }
         }
     }

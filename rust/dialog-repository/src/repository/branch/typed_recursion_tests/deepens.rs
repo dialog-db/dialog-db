@@ -128,6 +128,7 @@ async fn waiting_scenario<S: PeerSpace>(
     order: Order,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
+    let (derives, needed) = needed()?;
     let puts = order.rule(serde_json::json!({
         "deduce": [{
             "attribute": { "the": "x/v" },
@@ -140,13 +141,12 @@ async fn waiting_scenario<S: PeerSpace>(
                 "where": { "of": { "?": { "name": "this" } }, "is": held(0) }
             },
             {
-                "assert": { "the": { "symbol:": "q/d" }, "cardinality": "one" },
+                "assert": { "the": { "symbol:": needed }, "cardinality": "one" },
                 "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "d" } } }
             }
         ]
     }))?;
-    let puts = puts.needing(vec!["q/d".to_string()])?;
-    let derives = moving(order, ("q/d", 0), ("x/s", 0))?;
+    let puts = puts.needing(vec![needed])?;
     let branch = seeded(&repo, operator, "waiting").await?;
     install(
         &branch,

@@ -108,6 +108,14 @@ impl The {
         The::Collection { domain, keyed }
     }
 
+    /// The keyed collection whose entry `relation` is, if rules conclude
+    /// entries of it, and the key it is under.
+    pub fn holding(relation: &CorpusRelation) -> Option<(Self, String)> {
+        let (domain, name) = relation.split().ok()?;
+        let collection = The::collection(domain, Keyed::from(name.shape()));
+        Some((collection, relation.name().to_string()))
+    }
+
     /// The domain these facts live under.
     pub fn domain(&self) -> &str {
         match self {
@@ -669,6 +677,12 @@ impl AttributeDescriptor {
     pub fn with_domain(mut self, values: Vec<Value>) -> Self {
         self.rare_mut().among = values;
         self.settle();
+        self
+    }
+
+    /// This descriptor over `the`, all else as it is.
+    pub fn from_entries_of(mut self, the: The) -> Self {
+        self.the = the;
         self
     }
 

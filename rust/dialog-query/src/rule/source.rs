@@ -43,6 +43,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use crate::corpus::{Entity, Value};
+use crate::definition::definition_of;
 use crate::rule::deductive::rename::{Rename, variables};
 use crate::rule::{DeductiveRule, InductiveRule};
 use crate::{Update, the};
@@ -319,11 +320,13 @@ pub(crate) fn printed(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -
     names
 }
 
-/// The variables a stored rule's body holds, as its canonical spelling
-/// names them: what a source map of it may name. The rule decoded from
-/// the body runs under a working spelling that may name its locals
-/// otherwise; the body, and its identity, spell them as stored.
-pub fn body_variables(body: &[u8]) -> Option<BTreeSet<String>> {
+/// The variables a stored rule's body holds, as it names them: what a source
+/// map of it may name. The rule read from the body may name them otherwise.
+/// `None` where `body` is no rule this release reads.
+pub fn body_variables(body: &Value) -> Option<BTreeSet<String>> {
+    let Value::Bytes(body) = body else {
+        return definition_of(body)?.variables().ok();
+    };
     if let Ok(rule) = DeductiveRule::read(body) {
         return Some(stored_variables(rule.canonical_identity()));
     }
@@ -360,9 +363,10 @@ mod tests {
 
     use super::{SourceMap, SourceMapError, body_variables};
     use crate::Statement as _;
+    use crate::TypeError;
     use crate::corpus::Value;
     use crate::rule::deductive::rename::Rename;
-    use crate::rule::{DeductiveRule, InductiveRule};
+    use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule};
     use std::collections::BTreeSet;
 
     fn map() -> SourceMap {
@@ -487,9 +491,14 @@ mod tests {
 
     fn deduction(head: Option<serde_json::Value>, read: Option<&str>) -> DeductiveRule {
         let body = body(head, read);
-        serde_json::from_value(serde_json::json!({
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": body["with"] }, "when": body["when"]
         }))
+        .expect("a descriptor");
+        match descriptor.clone().compile() {
+            Err(TypeError::NoDefinition { .. }) => descriptor.compile_unstored(),
+            compiled => compiled,
+        }
         .expect("a deduction")
     }
 
@@ -505,9 +514,9 @@ mod tests {
             .map(|name| name.written.as_str())
             .collect();
         assert_eq!(written, vec!["layer"]);
-        let variables = body_variables(&rule.encode()).expect("the body reads");
+        let variables = body_variables(&rule.stored()).expect("the body reads");
         assert_eq!(map.check(&variables), Ok(()));
-        assert!(map.names()[0].stored.starts_with('~'));
+        assert!(map.names()[0].stored.parse::<usize>().is_ok(), "{map:?}");
     }
 
     /// A rule naming no variable a report prints has no map: a deduction

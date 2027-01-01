@@ -1555,7 +1555,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             phased.refuse(at, tree, (vec![Segment::Item(0)], error));
             continue;
         }
-        // `(uninstall rule:…)`, a definition's entity alone: what is stored
+        // `(uninstall deduce:1:…)`, a definition's entity alone: what is stored
         // under it is taken out where the document is applied.
         if tree.applies() == Some(UNINSTALL)
             && let Some(entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))) = alone(tree)
@@ -1691,7 +1691,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
 pub(crate) const EFFECT: &str = "rule";
 
 /// The word that takes a stored definition out of force, by its entity,
-/// `(uninstall rule:…)`. Where none is in force under it, the document is
+/// `(uninstall deduce:1:…)`. Where none is in force under it, the document is
 /// refused where it is applied, whole.
 pub(crate) const UNINSTALL: &str = "uninstall";
 

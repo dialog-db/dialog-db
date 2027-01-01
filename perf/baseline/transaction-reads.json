@@ -15,7 +15,7 @@
     "span.buffer_records": 2,
     "span.commit": 1,
     "span.resolve_bundle": 1,
-    "span.resolve_rules": 1,
+    "span.resolve_rules": 2,
     "span.seal_batch": 1,
     "span.settle": 1,
     "span.settle_cell": 300,

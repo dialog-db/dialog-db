@@ -13,7 +13,9 @@ use dialog_corpus::{Changes, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::error::TypeError;
 use dialog_query::query::Output as _;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{
     AttributeDescriptor, Cardinality, ConceptConclusion, DeductiveRule, InductiveRule, Parameters,
     Term, Type,
@@ -131,12 +133,13 @@ async fn never_holds_scenario<S: PeerSpace>(
     };
     let never = effect("mail/never", &contradicted)?;
     let always = effect("mail/always", &[])?;
-    // An `unless` of an integer that is `3.5`, tied to it and written in it,
-    // and of the count of `4`, which is no entity.
+    // An `unless` of the count of `4`, which is no entity. One of an integer
+    // that is `3.5`, tied to it or written in it, has no definition, so it is
+    // refused as it is compiled.
     let without = |attribute: &str,
                    beside: &[serde_json::Value],
                    terms: serde_json::Value|
-     -> Result<DeductiveRule> {
+     -> Result<DeductiveRuleDescriptor> {
         Ok(serde_json::from_value(json!({
             "deduce": { "with": { "text": { "the": attribute, "as": "text:" } } },
             "when": when(beside),
@@ -150,37 +153,34 @@ async fn never_holds_scenario<S: PeerSpace>(
         json!({ "?": { "name": "this" } }),
         json!({ "?": { "name": "k" } }),
     );
-    let concluded = without(
-        "mail/unread",
-        &[tie("k", json!(3.5))],
-        json!({ "this": this, "n": k }),
-    )?;
-    let through = without(
-        "mail/through",
-        &[
-            tie("j", json!(3.5)),
-            tie("k", json!({ "?": { "name": "j" } })),
-        ],
-        json!({ "this": this, "n": k }),
-    )?;
-    let written = without("mail/written", &[], json!({ "this": this, "n": 3.5 }))?;
+    let bound = json!({ "this": this, "n": k });
+    let linked = [
+        tie("j", json!(3.5)),
+        tie("k", json!({ "?": { "name": "j" } })),
+    ];
+    for tied in [
+        without("mail/unread", &[tie("k", json!(3.5))], bound.clone())?,
+        without("mail/through", &linked, bound.clone())?,
+    ] {
+        let refused = tied.compile();
+        assert!(
+            matches!(&refused, Err(TypeError::Unnamed { .. })),
+            "{refused:?}"
+        );
+    }
+    let written = without("mail/written", &[], json!({ "this": this, "n": 3.5 }))?.compile();
+    assert!(
+        matches!(&written, Err(TypeError::NoDefinition { .. })),
+        "{written:?}"
+    );
     let subject = without(
         "mail/subject",
         &[tie("k", json!(4))],
         json!({ "this": k, "n": { "?": {} } }),
-    )?;
+    )?
+    .compile()?;
     // One that may match, `4.0` of an integer, is told nothing of.
-    let matching = without(
-        "mail/matching",
-        &[tie("k", json!(4.0))],
-        json!({ "this": this, "n": k }),
-    )?;
-    let mistyped = [
-        ("mail/unread", &concluded),
-        ("mail/through", &through),
-        ("mail/written", &written),
-        ("mail/subject", &subject),
-    ];
+    let matching = without("mail/matching", &[tie("k", json!(4.0))], bound)?.compile()?;
 
     let repo = test_repo(session, peer).await;
     let local = repo.branch("main").open().perform(session).await?;
@@ -189,9 +189,7 @@ async fn never_holds_scenario<S: PeerSpace>(
     let mut changes = Changes::new();
     (&never).assert(&mut changes);
     (&always).assert(&mut changes);
-    for (_, rule) in mistyped {
-        rule.assert(&mut changes);
-    }
+    (&subject).assert(&mut changes);
     (&matching).assert(&mut changes);
     arrive(&remote, session, changes).await?;
     let mut live = local.subscribe(texts_of("dialog.rule/warning")?);
@@ -216,7 +214,7 @@ async fn never_holds_scenario<S: PeerSpace>(
         Ok(read)
     };
     let both = titled(&[("doc:1", "hello"), ("doc:2", "there")])?;
-    for rule in [never.this(), concluded.this()] {
+    for rule in [never.this(), subject.this()] {
         assert!(
             !rule_facts(&local, session, &rule).await?.is_empty(),
             "the peer's rule is held"
@@ -235,45 +233,12 @@ async fn never_holds_scenario<S: PeerSpace>(
         read("mail/always").await?.contains(&both[1]),
         "the effect beside it fires"
     );
-    for (attribute, _) in mistyped {
-        assert_eq!(
-            read(attribute).await?,
-            both,
-            "{attribute}: nothing holds a `3.5` yet"
-        );
+    for attribute in ["mail/subject", "mail/matching"] {
+        assert_eq!(read(attribute).await?, both, "{attribute}");
     }
-    assert_eq!(read("mail/matching").await?, both);
-    // A `3.5` stored all the same is found by none of them: read as an integer
-    // it is 3, whether the `3.5` asked for is tied or written in (#1592).
-    let count = dialog_query::the!("doc/count")
-        .of("doc:2".parse::<Entity>()?)
-        .is(3.5);
-    let mut changes = Changes::new();
-    count.assert(&mut changes);
-    arrive(&local, session, changes).await?;
-    let mut left = Vec::new();
-    for (attribute, _) in mistyped {
-        left.push((attribute, read(attribute).await?.len()));
-    }
-    let expected = [
-        ("mail/unread", 2),
-        ("mail/through", 2),
-        ("mail/written", 2),
-        ("mail/subject", 2),
-    ];
-    assert_eq!(left, expected);
     let told = warned(&mut live, &local, session).await?;
-    let mut expected: Vec<Entity> = mistyped.iter().map(|(_, rule)| rule.this()).collect();
-    expected.sort();
-    let rules: Vec<Entity> = told.iter().map(|(rule, _)| rule.clone()).collect();
-    assert_eq!(rules, expected, "{told:?}");
-    for (rule, why) in told {
-        let says = match rule == subject.this() {
-            true => "mistyped: `unless` asks for doc/count of 4, which is no entity",
-            false => "mistyped: `unless` asks for doc/count with 3.5, which is no integer",
-        };
-        assert_eq!(why, says);
-    }
+    let why = "mistyped: `unless` asks for doc/count of 4, which is no entity";
+    assert_eq!(told, [(subject.this(), why.to_string())]);
     Ok(())
 }
 

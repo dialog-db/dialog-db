@@ -31,6 +31,7 @@ use serde_json::{Value as Json, json};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::helpers::arrive;
+use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::rules::source_attr;
 use crate::{
     Branch, CommitError, Download, Entry, Migrated, Migration, PublishError, PushError,
@@ -86,7 +87,8 @@ impl Store {
         Ok(facts.into_iter().map(|fact| fact.is).collect())
     }
 
-    /// The body each rule `branch` stores is stored as.
+    /// The body each rule `branch` stores is stored as, a definition as the
+    /// body of the rule it is.
     pub(super) async fn bodies(&self, branch: &Branch) -> Result<BTreeMap<Entity, Vec<u8>>> {
         let bodies = Selector::new().the(source_attr());
         let bodies = branch.claims().select(bodies).perform(&self.session);
@@ -94,9 +96,13 @@ impl Store {
         let mut held = BTreeMap::new();
         for body in bodies {
             let body = body.to_owned()?;
-            if let Value::Bytes(bytes) = body.is {
-                held.insert(body.of, bytes.to_vec());
-            }
+            let bytes = match (&body.is, Decoded::read(&body.is)) {
+                (Value::Bytes(bytes), _) => bytes.to_vec(),
+                (_, Read::Rule(Decoded::Deductive(rule))) => rule.encode(),
+                (_, Read::Rule(Decoded::Inductive(rule))) => rule.encode(),
+                _ => continue,
+            };
+            held.insert(body.of, bytes);
         }
         Ok(held)
     }

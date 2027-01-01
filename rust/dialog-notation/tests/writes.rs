@@ -564,15 +564,15 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
              (rule (?t :concept-k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![
-            "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
-            "rule:A55tEcChuBfH7srqYwsM1qpvhs5FPMCjvkLShEyCstAS",
-            "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",
-            "rule:BcCGVaModBUNBXvuV9sZXVdr1PjpaNLNmpxoPKj3qQyd",
-            "rule:CPcgb6Knuksqs6GLVsJzBgpPRFPL2WGrDJLmTsVC97YP",
-            "rule:D5Ja5bCfiK3rJvXRytHhJoMkZdu8e9juim8xBN3sGmvx",
+            "deduce:1:6CbMAGh4uzXXSxSYQNcas4UwU8msETkKZ3qir88MmE2P",
+            "deduce:1:6tReXCmEnNXLhcjJMGGznmLU9jrEPzuw6xeLDHNjQHUH",
+            "deduce:1:9ihdKRTzNWUnqrsQwaiBXbY2iw3L7CCZr98NDyagsbp2",
+            "deduce:1:E7B6RbwTED4L5yd12xiVRPyTszosqYpXaKuS6AeRf32X",
+            "deduce:1:E9LDBGCTD69ZvXjZA5dvz7ezrY4nBG8nU3hhXTAQAumY",
+            "deduce:1:EVSvFqd8VY84vMWyPvRttbzd53SFmcVejABJvFB5gzEN",
             // Compares with `0.1`, not with the `0.1` a single float holds.
-            "rule:EQdBBSwkDT4KCtZ4bLJKcdB7P5fxXBTQj5VQtXTKDjgz",
-            "rule:F4opEcWivF9WBDdJsssCpdMpugoPvHaJQHpHCRHhf2Ed",
+            "deduce:1:GfcFv8FmEppd74DLjXAupffogk7PeouB6YA5s3KUrnXD",
+            "induce:1:59WqApyYfVLtbagyFpDtiTdY6F6HaeAPqX5uYHdX68eo",
         ],
     );
     Ok(())
@@ -590,7 +590,7 @@ async fn from_a_peer<E: Writer>(notebook: &Notebook<E>, text: &str) -> Result<()
     let mut changes = Changes::new();
     for step in checked.steps() {
         if let Step::Deduce(rule) = step {
-            (**rule).clone().assert(&mut changes);
+            rule.rule.clone().assert(&mut changes);
         }
     }
     dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;

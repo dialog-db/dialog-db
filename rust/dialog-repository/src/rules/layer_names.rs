@@ -1431,8 +1431,8 @@ mod tests {
                         { "assert": "==", "where": { "this": var("at"), "is": "equal:x" } },
                         { "assert": "==", "where": { "this": "flipped:x", "is": var("dest") } },
                         { "assert": "==", "where": { "this": var("value"), "is": "value:x" } },
-                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": "prefix:" } },
-                        { "assert": "starts-with", "where": { "of": var("value"), "prefix": "value:" } }
+                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": { "text:": "prefix:" } } },
+                        { "assert": "starts-with", "where": { "of": var("value"), "prefix": { "text:": "value:" } } }
                     ],
                     "unless": [read("cmd.ping/cancel", json!({ "?": {} }), json!("unless:x"))]
                 }),

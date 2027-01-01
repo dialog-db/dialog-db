@@ -305,26 +305,26 @@
     },
     {
       "name": "stored-1-ahead",
-      "virtual_ms": 8,
+      "virtual_ms": 4,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 28,
+      "unique_blocks": 44,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
-      "given_up": 0,
+      "given_up": 28,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            28,
-            2469248
+            44,
+            1644736
           ]
         ],
-        "requests": 28,
-        "bytes": 2469248
+        "requests": 44,
+        "bytes": 1644736
       }
     },
     {
@@ -497,12 +497,12 @@
     },
     {
       "name": "derived-1-ahead",
-      "virtual_ms": 12,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 40,
+      "unique_blocks": 76,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -511,12 +511,12 @@
         "rows": [
           [
             "archive.get",
-            40,
-            3214240
+            76,
+            2379648
           ]
         ],
-        "requests": 40,
-        "bytes": 3214240
+        "requests": 76,
+        "bytes": 2379648
       }
     },
     {
@@ -689,12 +689,12 @@
     },
     {
       "name": "chained-1-ahead",
-      "virtual_ms": 20,
+      "virtual_ms": 12,
       "rounds": 0.0,
-      "round_trips": 20,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 48,
+      "unique_blocks": 76,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -703,12 +703,12 @@
         "rows": [
           [
             "archive.get",
-            48,
-            3715016
+            76,
+            2379648
           ]
         ],
-        "requests": 48,
-        "bytes": 3715016
+        "requests": 76,
+        "bytes": 2379648
       }
     },
     {
@@ -785,12 +785,12 @@
     },
     {
       "name": "fact-1",
-      "virtual_ms": 24,
+      "virtual_ms": 12,
       "rounds": 0.0,
-      "round_trips": 24,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 28,
+      "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -799,12 +799,12 @@
         "rows": [
           [
             "archive.get",
-            28,
-            2109520
+            32,
+            1316008
           ]
         ],
-        "requests": 28,
-        "bytes": 2109520
+        "requests": 32,
+        "bytes": 1316008
       }
     },
     {
@@ -881,12 +881,12 @@
     },
     {
       "name": "fact-1-ahead",
-      "virtual_ms": 24,
+      "virtual_ms": 12,
       "rounds": 0.0,
-      "round_trips": 24,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 28,
+      "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -895,12 +895,12 @@
         "rows": [
           [
             "archive.get",
-            28,
-            2109520
+            32,
+            1316008
           ]
         ],
-        "requests": 28,
-        "bytes": 2109520
+        "requests": 32,
+        "bytes": 1316008
       }
     },
     {
@@ -977,12 +977,12 @@
     },
     {
       "name": "rule-1",
-      "virtual_ms": 20,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 20,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 28,
+      "unique_blocks": 36,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -991,12 +991,12 @@
         "rows": [
           [
             "archive.get",
-            28,
-            2468808
+            36,
+            1464328
           ]
         ],
-        "requests": 28,
-        "bytes": 2468808
+        "requests": 36,
+        "bytes": 1464328
       }
     },
     {
@@ -1073,12 +1073,12 @@
     },
     {
       "name": "rule-1-ahead",
-      "virtual_ms": 20,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 20,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 28,
+      "unique_blocks": 36,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -1087,12 +1087,12 @@
         "rows": [
           [
             "archive.get",
-            28,
-            2468808
+            36,
+            1464328
           ]
         ],
-        "requests": 28,
-        "bytes": 2468808
+        "requests": 36,
+        "bytes": 1464328
       }
     },
     {
@@ -1679,26 +1679,26 @@
     },
     {
       "name": "stored-3-ahead",
-      "virtual_ms": 8,
+      "virtual_ms": 4,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 44,
+      "unique_blocks": 60,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
-      "given_up": 16,
+      "given_up": 48,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            44,
-            3822304
+            60,
+            2528032
           ]
         ],
-        "requests": 44,
-        "bytes": 3822304
+        "requests": 60,
+        "bytes": 2528032
       }
     },
     {
@@ -1871,26 +1871,26 @@
     },
     {
       "name": "derived-3-ahead",
-      "virtual_ms": 16,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 16,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 96,
+      "unique_blocks": 120,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
-      "given_up": 0,
+      "given_up": 20,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            96,
-            6308752
+            120,
+            4167040
           ]
         ],
-        "requests": 96,
-        "bytes": 6308752
+        "requests": 120,
+        "bytes": 4167040
       }
     },
     {
@@ -2063,26 +2063,26 @@
     },
     {
       "name": "chained-3-ahead",
-      "virtual_ms": 20,
+      "virtual_ms": 12,
       "rounds": 0.0,
-      "round_trips": 20,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 104,
+      "unique_blocks": 140,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
-      "given_up": 0,
+      "given_up": 16,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            104,
-            6809528
+            140,
+            5094624
           ]
         ],
-        "requests": 104,
-        "bytes": 6809528
+        "requests": 140,
+        "bytes": 5094624
       }
     },
     {
@@ -2159,12 +2159,12 @@
     },
     {
       "name": "fact-3",
-      "virtual_ms": 36,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 36,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 52,
+      "unique_blocks": 64,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -2173,12 +2173,12 @@
         "rows": [
           [
             "archive.get",
-            52,
-            3848208
+            64,
+            2462664
           ]
         ],
-        "requests": 52,
-        "bytes": 3848208
+        "requests": 64,
+        "bytes": 2462664
       }
     },
     {
@@ -2255,12 +2255,12 @@
     },
     {
       "name": "fact-3-ahead",
-      "virtual_ms": 36,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 36,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 52,
+      "unique_blocks": 64,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -2269,12 +2269,12 @@
         "rows": [
           [
             "archive.get",
-            52,
-            3848208
+            64,
+            2462664
           ]
         ],
-        "requests": 52,
-        "bytes": 3848208
+        "requests": 64,
+        "bytes": 2462664
       }
     },
     {
@@ -2351,12 +2351,12 @@
     },
     {
       "name": "rule-3",
-      "virtual_ms": 32,
+      "virtual_ms": 28,
       "rounds": 0.0,
-      "round_trips": 32,
+      "round_trips": 28,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 52,
+      "unique_blocks": 68,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -2365,12 +2365,12 @@
         "rows": [
           [
             "archive.get",
-            52,
-            4203368
+            68,
+            2610984
           ]
         ],
-        "requests": 52,
-        "bytes": 4203368
+        "requests": 68,
+        "bytes": 2610984
       }
     },
     {
@@ -2447,12 +2447,12 @@
     },
     {
       "name": "rule-3-ahead",
-      "virtual_ms": 32,
+      "virtual_ms": 28,
       "rounds": 0.0,
-      "round_trips": 32,
+      "round_trips": 28,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 52,
+      "unique_blocks": 68,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -2461,12 +2461,12 @@
         "rows": [
           [
             "archive.get",
-            52,
-            4203368
+            68,
+            2610984
           ]
         ],
-        "requests": 52,
-        "bytes": 4203368
+        "requests": 68,
+        "bytes": 2610984
       }
     },
     {
@@ -3058,7 +3058,7 @@
       "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 12,
+      "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -3067,12 +3067,12 @@
         "rows": [
           [
             "archive.get",
-            12,
-            1245216
+            32,
+            1006880
           ]
         ],
-        "requests": 12,
-        "bytes": 1245216
+        "requests": 32,
+        "bytes": 1006880
       }
     },
     {
@@ -3245,12 +3245,12 @@
     },
     {
       "name": "derived-0-ahead",
-      "virtual_ms": 12,
+      "virtual_ms": 4,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 20,
+      "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -3259,12 +3259,12 @@
         "rows": [
           [
             "archive.get",
-            20,
-            1959728
+            32,
+            1006880
           ]
         ],
-        "requests": 20,
-        "bytes": 1959728
+        "requests": 32,
+        "bytes": 1006880
       }
     },
     {
@@ -3437,12 +3437,12 @@
     },
     {
       "name": "chained-0-ahead",
-      "virtual_ms": 16,
+      "virtual_ms": 4,
       "rounds": 0.0,
-      "round_trips": 16,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 24,
+      "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -3451,12 +3451,12 @@
         "rows": [
           [
             "archive.get",
-            24,
-            2339568
+            32,
+            1006880
           ]
         ],
-        "requests": 24,
-        "bytes": 2339568
+        "requests": 32,
+        "bytes": 1006880
       }
     },
     {
@@ -4018,7 +4018,7 @@
       "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 16,
+      "unique_blocks": 40,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -4027,12 +4027,12 @@
         "rows": [
           [
             "archive.get",
-            16,
-            1242880
+            40,
+            1072160
           ]
         ],
-        "requests": 16,
-        "bytes": 1242880
+        "requests": 40,
+        "bytes": 1072160
       }
     },
     {
@@ -4205,12 +4205,12 @@
     },
     {
       "name": "derived-1-lean-ahead",
-      "virtual_ms": 12,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 24,
+      "unique_blocks": 44,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -4219,12 +4219,12 @@
         "rows": [
           [
             "archive.get",
-            24,
-            1688848
+            44,
+            1388672
           ]
         ],
-        "requests": 24,
-        "bytes": 1688848
+        "requests": 44,
+        "bytes": 1388672
       }
     },
     {
@@ -4397,12 +4397,12 @@
     },
     {
       "name": "chained-1-lean-ahead",
-      "virtual_ms": 20,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 20,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 32,
+      "unique_blocks": 44,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
@@ -4411,12 +4411,12 @@
         "rows": [
           [
             "archive.get",
-            32,
-            2189624
+            44,
+            1388672
           ]
         ],
-        "requests": 32,
-        "bytes": 2189624
+        "requests": 44,
+        "bytes": 1388672
       }
     },
     {
@@ -4589,26 +4589,26 @@
     },
     {
       "name": "stored-3-lean-ahead",
-      "virtual_ms": 8,
+      "virtual_ms": 4,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 48,
+      "unique_blocks": 56,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
-      "given_up": 16,
+      "given_up": 24,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            48,
-            3131552
+            56,
+            1954400
           ]
         ],
-        "requests": 48,
-        "bytes": 3131552
+        "requests": 56,
+        "bytes": 1954400
       }
     },
     {
@@ -4781,26 +4781,26 @@
     },
     {
       "name": "derived-3-lean-ahead",
-      "virtual_ms": 12,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 80,
+      "unique_blocks": 92,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
-      "given_up": 0,
+      "given_up": 29,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            80,
-            4777264
+            92,
+            3580960
           ]
         ],
-        "requests": 80,
-        "bytes": 4777264
+        "requests": 92,
+        "bytes": 3580960
       }
     },
     {

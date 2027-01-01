@@ -1,4 +1,4 @@
-//! `(uninstall rule:…)` takes a stored definition out of force by its
+//! `(uninstall deduce:1:…)` takes a stored definition out of force by its
 //! entity: the facts it is indexed by go, and its body and what was said of it
 //! stay. A claim is one fact, and goes whole.
 //!
@@ -284,7 +284,7 @@ async fn it_refuses_a_retract_of_a_definition() -> Result<()> {
             matches!(&refused[..], [one] if matches!(&one.refusal, Some(Error::Uninstalls(_)))),
             "{text}: {refused:?}"
         );
-        assert!(refused[0].message.contains("(uninstall rule:"));
+        assert!(refused[0].message.contains("(uninstall deduce:1:"));
     }
     for text in [
         "(uninstall (rule :x/toggle! @name :app.x/logs))",
@@ -761,10 +761,8 @@ async fn retracts_beside_a_body_a_peer_stored<E: Writer>(desk: Desk<'_, E>) -> R
     let held = desk.facts(&other).await?;
     for stray in [Value::Bytes(b"no rule".to_vec()), desk.body(&other).await?] {
         let sound = desk.install(RULE).await?.remove(0);
-        let Value::Bytes(body) = desk.body(&sound).await? else {
-            return Err(anyhow!("{sound} is stored as bytes"));
-        };
-        let rule = dialog_query::DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
+        let body = desk.body(&sound).await?;
+        let rule = dialog_query::DeductiveRule::restore(&body)?;
         arrive(&desk, &sound, vec![("source", stray.clone())]).await?;
         desk.branch
             .transact(|transaction| {

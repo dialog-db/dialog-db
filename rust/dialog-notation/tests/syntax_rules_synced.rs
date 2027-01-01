@@ -3135,7 +3135,7 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
     (origin
         .branch
         .transaction()
-        .assert((**rule).clone())
+        .assert(rule.rule.clone())
         .commit()
         .publish())
     .perform(&origin.writer)

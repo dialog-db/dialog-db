@@ -709,10 +709,10 @@ async fn it_concludes_a_number_of_its_claims_type() -> Result<()> {
     Ok(())
 }
 
-/// Under `any` there is no type to say but the one it is spelled in, so `1`
-/// and `1.0` are two conclusions, as before.
+/// Under `any` there is no type to say, and how a number is spelled says none,
+/// so `1` and `1.0` are one conclusion (#1045).
 #[dialog_common::test]
-fn it_concludes_a_number_as_spelled_under_any() -> Result<()> {
+fn it_concludes_one_number_however_it_is_spelled_under_any() -> Result<()> {
     let claims = claimed("any");
     let entity = |form: &str| -> Result<_> {
         let rule = rule(&claims, form)?;
@@ -720,7 +720,7 @@ fn it_concludes_a_number_as_spelled_under_any() -> Result<()> {
     };
     let [whole, point] = ["1", "1.0"].map(|is| conclusions(":o/is", is));
     for ((way, whole), (_, point)) in whole.iter().zip(&point) {
-        assert_ne!(entity(whole)?, entity(point)?, "{way}");
+        assert_eq!(entity(whole)?, entity(point)?, "{way}");
     }
     Ok(())
 }
@@ -925,5 +925,30 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
             "{is} under {kind}: {found:?}"
         );
     }
+    Ok(())
+}
+
+/// Taking back the newest value of a cell uncovers the one before it, and an
+/// `induce` with no command that reads the cell fires on that one, for the
+/// entity it is of. What it wrote for another stands.
+#[dialog_common::test]
+async fn it_fires_on_the_value_a_retraction_uncovers() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(concept :t/seen :the demo.t/seen :as any)
+             (induce {:when #{(?p :a/score ?n) (unless (?p :t/seen ?n))}
+                      :assert #{(?p :t/seen ?n)}})
+             (assert (p:2 :a/score 8.5))",
+        )
+        .await?;
+    beside(&mut notebook, &[4.3, 4.7]).await?;
+    let seen = "(select (?p :t/seen ?n))";
+    let (rows, _) = notebook.submit(seen).await?;
+    assert_eq!(rows, ["(p:1 :t/seen 4.7)", "(p:2 :t/seen 8.5)"]);
+    notebook.submit("(retract (p:1 :a/score 4.7))").await?;
+    let (rows, _) = notebook.submit(seen).await?;
+    assert_eq!(rows, ["(p:1 :t/seen 4.3)", "(p:2 :t/seen 8.5)"]);
     Ok(())
 }

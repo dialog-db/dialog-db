@@ -758,13 +758,10 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
     let Definition::Deduce(rule) = rule else {
         return BTreeSet::new();
     };
-    let read = rule.when.iter().filter_map(|member| match member {
-        Member::Holds(Premise::Fact(fact)) | Member::Unless(Premise::Fact(fact)) => {
-            Some((&fact.the, fact.pick))
-        }
-        Member::Holds(Premise::Gathered(read)) | Member::Unless(Premise::Gathered(read)) => {
-            Some((&read.the, read.pick))
-        }
+    let read = rule.when.iter().flat_map(Member::premises);
+    let read = read.filter_map(|premise| match premise {
+        Premise::Fact(fact) => Some((&fact.the, fact.pick)),
+        Premise::Gathered(read) => Some((&read.the, read.pick)),
         _ => None,
     });
     let concluded = rule.assert.iter().map(|write| (&write.the, write.pick));

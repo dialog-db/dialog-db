@@ -26,7 +26,7 @@ fn compiled(word: &str) -> DeductiveRule {
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{text}: {:?}", checked.diagnostics()))
@@ -47,6 +47,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             of: term("p", None),
             is,
             deduced: None,
+            among: Vec::new(),
         }))
     };
     let kind = Kind::Type(TypeWord::new(kind).expect("a word"));
@@ -69,6 +70,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             the: the("xyz.c/out"),
             of: term("p", None),
             is: Written::Each(Shape::Term(term("w", None))),
+            among: Vec::new(),
         }],
         names: Names::new(),
     });
@@ -105,7 +107,7 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
         let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         });
         let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
@@ -163,7 +165,7 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
             &format!("{claims} (deduce {{:when #{{{body}}} :assert #{{{head}}}}})"),
         );
         let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         });
         let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
@@ -194,6 +196,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
          (concept :c/out8 :the xyz.c/out8 :as integer8) (concept :c/outn :the xyz.c/outn :as natural)";
     let mut moved = Vec::new();
     for body in [
+        "(rule (deduce (?p :c/r {:k ?n :m (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in :session)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in ?l)) (?p :c/n ?n :in ?l))",
@@ -205,7 +208,6 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/outs* 1.5)) (?p :c/out _))",
         "(rule (deduce (?p :c/out {:n ?n :t (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out {:n ?n :in {:t (option ?t)}})) (?p :c/n ?n) (?p :c/t (option ?t)))",
-        "(rule (deduce (?p :c/r {:k ?n :m (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n) (unless (?p :c/t _)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
         "(rule (deduce (?p :c/out ?k)) (?p :c/r {:k ?k}))",
@@ -234,7 +236,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
         let Some(rule) = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         }) else {
             moved.push(format!("{body}\n  {:?}", checked.diagnostics()));

@@ -271,8 +271,7 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
 /// A rule stored by the release before decision A', grocery's toggle,
 /// whose premise reading `:grocery/item` named no layer and so was stored
 /// with a blank one, arrives through a pull as a peer's data does and is
-/// held under the identity `rule_identities.rs` recorded for it on
-/// `feat/m1.2`, `rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL`. It
+/// held under the name of its definition (`rule:Be38…` on `feat/m1.2`). It
 /// answers exactly as before: its premise reads the item, whose own read every layer, so
 /// an item whose `:grocery/done` the session alone holds is read, and the
 /// toggle writes its flip into the primary. Written now, as the core
@@ -281,7 +280,7 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
 /// another rule, which reads the primary and would not fire here.
 #[dialog_common::test]
 async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()> {
-    const STORED: &str = "rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL";
+    const STORED: &str = "induce:1:A5GDyjxSQwNAfLbtE4SmoboG4hRMT9ube9Hkapp5virV";
     const CLAIMS: &str = r#"(concept :grocery/name :the demo.grocery/name
                               :as text)
         (concept :grocery/done :the demo.grocery/done :as boolean)
@@ -305,7 +304,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::Induce(rule) => Some(rule.clone()),
+                Step::Induce(rule) => Some(Box::new(rule.rule.clone())),
                 _ => None,
             })
             .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))

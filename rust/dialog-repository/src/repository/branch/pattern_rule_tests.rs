@@ -18,8 +18,9 @@ use dialog_corpus::{
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::definition::NamedDefinition;
+use dialog_query::definition::text::named;
 use dialog_query::query::Output as _;
-use dialog_query::rule::body::format_of;
 use dialog_query::rule::write::Write;
 use dialog_query::types::Any;
 use dialog_query::{
@@ -42,6 +43,15 @@ fn text(value: &str) -> Value {
 fn concept(field: &str, relation: &str, value_type: &str) -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": { field: { "the": relation, "as": value_type, "cardinality": "many" } }
+    }))
+    .expect("a concept")
+}
+
+/// [`concept`] of a value of any type: a definition has no word for the type of
+/// every map or every list, so a rule names the shape it reads alone.
+fn untyped(field: &str, relation: &str) -> ConceptDescriptor {
+    serde_json::from_value(serde_json::json!({
+        "with": { field: { "the": relation, "cardinality": "many" } }
     }))
     .expect("a concept")
 }
@@ -208,14 +218,14 @@ async fn derived<S: PeerSpace>(
     Ok(titles(&rows))
 }
 
-/// What `name`, loaded afresh, holds of `rule`: its body, in format 5,
-/// which reads back as the rule under the entity it is stored under.
+/// What `name`, loaded afresh, holds of `rule`: its definition, which reads
+/// back as the rule under the entity it is stored under.
 async fn stored<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     name: &str,
     session: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<u8>> {
+) -> Result<Value> {
     let sources = read(
         repo,
         name,
@@ -226,11 +236,7 @@ async fn stored<S: PeerSpace>(
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body is stored for the rule, found {}", sources.len());
     };
-    let Value::Bytes(bytes) = &source.is else {
-        anyhow::bail!("the body is bytes");
-    };
-    assert_eq!(format_of(bytes), Some(6), "the body is a set of writes");
-    Ok(bytes.clone())
+    Ok(source.is.clone())
 }
 
 /// Asserts `stage` into a transaction on `name` beside a plain fact and
@@ -269,11 +275,7 @@ async fn committed<S: PeerSpace>(
         "the statement beside the rule was written"
     );
     let body = stored(repo, name, session, &rule.this()).await?;
-    assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&rule.this())
-    );
+    assert!(DeductiveRule::restore(&body)?.stored_as(&rule.this()));
     let milk: Entity = "id:milk".parse()?;
     assert_eq!(
         derived(repo, name, session).await?,
@@ -305,12 +307,8 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         .perform(session)
         .await?;
     let body = stored(&repo, "main", session, &rule.this()).await?;
-    assert_eq!(body, rule.encode(), "the body is the rule's encoding");
-    assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&rule.this())
-    );
+    assert_eq!(body, rule.stored(), "the body is the rule's definition");
+    assert!(DeductiveRule::restore(&body)?.stored_as(&rule.this()));
     assert_eq!(
         derived(&repo, "main", session).await?,
         vec![(milk.clone(), text("Buy milk"))]
@@ -422,12 +420,8 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         .perform(session)
         .await?;
     let body = stored(&repo, "by-me", session, &by_me.this()).await?;
-    assert_eq!(body, by_me.encode(), "the body is the rule's encoding");
-    assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&by_me.this())
-    );
+    assert_eq!(body, by_me.stored(), "the body is the rule's definition");
+    assert!(DeductiveRule::restore(&body)?.stored_as(&by_me.this()));
     let by: Value = Composite::map([(text("name"), text("me"))])?.into();
     #[allow(deprecated)]
     holding
@@ -494,7 +488,7 @@ async fn it_holds_a_pattern_rule_in_the_session_overlay() -> Result<()> {
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body, found {}", sources.len());
     };
-    assert!(matches!(&source.is, Value::Bytes(bytes) if format_of(bytes) == Some(6)));
+    assert_eq!(source.is, rule.stored());
     let rows = branch
         .query()
         .select(headings())
@@ -540,15 +534,7 @@ async fn it_holds_a_pattern_rule_in_the_session_overlay() -> Result<()> {
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body, found {}", sources.len());
     };
-    let Value::Bytes(body) = &source.is else {
-        anyhow::bail!("the body is bytes");
-    };
-    assert_eq!(format_of(body), Some(6));
-    assert!(
-        DeductiveRule::decode(body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&by_me.this())
-    );
+    assert!(DeductiveRule::restore(&source.is)?.stored_as(&by_me.this()));
     Ok(())
 }
 
@@ -727,7 +713,7 @@ fn rows() -> ConceptQuery {
     terms.insert("this".into(), Term::var("this"));
     terms.insert("row".into(), Term::var("row"));
     ConceptQuery {
-        predicate: concept("row", "table/row", "composite:map"),
+        predicate: untyped("row", "table/row"),
         terms,
     }
 }
@@ -756,7 +742,7 @@ fn row_rule(symbols: bool) -> Result<DeductiveRule> {
         (column("rank", symbols)?, Pattern::Term(Term::var("rank"))),
     ])?);
     Ok(DeductiveRule::new(
-        concept("row", "table/row", "composite:map"),
+        untyped("row", "table/row"),
         vec![
             read("note/title", "text:", "title"),
             read("note/rank", "natural:", "rank"),
@@ -940,7 +926,19 @@ async fn install_as<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &DeductiveRule,
-    body: Vec<u8>,
+    body: Value,
+) -> Result<()> {
+    install_under(branch, session, rule, &rule.this(), &body).await
+}
+
+/// Commits every fact asserting `rule` stages, of `entity`, its body replaced
+/// by `body`.
+async fn install_under<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+    entity: &Entity,
+    body: &Value,
 ) -> Result<()> {
     let mut staged = Changes::new();
     staged.assert(rule);
@@ -948,10 +946,11 @@ async fn install_as<S: PeerSpace>(
         .into_instructions()
         .into_iter()
         .map(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(mut fact, cardinality)
-                if fact.the == source_attr() =>
-            {
-                fact.is = Value::Bytes(body.clone());
+            dialog_corpus::Instruction::Assert(mut fact, cardinality) => {
+                fact.of = entity.clone();
+                if fact.the == source_attr() {
+                    fact.is = body.clone();
+                }
                 dialog_corpus::Instruction::Assert(fact, cardinality)
             }
             other => other,
@@ -1035,8 +1034,6 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
             }))
         }],
     )?;
-    assert_eq!(format_of(&plain.encode()), Some(6));
-    assert_eq!(format_of(&pattern.encode()), Some(6));
     #[allow(deprecated)]
     branch
         .transaction()
@@ -1050,30 +1047,26 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
         &branch,
         &session,
         &earlier,
-        stamped(Some(3), &earlier.descriptor())?,
+        Value::Bytes(stamped(Some(3), &earlier.descriptor())?),
     )
     .await?;
-    assert_eq!(
-        format_of(&stored_bytes(&repo, &session, &earlier.this()).await?),
-        Some(3)
-    );
 
     let upgraded = branch.migrate().perform(&session).await?.rules;
     assert_eq!(upgraded.rewritten, vec![earlier.this()]);
     assert!(upgraded.reinstalled.is_empty());
     assert!(upgraded.undecodable.is_empty());
     assert_eq!(
-        stored_bytes(&repo, &session, &earlier.this()).await?,
-        earlier.encode(),
-        "rewritten as a set of writes"
+        stored_value(&repo, &session, &earlier.this()).await?,
+        earlier.stored(),
+        "rewritten as its definition"
     );
     assert_eq!(
-        stored_bytes(&repo, &session, &plain.this()).await?,
-        plain.encode()
+        stored_value(&repo, &session, &plain.this()).await?,
+        plain.stored()
     );
     assert_eq!(
-        stored_bytes(&repo, &session, &pattern.this()).await?,
-        pattern.encode()
+        stored_value(&repo, &session, &pattern.this()).await?,
+        pattern.stored()
     );
     branch.refresh(&session).await?;
     let again = branch.migrate().perform(&session).await?.rules;
@@ -1086,12 +1079,12 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
     Ok(())
 }
 
-/// The one body `main` holds for `rule`, in whatever format.
-async fn stored_bytes<S: PeerSpace>(
+/// What `main` holds for `rule`, in whatever form.
+async fn stored_value<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<u8>> {
+) -> Result<Value> {
     let sources = read(
         repo,
         "main",
@@ -1102,10 +1095,7 @@ async fn stored_bytes<S: PeerSpace>(
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body is stored for the rule, found {}", sources.len());
     };
-    let Value::Bytes(bytes) = &source.is else {
-        anyhow::bail!("the body is bytes");
-    };
-    Ok(bytes.clone())
+    Ok(source.is.clone())
 }
 
 /// A release meets a body in a format later than it reads, as one that
@@ -1121,7 +1111,13 @@ async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
     let branch = repo.branch("main").open().perform(&session).await?;
     seed(&branch, &session).await?;
     let rule = deductive()?;
-    install_as(&branch, &session, &rule, restamped(&rule.encode(), 7)?).await?;
+    install_as(
+        &branch,
+        &session,
+        &rule,
+        Value::Bytes(restamped(&rule.encode(), 7)?),
+    )
+    .await?;
     assert!(
         derived(&repo, "main", &session).await?.is_empty(),
         "the rule derives nothing"
@@ -1150,7 +1146,7 @@ fn tagged() -> Result<DeductiveRule> {
         ])?,
     );
     Ok(DeductiveRule::new(
-        concept("others", "note/others", "composite:list"),
+        untyped("others", "note/others"),
         vec![Premise::Assert(Proposition::Concept(ConceptQuery {
             predicate: concept("tags", "note/tags", "composite:list"),
             terms,
@@ -1158,55 +1154,22 @@ fn tagged() -> Result<DeductiveRule> {
     )?)
 }
 
-/// `bytes`, a stored body, with the runs of the one set pattern in it
-/// made what `forge` makes of the one variable they are.
-fn with_runs(bytes: &[u8], forge: impl Fn(Ipld) -> Vec<Ipld>) -> Result<Vec<u8>> {
-    fn walk(node: &mut Ipld, forge: &dyn Fn(Ipld) -> Vec<Ipld>, found: &mut usize) {
-        match node {
-            Ipld::Map(map) if map.contains_key("runs") => {
-                if let Some(Ipld::List(runs)) = map.get_mut("runs")
-                    && let [run] = runs.as_slice()
-                {
-                    *runs = forge(run.clone());
-                    *found += 1;
-                }
-            }
-            Ipld::Map(map) => map.values_mut().for_each(|value| walk(value, forge, found)),
-            Ipld::List(items) => items.iter_mut().for_each(|item| walk(item, forge, found)),
-            _ => {}
-        }
-    }
-    let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)?;
-    let mut found = 0;
-    walk(&mut body, &forge, &mut found);
-    anyhow::ensure!(found == 1, "one set pattern in the body, found {found}");
-    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+/// [`tagged`] as its definition says it, with `parts` in place of the run of
+/// the set, whether or not that is one an author can write.
+fn forged(parts: &str) -> NamedDefinition {
+    named(&format!(
+        "(deduce {{:when #{{(_ dialog/claim-many {{:the :note/tags :of ?0
+                                                 :is `#{{\"pinned\" {parts}}}}})}}
+                  :assert #{{(_ dialog/claim-many {{:the :note/others :of ?0 :is ?1}})}}}})"
+    ))
 }
 
-/// The map of one entry, `{key value}`.
-fn keyed(key: &str, value: Ipld) -> Ipld {
-    Ipld::Map([(key.to_string(), value)].into())
-}
+/// Two runs that hold the same members, neither the more specific.
+const UNPARTED_PARTS: &str = "(... ?1) (... ?2)";
 
-/// [`tagged`]'s body with a second run beside its own, a variable alone
-/// as that is: two parts that hold the same members, neither the more
-/// specific, which no author can write.
-fn unparted(bytes: &[u8]) -> Result<Vec<u8>> {
-    with_runs(bytes, |run| {
-        let other = keyed("?", keyed("name", Ipld::String("other".into())));
-        vec![run, other]
-    })
-}
-
-/// [`tagged`]'s body with its run made `... ["assert" ?others]`, so that
-/// the variable it concludes holds what was taken of each member, which
-/// no author may conclude outside a run.
-fn collected(bytes: &[u8]) -> Result<Vec<u8>> {
-    with_runs(bytes, |run| {
-        let kind = keyed("text:", Ipld::String("assert".into()));
-        vec![keyed("tuple", Ipld::List(vec![kind, run]))]
-    })
-}
+/// A run of `["assert" ?1]`, so that the variable the rule concludes holds what
+/// was taken of each member, which no author may conclude outside a run.
+const COLLECTED_PARTS: &str = "(... [\"assert\" ?1])";
 
 /// `note/reached` of `?this` is the set of what the runs `...{ "email":
 /// ?e, .. }` and `...{ "phone": ?n, .. }` took of the members of
@@ -1341,14 +1304,14 @@ async fn it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_filesystem_br
     shared_member_scenario(&session, &peer).await
 }
 
-/// Why the body [`unparted`] forges is refused.
+/// Why the rule of [`UNPARTED_PARTS`] is refused.
 const UNPARTED: &str = "neither is the more specific";
 
-/// Why the body [`collected`] forges is refused.
+/// Why the rule of [`COLLECTED_PARTS`] is refused.
 const COLLECTED: &str = "is taken of each member of a set by a run of a set pattern";
 
 /// A peer can store a rule no author could write: [`tagged`] with its
-/// body forged by `forge`, refused with what `says`. The rule is set
+/// run made `parts`, refused with what `says`. The rule is set
 /// aside: it derives nothing and is listed in `dialog.rule/invalid` with why, while the branch opens,
 /// another rule derives as it did, and a commit after it lands and is
 /// derived from. The body is written the way a peer's arrives, as a
@@ -1356,7 +1319,7 @@ const COLLECTED: &str = "is taken of each member of a set by a run of a set patt
 async fn forged_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
-    forge: fn(&[u8]) -> Result<Vec<u8>>,
+    parts: &str,
     says: &str,
 ) -> Result<()> {
     let repo = &test_repo(session, peer).await;
@@ -1376,12 +1339,13 @@ async fn forged_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let plain = deductive()?;
-    install_as(&branch, session, &plain, plain.encode()).await?;
+    install_as(&branch, session, &plain, plain.stored()).await?;
     let before = vec![(milk.clone(), text("Buy milk"))];
     assert_eq!(derived(repo, "main", session).await?, before);
 
     let rule = tagged()?;
-    install_as(&branch, session, &rule, forge(&rule.encode())?).await?;
+    let forged = forged(parts);
+    install_under(&branch, session, &rule, forged.entity(), forged.value()).await?;
     assert_eq!(
         derived(repo, "main", session).await?,
         before,
@@ -1392,7 +1356,7 @@ async fn forged_scenario<S: PeerSpace>(
         matches!(
             set_aside.as_slice(),
             [(entity, Value::String(why))]
-                if *entity == rule.this() && why.contains(says)
+                if entity == forged.entity() && why.contains(says)
         ),
         "{set_aside:?}"
     );
@@ -1411,7 +1375,7 @@ async fn forged_scenario<S: PeerSpace>(
 async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    forged_scenario(&session, &peer, unparted, UNPARTED).await
+    forged_scenario(&session, &peer, UNPARTED_PARTS, UNPARTED).await
 }
 
 /// On the filesystem provider.
@@ -1428,7 +1392,7 @@ async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_f
     use crate::helpers::filesystem_session_with_peer;
 
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    forged_scenario(&session, &peer, unparted, UNPARTED).await
+    forged_scenario(&session, &peer, UNPARTED_PARTS, UNPARTED).await
 }
 
 /// A variable a set's part collected, concluded outside a run: on the
@@ -1437,7 +1401,7 @@ async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_f
 async fn it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    forged_scenario(&session, &peer, collected, COLLECTED).await
+    forged_scenario(&session, &peer, COLLECTED_PARTS, COLLECTED).await
 }
 
 /// On the filesystem provider.
@@ -1454,7 +1418,7 @@ async fn it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_fi
     use crate::helpers::filesystem_session_with_peer;
 
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    forged_scenario(&session, &peer, collected, COLLECTED).await
+    forged_scenario(&session, &peer, COLLECTED_PARTS, COLLECTED).await
 }
 
 /// `note/payload` of `?this` is `constant`, a map or a list with no
@@ -1540,9 +1504,8 @@ async fn composite_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await?;
-    let body = stored_bytes(&repo, session, &rule.this()).await?;
-    assert_eq!(body, rule.encode(), "the body is the rule's encoding");
-    assert_eq!(format_of(&body), Some(6), "a set of writes");
+    let body = stored_value(&repo, session, &rule.this()).await?;
+    assert_eq!(body, rule.stored(), "the body is the rule's definition");
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         invalid(&branch, session).await?,
@@ -1633,67 +1596,27 @@ fn stamped<T: serde::Serialize>(format: Option<u64>, rule: &T) -> Result<Vec<u8>
     })
 }
 
-/// A body that holds a pattern under a format below 5 is no body a
-/// release wrote, deductive or inductive, and is judged no rule. Under
-/// format 4 each reader refuses it as undecodable, and the judgement
-/// names the deductive reading's refusal: for the deductive body, that
-/// format 4 writes no pattern; for the inductive body, its missing
-/// `deduce`. A format 4 body holds only keys this release knows, so the
-/// inductive reading refuses the deductive body's `deduce` rather than
-/// reading past it to a missing head. Under an older format, or bare, it is judged older, for
-/// `migrate` to read. The same rule under format 5 is judged the
-/// rule it is. Pinned as it stands so that reading each body's format
-/// once changes none of it.
+/// A rule that holds a pattern, in the bytes of any format before the
+/// definition, is no rule until `migrate` stores it again, and is judged
+/// older, whether that format could hold a pattern (5) or no release wrote one
+/// in it (4 and before).
 #[dialog_common::test]
-fn a_pattern_under_an_earlier_format_is_judged_by_that_format() -> Result<()> {
-    use crate::rules::error::{Hydrated, RuleError, judge};
+fn a_pattern_under_an_earlier_format_is_judged_older() -> Result<()> {
+    use crate::rules::error::{RuleError, judge};
     let deductive = deductive()?;
     let inductive = inductive()?;
-
-    let four = stamped(Some(4), &deductive.descriptor())?;
-    let judged = judge(&deductive.this(), &four);
-    assert!(
-        matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("in format 4, which writes no pattern")),
-        "{judged:?}"
-    );
-    let four = stamped(
-        Some(4),
-        &inductive.concept_descriptor().expect("one concept"),
-    )?;
-    let judged = judge(&inductive.this(), &four);
-    assert!(
-        matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("missing field `deduce`")),
-        "{judged:?}"
-    );
-
-    for this in [deductive.this(), inductive.this()] {
-        let descriptor = |format| -> Result<Vec<u8>> {
-            if this == deductive.this() {
-                stamped(format, &deductive.descriptor())
-            } else {
-                stamped(
-                    format,
-                    &inductive.concept_descriptor().expect("one concept"),
-                )
-            }
-        };
-        let judged = judge(&this, &descriptor(Some(3))?);
-        assert!(
-            matches!(judged, Err(RuleError::Older { format: 3 })),
-            "{judged:?}"
-        );
-        let judged = judge(&this, &descriptor(None)?);
-        assert!(
-            matches!(judged, Err(RuleError::Older { format: 0 })),
-            "{judged:?}"
-        );
-        assert!(
-            matches!(
-                judge(&this, &descriptor(Some(5))?),
-                Ok(Hydrated::Deductive(_) | Hydrated::Inductive(_))
-            ),
-            "format 5 holds a pattern"
-        );
+    let inducing = inductive.concept_descriptor().expect("one concept");
+    for format in [None, Some(3), Some(4), Some(5)] {
+        for (this, body) in [
+            (deductive.this(), stamped(format, &deductive.descriptor())?),
+            (inductive.this(), stamped(format, &inducing)?),
+        ] {
+            let judged = judge(&this, &Value::Bytes(body));
+            assert!(
+                matches!(judged, Err(RuleError::Older { format: said }) if said == format.unwrap_or(0)),
+                "{format:?}: {judged:?}"
+            );
+        }
     }
     Ok(())
 }

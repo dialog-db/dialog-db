@@ -538,7 +538,7 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
             .primitive;
         for step in phase::compile(&primitive)?.steps {
             if let Step::Deduce(rule) = step {
-                compiled = Some(*rule);
+                compiled = Some(rule.rule);
             }
         }
     }

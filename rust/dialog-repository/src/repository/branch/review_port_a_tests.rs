@@ -22,7 +22,8 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::{DeductiveRule, EvaluationError, Parameters, Term};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::{DeductiveRule, EvaluationError, Parameters, Term, TypeError};
 use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,10 +55,15 @@ fn placed(layer: serde_json::Value, attribute: &str) -> Result<DeductiveRule> {
             }
         }));
     }
-    Ok(serde_json::from_value(serde_json::json!({
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
         "deduce": { "with": { "text": { "the": attribute, "as": "text:", "in": layer } } },
         "when": when
-    }))?)
+    }))?;
+    match descriptor.clone().compile() {
+        // No definition says one that concludes in a channel.
+        Err(TypeError::NoDefinition { .. }) => Ok(descriptor.compile_unstored()?),
+        compiled => Ok(compiled?),
+    }
 }
 
 /// The deductions that say where their conclusion goes, other than into

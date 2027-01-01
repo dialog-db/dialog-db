@@ -1,6 +1,6 @@
 //! A number that `=` ties to a variable, put in the variable's place.
 
-use super::settle::{premise_of, terms, terms_of};
+use super::settle::{terms, terms_of};
 use super::word::{OPTION, is_number, word};
 use super::{
     Comparison, Constraint, Fact, Formula, Gathered, Items, Kind, Layer, Member, Pick, Premise,
@@ -23,7 +23,10 @@ pub(super) fn untied(
 ) -> Result<(), CompositeError> {
     let mut uses = Uses::default();
     for member in when.iter_mut().filter(|member| tie(member).is_none()) {
-        uses.premise(premise_of(member));
+        member
+            .premises_mut()
+            .iter_mut()
+            .for_each(|premise| uses.premise(premise));
     }
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         uses.write(write);
@@ -35,9 +38,9 @@ pub(super) fn untied(
             continue;
         }
         let mut member = member.clone();
-        terms(premise_of(&mut member), &mut |term, _| {
-            place(term, &numbers)
-        });
+        for premise in member.premises_mut() {
+            terms(premise, &mut |term, _| place(term, &numbers));
+        }
         if !itself(&member)? {
             kept.push(member);
         }
@@ -213,6 +216,7 @@ impl Uses {
                 of,
                 is,
                 deduced,
+                among: _,
             }) => {
                 self.layer(layer);
                 self.relation(the);

@@ -105,6 +105,12 @@ impl DeductiveRuleDescriptor {
     /// their folds instead — see
     /// [`DeductiveRule::with_reduce`]).
     pub fn compile(self) -> Result<DeductiveRule, TypeError> {
+        self.compile_unstored()?.defined()
+    }
+
+    /// [`compile`](Self::compile), of a rule an engine evaluates and no
+    /// branch stores ([`DeductiveRule::unstored`]).
+    pub fn compile_unstored(self) -> Result<DeductiveRule, TypeError> {
         let mut premises: Vec<Premise> = self
             .when
             .into_iter()
@@ -116,7 +122,7 @@ impl DeductiveRuleDescriptor {
             premises.push(Premise::Unless(Negation::not(proposition.conformed())));
         }
 
-        DeductiveRule::with_reduce(self.deduce, premises, self.reduce)
+        DeductiveRule::unstored_with_reduce(self.deduce, premises, self.reduce)
     }
 }
 

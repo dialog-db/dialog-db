@@ -5198,21 +5198,24 @@ mod tests {
         }))?;
         let forged: Entity = "rule:forged".parse()?;
         for (rule, body) in [
-            (forged.clone(), vec![0xffu8, 0x00]),
-            (declaring.this(), declaring.encode()),
+            (
+                forged.clone(),
+                dialog_corpus::Value::Bytes(vec![0xffu8, 0x00]),
+            ),
+            (declaring.this(), declaring.stored()),
         ] {
-            let refused = stack
-                .transaction()
-                .assert(
-                    dialog_query::the!("dialog.rule/source")
-                        .of(rule.clone())
-                        .is(body)
-                        .at(state.clone()),
-                )
-                .commit()
-                .publish()
-                .perform(&operator)
-                .await;
+            let source = dialog_query::the!("dialog.rule/source").of(rule.clone());
+            let transaction = stack.transaction();
+            let refused = match body {
+                dialog_corpus::Value::Bytes(body) => {
+                    transaction.assert(source.is(body).at(state.clone()))
+                }
+                dialog_corpus::Value::Composite(body) => {
+                    transaction.assert(source.is(body).at(state.clone()))
+                }
+                other => anyhow::bail!("a body: {other:?}"),
+            };
+            let refused = refused.commit().publish().perform(&operator).await;
             assert!(
                 match rule == forged {
                     true => matches!(&refused, Err(CommitError::InvalidRule { .. })),

@@ -23,12 +23,15 @@
 //! something close.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::LazyLock;
 
 use dialog_corpus::{Entity, Relation, Value};
 #[cfg(feature = "repository")]
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
+use dialog_query::constraint::Constraint;
+use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
 use dialog_query::formula::name::{engine, respelled};
@@ -56,6 +59,34 @@ use crate::primitive::{
 };
 use crate::syntax::{self, Parameters, Syntax};
 
+/// A rule to install, and what it is as its author wrote it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Defined<R> {
+    /// The rule the engine plans and runs.
+    pub rule: R,
+    /// The definition, made of what was written once its names are resolved
+    /// and of nothing the engine's rule is given beside. `None` of a rule the
+    /// notation makes of its own older tree, which has none to hand.
+    pub definition: Option<Definition>,
+}
+
+impl<R> From<R> for Defined<R> {
+    fn from(rule: R) -> Self {
+        Defined {
+            rule,
+            definition: None,
+        }
+    }
+}
+
+impl<R> Deref for Defined<R> {
+    type Target = R;
+
+    fn deref(&self) -> &R {
+        &self.rule
+    }
+}
+
 /// One thing to do with a branch.
 ///
 /// An embedder applies a document's steps with
@@ -77,9 +108,9 @@ pub enum Step {
     /// A command to issue: facts that hold for one round.
     Issue(ConceptStatement),
     /// A rule to install, deriving a relation.
-    Deduce(Box<DeductiveRule>),
+    Deduce(Box<Defined<DeductiveRule>>),
     /// A rule to install, writing when its premises come to hold.
-    Induce(Box<InductiveRule>),
+    Induce(Box<Defined<InductiveRule>>),
     /// A rule about syntax to store, for the forms its operator is applied
     /// in: what [`check`](crate::check()) makes of one.
     Syntax(Box<SyntaxRule>),
@@ -825,7 +856,7 @@ impl Query {
             if seen.insert(relation) {
                 for rule in &shaped.stored {
                     open.extend(rule.descriptor().when.iter().flat_map(read));
-                    self.known.push(rule.clone());
+                    self.known.push(rule.rule.clone());
                 }
             }
         }
@@ -1784,7 +1815,7 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
-/// `(uninstall rule:…)`: no document writes it.
+/// `(uninstall deduce:1:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
@@ -1825,7 +1856,7 @@ fn compiled_under(
                 Ok(vec![Step::Unrule(rule.clone())])
             }
             _ => Err(Error::Refused(format!(
-                "{form}: a stored rule is uninstalled by its entity, `(uninstall rule:…)`"
+                "{form}: a stored rule is uninstalled by its entity, `(uninstall deduce:1:…)`"
             ))),
         };
     }
@@ -1881,13 +1912,17 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     }
     let mut steps = match &rule.head {
         Head::Derive(read) => vec![deduce(&rule, read)?],
-        Head::Assert(read) => vec![Step::Induce(Box::new(induce(&rule, read, "assert!")?))],
-        Head::Retract(read) => vec![Step::Induce(Box::new(induce(&rule, read, "retract!")?))],
+        Head::Assert(read) => vec![Step::Induce(Box::new(
+            induce(&rule, read, "assert!")?.into(),
+        ))],
+        Head::Retract(read) => vec![Step::Induce(Box::new(
+            induce(&rule, read, "retract!")?.into(),
+        ))],
         Head::Hold(read) => {
             let issuing = induce(&rule, read, "assert!")?;
             vec![
                 Step::Transient(issuing.conclusion().this()),
-                Step::Induce(Box::new(issuing)),
+                Step::Induce(Box::new(issuing.into())),
             ]
         }
         Head::Report(read) => {
@@ -2232,11 +2267,19 @@ pub(crate) fn rule_of(
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
             descriptor.deduce.needs = needs;
-            let rule = descriptor
-                .compile()
+            // What the lowering of a rule about syntax parts by is said by no
+            // definition, and its rules are stored by none.
+            let parts = |premise: &Proposition| {
+                matches!(premise, Proposition::Constraint(Constraint::Partition(_)))
+            };
+            let compiled = match descriptor.deduce.when.iter().any(parts) {
+                true => descriptor.compile_unstored(),
+                false => descriptor.compile(),
+            };
+            let rule = compiled
                 .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
-            Step::Deduce(Box::new(concluding_somewhere(rule)?))
+            Step::Deduce(Box::new(concluding_somewhere(rule)?.into()))
         }
         Kind::Induce => {
             let needs = folds_read(&body);
@@ -2249,7 +2292,8 @@ pub(crate) fn rule_of(
                 descriptor
                     .compile()
                     .and_then(InductiveRule::strict)
-                    .map_err(|error| rule_refused(error, &first))?,
+                    .map_err(|error| rule_refused(error, &first))?
+                    .into(),
             ))
         }
     }];
@@ -3070,10 +3114,16 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("collection-whole", &["of", "with"]),
 ];
 
-/// The engine's partition of a list or a set by a pattern, as a rule
-/// names it: `({:of ?effects :by [:assert _]} collection-partition
-/// {:match ?asserts :rest ?others})`.
-pub(crate) const PARTITION: &str = "collection-partition";
+/// The engine's partition of a list or a set by a pattern, as the lowering of
+/// a rule about syntax names it. No name a document can write: an author says
+/// a set pattern.
+pub(crate) const PARTITION: &str = "collection partition";
+
+/// [`PARTITION`] as one word: in the text of a lowered rule, which is read as
+/// the partition there alone (`syntax_rules::quoted_as_nodes`), and as the
+/// label the engine's premise applies. In a document an author writes it is a
+/// formula there is none of.
+pub(crate) const PARTITION_LABEL: &str = "collection-partition";
 
 /// The engine's formulas that split the key of a tree's entry and the
 /// separator of one of its spans. Each gives rows of several cells, as a
@@ -4320,12 +4370,11 @@ impl Scope {
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
-            // `(:collection-partition {:of ?effects :by [:assert _] :match
-            // ?asserts :rest ?others})`: the engine's partition of a list
-            // or a set. `:by` is a pattern, written here and never a
-            // value read as one, and its variables are its own: none of
-            // them is a variable of the rule.
-            PARTITION if result.is_none() => {
+            // The engine's partition of a list or a set, `:of ?effects :by
+            // [:assert _] :match ?asserts :rest ?others`. `:by` is a pattern,
+            // written here and never a value read as one, and its variables
+            // are its own: none of them is a variable of the rule.
+            PARTITION_LABEL if result.is_none() => {
                 let by = match formula.at("by").ok_or_else(|| missing("`:by` field"))? {
                     Term::Struct(form) => {
                         // A record of the pattern is read as a record is
@@ -4360,7 +4409,7 @@ impl Scope {
                     };
                     cells.insert(cell.into(), term);
                 }
-                Ok(json!({ "assert": engine_name(PARTITION)?, "where": cells }))
+                Ok(json!({ "assert": "collection/partition", "where": cells }))
             }
             "value" | "==" if result.is_none() => {
                 let this = subject()?;
@@ -5056,7 +5105,7 @@ fn deduce(rule: &Rule, read: &Read) -> Result<Step, Error> {
     }
     let (written, patterns) = concluding(rule, read, "deduce")?;
     deductive(written, patterns, |error| rule_refused(error, read))
-        .map(|rule| Step::Deduce(Box::new(rule)))
+        .map(|rule| Step::Deduce(Box::new(rule.into())))
 }
 
 fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> {
@@ -5768,8 +5817,8 @@ mod tests {
     /// A compiled rule as Dialog-DB reads it, written out.
     fn written(step: &Step) -> Json {
         match step {
-            Step::Deduce(rule) => serde_json::to_value(rule).unwrap(),
-            Step::Induce(rule) => serde_json::to_value(rule).unwrap(),
+            Step::Deduce(rule) => serde_json::to_value(&rule.rule).unwrap(),
+            Step::Induce(rule) => serde_json::to_value(&rule.rule).unwrap(),
             other => panic!("not a rule: {other:?}"),
         }
     }

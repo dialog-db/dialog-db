@@ -608,10 +608,14 @@ async fn upgrade_moved_scenario<S: PeerSpace>(
         let before = Entity::new()?;
         let mut changes = Changes::new();
         for fact in rule_facts(&scratch, operator, &rule.this()).await? {
+            let is = match fact.the.to_string().as_str() {
+                "dialog.rule/source" => Value::Bytes(rule.encode()),
+                _ => fact.is,
+            };
             dialog_query::AttributeStatement {
                 the: dialog_query::Relation::from(fact.the),
                 of: before.clone(),
-                is: fact.is,
+                is,
                 cardinality: Some(dialog_query::Cardinality::Many),
             }
             .assert(&mut changes);

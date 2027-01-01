@@ -165,95 +165,95 @@ fn renamed(text: &str, name: impl Fn(char) -> String) -> String {
 /// undrawn, and is one to what a replica stores.
 const STORED: &[&[&str]] = &[
     &[
-        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
-        "rule:5qk2mukNmrfTfc3JQgany9NCsc27kUWKxJDzsyZPpmZW",
+        "deduce:1:94YbdpfuwDTgqp3YLvcpEn2td5iJmToBKhCS31chuQnG",
+        "deduce:1:7JEXBMkDbwfLstGU7vJ33kpPTf2SCUe6AXgad3LtMT5y",
     ],
     &[
-        "rule:DYRgm6R7a4xaafwx2qzerf77t8xbehLh3ygSYNqZxhz4",
-        "rule:HgGG6XNyJwg7K5uaZ16vbWoexCqXeGLojTyVW8Nr8q3J",
+        "deduce:1:2ggJi3jJedtrNzB7wFvJFk6YeVDGWPsyVWxUjZza4KCd",
+        "deduce:1:6yM8vbUVtMa3bBXunMKrZjSLS6vUy5pze3LhijwkQUcX",
     ],
     &[
-        "rule:D85MpS3jtB3eFBXSCMnMByaMUA1vuxhwbWETnfdtSRUC",
-        "rule:Ga5DUPd8f3cvZtE9ban3keYwgMjVbsbsWXPpp4kGHxNg",
+        "deduce:1:HkXUgBYFiiXe4GRt8jwa8QXakpyaFUVfUK8GqfRfirbw",
+        "deduce:1:3BTmGXp626sGw5Dmxzzpv6tBXndFHasxv3UeWvjEJWtS",
     ],
     &[
-        "rule:A3zXQ5jzfVPgxasZUi6Bo2wFbskX6YGaCa7q7LxED1so",
-        "rule:H1sboEUeaqURBUtcCuWetJzp8pLyPdZD8tBpsUWfuoMV",
+        "deduce:1:87coWhRnCZzcLQMFz5zTLxYwQ4mNcDSNfNmUrEokAUQX",
+        "deduce:1:2ATuALHedpMWjPidTNozgDHUF2TQr7KzsqeDjQkKTUJf",
     ],
     &[
-        "rule:HtK3Ffs5kPEGjr3Ee7UJyaYJH2gME67KB4DVYqtYGv7u",
-        "rule:2WZFMdpqGTCPfreScqQ1LLFKXHWvMH72G8b5jhLhYHQn",
-        "rule:8rXcLStN9aNzFZnnQ1nC1edXS9aPDeB2CPD9vftDgFME",
+        "deduce:1:7sdT1qrrycoYxYSszmMrHYf1YHXd7YZTUd6YRydstBSk",
+        "deduce:1:GqN6FD9gCzDoW8PerZYpmRJFtjbkJnzoCHfiX9NJDwpZ",
+        "deduce:1:3YFGv5Pj51DoPL6KMkC9EsPs27oBa3o8Xwk1Xop81pFX",
     ],
     &[
-        "rule:4GWtaGZt1VMMbmwgUzHVgZxadmz6LkUrr6ZiLesNEdNi",
-        "rule:B6i2cJi3cm2dptSBz3ZJ8YaP3NKQDtNgydvSRocvSjMJ",
-        "rule:73CioeGWtCKzzicdvqDRA3jhcJP8iiGoCgzTyXxdYuBx",
+        "deduce:1:HHGWj3NiZ2QG2LFwJHKBpcq73P1CD5wVvdanRa1peHoH",
+        "deduce:1:3zKrtykid4WwTV4LECh7icYDvuncm8rSpNywWp4Fq6i9",
+        "deduce:1:Fe4BcmFAtkK4cxYuP2vS6FNdBEhNJ71gLt2UUByTk9de",
     ],
     &[
-        "rule:5e411LWypN8MaGALP11fgedp98TZ9oDAnwdvQ5Hp8ah2",
-        "rule:7yUAVHRWSzRoPadgtk1Bxmhykk714nLiWMb9EB3899qV",
-        "rule:JkC4bfgrZdkTdSWekFAwcnaknttaSAt8xyqvn9H7TX1",
+        "deduce:1:HRFacwWDnrn4u55jf5LrRuWyvogf2Xxr1grnw3oSwzs9",
+        "deduce:1:86xTxPLXoBmVScBn6z6RUg93qqt1gDJXTzL1HJkJ5FYx",
+        "deduce:1:EbxquPgVZ6UptoXTpVJkiaxF7JPP8q8BFrQZ5DDnTtQj",
     ],
     &[
-        "rule:5Eci24d5yahSDnDEyJ5UVFFGTmJ92EVWhhL4EtEnmTMY",
-        "rule:5juFnZ7c7ZYt83Hyg5xDNNEXhDV9TmUN18VdvFABnoS8",
+        "deduce:1:BZEBnqLzmnJ5tQruh96nFyChEx9kb8ebZeBkVdJK73aV",
+        "deduce:1:Goe8jEP5rwb8Hbrm2e4tCQ2kddtCdWi9takHBvAyhgnq",
     ],
     &[
-        "rule:5cZaea7e8eeESvkTnSM6MMpZEWcRfq1PWi7sp33xVMgu",
-        "rule:A9uanyT7FpXnCUQqeJapTFNGLXxn19qaxXw67AWfkWWi",
+        "deduce:1:9KFegEo5yTusBckv38aV7rVeB6ZuoN4DdPj8CPafFqbV",
+        "deduce:1:3byjbCECFLNA9vzcvRnVyAFdVshDfYNUY2AH5ZAin9gs",
     ],
     &[
-        "rule:4BYvJU4vtFw2ovSi1dEobK2dayihyXuKfTZteFMKxw3y",
-        "rule:Ah9YkyAvwUMd1vavZWJpp71rpQgkwwDHmRhKT3gHcYnx",
+        "deduce:1:EHTjRJthtA3oGfKeUyE2SGn5XQEak5PzGfVYEHSbSgrb",
+        "deduce:1:8tdfNjyg7ME6n4KuyxjwZpLgd8KQWG5cmnkup4tc3AZS",
     ],
     &[
-        "rule:41F527V6rT9yRtQ4LdmwEv7kwwx7Ks61gD3oFCpNW9qe",
-        "rule:6u3hKhjhQk6gRi4wYD9ZLLTsq73RD45msMHJVYYFEc77",
+        "deduce:1:2SQJuxbexvvDe5ioXsCXPN3syeqRNtM39iEotsibNvEK",
+        "deduce:1:HTC2STf6cRnwDRDVoRUsQjahdnGQ3gsuWEgX1EDt7iT7",
     ],
     &[
-        "rule:Fdgpy8u1tpcRzSujAvPVgeSwoePpSwKZ87dnoQnx2GMT",
-        "rule:3yUR48aQkTdrZd9AiymJ9qtYQgM6uxpkBw5soPvU3aDY",
+        "deduce:1:DHWd1rarf96VCzz9ePzGLesTxERSG2c8BWRcD41ibBxV",
+        "deduce:1:Ki6HkNdZbKtDvsF6Fdnj7D84rhQgahHQrsY3AgYEFM4",
     ],
     &[
-        "rule:41F527V6rT9yRtQ4LdmwEv7kwwx7Ks61gD3oFCpNW9qe",
-        "rule:EAH1VVT1h8Te2bJWC8EVfJGiDaeNRvArwPhjaVoyresQ",
+        "deduce:1:2SQJuxbexvvDe5ioXsCXPN3syeqRNtM39iEotsibNvEK",
+        "deduce:1:DqeXtnFeEnaSwoUjHmUaMhUEoGRKnJQMnL7Yps1eY7Gy",
     ],
     &[
-        "rule:45hrBGWU4qET9AALv427YpM8r2mjpC8zfawtTpJ4HEWm",
-        "rule:G7kxiFsKxpWov8ZxTNqQosUrJnoAebAwfsJiR5rCqaw7",
-        "rule:72vbL5pjSwg2fudben58KSboZaTDhzLyFEVtF5iyccCJ",
-        "rule:89r5B1b2CuzB8DqMExp7VDBF4JTUSSwcDRe2LYEUvMfb",
+        "deduce:1:5hbZx9grK3L4Zz9KHrQiZMGejTTWcXRi7otRwvBWAqBp",
+        "deduce:1:9dYyYWzg8zjWq1VkHze71RfYWUYbpQvgriqkS6oBw6Sh",
+        "deduce:1:H6mKfo83EY2xyPDtVLN75GZe33GnacSHE2ychBqdRo7X",
+        "deduce:1:83qqwQ2gMBLuhUYm9H6LLPDi4QGxSXra5Gy8AreJxqTP",
     ],
     &[
-        "rule:At8Xazyfp5vrFWE3KPyyr68GL3E8vKnMvBkssH6fZY6u",
-        "rule:BjGNRVAJKcgQoPcVc21HyQY2RA47d9tWcK2aGbfosg9G",
-        "rule:J9rrWKCWwv9sB2uSuCAydMDjDpcUC8bLcB3r57GnjF5N",
+        "deduce:1:J7PoEVNNapk7T5caAKQftTpgWxjX9SAFcngh5osUQg1W",
+        "deduce:1:CNinJv7myFsLx3Sv5kkL2oz1GrGFCLvdbz31xdUW8FfC",
+        "deduce:1:FEvFjYKQVuf8HJfeVjuobMJDEXR946mGZcpLpLjrthQf",
     ],
     &[
-        "rule:CcDVi88zUHSyRCtbnzVpD5io89rbbQstdh2sfdo7DGg7",
-        "rule:6ALSkiqKy1JrPSDfewKHUEadvb1Vf9CyPCYCm8vhpgDz",
-        "rule:2sWJ1C7NxADeztmpN5wsWM4h2PsmScqfttaffSkHPLeP",
+        "deduce:1:5aNEzePwcHVeJk9rEDnuqNqvvALrHBEEyCzqg7iJCnZs",
+        "deduce:1:E6tM7yFEjHu7ZK3GNapuWDf2AhSTvWCfgfuZGs9iSxSR",
+        "deduce:1:7fXiP6BXVGrMp2w8MVUuDzYCTiyrGQvpin8wef5LfqzV",
     ],
     &[
-        "rule:CYAu7RUQC85V9Yu9eVWbLFhCqTAczfnXQiXkVCrusXUF",
-        "rule:Hm1hJqkGfw65JdYrKPteEMJKAidVKFEwtSzvGS2kNtmY",
-        "rule:GLg9kJ2zJ5neeTemFKmZGNru2HgRv8A17kf7iLGLgWr5",
+        "deduce:1:2VD1BaWVTNdeTq3pegcR5mDLpMZ4o4rRmStsAaPeL6q4",
+        "deduce:1:DDsDDwdUjQxD7E7hE1EuxF4fkZf4zKQNfpJRYtmqKvMu",
+        "deduce:1:DPESix3MkE9TN5LuqHgV6NZEpfQeN9m4QZaZSnhzbkSe",
     ],
     &[
-        "rule:BtCBXqLhdMZQuhj63MrGQtN8B3qYg1cVZdVrNvh2XbVN",
-        "rule:A9WWLyHU2s2Zs6SrT28fXW6aWgyuiKG15BrzYsyqXfKB",
-        "rule:GvFyv7K18MJ4vz3drVqKCp8oYC3mPucJr8VxXqNzpKMJ",
-        "rule:Evfc5eB33Wo8EnCoG4cREM3jLePYnqSA8czipQQbFKjv",
+        "deduce:1:CQHN6dtLJXVLBJhfckHRJLd4JK419GTqybKsaiJgExff",
+        "deduce:1:3P8rz95BtA2i4mbycfuf7g4ky5Pnej991fNnMVhJt2w3",
+        "deduce:1:G5P9LUjagEqyZrr6ZqB9S8WG14MSHPRqh1sBffJmQFxb",
+        "deduce:1:7RaVZkRGc62HRYyHuju8i7LFADTzFsG8iz1WnjmQZVx7",
     ],
     &[
-        "rule:Fva2mmxGVrtimKDVVXHpmQbKSVmXKom8zWzZhq9WWFF9",
-        "rule:E4XXiFTJmCKLcx6drX7H8Lqz4iPuZsCGRzUKsW32GnHe",
+        "deduce:1:G6nwMbfju1DcPhSJP8kek8AUd1UGsx35V3DfoBYdFGfJ",
+        "deduce:1:ARQ7PYSJ6gbWDV59wrZFLQvtow9gi5fzBjcvWsJmLktt",
     ],
     &[
-        "rule:HizciP398Na38x6dMtgN6uHLm3Zmuy6MXWGkde69fLvV",
-        "rule:HsQ53iZXSFMhM3ThJLyL8F6f4o3iuU3cdxsG8LMUDBSw",
-        "rule:6T7q3AJkRsbRGnGLbef8bH7hGYNAC7yuraNorFjbPZ49",
+        "deduce:1:GWCth4u1CFjq5muaHwUau6XJ2UR89uUtD6E6PXM9VM5",
+        "deduce:1:66j6vmy7TCBHGiL1nVT96xtEA5XFNDnUubDwoHaDTFER",
+        "deduce:1:9ENDJBR1JDYSVypsLdVbvXU7AgpwGTiFSwZk5hsceusz",
     ],
 ];
 
@@ -378,10 +378,10 @@ async fn it_answers_a_stored_shape_as_its_author_does_asked_and_live() -> Result
     Ok(())
 }
 
-/// A shape nested deeper than a replica reads back is refused where it is
-/// written, not by the commit, and nothing of it is kept.
+/// The deepest shape a text may hold is stored and read back: what is nested
+/// deeper is refused where it is written, and nothing of it is kept.
 #[dialog_common::test]
-async fn it_refuses_a_shape_no_replica_reads_back() -> Result<()> {
+async fn it_reads_back_the_deepest_shape_a_text_may_hold() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let branch = test_repo(&env, &peer).await;
     let branch = branch.branch("deep").open().perform(&env).await?;
@@ -391,14 +391,21 @@ async fn it_refuses_a_shape_no_replica_reads_back() -> Result<()> {
         format!("(rule (deduce (?l :list/shape {{:n (count ?i) :in {open} ?n {close}}})) {ITEMS})")
     };
     let head = branch.revision();
-    let checked = check(&author.analyzer, &branch, &nested(58), &env).await?;
-    let refused: Vec<_> = checked.refusals().map(|said| &*said.message).collect();
-    assert!(
-        matches!(refused[..], [said] if said.contains("nested too deep")),
-        "{refused:?}"
-    );
+    let mut taken = Vec::new();
+    for deep in 40..=70 {
+        let checked = check(&author.analyzer, &branch, &nested(deep), &env).await?;
+        let refused: Vec<_> = checked.refusals().map(|said| &*said.message).collect();
+        match refused[..] {
+            [] => taken.push(deep),
+            [said] => assert!(said.contains("nested"), "{deep}: {said}"),
+            _ => panic!("{deep}: {refused:?}"),
+        }
+    }
     assert_eq!(branch.revision(), head);
-    author.write(&nested(30)).await?;
+    let deepest = *taken.last().context("one is taken")?;
+    assert_eq!(taken, (40..=deepest).collect::<Vec<_>>());
+    assert!((58..70).contains(&deepest), "{deepest}");
+    author.write(&nested(deepest)).await?;
     author.write(FACTS).await?;
     let select = "(select (?l :list/shape ?v))";
     let reader = Program::open(&branch, &env).await?;

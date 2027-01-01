@@ -117,7 +117,26 @@ enum Left {
     /// A variable a field binds that is said to be missing at times, which a
     /// head that needs a value is refused for.
     Maybe,
+    /// No definition says it, though the engine runs it: `unless` a fact in
+    /// each layer with no layer bound, and a type narrower than a name of one.
+    /// 0.5's notation writes neither, so only a rule made in Rust is one.
+    Undefined(&'static str),
 }
+
+/// The types no definition has a word for, as the forms name them.
+const NARROW: [&str; 11] = [
+    "several",
+    "maybe",
+    "domain",
+    "prefix",
+    "name position",
+    "name symbol",
+    "view",
+    "conforming",
+    "at least",
+    "between",
+    "at most text",
+];
 
 /// Why `form` is not carried, or `None` where it is.
 fn left(form: &str) -> Option<Left> {
@@ -132,6 +151,19 @@ fn left(form: &str) -> Option<Left> {
         [_, "min", _] if ranked => Some(Left::Pick("min")),
         [_, "top" | "listed", _] if ranked => Some(Left::Pick("top")),
         ["variable typed maybe"] => Some(Left::Maybe),
+        [_, "in any layer", .., "under unless"] => {
+            Some(Left::Undefined("binds no variable to the layer"))
+        }
+        ["type test", narrow] if NARROW.contains(narrow) => {
+            Some(Left::Undefined("there is no word for the type"))
+        }
+        [typed]
+            if typed
+                .strip_prefix("variable typed ")
+                .is_some_and(|narrow| NARROW.contains(&narrow)) =>
+        {
+            Some(Left::Undefined("there is no word for the type"))
+        }
         _ => None,
     }
 }
@@ -174,12 +206,16 @@ fn it_reads_every_form_0_5_stores_as_the_rule_written_today() -> Result<()> {
                 ensure!(why.contains("is optional"), "{form}: {why}");
                 kept += 1;
             }
+            (Read::Undecodable(why), Some(Left::Undefined(expected))) => {
+                ensure!(why.contains(expected), "{form}: {why}");
+                kept += 1;
+            }
             (Read::Carried(_), Some(left)) => anyhow::bail!("{form} is carried, not {left:?}"),
             (Read::Unmapped(why), _) => anyhow::bail!("{form}: {why:?}"),
             (Read::Undecodable(why), _) => anyhow::bail!("{form}: {why}"),
         }
     }
-    assert_eq!((carried, kept), (597, 85));
+    assert_eq!((carried, kept), (570, 112));
     Ok(())
 }
 

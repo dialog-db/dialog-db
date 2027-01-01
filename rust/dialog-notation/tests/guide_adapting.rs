@@ -122,9 +122,9 @@ const GOT: &str = r#"
 const UNLESS: &str = "(unless (?item :grocery/got true))";
 
 /// The names of the two food rules and of the rule that makes a need.
-const FOOD_NAME_IS: &str = "rule:D8QfmJSVCF8Jquw3rHzWCFS6WQPJLM8yyHQSHe1FBeSe";
-const FOOD_SHOP_IS: &str = "rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J";
-const NEED_IS: &str = "rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE";
+const FOOD_NAME_IS: &str = "deduce:1:7U3mRX3PAhhhxHHcT4g5QGiQgGW5CCAs27U9shic7BNv";
+const FOOD_SHOP_IS: &str = "deduce:1:82YqQiEFAfvT6v8vEwY1HNYsuTyuGVfGWU6nXYhYGptG";
+const NEED_IS: &str = "deduce:1:C4SVRGNbCDE4wDjndBQuqLPeW7VyAQSkejbaVxQmH25N";
 
 const LINES: &str = "(select (?item :grocery/item ?line))";
 const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#;

@@ -104,7 +104,7 @@
 //! origin (`apart`).
 //!
 //! A member who means both says so once for the two rules,
-//! `(assert (rule:A :syntax-approved-with* rule:B))`, and no form warns of
+//! `(assert (deduce:A :syntax-approved-with* deduce:B))`, and no form warns of
 //! that pair again ([`Approvals`]). Approved or not, both rules take part.
 //!
 //! A rule leaves a shape to another by reading the form under `unless`,

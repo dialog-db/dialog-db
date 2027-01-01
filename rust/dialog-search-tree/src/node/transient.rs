@@ -1541,7 +1541,33 @@ where
     /// hash the stored key has.
     pub fn upsert(&mut self, entry: impl Into<SegmentEntry<Key, Value>>) {
         let entry = entry.into();
-        match self.entries.binary_search_by(|e| e.key.cmp(&entry.key)) {
+        let place = self.place(&entry.key);
+        self.put(place, entry);
+    }
+
+    /// Where the entry for `key` is, or else where it would go.
+    pub fn place(&self, key: &Key) -> Result<usize, usize> {
+        self.entries.binary_search_by(|e| e.key.cmp(key))
+    }
+
+    /// Whether one more entry makes the segment grow.
+    pub fn is_full(&self) -> bool {
+        self.entries.len() == self.entries.capacity()
+    }
+
+    /// Grows the segment for one more entry, and for up to `following` more
+    /// that may land here in the same batch. It grows once, by as many as can
+    /// still come and never by more than it holds, rather than to twice its
+    /// size for the last entry of a batch.
+    /// An entry nothing follows leaves the growing to [`put`](Self::put).
+    pub fn make_room(&mut self, following: usize) {
+        let most = self.entries.len().max(4);
+        self.entries.reserve_exact((following + 1).min(most));
+    }
+
+    /// [`upsert`](Self::upsert) at the [`place`](Self::place) of its key.
+    pub fn put(&mut self, place: Result<usize, usize>, entry: SegmentEntry<Key, Value>) {
+        match place {
             Ok(at) => {
                 if let Some(weight) = self.weight.as_mut() {
                     *weight = *weight + entry.raw_weight() - self.entries[at].raw_weight();

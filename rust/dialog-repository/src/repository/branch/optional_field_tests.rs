@@ -222,7 +222,7 @@ async fn stored_body<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<u8>> {
+) -> Result<Value> {
     let branch = repo.branch("main").load().perform(session).await?;
     let selector: Selector<Constrained> = Selector::new().of(rule.clone()).the(source_attr());
     let sources: Vec<Fact> = branch
@@ -236,10 +236,7 @@ async fn stored_body<S: PeerSpace>(
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body is stored for {rule}, found {}", sources.len());
     };
-    let Value::Bytes(bytes) = &source.is else {
-        anyhow::bail!("the body is bytes");
-    };
-    Ok(bytes.clone())
+    Ok(source.is.clone())
 }
 
 /// The names `account.view/name` holds on `main`, loaded afresh.
@@ -294,11 +291,9 @@ async fn installed_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let body = stored_body(&repo, session, &identity).await?;
-    assert_eq!(body, rule.encode(), "the body is the rule's encoding");
+    assert_eq!(body, rule.stored(), "the body is the rule's definition");
     assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        DeductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     assert_eq!(
@@ -336,17 +331,17 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         (
             "optional_bound_once",
             bound_once()?.this(),
-            bound_once()?.encode(),
+            bound_once()?.stored(),
         ),
         (
             "optional_bound_again",
             bound_again()?.this(),
-            bound_again()?.encode(),
+            bound_again()?.stored(),
         ),
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            bound_once_induced()?.encode(),
+            bound_once_induced()?.stored(),
         ),
     ];
     for (name, identity, encoding) in expected {
@@ -524,12 +519,8 @@ async fn since_893_scenario<S: PeerSpace>(
         );
         let reinstalled = stored_body(&repo, session, &read).await?;
         let stored_as = match name {
-            "optional_bound_once" => DeductiveRule::decode(&reinstalled)
-                .map_err(anyhow::Error::msg)?
-                .stored_as(&read),
-            _ => InductiveRule::decode(&reinstalled)
-                .map_err(anyhow::Error::msg)?
-                .stored_as(&read),
+            "optional_bound_once" => DeductiveRule::restore(&reinstalled)?.stored_as(&read),
+            _ => InductiveRule::restore(&reinstalled)?.stored_as(&read),
         };
         assert!(stored_as, "{name}: its body reads back under its identity");
     }
@@ -574,12 +565,12 @@ async fn release_blank_scenario<S: PeerSpace>(
         (
             "optional_left_blank",
             left_out()?.this(),
-            left_out()?.encode(),
+            left_out()?.stored(),
         ),
         (
             "optional_left_blank_induced",
             left_out_induced()?.this(),
-            left_out_induced()?.encode(),
+            left_out_induced()?.stored(),
         ),
     ];
     for (name, identity, encoding) in expected {
@@ -654,17 +645,17 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once",
             bound_once()?.this(),
-            "rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR",
+            "deduce:1:7U7VL8GnjLTXPJgUwRtAEcuFT7Dej5hBS6iPADMJ3qyH",
         ),
         (
             "optional_bound_again",
             bound_again()?.this(),
-            "rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA",
+            "deduce:1:8paPZJsJh2ShRbn6r3yAXgx4zuyntsQkNBZFqTMMbVfp",
         ),
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            "rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc",
+            "induce:1:Eeg9T6gHz7gg5zVQiHbxbyxjrs6dHA5WeGwZbeWLcEWg",
         ),
     ];
     assert_eq!(
@@ -677,8 +668,14 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         left_out_induced()?.this(),
         "induced: a variable used once on an optional field is the field left out"
     );
-    for (name, identity, pinned) in identities {
-        assert_eq!(identity.to_string(), pinned, "{name}: its identity here");
+    let here = identities
+        .each_ref()
+        .map(|(_, identity, _)| identity.to_string());
+    assert_eq!(
+        here.each_ref().map(String::as_str),
+        identities.each_ref().map(|(_, _, pinned)| *pinned)
+    );
+    for (name, identity, _) in identities {
         assert_ne!(
             identity,
             stored_by(Build::Release, name),
@@ -752,7 +749,7 @@ fn interim_blank_body(format: u64) -> Result<Vec<u8>> {
 /// A body in format 4 or 5 that binds a name its concept does not have,
 /// as unreleased builds between 0.5.0 and #932 wrote for a premise that
 /// left an optional field blank, is read strictly and is no rule here:
-/// it is judged undecodable, the binding named, derives nothing, and
+/// it is judged older, as any body of those formats, derives nothing, and
 /// `migrate` reports it undecodable and leaves it. Its rule has to
 /// be installed again. Only the earlier formats, which 0.5.0 wrote, are
 /// read with such a binding taken as absent.
@@ -765,21 +762,18 @@ async fn interim_blank_scenario<S: PeerSpace>(
         let repo = test_repo(session, peer).await;
         let branch = repo.branch("main").open().perform(session).await?;
         seed(&branch, session).await?;
-        let body = interim_blank_body(format)?;
+        let body = Value::Bytes(interim_blank_body(format)?);
         let entity = Entity::new()?;
         let judged = judge(&entity, &body);
         assert!(
-            matches!(
-                &judged,
-                Err(RuleError::Undecodable { reason }) if reason.contains("unknown field `retired-at`")
-            ),
-            "format {format}: judged undecodable, the binding named: {judged:?}"
+            matches!(&judged, Err(RuleError::Older { format: said }) if *said == format),
+            "format {format}: judged older, for the upgrade to read: {judged:?}"
         );
         let mut changes = Changes::new();
         AttributeStatement {
             the: Relation::from(source_attr()),
             of: entity.clone(),
-            is: Value::Bytes(body),
+            is: body,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);

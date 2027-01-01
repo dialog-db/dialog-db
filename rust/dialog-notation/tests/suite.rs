@@ -32,6 +32,8 @@ mod answers;
 mod answers_kept;
 #[path = "any_as_stored.rs"]
 mod any_as_stored;
+#[path = "any_number_heads.rs"]
+mod any_number_heads;
 #[path = "apply.rs"]
 mod apply;
 #[path = "asked_of_a_cycle.rs"]
@@ -92,10 +94,14 @@ mod core_form;
 mod core_writes;
 #[path = "counts_in_layers.rs"]
 mod counts_in_layers;
+#[path = "counts_up.rs"]
+mod counts_up;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_read_otherwise.rs"]
+mod cycle_read_otherwise;
 #[path = "cycle_trips.rs"]
 mod cycle_trips;
 #[path = "declared_names.rs"]
@@ -246,6 +252,7 @@ mod inherited;
 mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+mod kept_as_written;
 #[path = "kept_rule.rs"]
 mod kept_rule;
 #[path = "key_range_trips.rs"]
@@ -310,6 +317,8 @@ mod levels;
 mod lines;
 #[path = "list_values.rs"]
 mod list_values;
+#[path = "listed_cases.rs"]
+mod listed_cases;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -554,6 +563,8 @@ mod star;
 mod star_at_use;
 #[path = "store.rs"]
 mod store;
+#[path = "stored_constants.rs"]
+mod stored_constants;
 #[path = "stored_pick.rs"]
 mod stored_pick;
 #[path = "stored_shapes.rs"]

@@ -6,101 +6,10 @@ use std::mem::take;
 
 mod names;
 mod numbers;
+mod pinned;
 
-/// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
-/// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
-/// abbreviate, `:name` is an entity and any other word a symbol.
-pub(super) fn value(text: &str) -> Value {
-    let mut rest = text;
-    let value = parse(&mut rest);
-    assert!(rest.trim().is_empty(), "{rest:?} is left of {text:?}");
-    value
-}
-
-fn symbol(name: &str) -> Value {
-    word::symbol(name).expect("a symbol")
-}
-
-fn list(items: Vec<Value>) -> Value {
-    Value::Composite(Composite::list(items).expect("a list"))
-}
-
-fn until(rest: &mut &str, close: char) -> Vec<Value> {
-    let mut items = Vec::new();
-    loop {
-        *rest = rest.trim_start();
-        if let Some(after) = rest.strip_prefix(close) {
-            *rest = after;
-            return items;
-        }
-        items.push(parse(rest));
-    }
-}
-
-fn parse(rest: &mut &str) -> Value {
-    *rest = rest.trim_start();
-    for (mark, word) in [("'", "quote"), ("`", "quasiquote"), ("~", "unquote")] {
-        if let Some(after) = rest.strip_prefix(mark) {
-            *rest = after;
-            return list(vec![symbol(word), parse(rest)]);
-        }
-    }
-    if let Some(after) = rest.strip_prefix("#{") {
-        *rest = after;
-        return Value::Composite(Composite::set(until(rest, '}')).expect("a set"));
-    }
-    if let Some(after) = rest.strip_prefix('(') {
-        *rest = after;
-        return list(until(rest, ')'));
-    }
-    if let Some(after) = rest.strip_prefix('[') {
-        *rest = after;
-        return Value::Composite(Composite::tuple(until(rest, ']')).expect("a tuple"));
-    }
-    if let Some(after) = rest.strip_prefix('{') {
-        *rest = after;
-        let items = until(rest, '}');
-        let entries = items.chunks(2).map(|entry| {
-            let key = match &entry[0] {
-                Value::Entity(name) => Value::String(name.as_str().trim_end_matches(':').into()),
-                key => key.clone(),
-            };
-            (key, entry[1].clone())
-        });
-        return Value::Composite(Composite::map(entries.collect::<Vec<_>>()).expect("a map"));
-    }
-    if let Some(after) = rest.strip_prefix('"') {
-        let (text, after) = after.split_once('"').expect("a closed text");
-        *rest = after;
-        return Value::String(text.into());
-    }
-    let end = rest
-        .find(|c: char| c.is_whitespace() || "(){}[]".contains(c))
-        .unwrap_or(rest.len());
-    let (word, after) = rest.split_at(end);
-    *rest = after;
-    if let Some(name) = word.strip_prefix(':') {
-        return word::keyword(name).expect("a keyword");
-    }
-    if let Ok(natural) = word.parse::<u128>() {
-        return Value::UnsignedInt(natural);
-    }
-    if word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
-        if let Ok(integer) = word.parse::<i128>() {
-            return Value::SignedInt(integer);
-        }
-        if let Ok(float) = word.parse::<f64>() {
-            return Value::Float(float);
-        }
-    }
-    match word {
-        "true" => Value::Boolean(true),
-        "false" => Value::Boolean(false),
-        _ if word.contains(':') => Value::Entity(word.parse().expect("an entity")),
-        _ if word.contains('/') => Value::Symbol(word.parse().expect("a symbol")),
-        _ => symbol(word),
-    }
-}
+pub(super) use super::text::value;
+use super::text::{list, symbol};
 
 /// A rule that reads `is`.
 fn reading(is: &str) -> Value {
@@ -171,6 +80,7 @@ fn it_reads_the_effect_of_the_guide() {
             TypeWord::new(ValueType::Boolean).map(Kind::Type)
         )),
         deduced: None,
+        among: Vec::new(),
     }))));
     assert!(rule.when.contains(&Member::Holds(Premise::Formula(Formula {
         input: Shape::Term(variable("1", None)),
@@ -185,6 +95,7 @@ fn it_reads_the_effect_of_the_guide() {
             the: done(),
             of: variable("0", None),
             is: Written::Each(Shape::Term(variable("2", None))),
+            among: Vec::new(),
         }]
     );
     assert_eq!(
@@ -408,7 +319,7 @@ fn it_says_where_the_type_of_a_part_goes() {
             let Some(Member::Holds(held)) = rule.when.pop() else {
                 panic!("a premise");
             };
-            rule.when.push(Member::Unless(held));
+            rule.when.push(Member::Unless(vec![held]));
             let refused = Definition::Deduce(rule).write();
             assert_eq!(refused, Err(WriteError::AbsentQuotedType(found.into())));
         }
@@ -419,25 +330,16 @@ fn it_says_where_the_type_of_a_part_goes() {
 /// as that, and not as malformed.
 #[dialog_common::test]
 fn it_says_that_a_part_cannot_be_said() {
-    for (is, has) in [
-        ("[?1 ... ?2 ?3]", "items after the rest"),
-        ("[?1 ... _ 3]", "items after the rest"),
-        ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
-        ("[?1 ... {}]", "a pattern after `...`"),
-        ("[?1 ... 2]", "a pattern after `...`"),
-        ("#{... ?1}", "a pattern of a set"),
-    ] {
-        let refused = Definition::read(&reading(is));
-        assert!(
-            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
-            "{is}: {refused:?}"
-        );
-    }
+    let refused = Definition::read(&reading("#{... ?1}"));
+    assert!(
+        matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == "a pattern of a set"),
+        "{refused:?}"
+    );
     // What no release is to write is malformed there too.
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
         ("`#{:a ... (f ?1)}", Part::Term),
-        ("[?1 ... ... ?2]", Part::Term),
+        ("[?1 ... ... ?2]", Part::Rest),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
         ("[? ... ?1 ?2]", Part::Term),
@@ -453,7 +355,7 @@ fn it_says_that_a_part_cannot_be_said() {
     // What no release is to write is malformed there too.
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
-        ("[?1 ... ... ?2]", Part::Term),
+        ("[?1 ... ... ?2]", Part::Rest),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
         ("[? ... ?1 ?2]", Part::Term),
@@ -575,7 +477,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),
-        ("[... ... ?1]", Part::Term),
+        ("[... ... ?1]", Part::Rest),
         ("[1 ...]", Part::Rest),
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
@@ -1067,16 +969,13 @@ fn it_holds_a_type_that_has_a_word() {
         (ValueType::Decimal, "decimal"),
         (ValueType::DecimalPlaces(2), "decimal2"),
         (ValueType::DecimalPlaces(271_291), "decimal271291"),
+        (ValueType::Number, "number"),
+        (ValueType::Record, "record"),
     ] {
         let held = TypeWord::new(kind).expect("a word");
         assert_eq!((held.to_string().as_str(), held.value_type()), (word, kind));
     }
-    for kind in [
-        ValueType::DecimalPlaces(271_292),
-        ValueType::Record,
-        ValueType::Number,
-        ValueType::List,
-    ] {
+    for kind in [ValueType::DecimalPlaces(271_292), ValueType::List] {
         assert_eq!(TypeWord::new(kind), None, "{kind}");
     }
 }
@@ -1156,6 +1055,87 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     canonical
 }
 
+/// A deduction's write keeps the type it says, also where a fact gives its
+/// variable the same one: that is the type the rule concludes, which reads find
+/// it by and which two rules of one cycle must agree on.
+#[dialog_common::test]
+fn it_keeps_the_type_a_conclusion_says() {
+    let canonical = |read: &str, written: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is {read}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let typed = "(natural8 ?1)";
+    let rules = [
+        canonical(typed, typed),
+        canonical(typed, "?1"),
+        canonical("?1", typed),
+        canonical("?1", "?1"),
+        canonical("(natural ?1)", typed),
+        canonical("(natural ?1)", "?1"),
+    ];
+    for (at, one) in rules.iter().enumerate() {
+        for other in &rules[..at] {
+            assert_ne!(one, other);
+        }
+    }
+}
+
+/// An effect's write keeps the type it says too: a command is found by it, and a
+/// retraction of an `integer` finds a stored `4.3` through it.
+#[dialog_common::test]
+fn it_keeps_the_type_an_effect_writes() {
+    let canonical = |kind: &str, writes: &str, written: &str| {
+        let rule = value(&format!(
+            "(induce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is ({kind} ?1)}})}} \
+             :{writes} #{{(memory: dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    for writes in ["assert", "retract"] {
+        for kind in ["integer", "float", "text"] {
+            assert_ne!(
+                canonical(kind, writes, &format!("({kind} ?1)")),
+                canonical(kind, writes, "?1"),
+                "{writes} {kind}"
+            );
+        }
+    }
+}
+
+/// A `distinct` writes one set whichever way the write says to pick, so it is one
+/// definition, and says `claim-one`, as a relation with no star does. A value
+/// picked by itself is one definition too.
+#[dialog_common::test]
+fn it_says_a_fold_in_one_way() {
+    let canonical = |pick: &str, fold: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-many {{:the :a/b :of ?0 :is ?1}})}} \
+             :assert #{{(_ dialog/{pick} {{:the :c/d :of ?0 :is ({fold} ?1)}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let both = |fold: &str| (canonical("claim-one", fold), canonical("claim-many", fold));
+    let (one, many) = both("distinct");
+    assert_eq!(one, many);
+    let said = Definition::read(&one).expect("a definition");
+    let Definition::Deduce(said) = &said else {
+        panic!("a deduction");
+    };
+    assert_eq!(said.assert[0].pick, Pick::One);
+    let (one, many) = both("count");
+    assert_ne!(one, many);
+    for pick in ["max", "min"] {
+        let itself = canonical("claim-one", &format!("{pick} ?1 by"));
+        assert_eq!(itself, canonical("claim-one", pick));
+    }
+}
+
 /// A cell of the tree's own nodes that is asked for and named nowhere else says
 /// nothing, as one that is not asked for. So such a premise is one definition
 /// however it is said, and is said once.
@@ -1172,6 +1152,14 @@ fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
         "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
     ] {
         assert_eq!(asked(same), one, "{same}");
+    }
+    // One that parts a key is a formula to the engine, and says no more either.
+    let parted = asked("({0} dialog/key-part {:text {1}})");
+    for same in [
+        "({0} dialog/key-part {:text {1} :at _})",
+        "({0} dialog/key-part {:kind {2} :text {1} :at {3}})",
+    ] {
+        assert_eq!(asked(same), parted, "{same}");
     }
     let kinds = "({0} dialog/tree-node {:kind {1}})";
     assert_eq!(
@@ -1267,7 +1255,6 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         ),
         // Layers of a checked target: one, two, and which reads share them.
         (on(&["{2}", "{2}"]), 3),
-        (on(&["{2}", "{3}"]), 4),
         (on(&["{2}", "{3}", "{2}", "{2}"]), 4),
         (on(&["{2}", "{3}", "{2}", "{3}"]), 4),
         (on(&["session:one", "session:two", "{2}"]), 3),
@@ -1304,6 +1291,12 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         assert!(!seen.contains(&canonical), "{premises}");
         seen.push(canonical);
     }
+    // One read twice, each in a layer nothing else names, is that read.
+    let [once, twice] = [&["{2}"][..], &["{2}", "{3}"]].map(on);
+    assert_eq!(
+        canonical_of(&once, &names(3, 0)),
+        canonical_of(&twice, &names(4, 0))
+    );
 }
 
 /// A composite with no variable in it is one constant however it is written.
@@ -1438,6 +1431,11 @@ fn it_says_each_part_in_one_way() {
     let with = |more: &str| canonical_of(&format!("{base} {more}"), &names(6, 0));
     for (one, other) in [
         ("({1} dialog/= 1)", "(1 dialog/= {1})"),
+        // The one input of a formula, bare or by the name of its cell.
+        (
+            "({1} dialog/text-from {3})",
+            "({:value {1}} dialog/text-from {3})",
+        ),
         ("({1} dialog/< 1)", "(1 dialog/> {1})"),
         ("({1} dialog/>= 1)", "(1 dialog/<= {1})"),
         ("({1} dialog/< {2})", "({2} dialog/> {1})"),
@@ -2183,6 +2181,192 @@ fn it_takes_a_write_given_twice_for_one() {
         rule.when.push(rule.when[0].clone());
     }
     assert_eq!(definition.canonical(), Ok(once));
+}
+
+/// A layer in which is read only what is read in another as well says nothing
+/// more: a rule with both is the rule with one, however many facts are read in
+/// each.
+#[dialog_common::test]
+fn it_says_once_what_it_reads_in_two_layers() {
+    let read = |layer: &str, the: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of ?0 :is {is}}}) ")
+    };
+    let two = |layer: &str| read(layer, ":a/b", "7") + &read(layer, ":a/c", "?1");
+    for (one, both) in [
+        (
+            read("?2", ":a/b", "7"),
+            read("?2", ":a/b", "7") + &read("?3", ":a/b", "7"),
+        ),
+        (two("?2"), two("?2") + &two("?3") + &two("?4")),
+    ] {
+        let [one, both] = [one, both].map(|said| {
+            let said = said + "(_ dialog/claim-one {:the :a/d :of ?1 :is 8}) ";
+            let read = Definition::read(&holding(&said)).expect("a definition");
+            read.canonical().expect("a canonical value")
+        });
+        assert_eq!(one, both);
+        Definition::read_canonical(&one).expect("its own canonical value");
+    }
+}
+
+/// Two layers stay two where more is read in one, where one is named beside the
+/// facts, and where a write names one of them. So do two variables that name
+/// something else, whatever is said of them.
+#[dialog_common::test]
+fn it_keeps_two_variables_that_say_more() {
+    let read = |layer: &str, the: &str, is: &str| {
+        format!("({layer} dialog/claim-one {{:the {the} :of ?0 :is {is}}}) ")
+    };
+    let two = |layer: &str| read(layer, ":a/b", "7") + &read(layer, ":a/c", "8");
+    let named = |name: &str| {
+        read("_", ":a/b", name) + &format!("(_ dialog/claim-one {{:the :a/c :of {name} :is 7}}) ")
+    };
+    for said in [
+        two("?1") + &two("?2") + &read("?2", ":a/d", "9"),
+        two("?1") + &two("?2") + &read("_", ":a/d", "?2"),
+        two("?1") + &two("?0"),
+        named("?1") + &named("?2"),
+    ] {
+        let count = said.matches("dialog/claim-one").count();
+        let read = Definition::read(&holding(&said)).expect("a definition");
+        let settled = super::settle::settled(&read).expect("a definition");
+        let Definition::Deduce(rule) = settled else {
+            panic!("a deduction")
+        };
+        assert_eq!(rule.when.len(), count, "{said}");
+    }
+}
+
+/// A definition made in memory may hold a member of a set twice, or say a part
+/// twice with its sets in another order. It is one with that which says each
+/// once, in a premise and in a write.
+#[dialog_common::test]
+fn it_takes_a_member_of_a_set_given_twice_for_one() {
+    const SET: &str = "`#{[?1 ?2] [?2 ?3] [?3 ?1] [?2 7]}";
+    fn set(is: &mut Shape) -> &mut Vec<Shape> {
+        match is {
+            Shape::Set(members) => members,
+            other => panic!("{other:?} is no set"),
+        }
+    }
+    fn read(rule: &mut Deduce, at: usize) -> &mut Vec<Shape> {
+        match &mut rule.when[at] {
+            Member::Holds(Premise::Fact(fact)) => set(&mut fact.is),
+            other => panic!("{other:?} is no fact"),
+        }
+    }
+    fn written(rule: &mut Deduce, at: usize) -> &mut Vec<Shape> {
+        match &mut rule.assert[at].is {
+            Written::Each(is) => set(is),
+            other => panic!("{other:?} is no value"),
+        }
+    }
+    fn again(members: &mut Vec<Shape>) {
+        members.push(members[0].clone());
+    }
+    type Change = fn(&mut Deduce);
+    let changes: [(&str, Change); 8] = [
+        ("a member read twice", |rule| again(read(rule, 0))),
+        ("the members read in another order", |rule| {
+            read(rule, 0).reverse()
+        }),
+        ("a premise twice, in another order", |rule| {
+            rule.when.push(rule.when[0].clone());
+            read(rule, 1).reverse();
+        }),
+        ("a premise twice, one with a member twice", |rule| {
+            rule.when.push(rule.when[0].clone());
+            again(read(rule, 1));
+        }),
+        ("a member written twice", |rule| again(written(rule, 0))),
+        ("the members written in another order", |rule| {
+            written(rule, 0).reverse()
+        }),
+        ("a write twice, in another order", |rule| {
+            rule.assert.push(rule.assert[0].clone());
+            written(rule, 1).reverse();
+        }),
+        ("a write twice, one with a member twice", |rule| {
+            rule.assert.push(rule.assert[0].clone());
+            again(written(rule, 1));
+        }),
+    ];
+    let said = value(&format!(
+        "(deduce {{:when #{{(_ dialog/claim-one {{:the :a/b :of ?0 :is {SET}}})}} \
+         :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {SET}}})}}}})"
+    ));
+    let definition = Definition::read(&said).expect("a definition");
+    let once = definition.canonical().expect("a canonical value");
+    for (what, change) in changes {
+        let mut other = definition.clone();
+        let Definition::Deduce(rule) = &mut other else {
+            panic!("no deduction");
+        };
+        change(rule);
+        assert_eq!(other.canonical(), Ok(once.clone()), "{what}");
+    }
+}
+
+/// An `unless` over one fact of two relations leaves out what holds both, and
+/// two of one relation each leave out what holds either: two rules.
+#[dialog_common::test]
+fn it_tells_one_absent_pair_from_two_absent_facts() {
+    let fact = |the: &str, is: &str| format!("(_ dialog/claim-one {{:the {the} :of ?0 :is {is}}})");
+    let (a, c) = (fact(":m/a", "5"), fact(":m/c", "3"));
+    let two = holding(&format!("(unless {a}) (unless {c})"));
+    let two = Definition::read(&two).expect("a definition");
+    two.canonical().expect("a canonical value");
+    let one = |held: &str| Definition::read(&holding(&format!("(unless #{{{held}}})")));
+    let both = one(&format!("{a} {c}")).expect("a definition");
+    let name = both.canonical().expect("a canonical value");
+    assert_ne!(Ok(&name), two.canonical().as_ref());
+    assert_eq!(
+        Definition::read(&name).expect("reads").canonical(),
+        Ok(name)
+    );
+    // Facts alone, and two: one is said without the set.
+    for held in [
+        "",
+        &a,
+        &format!("{a} (?0 dialog/= 5)"),
+        &format!("{a} (natural ?0)"),
+    ] {
+        assert!(
+            matches!(one(held), Err(ReadError::Expected { .. })),
+            "{held}"
+        );
+    }
+}
+
+/// Which variables one `unless` says, and in which order its facts are said, is
+/// nothing of the rule: one name. Facts that say the same are one, and of one
+/// alone the set is left out.
+#[dialog_common::test]
+fn it_says_the_facts_of_one_unless_in_one_way() {
+    let fact = |the: &str, of: &str, is: &str| {
+        format!("(_ dialog/claim-one {{:the {the} :of {of} :is {is}}})")
+    };
+    let name = |held: &str| {
+        let said = holding(&format!(
+            "(_ dialog/claim-one {{:the :x/y :of ?0 :is ?1}}) {held}"
+        ));
+        let said = Definition::read(&said).expect("a definition");
+        said.canonical().expect("a canonical value")
+    };
+    let set = |facts: &[String]| format!("(unless #{{{}}})", facts.join(" "));
+    let of = |of: &str| [fact(":m/a", of, "?1"), fact(":m/c", of, "_")];
+    let same = name(&set(&of("?5")));
+    let twice = format!("{} {}", set(&of("?5")), set(&of("?5")));
+    assert_eq!(name(&twice), same);
+    assert_eq!(name(&set(&of("?9"))), same);
+    let [a, c] = of("?5");
+    assert_eq!(name(&set(&[c.clone(), a.clone()])), same);
+    let more = fact(":m/c", "?5", "?7");
+    assert_eq!(name(&set(&[more, c, a])), same);
+    assert_ne!(name(&set(&of("?0"))), same);
+    let one = set(&[fact(":m/a", "?5", "?7"), fact(":m/a", "?5", "?8")]);
+    let one = name(&one);
+    assert_eq!(one, name(&format!("(unless {})", fact(":m/a", "_", "_"))));
 }
 
 /// The items of `{0}`, named from `from`, each of three tags that differ. With

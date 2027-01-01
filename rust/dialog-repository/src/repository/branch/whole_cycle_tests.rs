@@ -528,7 +528,7 @@ async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         assert!(
             matches!(
                 &committed,
-                Err(CommitError::InvalidRule { rule: named, reason: RuleError::Closes { .. } })
+                Err(CommitError::InvalidRule { rule: named, reason: RuleError::Unkept { .. } })
                     if *named == rule.this()
             ),
             "{pick}: {committed:?}"

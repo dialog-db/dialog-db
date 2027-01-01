@@ -84,12 +84,12 @@ macro_rules! saved_again {
                         (rule.entity().clone(), taking.retract(*rule), saved)
                     }
                     Some(Step::Deduce(rule)) => {
-                        let saved = saving.assert((*rule).clone());
-                        (rule.this(), taking.retract(*rule), saved)
+                        let saved = saving.assert(rule.rule.clone());
+                        (rule.this(), taking.retract(rule.rule), saved)
                     }
                     Some(Step::Induce(rule)) => {
-                        let saved = saving.assert((*rule).clone());
-                        (rule.this(), taking.retract(*rule), saved)
+                        let saved = saving.assert(rule.rule.clone());
+                        (rule.this(), taking.retract(rule.rule), saved)
                     }
                     step => bail!("{text}: {step:?}, {:?}", checked.diagnostics()),
                 };

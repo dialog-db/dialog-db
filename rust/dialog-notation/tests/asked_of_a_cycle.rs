@@ -173,7 +173,7 @@ async fn it_refuses_the_rule_closing_a_cycle_a_stored_member_asks() -> Result<()
             if first.is_empty() {
                 continue;
             }
-            let at = said.find("(uninstall rule:").expect("it says how");
+            let at = said.find("(uninstall deduce:").expect("it says how");
             let form = &said[at..=at + said[at..].find(')').expect("it is closed")];
             notebook.submit(form).await?;
             notebook.submit(last).await?;

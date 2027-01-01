@@ -683,7 +683,7 @@ async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<S
         .filter_map(|row| {
             row.split_whitespace()
                 .map(|word| word.trim_start_matches('('))
-                .find(|word| word.starts_with("rule:"))
+                .find(|word| word.starts_with("deduce:"))
                 .map(str::to_string)
         })
         .collect();
