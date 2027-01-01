@@ -1360,9 +1360,8 @@ its plain name, and its fields stand in the record.
 
 What this changes for you:
 
-- Five more messages show a form as it is written today: a `*` in `:the`, a handler
-  that binds no command, an `uninstall` of no entity, a fold taken out by itself,
-  and a field of a rule in data with no type.
+- Four more messages show a form as it is written today: a `*` in `:the`, a handler
+  that binds no command, an `uninstall` of no entity, and a fold taken out by itself.
 - What is accepted, and the error's variant, are as before.
 
 Why: a refusal shows what to write, so what it shows has to be accepted.
