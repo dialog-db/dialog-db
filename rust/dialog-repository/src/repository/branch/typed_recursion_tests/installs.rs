@@ -288,9 +288,9 @@ async fn shared_scenario<S: PeerSpace>(
 
 /// A cycle of integers that a peer's text rule typed twice, and is set
 /// aside for. A commit of one more rule that reads would leave out beside
-/// it, whichever identity it has and whether it types the cycle or closes
-/// it, is refused and named, alone or beside a sound rule, and writes
-/// nothing.
+/// it, whichever identity it has, is refused and named, alone or beside a
+/// sound rule, and writes nothing. One that only reads the relation as text
+/// is accepted.
 async fn refused_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -313,14 +313,18 @@ async fn refused_scenario<S: PeerSpace>(
     })?;
     let sound = copy(order, "x/v", Some("integer:"), "x/i", Some("integer:"))?;
     let head = branch.revision();
-    for (name, rule) in [("first", &first), ("last", &last), ("closing", &r2)] {
+    for (name, rule) in [("first", &first), ("last", &last)] {
         for rules in [vec![rule], vec![rule, &sound]] {
             let committed = install(&branch, operator, &rules).await;
             assert_eq!(refused_for(name, &committed), rule.this(), "{name}");
             assert_eq!(branch.revision(), head, "{name}: nothing is written");
         }
     }
-    keeps_the_integers(&branch, operator, &t, "after").await
+    keeps_the_integers(&branch, operator, &t, "after").await?;
+    // R2 closes a cycle too, and reads `x/v` as text. It concludes no `x/v`,
+    // so it is accepted, and no text is there for it: T stays left out.
+    install(&branch, operator, &[&r2]).await?;
+    keeps_the_integers(&branch, operator, &t, "with R2").await
 }
 
 /// Over the same cycle a commit of a rule that answers is accepted, and so
@@ -501,7 +505,7 @@ async fn waited_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let waiting = waiting_copy(order, "x/v", "x/s")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let branch = seeded(&repo, operator, "main").await?;
     install(&branch, operator, &[&waiting]).await?;
     install(&branch, operator, &[&i1, &i2, &r]).await?;

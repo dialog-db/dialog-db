@@ -1225,12 +1225,18 @@ fn shape(entries: &[(&str, Pattern)]) -> MapPattern {
     .expect("a pattern")
 }
 
-/// A concept of one field over `the`, declared `as`.
+/// What a field is declared `as` where it declares no type. No definition has
+/// a word for a kind of composite, so a rule is stored only with it unsaid.
+pub(super) const ANY: &str = "";
+
+/// A concept of one field over `the`, declared `as`, or of any type under
+/// [`ANY`].
 pub(super) fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
-    serde_json::from_value(serde_json::json!({
-        "with": { field: { "the": the, "as": declared, "cardinality": "many" } }
-    }))
-    .expect("a concept")
+    let mut attribute = serde_json::json!({ "the": the, "cardinality": "many" });
+    if declared != ANY {
+        attribute["as"] = declared.into();
+    }
+    serde_json::from_value(serde_json::json!({ "with": { field: attribute } })).expect("a concept")
 }
 
 /// A premise reading `the` of `?this` into `pattern`, under a field
@@ -1487,7 +1493,7 @@ async fn it_reads_a_pattern_with_nothing_to_bind_as_a_constant() -> anyhow::Resu
 
 /// The head of the rule below: a card, kept as a record.
 fn card() -> ConceptDescriptor {
-    concept("card", "note/card", "composite:map")
+    concept("card", "note/card", ANY)
 }
 
 /// `card(this, card) :- title(this, title), body(this, body),
@@ -1945,7 +1951,7 @@ fn add_one(of: Term<Any>) -> Premise {
 /// is: by inference, naming the variable.
 #[dialog_common::test]
 fn it_refuses_adding_a_number_to_a_text_bound_inside_a_map() {
-    let total = concept("total", "note/total", "number:");
+    let total = concept("total", "note/total", "natural:");
 
     let today = DeductiveRule::new(
         total.clone(),
@@ -1966,7 +1972,7 @@ fn it_refuses_adding_a_number_to_a_text_bound_inside_a_map() {
         vec![
             read(
                 "note/payload",
-                "composite:map",
+                ANY,
                 shape(&[("title", Pattern::Term(title))]).with_rest(Term::blank()),
             ),
             add_one(Term::var("title")),
@@ -1986,7 +1992,7 @@ fn it_refuses_adding_a_number_to_a_text_bound_inside_a_map() {
         vec![
             read(
                 "note/payload",
-                "composite:map",
+                ANY,
                 shape(&[("count", Pattern::Term(count))]).with_rest(Term::blank()),
             ),
             add_one(Term::var("count")),
@@ -2023,7 +2029,7 @@ fn it_types_a_pattern_by_its_shape() {
         card(),
         vec![read(
             "note/payload",
-            "composite:map",
+            ANY,
             shape(&[("title", var("title"))]).with_rest(Term::var("card")),
         )],
     )
@@ -2035,7 +2041,7 @@ fn it_types_a_pattern_by_its_shape() {
         vec![
             read(
                 "note/payload",
-                "composite:map",
+                ANY,
                 shape(&[("title", var("title"))]).with_rest(Term::var("rest")),
             ),
             add_one(Term::var("rest")),
@@ -2317,7 +2323,7 @@ fn it_refuses_a_pattern_in_a_bare_body_and_in_an_earlier_inductive_body() {
 fn symbol_rule() -> DeductiveRule {
     let lat: CorpusRelation = "geo/lat".parse().expect("an attribute");
     DeductiveRule::new(
-        concept("at", "geo/at", "composite:map"),
+        concept("at", "geo/at", ANY),
         vec![
             reading(the!("geo/lat"), Term::var("this"), Term::var("lat"), None),
             Pattern::map([(Value::Symbol(lat), var("lat"))])
@@ -2551,13 +2557,14 @@ fn it_stores_a_composite_constant_inside_a_pattern() {
         );
         let rule = DeductiveRule::new(
             concept("heading", "note/heading", "text:"),
-            vec![read("note/payload", "composite:map", pattern)],
+            vec![read("note/payload", ANY, pattern)],
         )
         .expect("compiles");
         let stored = rule.encode();
         assert_eq!(body::format_of(&stored), Some(6), "{constant:?}");
+        let restored = DeductiveRule::restore(&rule.stored()).expect("it is restored");
+        assert!(restored.stored_as(&rule.this()));
         let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
-        assert!(decoded.stored_as(&rule.this()));
         assert_eq!(decoded.encode(), stored);
     }
 }
@@ -2570,10 +2577,10 @@ fn it_stores_a_composite_constant_inside_a_pattern() {
 fn it_stores_a_rule_that_negates_a_pattern() {
     let done = shape(&[("done", Pattern::from(Value::Boolean(true)))]).with_rest(Term::blank());
     let rule = DeductiveRule::new(
-        concept("open", "note/open", "composite:map"),
+        concept("open", "note/open", ANY),
         vec![
-            read("note/payload", "composite:map", var("open")),
-            !read("note/payload", "composite:map", done),
+            read("note/payload", ANY, var("open")),
+            !read("note/payload", ANY, done),
         ],
     )
     .expect("compiles");
@@ -2643,7 +2650,7 @@ fn it_reads_back_a_rule_that_holds_a_composite_constant() {
                 concept("heading", "note/heading", "text:"),
                 vec![
                     read("note/title", "text:", var("heading")),
-                    read("note/payload", "composite:map", held),
+                    read("note/payload", ANY, held),
                 ],
             )
             .expect("compiles");
@@ -2669,7 +2676,7 @@ fn it_reads_back_an_inductive_rule_that_holds_a_composite_constant() {
                 read("note/title", "text:", var("heading")),
                 read(
                     "note/payload",
-                    "composite:map",
+                    ANY,
                     Pattern::Term(Term::Constant(constant.clone())),
                 ),
             ],
@@ -2779,7 +2786,7 @@ fn rules_holding(constant: &Value, declared: &str) -> Vec<(u64, Rule)> {
         (
             6,
             Rule::from(
-                DeductiveRule::new(head(), vec![read("note/payload", "composite:map", inside)])
+                DeductiveRule::new(head(), vec![read("note/payload", ANY, inside)])
                     .expect("compiles"),
             ),
         ),
@@ -2804,10 +2811,11 @@ fn stored(rule: &Rule) -> (Vec<u8>, Entity, serde_json::Value) {
         ),
     };
     let read = match rule {
-        Rule::Deductive(_) => {
+        Rule::Deductive(held) => {
             let decoded = DeductiveRule::decode(&body).expect("the body reads back");
-            assert!(decoded.stored_as(&this), "under its name");
             assert_eq!(decoded.encode(), body);
+            let restored = DeductiveRule::restore(&held.stored()).expect("it is restored");
+            assert!(restored.stored_as(&this), "under its name");
             serde_json::to_value(decoded.canonical_descriptor()).expect("JSON")
         }
         Rule::Inductive(_) => {
@@ -2845,7 +2853,7 @@ fn it_keeps_a_bytes_constant_apart_from_a_composite_of_the_same_bytes() {
         if blob != canonical {
             continue;
         }
-        let as_composite = rules_holding(&composite, "composite:map");
+        let as_composite = rules_holding(&composite, ANY);
         for ((format, bytes_rule), (_, composite_rule)) in as_bytes.iter().zip(&as_composite) {
             let (bytes_body, bytes_this, _) = stored(bytes_rule);
             let (composite_body, composite_this, _) = stored(composite_rule);

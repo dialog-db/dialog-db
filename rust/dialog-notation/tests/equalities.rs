@@ -57,11 +57,11 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
         .iter()
         .filter_map(|step| match step {
             Step::Deduce(rule) => {
-                let read = DeductiveRule::decode(&rule.encode()).map(|read| read.this());
+                let read = DeductiveRule::restore(&rule.stored()).map(|read| read.this());
                 Some(stored(rule.this(), read.ok()))
             }
             Step::Induce(rule) => {
-                let read = InductiveRule::decode(&rule.encode()).map(|read| read.this());
+                let read = InductiveRule::restore(&rule.stored()).map(|read| read.this());
                 Some(stored(rule.this(), read.ok()))
             }
             _ => None,
@@ -123,9 +123,10 @@ fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
                     }
                 }
                 if found.len() != 1
-                    || found
-                        .keys()
-                        .any(|rule| !rule.starts_with("rule:") || rule.contains(' '))
+                    || found.keys().any(|rule| {
+                        let named = ["deduce:1:", "induce:1:"];
+                        !named.iter().any(|kind| rule.starts_with(kind)) || rule.contains(' ')
+                    })
                 {
                     wrong.push(format!(
                         "{form} {read} {polarity} {one} {other}: {found:#?}"

@@ -61,9 +61,9 @@ pub fn leaks(message: &str) -> Vec<String> {
         }
         at += 1;
     }
-    // An identity Dialog-DB gives a rule or a concept, `concept:8w8P…`,
+    // An identity Dialog-DB gives a rule or a concept, `deduce:1:8w8P…`,
     // and the record it prints of one, `{this: Entity,v: Any,}`.
-    for marker in ["concept:", "rule:"] {
+    for marker in ["concept:", "deduce:1:", "induce:1:"] {
         let mut rest = message;
         while let Some(at) = rest.find(marker) {
             let tail = &rest[at + marker.len()..];
@@ -72,8 +72,15 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
             // A rule and a concept are taken out by their identity, `(uninstall
-            // rule:…)`, and by nothing else, so a message may say that form.
-            let retracted = rest[..at].ends_with("(uninstall ");
+            // deduce:1:…)`, and by nothing else, so a message may say that form.
+            // So are two rules about syntax approved, `(assert (deduce:1:…
+            // :syntax-approved-with* deduce:1:…))`.
+            let before = &rest[..at];
+            let after = &tail[id.len()..];
+            let retracted = before.ends_with("(uninstall ")
+                || (marker != "concept:"
+                    && (before.ends_with(":syntax-approved-with* ")
+                        || after.starts_with(" :syntax-approved-with* ")));
             if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }
@@ -286,7 +293,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         let mut arriving = Changes::new();
         for step in checked.steps() {
             match step {
-                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                Step::Deduce(rule) => rule.rule.clone().assert(&mut arriving),
                 Step::Assert(facts) => facts.clone().assert(&mut arriving),
                 _ => anyhow::bail!("{text}: only facts and deductions arrive here"),
             }

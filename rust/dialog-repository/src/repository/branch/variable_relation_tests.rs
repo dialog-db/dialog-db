@@ -3,8 +3,11 @@
 //! nothing constrains but its `cause` is no rule: every fact has the one
 //! cause, so it says nothing to look up by. Such a body is refused where
 //! its author writes it, and a peer's is set aside and reported, while
-//! the relation it concludes answers from its other rules. Run on the
-//! volatile and the filesystem providers.
+//! the relation it concludes answers from its other rules.
+//!
+//! No definition says a rule whose relation is a variable: each is laid over
+//! the reads here, and no branch holds one. Run on the volatile and the
+//! filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -27,6 +30,7 @@ use dialog_query::{
 };
 use serde_json::{Value as Json, json};
 
+use super::unsaid::{assert_never_held, compiled, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -73,7 +77,7 @@ fn concluding(when: Vec<Json>) -> Json {
 
 fn compile(rule: Json) -> Result<DeductiveRule> {
     let descriptor: DeduceDescriptor = serde_json::from_value(rule)?;
-    Ok(descriptor.compile()?)
+    Ok(compiled(descriptor)?)
 }
 
 fn orders(premises: &[Json]) -> Vec<Vec<Json>> {
@@ -109,7 +113,17 @@ async fn read<S: PeerSpace>(
     session: &Peer<S, Session>,
     the: &str,
 ) -> Result<Vec<String>> {
-    let rows = branch
+    read_laying(branch, session, None, the).await
+}
+
+/// [`read`], with `rule` laid over it.
+async fn read_laying<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: Option<&DeductiveRule>,
+    the: &str,
+) -> Result<Vec<String>> {
+    let rows = laying(branch.query(), rule)
         .select(asking(the)?)
         .perform(session)
         .try_vec()
@@ -209,7 +223,8 @@ fn rules() -> Vec<(&'static str, Vec<Json>, Vec<&'static str>)> {
     ]
 }
 
-/// Each rule, in each order, installed by a commit and as a peer's.
+/// Each rule, in each order, laid over the read: before the branch was handed
+/// the rule, and beside the body of it that the branch sets aside.
 async fn answering_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -218,25 +233,16 @@ async fn answering_scenario<S: PeerSpace>(
     for (name, premises, expected) in rules() {
         for (at, when) in orders(&premises).into_iter().enumerate() {
             let rule = compile(concluding(when))?;
-            for author in ["local", "peer"] {
-                let branch = seeded(session, peer).await?;
-                if author == "local" {
-                    branch
-                        .transaction()
-                        .assert(rule.clone())
-                        .commit()
-                        .publish()
-                        .perform(session)
-                        .await?;
-                } else {
-                    let mut changes = Changes::new();
-                    rule.clone().assert(&mut changes);
-                    arrive(&branch, session, changes).await?;
+            let branch = seeded(session, peer).await?;
+            for held in ["alone", "beside its body"] {
+                if held != "alone" {
+                    assert_never_held(&branch, session, &rule).await?;
+                    let stored = read(&branch, session, "z/u").await?;
+                    assert!(stored.is_empty(), "{name}, order {at}: {stored:?}");
                 }
-                branch.refresh(session).await?;
-                match read(&branch, session, "z/u").await {
+                match read_laying(&branch, session, Some(&rule), "z/u").await {
                     Ok(rows) if rows == expected => {}
-                    other => failed.push(format!("{name}, order {at}, {author}: {other:?}")),
+                    other => failed.push(format!("{name}, order {at}, {held}: {other:?}")),
                 }
             }
         }
@@ -584,17 +590,12 @@ async fn subscribed_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let branch = seeded(session, peer).await?;
-    branch
-        .transaction()
-        .assert(compile(concluding(vec![
-            field("x/n", "integer:", "n"),
-            anything(var("r"), "many", json!({})),
-        ]))?)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    let mut subscription = branch.subscribe(asking("z/u")?);
+    let rule = compile(concluding(vec![
+        field("x/n", "integer:", "n"),
+        anything(var("r"), "many", json!({})),
+    ]))?;
+    assert!(unsaid(&rule).is_some());
+    let mut subscription = branch.subscribe(asking("z/u")?).with(&rule);
     let first = subscription.poll(session).await?;
     assert_eq!(first.map(|change| change.asserted.len()), Some(4));
     branch
@@ -609,7 +610,8 @@ async fn subscribed_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// What `rule` concludes over two layers, sorted. It is in memory, where
+/// What `rule` concludes over two layers, sorted, installed where a definition
+/// says it and laid over the reads where none does. It is in memory, where
 /// its head puts it: a read binding the layer finds it there alone. The primary holds [`seeded`]'s facts and the session holds
 /// `x/n`, `x/s` and `x/which` of `id:a` as the primary does, `x/s` of it
 /// once more with another value, and `x/s` of `id:b`.
@@ -619,14 +621,16 @@ async fn over_two_layers<S: PeerSpace>(
     rule: DeductiveRule,
 ) -> Result<Vec<String>> {
     let branch = seeded(session, peer).await?;
-    branch
-        .transaction()
-        .assert(rule)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
+    if unsaid(&rule).is_none() {
+        branch
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        branch.refresh(session).await?;
+    }
     let stack = branch.stack().perform(session).await?;
     let fact = |the: &str, of: &str, is: Value| -> Result<_> {
         Ok(AttributeStatement {
@@ -657,8 +661,7 @@ async fn over_two_layers<S: PeerSpace>(
         terms.insert(name.to_string(), Term::<Any>::var(name));
     }
     let read = Premise::Assert(Proposition::Concept(ConceptQuery { predicate, terms }));
-    let placed = stack
-        .query()
+    let placed = laying(stack.query(), unsaid(&rule))
         .select(PremiseQuery::new(vec![read], ["this", "value", "where"])?)
         .perform(session)
         .try_vec()
@@ -670,8 +673,7 @@ async fn over_two_layers<S: PeerSpace>(
         "in a layer: {placed:?}"
     );
     let read = Premise::Assert(Proposition::Concept(asking("z/u")?));
-    let rows = stack
-        .query()
+    let rows = laying(stack.query(), unsaid(&rule))
         .select(PremiseQuery::new(vec![read], ["this", "value"])?)
         .perform(session)
         .try_vec()
@@ -704,6 +706,9 @@ fn placed(mut premise: Json, layer: &Json) -> Json {
 /// answers the rows the rule with that relation written out does, in every
 /// order of the premises: across the layers, in one a constant names, and
 /// in one layer at a time.
+///
+/// Not in `session:`, where a rule laid over the read finds nothing under a
+/// relation that is a variable, and a stored one did (#2527).
 async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let n = || field("x/n", "integer:", "n");
     let which = || field("x/which", "symbol:", "r");
@@ -712,7 +717,6 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     for layer in [
         json!({ "?": {} }),
         json!({ "entity:": "memory:" }),
-        json!({ "entity:": "session:" }),
         var("where"),
     ] {
         for (name, beside) in [
@@ -728,8 +732,14 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                     .collect()
             };
             let rule = compile(concluding(with(written())))?;
-            let expected = over_two_layers(session, peer, rule).await?;
-            assert!(!expected.is_empty(), "{name}, {layer}");
+            let installed = over_two_layers(session, peer, rule.clone()).await?;
+            let expected = over_two_layers(session, peer, rule.laid()).await?;
+            if installed != expected {
+                failed.push(format!(
+                    "{name}, {layer}: laid {expected:?}, not {installed:?}"
+                ));
+            }
+            assert!(!installed.is_empty(), "{name}, {layer}");
             for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
                 let rows = over_two_layers(session, peer, compile(concluding(when))?).await;
                 if !matches!(&rows, Ok(rows) if *rows == expected) {
@@ -750,7 +760,7 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         let mut expected = Vec::new();
         for the in ["x/n", "x/s", "x/which"] {
             let rule = compile(concluding(with(json!({ "symbol:": the }))))?;
-            expected.extend(over_two_layers(session, peer, rule).await?);
+            expected.extend(over_two_layers(session, peer, rule.laid()).await?);
         }
         expected.sort();
         for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {

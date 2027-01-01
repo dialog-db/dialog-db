@@ -753,6 +753,15 @@ impl Trigger {
             .unwrap_or_default()
     }
 
+    /// The relation a read of the body begins with: what the effect fires on
+    /// has moved, or it would not be read. None where that is no one relation.
+    fn begins(&self) -> Option<&Relation> {
+        self.reads.iter().find_map(|read| match &read.the {
+            Reach::Relation(the) => Some(the),
+            Reach::Domain { .. } => None,
+        })
+    }
+
     /// The premise `read` is of, alone. An optional read has no entity to be
     /// missing for then: its rows are the facts.
     fn alone(&self, read: &Read) -> Premise {
@@ -777,7 +786,7 @@ impl Trigger {
         for read in &self.reads {
             let premises = vec![self.alone(read)];
             let seeds = within.map(|moved| (read, &moved.0[&read.at]));
-            let rows = matches_at(rule, premises, seeds, view).await?;
+            let rows = matches_at(rule, self.begins(), premises, seeds, view).await?;
             held.push(rows.iter().filter_map(|row| read.row(row)).collect());
         }
         Ok(held)
@@ -793,7 +802,7 @@ impl Trigger {
         within: Option<&Moved>,
     ) -> Result<Vec<Match>, Unread> {
         let Some(moved) = within else {
-            return matches_at(rule, self.premises.clone(), None, view).await;
+            return matches_at(rule, self.begins(), self.premises.clone(), None, view).await;
         };
         let mut matches = Vec::new();
         let mut found: Vec<(&Read, &BTreeSet<Entity>)> = Vec::new();
@@ -802,7 +811,14 @@ impl Trigger {
                 continue;
             }
             let at = &moved.0[&read.at];
-            let mut rows = matches_at(rule, self.premises.clone(), Some((read, at)), view).await?;
+            let mut rows = matches_at(
+                rule,
+                self.begins(),
+                self.premises.clone(),
+                Some((read, at)),
+                view,
+            )
+            .await?;
             rows.retain(|row| {
                 !found
                     .iter()
@@ -1028,7 +1044,7 @@ pub(super) async fn fire_lifted<'a>(
         None => {
             #[cfg(test)]
             super::oracle::fired_in_full();
-            matches_at(rule, trigger.premises.clone(), None, view).await
+            matches_at(rule, trigger.begins(), trigger.premises.clone(), None, view).await
         }
         Some(moved) => matches_moved(rule, trigger, reads, moved, view).await,
     };
@@ -1105,9 +1121,11 @@ async fn claims(
 
 /// The matches of `premises`, under the types of `rule`, over `view`: every
 /// one, or those that read a trigger row of `read` at one of the entities
-/// beside it, all asked for together.
+/// beside it, all asked for together. Where nothing else says which premise to
+/// read first, it is one that reads `begins`.
 async fn matches_at(
     rule: &InductiveRule,
+    begins: Option<&Relation>,
     premises: Vec<Premise>,
     within: Option<(&Read, &BTreeSet<Entity>)>,
     view: &QueryEnv<'_>,
@@ -1143,7 +1161,11 @@ async fn matches_at(
             }
             None => premises.clone(),
         };
-        let plan = Planner::with_types(body(), Arc::clone(types))
+        let mut planner = Planner::with_types(body(), Arc::clone(types));
+        if let Some(the) = begins {
+            planner = planner.beginning_with(the.clone());
+        }
+        let plan = planner
             .plan(&scope)
             .map_err(|error| Unread::Planning(error.to_string()))?;
         // As the whole rule's plan does ([`InductiveRule::plan`]).
@@ -1196,7 +1218,13 @@ async fn matches_moved(
     about.retain(|(_, entities)| !entities.is_empty());
     let found = about.iter().map(|(read, entities)| {
         let within = Some((*read, entities));
-        matches_at(rule, trigger.premises.clone(), within, view)
+        matches_at(
+            rule,
+            trigger.begins(),
+            trigger.premises.clone(),
+            within,
+            view,
+        )
     });
     Ok(try_join_all(found).await?.concat())
 }
@@ -1278,7 +1306,15 @@ pub(super) async fn still_holds(
         Some((read, of))
     });
     let within = at.as_ref().map(|(read, of)| (*read, of));
-    let now = match matches_at(rule, trigger.premises.clone(), within, view).await {
+    let now = match matches_at(
+        rule,
+        trigger.begins(),
+        trigger.premises.clone(),
+        within,
+        view,
+    )
+    .await
+    {
         Ok(now) => now,
         Err(Unread::Planning(error)) => {
             return Ok(Holding::Unread(planning(rule, SETTLED, error)));

@@ -56,10 +56,10 @@ use dialog_query::notation::fold;
 use dialog_query::rule::TypeEnv;
 
 use crate::Error;
-use crate::compile::{Kind, Step, Written, kind_of, rule_of};
+use crate::compile::{Defined, Kind, Step, Written, kind_of, rule_of};
 use crate::phase::claim::Type;
-use crate::phase::compile::{engine_absent, engine_premise, engine_read};
-use crate::phase::primitive::{Fact, Premise, Selector, The};
+use crate::phase::compile::{engine_absent, engine_premise, engine_read, with_definition};
+use crate::phase::primitive::{Definition, Fact, Premise, Selector, The};
 use crate::phase::{self, apply, keyword, member, option};
 use crate::primitive::{self, LIST, QUASIQUOTE};
 use crate::syntax::{Syntax, tagged};
@@ -75,7 +75,7 @@ const UNNAMED: &str = "unnamed";
 
 /// The rules `shaped` is stored as, the author's last: `head` is the fact
 /// the author's rule concludes, its value left to the shape.
-pub(crate) fn rules(shaped: &Shaped, head: &Fact) -> Result<Vec<DeductiveRule>, Error> {
+pub(crate) fn rules(shaped: &Shaped, head: &Fact) -> Result<Vec<Defined<DeductiveRule>>, Error> {
     let mut split = Split {
         shaped,
         whole: shaped
@@ -126,7 +126,7 @@ struct Split<'s> {
     whole: Vec<Syntax>,
     entities: BTreeSet<String>,
     named: BTreeMap<usize, Level>,
-    rules: Vec<DeductiveRule>,
+    rules: Vec<Defined<DeductiveRule>>,
 }
 
 /// The premises of one rule being made, each as the engine reads one.
@@ -200,7 +200,7 @@ impl Body {
     }
 
     /// The rule concluding `head` of these premises.
-    fn rule(&self, head: &Fact) -> Result<DeductiveRule, Error> {
+    fn rule(&self, head: &Fact) -> Result<Defined<DeductiveRule>, Error> {
         let mut when = Vec::new();
         let mut unless = Vec::new();
         for premise in &self.premises {
@@ -221,7 +221,16 @@ impl Body {
             }],
             &head.form(),
         )?;
-        match <[Step; 1]>::try_from(steps) {
+        let (when, unless) = phase::read_back::premises(&self.premises)?;
+        let written = Definition {
+            kind: phase::core::Kind::Deduce,
+            when,
+            unless,
+            assert: vec![head.clone()],
+            retract: Vec::new(),
+            keys: Vec::new(),
+        };
+        match <[Step; 1]>::try_from(with_definition(steps, &written)?) {
             Ok([Step::Deduce(rule)]) => Ok(*rule),
             _ => Err(Error::Refused(format!(
                 "{} is stored as a rule, and no premise of it reads a fact",
@@ -233,13 +242,13 @@ impl Body {
 
 /// `rule`, which a branch is to hold: what no replica reads back is refused
 /// where it is written, before the commit would.
-fn readable(rule: DeductiveRule) -> Result<DeductiveRule, Error> {
-    let bytes = rule.encode();
+fn readable(rule: Defined<DeductiveRule>) -> Result<Defined<DeductiveRule>, Error> {
+    let stored = rule.stored();
     #[cfg(feature = "repository")]
-    if kept::was_read(&rule.this(), &bytes) {
+    if kept::was_read(&rule.this(), &stored) {
         return Ok(rule);
     }
-    match DeductiveRule::decode(&bytes) {
+    match DeductiveRule::restore(&stored) {
         Ok(_) => Ok(rule),
         Err(error) => Err(Error::Refused(format!(
             "the value is nested too deep for a replica to read its rule back: conclude a part of \
@@ -380,7 +389,7 @@ impl Split<'_> {
             .split_once('/')
             .map_or(the.as_str(), |(domain, _)| domain);
         let rule = readable(body.rule(&head(domain))?)?;
-        if !self.rules.contains(&rule) {
+        if !self.rules.iter().any(|held| held.rule == rule.rule) {
             self.rules.push(rule);
         }
         Ok(the)

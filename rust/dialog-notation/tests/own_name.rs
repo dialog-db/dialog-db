@@ -165,10 +165,12 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
 }
 
 /// Two rules that wrap a value and take it out again put it no deeper, nor
-/// does one whose value facts of another relation hold, nor one that does on
-/// another loop than the one that tests for absence. Each closes a cycle
-/// through an absence test, and is refused for that alone. A concept over a
-/// relation of many values reads no absence, and is saved.
+/// does one whose value facts of another relation hold, or one that does on
+/// another loop than the one that tests for absence. The first two decide on
+/// the value they read, by what they take apart or compare, where the cycle
+/// makes another. Each closes a cycle through an absence test, and is refused
+/// for that alone. A concept over a relation of many values reads no absence,
+/// and is saved.
 #[dialog_common::test]
 async fn it_refuses_as_deepening_only_what_puts_a_value_deeper() -> Result<()> {
     for texts in [

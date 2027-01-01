@@ -258,7 +258,7 @@ async fn inert<S: PeerSpace>(
             listed.as_slice(),
             [(entity, reason)]
                 if *entity == stored_by_release()
-                    && reason.starts_with("undecodable: ")
+                    && reason.starts_with("older: ")
                     && names_the_mismatch(reason)
         ),
         "{how}: the rule is listed as invalid with why: {listed:?}"

@@ -134,7 +134,7 @@ impl<E: Writer> Desk<'_, E> {
                     for step in theirs.steps() {
                         if let Step::Deduce(rule) = step {
                             let mut changes = Changes::new();
-                            (**rule).clone().assert(&mut changes);
+                            rule.rule.clone().assert(&mut changes);
                             dialog_repository::helpers::arrive(self.branch, self.operator, changes)
                                 .await?;
                         }

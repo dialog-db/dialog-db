@@ -2,8 +2,9 @@
 //! no other (#1322): the cause a constant or a variable another premise
 //! binds, the relation a constant or a variable, the read a premise or the
 //! only one under `unless`, one-valued or many-valued, of a stored claim or
-//! one of the session, asked as a query or by a rule. Run on the volatile
-//! and the filesystem providers.
+//! one of the session, asked as a query or by a rule. No definition says a
+//! rule that reads a cause, so it is laid over the read, and no branch holds
+//! it. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -21,6 +22,7 @@ use dialog_query::{
 };
 use serde_json::{Value as Json, json};
 
+use super::unsaid::{assert_never_held, laying};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
@@ -145,13 +147,10 @@ impl Case {
         read
     }
 
-    /// The query of the things the premises answer, or of what a rule of
-    /// them, committed to `branch`, concludes.
-    async fn query<S: PeerSpace>(
-        &self,
-        branch: &Branch,
-        session: &Peer<S, Session>,
-    ) -> Result<PremiseQuery> {
+    /// The query of the things the premises answer, or of what a rule of them
+    /// concludes, and that rule: one that a read lays, as no definition says a
+    /// rule that reads a cause.
+    fn query(&self) -> Result<(PremiseQuery, Option<DeductiveRule>)> {
         let mut premises = self.given();
         if !self.negated {
             premises.push(self.read());
@@ -164,7 +163,7 @@ impl Case {
             if self.negated {
                 asked.push(Premise::Unless(Negation::not(premise(&self.read())?)));
             }
-            return Ok(PremiseQuery::new(asked, ["x"])?);
+            return Ok((PremiseQuery::new(asked, ["x"])?, None));
         }
         let mut rule = json!({
             "deduce": [{
@@ -177,16 +176,10 @@ impl Case {
         if self.negated {
             rule["unless"] = json!([self.read()]);
         }
-        let rule: DeductiveRule = serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?;
-        branch
-            .transaction()
-            .assert(&rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        let rule = serde_json::from_value::<DeduceDescriptor>(rule)?.compile_unstored()?;
         let concluded = premise(&read(named("log/x"), "many", var("on")))?;
-        Ok(PremiseQuery::new(vec![Premise::Assert(concluded)], ["x"])?)
+        let query = PremiseQuery::new(vec![Premise::Assert(concluded)], ["x"])?;
+        Ok((query, Some(rule)))
     }
 
     /// What goes wrong in this case: the query asked of the branch, of a
@@ -212,24 +205,26 @@ impl Case {
         let repo = test_repo(session, peer).await;
         let branch = repo.branch("main").open().perform(session).await?;
         put(&branch, session, "t:1", self.in_session).await?;
-        let query = self.query(&branch, session).await?;
+        let (query, laid) = self.query()?;
+        if let Some(rule) = &laid {
+            assert_never_held(&branch, session, rule).await?;
+        }
 
-        let mut live = branch.subscribe(query.clone());
+        let live = branch.subscribe(query.clone());
+        let mut live = laid.iter().fold(live, |live, rule| live.with(rule));
         let mut held = BTreeSet::new();
         if let Some(change) = live.poll(session).await? {
             held.extend(things(&change.asserted));
         }
         check("a subscription", &held, &["t:1"]);
-        let rows = branch
-            .query()
+        let rows = laying(branch.query(), &laid)
             .select(query.clone())
             .perform(session)
             .try_vec()
             .await?;
         check("the branch", &things(&rows), &["t:1"]);
         let stack = branch.stack().perform(session).await?;
-        let rows = stack
-            .query()
+        let rows = laying(stack.query(), &laid)
             .select(query.clone())
             .perform(session)
             .try_vec()
@@ -244,8 +239,7 @@ impl Case {
             held.extend(things(&change.asserted));
         }
         check("a subscription after a commit", &held, &["t:1", "t:2"]);
-        let rows = branch
-            .query()
+        let rows = laying(branch.query(), &laid)
             .select(query)
             .perform(session)
             .try_vec()

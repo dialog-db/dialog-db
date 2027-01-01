@@ -4,9 +4,7 @@
 //!
 //! Each case here is written with a constant in place and tied by `=`,
 //! either side first, its premises in every order and its variables
-//! renamed, in each form a rule is written in. What is still several rules
-//! is listed in [`APART`], and a case that becomes one fails until it is
-//! taken off that list.
+//! renamed, in each form a rule is written in.
 //!
 //! [`WHOLE`] lists rules whose spellings differ in more than that: the row
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
@@ -178,28 +176,6 @@ const CASES: &[Case] = &[
             ("?b", &[B, "(?t :c/n ?n)", "(?n = 3)"]),
         ],
     ),
-];
-
-/// Every form.
-const EVERY: &[&str] = &[
-    "assert",
-    "assert, a record",
-    "deduce, core",
-    "effect",
-    "induce, core",
-];
-
-/// Every form but `assert`, the one that lifts a number tied in its body.
-const NUMBERS: &[&str] = &["deduce, core", "effect", "induce, core"];
-
-/// What is several rules, by case and form. That an `assert` makes one
-/// already of a number concluded is #1281. A number read is one in every
-/// form, for it is seen through the claim's type however it is written
-/// (#1592).
-const APART: &[(&str, &[&str])] = &[
-    ("an order turned", EVERY),
-    ("an order of two reads turned", EVERY),
-    ("a number concluded", NUMBERS),
 ];
 
 /// The entity of the rule `text` is, beside [`CLAIMS`].
@@ -607,8 +583,8 @@ fn it_stores_a_rule_as_one_in_the_row_and_the_map() -> Result<()> {
     Ok(())
 }
 
-/// Every spelling of a rule is one entity in every form, but where
-/// [`APART`] says that it is several.
+/// Every spelling of a rule is one entity in every form, but for a number a
+/// `deduce` concludes (#1281).
 #[dialog_common::test]
 fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
     let mut wrong = Vec::new();
@@ -625,13 +601,8 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
                     }
                 }
             }
-            let apart = APART
-                .iter()
-                .any(|(listed, forms)| listed == case && forms.contains(&form));
-            match (entities.len(), apart) {
-                (1, false) | (2.., true) => {}
-                (1, true) => wrong.push(format!("{case}, {form}: one now, take it off the list")),
-                (count, _) => wrong.push(format!("{case}, {form}: {count} entities")),
+            if entities.len() != 1 {
+                wrong.push(format!("{case}, {form}: {} entities", entities.len()));
             }
         }
     }
@@ -752,19 +723,24 @@ fn it_stores_several_facts_as_one_rule_in_every_spelling() -> Result<()> {
 fn it_stores_a_rule_that_writes_several_facts_as_it_did() -> Result<()> {
     let claims = "(concept :c/more :the xyz.c/more :as any)
                   (concept :c/flag :the xyz.c/flag :as boolean)";
+    let mut moved = Vec::new();
     for (writes, stored) in [
         (
             "(assert (?t :c/n ?n)) (retract (?t :c/flag true))",
-            "rule:F6rNHqE2mH8UhvSvG1bpqr7F3uJMDnfHanmN3xjPVcvx",
+            "induce:1:Acfpoq5hPjwg4hqszMa6Qy6K4YxMLaYrxK8evhByKEtC",
         ),
         (
             "(assert (?t :c/n ?n)) (assert (?t :c/flag true))",
-            "rule:5TM4oVwa1DetuWP1HvzEpx63TNkSo7J7JaLonf9PpeKU",
+            "induce:1:9KaY6Sh8iMgT5o6CVFJQjskvb1gJ1UqfokRBPZfB3eWj",
         ),
     ] {
         let text = format!("{claims} (rule (?t :c/other ?n) (?t :c/more ?n) {writes})");
-        assert_eq!(rule(&text)?, stored, "{writes}");
+        let now = rule(&text)?;
+        if now != stored {
+            moved.push(format!("{writes} {now}"));
+        }
     }
+    assert!(moved.is_empty(), "{moved:#?}");
     Ok(())
 }
 

@@ -2405,8 +2405,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
     .await?;
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(
-        said.iter()
-            .all(|row| row.starts_with("(rule:") && row.contains(" :rule/description ")),
+        said[0].starts_with("(deduce:") && said[1].starts_with("(induce:"),
         "{said:?}"
     );
     assert!(

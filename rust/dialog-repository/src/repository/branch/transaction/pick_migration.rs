@@ -24,6 +24,8 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
+use dialog_query::definition::NamedDefinition;
+use dialog_query::definition::text::named;
 use dialog_query::migration::{Unmapped, attribute_uri_v1, concept_identity_v1};
 use dialog_query::query::Output as _;
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -310,11 +312,9 @@ async fn the_upgrade_rewrites_last_and_all_into_cardinality() -> Result<()> {
 /// A rule reading an attribute under `max`, or under `top` (a listed
 /// `as` without a pick), is rewritten to read a cardinality-many field
 /// with that pick, and reads as that release read it: the greatest
-/// salary, and the state listed first, the listing kept as it was. A
-/// rule over
-/// a chain of relations has no such spelling: it is left as it was,
-/// inert, and reported, and a second run reports it again and commits
-/// nothing.
+/// salary, and the state listed first. A rule over a chain of relations has
+/// no definition: it is left as it was, inert, and reported, and a second run
+/// reports it again and commits nothing.
 #[dialog_common::test]
 async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -348,6 +348,7 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
 
     let upgraded = upgrade(&branch, &operator).await?;
     assert_eq!(upgraded.reinstalled.len(), 2, "{upgraded:?}");
+    assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     assert!(upgraded.revision.is_some(), "the rewrite is committed");
     assert!(
         matches!(
@@ -372,16 +373,16 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
         chained,
         "the chain is left as the release stored it"
     );
-    assert_eq!(
-        errors(&branch, &operator).await?,
-        [(
-            stored_by_release("reach_from_contact"),
-            "older: the body is in format 3, and `migrate` leaves it as it is \
-             (`user/email`, `user/phone` are read as one, the first that has a value: write a \
-             rule for each, a later one `unless` an earlier has a value): uninstall the rule and \
-             write it again"
-                .to_string()
-        )]
+    let left = "older: the body is in format 3, and `migrate` leaves it as it is (";
+    let reported = errors(&branch, &operator).await?;
+    assert!(
+        matches!(
+            reported.as_slice(),
+            [(of, said)] if *of == stored_by_release("reach_from_contact")
+                && said.starts_with(left)
+                && said.contains("`user/email`, `user/phone` are read as one")
+        ),
+        "{reported:?}"
     );
     assert!(
         read(&branch, &operator, "user/reach", "text:", "one", &alice)
@@ -544,7 +545,8 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
         invalid(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `migrate` rewrites to 6".to_string()
+            "older: the body is in format 3, which `migrate` stores again as its definition"
+                .to_string()
         )]
     );
 
@@ -635,23 +637,13 @@ async fn errors(branch: &Branch, operator: &Operator) -> Result<Vec<(Entity, Str
     Ok(listed)
 }
 
-/// A body in the current format that decodes and does not compile: a
-/// head declared `integer:` whose variable the body binds from a field
-/// declared `text:`, which the analysis refuses.
-fn ill_typed_body() -> Result<Vec<u8>> {
-    Ok(serde_ipld_dagcbor::to_vec(&json!({
-        "format": 4,
-        "rule": {
-            "deduce": { "with": { "n": { "the": "org/n", "as": "integer:" } } },
-            "when": [{
-                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "label": { "?": { "name": "n" } }
-                }
-            }]
-        }
-    }))?)
+/// A definition that reads and does not compile: a head declared `integer`
+/// whose variable the body binds as a text, which the analysis refuses.
+fn ill_typed_definition() -> NamedDefinition {
+    named(
+        "(deduce {:when #{(_ dialog/claim-one {:the :doc/label :of ?0 :is (text ?1)})}
+                  :assert #{(_ dialog/claim-one {:the :org/n :of ?0 :is (integer ?1)})}})",
+    )
 }
 
 /// "A rule a branch cannot read is answered as a compile error." Every
@@ -672,7 +664,8 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
         errors(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `migrate` rewrites to 6".to_string()
+            "older: the body is in format 3, which `migrate` stores again as its definition"
+                .to_string()
         )]
     );
 
@@ -699,7 +692,8 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
     let newer: Entity = "rule:newer".parse()?;
     let garbage: Entity = "rule:garbage".parse()?;
     let forged: Entity = "rule:forged".parse()?;
-    let ill_typed: Entity = "rule:ill-typed".parse()?;
+    let unread = ill_typed_definition();
+    let ill_typed = unread.entity().clone();
     write(
         &branch,
         &operator,
@@ -715,11 +709,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
                 Value::Bytes(vec![0xff, 0x00]),
             ),
             ("dialog.rule/source", &forged, current.is.clone()),
-            (
-                "dialog.rule/source",
-                &ill_typed,
-                Value::Bytes(ill_typed_body()?),
-            ),
+            ("dialog.rule/source", &ill_typed, unread.value().clone()),
             ("doc/label", &doc, Value::String("draft".into())),
         ],
     )

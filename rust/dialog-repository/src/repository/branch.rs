@@ -208,6 +208,8 @@ mod endless_rule_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
+mod entry_rewrite_tests;
+#[cfg(test)]
 mod equality_sides_tests;
 #[cfg(test)]
 mod first_entry_rule_tests;
@@ -246,6 +248,8 @@ mod layer_rules_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
+mod listed_cases_tests;
+#[cfg(test)]
 mod live_recursion_tests;
 #[cfg(test)]
 mod log_tests;
@@ -259,6 +263,8 @@ mod lookup_by_value_tests;
 mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
+#[cfg(test)]
+mod many_touched_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod migrate_once_tests;
 #[cfg(test)]
@@ -402,6 +408,8 @@ mod unmet_bounds_tests;
 mod unparsed_key_tests;
 #[cfg(test)]
 mod unread_record_tests;
+#[cfg(test)]
+mod unsaid;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]

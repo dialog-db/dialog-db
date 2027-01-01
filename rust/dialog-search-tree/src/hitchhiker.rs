@@ -1202,11 +1202,18 @@ impl Settle {
 
 /// Puts `ops` after those of `deferred`. Where it has none it takes the list
 /// as it is: the writes of a flush pass through one list a level, and copying
-/// each into the next would cost all of them again at every level.
-fn hand_over<Value>(deferred: &mut Vec<NoveltyEntry<Value>>, ops: Vec<NoveltyEntry<Value>>) {
+/// each into the next would cost all of them again at every level. Where it
+/// has some it makes room for the `following` ops its caller still has to
+/// hand over too, so that it grows once.
+fn hand_over<Value>(
+    deferred: &mut Vec<NoveltyEntry<Value>>,
+    ops: Vec<NoveltyEntry<Value>>,
+    following: usize,
+) {
     if deferred.is_empty() {
         *deferred = ops;
     } else {
+        deferred.reserve_exact(ops.len() + following);
         deferred.extend(ops);
     }
 }
@@ -1252,7 +1259,7 @@ where
         let index = match &mut node {
             // A leaf buffers nothing: defer its ops to the canonical edit path.
             TransientNode::Segment(_) => {
-                hand_over(deferred, msgs);
+                hand_over(deferred, msgs, 0);
                 return Ok(node);
             }
             TransientNode::Index(index) => index,
@@ -1400,9 +1407,12 @@ where
             });
         }
         // In the order they were shed, whichever is read first.
-        for (at, (updated, landed)) in shed.into_iter().zip(try_join_all(cascades).await?) {
+        let cascaded = try_join_all(cascades).await?;
+        let mut following = cascaded.iter().map(|(_, landed)| landed.len()).sum();
+        for (at, (updated, landed)) in shed.into_iter().zip(cascaded) {
             index.children[at] = Node::Transient(updated);
-            hand_over(deferred, landed);
+            following -= landed.len();
+            hand_over(deferred, landed, following);
         }
 
         Ok(node)
@@ -2519,6 +2529,61 @@ mod tests {
                 assert_eq!(found, Some(vec![2; 4]));
             }
         }
+        Ok(())
+    }
+
+    /// The writes a settle carries to the leaves read those leaves together:
+    /// over a remote each would be a round trip of its own. The tree is the
+    /// one the same writes make a leaf at a time.
+    #[dialog_common::test]
+    async fn it_reads_the_leaves_its_writes_land_in_together() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 2_000,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+
+        // Far apart, so that each lands in a leaf of its own.
+        let writes: Vec<[u8; 4]> = (0..8u32).map(|at| (at * 1000).to_be_bytes()).collect();
+        let (mut roots, mut peaks) = (Vec::new(), Vec::new());
+        for together in [false, true] {
+            let storage = Holding::new(&blocks);
+            let mut live = HitchhikerTree::open(&tree).with_flush_policy(FlushPolicy::Immediate);
+            blocks.reset();
+            if together {
+                let ops = writes.iter().map(|key| NoveltyEntry {
+                    key: key.to_vec(),
+                    op: NoveltyOp::Assert(vec![2; 4]),
+                });
+                live = live.write(ops.collect(), &storage).await?;
+            } else {
+                for key in &writes {
+                    live = live.insert(*key, vec![2; 4], &storage).await?;
+                }
+            }
+            let mut log = blocks.read_log();
+            log.sort();
+            let mut delta = Delta::zero();
+            let written = live.canonicalize(&storage, &mut delta).await?;
+            roots.push((written.root().clone(), log));
+            peaks.push(blocks.peak_reads_in_flight());
+        }
+        assert_eq!(roots[0], roots[1], "the same tree, from the same nodes");
+        assert_eq!(peaks[0], 1, "one at a time, each waits for the one before");
+        assert!(
+            peaks[1] >= writes.len(),
+            "the leaves go together: {peaks:?}"
+        );
         Ok(())
     }
 

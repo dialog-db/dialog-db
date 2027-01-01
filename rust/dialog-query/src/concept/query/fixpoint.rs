@@ -1497,24 +1497,29 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
     }
 }
 
-/// `occurrence` with each number field read through the type its concept
-/// declares: the table holds a number as it was stored or concluded, and
-/// a premise reads it as the stored scan of the field would.
+/// `occurrence` with each field read through the type its concept declares:
+/// the table holds a value as it was stored or concluded, whichever rule of
+/// the cycle concluded it and under which type, and a premise reads it as the
+/// stored scan of the field would.
 fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
     let mut occurrence = occurrence.asking_floats();
-    for (name, declared) in number_fields(&occurrence.predicate) {
-        let Some(term) = occurrence.terms.get(&name) else {
-            continue;
-        };
-        let Some(variable) = term.name() else {
-            continue;
+    let fields = occurrence.predicate.with().iter();
+    let typed: Vec<(String, Kind)> = fields
+        .filter_map(|(name, field)| Some((name.to_string(), Kind::from(field.content_type()?))))
+        .collect();
+    for (name, declared) in typed {
+        // A blank binds nothing, and reads values of the type all the same.
+        // A field no term is given for is one.
+        let term = match occurrence.terms.get(&name) {
+            None => Term::blank(),
+            Some(term @ Term::Variable { .. }) => term.clone(),
+            Some(_) => continue,
         };
         let kind = match term.kind() {
             Some(own) => own.intersect(&declared).unwrap_or(declared),
             None => declared,
         };
-        let typed = Term::typed_var(variable.to_string(), kind);
-        occurrence.terms.insert(name, typed);
+        occurrence.terms.insert(name, term.with_kind(kind));
     }
     occurrence
 }

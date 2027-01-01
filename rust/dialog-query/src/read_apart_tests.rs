@@ -351,7 +351,8 @@ async fn it_meets_a_written_number_that_one_type_of_a_read_holds() -> Result<()>
             ] {
                 let spelling = json!(when);
                 let rule = json!({"deduce": head, "when": when});
-                let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile();
+                let rule =
+                    serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile_unstored();
                 let Some(answers) = answers else {
                     assert!(
                         matches!(
@@ -637,10 +638,12 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
                 .into_iter()
                 .partition(|premise| premise.get("not").is_some());
             let unless: Vec<_> = unless.iter().map(|premise| &premise["not"]).collect();
-            let rule = serde_json::from_value::<DeductiveRule>(
+            // Two types of one variable have no word, so no rule that is stored
+            // says them.
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(
                 json!({"deduce": head, "when": when, "unless": unless}),
-            );
-            let rule = match rule {
+            )?;
+            let rule = match rule.compile_unstored() {
                 Ok(rule) => rule,
                 Err(refused) => return Ok(Err(refused.to_string())),
             };

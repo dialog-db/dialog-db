@@ -469,7 +469,7 @@ async fn it_answers_a_peers_rule_that_uses_each_shape_twice() -> Result<()> {
     let written = format!("{claims} (rule (deduce (?x :o/v* ?v{LEVELS})) (?x :x/p* ?v0) {ties})");
     let checked = check(&Analyzer::new()?, &written);
     let rule = checked.steps().iter().find_map(|step| match step {
-        Step::Deduce(rule) => Some((**rule).clone()),
+        Step::Deduce(rule) => Some(rule.rule.clone()),
         _ => None,
     });
     let Some(rule) = rule else {

@@ -59,7 +59,7 @@ use futures_util::future::{Either, join, join_all, join3, join4, select, try_joi
 use crate::Error;
 use crate::analyze::Analyzer;
 use crate::check::Checked;
-use crate::claimed::{self, SetAside, Taken};
+use crate::claimed::{self, Owed, SetAside, StoredClaim, Taken};
 use crate::competing::settled;
 use crate::compile::Step;
 use crate::declare::Declaration;
@@ -67,9 +67,10 @@ use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
 use crate::parse::parse_document;
 use crate::phase::claim::{Claim, attribute_shape, bare, dialogs, overlaps};
+use crate::phase::primitive::Definition;
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
-use crate::supplied::stored::{shown, tidy};
+use crate::supplied::stored::{stored_form, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::view::shape::is_view;
@@ -253,7 +254,7 @@ fn supply(
     for (name, claims) in claims {
         let analyzer = supplied.get_or_insert_with(|| analyzer.clone());
         for claim in analyzer.relations_mut().supply(&name, claims) {
-            if let Ok(stored) = claimed::StoredClaim::of(&claim) {
+            if let Ok(stored) = StoredClaim::of(&claim) {
                 taken.push(Taken {
                     name: claim.name.clone(),
                     this: stored.this,
@@ -366,7 +367,7 @@ async fn ahead<S: Read<E>, E: Reader>(
         let claim = (form.applies() == Some("concept")).then(|| Claim::read(form).ok());
         let stored = claim
             .flatten()
-            .and_then(|claim| claimed::StoredClaim::of(&claim).ok());
+            .and_then(|claim| StoredClaim::of(&claim).ok());
         let places: Vec<Entity> = stored.iter().flat_map(|stored| stored.places()).collect();
         places.into_iter().filter_map(values_on)
     });
@@ -465,14 +466,14 @@ pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> 
         Some((of, facts.collect::<Vec<_>>()))
     };
     let one = match step {
-        Step::Deduce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
-        Step::Induce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Deduce(rule) => stored(&|changes| rule.rule.clone().assert(changes)),
+        Step::Induce(rule) => stored(&|changes| rule.rule.clone().assert(changes)),
         Step::Syntax(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
         Step::Transient(concept) => stored(&|changes| Transient(concept.clone()).assert(changes)),
         Step::Shaped(shaped) => {
             let rules = shaped.stored.iter();
             let mut rules: Vec<_> = rules
-                .filter_map(|rule| stored(&|changes| rule.clone().assert(changes)))
+                .filter_map(|rule| stored(&|changes| rule.rule.clone().assert(changes)))
                 .collect();
             // The form a page draws it by, which stands beside the author's.
             if let (Some((_, facts)), Some(source)) = (rules.last_mut(), &shaped.source) {
@@ -614,6 +615,7 @@ async fn defined<S: Read<E>, E: Reader>(
 /// asked for, nor is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
+    owed: &Owed,
     store: &S,
     env: &E,
 ) -> Standing {
@@ -711,6 +713,11 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             })
             .then(|| said.clone())
     }));
+    let writes = checked.steps().iter().any(writes);
+    // A write saves the claims owed with it.
+    let saved = (owed.claims.iter())
+        .filter(|_| writes || defines)
+        .flat_map(StoredClaim::places);
     let written = checked
         .steps()
         .iter()
@@ -721,11 +728,16 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             Step::Induce(rule) => vec![rule.this()],
             Step::Shaped(shaped) => {
                 let replaced = shaped.replaced.as_deref();
-                let rules = shaped.stored.iter().chain(replaced);
+                let rules = shaped
+                    .stored
+                    .iter()
+                    .map(|stored| &stored.rule)
+                    .chain(replaced);
                 rules.map(|rule| rule.this()).collect()
             }
             _ => Vec::new(),
         })
+        .chain(saved)
         .collect();
     let asked = scans(checked);
     // The rules of each relation the document claims or, where it claims
@@ -756,7 +768,6 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let ahead = join(warm(on, written, store, env), asked);
     // What a commit reads first whatever it writes, asked beside the rest: a
     // document that says nothing new does not wait for it.
-    let writes = checked.steps().iter().any(writes);
     let commit = match writes || defines || !claims.is_empty() {
         true => store.begin_commit(env),
         false => Box::pin(async {}),
@@ -882,10 +893,10 @@ async fn competing<S: Read<E>, E: Reader>(
                     Term::var("cause"),
                 );
                 let bodies = store.read(source, &[], env).await.ok()?.rows;
-                bodies.iter().find_map(|fact| match &fact.is {
-                    Value::Bytes(body) => shown(&rule, body).ok().map(tidy).map(settled),
-                    _ => None,
-                })
+                let mut shown = (bodies.iter())
+                    .filter_map(|fact| stored_form(&rule, &fact.is).ok())
+                    .filter_map(|form| Definition::read(&form).ok());
+                shown.next().map(tidy).map(settled)
             });
         Some((the, join_all(bodies).await))
     }));

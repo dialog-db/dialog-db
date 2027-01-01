@@ -97,10 +97,12 @@ extra round trip.
 - Someone who did not write it reviews it against the design and these
   rules.
 - The verdict is a comment on the pull request whose first line is
-  `Review: READY at <full hash>` or `Review: NOT READY at <full hash>`, with
-  what it waits for, if anything; the findings and what was run follow. #1204
+  `Automated review: READY at <full hash>` or
+  `Automated review: NOT READY at <full hash>`, with what it waits for, if
+  anything; the findings and what was run follow. The opening says that a
+  session wrote it, since it is posted from the maintainer's account. #1204
   shows the newest one and says when the head has moved since. A reviewer who
-  starts writes `Review: in review at <full hash>, <who>`.
+  starts writes `Automated review: in review at <full hash>, <who>`.
 - `scripts/land.sh <PR> <full hash> <message file>` lands one: it refuses a
   head that moved, a check that is not green and a conflict, and it checks
   that what landed is the tree that was tried. Read the verdict yourself; the

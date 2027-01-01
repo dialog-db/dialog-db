@@ -473,17 +473,18 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
 /// with `:memory`, and one `:in _` with no layer, so each has an identity.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
+    let mut moved = Vec::new();
     for (concept, in_memory, in_every_layer) in [
         (
             "(concept :c/read :the concept.c/read :as {:x any :y (option any)}) (rule (deduce (?t :c/read {:x ?x :y (option ?y)})) (?t :c/opt {:x ?x :y (option ?y)}@))",
-            "rule:GVxawXtc5gGU7keRFpBVGZoGb4UU6cfz8nTERt1Z2ZNC",
-            "rule:GkPrWurFb4ZXrQ8vu82Wp5f6Cc7H5Z3ns8ADSuGveqQq",
+            "deduce:1:HPXv7dktmWipXbXKxiQr1sce5VeHFs37o4KDL7eE8ium",
+            "deduce:1:6kESvHeovUdzyLPfqGy55HbmHLW8HGMqvuc3PGnAKr3F",
         ),
         (
             "(concept :c/read :the concept.c/read :as {:x any :y (option any)}) (rule (deduce (?t :c/read {:x ?x :y (option ?y)}))
                 (?t :todo/title ?x@) (?t :todo/flag (option ?y)@))",
-            "rule:7r7LDcbGHStK2JfSL36VbaLrBaYK97qUuMViG1HMjhM6",
-            "rule:7wdFmNfGDdogRr2PSeLLy6EW7DTWTZ7bfJwU1VsuD7Sq",
+            "deduce:1:Avb6rHB3eEsDmncnf125cd1RxjBUeX7VVvmswZk1S5VV",
+            "deduce:1:AYCGDNinbMQkPKq2UFxmKPxL4XUHvHRNKYhGwsU6ZSa3",
         ),
     ] {
         for (layer, recorded) in [("", in_memory), (" :in _", in_every_layer)] {
@@ -501,9 +502,12 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
                     _ => None,
                 })
                 .next_back();
-            assert_eq!(last.as_deref(), Some(recorded), "{concept}");
+            if last.as_deref() != Some(recorded) {
+                moved.push(format!("{concept}: {recorded} is {last:?}"));
+            }
         }
     }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
     Ok(())
 }
 

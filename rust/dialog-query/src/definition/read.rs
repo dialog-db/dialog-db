@@ -1,5 +1,6 @@
 //! A value to a [`Definition`].
 
+use super::named::KEY as VERSION_KEY;
 use super::settle::names_a_variable;
 use super::word::{self, word};
 use super::{
@@ -76,18 +77,33 @@ impl Definition {
     /// anyone. What is read has `value` as its [`Definition::write`]: a value
     /// that says the same in another way is refused.
     pub fn read(value: &Value) -> Result<Definition, ReadError> {
+        Self::read_as(value, false)
+    }
+
+    /// [`read`](Self::read), of a value that holds its version too where it is
+    /// `stored`: the version is for the caller to judge.
+    pub(super) fn read_as(value: &Value, stored: bool) -> Result<Definition, ReadError> {
+        let unversioned = |form, version: Option<Value>| match version {
+            Some(_) if !stored => Err(ReadError::UnknownKey {
+                form,
+                key: super::error::shown(&Value::String(VERSION_KEY.into())),
+            }),
+            _ => Ok(()),
+        };
         let parts = list(value);
         let Some([opens, body]) = parts.as_deref() else {
             return expected(Part::Definition, value);
         };
         match word(opens) {
             Some(DEDUCE) => {
-                let [when, assert, names] = fields(
-                    "a `deduce`",
+                let form = "a `deduce`";
+                let [when, assert, names, version] = fields(
+                    form,
                     Part::Definition,
                     body,
-                    ["when", "assert", "names"],
+                    ["when", "assert", "names", VERSION_KEY],
                 )?;
+                unversioned(form, version)?;
                 let when = present("a `deduce`", "when", when)?;
                 let assert = present("a `deduce`", "assert", assert)?;
                 Ok(Definition::Deduce(Deduce {
@@ -101,12 +117,13 @@ impl Definition {
             }
             Some(INDUCE) => {
                 let form = "an `induce`";
-                let [when, assert, retract, on] = fields(
+                let [when, assert, retract, on, version] = fields(
                     form,
                     Part::Definition,
                     body,
-                    ["when", "assert", "retract", "on"],
+                    ["when", "assert", "retract", "on", VERSION_KEY],
                 )?;
+                unversioned(form, version)?;
                 let when = present(form, "when", when)?;
                 if assert.is_none() && retract.is_none() {
                     return Err(ReadError::Missing {
@@ -138,9 +155,9 @@ impl Definition {
 }
 
 fn set(value: &Value) -> Result<Vec<Value>, ReadError> {
-    match value {
-        Value::Composite(composite) if composite.is_set() => Ok(composite.items().collect()),
-        _ => expected(Part::Set, value),
+    match value_set(value) {
+        Some(items) => Ok(items),
+        None => expected(Part::Set, value),
     }
 }
 
@@ -152,9 +169,31 @@ fn member(value: &Value) -> Result<Member, ReadError> {
     if let Some([opens, absent]) = list(value).as_deref()
         && word(opens) == Some(word::UNLESS)
     {
-        return premise(absent).map(Member::Unless);
+        return match value_set(absent) {
+            Some(facts) => several(absent, &facts),
+            None => Ok(Member::Unless(vec![premise(absent)?])),
+        };
     }
     premise(value).map(Member::Holds)
+}
+
+/// The members of `value` where it is a set.
+fn value_set(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::Composite(composite) if composite.is_set() => Some(composite.items().collect()),
+        _ => None,
+    }
+}
+
+/// `(unless #{fact fact…})`. One premise is said without a set, so that it is
+/// said in one way, and none would be an `unless` of nothing.
+fn several(value: &Value, facts: &[Value]) -> Result<Member, ReadError> {
+    let read = facts.iter().map(premise);
+    let read = read.collect::<Result<Vec<_>, _>>()?;
+    match read.len() > 1 && read.iter().all(|one| matches!(one, Premise::Fact(_))) {
+        true => Ok(Member::Unless(read)),
+        false => expected(Part::Premise, value),
+    }
 }
 
 fn premise(value: &Value) -> Result<Premise, ReadError> {
@@ -173,10 +212,17 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
         },
         Some([layer, pick, body]) if word::pick(pick).is_some() => {
             let pick = word::pick(pick).unwrap_or(Pick::One);
-            let [the, of, is, deduced] =
-                fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
+            let [the, of, is, deduced, among] = fields(
+                FACT,
+                Part::Premise,
+                body,
+                ["the", "of", "is", "deduced", "among"],
+            )?;
             if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
-                if deduced.is_some() || matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
+                if deduced.is_some()
+                    || among.is_some()
+                    || matches!(is, Fold::List { .. } | Fold::Pick { .. })
+                {
                     return expected(Part::Premise, value);
                 }
                 return Ok(Premise::Gathered(Gathered {
@@ -194,6 +240,11 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                 of: term(&present(FACT, "of", of)?)?,
                 is: shape(&present(FACT, "is", is)?)?,
                 deduced: deduced.as_ref().map(term).transpose()?,
+                among: match &among {
+                    None => Vec::new(),
+                    Some(among) if matches!(pick, Pick::Max | Pick::Min) => listed(among)?,
+                    Some(among) => return expected(Part::Listed, among),
+                },
             }))
         }
         Some([left, Value::Symbol(name), right]) => {
@@ -222,6 +273,26 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }))
         }
         _ => expected(Part::Premise, value),
+    }
+}
+
+/// The values `value` lists, at least one, each a constant.
+fn listed(value: &Value) -> Result<Vec<Value>, ReadError> {
+    let Value::Composite(composite) = value else {
+        return expected(Part::Listed, value);
+    };
+    let mut listed = Vec::new();
+    if composite.is_tuple() {
+        for item in composite.items() {
+            match term(&item)? {
+                Term::Constant(value) => listed.push(value),
+                _ => return expected(Part::Listed, value),
+            }
+        }
+    }
+    match listed.is_empty() {
+        true => expected(Part::Listed, value),
+        false => Ok(listed),
     }
 }
 
@@ -261,13 +332,18 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
     if !held.is_written(layered) {
         return expected(Part::Layer, layer);
     }
-    let [the, of, is] = fields(FACT, Part::Write, body, ["the", "of", "is"])?;
+    let [the, of, is, among] = fields(FACT, Part::Write, body, ["the", "of", "is", "among"])?;
     Ok(Write {
         layer: held,
         pick,
         the: relation(&present(FACT, "the", the)?)?,
         of: term(&present(FACT, "of", of)?)?,
         is: written(&present(FACT, "is", is)?)?,
+        among: match &among {
+            None => Vec::new(),
+            Some(among) if layered => listed(among)?,
+            Some(among) => return expected(Part::Listed, among),
+        },
     })
 }
 
@@ -617,27 +693,26 @@ fn part(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
 /// A member of a set under a quasiquote: `(... SHAPE)` is a [`Shape::Spread`].
 fn member_of_set(value: &Value) -> Result<Shape, ReadError> {
     match list(value).as_deref() {
-        Some([opens, held]) if word(opens) == Some(word::REST) => spread(value, held),
+        Some([opens, held]) if word(opens) == Some(word::REST) => spread(value, held, Mode::Quoted),
         _ => quoted(value),
     }
 }
 
 /// `...` before `held`, a part of `value`.
-fn spread(value: &Value, held: &Value) -> Result<Shape, ReadError> {
+fn spread(value: &Value, held: &Value, mode: Mode) -> Result<Shape, ReadError> {
     if word(held) == Some(word::REST) {
         return expected(Part::Rest, value);
     }
-    quoted(held).map(|held| Shape::Spread(Box::new(held)))
+    part(held, mode).map(|held| Shape::Spread(Box::new(held)))
 }
 
-/// The items of a list or a tuple under a quasiquote, where `...` stands before
-/// any part of it.
-fn quoted_sequence(value: &Value, items: &[Value]) -> Result<Items, ReadError> {
+/// The items of a list or a tuple, where `...` stands before any part of it.
+fn sequence(value: &Value, items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
     let mut first = Vec::with_capacity(items.len());
     let mut left = items.iter();
     while let Some(item) = left.next() {
         if word(item) != Some(word::REST) {
-            first.push(quoted(item)?);
+            first.push(part(item, mode)?);
             continue;
         }
         let Some(held) = left.next() else {
@@ -645,14 +720,14 @@ fn quoted_sequence(value: &Value, items: &[Value]) -> Result<Items, ReadError> {
         };
         // The last, before a variable, takes the rest.
         if left.len() == 0
-            && let Some(taken) = rest(held, Mode::Quoted)?
+            && let Some(taken) = rest(held, mode)?
         {
             return Ok(Items {
                 first,
                 rest: Some(taken),
             });
         }
-        first.push(spread(value, held)?);
+        first.push(spread(value, held, mode)?);
     }
     Ok(Items { first, rest: None })
 }
@@ -666,42 +741,6 @@ fn rest(value: &Value, mode: Mode) -> Result<Option<Term>, ReadError> {
         _ => Some(term(value)?),
     };
     Ok(taken.filter(|taken| !matches!(taken, Term::Constant(_) | Term::Number { .. })))
-}
-
-fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
-    if matches!(mode, Mode::Quoted) {
-        return quoted_sequence(value, &items);
-    }
-    let at = items.iter().position(|item| word(item) == Some(word::REST));
-    let after = at.map(|at| items.split_off(at)).unwrap_or_default();
-    let first = items
-        .iter()
-        .map(|item| part(item, mode))
-        .collect::<Result<_, _>>()?;
-    let Some((_, after)) = after.split_first() else {
-        return Ok(Items { first, rest: None });
-    };
-    let Some(taken) = after.first() else {
-        return expected(Part::Rest, value);
-    };
-    if after[1..].iter().any(|item| word(item) == Some(word::REST)) {
-        return expected(Part::Rest, value);
-    }
-    let rest = rest(taken, mode)?;
-    if rest.is_none() || after.len() > 1 {
-        // It is said to be a pattern only where each part of it is one of the grammar.
-        for item in after {
-            part(item, mode)?;
-        }
-        return Err(ReadError::unsaid(
-            value,
-            match rest {
-                None => "a pattern after `...`",
-                Some(_) => "items after the rest",
-            },
-        ));
-    }
-    Ok(Items { first, rest })
 }
 
 fn record(

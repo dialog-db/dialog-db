@@ -1352,7 +1352,7 @@ impl Analyzer {
     }
 
     /// Take the rules a document of `trees` uninstalls by their entities,
-    /// `(uninstall rule:…)`, before it is read: every use in it is held to the
+    /// `(uninstall deduce:1:…)`, before it is read: every use in it is held to the
     /// definitions that stand at its end, wherever it is written, so a
     /// concept left with none is no relation in it, unless it claims or
     /// defines the name anew.

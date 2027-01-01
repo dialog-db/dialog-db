@@ -335,7 +335,7 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     Ok(())
 }
 
-/// L15: `(uninstall rule:…)` is the one row kept: the inventory keeps it
+/// L15: `(uninstall deduce:1:…)` is the one row kept: the inventory keeps it
 /// until the maintainer agrees a spelling for retracting a stored rule
 /// (`tests/retract_rule.rs`). It passes the check; applying it to an
 /// entity no rule is stored under is refused there.

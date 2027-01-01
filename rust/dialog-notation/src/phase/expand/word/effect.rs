@@ -69,7 +69,7 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     if premises.iter().any(uninstalls) {
         return Err(wrong(
             form,
-            "uninstalls a definition: `(uninstall rule:…)` stands on its own in a document, and no \
+            "uninstalls a definition: `(uninstall deduce:1:…)` stands on its own in a document, and no \
              rule does it",
         ));
     }

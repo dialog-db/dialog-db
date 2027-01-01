@@ -120,6 +120,7 @@ use futures_util::future::{Either, select};
 use futures_util::stream::{self, FuturesUnordered};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
+use tokio::sync::OnceCell;
 
 use super::Erased;
 use super::missing::Missing;
@@ -1322,6 +1323,28 @@ impl Touched {
             }
         }
     }
+}
+
+/// The rows about one entity as they are derived again, and those missing;
+/// `None` where the query says nothing of it.
+type Rederived<C> = Option<(Vec<C>, Missing)>;
+
+/// Rows told apart by the entity they are about, each taken out once.
+type About<C> = Mutex<HashMap<Entity, Vec<C>>>;
+
+/// The fewest entities a query for several of them is tried for, where the
+/// window is smaller.
+const SHARE: usize = 16;
+
+/// Some of the entities that a change touches, next to one another in the tree.
+struct Share<Q: Application> {
+    /// The query for all of them, where it can be asked for several.
+    together: Option<Q>,
+    /// The rows it found of each, once the first of them is asked for; `None`
+    /// where it couldn't tell.
+    rows: OnceCell<Option<About<Q::Conclusion>>>,
+    /// What it leaves out.
+    report: Report,
 }
 
 /// A boxed evaluation future. The poll chain's inner evaluations are
@@ -2720,52 +2743,34 @@ where
                 self.meter.rest();
             }
 
-            // Each touched entity is re-derived by its own goal-directed
-            // evaluation, recording into the existing cover (the
+            // The touched entities are re-derived by goal-directed
+            // evaluations, recording into the existing cover (the
             // standing demand only grows between recomputes), and each
             // row is put back in the open query's shape so it reads
             // exactly like a recomputed one. The evaluations are
-            // independent (each reads its own entity's facts, and the
+            // independent (each reads its own entities' facts, and the
             // cover they record is a union), so they run together, a
-            // window at a time: on a cold replica each is a point read
-            // of its entity's leaf, and run one after another they cost
+            // window at a time: on a cold replica each entity is a point
+            // read of its leaf, and run one after another they cost
             // a round trip per entity. Every fallible step finishes
             // before the retained results change, so a failure leaves
             // them as they were and the next poll re-derives the same
             // entities into the same delta.
-            let mut scoped = Vec::new();
-            for entity in &entities {
-                match self.query.restrict(entity) {
-                    Restriction::Scoped(query) => scoped.push((entity, query)),
-                    Restriction::Unaffected => {}
-                    Restriction::Unsupported => return Ok(None),
-                }
-            }
-            let demand = self.demand.clone();
-            let this = &*self;
-            // Each says what it leaves out apart, so that which thing it is of
-            // is known.
-            let reports: Vec<Report> = scoped.iter().map(|_| Report::default()).collect();
-            let mut evaluations = Vec::with_capacity(scoped.len());
-            for ((_, query), report) in scoped.iter().zip(&reports) {
-                let fixpoint = Continuation::new(self.fixpoint.clone());
-                evaluations.push(this.evaluate(env, reading, &demand, query, report, fixpoint));
-            }
-            let derived: Vec<(Vec<Q::Conclusion>, Missing)> = stream::iter(evaluations)
-                .buffered(self.window)
-                .try_collect()
-                .await?;
-            let mut rederived = Vec::with_capacity(derived.len());
+            let mut rederived = Vec::with_capacity(entities.len());
             let mut found = Vec::new();
-            for ((entity, _), (rows, missing)) in scoped.iter().zip(derived) {
+            let each: Vec<Entity> = entities.iter().cloned().collect();
+            let Some(derived) = self.rederive(env, reading, &each).await? else {
+                return Ok(None);
+            };
+            for (entity, derived) in each.iter().zip(derived) {
+                // `None`: the query says nothing of this entity.
+                let Some((rows, missing)) = derived else {
+                    continue;
+                };
                 if !missing.is_empty() || !self.missing.is_empty() {
-                    found.push(((*entity).clone(), missing));
+                    found.push((entity.clone(), missing));
                 }
-                let rows = rows
-                    .into_iter()
-                    .map(|row| self.query.adopt(row))
-                    .collect::<Result<Vec<_>, _>>()?;
-                rederived.push((*entity, rows));
+                rederived.push((entity, rows));
             }
 
             // What is said of a thing the search left out is looked at in
@@ -2776,9 +2781,6 @@ where
                 {
                     found.push((thing.clone(), missing));
                 }
-            }
-            for entry in reports.iter().flat_map(Report::entries) {
-                self.report.record(entry);
             }
             for (thing, missing) in found {
                 self.missing.forget(&thing, &direct);
@@ -2801,6 +2803,131 @@ where
                 retracted,
             }))
         })
+    }
+
+    /// The rows of each of `entities`, in their order, as this query reads
+    /// them, and those it misses; `None` for an entity it says nothing of.
+    /// The whole is `None` where the query can't be asked for one entity.
+    ///
+    /// Each is asked for by a query of its own, a window of them at a time.
+    /// Where more than a window is asked for, the query for the next share of
+    /// them together is tried first, over what this replica holds
+    /// ([`held_rows`](Self::held_rows)): one evaluation answers the share, and
+    /// where a block isn't here, nothing has been waited for, and each entity
+    /// of it is asked for as it would have been.
+    fn rederive<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        reading: &'a Reading<'a>,
+        entities: &'a [Entity],
+    ) -> EvaluationFuture<'a, Option<Vec<Rederived<Q::Conclusion>>>>
+    where
+        Env: crate::OpenStackEnv,
+    {
+        Box::pin(async move {
+            let many = entities.len() > self.window && self.missing.is_empty();
+            let mut shares = Vec::new();
+            let mut asked = Vec::with_capacity(entities.len());
+            for (at, share) in entities.chunks(self.window.max(SHARE)).enumerate() {
+                let together = match many && share.len() > 1 {
+                    true => self.query.restrict_to_each(share),
+                    false => None,
+                };
+                shares.push(Share {
+                    together,
+                    rows: OnceCell::new(),
+                    report: Report::default(),
+                });
+                for entity in share {
+                    let alone = match self.query.restrict(entity) {
+                        Restriction::Scoped(query) => Some(query),
+                        Restriction::Unaffected => None,
+                        Restriction::Unsupported => return Ok(None),
+                    };
+                    // Each says what it leaves out apart, so that which thing
+                    // it is of is known.
+                    asked.push((entity, alone, at, Report::default()));
+                }
+            }
+            let demand = self.demand.clone();
+            let (shares, demand) = (&shares, &demand);
+            let evaluations = asked.iter().map(|(entity, alone, at, report)| {
+                let answer: EvaluationFuture<'_, _> = Box::pin(async move {
+                    let Some(alone) = alone else {
+                        return Ok(None);
+                    };
+                    let share = &shares[*at];
+                    if let Some(query) = &share.together {
+                        // Boxed where it is asked for: held inside each
+                        // entity's future, it would take its room in all.
+                        let held = || -> EvaluationFuture<'_, _> {
+                            let report = &share.report;
+                            Box::pin(async move {
+                                Ok(self.held_rows(env, reading, demand, query, report).await)
+                            })
+                        };
+                        if let Some(rows) = share.rows.get_or_try_init(held).await? {
+                            let rows = rows.lock().expect("share lock").remove(entity);
+                            return Ok(Some((rows.unwrap_or_default(), Missing::default())));
+                        }
+                    }
+                    let fixpoint = Continuation::new(self.fixpoint.clone());
+                    let (rows, missing) = self
+                        .evaluate(env, reading, demand, alone, report, fixpoint)
+                        .await?;
+                    let rows = rows.into_iter().map(|row| self.query.adopt(row));
+                    Ok(Some((rows.collect::<Result<_, _>>()?, missing)))
+                });
+                answer
+            });
+            let derived = stream::iter(evaluations.collect::<Vec<_>>())
+                .buffered(self.window)
+                .try_collect()
+                .await?;
+            let together = shares
+                .iter()
+                .filter(|share| matches!(share.rows.get(), Some(Some(_))));
+            let reports = together.map(|share| &share.report);
+            for report in reports.chain(asked.iter().map(|(.., report)| report)) {
+                for entry in report.entries() {
+                    self.report.record(entry);
+                }
+            }
+            Ok(Some(derived))
+        })
+    }
+
+    /// The rows of `query`, this one restricted to several entities, as this
+    /// one reads them, told apart by the entity they are about: what this
+    /// replica holds says it. `None` where a block isn't here, where the
+    /// evaluation fails, which is for the query of one entity to say, or where
+    /// a row is missing for a value past a limit, which is said of the thing
+    /// it is of.
+    async fn held_rows<Env>(
+        &self,
+        env: &Env,
+        reading: &Reading<'_>,
+        demand: &Demand,
+        query: &Q,
+        report: &Report,
+    ) -> Option<About<Q::Conclusion>>
+    where
+        Env: Capabilities + 'static,
+    {
+        let near = Nearby(env);
+        let query_env = reading
+            .environment(&near, report)
+            .with_demand(demand.clone());
+        let found = query.clone().perform(&query_env).try_vec().await.ok()?;
+        if !query_env.missing_rows().await.is_empty() {
+            return None;
+        }
+        let mut rows: HashMap<Entity, Vec<Q::Conclusion>> = HashMap::new();
+        for row in found {
+            let row = self.query.adopt(row).ok()?;
+            rows.entry(row.this().clone()).or_default().push(row);
+        }
+        Some(Mutex::new(rows))
     }
 
     /// Say in the report what is missing now, and nothing that is not.

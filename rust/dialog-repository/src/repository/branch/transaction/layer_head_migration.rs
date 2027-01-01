@@ -116,7 +116,8 @@ async fn upgraded(head: &str) -> Result<(Entity, String, RulesUpgraded, Branch, 
 }
 
 /// What is said of a rule the upgrade moves.
-const REWRITTEN: &str = "older: the body is in format 3, which `migrate` rewrites to 6";
+const REWRITTEN: &str =
+    "older: the body is in format 3, which `migrate` stores again as its definition";
 
 /// A rule the upgrade cannot carry says that it has to be written again, and
 /// why, before the upgrade and after it: that is no advice to run what was
@@ -129,20 +130,24 @@ async fn it_says_to_write_a_rule_again_that_the_upgrade_leaves() -> Result<()> {
         ("mail:box", "it names mail:box, which is no layer"),
         ("the variable a premise binds", variable),
         ("a variable a fact names", variable),
+        ("control:", "it concludes a fact in a channel"),
     ] {
-        let expected = format!(
-            "older: the body is in format 3, and `migrate` leaves it as it is ({why}): \
-             uninstall the rule and write it again"
-        );
         let (rule, before, upgraded, branch, operator) = upgraded(head).await?;
-        assert_eq!(before, expected, "{head}");
+        let leaves = "older: the body is in format 3, and `migrate` leaves it as it is (";
+        assert!(before.starts_with(leaves), "{head}: {before}");
+        assert!(before.contains(why), "{head}: {before}");
+        assert!(
+            before.ends_with("): uninstall the rule and write it again"),
+            "{head}: {before}"
+        );
         assert_eq!(upgraded.revision, None, "{head}: {upgraded:?}");
         let unknown = upgraded.unknown_layers.iter().map(|(rule, _)| rule);
         let unmapped = upgraded.unmapped.iter().map(|(rule, _)| rule);
-        let left: Vec<_> = unknown.chain(unmapped).collect();
+        let refused = &upgraded.undecodable;
+        let left: Vec<_> = unknown.chain(unmapped).chain(refused).collect();
         assert_eq!(left, [&rule], "{head}: {upgraded:?}");
         let after = read(&branch, &operator, "dialog.rule/error").await?;
-        assert_eq!(after, [(rule, expected)], "{head}");
+        assert_eq!(after, [(rule, before)], "{head}");
     }
     Ok(())
 }
@@ -150,8 +155,7 @@ async fn it_says_to_write_a_rule_again_that_the_upgrade_leaves() -> Result<()> {
 /// A rule the upgrade carries says so before it. After it, the rule answers
 /// in the layer its head names and in no other, where 0.5.0 answered it in
 /// every one: a read of `memory:` no longer finds what a head of `session:`
-/// or `memory:b` concludes. A head of `control:` is
-/// set aside, with what is wrong with it.
+/// or `memory:b` concludes.
 #[dialog_common::test]
 async fn it_answers_a_carried_rule_in_the_layer_its_head_names() -> Result<()> {
     let here = [("x:one".parse()?, "said".to_string())];
@@ -173,14 +177,5 @@ async fn it_answers_a_carried_rule_in_the_layer_its_head_names() -> Result<()> {
             assert_eq!(answered, expected, "{head}, read in {asked}");
         }
     }
-
-    let (_, before, upgraded, branch, operator) = upgraded("control:").await?;
-    assert_eq!(before, REWRITTEN);
-    assert_eq!(upgraded.set_aside.len(), 1, "{upgraded:?}");
-    let errors = read(&branch, &operator, "dialog.rule/error").await?;
-    assert!(
-        matches!(&errors[..], [(_, said)] if said.starts_with("channel-conclusion: ")),
-        "{errors:?}"
-    );
     Ok(())
 }

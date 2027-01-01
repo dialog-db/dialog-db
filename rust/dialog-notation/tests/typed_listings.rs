@@ -7,6 +7,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
+use dialog_corpus::{Composite, Value};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Step};
 
@@ -509,62 +510,61 @@ fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .ok_or_else(|| anyhow!("no rule"))
 }
 
-/// Lands `rule` on `notebook`'s branch as a pull lands a peer's, its body
-/// what `change` makes of the one stored.
+/// Lands the definition `body` on `notebook`'s branch as a pull lands a peer's,
+/// under the entity that names it, listed by what `rule` is listed by. Gives
+/// that entity.
 async fn arrived(
     notebook: &Notebook,
     rule: &dialog_query::DeductiveRule,
-    change: impl Fn(&mut serde_json::Value),
-) -> Result<()> {
-    use dialog_corpus::Statement as _;
-    let source = |is: Vec<u8>| -> Result<_> {
-        Ok(dialog_query::AttributeStatement {
-            the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
-                "dialog.rule/source".to_string(),
-            )?),
-            of: rule.this(),
-            is: dialog_corpus::Value::Bytes(is),
-            cardinality: Some(dialog_query::Cardinality::Many),
-        })
-    };
-    let stored = rule.encode();
-    let mut body: serde_json::Value = serde_ipld_dagcbor::from_slice(&stored)?;
-    change(&mut body);
-    let changed = serde_ipld_dagcbor::to_vec(&body)?;
+    body: &Value,
+) -> Result<String> {
+    use base58::ToBase58 as _;
+    use dialog_corpus::Update as _;
+    let entity = format!("deduce:1:{}", body.reference().as_bytes().to_base58());
+    let mut listed = dialog_corpus::Changes::new();
+    dialog_corpus::Statement::assert(rule.clone(), &mut listed);
     let mut changes = dialog_corpus::Changes::new();
-    rule.clone().assert(&mut changes);
-    if changed != stored {
-        source(stored)?.retract(&mut changes);
-        source(changed)?.assert(&mut changes);
+    for change in listed.into_iter() {
+        let dialog_corpus::Instruction::Assert(fact, cardinality) = change else {
+            continue;
+        };
+        let is = match fact.is == rule.stored() {
+            true => body.clone(),
+            false => fact.is,
+        };
+        changes.associate(fact.the, entity.parse()?, is, cardinality);
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    Ok(())
+    Ok(entity)
 }
 
-/// Calls `change` with the listing each `among` of `body` is.
-fn relisted(body: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value)) {
-    match body {
-        serde_json::Value::Object(entries) => {
-            for (key, value) in entries.iter_mut() {
-                if key == "among" {
-                    change(value);
-                } else {
-                    relisted(value, change);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            items.iter_mut().for_each(|item| relisted(item, change));
-        }
-        _ => {}
-    }
+/// `value` with `listing` in the place of each list of cases a type is.
+fn relisted(value: &Value, listing: &Value) -> Result<Value> {
+    let Value::Composite(held) = value else {
+        return Ok(value.clone());
+    };
+    let each = |items: Vec<Value>| -> Result<Vec<Value>> {
+        items.iter().map(|item| relisted(item, listing)).collect()
+    };
+    let items = || held.items().collect::<Vec<_>>();
+    Ok(match held {
+        held if held.is_tuple() => listing.clone(),
+        held if held.is_map() => Composite::map(
+            (held.entries())
+                .map(|(key, value)| Ok((key, relisted(&value, listing)?)))
+                .collect::<Result<Vec<_>>>()?,
+        )?
+        .into(),
+        held if held.is_set() => Composite::set(each(items())?)?.into(),
+        _ => Composite::list(each(items())?)?.into(),
+    })
 }
 
 /// The rules of `notebook`'s branch set aside as no rule, with why.
@@ -587,28 +587,36 @@ async fn it_answers_a_peers_rule_with_no_claim_for_its_relation() -> Result<()> 
     for fact in ["t:1 :x/any :done", "t:2 :x/any :huge", "t:3 :x/any 5"] {
         notebook.submit(&format!("(assert ({fact}))")).await?;
     }
-    arrived(&notebook, &rule, |_| ()).await?;
+    arrived(&notebook, &rule, &rule.stored()).await?;
     let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
     assert_eq!(answers, ["(t:1 :out/v* :done)"]);
     assert_eq!(invalid(&mut notebook).await?, Vec::<String>::new());
     Ok(())
 }
 
-/// As a peer: a body whose listing lists nothing, lists what is no entity
-/// or is no listing is set aside and says why, and the branch opens,
-/// reads, writes and answers every other rule as before.
+/// As a peer: a body whose listing lists nothing, lists what is no entity,
+/// lists its cases in another order or twice, or is no listing is set aside and
+/// says why, and the branch opens, reads, writes and answers every other rule as
+/// before.
 #[dialog_common::test]
 async fn it_sets_aside_a_peers_listing_that_is_none() -> Result<()> {
-    use serde_json::json;
     let rule = compiled("(rule (deduce (?t :out/v* ?v)) (?t :c/any ([:done :todo] ?v)))")?;
+    let case = |name: &str| anyhow::Ok(Value::Entity(name.parse()?));
+    let listed = |cases: Vec<Value>| anyhow::Ok(Value::from(Composite::tuple(cases)?));
+    let (done, todo) = (case("done:")?, case("todo:")?);
+    assert_eq!(
+        relisted(&rule.stored(), &listed(vec![done.clone(), todo.clone()])?)?,
+        rule.stored()
+    );
     for listing in [
-        json!({}),
-        json!({ "no entity": {} }),
-        json!({ "": {} }),
-        json!({ "done:": 1 }),
-        json!(["done:"]),
-        json!(null),
-        json!(7),
+        listed(vec![])?,
+        listed(vec![Value::String("done".into())])?,
+        listed(vec![done.clone(), Value::UnsignedInt(1)])?,
+        listed(vec![todo, done.clone()])?,
+        listed(vec![done.clone(), done.clone()])?,
+        done,
+        Value::String("done".into()),
+        Value::UnsignedInt(7),
     ] {
         let mut notebook = open(&[
             "(rule (deduce (?t :out/v* ?v)) (?t :c/one ?v))",
@@ -616,19 +624,17 @@ async fn it_sets_aside_a_peers_listing_that_is_none() -> Result<()> {
             "(assert (t:2 :c/any :done))",
         ])
         .await?;
-        arrived(&notebook, &rule, |body| {
-            relisted(body, &|among| *among = listing.clone());
-        })
-        .await?;
+        let body = relisted(&rule.stored(), &listing)?;
+        let entity = arrived(&notebook, &rule, &body).await?;
         let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
-        assert_eq!(answers, ["(t:1 :out/v* 1)"], "{listing}");
+        assert_eq!(answers, ["(t:1 :out/v* 1)"], "{listing:?}");
         notebook.submit("(assert (t:3 :c/one 3))").await?;
         let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
-        assert_eq!(answers.len(), 2, "{listing}: {answers:?}");
+        assert_eq!(answers.len(), 2, "{listing:?}: {answers:?}");
         let why = invalid(&mut notebook).await?;
         assert!(
-            matches!(why.as_slice(), [why] if why.contains(&rule.this().to_string())),
-            "{listing}: {why:?}"
+            matches!(why.as_slice(), [why] if why.contains(&entity)),
+            "{listing:?}: {why:?}"
         );
     }
     Ok(())

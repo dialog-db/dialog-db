@@ -43,7 +43,7 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
+use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome, read_where_it_writes};
 use crate::repository::branch::induction::{
     Alone, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
@@ -103,7 +103,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, join, select, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
@@ -2539,9 +2539,17 @@ where
         }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
-            // next is fetched in the same round trips.
-            let triggers = || Box::pin(read_triggers(view.clone(), env));
-            own_rules = Some(alongside(typed, triggers).await?);
+            // next is fetched in the same round trips, and so is what it
+            // writes into: rules are long, and a few of them fill the
+            // buffers of the tree, which are then carried to its leaves.
+            let ahead = || {
+                let triggers = Box::pin(read_triggers(view.clone(), env));
+                let written = Box::pin(read_where_it_writes(&view, changes.export(), erased(env)));
+                async {
+                    join(triggers, written).await;
+                }
+            };
+            own_rules = Some(alongside(typed, ahead).await?);
         }
     }
     // The layers a write named for them (`in:`) can land in: the

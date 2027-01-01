@@ -235,7 +235,7 @@ fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
             .primitive;
         for step in phase::compile(&primitive)?.steps {
             if let Step::Deduce(rule) = step {
-                stored = Some(*rule);
+                stored = Some(rule.rule);
             }
         }
     }

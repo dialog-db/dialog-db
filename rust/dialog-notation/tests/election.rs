@@ -21,6 +21,7 @@ use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
+use dialog_query::definition::{Definition, Lowered, Pick};
 use dialog_query::{ConceptConclusion, ConceptQuery, Statement};
 use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
@@ -114,7 +115,7 @@ impl Replica {
         let mut arriving = Changes::new();
         for step in checked.steps() {
             match step {
-                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                Step::Deduce(rule) => rule.rule.clone().assert(&mut arriving),
                 _ => bail!("{text}: only a rule arrives here"),
             }
         }
@@ -2719,12 +2720,12 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .context("a stored rule")?;
     let decoded =
-        dialog_query::DeductiveRule::decode(&deduced.encode()).map_err(anyhow::Error::msg)?;
+        dialog_query::DeductiveRule::restore(&deduced.stored()).map_err(anyhow::Error::msg)?;
     assert_eq!(decoded.this(), deduced.this());
     assert!(decoded.same(&deduced), "decodes to itself");
     let mut replicas = Replica::open_many(&["here", "there"], SCORES).await?;
@@ -2741,6 +2742,72 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
         there.rows("(select (?b :board/set ?s))").await?,
         ["(b:1 :board/set #{1 3})"]
     );
+    Ok(())
+}
+
+/// How the write of a `distinct` is picked changes no answer, so a definition
+/// says it in one way: the rule lowered from `claim-one` and the one from
+/// `claim-many` are one rule to the engine. Of a set, a fact that is stored and
+/// what a second rule concludes of the same entity, a relation of one value
+/// elects one and a relation of many holds each: asked once, kept standing, and
+/// after a pull. The reader picks, by its own star.
+#[dialog_common::test]
+async fn it_elects_beside_a_distinct_however_its_write_is_picked() -> Result<()> {
+    let concepts = "(concept :board/set :the app.board/set :as any)
+(concept :board/sets :the app.board/sets :as any)";
+    let gathers = "(rule (deduce (?b :board/set (distinct ?x))) (?b :board/score* ?x))
+(rule (deduce (?b :board/sets* (distinct ?x))) (?b :board/score* ?x))";
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{SCORES}\n{concepts}\n{gathers}"));
+    let mut rules = 0;
+    for step in checked.steps() {
+        let Step::Deduce(rule) = step else { continue };
+        let Definition::Deduce(said) = Definition::try_from(&rule.rule)? else {
+            bail!("a deduction");
+        };
+        let lowered = [Pick::One, Pick::Many].map(|pick| {
+            let mut said = said.clone();
+            said.assert[0].pick = pick;
+            match Definition::Deduce(said).lower() {
+                Ok(Lowered::Deduce(lowered)) => lowered.encode(),
+                other => panic!("{pick:?}: {other:?}"),
+            }
+        });
+        assert_eq!(lowered[0], lowered[1]);
+        rules += 1;
+    }
+    assert_eq!(rules, 2);
+
+    let asked = [
+        ("(select (b:1 :board/set ?s))", 1),
+        ("(select (b:1 :board/sets* ?s))", 3),
+    ];
+    let mut replicas =
+        Replica::open_many(&["here", "there"], &format!("{SCORES}\n{concepts}")).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    let mut kept = Vec::new();
+    for (select, _) in asked {
+        kept.push(Kept::open(&here, select).await?);
+    }
+    let beside = [
+        gathers,
+        "(assert (b:1 :board/set 9)) (assert (b:1 :board/sets* 9))",
+        "(rule (deduce (?b :board/set ?n)) (?b :board/name ?n))
+(rule (deduce (?b :board/sets* ?n)) (?b :board/name ?n))",
+    ];
+    for (at, written) in beside.into_iter().enumerate() {
+        here.write(written).await?;
+        there.pull(&here).await?;
+        for ((select, all), kept) in asked.iter().zip(&mut kept) {
+            let rows = here.rows(select).await?;
+            assert_eq!(rows.len(), (at + 1).min(*all), "{written}: {rows:?}");
+            assert_eq!(there.rows(select).await?, rows, "{written}: after a pull");
+            kept.poll(&here).await?;
+            assert_eq!(kept.held, rows, "{written}: kept standing");
+        }
+    }
     Ok(())
 }
 

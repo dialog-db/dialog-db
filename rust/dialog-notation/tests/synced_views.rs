@@ -12,7 +12,8 @@ use std::task::Poll;
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
-    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, CompositeKind, Entity, Instruction, Relation, Selector,
+    Statement, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
@@ -30,6 +31,7 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::definition::NamedDefinition;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::stream::TryStreamExt as _;
@@ -1836,7 +1838,7 @@ async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<E
     let mut said = Vec::new();
     for fact in facts {
         let of = fact.to_owned()?.of;
-        if of.as_str().starts_with("rule:") {
+        if of.as_str().starts_with("deduce:") {
             said.push(of);
         }
     }
@@ -1949,7 +1951,7 @@ async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     });
     let rule = rule.context("the rule of the view")?;
     let mut changes = Changes::new();
-    changes.dissociate(source_attr(), rule.this(), Value::Bytes(rule.encode()));
+    changes.dissociate(source_attr(), rule.this(), rule.stored());
     arrive(&branch, &env, changes).await?;
     let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn), (0, false));
@@ -2101,7 +2103,7 @@ async fn it_draws_a_list_whose_only_form_says_it_reads_more() -> Result<()> {
         for step in views.steps() {
             let Step::Shaped(shaped) = step else { continue };
             for rule in &shaped.stored {
-                rule.assert(&mut changes);
+                rule.rule.clone().assert(&mut changes);
             }
             let rule = shaped.rule().context("a rule")?.this();
             let mut form = shaped.source.clone().context("a form")?;
@@ -2281,7 +2283,7 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             for step in checked.steps() {
                 let Step::Shaped(shaped) = step else { continue };
                 for rule in &shaped.stored {
-                    rule.assert(&mut views);
+                    rule.rule.clone().assert(&mut views);
                 }
                 let rule = shaped.rule().context("a rule")?.this();
                 let form = shaped.source.as_ref().context("a form")?;
@@ -2291,7 +2293,7 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             let mut plain = Changes::new();
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    (**rule).clone().assert(&mut plain);
+                    rule.rule.clone().assert(&mut plain);
                 }
             }
 
@@ -2352,7 +2354,7 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
         (view/html (?l :part/c [:h3 ?n]) (?l :list/name ?n))
         (view/html (?l :part/d [:div ?a ?b]) (?l :part/a {:html ?a}) (?l :part/b {:html ?b}))
         (view/html (?l :list/view [:section ?c ?d]) (?l :part/c {:html ?c}) (?l :part/d {:html ?d}))";
-    for (views, below) in [(HEADED, 2), (several, 4), (VIEWS, 3)] {
+    for (views, below) in [(HEADED, 2), (several, 3), (VIEWS, 3)] {
         let origin = Origin::new().await?;
         let mut author = Program::open(&origin.branch, &origin.writer).await?;
         let knows = author.analyzer.clone();
@@ -2436,7 +2438,7 @@ async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
             let mut stored = 0;
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    (**rule).clone().assert(&mut changes);
+                    rule.rule.clone().assert(&mut changes);
                     stored += 1;
                 }
             }
@@ -2657,8 +2659,8 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
     assert_eq!(
         [item.as_str(), list.as_str()],
         [
-            "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
-            "rule:9mzNcgPdTgFwpBpKMpLdtzRstTnSWy6utw2Y9dFAc2XH"
+            "deduce:1:37deB3bXnDzktH5vpLmMH8pn9G5N9prBUYrRk5mTtQPf",
+            "deduce:1:EQSF9sXpMFc6YRbYBC5XsUHZrNnbeMXjQRM12dh5HjqJ"
         ],
         "{FORMAT}"
     );
@@ -3823,17 +3825,61 @@ fn keyed(the: &str) -> Result<(DeductiveRule, InductiveRule)> {
     Ok((deduced.compile()?, induced.compile()?))
 }
 
-/// `body` with the one type in it, a text, made an entity: what no release
-/// writes, and a peer can.
-fn of_an_entity(body: &[u8]) -> Result<Vec<u8>> {
-    let text = b"dtext";
-    let found: Vec<usize> = (0..body.len())
-        .filter(|at| body[*at..].starts_with(text))
-        .collect();
-    let [at] = found[..] else {
-        bail!("one type in the body, not {found:?}");
+/// `value` with the variable for the key of each entry it reads, which is a
+/// text, said to be an entity.
+fn of_an_entity(value: &Value) -> Result<Value> {
+    let Value::Composite(composite) = value else {
+        return Ok(value.clone());
     };
-    Ok([&body[..at], b"fentity", &body[at + text.len()..]].concat())
+    let items = || composite.items().map(|item| of_an_entity(&item));
+    Ok(Value::Composite(match composite.kind() {
+        CompositeKind::Map => {
+            let name = Value::String("name".into());
+            let entries = composite.entries().map(|(key, value)| {
+                let value = match key == name {
+                    true => {
+                        let entity = Value::Symbol("/entity".parse()?);
+                        Value::Composite(Composite::list([entity, value])?)
+                    }
+                    false => of_an_entity(&value)?,
+                };
+                Ok((key, value))
+            });
+            Composite::map(entries.collect::<Result<Vec<_>>>()?)?
+        }
+        CompositeKind::Tuple => Composite::tuple(items().collect::<Result<Vec<_>>>()?)?,
+        CompositeKind::List => Composite::list(items().collect::<Result<Vec<_>>>()?)?,
+        CompositeKind::Set => Composite::set(items().collect::<Result<Vec<_>>>()?)?,
+    }))
+}
+
+/// The facts `rule` is stored as, and where: with the key it names an entity
+/// where it is `bad`, under the name such a rule has, which no release writes
+/// and a peer can.
+fn stored_as(
+    rule: impl Statement,
+    (of, body): (Entity, Value),
+    bad: bool,
+) -> Result<(Changes, Entity)> {
+    let mut stored = Changes::new();
+    rule.assert(&mut stored);
+    if !bad {
+        return Ok((stored, of));
+    }
+    let other = of_an_entity(&body)?;
+    assert_ne!(other, body, "the body says what the key is");
+    let named = NamedDefinition::of(&other)?.entity().clone();
+    let facts = stored.into_iter().map(|written| match written {
+        Instruction::Assert(mut fact, cardinality) if fact.of == of => {
+            fact.of = named.clone();
+            if fact.is == body {
+                fact.is = other.clone();
+            }
+            Instruction::Assert(fact, cardinality)
+        }
+        written => written,
+    });
+    Ok((facts.collect(), named))
 }
 
 /// A peer stores a rule, an effect or a rule for a view whose named key says
@@ -3868,22 +3914,13 @@ async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Re
         let (list, items) = (author.ask(SHOWN).await?.0, author.ask(ITEMS).await?.0);
         assert_eq!((list.len(), items.len()), (1, 2));
 
-        let mut stored = Changes::new();
-        let (of, body) = match what {
-            "effect" => {
-                effect.clone().assert(&mut stored);
-                (effect.this(), effect.encode())
-            }
+        let (mut stored, of) = match what {
+            "effect" => stored_as(effect.clone(), (effect.this(), effect.stored()), bad)?,
             _ => {
                 let rule = if what == "view" { &view } else { &rule };
-                rule.clone().assert(&mut stored);
-                (rule.this(), rule.encode())
+                stored_as(rule.clone(), (rule.this(), rule.stored()), bad)?
             }
         };
-        if bad {
-            let body = Value::Bytes(of_an_entity(&body)?);
-            stored.associate(source_attr(), of.clone(), body, Cardinality::One);
-        }
         let part = Value::String("one".into());
         let first: Relation = "app.part/first".parse()?;
         stored.associate(first, "l:1".parse()?, part, Cardinality::One);

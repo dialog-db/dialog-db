@@ -90,7 +90,7 @@ fn compiled() -> Result<Apart, Error> {
     let mut ask = None;
     for step in checked.steps() {
         match step {
-            Step::Deduce(rule) => rules.push((**rule).clone()),
+            Step::Deduce(rule) => rules.push(rule.rule.clone().laid()),
             Step::Query(query) => ask = Some(super::engine::origin(&query.select)?),
             _ => {}
         }

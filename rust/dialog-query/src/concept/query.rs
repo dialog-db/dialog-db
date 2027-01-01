@@ -34,6 +34,7 @@ use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::beside::{Beside, asking, at_end, setting_out};
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -176,7 +177,7 @@ fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, Evalua
 
 /// Whether the body of `rule` looks for `value`, a decimal written with its
 /// places, where it is seeded with it as `field`: one read of facts or of a
-/// concept has the field, and nothing else in the body does, and the body
+/// concept has the field, once, and nothing else in the body does, and the body
 /// takes each number as it is or down to the same places. What it reads then
 /// reads as `value` just where what the rule concludes does.
 fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
@@ -189,12 +190,15 @@ fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
         let named = variables(slice::from_ref(*premise));
         named.contains(field)
     });
-    let read = matches!(
-        having.next(),
-        Some(Premise::Assert(
-            Proposition::Attribute(_) | Proposition::Concept(_)
-        ))
-    );
+    let read = match having.next() {
+        Some(Premise::Assert(Proposition::Attribute(_))) => true,
+        // A concept of which two fields are the one value reads it twice.
+        Some(Premise::Assert(Proposition::Concept(query))) => {
+            let named = |term: &Term<Any>| term.name() == Some(field);
+            query.terms.iter().filter(|(_, term)| named(term)).count() == 1
+        }
+        _ => false,
+    };
     read && having.next().is_none()
         && (analysis.type_of(field)).is_none_or(|kind| matching::keeps_places(kind, value))
 }
@@ -1161,15 +1165,41 @@ impl ConceptQuery {
                     Picked::Declined(rows) => selection = rows.into_rows(),
                 }
             }
-            let Some(first) = selection.next().await else {
-                return;
-            };
-            let first = first?;
-
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let mut rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            // Its rules are the same whatever the first row is.
+            let rules = || Provider::<SelectRules>::execute(env, query.predicate.clone());
+            let (first, asked) = asking(selection.next(), rules).await;
+            let Some(first) = first else {
+                return;
+            };
+            let first = first?;
+            let partial = descent.is_partial();
+            // The rules may be a round trip away, and what is stored is read
+            // whichever they are: it is set out on meanwhile. That wait is
+            // boxed, so a read that finds them at hand does not hold it.
+            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), partial, env);
+            let (rules, under_way) = match asked {
+                None => {
+                    let mut answer = rules();
+                    match (&mut answer).now_or_never() {
+                        Some(rules) => (rules, None),
+                        None => Box::pin(setting_out(answer, stored)).await,
+                    }
+                }
+                Some(mut asked) => {
+                    let answer = async {
+                        asked.as_mut().await;
+                        match asked.as_mut().take_output() {
+                            Some(rules) => rules,
+                            None => rules().await,
+                        }
+                    };
+                    Box::pin(setting_out(answer, stored)).await
+                }
+            };
+            let mut rules = rules?;
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -1183,7 +1213,7 @@ impl ConceptQuery {
             // in their rules' order, so the read is buffered and sorted
             // whenever something derives the attribute.
             let sort = query.predicate.attribute_field().is_some()
-                && !rules.installed().is_empty()
+                && (!rules.installed().is_empty() || rules.reads_an_entry())
                 && this
                     .as_ref()
                     .is_some_and(|term| term.name().is_some() && !first.contains(term));
@@ -1207,11 +1237,14 @@ impl ConceptQuery {
             // of stored claims, the commonest) is alone: nothing is
             // derived inside it, and a read its rows make that some rule
             // derives roots a descent of its own, so it starts none.
-            let alone = !descent.rooted()
-                && rules.installed().is_empty()
-                && rules.recursion().is_none()
-                && rules.reducing().next().is_none()
-                && rules.exact().is_none();
+            let derived = rules.derive();
+            let alone = !descent.rooted() && !derived;
+            // Where nothing derives what is read and the first row is the
+            // only one, the read that set out is the same one.
+            let mut same = false;
+            if under_way.is_some() && !derived {
+                (same, selection) = at_end(selection);
+            }
             let (identity, descent, input): (_, _, Pin<Box<dyn Selection + 'a>>) = if alone {
                 (
                     None,
@@ -1235,9 +1268,15 @@ impl ConceptQuery {
                 narrowing,
                 descent.clone(),
             ));
-            let mut unsorted = match identity {
+            let unsorted = match identity {
                 None => Rows::Alone(rows),
                 Some(identity) => Rows::Nested(Nested::within(descent, identity, rows).admitted()),
+            };
+            // The same read gets to a row first, and what both read is asked
+            // for once. Many rows may be read at once, from other blocks.
+            let mut unsorted = match same {
+                true => Beside::after(unsorted, under_way),
+                false => Beside::new(unsorted, under_way),
             };
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
@@ -1716,20 +1755,41 @@ impl ConceptQuery {
         Ok(fixpoint::answers_of(&self.predicate, &rows))
     }
 
-    /// The key ranges a comparison with a constant gives this read's scans
-    /// for the values `row` binds ([`bounds`](Self::bounds)): none where the
-    /// rule proved nothing, or where `ranged` is false, for a read that
-    /// elects or widens.
+    /// The ranges this read's scans take for the values `row` binds: those a
+    /// comparison with a constant gives, where the rule proved one
+    /// ([`bounds`](Self::bounds)), and the one entry a key written in the read
+    /// names ([`written_keys`](Self::written_keys)). None where `ranged` is
+    /// false, for a read that elects or widens.
     fn proved_bounds(
         &self,
         row: &Match,
         ranges: Option<&Ranges>,
         ranged: bool,
     ) -> Vec<(String, Kind)> {
-        match ranges.and_then(|ranges| ranges.proved.as_ref()) {
-            Some(proved) if ranged => self.bounds(row, proved),
-            _ => Vec::new(),
+        if !ranged {
+            return Vec::new();
         }
+        let proved = ranges.and_then(|ranges| ranges.proved.as_ref());
+        let mut bounds = proved.map_or_else(Vec::new, |proved| self.bounds(row, proved));
+        bounds.extend(self.written_keys());
+        bounds
+    }
+
+    /// The bound a key written as a text gives the scan of its collection:
+    /// that key and no other, as [`key_bound`](Self::key_bound) gives it for a
+    /// range of a key that is a variable.
+    fn written_keys(&self) -> impl Iterator<Item = (String, Kind)> + '_ {
+        self.predicate.with().iter().filter_map(|(name, field)| {
+            let entries = field.the().kind()?;
+            let key = match self.terms.get(&The::key_operand(name))? {
+                Term::Constant(key @ Value::String(_)) => Kind::from(Type::String)
+                    .with_interval(key, true, true)?
+                    .with_interval(key, true, false)?,
+                _ => return None,
+            };
+            let attribute = field.the().entries_within(entries, &key)?;
+            Some((The::attribute_variable(name), attribute))
+        })
     }
 
     /// The plan of this read's `rules` for `row`, its scans ranged by
@@ -1816,6 +1876,40 @@ impl ConceptQuery {
         !self.entry_bounds().is_empty()
     }
 
+    /// The stored facts that this read of one relation reads for `row`,
+    /// whatever rules there are beside them. `None` for a read of more than one
+    /// relation, and for one that picks. Its rows may be left before the last
+    /// where it is `partial`.
+    fn stored<'a, Env>(
+        &self,
+        row: &Match,
+        ranges: Option<&Ranges>,
+        narrowing: Option<&ConceptNarrowing>,
+        partial: bool,
+        env: &'a Env,
+    ) -> Option<Pin<Box<dyn Selection + 'a>>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.predicate.attribute_field()?;
+        let rules = ConceptRules::new(&self.predicate);
+        let seeds = self.seeds(false);
+        let bounds = self.proved_bounds(row, ranges, true);
+        let plan = self.ranged_plan(&rules, &seeds, row, &bounds, narrowing);
+        let [only] = plan.conjunctions()[..] else {
+            return None;
+        };
+        let Some(Plan::Scan(_, scan)) = only.steps.first() else {
+            return None;
+        };
+        let row = extract_parameters(row, &seeds).ok()?;
+        Some(
+            scan.as_ref()
+                .clone()
+                .scan(env, stream::iter([Ok(row)]), partial),
+        )
+    }
+
     /// The one range of stored facts that answers this read of an attribute
     /// for `row`, or `None` where there is not one: some rule derives the
     /// attribute, or the read is none of a single relation.
@@ -1837,11 +1931,7 @@ impl ConceptQuery {
         let rules = Provider::<SelectRules>::execute(env, read.predicate.clone())
             .await
             .ok()?;
-        let derived = !rules.installed().is_empty()
-            || rules.recursion().is_some()
-            || rules.reducing().next().is_some()
-            || rules.exact().is_some();
-        if derived {
+        if rules.derive() {
             return None;
         }
         let seeds = read.seeds(false);

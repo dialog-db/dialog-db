@@ -2,8 +2,8 @@
 //! (`dialog_notation::syntax_rules::Approvals`).
 //!
 //! Two rules that give one form different expansions are warned of until a
-//! member writes `(assert (rule:A :syntax-approved-with* rule:B))`. The
-//! fact is of the space: it syncs, it covers the two rules at every form,
+//! member writes `(assert (deduce:1:A :syntax-approved-with* deduce:1:B))`.
+//! The fact is of the space: it syncs, it covers the two rules at every form,
 //! and it is read whichever rule it names first. It changes no expansion.
 //! No rule may say it.
 

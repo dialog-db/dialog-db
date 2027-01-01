@@ -368,7 +368,7 @@ fn it_keeps_the_body_and_identity_of_a_rule_that_folds_nothing() {
     assert_eq!(blake3::hash(&body).to_hex().to_string(), PLAIN_BODY);
 }
 
-/// The identity of the plain rule above, before folds.
-const PLAIN_IDENTITY: &str = "rule:BJNnKLd4mHukXLd6BEtisgVUtj27qLiW8fYNUGjcV9rC";
+/// The identity of the plain rule above: the name of its definition.
+const PLAIN_IDENTITY: &str = "deduce:1:BzNR1uXPnheY4hWV2GjWPVCLicVfifQFzFBnQ2yE3Ti3";
 /// The hash of its body, before folds.
 const PLAIN_BODY: &str = "13bbea7b4c42ffe55682085263ac28b0639afdf95624bce103220f5ee31b0541";

@@ -199,7 +199,7 @@ async fn live_claims(
 
 fn compile(json: serde_json::Value) -> anyhow::Result<DeductiveRule> {
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json)?;
-    Ok(descriptor.compile()?)
+    Ok(descriptor.compile_unstored()?)
 }
 
 /// `head(this) := v :- body(this) = v`, with the head declared `head_as`
@@ -1344,7 +1344,7 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
             .rotate_left(first);
         let descriptor: DeductiveRuleDescriptor =
             serde_json::from_value(rule).expect("a well-formed rule");
-        descriptor.compile()
+        descriptor.compile_unstored()
     };
     let sum_rule = |n_as, f_as| ordered(n_as, f_as, 0);
     let sums = field_concept("x/sum", Some("number:"), Some("many"));
@@ -2157,7 +2157,7 @@ async fn a_whole_number_field_read_under_bounds_of_the_other_whole_type_keeps_it
                 { "assert": "<", "where": { "of": var("at"), "with": upper } }
             ]
         }))?;
-        registry.register(rule.compile()?)?;
+        registry.register(rule.compile_unstored()?)?;
     }
     let source = TestEnv::new(&branch, &operator, registry);
 
