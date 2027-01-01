@@ -170,7 +170,7 @@ A rule from 0.5 can stop answering after the move; the facts stay:
 | A rule in a durable layer (`memory:<name>`) is not moved ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)) | Install it again in that layer |
 | A rule that reads a keyed collection under `max`, `min`, `top` or a list of values is not converted ([#2504](https://github.com/dialog-db/dialog-db/pull/2504)) | Write it again, with `(max ?v)` or `(min ?v)` in its head |
 | A rule that somebody removed on 0.5 comes back where the application replaced its replacement once more before the devices met ([#2842](https://github.com/dialog-db/dialog-db/issues/2842)) | Remove it again |
-| A rule or a view that somebody removed on 0.5 comes back where another device moved first and the app was killed twice: right after that save, and again between the pull and the migration ([#2794](https://github.com/dialog-db/dialog-db/issues/2794)) | Save once more on that device before it moves, or remove it again |
+| A rule or a view that somebody removed on 0.5 comes back where another device moved first and the app was killed twice: right after that save, and again between the pull and the migration ([#2794](https://github.com/dialog-db/dialog-db/issues/2794)) | Save once more on that device while it is still on 0.5, or remove it again |
 | Of several rules that write a keyed collection and read it in a loop, another one may be set aside than on 0.5.1 ([#2635](https://github.com/dialog-db/dialog-db/issues/2635)) | Uninstall another rule of the loop and install it again |
 
 A read can answer wrongly:
