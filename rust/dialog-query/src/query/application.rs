@@ -170,6 +170,19 @@ pub trait Application: Clone + ConditionalSend + 'static {
         Restriction::Unsupported
     }
 
+    /// This query restricted to each of `entities` at once, when the query
+    /// type supports it: one evaluation that answers, for each of them, the
+    /// rows its own [restriction](Self::restrict) does, told apart by the
+    /// entity they are about ([`Conclusion::this`]), so that an incremental
+    /// maintainer derives many entities again without an evaluation for
+    /// each. The default is `None`: they are derived one by one.
+    fn restrict_to_each(&self, _entities: &[Entity]) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Re-express a conclusion derived by one of this query's
     /// [restrictions](Self::restrict) in this query's own shape. A
     /// restriction pins the subject to a constant, so what it
