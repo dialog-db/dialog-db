@@ -398,23 +398,16 @@ A command adds nothing to these forms. Its declaration is a concept, invoking it
 
 ## What is not built yet
 
-This is the state of the branch `feat/notation-integration` at the end of December 2026:
+This is the state of 0.6:
 
 | The chapter says | The code today | Task |
 |---|---|---|
-| A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
+| A source map keeps the uses, the forms a rule was expanded from and the places in the text, and an author who writes a stored rule in other words adds a second one | It keeps the names of the variables, the order of the parts and the variables an `=` named, of the first writing. What a macro expands to has none | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
 | Dialog's own words, such as `rule`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
-| `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 
 <div class="aside">
 
-**What is still open.** The numbers above only show the idea of numbering the variables. The release of 0.6 settles how it is done. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
-
-</div>
-
-<div class="aside">
-
-**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation). Its steps are in `src/phase/`: `read.rs`, `expand.rs` with Dialog's own words, `resolve.rs`, `primitive.rs` with the primitive forms, and `compile.rs`. An app's rules about syntax are run in `src/syntax_rules/`. The identity of a rule is in [`dialog-query/src/rule/canonical.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-query/src/rule/canonical.rs).
+**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-notation). Its steps are in `src/phase/`: `read.rs`, `expand.rs` with Dialog's own words, `resolve.rs`, `primitive.rs` with the primitive forms, and `compile.rs`. An app's rules about syntax are run in `src/syntax_rules/`. The identity of a rule is in [`dialog-query/src/rule/canonical.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-query/src/rule/canonical.rs).
 
 </div>
