@@ -156,6 +156,6 @@ None of them is a way to resolve a conflict after it happened. Each is a decisio
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run on two replicas by [`dialog-notation/tests/guide_converging.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_converging.rs). The election is described in [Sync](./sync.md#when-both-change-the-same-thing).
+**Implementations.** The examples of this chapter are run on two replicas by [`dialog-notation/tests/guide_converging.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_converging.rs). The election is described in [Sync](./sync.md#when-both-change-the-same-thing).
 
 </div>

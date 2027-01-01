@@ -397,6 +397,6 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_model.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_model.rs), in the chapter's order. What a concept means is in `dialog-notation/src/phase/resolve.rs`, and the rules are run by [`dialog-query`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-query).
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_model.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_model.rs), in the chapter's order. What a concept means is in `dialog-notation/src/phase/resolve.rs`, and the rules are run by [`dialog-query`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-query).
 
 </div>

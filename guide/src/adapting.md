@@ -192,6 +192,6 @@ One thing has been written out by hand again and again. Every flag on the list w
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter, the stale tick among them, are run by [`dialog-notation/tests/guide_adapting.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_adapting.rs).
+**Implementations.** The examples of this chapter, the stale tick among them, are run by [`dialog-notation/tests/guide_adapting.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_adapting.rs).
 
 </div>

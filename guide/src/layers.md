@@ -194,6 +194,6 @@ A fact in the wrong layer shows as one of two bugs. Selection that jumps when so
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_layers.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_layers.rs). Layers are read and written together by a stack, [`dialog-repository/src/stack.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack.rs).
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_layers.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-notation/tests/guide_layers.rs). Layers are read and written together by a stack, [`dialog-repository/src/stack.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-repository/src/stack.rs).
 
 </div>
