@@ -440,7 +440,12 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises
         "select" => Some(Premises::Items(usize::from(
             super::answer::head(tree).is_some(),
         ))),
-        super::document::EFFECT if operand.items.first().is_some_and(super::is_fact) => {
+        // A rule that writes, whichever of its parts is written first.
+        super::document::EFFECT
+            if operand.items.first().is_some_and(super::is_fact)
+                || (operand.items.iter())
+                    .any(|item| matches!(item.applies(), Some("assert" | "retract"))) =>
+        {
             Some(Premises::Before)
         }
         WHILE | "deduce" | "induce"

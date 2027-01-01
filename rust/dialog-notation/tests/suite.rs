@@ -410,6 +410,8 @@ mod older_reports;
 mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_gathered_trips.rs"]
+mod one_gathered_trips;
 #[path = "one_identity.rs"]
 mod one_identity;
 #[path = "one_name.rs"]

@@ -7,9 +7,10 @@
 //! that form as the same rule, and takes it away whole.
 
 use anyhow::{Context, Result, anyhow, ensure};
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Step, Syntax};
+use dialog_notation::{Analyzer, Error, Step, Syntax, parse};
+use dialog_query::definition::NamedDefinition;
 
 #[path = "support/session.rs"]
 mod session;
@@ -30,6 +31,7 @@ const CLAIMS: &str = r#"
 (concept :item/check :the app.item/check :as {:item entity})
 (concept :list/card :the app.list/card :as {:text text :note (option text) :tone (option text)})
 (concept :out/any :the app.out/any :as any)
+(concept :out/size :the app.out/size :as {:list entity})
 (concept :out/many :the app.out/many :as any)
 (concept :out/most :the app.out/most :as natural)
 (concept :out/n :the app.out/n :as {:n any})
@@ -351,46 +353,129 @@ async fn it_gathers_nothing_of_a_list_whose_items_may_be_missing() -> Result<()>
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_writes_what_it_counts_as_one() -> Result<()> {
     for (gather, answer) in [("count", "3"), ("distinct", "#{i:1 i:2 i:3}")] {
-        let rule = format!(
-            "(induce {{:when #{{(?l :list/name \"One\") (?l :list/item* ?i) (?n = ({gather} ?i))
-                              (unless (?l :out/any _))}}
-                      :assert #{{(?l :out/any ?n)}}}})"
-        );
+        let write = "(assert (?l :out/any ?n))";
+        let gather = format!("(?n = ({gather} ?i))");
+        let read = "(_ :out/size! {:list ?l}) (?l :list/item* ?i)";
+        let rule = format!("(rule {read} {gather} {write})");
         let records = stored(&rule)?;
         ensure!(records.len() == 1, "{records:?}");
+        // Its parts have no order.
+        for other in [
+            format!("(rule {write} {gather} {read})"),
+            format!("(rule {write} {read} {gather})"),
+            format!("(rule {gather} {read} {write})"),
+            format!("(rule {gather} {write} {read})"),
+        ] {
+            assert_eq!(stored(&other)?, records, "{other}");
+        }
         let mut notebook = Notebook::open().await?;
         for text in [CLAIMS, FACTS, &rule] {
             notebook.submit(text).await?;
         }
         notebook.reopen(&[CLAIMS])?;
+        notebook.submit("(:out/size! {:list l:1})").await?;
         let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
         assert_eq!(rows, [format!("(l:1 :out/any {answer})")]);
     }
     Ok(())
 }
 
-/// A rule that acts on what it counts without an end is refused by the facts
-/// its author wrote: the count is not among them, under any name of dialog's.
+/// A rule that writes and gathers for itself reads none of what is gathered, so
+/// nothing would fire it when that changes and what it wrote would go stale. It
+/// is refused, with what to write, which follows the count.
 #[dialog_common::test]
-async fn it_names_no_step_of_a_rule_that_would_act_for_good() -> Result<()> {
+async fn it_refuses_a_rule_that_writes_what_it_counts_and_fires_on_nothing_it_counts() -> Result<()>
+{
+    let named = "(?l :list/name _) (?l :list/item* ?i)";
+    for (word, gather) in [
+        ("count", "(?n = (count ?i))"),
+        ("count", "(?n = (count ?i)) (?n > 1)"),
+        ("distinct", "(?n = (distinct ?i))"),
+        ("max", "(?i :item/at ?at) (?n = (max ?at))"),
+        ("min", "(?i :item/at ?at) (?n = (min ?at))"),
+    ] {
+        for rule in [
+            format!("(rule {named} {gather} (assert (?l :out/any ?n)))"),
+            format!("(rule (assert (?l :out/any ?n)) {gather} {named})"),
+            format!("(induce {{:when #{{{named} {gather}}} :assert #{{(?l :out/any ?n)}}}})"),
+        ] {
+            let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{rule}"));
+            let mut refusals = checked.refusals();
+            let refused = refusals.next().context("taken")?;
+            assert!(
+                matches!(&refused.refusal, Some(Error::Refused(why))
+                    if why.contains("would not write again when what is gathered changes")
+                        && why.contains(&format!("({word} ?item)"))),
+                "{rule}: {refused:?}"
+            );
+            assert!(!refused.message.contains("dialog."), "{refused:?}");
+        }
+    }
+
     let mut notebook = Notebook::open().await?;
-    for text in [CLAIMS, FACTS] {
+    for text in [
+        CLAIMS,
+        "(rule (deduce (?l :out/many (count ?i))) (?l :list/name _) (?l :list/item* ?i))",
+        "(rule (?l :out/many ?n) (unless (?l :out/any ?n)) (assert (?l :out/any ?n)))",
+    ] {
         notebook.submit(text).await?;
     }
-    let refused = notebook
-        .submit(
-            "(induce {:when #{(?l :list/name \"One\") (?l :list/item* ?each) (?n = (count ?each))}
-                      :assert #{(?l :out/any ?n)}})",
-        )
-        .await
-        .err()
-        .map(|error| format!("{error:#}"))
-        .unwrap_or_default();
-    assert!(
-        refused.contains("acted on `(l:1 :list/name \"One\")`, and"),
-        "{refused}"
+    for (save, held) in [
+        ("(assert (l:1 :list/name \"One\"))", 0),
+        ("(assert (l:1 :list/item* i:1))", 1),
+        ("(assert (l:1 :list/item* i:2))", 2),
+        ("(retract (l:1 :list/item* i:2))", 1),
+    ] {
+        notebook.submit(save).await?;
+        let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+        assert_eq!(rows, [format!("(l:1 :out/any {held})")], "{save}");
+    }
+    Ok(())
+}
+
+/// Another program may store such a rule by hand, and a pull refuses nothing.
+/// It is set aside with the reason and writes nothing, and what is beside it
+/// answers as before.
+#[dialog_common::test]
+async fn it_sets_aside_a_stored_rule_that_writes_what_it_counts() -> Result<()> {
+    let count = "({:of ?1 :per [?0] :when #{(_ dialog/claim-many \
+                   {:the :app.list/item :of ?0 :is (entity ?1)})}} dialog/count ?2)";
+    let form = format!(
+        "(induce {{:version \"1\" :when #{{(_ dialog/claim-one \
+           {{:the :app.list/name :of ?0 :is _}}) {count}}} :assert #{{(:memory dialog/claim-one \
+           {{:the :app.out/any :of ?0 :is ?2}})}} :on :app.list/name}})"
     );
-    assert!(!refused.contains("dialog."), "{refused}");
+    let named = NamedDefinition::of(&parse(&form)?[0].value()?)?;
+    let mut stored = Changes::new();
+    for (the, is) in [
+        ("dialog.rule/source", named.value().clone()),
+        (
+            "dialog.rule/induces",
+            Value::Entity("on:app.out/any".parse()?),
+        ),
+        ("dialog.rule/on", Value::Entity("on:app.list/name".parse()?)),
+    ] {
+        let of = named.entity().clone();
+        stored.associate(the.parse()?, of, is, Cardinality::Many);
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, stored).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    notebook.reopen(&[CLAIMS])?;
+    notebook.submit(FACTS).await?;
+    let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+    assert_eq!(rows, [""; 0]);
+    let (rows, _) = notebook.submit("(select (?l :list/name ?v))").await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (said, _) = notebook
+        .submit("(concept :rule/invalid :the dialog.rule/invalid :as text) (select (?r :rule/invalid* ?why))")
+        .await?;
+    assert!(
+        matches!(&said[..], [why] if why.contains(named.entity().as_str())
+            && why.contains("would not write again when what is gathered changes")),
+        "{said:?}"
+    );
     Ok(())
 }
 

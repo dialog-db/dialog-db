@@ -503,17 +503,17 @@ async fn answering_scenario<S: PeerSpace>(
         assert_eq!(branch.revision(), head, "{name}: nothing is written");
     }
     // Without the rule that concludes `x/f` a float, its one type is the
-    // integer of the rule saved. That one reads 2.5 as 2, which is handed on
-    // as the float 2, and that is read as 2 again.
+    // integer of the rule saved. That one reads 2.5 as 2, which is not handed
+    // on: what `y/w` copies is the value `x/f` holds, the 2.5 stored.
     let branch = seeded(&repo, operator, "read").await?;
     install(&branch, operator, &[&typed]).await?;
     install(&branch, operator, &[&saved]).await?;
     assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
     for (the, rows) in [
-        ("y/w", ["float:2", "float:2.5"]),
-        ("x/f", ["float:2.5", "integer:2"]),
+        ("y/w", vec!["float:2.5"]),
+        ("x/f", vec!["float:2.5", "integer:2"]),
     ] {
-        let rows = rows.map(|value| row(&alice, value));
+        let rows: Vec<_> = rows.into_iter().map(|value| row(&alice, value)).collect();
         assert_eq!(read(&branch, operator, the, None).await?, rows, "{the}");
     }
     Ok(())

@@ -31,6 +31,7 @@ use crate::rule::deductive::together::{Source, SourceKey, Sources};
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use crate::unmade::Maker;
+use crate::{Term, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::slice::from_ref;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -358,7 +359,10 @@ impl ConceptRules {
         let plan = self
             .plan_cache
             .get_or_plan(&exact.rule, adornment, || exact.rule.plan(&scope));
-        Some(Disjunction::Solo(plan))
+        let named = written_entities(terms);
+        Some(Disjunction::Solo(
+            plan.gathering_for(&named).unwrap_or(plan),
+        ))
     }
 
     /// Attach the program analysis marking this concept recursive.
@@ -799,7 +803,7 @@ impl ConceptRules {
     /// adornment, so a repeated identical call on the *same*
     /// `ConceptRules` skips even the (cheap) re-assembly.
     pub fn plan(&self, terms: &Parameters, matched: &Match) -> Arc<Disjunction> {
-        self.plan_within(terms, matched, None)
+        asking(self.plan_within(terms, matched, None), terms)
     }
 
     /// [`plan`](Self::plan), for a call that narrows the fields in `ranged`
@@ -812,7 +816,7 @@ impl ConceptRules {
         matched: &Match,
         ranged: &Environment,
     ) -> Arc<Disjunction> {
-        self.plan_within(terms, matched, Some(ranged))
+        asking(self.plan_within(terms, matched, Some(ranged)), terms)
     }
 
     /// [`plan`](Self::plan) with the fields in `ranged` narrowed, or none
@@ -907,6 +911,7 @@ impl ConceptRules {
             };
             (None, planned)
         });
+        let named = written_entities(terms);
         let rules = admitted.iter().filter_map(|place| {
             let rule = self.installed.get(guards.installed_at(*place)?)?;
             let plan = match rule.origin() {
@@ -915,10 +920,32 @@ impl ConceptRules {
                     .plan_cache
                     .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
             };
+            let plan = plan.gathering_for(&named).unwrap_or(plan);
             Some((Some(*place), plan))
         });
         implicit.into_iter().chain(rules).collect()
     }
+}
+
+/// The entities `terms` write out, each with the operand it is given for: the
+/// same one for every row the read is made for.
+fn written_entities(terms: &Parameters) -> Vec<(&str, &Value)> {
+    let written = terms.iter().filter_map(|(operand, term)| match term {
+        Term::Constant(value @ Value::Entity(_)) => Some((operand.as_str(), value)),
+        _ => None,
+    });
+    written.collect()
+}
+
+/// `plan` asking what it gathers for the entities `terms` write out alone
+/// ([`Conjunction::gathering_for`]). The plan is kept for whichever those are,
+/// so they are put into a copy of it.
+fn asking(plan: Arc<Disjunction>, terms: &Parameters) -> Arc<Disjunction> {
+    let named = written_entities(terms);
+    if named.is_empty() {
+        return plan;
+    }
+    plan.gathering_for(&named).map_or(plan, Arc::new)
 }
 
 impl ConceptRules {
@@ -1020,7 +1047,6 @@ mod tests {
     use crate::attribute::query::AttributeQuery;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::the;
-    use crate::{Term, Value};
 
     /// The order of sources is total: every pair ranks one way or is the
     /// same source, each way round agrees, and it is the order a sort gives,

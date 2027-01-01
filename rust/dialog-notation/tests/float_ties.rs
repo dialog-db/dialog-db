@@ -274,7 +274,7 @@ async fn it_compares_what_coalesce_gives_with_any_constant() -> Result<()> {
                     format!("(rule (_ :c/go! _) {body} (assert (?t :c/got* true)))"),
                     "(select (?t :c/got* _))",
                 ),
-                (String::new(), &*format!("(select {body})")),
+                (String::new(), &*format!("(select [?t ?b] {body})")),
             ] {
                 let mut notebook = notebook(&[]).await?;
                 notebook.submit(claims).await?;

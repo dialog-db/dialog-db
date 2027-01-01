@@ -33,6 +33,11 @@ pub(super) fn collection(name: &str) -> Option<Collection> {
     find(&COLLECTIONS, name)
 }
 
+/// What an author writes for the gather that gives `into`, `count`.
+pub(super) fn gather_word(into: Collection) -> &'static str {
+    collection_name(into).trim_start_matches("dialog/")
+}
+
 /// The name of the gather that gives `into`.
 pub(super) fn collection_name(into: Collection) -> &'static str {
     match into {

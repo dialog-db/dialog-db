@@ -42,6 +42,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
 use crate::matching::{self, by_places};
+use crate::notation::is_gathered;
 use crate::pattern::{self, Pattern};
 use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, RelativeBound};
 #[cfg(test)]
@@ -3083,6 +3084,15 @@ impl ConceptQuery {
             .collect()
     }
 
+    /// Whether this reads what a step of a rule that gathers concludes.
+    pub(crate) fn gathers(&self) -> bool {
+        let mut fields = self.predicate.with().iter();
+        fields.any(|(_, field)| match field.the() {
+            The::Relation(the) => is_gathered(the.as_str()),
+            _ => false,
+        })
+    }
+
     /// The terms that seed a rule's body, and so the terms its plan is
     /// made for. Under an election the caller's value and key, bound or
     /// constant, are tested against what the election yields and never
@@ -4771,8 +4781,12 @@ where
     // those groups are read. A constant for a reduced field restricts
     // nothing here: it is compared with the fold's result, by the join.
     let mut seed = Match::new();
+    let mut named = Vec::new();
     for group in &reducer.groups {
         if let Some(Term::Constant(value)) = terms.get(group) {
+            if matches!(value, Value::Entity(_)) {
+                named.push((group.as_str(), value));
+            }
             if held && by_places(value) {
                 seed.bind_written([(group.as_str().into(), value.clone())]);
             } else {
@@ -4793,6 +4807,9 @@ where
     #[cfg(test)]
     evaluations::note_fold();
     let mut plan = rules.plan_fold(rule, &seed.environment());
+    if let Some(asking) = plan.gathering_for(&named) {
+        plan = asking;
+    }
     if held {
         plan = plan.reading_stored();
     }
