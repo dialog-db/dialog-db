@@ -841,6 +841,13 @@ fn shaped(
         {
             read.insert(shape.clone());
             fact.is = crate::view::shape::apart(&fact.is, &mut held_forms)?;
+            // The view put in its place may show what it is of, which has to
+            // have a name there: `_` is a thing with none, and so is a variable
+            // nothing else names once the rule is stored.
+            if fact.of == Syntax::Blank {
+                let name = syntax::tagged("of", &premises.len().to_string());
+                fact.of = Syntax::Variable(name);
+            }
         }
         premises.push(engine_read(&fact)?);
     }

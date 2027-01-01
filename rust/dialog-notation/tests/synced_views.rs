@@ -299,6 +299,91 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
     draws_a_stored_view(&branch, &env).await
 }
 
+/// Whatever shape a view has, another program draws it: one that reads nothing
+/// but what it is, a handler with options, a part with no variable in it, which
+/// is stored as one value, and a view that places another of things it has no
+/// name for.
+#[dialog_common::test]
+async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
+    let claims = r#"
+        (concept :item/note :the app.item/note :as text)
+        (concept :item/row :the app.item/row :as {:html any})
+        (concept :page/open :the app.page/open :as
+          {:time (option float) :name (option text) :of (option entity)})
+        (concept :page/view :the app.page/view :as {:html any})"#;
+    let row = r#"(view/html (?i :item/row [:li {:data-item ?i :onclick (:item/check! {:item ?i})}
+        [:a {:href ["/" ?i]} "Open"]]) (?i :item/title _))"#;
+    let kinds = [
+        // Nothing but the page.
+        r#"(view/html (p:1 :page/view [:p "All"]))"#,
+        r#"(view/html (p:1 :page/view ?view) (?view = [:p "All" [:b {:class "x"} "of it"]]))"#,
+        r#"(view/html (p:1 :page/view [:button {:onclick (:page/open! {:time .timeStamp})} "Go"]))"#,
+        // A handler of no variable, alone and beside what the page does.
+        r#"(view/html (?l :page/view [:div [:button {:onclick (:page/open! {:time .timeStamp})} "Go"]])
+            (?l :list/name _))"#,
+        r#"(view/html (?l :page/view [:button {:onclick
+            {:assert (:page/open! {:time .timeStamp}) :prevent-default true}} "Go"])
+            (?l :list/name _))"#,
+        r#"(view/html (?l :page/view [:div ?n [:form {:onsubmit
+            {:assert (:page/open! {:name "a" :of l:1}) :prevent-default true}}] [:i {:class "x"}]])
+            (?l :list/name ?n))"#,
+        r#"(view/html (?l :page/view [:button {:class "a" :onclick
+            {:assert (:page/open! {:of ?l}) :stop-propagation true}} "Go"])
+            (?l :list/name _))"#,
+        r#"(view/html (?l :page/view [:form {:onsubmit {:prevent-default true}} "Go"])
+            (?l :list/name _))"#,
+        // Rows with such a handler each, and one that may be missing.
+        r#"(view/html (?l :page/view [:ul ... (distinct [:li ?t [:button {:onclick
+            {:assert (:page/open! {:time .timeStamp}) :prevent-default true}} "Go"]])])
+            (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))"#,
+        r#"(view/html (?l :page/view [:ul ... (distinct [:li ?t (option [:small ?n])])])
+            (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t) (?i :item/note (option ?n)))"#,
+        // A view that shows the thing it is of, of things no variable names and
+        // of ones one does, alone, in rows, and beside what has a name.
+        r#"(view/html (p:1 :page/view [:ul ... (distinct ?row)]) (_ :item/row {:html ?row}))"#,
+        r#"(view/html (p:1 :page/view [:ul ... (distinct ?row)]) (?i :item/row {:html ?row}))"#,
+        r#"(view/html (p:1 :page/view [:div ... (distinct [:p ?row])]) (_ :item/row {:html ?row}))"#,
+        r#"(view/html (?l :page/view [:div [:h1 ?n] [:ul ... (distinct ?row)] [:ol ... (distinct ?more)]])
+            (?l :list/name ?n) (_ :item/row {:html ?row}) (_ :item/row {:html ?more}))"#,
+    ];
+    for view in kinds {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut author = Program::open(&branch, &operator).await?;
+        author.write(claims).await?;
+        author.write(&format!("{FACTS} {row}")).await?;
+        author.write(view).await?;
+        let mut reader = Program::open(&branch, &operator).await?;
+        reader.write(claims).await?;
+        let select = "(select (?p :page/view {:html ?html}))";
+        let (own, drawn, said) = author.ask(select).await?;
+        assert!(
+            drawn && said.is_empty() && !own.is_empty(),
+            "{view}: {said:?}"
+        );
+        let (others, drawn, said) = reader.ask(select).await?;
+        assert!(drawn && said.is_empty(), "{view}: {said:?}");
+        assert_eq!(others, own, "{view}");
+        assert_eq!(
+            reader
+                .subscribed(select)
+                .await?
+                .shaped
+                .rule()
+                .map(|rule| rule.this()),
+            author
+                .subscribed(select)
+                .await?
+                .shaped
+                .rule()
+                .map(|rule| rule.this()),
+            "{view}"
+        );
+    }
+    Ok(())
+}
+
 /// A row whose record leaves a member out is a row all the same, without
 /// what shows the member, in the program that wrote the view and in one that
 /// reads it from the branch.

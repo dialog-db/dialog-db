@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Folding, HEAD_FOLDS, Lifted, no_number, placed, renamed};
+use super::{Folding, HEAD_FOLDS, Lifted, no_number, placed, renamed, told_as};
 use crate::Error;
 use crate::phase::claim::Relations;
 use crate::phase::{fact_parts, formula_parts, wrapped};
@@ -306,7 +306,7 @@ impl Asked<'_> {
         let (Some(subject), None) = (group.next(), group.next()) else {
             return Err(Error::Unsupported(format!(
                 "a premise reads ?{name}, which is one for each value of several variables, or \
-                 for none: conclude it by a rule of its own, `(rule (deduce (?x :app/{word} \
+                 for none: conclude it by a rule of its own, `(rule (deduce (?each :app/{word} \
                  ({word} ?{of}))) …)`, and read what that concludes"
             )));
         };
@@ -347,7 +347,36 @@ impl Asked<'_> {
                  type {kind}"
             )));
         }
-        let folded = |tree: &Syntax| renamed(renamed(tree.clone(), subject, "s"), of, "v");
+        // Dialog-DB finds the facts of an entity, and the count is one of those.
+        if let Some((read, kind)) = self.no_entity(subject, relations) {
+            return Err(Error::Unsupported(format!(
+                "a premise reads ?{name}, which is one for each ?{subject}, a value of type \
+                 {kind} by {read}: conclude it by a rule of its own, for each thing that has a \
+                 ?{subject}, `(rule (deduce (?each :app/{word} ({word} ?{of}))) …)`, and read what \
+                 that concludes"
+            )));
+        }
+        // The rule names the two `?s` and `?v`, and what its author names so is
+        // another thing.
+        let taken: Names = (hung.iter().flat_map(|at| &self.names[*at]))
+            .cloned()
+            .collect();
+        let apart = |name: &str| {
+            let mut free = (2..).map(|count| format!("{name}{count}"));
+            free.find(|name| !taken.contains(name))
+                .expect("some name is free")
+        };
+        let moves = [
+            (subject.as_str(), "s[gather]".to_string()),
+            (of.as_str(), "v[gather]".to_string()),
+            ("s", apart("s")),
+            ("v", apart("v")),
+            ("s[gather]", "s".to_string()),
+            ("v[gather]", "v".to_string()),
+        ];
+        let folded = |tree: &Syntax| {
+            (moves.iter()).fold(tree.clone(), |tree, (from, to)| renamed(tree, from, to))
+        };
         let mut when: Vec<Syntax> = hung.iter().map(|at| folded(self.written[*at])).collect();
         when.sort_by_cached_key(Syntax::to_string);
         when.dedup();
@@ -422,6 +451,17 @@ impl Asked<'_> {
         (several && matches!(value, Syntax::Variable(_)))
             .then(|| of_one_read(read, one, one.word))
             .flatten()
+    }
+
+    /// A premise that gives `name` a value that is no entity, with its type.
+    fn no_entity(&self, name: &str, relations: &Relations) -> Option<(String, String)> {
+        let others: Vec<&Syntax> = (self.written.iter().copied())
+            .filter(|premise| names_a_gather(premise).is_none())
+            .collect();
+        if told_as(name, &others, relations, &|kind| kind == "entity").is_some() {
+            return None;
+        }
+        told_as(name, &others, relations, &|kind| kind != "entity")
     }
 
     /// The premises that read the count.
