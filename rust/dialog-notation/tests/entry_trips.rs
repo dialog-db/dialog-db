@@ -46,6 +46,8 @@ const CLAIMS: &str = "
 (rule (deduce (?x :c/by-key* {:b ?b :v ?v})) (?x :m/b* ?b) (?x :m/e* {:k7 ?v}))
 (concept :c/by-name :the xyz.c/by-name :as {:b natural :v natural})
 (rule (deduce (?x :c/by-name* {:b ?b :v ?v})) (?x :m/b* ?b) (?x :m/k7* ?v))
+(concept :c/both :the xyz.c/both :as {:v natural :w natural})
+(rule (deduce (?x :c/both* {:v ?v :w ?w})) (?x :m/k7* ?v) (?x :m/k8* ?w))
 ";
 
 /// The same read by the entry's key and by the relation of its name, of the
@@ -328,6 +330,37 @@ async fn cost(
         ensure!(answered.len() == rows, "{read}: {answered:?}");
     }
     Ok([costs[0], costs[1]])
+}
+
+/// Two conditions of one entity, each met by some thousand entities and both
+/// by two, are read side by side where a stored rule puts a record together of
+/// them. They take the waves of the one that takes more alone, and the blocks
+/// that hold both, and two more of each to look up the rule.
+#[tokio::test(start_paused = true)]
+async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
+    let _counted = simulation::counting().await;
+    let held = Held {
+        entries: ENTRIES,
+        database: 0,
+    };
+    let site = site(1, held).await?;
+    let each = 2 + ENTRIES / 20;
+    for ahead in [false, true] {
+        let [alone, _] = cost(&site, 1, "(?x :m/k7* ?v)", each, ahead).await?;
+        let [other, _] = cost(&site, 1, "(?x :m/k8* ?w)", each, ahead).await?;
+        let record = "(?x :c/both* {:v ?v :w ?w})";
+        let [both, again] = cost(&site, 1, record, 2, ahead).await?;
+        assert!(
+            both.trips <= alone.trips.max(other.trips) + 2,
+            "{both:?}, alone {alone:?} and {other:?}"
+        );
+        assert!(
+            both.blocks <= alone.blocks + other.blocks + 2,
+            "{both:?}, alone {alone:?} and {other:?}"
+        );
+        assert_eq!(again.requests, 0);
+    }
+    Ok(())
 }
 
 /// A read that names the entry by its key waits and asks for no more than the

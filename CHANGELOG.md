@@ -944,6 +944,26 @@ What this changes for you:
 
 Why: no everyday step should take more round trips than in 0.5.1.
 
+### A rule that puts a record together reads its conditions side by side
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+
+Where a rule's conditions are about one entity and each is met by many, Dialog
+reads them side by side and keeps the entities that meet all. It did so only
+where the rule did nothing but read. A rule that concludes a record, a list or
+a constant has a step more, and looked up each entity the first condition found
+in the second instead.
+
+What this changes for you:
+
+- Such a rule waits less on a replica that holds only part of a space. Two
+  conditions that some 1,000 entities each meet, and 2 both, took 9 waves of
+  requests and 162 blocks, and take 5 and 10.
+- The answers are the same. Nothing stored changes.
+
+Why: the value is made of what the conditions find, so none of them has to
+wait for it.
+
 ### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).

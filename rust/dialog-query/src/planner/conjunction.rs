@@ -1,6 +1,7 @@
 use super::Plan;
 use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
+use super::plan::Ranges;
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
@@ -8,8 +9,10 @@ use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::affected::reads_of_premise;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
+use crate::constraint::Constraint;
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
+use crate::pattern::Pattern;
 use crate::selection::{Match, Run, Selection};
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
@@ -715,6 +718,9 @@ impl Conjunction {
     /// pinned selective attribute favors the loop), which are not known until
     /// evaluation; that decision is made per query in
     /// [`evaluate_maybe_merge`](Self::evaluate_maybe_merge).
+    ///
+    /// A step that only puts a value together ([`puts_together`](Self::puts_together))
+    /// is none of them: it is made of the rows they are joined to.
     fn merge_variable(&self) -> Option<String> {
         if self.steps.len() < 2 {
             return None;
@@ -722,7 +728,12 @@ impl Conjunction {
 
         let mut shared: Option<String> = None;
         let mut required = false;
+        let mut inputs = 0;
         for step in &self.steps {
+            if self.puts_together(step).is_some() {
+                continue;
+            }
+            inputs += 1;
             let variable = match step {
                 Plan::Scan(_, query) => match query.sort_order() {
                     SortOrder::On(name) => {
@@ -757,7 +768,68 @@ impl Conjunction {
         }
         // Something must say which entities there are: optional fields
         // alone only widen.
-        if required { shared } else { None }
+        if required && inputs > 1 { shared } else { None }
+    }
+
+    /// `rows` with what the steps that [put a value together](Self::puts_together)
+    /// bind: the constants, which need nothing of the reads, or the values made
+    /// of what the reads find.
+    fn put_together<'a, Env>(
+        &self,
+        rows: Pin<Box<dyn Selection + 'a>>,
+        constant: bool,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let steps = self.steps.iter().enumerate();
+        let steps = steps.filter(|(_, step)| match self.puts_together(step) {
+            Some(Made::Constant) => constant,
+            Some(Made::Value(_)) => !constant,
+            None => false,
+        });
+        steps.fold(rows, |rows, (index, step)| {
+            let checks = self.checks.as_deref();
+            let rows = fitting(rows, checks.and_then(|checks| checks.step(index)));
+            step.clone()
+                .evaluate_boxed_within(rows, env, descent.clone())
+        })
+    }
+
+    /// What `step` binds where it only puts a value together of what others
+    /// bind, `{:name ?name :at ?at}`, or binds a constant, and no step that
+    /// reads names the variable. It tells the reads nothing, so they need not
+    /// wait for it.
+    fn puts_together<'p>(&self, step: &'p Plan) -> Option<Made<'p>> {
+        let Plan::Constraint(header, Constraint::Equality(equality)) = step else {
+            return None;
+        };
+        let (name, made) = match (&equality.this, &equality.is) {
+            (Pattern::Term(Term::Variable { name, .. }), made)
+            | (made, Pattern::Term(Term::Variable { name, .. })) => (name.as_deref()?, made),
+            _ => return None,
+        };
+        let made = match made {
+            Pattern::Term(Term::Variable { .. }) => return None,
+            Pattern::Term(Term::Constant(_)) => Made::Constant,
+            _ if header.binds.len() == 1 && header.binds.contains(name) => Made::Value(name),
+            _ => return None,
+        };
+        (!self.reads_by(name)).then_some(made)
+    }
+
+    /// Whether a step that reads the store names the variable `name`, or
+    /// takes a range from it.
+    fn reads_by(&self, name: &str) -> bool {
+        self.steps.iter().filter(|step| step.reads()).any(|step| {
+            let ranges = Ranges::relative(step.header().ranges.as_deref());
+            let mut bounds = ranges.into_iter().flat_map(|bounds| bounds.iter());
+            let parameters = step.as_premise().parameters();
+            bounds.any(|bound| bound.other == name)
+                || parameters.leaves().any(|leaf| leaf.name() == Some(name))
+        })
     }
 
     /// Whether the scans are balanced enough to merge, given a row's
@@ -1097,9 +1169,19 @@ impl Conjunction {
             // is a lookup on that one entity: the merge would read exactly
             // what the fold reads, after resolving and estimating every scan
             // per row and running each as a stream of its own. Fold instead.
+            let made: Vec<Made> =
+                self.steps.iter().filter_map(|step| self.puts_together(step)).collect();
+            // A value the caller already gives is not put together but taken
+            // apart, and tells the scans what to look up.
+            let given = |first: &Match| {
+                made.iter().any(|made| match made {
+                    Made::Value(name) => first.get(name).is_some(),
+                    Made::Constant => false,
+                })
+            };
             let bound = matches!(
                 selection.as_mut().peek().await,
-                Some(Ok(first)) if first.value_of(&variable).is_some()
+                Some(Ok(first)) if first.value_of(&variable).is_some() || given(first)
             );
             if bound {
                 for await row in self.fold_within(selection, env, descent) {
@@ -1107,6 +1189,15 @@ impl Conjunction {
                 }
                 return;
             }
+
+            // A row that gives another value than a constant is no match, and
+            // nothing is read for it.
+            let selection: Pin<Box<dyn Selection + 'a>> = match made.contains(&Made::Constant) {
+                true => self.put_together(selection, true, env, &descent),
+                false => selection,
+            };
+            let mut selection = Box::pin(selection.peekable());
+            let makes = made.iter().any(|made| matches!(made, Made::Value(_)));
 
             let repeats = self.repeats;
             let scans: Vec<MergeInput> = self
@@ -1118,7 +1209,8 @@ impl Conjunction {
                         Some(MergeInput::Relation(query.clone(), header.narrowing.clone()))
                     }
                     Plan::OptionalScan(..) => None,
-                    // merge_variable already proved every step merges.
+                    step if self.puts_together(step).is_some() => None,
+                    // merge_variable already proved every other step merges.
                     _ => unreachable!("merge eligibility guarantees every step merges"),
                 })
                 .collect();
@@ -1399,12 +1491,23 @@ impl Conjunction {
                             repeats,
                         ))
                     };
+                    // The joined bindings are folded back onto the incoming
+                    // row so the caller's context (and provenance) is
+                    // preserved.
+                    if makes {
+                        let joined = merged.filter_map(move |row| {
+                            future::ready(match row {
+                                Ok(row) => base.clone().combine(&row).map(Ok),
+                                Err(error) => Some(Err(error)),
+                            })
+                        });
+                        for await row in self.put_together(Box::pin(joined), false, env, &descent) {
+                            yield row?;
+                        }
+                        continue;
+                    }
                     for await row in merged {
-                        let row = row?;
-                        // Fold the joined bindings back onto the incoming row
-                        // so the caller's context (and provenance) is
-                        // preserved.
-                        if let Some(merged) = base.clone().combine(&row) {
+                        if let Some(merged) = base.clone().combine(&row?) {
                             yield merged;
                         }
                     }
@@ -1412,6 +1515,16 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// What a step binds that reads nothing and filters nothing ([`Conjunction::puts_together`]).
+#[derive(PartialEq)]
+enum Made<'p> {
+    /// A constant.
+    Constant,
+    /// A record, a list or a set of what other steps bind, as the variable
+    /// of this name.
+    Value(&'p str),
 }
 
 /// Whether `query` can bind `variable` to a number that it reads as a value.
@@ -1629,9 +1742,11 @@ mod tests {
     use super::{Replayed, lock};
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
+    use crate::constraint::{Constraint, Equality};
     use crate::formula::math::Sum;
     use crate::formula::string::Uppercase;
     use crate::optional::OptionalAttributeQuery;
+    use crate::pattern::Pattern;
     use crate::planner::{Plan, Planner};
     use crate::query::Application;
     use crate::rule::DeductiveRuleDescriptor;
@@ -3466,6 +3581,91 @@ mod tests {
             "every entity once per incoming row"
         );
         assert_same(&outcomes, &names);
+        Ok(())
+    }
+
+    /// A step that puts a list together of what the reads find, or binds a
+    /// constant, keeps none of them waiting: the conjunction merges, and gives
+    /// the rows the fold does. That is so where the incoming row already binds
+    /// the list, which is then taken apart, and where it binds another constant,
+    /// which nothing matches.
+    #[dialog_common::test]
+    async fn it_merges_beside_a_value_put_together_as_the_fold_does() -> anyhow::Result<()> {
+        let alice: Entity = "id:alice".parse()?;
+        let (operator, branch) = fixture(|tx| {
+            let mut tx = tx
+                .assert(the!("person/name").of(alice.clone()).is("Al".to_string()))
+                .assert(
+                    the!("person/name")
+                        .of(alice.clone())
+                        .is("Alice".to_string()),
+                )
+                .assert(the!("person/role").of(alice.clone()).is("lead".to_string()));
+            for i in 0..FILLER {
+                let entity: Entity = format!("id:other-{i:04}").parse().expect("an entity");
+                tx = tx.assert(the!("person/role").of(entity).is(format!("role-{i}")));
+            }
+            tx
+        })
+        .await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let var = Term::<Any>::var;
+        let equal = |this: &str, is: Pattern| {
+            Premise::from(Constraint::Equality(Equality {
+                this: Pattern::Term(Term::var(this)),
+                is,
+            }))
+        };
+        let text = |text: &str| Value::String(text.to_string());
+        let premises = || {
+            vec![
+                equal("kind", Pattern::Term(Term::Constant(text("person")))),
+                required(Term::from(the!("person/name")), "n", "c1"),
+                equal("row", Pattern::list([var("n"), var("r")])),
+                required(Term::from(the!("person/role")), "r", "c2"),
+            ]
+        };
+        let names = ["e", "n", "r", "row", "kind"];
+        let whole = merge_and_fold(premises(), 0, vec![Match::new()], &env).await?;
+        let found = whole.fold.as_ref().expect("the fold succeeds").clone();
+        assert_eq!(found.len(), 2, "Alice alone has both, and two names");
+        assert_same(&whole, &names);
+
+        let row = found[1].value_of("row").expect("a list").clone();
+        for (name, value, rows) in [
+            ("row", row, 1),
+            ("row", text("no list"), 0),
+            ("kind", text("person"), 2),
+            ("kind", text("place"), 0),
+        ] {
+            let mut given = Match::new();
+            given.bind(&var(name), value)?;
+            let outcomes = merge_and_fold(premises(), 0, vec![given], &env).await?;
+            let fold = outcomes.fold.as_ref().expect("the fold succeeds");
+            assert_eq!(fold.len(), rows, "where ?{name} is given");
+            assert_same(&outcomes, &names);
+        }
+        Ok(())
+    }
+
+    /// A read that names the variable a step binds waits for it, and is no
+    /// input of a merge.
+    #[dialog_common::test]
+    fn it_folds_where_a_read_names_the_value_put_together() -> anyhow::Result<()> {
+        let plan = |made: &str| {
+            Planner::from(vec![
+                required(Term::from(the!("person/name")), "n", "c1"),
+                required(Term::from(the!("person/role")), "r", "c2"),
+                Premise::from(Constraint::Equality(Equality {
+                    this: Pattern::Term(Term::var(made)),
+                    is: Pattern::Term(Term::Constant(Value::String("lead".into()))),
+                })),
+            ])
+            .plan(&Environment::new())
+        };
+        assert_eq!(plan("kind")?.merge_variable().as_deref(), Some("e"));
+        assert_eq!(plan("r")?.merge_variable(), None);
         Ok(())
     }
 }
