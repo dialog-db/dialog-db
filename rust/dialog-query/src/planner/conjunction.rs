@@ -34,6 +34,7 @@ use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all
 use futures_util::stream::Fuse;
 use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, ready, stream};
 use std::collections::{BTreeSet, HashSet};
+use std::future::{Future, poll_fn};
 use std::mem;
 use std::ops::Range;
 use std::ptr;
@@ -1266,6 +1267,172 @@ impl Conjunction {
         Ok(!derived)
     }
 
+    /// Whether to run `rows` by the loop or a merge, as
+    /// [`weigh`](Self::weigh) finds by the sizes of what the plan reads.
+    ///
+    /// A plan that computes something may not need to weigh. Its first read is
+    /// made whichever way is chosen, and where that finds [`FEW`] rows the loop
+    /// looks these up. Weighing reads the others from their starts meanwhile,
+    /// so a page that names one entity fetched the rows its lists hold of
+    /// every other. That begins once it can't be for nothing, or costs little
+    /// ([`begins_beside_first`](Self::begins_beside_first)).
+    async fn decide<'a, Env>(
+        &self,
+        rows: &[Match],
+        whole: bool,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Choice<'a>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(row) = rows.first() else {
+            return Ok(Choice::Loop);
+        };
+        if !self.weighs_beside_computed(row, env).await {
+            return self.weigh(rows, whole, env, descent).await;
+        }
+        let mut first = Box::pin(self.begins_with_few(row, env, descent));
+        let begun = {
+            let beside = self.begins_beside_first(row, env);
+            match future::select(first.as_mut(), pin!(beside)).await {
+                Either::Left((few, _)) => Some(few),
+                Either::Right(((), _)) => None,
+            }
+        };
+        match begun {
+            Some(few) => match few? {
+                true => Ok(Choice::Loop),
+                false => self.weigh(rows, whole, env, descent).await,
+            },
+            // Weighed while the first read goes on. Where that ends first with
+            // few rows, they are the answer.
+            None => {
+                match future::select(first, Box::pin(self.weigh(rows, whole, env, descent))).await {
+                    Either::Left((few, weighed)) => match few? {
+                        true => Ok(Choice::Loop),
+                        false => weighed.await,
+                    },
+                    Either::Right((choice, _)) => choice,
+                }
+            }
+        }
+    }
+
+    /// Whether the choice of [`decide`](Self::decide) is about a plan that
+    /// computes, and would wait: such a plan looped at once if it were not
+    /// weighed. One that picks a claim of each entity
+    /// ([`picks`](Self::picks)) asks for how many itself.
+    async fn weighs_beside_computed<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        if !self.steps.iter().any(is_computed) || self.picks() {
+            return false;
+        }
+        for step in self.steps.iter().filter(|step| !is_computed(step)) {
+            if let Some(selector) = Self::stored_range(step, row)
+                && !Provider::<AtHand>::execute(env, selector).await
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What `step` reads of the stored facts, given what `row` binds.
+    fn stored_range(step: &Plan, row: &Match) -> Option<Selector<Constrained>> {
+        match step {
+            Plan::Scan(_, query) => query.resolved_selector(row).ok(),
+            Plan::OptionalScan(_, optional) => optional.query().resolved_selector(row).ok(),
+            Plan::Concept(_, query) => match MergeInput::relation_field(query)?.1.the() {
+                The::Relation(the) => Some(Selector::new().the(the.into())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Ends once the other reads may begin beside the first: a rule is found to
+    /// derive what that reads, or what is held says that it may find more rows
+    /// than [`READ_ON`], or that none of the others is much larger
+    /// ([`MUCH_LARGER`]), which makes it cheap to read them from their starts.
+    /// It is asked again whenever something arrives, and doesn't end where none
+    /// of these is so.
+    async fn begins_beside_first<'a, Env>(&self, row: &Match, env: &'a Env)
+    where
+        Env: crate::Scope<'a>,
+    {
+        let mut reads = self.steps.iter().filter(|step| !is_computed(step));
+        let Some(first) = reads.next() else {
+            return;
+        };
+        let Some(range) = Self::stored_range(first, row) else {
+            return;
+        };
+        let others: Vec<_> = reads
+            .filter_map(|step| Self::stored_range(step, row))
+            .collect();
+        let derived = async {
+            let Plan::Concept(_, query) = first else {
+                return false;
+            };
+            let Some((_, field)) = MergeInput::relation_field(query) else {
+                return false;
+            };
+            let reach = Reach::of(field.the());
+            matches!(
+                Provider::<DerivesRelation>::execute(env, reach).await,
+                Ok(true)
+            )
+        };
+        let mut derived = pin!(derived.fuse());
+        poll_fn(|context| {
+            if let Poll::Ready(true) = derived.as_mut().poll(context) {
+                return Poll::Ready(());
+            }
+            let most = |range: &Selector<Constrained>| {
+                let most = Provider::<AtMost>::execute(env, range.clone());
+                most.now_or_never().flatten()
+            };
+            let Some(first) = most(&range) else {
+                return Poll::Pending;
+            };
+            let larger =
+                |other| most(other).is_none_or(|other| other > first.saturating_mul(MUCH_LARGER));
+            if first >= READ_ON as u64 || !others.iter().any(larger) {
+                return Poll::Ready(());
+            }
+            Poll::Pending
+        })
+        .await;
+    }
+
+    /// Whether the first read finds [`FEW`] rows for `row` or fewer.
+    async fn begins_with_few<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(first) = self.steps.iter().find(|step| !is_computed(step)) else {
+            return Ok(false);
+        };
+        let rows = row.clone().seed();
+        let rows = first
+            .clone()
+            .evaluate_boxed_within(rows, env, descent.clone());
+        let mut rows = pin!(rows.take(FEW + 1));
+        let mut found = 0;
+        while rows.try_next().await?.is_some() {
+            found += 1;
+        }
+        Ok(found <= FEW)
+    }
+
     /// Whether to merge, by what `row` binds
     /// ([`scans_balanced_for`](Self::scans_balanced_for)).
     ///
@@ -1302,7 +1469,7 @@ impl Conjunction {
     ///
     /// Either way needs the first read's first row, so an error in place of it
     /// is the answer, and the block that failed is not asked for again.
-    async fn decide<'a, Env>(
+    async fn weigh<'a, Env>(
         &self,
         rows: &[Match],
         whole: bool,
@@ -2430,6 +2597,15 @@ async fn give_way() {
 /// How many rows are read on for while a plan is chosen: enough to be through
 /// the leaf a scan begins on, and so to ask for the next ones.
 const READ_ON: usize = 1024;
+
+/// How many rows of its first read a plan that computes looks up in the others
+/// at once, without weighing a merge. Chosen by counting waves of fetches over
+/// random reads: looking up 64 or 256 rows waits for more of them.
+const FEW: usize = 16;
+
+/// How many times more rows than the first read another read of such a plan may
+/// have and still be begun from its start beside it.
+const MUCH_LARGER: u64 = 3;
 
 /// Reads `rows` for the blocks they lie on, up to an error after the first of
 /// them, and says how many there were. An error in place of the first is the
