@@ -251,6 +251,9 @@ pub(crate) struct Migrating {
     /// Whether its links are minted on a line used once, so that they can be
     /// pushed before the branch has them.
     pub(crate) ahead: bool,
+    /// The branch, by name, where it has a remote that this is to be pushed to
+    /// before the branch goes forward.
+    pub(crate) shared: Option<String>,
     /// Where they did.
     pub(crate) mark: Option<Revision>,
     /// What arrived in the primary since they did.
@@ -383,6 +386,7 @@ impl TransactionBatch {
                 needed,
                 behind,
                 ahead,
+                shared: None,
                 mark,
                 records,
                 merged,
@@ -3058,6 +3062,9 @@ where
         true => filed(&changes),
         false => Some(TriggerFootprint::default()),
     };
+    let tells = asked
+        .is_some()
+        .then(|| shared_metadata(from_ref(&view), &operator));
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
     let outcome = beside(
@@ -3122,6 +3129,13 @@ where
     if let Some(mut asked) = asked {
         for (fact, held) in told {
             asked.found(&memory, fact, held);
+        }
+        // Read off what stood before the link, once the link has read each of
+        // these cells to write it: nothing is fetched for it.
+        let asserted = asked.asserted();
+        if let Some(metadata) = tells.as_ref().filter(|_| !asserted.is_empty()) {
+            let replaced = succession::replaced(reads, metadata, asserted, env);
+            asked.replaced(Box::pin(replaced).await);
         }
         asked.tell();
     }
