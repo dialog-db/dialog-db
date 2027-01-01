@@ -582,6 +582,24 @@ What this changes for you:
 
 Why: whether a block is there is a question about one remote.
 
+### A live query finds what a commit changed in a third of the time
+
+[#2812](https://github.com/dialog-db/dialog-db/pull/2812)
+
+After a commit every live query compares the tree before and after, over what
+it read. It no longer builds the parts of the tree that lie outside of that, and
+each write that waits in a node is looked at once and not once for every child.
+
+What this changes for you:
+
+- With 20,000 facts a comparison takes 0.2 ms where it took 0.6, and with 60,000
+  facts 0.3 where it took 1.5, for a query over a few attributes. One over 40
+  attributes takes about half of what it took.
+- The answers, the blocks fetched and the round trips are the same.
+
+Why: every open live query pays for this at every commit, also where the
+change does not concern it.
+
 ### Breaking: a revision record can gain fields, and this release still reads it
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
