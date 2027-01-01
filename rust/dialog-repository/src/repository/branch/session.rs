@@ -16,10 +16,10 @@ use dialog_corpus::history::{Edition, History as _, Origin, Version};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
-    Holding, LayerIndex, Layered, Likelihood, Lookahead, Narrowest, Outlook, Overlaid, Preload,
-    PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
-    sort_key,
+    AtHand, AtMost, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream,
+    FactView, Holding, LayerIndex, Layered, Likelihood, Lookahead, Narrowest, Outlook, Overlaid,
+    Preload, PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation,
+    Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -1578,6 +1578,14 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// Whether a scan of `input` reads the line at `index`: every line, unless
+    /// it names one layer.
+    fn reads_line(&self, input: &Selector<Constrained>, index: usize) -> bool {
+        input
+            .layer()
+            .is_none_or(|layer| *layer == self.line_layer(index))
+    }
+
     /// Whether `layer`'s writes are bound for the line at `index`: the
     /// primary's writes, which name no layer, for the first line, and a
     /// share for the line its layer names. A staged retraction hides a
@@ -2586,10 +2594,7 @@ impl<'a> QueryEnv<'a> {
             // ([`refuse_laid_facts`], and any `dialog.` fact is refused).
             //
             // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
-            if input
-                .attribute()
-                .is_some_and(|attribute| is_own(attribute.as_str()))
-            {
+            if reads_nothing_stored(&input) {
                 let rows: FactStream<'a> = Box::pin(stream::empty());
                 return Ok(A::rows(in_order(rows, order).await?));
             }
@@ -2931,6 +2936,14 @@ fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
             .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
 }
 
+/// Whether `input` reads a relation of the notation's own ([`is_own`]), of
+/// which no stored fact is an answer.
+fn reads_nothing_stored(input: &Selector<Constrained>) -> bool {
+    input
+        .attribute()
+        .is_some_and(|attribute| is_own(attribute.as_str()))
+}
+
 /// Whether `row` is a stored fact under a relation of the notation's own
 /// ([`is_own`]): its relation's bytes, borrowed from the row, are
 /// compared with the namespace first, so a row under any other relation
@@ -2984,7 +2997,9 @@ enum Group {
 }
 
 // A range-size estimate for the planner's merge-versus-fold choice:
-// the range's edge paths per line, summed. The `Changes` overlay is not
+// the range's edge paths per line, summed, over the lines the selector
+// reads: another line's blocks would be read for nothing, and its facts
+// counted into a range the scan never walks. The `Changes` overlay is not
 // consulted (small, and irrelevant to the order-of-magnitude answer a
 // strategy heuristic needs). Summing lines is an upper bound — a fact
 // on two lines counts twice — which is the safe direction for a "how
@@ -2998,8 +3013,14 @@ impl Provider<Estimate> for QueryEnv<'_> {
     ) -> Result<Option<u64>, DialogCorpusError> {
         let mut total: Option<u64> = None;
         let env: &dyn TreeEnv = self.env;
-        let estimates = of_each(&self.sources, |_, source| {
-            crate::Select::from_view(source.as_view(), input.clone()).estimate(env)
+        let input = &input;
+        let estimates = of_each(&self.sources, async |line, source| {
+            if !self.reads_line(input, line) {
+                return Ok(None);
+            }
+            crate::Select::from_view(source.as_view(), input.clone())
+                .estimate(env)
+                .await
         });
         for estimate in estimates.await {
             if let Some(estimate) = estimate? {
@@ -3031,13 +3052,30 @@ impl Provider<Narrowest> for QueryEnv<'_> {
 }
 
 #[dialog_capability::provider]
+impl Provider<AtMost> for QueryEnv<'_> {
+    async fn execute(&self, input: Selector<Constrained>) -> Option<u64> {
+        let mut total = 0u64;
+        for (line, source) in self.sources.iter().enumerate() {
+            if self.reads_line(&input, line) {
+                let select = crate::Select::from_view(source.as_view(), input.clone());
+                total = total.saturating_add(select.at_most(self.env as &dyn TreeEnv).await?);
+            }
+        }
+        Some(total)
+    }
+}
+
+#[dialog_capability::provider]
 impl Provider<AtHand> for QueryEnv<'_> {
     async fn execute(&self, input: Selector<Constrained>) -> bool {
         // Where nothing can be fetched, there is nothing to spare.
         if !self.fetches() {
             return true;
         }
-        for source in &self.sources {
+        for (line, source) in self.sources.iter().enumerate() {
+            if !self.reads_line(&input, line) {
+                continue;
+            }
             let select = crate::Select::from_view(source.as_view(), input.clone());
             if !select.at_hand(self.env as &dyn TreeEnv).await {
                 return false;
@@ -3076,13 +3114,14 @@ impl Provider<EachAtHand> for QueryEnv<'_> {
 // fetch from it does nothing (see `warm_source`). Such an env refuses
 // hints, which also tells an evaluator to stop composing them: a
 // selection that hands each scan many rows otherwise queues a hint per
-// row only for it to be dropped.
+// row only for it to be dropped. So is a hint of a relation no stored fact
+// answers for: its read asks no line for anything.
 #[dialog_capability::provider]
 impl Provider<Preload> for QueryEnv<'_> {
     async fn execute(&self, input: PreloadRequest) -> bool {
         // Warming ahead of demand has something to do only for a line whose
         // misses hydrate from somewhere.
-        if !self.fetches() {
+        if !self.fetches() || reads_nothing_stored(&input.selector) {
             return false;
         }
         // A lookup of a row this query holds is this query's own: taken

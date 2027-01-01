@@ -145,6 +145,8 @@ pub(crate) struct Pipelined<'a, Env: Provider<Lookahead>, M, P> {
     /// Whether the env has refused a probe since.
     refused: bool,
     taken: usize,
+    /// How many of the rows taken the reader has not answered yet.
+    under_way: usize,
     /// How many rows are to be buffered.
     hold: usize,
     /// What the env was last told of `hold`.
@@ -168,6 +170,7 @@ where
             offered: None,
             refused: false,
             taken: 0,
+            under_way: 0,
             hold: 0,
             held: Held {
                 env,
@@ -176,6 +179,14 @@ where
             },
             ended: None,
         }
+    }
+
+    /// This, looking ahead only where its reader has something to ask for:
+    /// otherwise the rows are passed on one by one, and the env is not told
+    /// that any is held.
+    pub(crate) fn only_where(mut self, asks: bool) -> Self {
+        self.refused = !asks;
+        self
     }
 
     /// The next row, with the rows at hand after it buffered.
@@ -198,7 +209,7 @@ where
             // left out of what is counted as taken.
             Some(Likelihood::Needed) => {
                 let others = self.held.outlook().await.held;
-                let hold = held_ahead(self.taken, others);
+                let hold = held_ahead(self.taken - self.under_way, others);
                 // The rows it holds once its reader reads on are no guess.
                 let guessed = if hold < PROBE_LOOKAHEAD { hold } else { 0 };
                 self.held.hold(guessed).await;
@@ -206,6 +217,7 @@ where
             }
             Some(_) => PROBE_LOOKAHEAD - 1,
         };
+        self.hold = self.hold.saturating_sub(self.under_way);
         // Top the window up without waiting: parking here on a stalled
         // upstream would starve the row in hand, and the hints of those
         // already buffered, behind an await they do not need.
@@ -233,6 +245,31 @@ where
                 self.fill_now(context);
             }
             probed
+        })
+    }
+
+    /// As [`during`](Self::during), for a reader that answers several rows at
+    /// once, `under_way` of them now: `None` where it has to wait and another
+    /// row is at hand, which [`next`](Self::next) then gives without a wait.
+    /// The rows under way count as held, and not as taken.
+    pub(crate) fn during_or_more<F: Future + Unpin>(
+        &mut self,
+        mut answering: F,
+        under_way: usize,
+    ) -> impl Future<Output = Option<F::Output>> {
+        self.under_way = under_way;
+        poll_fn(move |context| {
+            if let Poll::Ready(answered) = answering.poll_unpin(context) {
+                self.under_way = under_way - 1;
+                return Poll::Ready(Some(answered));
+            }
+            if self.looks_ahead() {
+                self.fill_now(context);
+            }
+            match self.window.is_empty() {
+                true => Poll::Pending,
+                false => Poll::Ready(None),
+            }
         })
     }
 

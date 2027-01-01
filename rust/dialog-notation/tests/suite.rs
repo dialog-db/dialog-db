@@ -134,6 +134,8 @@ mod definition_syntax;
 mod definition_types;
 #[path = "derived_age.rs"]
 mod derived_age;
+#[path = "derived_join_trips.rs"]
+mod derived_join_trips;
 #[path = "derived_layers.rs"]
 mod derived_layers;
 #[path = "descriptions.rs"]
@@ -460,6 +462,10 @@ mod phases;
 mod pick_fits_its_claim;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
+#[path = "picked_beside.rs"]
+mod picked_beside;
+#[path = "picked_trips.rs"]
+mod picked_trips;
 #[path = "places.rs"]
 mod places;
 #[path = "plain_is_one.rs"]

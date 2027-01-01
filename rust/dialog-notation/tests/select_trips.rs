@@ -115,15 +115,25 @@ async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
 
 /// [`costs`], the GETs of each text's run failing, counted from 1.
 async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Vec<Cost>> {
-    costs_over("", texts, layers).await
+    costs_over(texts, layers, &Joined::default()).await
 }
 
-/// [`costs_failing`], the database holding what the document `stored` defines
-/// too.
+/// What a database holds besides the relations of [`claims`].
+#[derive(Default)]
+struct Joined {
+    /// How many cards there are, each with one number of `:a/v`.
+    cards: usize,
+    /// One card in how many has a number of `:b/v` too.
+    every: usize,
+    /// The rules stored with them.
+    rules: String,
+}
+
+/// [`costs_failing`], over a database that holds `joined` too.
 async fn costs_over(
-    stored: &str,
     texts: &[(&str, Range<u64>)],
     layers: usize,
+    joined: &Joined,
 ) -> Result<Vec<Cost>> {
     simulation::configure(None);
     let seed = Seed::new(1682);
@@ -175,6 +185,20 @@ async fn costs_over(
             );
         }
     }
+    for card in 0..joined.cards {
+        for (the, every, step, of) in [("app.a/v", 1, 1, 5000), ("app.b/v", joined.every, 7, 4999)]
+        {
+            if card % every != 0 {
+                continue;
+            }
+            facts.record(
+                the.parse()?,
+                format!("card:{card}").parse()?,
+                Value::UnsignedInt((card * step % of) as u128),
+                Cardinality::One,
+            );
+        }
+    }
     upstream
         .transaction()
         .integrate(facts)
@@ -183,9 +207,9 @@ async fn costs_over(
         .perform(&operator)
         .await?;
     upstream.refresh(&operator).await?;
-    if !stored.is_empty() {
+    if !joined.rules.is_empty() {
         let mut analyzer = Analyzer::new()?;
-        let stored = check(&analyzer, stored);
+        let stored = check(&analyzer, &joined.rules);
         assert_eq!(stored.refusals().next(), None);
         apply(&mut analyzer, &upstream, &stored, &operator).await?;
         upstream.refresh(&operator).await?;
@@ -357,7 +381,11 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
             "(select (?def :syntax `(rule (_ :k7/v _) ... _)))",
         ];
         let runs = texts.map(|text| (text, 0..0));
-        let costs = costs_over(&stored, &runs, 1).await?;
+        let stored = Joined {
+            rules: stored,
+            ..Joined::default()
+        };
+        let costs = costs_over(&runs, 1, &stored).await?;
         let rows: Vec<usize> = (costs.iter())
             .map(|cost| cost.answers.iter().flatten().count())
             .collect();
@@ -468,5 +496,124 @@ async fn it_asks_a_link_that_is_down_twice() -> Result<()> {
         let down = costs.first().context("the link down")?;
         assert_eq!((down.failed, down.requests), (SELECTS, 2), "{kind:?}");
     }
+    Ok(())
+}
+
+/// The bodies of rules over two reads of one card: first the reads alone,
+/// then with what is computed of the numbers they give.
+const BESIDE: [&str; 10] = [
+    "(?p :a/v ?x) (?p :b/v ?f)",
+    "(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?x)",
+    "(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?s) ({:of ?s :with 1} math-sum ?x)",
+    "(?p :a/v ?x) (?p :b/v ?f) (?x <= ?f)",
+    "(?p :a/v ?x) (?p :b/v ?f) (unless (?x <= ?f))",
+    "(?p :a/v ?x) (?p :b/v ?f) (unless ({:of ?x :with ?f} math-sum 10))",
+    "(?p :a/v ?x) (?p :b/v (option ?f))",
+    "(?p :a/v ?u) (?p :b/v (option ?f)) ({:source ?f :fallback 3} coalesce ?x)",
+    "(?p :a/v (option ?u)) (?p :b/v ?x)",
+    "(?p :a/v (option ?u)) (?p :b/v ?f) ({:source ?u :fallback ?f} coalesce ?x)",
+];
+
+/// Beside a relation a rule derives, a rule that compares drives from what is
+/// stored: how much is derived is not known before it is read, and none of it
+/// is read for the cards that have no number of `:b/v` (#2048).
+#[tokio::test(start_paused = true)]
+async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Result<()> {
+    let _alone = simulation::counting().await;
+    const HEAD: &str = "(concept :a/v :the app.a/v :as natural) \
+         (concept :b/v :the app.b/v :as natural) \
+         (concept :d/v :the app.d/v :as natural) \
+         (concept :s/v :the out.s/v :as any)";
+    let rules = format!(
+        "{HEAD} (rule (deduce (?p :d/v ?x)) (?p :a/v ?x)) \
+         (rule (deduce (?p :s/v ?x)) (?p :d/v ?x) (?p :b/v ?f) (?x <= ?f))"
+    );
+    let text = format!("{HEAD} (select (?p :s/v ?v))");
+    for layers in [1, 3] {
+        let mut costs = Vec::new();
+        for cards in [200, 2_000] {
+            let joined = Joined {
+                cards,
+                every: cards / 2,
+                rules: rules.clone(),
+            };
+            costs.extend(costs_over(&[(text.as_str(), 0..0)], layers, &joined).await?);
+        }
+        let [few, many] = &costs[..] else {
+            anyhow::bail!("two databases");
+        };
+        // Seen with `--nocapture`.
+        println!(
+            "{layers} layers: {}/{} of 200 cards, {}/{} of 2,000",
+            few.trips, few.requests, many.trips, many.requests,
+        );
+        assert_eq!(few.answers.concat().len(), many.answers.concat().len());
+        assert!(!many.answers.concat().is_empty());
+        assert!(many.trips <= few.trips + 1, "{layers} layers");
+        assert!(many.requests <= few.requests + 2, "{layers} layers");
+    }
+    Ok(())
+}
+
+/// A formula or a comparison of the numbers two reads give costs no trip and
+/// no request beyond those of the reads: each relation is read once, in
+/// order, however many cards there are (#2048). An optional read is one of
+/// them (#2049), and the choice to read so costs a small database no trip either.
+#[tokio::test(start_paused = true)]
+async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> {
+    let _alone = simulation::counting().await;
+    const HEAD: &str =
+        "(concept :a/v :the app.a/v :as natural) (concept :b/v :the app.b/v :as natural)";
+    let claim = |at: usize| format!("(concept :s{at}/v :the out.s{at}/v :as any)");
+    let rules = BESIDE
+        .iter()
+        .enumerate()
+        .fold(HEAD.to_string(), |rules, (at, body)| {
+            format!(
+                "{rules} {} (rule (deduce (?p :s{at}/v ?x)) {body})",
+                claim(at)
+            )
+        });
+    let texts: Vec<String> = (0..BESIDE.len())
+        .map(|at| format!("{HEAD} {} (select (?p :s{at}/v ?v))", claim(at)))
+        .collect();
+    let runs: Vec<(&str, Range<u64>)> = texts.iter().map(|text| (text.as_str(), 0..0)).collect();
+    let mut dearer = Vec::new();
+    // The most trips and requests of the two reads alone, then of the others.
+    // Looked up card by card, those of 2,000 cards take three times the trips.
+    // Where one card in 50 has the second number, the reads alone are looked up
+    // so. An optional read asks for one block more of 20 cards.
+    for (layers, cards, every, reads, most) in [
+        (1, 20, 1, (4, 5), (4, 6)),
+        (1, 2_000, 1, (4, 19), (5, 19)),
+        (1, 2_000, 50, (7, 16), (4, 11)),
+        (3, 20, 1, (6, 11), (6, 11)),
+        (3, 2_000, 1, (6, 25), (7, 24)),
+        (3, 2_000, 50, (9, 24), (6, 16)),
+    ] {
+        let joined = Joined {
+            cards,
+            every,
+            rules: rules.clone(),
+        };
+        let costs = costs_over(&runs, layers, &joined).await?;
+        let alone = costs.first().context("the reads alone")?;
+        for (at, (body, cost)) in BESIDE.iter().zip(&costs).enumerate() {
+            // Seen with `--nocapture`.
+            println!(
+                "{layers} layers, {cards} cards, one in {every}, {body}: {}/{}, the reads {}/{}",
+                cost.trips, cost.requests, alone.trips, alone.requests,
+            );
+            assert_eq!(cost.failed, 0, "{body}");
+            // Of so few cards none has a number of `:b/v` below that of `:a/v`.
+            let some = cost.answers.iter().any(|rows| !rows.is_empty());
+            assert!(some || cards == 20, "{body}");
+            let (trips, requests) = if at == 0 { reads } else { most };
+            if cost.trips > trips || cost.requests > requests {
+                dearer.push((layers, cards, every, *body, cost.trips, cost.requests));
+            }
+        }
+    }
+    assert_eq!(dearer, []);
     Ok(())
 }
