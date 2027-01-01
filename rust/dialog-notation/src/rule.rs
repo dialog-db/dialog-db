@@ -303,11 +303,15 @@ fn applied(concluded: Vec<Concluded>, after: &[Placed<'_>]) -> Read {
 /// What is then said of the forms is said of the text again by what this gives.
 pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     let mut from = Vec::with_capacity(parsed.trees.len());
+    #[cfg(feature = "repository")]
     let mut texts = BTreeMap::new();
-    for (at, tree) in parsed.trees.iter_mut().enumerate() {
+    for tree in &mut parsed.trees {
         from.push(match placed(tree) {
             Ok(Some(rule)) => {
-                texts.insert(at, std::mem::replace(tree, rule.form));
+                let mut form = rule.form;
+                std::mem::swap(tree, &mut form);
+                #[cfg(feature = "repository")]
+                texts.insert(from.len(), form);
                 rule.from
             }
             _ => Vec::new(),
@@ -320,6 +324,7 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     let written = std::mem::replace(&mut parsed.written, read);
     Taken {
         from,
+        #[cfg(feature = "repository")]
         texts,
         written,
     }
@@ -332,6 +337,7 @@ pub(crate) struct Taken {
     /// one that stands as it is. Empty where every form does.
     from: Vec<Vec<(Path, Path)>>,
     /// Each form that was changed, as the text has it, by its place there.
+    #[cfg(feature = "repository")]
     texts: BTreeMap<usize, Syntax>,
     /// What the text's own trees left out of it.
     written: Written,
