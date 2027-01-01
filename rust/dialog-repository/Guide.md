@@ -6,57 +6,72 @@ Dialog is a local-first database with built-in identity, replication, and delega
 
 Three Ed25519 keypairs, each identified by a `did:key`:
 
-- **Profile**: a named identity on a device. Created on first use, persists for the device lifetime.
-- **Operator**: a session key derived from the profile. Same profile + context always yields the same key. Ephemeral, revocable.
-- **Persona** *(optional)*: a passkey or hardware key for cross-device recovery. Can be deferred.
+- **Peer**: a named identity on a device. Created on first use, persists for the device lifetime.
+- **Session**: a key derived from the peer's. The same peer and context always yield the same key. It acts within what the peer allowed it.
+- **Persona**: who a person is across their devices, and who owns their repositories. Guarded by a custodian, such as a passkey.
 
-Every capability invocation carries a delegation chain: `subject -> profile -> operator`.
+Every capability invocation carries a delegation chain: `subject -> persona -> peer -> session`.
 
 ## Setup
 
+A storage belongs to a system, and opening spaces in it takes the system's grant. The key of a peer is kept in a credential store, apart from the peer.
+
 ```rs
-let storage = Storage::default();
+let storage = Storage::<VolatileSpace>::volatile().owned_by(system.did());
 
-let profile = Profile::open("alice")
-    .perform(&storage)
-    .await?;
+let credentials = CredentialStore::<VolatileSpace>::new().owned_by(system.did());
+let credential = OpenCredential::open("alice").perform(&credentials).await?;
+```
 
-let operator = profile
-    .derive(b"my-app")
-    .allow(Subject::any())
-    .build(storage)
+`.at()` says where the space of the peer's own repository lives, and makes it there the first time. The peer keeps its records in the branch given to `.space()`, here that repository's main branch:
+
+```rs
+let alice = Peer::new(credential.clone())
+    .at(Location::profile("alice"))
+    .space(Repository::from(credential.did()).branch("main"))
+    .with(storage)
+    .grant(Allowance::storage(&system))
+    .build()
     .await?;
 ```
 
-The operator's base directory defaults to `Directory::Current`. Override it with `.base()`:
+The first time, the peer needs a persona, which owns the repositories it opens. A custodian guards it, such as a passkey, here one more key, and it delegates to the peer on this device:
 
 ```rs
-let operator = profile
-    .derive(b"my-app")
-    .base(Directory::Temp)
+let custodian = OpenCredential::open("custodian").perform(&credentials).await?;
+let persona = alice.state().vault(PERSONA).create().perform(&alice).await?;
+persona.add(custodian.did()).perform(&alice).await?;
+persona.delegate(alice.did()).perform(&alice).await?;
+```
+
+A session acts for the application:
+
+```rs
+let session = alice
+    .session(b"my-app")
+    .space(alice.state())
     .allow(Subject::any())
-    .build(storage)
     .await?;
 ```
 
-Note: `.build(storage)` takes ownership of the storage value.
+`Storage::default()` is the file system on native and IndexedDB on the web.
 
 ## Repository
 
-A repository has its own keypair, branches, and remotes. Same name under the same profile always yields the same identity.
+A repository has its own keypair and branches. The same name at the same peer always yields the same identity.
 
-Repositories are opened through the profile, which provides the correct subject DID. The operator resolves the name against its base directory and verifies access.
+Repositories are opened through the peer, by the name of their space, and a command on one is performed by a session.
 
 ```rs
-let repo = profile.repository("contacts")
+let repo = alice.space("contacts")
     .open()
-    .perform(&operator)
+    .perform(&session)
     .await?;
 
 let main = repo
     .branch("main")
     .open()
-    .perform(&operator)
+    .perform(&session)
     .await?;
 ```
 
@@ -75,14 +90,17 @@ Branch modes:
 
 Data is stored as semantic triples: *the `attribute` of `entity` is `value`*.
 
-Typed writes use `branch.transaction()`:
+Typed writes use `branch.transact()`. What the closure puts together is committed on the newest revision, so it runs again when another commit came first:
 
 ```rs
-main.transaction()
-    .assert(Name::of(alice).is("Alice"))
-    .assert(Age::of(alice).is(30u32))
-    .commit()
-    .perform(&operator)
+main
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(Name::of(person.clone()).is("Alice"))
+            .assert(Age::of(person.clone()).is(30u32));
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&session)
     .await?;
 ```
 
@@ -91,8 +109,8 @@ main.transaction()
 Typed queries use concepts defined with derive macros:
 
 ```rs
-#[derive(Concept)]
-struct Employee {
+#[derive(Concept, Debug, Clone)]
+pub struct Employee {
     this: Entity,
     name: employee::Name,
     role: employee::Role,
@@ -104,19 +122,19 @@ let results: Vec<Employee> = main
         name: Term::var("name"),
         role: Term::var("role"),
     })
-    .perform(&operator)
+    .perform(&session)
     .try_vec()
     .await?;
 ```
 
-For queries with deductive rules:
+A rule that is asserted in a transaction answers every query of the branch. One that is given to a query answers that query alone:
 
 ```rs
 let results: Vec<Employee> = main
     .query()
-    .install(my_rule)?
+    .with(my_rule)
     .select(Query::<Employee> { ... })
-    .perform(&operator)
+    .perform(&session)
     .try_vec()
     .await?;
 ```
@@ -127,7 +145,7 @@ Raw fact selection (with automatic remote fallback):
 let facts = main
     .claims()
     .select(Selector::new().the("user/name".parse()?))
-    .perform(&operator)
+    .perform(&session)
     .await?
     .collect::<Vec<_>>()
     .await;
@@ -135,30 +153,32 @@ let facts = main
 
 ## Syncing
 
-Register a remote and set the branch's upstream, then push and pull:
+Say where a peer is reached, open the replica it holds, and set the branch's upstream. Then push and pull:
 
 ```rs
-// Create remote with a UCAN access service
-let origin = repo.remote("origin")
-    .create(SiteAddress::Ucan(UcanAddress::new("https://access.example.com")))
-    .perform(&operator).await?;
+// A contact, reached at a UCAN access service
+let service: Did = "did:web:access.example.com".parse()?;
+contact(&service)
+    .add_address(UcanAddress::new("https://access.example.com"))
+    .name("origin")
+    .perform(&session).await?;
 
-// Open remote branch and set as upstream
-let remote_main = origin.branch("main").open().perform(&operator).await?;
-main.set_upstream(remote_main).perform(&operator).await?;
+// The branch of the replica that the contact holds
+let upstream = contact("origin")
+    .connect()
+    .repository(repo.did())
+    .open()
+    .perform(&session).await?
+    .branch("main")
+    .open()
+    .perform(&session).await?;
+main.set_upstream(upstream).perform(&session).await?;
 
-main.push().perform(&operator).await?;
-main.pull(dialog_repository::Download::MinimalRanges).perform(&operator).await?;
+main.push().perform(&session).await?;
+main.pull(Download::MinimalRanges).perform(&session).await?;
 ```
 
-To point at a different repository (e.g., pulling from someone else's repo):
-
-```rs
-let origin = bob_repo.remote("origin")
-    .create(SiteAddress::Ucan(UcanAddress::new("https://access.example.com")))
-    .subject(alice_repo.did())  // target Alice's repo, not Bob's
-    .perform(&bob_operator).await?;
-```
+`.repository(..)` says which repository the replica is of. To pull from somebody else's, give theirs, `.repository(alice_repo.did())`.
 
 When a branch has a remote upstream, queries automatically replicate missing blocks on demand.
 
@@ -170,47 +190,46 @@ Access is shared through UCAN delegation: signed tokens forming a chain of trust
 
 The access API follows a fluent pattern: `.access().claim(&capability).delegate(audience)`.
 
-- `repo.access()` and `profile.access()` return an `Access` handle
-- `.claim()` takes anything that converts into a `Capability` (a `&repo`, `&profile`, or capability chain)
+- `repo.access()` and `alice.access()` return an `Access` handle
+- `.claim()` takes anything that converts into a `Capability` (a `&repo` or a capability chain)
 - `.delegate(audience_did)` produces a delegation chain on `.perform()`
-- `.save(chain)` stores a received delegation under the profile
+- `.save(chain)` stores a received delegation under the peer
 
 ### Alice sets up a shared repo
 
 ```rs
-let repo = alice_profile.repository("shared")
+let repo = alice.space("shared")
     .create()
-    .perform(&alice_operator).await?;
+    .perform(&alice_session).await?;
 
-// Repo delegates to Alice's profile
+// Repo delegates to Alice's peer
 let chain = repo.access()
     .claim(&repo)
-    .delegate(alice_profile.did())
-    .perform(&alice_operator)
+    .delegate(alice.did())
+    .perform(&alice_session)
     .await?;
 
-// Alice saves the delegation under her profile
-alice_profile
+// Alice saves the delegation under her peer
+alice
     .access()
     .save(chain)
-    .perform(&alice_operator)
+    .perform(&alice_session)
     .await?;
 
-let origin = repo.remote("origin")
-    .create(SiteAddress::Ucan(UcanAddress::new("https://access.example.com")))
-    .perform(&alice_operator).await?;
+let main = repo.branch("main").open().perform(&alice_session).await?;
+// `upstream` is opened as under "Syncing"
+main.set_upstream(upstream).perform(&alice_session).await?;
 
-let main = repo.branch("main").open().perform(&alice_operator).await?;
-let remote_main = origin.branch("main").open().perform(&alice_operator).await?;
-main.set_upstream(remote_main).perform(&alice_operator).await?;
-
-main.transaction()
-    .assert(Name::of(alice).is("Alice"))
-    .commit()
-    .perform(&alice_operator)
+main
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(Name::of(person.clone()).is("Alice"));
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&alice_session)
     .await?;
 
-main.push().perform(&alice_operator).await?;
+main.push().perform(&alice_session).await?;
 ```
 
 ### Alice invites Bob
@@ -218,58 +237,65 @@ main.push().perform(&alice_operator).await?;
 Alice claims her authority over the repo and re-delegates to Bob. The resulting chain includes the full proof path from the repo subject through Alice to Bob.
 
 ```rs
-let chain = alice_profile.access()
+let chain = alice.access()
     .claim(&repo)
-    .delegate(bob_profile.did())
-    .perform(&alice_operator).await?;
+    .delegate(bob.did())
+    .perform(&alice_session).await?;
 ```
 
 Optional time bounds can constrain the delegation:
 
 ```rs
-let chain = alice_profile.access()
+let chain = alice.access()
     .claim(&repo)
     .not_before(start)
     .expires(end)
-    .delegate(bob_profile.did())
-    .perform(&alice_operator).await?;
+    .delegate(bob.did())
+    .perform(&alice_session).await?;
 ```
 
 ### Bob joins
 
-Bob saves the delegation under his profile. This is what authorizes his operator to act on Alice's repo.
+Bob saves the delegation under his peer. This is what authorizes his session to act on Alice's repo.
 
 ```rs
-bob_profile.access().save(chain).perform(&bob_operator).await?;
+bob.access().save(chain).perform(&bob_session).await?;
 
-let bob_repo = bob_profile.repository("bob-copy")
+let bob_repo = bob.space("bob-copy")
     .open()
-    .perform(&bob_operator)
+    .perform(&bob_session)
     .await?;
 
-let origin = bob_repo.remote("origin")
-    .create(SiteAddress::Ucan(UcanAddress::new("https://access.example.com")))
-    .subject(alice_repo_did)  // point at Alice's repo
-    .perform(&bob_operator).await?;
+// "origin" is a contact of Bob's, added as under "Syncing"
+let upstream = contact("origin")
+    .connect()
+    .repository(alice_repo_did) // Alice's repo
+    .open()
+    .perform(&bob_session).await?
+    .branch("main")
+    .open()
+    .perform(&bob_session).await?;
 
-let main = bob_repo.branch("main").open().perform(&bob_operator).await?;
-let remote_main = origin.branch("main").open().perform(&bob_operator).await?;
-main.set_upstream(remote_main).perform(&bob_operator).await?;
+let main = bob_repo.branch("main").open().perform(&bob_session).await?;
+main.set_upstream(upstream).perform(&bob_session).await?;
 
 // Pull, edit, push
-main.pull(dialog_repository::Download::MinimalRanges).perform(&bob_operator).await?;
+main.pull(Download::MinimalRanges).perform(&bob_session).await?;
 
-main.transaction()
-    .assert(Name::of(bob).is("Bob"))
-    .commit()
-    .perform(&bob_operator)
+main
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(Name::of(person.clone()).is("Bob"));
+        async move { Ok::<_, CommitError>(transaction) }
+    })
+    .perform(&bob_session)
     .await?;
 
-main.push().perform(&bob_operator).await?;
+main.push().perform(&bob_session).await?;
 ```
 
 Alice pulls to get Bob's changes:
 
 ```rs
-main.pull(dialog_repository::Download::MinimalRanges).perform(&operator).await?;
+main.pull(Download::MinimalRanges).perform(&session).await?;
 ```
