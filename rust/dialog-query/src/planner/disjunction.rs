@@ -1,5 +1,6 @@
 use core::pin::Pin;
 
+use crate::Value;
 use crate::concept::query::nesting::Descent;
 use crate::selection::{Match, Selection};
 use crate::stream::{fork_stream, stream_select};
@@ -109,6 +110,32 @@ impl Disjunction {
             Self::Or(rest, last) => {
                 Self::Or(Box::new(rest.narrowed(narrowed)), last.narrowed(narrowed))
             }
+        }
+    }
+
+    /// This disjunction asking what each alternative gathers for the entities
+    /// of `named` alone, or `None` where none gathers for one. See
+    /// [`Conjunction::gathering_for`].
+    pub(crate) fn gathering_for(&self, named: &[(&str, &Value)]) -> Option<Self> {
+        match self {
+            Self::Empty => None,
+            Self::Solo(first) => first.gathering_for(named).map(Self::Solo),
+            Self::Duet(one, other) => {
+                match (one.gathering_for(named), other.gathering_for(named)) {
+                    (None, None) => None,
+                    (first, second) => Some(Self::Duet(
+                        first.unwrap_or_else(|| one.clone()),
+                        second.unwrap_or_else(|| other.clone()),
+                    )),
+                }
+            }
+            Self::Or(rest, last) => match (rest.gathering_for(named), last.gathering_for(named)) {
+                (None, None) => None,
+                (rested, lasted) => Some(Self::Or(
+                    Box::new(rested.unwrap_or_else(|| (**rest).clone())),
+                    lasted.unwrap_or_else(|| last.clone()),
+                )),
+            },
         }
     }
 

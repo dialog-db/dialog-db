@@ -62,8 +62,16 @@ pub(super) struct Steps {
 
 /// Whether `when` holds a gather.
 pub(super) fn gathers(when: &[Member]) -> bool {
+    gathered(when).is_some()
+}
+
+/// What the first gather of `when` comes to.
+pub(super) fn gathered(when: &[Member]) -> Option<Collection> {
     let mut premises = when.iter().flat_map(Member::premises);
-    premises.any(|premise| matches!(premise, Premise::Collected(_)))
+    premises.find_map(|premise| match premise {
+        Premise::Collected(held) => Some(held.into),
+        _ => None,
+    })
 }
 
 fn plain(name: &str) -> Term {

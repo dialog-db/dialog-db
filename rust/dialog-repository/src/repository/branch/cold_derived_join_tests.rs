@@ -18,6 +18,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The entities upstream holds, few and five times as many.
 const HELD: [usize; 2] = [1_000, 5_000];
 
+/// The rules the read finds: of `made/a`, `made/b` and `made/both`.
+const RULES: usize = 3;
+
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
@@ -95,8 +98,11 @@ async fn cold(upstream: &Upstream, layered: bool, ahead: bool) -> Result<(usize,
 
 /// Asserts that over `layers` the read takes no more round trips than
 /// `limits`, one for each of [`HELD`], and fetches the blocks a read that
-/// asks for nothing ahead does. Without the look ahead the trips are those of
-/// that read, and grow with every leaf the rows reach.
+/// asks for nothing ahead does, and no more than one for each rule beside
+/// them, however many the rows: where the body of a rule is read, the block
+/// the rule lies in by entity is asked for on a guess and not waited for.
+/// Without the look ahead the trips are those of that read, and grow with
+/// every leaf the rows reach.
 async fn assert_asks_ahead(layers: &[&str], limits: [usize; 2]) -> Result<()> {
     let layers: Vec<Entity> = layers
         .iter()
@@ -114,10 +120,11 @@ async fn assert_asks_ahead(layers: &[&str], limits: [usize; 2]) -> Result<()> {
             ahead.len(),
             demanded.len()
         );
-        assert_eq!(
-            ahead.iter().sum::<usize>(),
-            demanded.iter().sum::<usize>(),
-            "{held} entities"
+        let blocks = ahead.iter().sum::<usize>();
+        let needed = demanded.iter().sum::<usize>();
+        assert!(
+            (needed..=needed + RULES).contains(&blocks),
+            "{held} entities took {blocks} blocks, {ahead:?}, and {needed} on demand"
         );
     }
     Ok(())

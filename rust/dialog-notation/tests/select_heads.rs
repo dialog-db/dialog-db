@@ -473,11 +473,11 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
         for (standing, (select, expected)) in standing.iter_mut().zip(&both) {
             let answers = standing.poll(&env).await?.context("a first answer")?;
             let rows: Vec<String> = answers.iter().map(ToString::to_string).collect();
-            assert_eq!(rows, [expected.clone()], "live: {select}");
+            assert_eq!(rows, std::slice::from_ref(expected), "live: {select}");
         }
         for (select, expected) in &both {
             let (rows, warnings) = notebook.submit(select).await?;
-            assert_eq!(rows, [expected.clone()], "{select}");
+            assert_eq!(rows, std::slice::from_ref(expected), "{select}");
             assert!(warnings.is_empty(), "{select}: {warnings:?}");
         }
         let text = format!("{} {}", both[0].0, both[1].0);
