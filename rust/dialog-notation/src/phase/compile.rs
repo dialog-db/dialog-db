@@ -258,7 +258,17 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     }
     let when = match when {
         Some(when) => when,
-        None => counted(of_all, &(0..heads.counted.len()).collect())?.when,
+        // One that gathers what another fact names reads nothing the rule
+        // doesn't read for that one.
+        None => {
+            let apart = |at: &usize| {
+                let mut of = Vec::new();
+                heads.counted[*at].1.variables(&mut of);
+                of.iter().all(|name| !of_all.contains(name))
+            };
+            let held = (0..heads.counted.len()).filter(apart).collect();
+            counted(of_all.clone(), &held)?.when
+        }
     };
     let mut read = Vec::new();
     when.iter().for_each(|form| form.variables(&mut read));
