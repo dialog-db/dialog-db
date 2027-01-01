@@ -48,6 +48,8 @@ use sieve_cache::ShardedSieveCache as SieveCache;
 use sieve_cache::SieveCache;
 use std::fmt;
 use std::hash::Hash;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
 
@@ -66,8 +68,10 @@ type TogetherKey = (Entity, Vec<u8>, Sources);
 /// How many of those the cache holds.
 const TOGETHER_CAPACITY: usize = 1024;
 
+/// A store that its clones share: one handle, as every commit clones a branch
+/// several times.
 #[cfg(not(target_arch = "wasm32"))]
-type Store<K, V> = SieveCache<K, V>;
+type Store<K, V> = Arc<SieveCache<K, V>>;
 #[cfg(target_arch = "wasm32")]
 type Store<K, V> = Rc<RefCell<SieveCache<K, V>>>;
 
@@ -84,7 +88,7 @@ where
     // `SieveCache` only errors on a zero capacity or shard count.
     let capacity = capacity.max(1);
     #[cfg(not(target_arch = "wasm32"))]
-    let store = SieveCache::with_shards(capacity, (capacity / 128).clamp(1, 16));
+    let store = SieveCache::with_shards(capacity, (capacity / 128).clamp(1, 16)).map(Arc::new);
     #[cfg(target_arch = "wasm32")]
     let store = SieveCache::new(capacity).map(|store| Rc::new(RefCell::new(store)));
     store.expect("non-zero plan-cache capacity")

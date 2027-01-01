@@ -2844,6 +2844,13 @@ impl<'a> Dispatch<'a> {
     /// footprints say, which are read already. Whether it has a trigger, and
     /// is not withdrawn, is known once it is loaded.
     fn files_on(&self, touched: &BTreeSet<Reach>, overlay: &OverlayTriggers) -> bool {
+        // Most branches hold no rule that fires, and every commit asks.
+        let none = self.held.on.is_empty()
+            && overlay.on.is_empty()
+            && (self.lines()).all(|(_, line)| line.footprint.on.is_empty());
+        if none {
+            return false;
+        }
         let filed = |key: &Entity| {
             self.held.on.contains_key(key)
                 || overlay.on.contains_key(key)

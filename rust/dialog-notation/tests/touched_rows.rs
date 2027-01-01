@@ -8,6 +8,7 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
 use dialog_query::ConceptQuery;
 use dialog_repository::Subscription;
+use tokio::task::unconstrained;
 
 #[path = "support/session.rs"]
 mod session;
@@ -148,9 +149,15 @@ impl Kept {
 
     /// Polls, and says how many rows that read. What is kept is what the
     /// query answers asked afresh.
+    ///
+    /// Every 128 steps or so tokio makes a task wait for its next turn,
+    /// though what it asked for is there. A read then sets out on its first
+    /// row meanwhile, as it does over a store it has to wait for, and may
+    /// drop that row and read it again. Where in a poll this falls says
+    /// nothing of what the poll reads, so here the task is never made to wait.
     async fn poll(&mut self) -> Result<usize> {
         let before = self.live.rows_read().unwrap_or(0);
-        self.live.poll(&self.notebook.operator).await?;
+        unconstrained(self.live.poll(&self.notebook.operator)).await?;
         let read = self.live.rows_read().unwrap_or(0) - before;
         let mut fresh = self.notebook.branch.subscribe(self.query.clone());
         fresh.poll(&self.notebook.operator).await?;

@@ -215,6 +215,9 @@ struct Rank<'a> {
     /// less later. One by what was just bound finds something else for each,
     /// and nothing for some, which are then not read for again.
     latest: Reverse<usize>,
+    /// Whether it reads what the plan
+    /// [begins with](super::Planner::beginning_with).
+    begins: Reverse<bool>,
     called: (Option<&'a str>, Option<&'a str>),
 }
 
@@ -620,11 +623,12 @@ impl<'a> Order<'a> {
     /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
-    /// then one that reads by what was bound [latest](Rank::latest). Then by
-    /// what it is called, by its shape, then by where else the variables it
-    /// holds occur. Two still tied swap under a renaming that leaves the body what
-    /// it is, so the plans that go on from each read the same. Nothing asks
-    /// what a variable is called ([`places`](Self::places)).
+    /// then one that reads by what was bound [latest](Rank::latest), then one
+    /// of what the plan [begins with](Rank::begins). Then by what it is called,
+    /// by its shape, then by where else the variables it holds occur. Two
+    /// still tied swap under a renaming that leaves the body what it is, so
+    /// the plans that go on from each read the same. Nothing asks what a
+    /// variable is called ([`places`](Self::places)).
     fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
         let ranks = self.rank(way, one).cmp(&self.rank(way, other));
         ranks.then_with(|| self.stand(one, other))
@@ -634,12 +638,15 @@ impl<'a> Order<'a> {
     fn rank(&self, way: &Way, index: usize) -> Rank<'_> {
         let several = self.several(way, index);
         let since = if several { way.offers[index].since } else { 0 };
+        let called = self.called(index);
+        let begins = self.costs.planner.begins.as_ref();
         Rank {
             any_relation: self.any_relation(index),
             several,
             written: Reverse(self.written(index)),
             latest: Reverse(since),
-            called: self.called(index),
+            begins: Reverse(begins.is_some_and(|the| called.0 == Some(the.as_str()))),
+            called,
         }
     }
 
@@ -1161,6 +1168,22 @@ mod tests {
         Ok(())
     }
 
+    /// The relation `premise` reads, or nothing where it is no read of one.
+    fn relation_of(premise: &Premise) -> String {
+        let read = match premise {
+            Premise::Assert(Proposition::Attribute(query)) => match query.the().as_constant() {
+                Some(Value::Symbol(relation)) => Some(relation.to_string()),
+                _ => None,
+            },
+            Premise::Assert(Proposition::Concept(query)) => {
+                let field = query.predicate.attribute_field();
+                field.map(|(_, field)| field.the().to_string())
+            }
+            _ => None,
+        };
+        read.unwrap_or_default()
+    }
+
     /// The relations `when` reads in the order they are planned, whichever
     /// is listed first, where `scope` is bound.
     fn read_in_turn(when: Vec<Json>, scope: &[&str]) -> Result<Vec<String>> {
@@ -1176,18 +1199,11 @@ mod tests {
         for _ in 0..premises.len() {
             premises.rotate_left(1);
             let plan = Planner::from(premises.clone()).plan(&bound)?;
-            let reads = plan.steps.iter().map(|step| match step.as_premise() {
-                Premise::Assert(Proposition::Attribute(query)) => match query.the().as_constant() {
-                    Some(Value::Symbol(relation)) => Some(relation.to_string()),
-                    _ => None,
-                },
-                Premise::Assert(Proposition::Concept(query)) => {
-                    let field = query.predicate.attribute_field();
-                    field.map(|(_, field)| field.the().to_string())
-                }
-                _ => None,
-            });
-            plans.push(reads.map(Option::unwrap_or_default).collect::<Vec<_>>());
+            let reads = plan
+                .steps
+                .iter()
+                .map(|step| relation_of(&step.as_premise()));
+            plans.push(reads.collect::<Vec<_>>());
         }
         assert!(plans.iter().all(|plan| *plan == plans[0]), "{plans:?}");
         Ok(plans.swap_remove(0))
@@ -1299,6 +1315,64 @@ mod tests {
             ),
         ];
         assert_eq!(read_in_turn(when, &[])?, ["test/c", "test/b", "test/a"]);
+        Ok(())
+    }
+
+    /// A plan that begins with a relation reads it first of those its names
+    /// alone order, as a relation or through a concept of it, and no sooner
+    /// where something else tells them apart.
+    #[dialog_common::test]
+    fn it_begins_with_the_relation_it_is_told_to_where_only_names_decide() -> Result<()> {
+        let read = |concept: bool, the: &str, is: Json| match concept {
+            true => json!({
+                "assert": { "with": { "field": { "the": the, "as": "text:" } } },
+                "where": { "this": var("this"), "field": is }
+            }),
+            false => reading(the, "one", is),
+        };
+        let first = |one: Json, other: Json, begins: Option<&str>| -> Result<String> {
+            let mut reads = [one, other];
+            let mut found = Vec::new();
+            for _ in 0..2 {
+                reads.reverse();
+                let premises = reads
+                    .iter()
+                    .map(|read| Ok(Premise::Assert(serde_json::from_value(read.clone())?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut planner = Planner::from(premises);
+                if let Some(the) = begins {
+                    planner = planner.beginning_with(the.parse()?);
+                }
+                let mut bound = Environment::new();
+                bound.add("this");
+                let plan = planner.plan(&bound)?;
+                found.push(relation_of(&plan.steps[0].as_premise()));
+            }
+            assert_eq!(found[0], found[1]);
+            Ok(found.swap_remove(0))
+        };
+        for way in [false, true] {
+            let begun = |begins, a: Json| {
+                first(
+                    read(way, "test/a", a),
+                    read(way, "test/b", var("b")),
+                    begins,
+                )
+            };
+            assert_eq!(begun(None, var("a"))?, "test/a", "a concept: {way}");
+            assert_eq!(
+                begun(Some("test/b"), var("a"))?,
+                "test/b",
+                "a concept: {way}"
+            );
+            assert_eq!(
+                begun(Some("test/c"), var("a"))?,
+                "test/a",
+                "a concept: {way}"
+            );
+            let written = begun(Some("test/b"), json!("a title"))?;
+            assert_eq!(written, "test/a", "a concept: {way}");
+        }
         Ok(())
     }
 
