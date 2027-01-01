@@ -29,7 +29,7 @@ use crate::session::dependencies::components;
 type Cell = (Entity, Vec<u8>);
 
 /// Whether a rule of `members` reads one value of what they conclude.
-pub(super) fn elects(members: &HashMap<Entity, Member>) -> bool {
+pub(super) fn elects(members: &BTreeMap<Entity, Member>) -> bool {
     let mut rules = members.values().flat_map(|member| &member.rules);
     rules.any(|split| (0..split.occurrences.len()).any(|index| reads_one(split, index)))
 }
@@ -79,7 +79,7 @@ pub(super) struct Cells {
 
 impl Cells {
     /// Those `members` elect a value of, with no rows yet.
-    pub(super) fn of(members: &HashMap<Entity, Member>) -> Self {
+    pub(super) fn of(members: &BTreeMap<Entity, Member>) -> Self {
         let mut cells = Self::default();
         for split in members.values().flat_map(|member| &member.rules) {
             for (index, concept) in split.reads.iter().enumerate() {
@@ -366,7 +366,7 @@ struct Fresh {
 
 /// What the rows of a recursion come to, worked out cell by cell.
 struct Winners<'m> {
-    members: &'m HashMap<Entity, Member>,
+    members: &'m BTreeMap<Entity, Member>,
     /// The ways a relation is elected in, and of each rule which of them each
     /// of its reads goes by.
     views: Vec<View>,
@@ -382,7 +382,7 @@ struct Winners<'m> {
 /// What `table` holds of the recursion through `members`, once nothing in it
 /// rests on a value that lost. `None` where nothing did.
 pub(super) async fn settle<'a, Env>(
-    members: &HashMap<Entity, Member>,
+    members: &BTreeMap<Entity, Member>,
     table: &InMemoryAnswerTable,
     env: &'a Env,
     descent: &Descent<'a>,
@@ -425,7 +425,7 @@ where
 
 /// `members`, each read of the recursion binding every operand of its concept
 /// under a name.
-fn named_reads(members: &HashMap<Entity, Member>) -> HashMap<Entity, Member> {
+fn named_reads(members: &BTreeMap<Entity, Member>) -> BTreeMap<Entity, Member> {
     let mut members = members.clone();
     for split in members.values_mut().flat_map(|member| &mut member.rules) {
         for (at, read) in split.occurrences.iter_mut().enumerate() {
@@ -451,7 +451,7 @@ fn named_reads(members: &HashMap<Entity, Member>) -> HashMap<Entity, Member> {
 }
 
 impl<'m> Winners<'m> {
-    fn of(members: &'m HashMap<Entity, Member>) -> Self {
+    fn of(members: &'m BTreeMap<Entity, Member>) -> Self {
         let mut views: Vec<View> = Vec::new();
         let mut goes_by = HashMap::new();
         for (node, member) in members {

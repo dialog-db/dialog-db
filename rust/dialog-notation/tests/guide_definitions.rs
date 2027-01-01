@@ -202,3 +202,45 @@ async fn it_keeps_both_rules_for_one_form_and_warns() -> Result<()> {
     assert_eq!(warnings, 1);
     Ok(())
 }
+
+/// A rule that writes what it reads with a star writes it with one: every tag
+/// comes along, and without the star it is refused, as two constants are.
+#[dialog_common::test]
+async fn it_writes_with_a_star_what_it_reads_with_one() -> Result<()> {
+    let mut notebook = grocery().await?;
+    let claims = "(concept :grocery/copy :the demo.grocery/copy :as {:from entity :to entity})
+        (concept :grocery/label :the demo.grocery/label :as text)
+        (concept :grocery/tag :the demo.grocery/tag :as text)";
+    notebook.submit(claims).await?;
+    let rule = "(rule (_ :grocery/copy! {:from ?from :to ?to})
+  (?from :grocery/tag* ?tag)
+  (assert (?to :grocery/tag* ?tag)))";
+    let plain = rule.replace("(assert (?to :grocery/tag* ", "(assert (?to :grocery/tag ");
+    let error = refusal(&mut notebook, &plain).await?;
+    assert!(
+        matches!(&error, Error::SeveralWritten(name, ..) if name == ":grocery/tag"),
+        "{error:?}"
+    );
+    for word in ["assert", "deduce"] {
+        let two = format!(
+            "(rule ({word} (?item :grocery/label \"new\" :grocery/label \"sale\"))
+               (?item :grocery/tag _))"
+        );
+        let error = refusal(&mut notebook, &two).await?;
+        assert!(matches!(error, Error::TwoWritten(..)), "{error:?}");
+    }
+    notebook.submit(rule).await?;
+    for tag in ["old", "blue"] {
+        let tagged = format!("(assert (item:8 :grocery/tag* \"{tag}\"))");
+        notebook.submit(&tagged).await?;
+    }
+    notebook
+        .submit("(:grocery/copy! {:from item:8 :to item:9})")
+        .await?;
+    let copied = notebook
+        .submit("(select (item:9 :grocery/tag* ?t))")
+        .await?
+        .0;
+    assert_eq!(copied.len(), 2, "{copied:?}");
+    Ok(())
+}

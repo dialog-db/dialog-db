@@ -208,8 +208,7 @@ fn it_refuses_an_assert_with_premises() -> Result<()> {
     Ok(())
 }
 
-/// A rule of several `deduce` is as many rules, but it is one form of its
-/// document: what is said of it is said once, of the part as it is written,
+/// A rule of several `deduce` is one rule and one form of its document: what is said of it is said once, of the part as it is written,
 /// nothing of it is kept where a part is refused, and the forms after it are
 /// said where they stand.
 #[dialog_common::test]
@@ -260,17 +259,12 @@ fn it_says_of_a_rule_of_several_deduces_where_it_is_written() -> Result<()> {
         let by_form = check_forms(&analyzer, &text);
         let again: Vec<_> = by_form.refusals().map(|said| &said.path).collect();
         assert_eq!(again, [&said[0].path], "{text}");
-        assert_eq!(
-            by_form.steps().len(),
-            if meant == "5" { 2 } else { 0 },
-            "{text}"
-        );
+        assert_eq!(by_form.steps().len(), usize::from(meant == "5"), "{text}");
     }
     Ok(())
 }
 
-/// What a macro in such a rule says is said once, though each of the rules
-/// uses it.
+/// What a macro in such a rule says is said once.
 #[dialog_common::test]
 async fn it_says_once_what_a_macro_says_in_a_rule_of_several_deduces() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -483,7 +477,7 @@ fn it_refuses_a_rule_that_is_no_rule() -> Result<()> {
 }
 
 /// Where the `deduce` stands among the parts says nothing, and several are
-/// as many rules, each the one it is written alone.
+/// one rule, that of neither alone.
 #[dialog_common::test]
 fn it_is_one_rule_a_deduce_wherever_it_stands() -> Result<()> {
     let done = "(deduce (?i :grocery/done true))";
@@ -493,9 +487,10 @@ fn it_is_one_rule_a_deduce_wherever_it_stands() -> Result<()> {
     assert_eq!(one.len(), 1);
     assert_eq!(rules(&format!("(rule {when} {done})"))?, one);
     let other = rules(&format!("(rule {tagged} {when})"))?;
-    let both = [one, other].concat();
-    assert_eq!(rules(&format!("(rule {done} {tagged} {when})"))?, both);
-    assert_eq!(rules(&format!("(rule {done} {when} {tagged})"))?, both);
+    let both = rules(&format!("(rule {done} {tagged} {when})"))?;
+    assert_eq!(both.len(), 1);
+    assert!(both != one && both != other);
+    assert_eq!(rules(&format!("(rule {tagged} {when} {done})"))?, both);
     let named = checked(&format!(
         "(rule {done} {tagged} {when} @name :app.grocery/milk)"
     ))?;
