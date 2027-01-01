@@ -524,11 +524,26 @@ fn no_number(
     others: &[&Syntax],
     relations: &Relations,
 ) -> Option<(String, String)> {
+    told_as(
+        variable,
+        others,
+        relations,
+        &super::resolve::holds_no_number,
+    )
+}
+
+/// The premise among `others` that gives `variable`, or a variable tied to it,
+/// a value of a type that `is` says, with the type ([`no_number`]).
+fn told_as(
+    variable: &str,
+    others: &[&Syntax],
+    relations: &Relations,
+    is: &dyn Fn(&str) -> bool,
+) -> Option<(String, String)> {
     let root = super::view::tied_classes(others.iter().copied());
     let class_of = |name: &str| super::view::class_of(&root, name);
     let tied = class_of(variable);
-    let is_told =
-        |name: &str, word: &str| class_of(name) == tied && super::resolve::holds_no_number(word);
+    let is_told = |name: &str, word: &str| class_of(name) == tied && is(word);
     for premise in others {
         if premise.applies() == Some("unless") || folds(premise) {
             continue;
