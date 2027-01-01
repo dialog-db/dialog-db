@@ -44,6 +44,7 @@ use crate::resolver::ResolverQuery;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label, Trigger};
+use crate::rule::deductive::rename::{Rename, rename_term};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
@@ -53,6 +54,8 @@ use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Entity, Environment, Premise};
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -195,6 +198,21 @@ impl DependencyGraph {
 
         Self { usage, requires }
     }
+
+    /// The graph of a body that is this one's with its variables renamed, all
+    /// at once, as `names` says.
+    fn respelled(&self, names: &Rename) -> Self {
+        let name = |of: &String| names.get(of).unwrap_or(of).clone();
+        let named = |vars: &BTreeSet<String>| vars.iter().map(name).collect();
+        let usage = self.usage.iter().map(|vars| PremiseVars {
+            binds: named(&vars.binds),
+            needs: named(&vars.needs),
+        });
+        Self {
+            usage: usage.collect(),
+            requires: self.requires.clone(),
+        }
+    }
 }
 
 /// A rule that has passed analysis. Carries the conclusion, the
@@ -278,6 +296,48 @@ impl AnalyzedRule {
     /// it differently ([`Self::several`]).
     pub(crate) fn writes_differently(&self, name: &str) -> bool {
         (self.several.as_ref()).is_some_and(|several| several.contains(name))
+    }
+
+    /// The analysis of the rule that concludes `conclusion` from `premises`,
+    /// where both are this rule's with the variables renamed, all at once, as
+    /// `names` says: what analyzing it anew would find. The types and the
+    /// dependencies of a body say nothing of what its variables are called.
+    /// `conclusion` is the head, whose operands the variables are named by.
+    pub(crate) fn respelled(
+        &self,
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+        names: &Rename,
+    ) -> Self {
+        AnalyzedRule {
+            conclusion,
+            premises,
+            types: Arc::new(self.types.respelled(names)),
+            graph: self.graph.respelled(names),
+            reduce: self.folds_as(names),
+            authored: None,
+            canonical: None,
+            writes: None,
+            shaped: true,
+            unheld: None,
+            several: self.several.as_ref().map(|several| {
+                let named = several.iter().map(|of| names.get(of).unwrap_or(of).clone());
+                Box::new(named.collect())
+            }),
+        }
+    }
+
+    /// The folds of this rule, its variables renamed as `names` says.
+    pub(crate) fn folds_as(&self, names: &Rename) -> Vec<ReduceEntry> {
+        let term = |term: &Term<Any>| rename_term(term, names);
+        let entries = self.reduce.iter().map(|entry| ReduceEntry {
+            field: names.get(&entry.field).unwrap_or(&entry.field).clone(),
+            input: term(&entry.input),
+            by: entry.by.as_ref().map(term),
+            with: entry.with.iter().map(term).collect(),
+            ..entry.clone()
+        });
+        entries.collect()
     }
 
     /// The relations this rule needs derived (see
@@ -791,6 +851,8 @@ pub(crate) fn analyze_head(
     reduce: Vec<(String, ReduceSpec)>,
     writes: Option<&Writes>,
 ) -> Result<AnalyzedRule, AnalysisError> {
+    #[cfg(test)]
+    ANALYSES.with(|count| count.set(count.get() + 1));
     let mut operands = head_operands(&conclusion, writes);
     let several = match kind {
         RuleKind::Deductive => several_types(&premises, &operands),
@@ -1265,6 +1327,18 @@ fn analyze_operands(
         unheld,
         several: None,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bodies this thread analyzed.
+    static ANALYSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many bodies this thread analyzed.
+#[cfg(test)]
+pub(crate) fn analyses() -> usize {
+    ANALYSES.with(Cell::get)
 }
 
 #[cfg(test)]

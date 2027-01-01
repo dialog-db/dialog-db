@@ -160,17 +160,31 @@
         # compiles every example for the native target, without making
         # programs of them (`--all-targets`, `cargoChecks` in
         # nix/rust.nix).
-        testArguments =
-          let
-            web = "--workspace --exclude wbg-pool --exclude dialog-baseline --target wasm32-unknown-unknown";
-          in
-          {
-            native-debug = "--features integration-tests --tests";
-            native-release = "--release --features integration-tests --tests";
-            web-debug = web;
-            web-release = "${web} --release --tests";
-            cross-integration = "${crossTargetPackages} --features web-integration-tests --tests";
-          };
+        webWorkspace = "--workspace --exclude wbg-pool --exclude dialog-baseline --target wasm32-unknown-unknown";
+
+        testArguments = {
+          native-debug = "--features integration-tests --tests";
+          native-release = "--release --features integration-tests --tests";
+          web-debug = webWorkspace;
+          web-release = "${webWorkspace} --release --tests";
+          cross-integration = "${crossTargetPackages} --features web-integration-tests --tests";
+        };
+
+        # The library tests of dialog-repository are the largest compile of
+        # the workspace: one compiler that holds up to 19 GB, on a runner
+        # with 16 GB of memory. Left to cargo it runs beside the next
+        # largest (#1488, #2590). So an archive compiles them alone, in two
+        # steps before the rest: the library tests of every other package,
+        # then those of the workspace, of which only these are left.
+        #
+        # A package's features are those that the selected packages ask for.
+        # Without dialog-repository the first step misses the ones that only
+        # it asks for (`features`, and `set-limits`), and names them, or it
+        # compiles other builds of the same packages.
+        repositoryAlone = args: features: [
+          "--lib ${args} --exclude dialog-repository --features dialog-query/set-limits,${features}"
+          "--lib ${args}"
+        ];
 
         # The packages with cross-target tests: those that declare the
         # `web-integration-tests` feature, read from the manifests so a
@@ -407,30 +421,27 @@
           tests-native-debug = buildTestArchive {
             name = "native-debug";
             args = testArguments.native-debug;
+            first = repositoryAlone "--workspace --features integration-tests" "dialog-repository/integration-tests";
           };
 
           tests-native-release = buildTestArchive {
             name = "native-release";
             args = testArguments.native-release;
-            # The library tests of dialog-repository are the largest
-            # compile of the workspace (12 GB) and the longest. Left to
-            # cargo it starts late and meets the next two, the notation
-            # suite and dialog-query's tests, which together want more
-            # memory than a runner has (#1488). So the library tests come
-            # first, without dialog-query's: those wait for the rest.
-            first = "--release --features integration-tests --lib --workspace --exclude dialog-query";
+            first = repositoryAlone "--workspace --release --features integration-tests" "dialog-repository/integration-tests";
           };
 
           tests-web-debug = buildTestArchive {
             name = "web-debug";
             args = testArguments.web-debug;
             target = "wasm32-unknown-unknown";
+            first = repositoryAlone webWorkspace "dialog-remote-ucan/helpers";
           };
 
           tests-web-release = buildTestArchive {
             name = "web-release";
             args = testArguments.web-release;
             target = "wasm32-unknown-unknown";
+            first = repositoryAlone "${webWorkspace} --release" "dialog-remote-ucan/helpers";
           };
 
           tests-cross-integration = buildTestArchive {

@@ -375,6 +375,8 @@ struct Winners<'m> {
     /// of which is elected.
     rows: HashMap<Cell, BTreeSet<Key>>,
     stages: HashMap<(Entity, usize, usize), Stages>,
+    /// What the stages may keep between them.
+    room: Room,
     makers: BTreeSet<Option<Entity>>,
     turn: Turn,
 }
@@ -486,6 +488,7 @@ impl<'m> Winners<'m> {
             goes_by,
             rows: HashMap::new(),
             stages: HashMap::new(),
+            room: Room::default(),
             makers: makers(members),
             turn: Turn::default(),
         }
@@ -559,10 +562,16 @@ impl<'m> Winners<'m> {
             settled: Vec::new(),
             keeping,
             makes,
+            room: self.room.clone(),
+            ahead: Ahead::default(),
         });
         let totals = Total::each(split, table);
         let mut held = Siblings::new(&totals);
-        for row in rows {
+        for (at, row) in rows.iter().enumerate() {
+            stages.ahead = Ahead {
+                started: stages.ahead.started + 1,
+                left: rows.len() - at - 1,
+            };
             let mut matched = match makes {
                 true => Match::bounded(),
                 false => Match::eager(),
