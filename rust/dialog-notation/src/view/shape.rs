@@ -5442,8 +5442,8 @@ mod tests {
     }
 
     /// The rows an entry of a keyed collection introduces stand in the
-    /// order of its key, which is left out of what tells them apart: a
-    /// change of key alone moves a row.
+    /// order of its key, and a thing entered under two keys is a row at each:
+    /// the key is part of what tells them apart.
     #[test]
     fn it_orders_the_rows_an_entry_introduces_by_its_key() {
         let shaped = shaped(
@@ -5455,7 +5455,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["t"]);
+        assert_eq!(shaped.parts[1].identity, ["t", "k"]);
         assert_eq!(shaped.parts[1].order, ["k"]);
     }
 

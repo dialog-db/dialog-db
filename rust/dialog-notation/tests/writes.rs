@@ -448,7 +448,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
             5,
         ),
         (
-            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/v* ?v-each) (?v = (count ?v-each)))",
+            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/v* _) (?x :c/v* ?v-each) (?v = (count ?v-each)))",
             2,
         ),
         (
