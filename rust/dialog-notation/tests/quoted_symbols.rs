@@ -19,7 +19,7 @@ const CLAIMS: &str = "(concept :t/any :the xyz.t/any :as any) \
      (concept :t/symbol :the xyz.t/symbol :as symbol) \
      (concept :t/entity :the xyz.t/entity :as entity) \
      (concept :t/text :the xyz.t/text :as text) \
-     (concept :t/case :the xyz.t/case :as [:open :done]) \
+     (concept :t/case :the xyz.t/case :as #[:open :done]) \
      (concept :t/record :the xyz.t/record :as {:word symbol :to entity}) \
      (concept :t/go :the xyz.t/go :as {:to entity})";
 
@@ -211,6 +211,8 @@ async fn it_reads_and_concludes_a_symbol_in_a_rule() -> Result<()> {
         "(?x :t/any 'app/greet)",
         "(?x :t/any `app/greet)",
         "(?x :t/any ?y) (?y = 'app/greet)",
+        "('app/greet = ?y) (?x :t/any ?y)",
+        "(?x :t/any (symbol ?y)) (?y = 'app/greet)",
     ] {
         let rule = format!("(rule (deduce (?x :t/symbol 'app/found)) {premise})");
         let mut notebook = open(&[
@@ -260,6 +262,55 @@ async fn it_refuses_the_bare_name_a_macro_writes_as_a_value() -> Result<()> {
     Ok(())
 }
 
+/// A variable a symbol is tied to after a backtick stays, since a bare name is
+/// written there and `option` says something else: `(app/f ?w ?n)` beside
+/// `(?w = 'option)` is a form that holds the symbol.
+#[dialog_common::test]
+async fn it_keeps_a_symbol_tied_to_a_part_of_a_form() -> Result<()> {
+    let mut notebook = open(&[
+        "(assert (x:1 :t/any '(app/f option 1)))",
+        "(assert (x:2 :t/any '(app/f app/greet 1)))",
+        "(assert (x:3 :t/any '(app/f \"option\" 1)))",
+        "(rule (deduce (?x :t/symbol 'app/found)) (?x :t/any `(app/f ?w ?n)) (?w = 'option))",
+        "(rule (deduce (?x :t/text \"greets\")) (?x :t/any `(app/f ?w ?n)) ('app/greet = ?w))",
+    ])
+    .await?;
+    let found = answers(&mut notebook, "(select (?x :t/symbol ?y))").await?;
+    assert_eq!(found, ["(x:1 :t/symbol 'app/found)"]);
+    let greets = answers(&mut notebook, "(select (?x :t/text ?y))").await?;
+    assert_eq!(greets, ["(x:2 :t/text \"greets\")"]);
+    Ok(())
+}
+
+/// A symbol tied to a variable that holds something else, or two values, holds
+/// of nothing and is refused, as a text there is.
+#[dialog_common::test]
+async fn it_refuses_a_symbol_tied_to_what_holds_none() -> Result<()> {
+    let mut notebook = open(&[]).await?;
+    for (premises, why) in [
+        (
+            "(?x :t/any (integer ?y)) (?y = 'app/greet)",
+            "?y is a number, as integer says, and is tied to 'app/greet, which is a symbol",
+        ),
+        (
+            "(?x :t/any (symbol ?y)) (?y = \"a\")",
+            "?y is a symbol, as symbol says, and is tied to \"a\", which is text",
+        ),
+        (
+            "(?x :t/any ?y) (?y = 'app/greet) (?y = 'app/leave)",
+            "?y is tied to both 'app/greet and 'app/leave",
+        ),
+    ] {
+        let rule = format!("(rule (deduce (?x :t/text \"a\")) {premises})");
+        let error = refusal(&mut notebook, &rule).await?;
+        assert!(
+            matches!(&error, Error::Refused(said) if said.contains(why)),
+            "{rule}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The example of the guide's chapter on facts (`guide/src/facts.md`,
 /// "Symbols").
 #[dialog_common::test]
@@ -283,6 +334,7 @@ fn it_names_a_rule_that_holds_a_symbol_the_same_under_either_quote() -> Result<(
     let claims = "(concept :p/any :the t.p/any :as any) (concept :o/any :the t.o/any :as any) \
          (concept :o/s :the t.o/s :as symbol) (concept :c/go :the t.c/go :as {:p entity})";
     let mut moved = Vec::new();
+    let tied = "deduce:1:dmD7mnCswB6K3DgR8GPrtmMvMXfLxfgNRhBMwfvAKQn";
     for (rule, name) in [
         (
             "(rule (deduce (?p :o/any 'foo/bar)) (?p :p/any 1))",
@@ -298,7 +350,11 @@ fn it_names_a_rule_that_holds_a_symbol_the_same_under_either_quote() -> Result<(
         ),
         (
             "(rule (deduce (?p :o/any ?x)) (?p :p/any ?x) (?x = 'foo/bar))",
-            "deduce:1:3JpeRa42Zz1opFbbcY7ds499wXcLx3Dp8UdsYh4wd1pt",
+            tied,
+        ),
+        (
+            "(rule (deduce (?p :o/any 'foo/bar)) (?p :p/any 'foo/bar))",
+            tied,
         ),
         (
             "(rule (deduce (?p :o/any {:a 'foo/bar})) (?p :p/any ['foo/bar ?y]))",

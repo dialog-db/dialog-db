@@ -5777,11 +5777,9 @@ fn same_value(one: &Value, two: &Value) -> bool {
 /// The first positive `=` tying a variable, directly or through other
 /// variables it is tied to, to a number that a number type it is read as
 /// does not hold: `(?p :a/i ?x) (?x = 3.5)`, or a negative tied to a
-/// natural, or a number past a sized type's range. A rule writes the
-/// number into the read, which the claim refuses; a deduce keeps the
-/// equality as written (`closed_deduce`), so it is refused here alike,
-/// never answered through the read's type (#1078), and so is a select,
-/// which keeps a tie to a number its read reads (`closed_select`). A read
+/// natural, or a number past a sized type's range. A rule and a select keep
+/// a tie to a number a read reads (`closed_definition`, `closed_select`), so
+/// it is refused here, never answered through the read's type (#1078). A read
 /// under `unless` is asked by [`tied_to_what_no_unless_holds`].
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
