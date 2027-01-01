@@ -107,9 +107,9 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::Version;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::tree::rekey::rekey_tree;
+use dialog_corpus::tree::{META_NAME, WRITTEN_AGAIN};
 use dialog_corpus::{
     ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND,
     Relation, Selector, Statement, Update, Value,
@@ -128,10 +128,11 @@ use dialog_query::attribute::declaration::{Declaration, identifier_attr};
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{join, try_join, try_join_all};
+use futures_util::future::{join, try_join, try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
+use tokio::sync::oneshot;
 
 use crate::placement::{Declared, branch_tree_attr, declared, layer_type_attr};
 use crate::repository::archive::persist;
@@ -140,6 +141,7 @@ use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::push::Pushed;
+use crate::repository::branch::registry::RegistryEnv;
 use crate::repository::branch::transaction::{Replacing, awaits_migration};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
@@ -153,8 +155,13 @@ use crate::{
 };
 
 mod carried;
-use carried::{Held, Names, held, settle, wrote_before};
-pub(super) use carried::{Strays, came_since, has_moved, strays};
+mod met;
+pub(super) use carried::{Came, Strays, Unsent, came_since, has_moved, strays, unsent};
+use carried::{Held, Names, carried_from, carried_in, held, settle, wrote_before};
+pub(super) use met::{Lines, met, migrates_on, weigh};
+mod overruled;
+pub(super) use overruled::Ages;
+use overruled::{Age, Moves, ages_of, overrule, told};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -809,7 +816,7 @@ impl BeginMigration<'_> {
         let head = branch.revision();
         let operator = Identify.perform(env).await?;
         // Random, as a snapshot's is: no two that are given up may share one.
-        let line = self.ahead.then(Entity::new).transpose()?;
+        let line = self.ahead.then(met::line).transpose()?;
         let origin = match &line {
             Some(line) => origin_of(line, &operator.did()),
             None => {
@@ -1350,6 +1357,9 @@ async fn carry_names<Env: MigrateEnv>(
         Some(held) => (held.mark.as_ref(), &held.arrived[..], &held.records[..]),
         None => (None, &[][..], &[][..]),
     };
+    let own = batch.migrating.as_ref().and_then(|held| held.merged);
+    let unsent = batch.migrating.as_ref();
+    let unsent = unsent.and_then(|held| held.unsent.as_deref());
     let mut known = Names::default();
     let moved = moved.iter().map(|(from, to)| (from, to));
     for (from, to) in renamed.iter().chain(moved) {
@@ -1360,7 +1370,20 @@ async fn carry_names<Env: MigrateEnv>(
         known.carry(from, to);
     }
     let before = wrote_before(mark, arrived);
-    let settled = Box::pin(settle(&view, mark, (arrived, records), &known, env));
+    let came = carried_in(records, &known, &BTreeSet::new());
+    // How new each claim is that another device's migration wrote. Whatever asks
+    // how new a value is asks this.
+    let mut ages = Ages::default();
+    for came in &came.dated {
+        ages.stands(came);
+    }
+    let settled = Box::pin(settle(
+        &view,
+        (mark, own, unsent),
+        (arrived, records, (&came, &ages)),
+        &known,
+        env,
+    ));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
             .claims()
@@ -1378,50 +1401,126 @@ async fn carry_names<Env: MigrateEnv>(
         let facts = facts.filter(|fact| !elsewhere.contains(from) || before(fact));
         Ok::<_, CommitError>(facts.map(|fact| (fact, to)).collect::<Vec<_>>())
     });
+    // What a rule concludes from these is read ahead, while the cells are.
+    let (tell, hear) = oneshot::channel();
+    let touches = batch.migrating.iter().flat_map(|held| held.touched.iter());
+    let touches: BTreeSet<Relation> = touches.map(|(the, _)| the.clone()).collect();
+    let moves = Moves {
+        came: &came.dated,
+        unsent,
+        records,
+    };
+    let beside = async {
+        // The other side fails where nothing is told.
+        let named = async { hear.await.unwrap_or_default() };
+        moves.ahead(&view, named, env).await
+    };
     let cells = async {
-        let named = try_join_all(named).await?.into_iter().flatten();
+        let named: Vec<_> = try_join_all(named).await?.into_iter().flatten().collect();
+        let relations = named.iter().map(|(fact, _)| fact.the.clone());
+        let relations: BTreeSet<Relation> = relations.chain(touches).collect();
+        let _ = tell.send(relations);
         // Which cells hold them is known only now, so these reads wait for
         // those.
-        let cells = named.map(async |(fact, to)| {
+        let cells = named.into_iter().map(async |(fact, to)| {
             let cell = (fact.the.clone(), fact.of.clone());
             let held = held(&view, &cell, env).await?;
             Ok::<_, CommitError>((fact, to, held))
         });
         try_join_all(cells).await
     };
-    let (cells, settled) = try_join(cells, settled).await?;
+    let (cells, settled, beside) = try_join3(cells, settled, Box::pin(beside)).await?;
     let standing = cells.into_iter().map(async |(fact, to, held)| {
         // What goes stands over nothing.
         let goes = |is: &Value| {
             let mut withdrawn = settled.withdrawn.iter();
             withdrawn.any(|gone| (&gone.the, &gone.of, &gone.is) == (&fact.the, &fact.of, is))
         };
-        let held = held.into_iter().filter(|(is, _)| !goes(is)).collect();
+        let held: Held = held.into_iter().filter(|(is, _)| !goes(is)).collect();
         // One that is to be read is read by the name it has now.
-        let again = settled.again.contains(&fact);
-        let stands = again || stands(&view, &fact, held, env).await?;
-        Ok::<_, CommitError>(stands.then_some((fact, to)))
+        let again = settled.again.iter().find(|(again, _)| *again == fact);
+        let own = held.iter().find(|(is, _)| *is == fact.is);
+        let own = own.and_then(|(_, versions)| ages.of(&fact, &ages_of(versions)));
+        let since = again.map_or(own, |(_, since)| *since);
+        let stands = again.is_some() || stands(&view, &fact, held, env).await?;
+        Ok::<_, CommitError>(stands.then_some((fact, to, since)))
     });
-    let standing = try_join_all(standing).await?;
+    let touched = batch.migrating.iter().flat_map(|held| held.touched.iter());
+    let dated = touched.map(|cell| dated(&view, cell, &known, env));
+    let (standing, dated) = try_join(try_join_all(standing), try_join_all(dated)).await?;
     drop(before);
-    let mut transaction = batch.transaction();
-    for fact in settled.withdrawn {
-        transaction = transaction.retract(Said(fact));
+    // What an application carried, or this does, by the age it stands for.
+    for (fact, age) in dated.into_iter().flatten() {
+        ages.date(&fact, age);
     }
-    for fact in settled.again {
-        if !standing.iter().flatten().any(|(named, _)| *named == fact) {
-            transaction = transaction.assert(Said(fact));
+    let mut writes = Changes::new();
+    let mut done = BTreeSet::new();
+    let mut again = Vec::new();
+    for fact in settled.withdrawn {
+        done.insert(told(&fact));
+        Said(fact).retract(&mut writes);
+    }
+    for (fact, since) in settled.again {
+        let mut carried = standing.iter().flatten();
+        if !carried.any(|(named, ..)| *named == fact) {
+            if let Some(since) = since {
+                ages.date(&fact, since);
+            }
+            again.push(fact);
         }
     }
-    for (fact, to) in standing.into_iter().flatten() {
-        let (the, of) = (fact.the.clone(), fact.of.clone());
-        transaction = transaction.retract(Said(fact)).assert(Said(Fact {
-            the,
-            of,
+    for (fact, to, since) in standing.into_iter().flatten() {
+        let named = Fact {
+            the: fact.the.clone(),
+            of: fact.of.clone(),
             is: Value::Entity(to.clone()),
-        }));
+        };
+        if let Some(since) = since {
+            ages.date(&named, since);
+        }
+        done.extend([told(&fact), told(&named)]);
+        Said(fact).retract(&mut writes);
+        Said(named).assert(&mut writes);
     }
+    let again = overrule(&view, &writes, again, ages, beside, done, env);
+    let again = Box::pin(again).await?;
+    let any = !again.is_empty();
+    for fact in again {
+        write_again(fact, &mut writes);
+    }
+    if any {
+        let the = WRITTEN_AGAIN.parse()?;
+        let of = "dialog:migration".parse()?;
+        writes.record(the, of, Value::Boolean(true), Cardinality::Many);
+    }
+    let transaction = batch.transaction().assert(writes);
     Box::pin(transaction.commit().perform(env)).await
+}
+
+/// The facts in `cell` that an application carried there, by `names`, each with
+/// the age of the claim it was carried from.
+async fn dated<Env: MigrateEnv>(
+    view: &Snapshot,
+    cell: &(Relation, Entity),
+    names: &Names,
+    env: &Env,
+) -> Result<Vec<(Fact, Age)>, CommitError> {
+    if is_reserved(cell.0.as_str()) {
+        return Ok(Vec::new());
+    }
+    let sources = names.sources(cell);
+    let mut dated = Vec::new();
+    for (is, versions) in held(view, cell, env).await? {
+        let earlier = |source: &(Relation, Entity), was: &Value| {
+            names.says(was, &is) || (source != cell && *was == is)
+        };
+        let from = carried_from(view, &sources, earlier, &versions, env).await?;
+        if let Some(age) = from.and_then(|from| standing(&from)) {
+            let (the, of) = cell.clone();
+            dated.push((Fact { the, of, is }, age));
+        }
+    }
+    Ok(dated)
 }
 
 /// Whether a read of its cell, which holds `held`, gives `fact`: no later
@@ -1442,7 +1541,7 @@ async fn stands<Env: MigrateEnv>(
 }
 
 /// Whether `the` is declared to hold many values.
-async fn holds_many<Env: MigrateEnv>(
+async fn holds_many<Env: RegistryEnv>(
     view: &Snapshot,
     the: &Relation,
     env: &Env,
@@ -1476,6 +1575,14 @@ impl Statement for Said {
     fn retract(self, update: &mut impl Update) {
         update.dissociate(self.0.the, self.0.of, self.0.is);
     }
+}
+
+/// Write a stored `fact` again. It is taken back first, so the record of it
+/// names the claims it stands for. The commit says beside it that a migration
+/// did ([`WRITTEN_AGAIN`]): a person may write the same.
+fn write_again(fact: Fact, writes: &mut Changes) {
+    Said(fact.clone()).retract(writes);
+    Said(fact).assert(writes);
 }
 
 /// What the rules run over at the end of a migration, and whether the

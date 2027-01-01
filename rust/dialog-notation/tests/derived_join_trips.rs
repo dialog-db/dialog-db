@@ -346,7 +346,8 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 
 /// A join over a derived relation waits for few trips, on demand and ahead,
 /// over one layer and three. Over one it asks for the blocks the same join
-/// over the stored relation asks for. Over three both ask ahead in every
+/// over the stored relation asks for, and ahead for at most one more, as how
+/// much a rule derives is not known. Over three both ask ahead in every
 /// layer, the derived one for few blocks more. Read one entity after another, the second would
 /// wait for 26 trips. The first finds its entities by a range, which goes on
 /// past its first rows once the read beside it has asked for them.
@@ -366,7 +367,10 @@ async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
             for (ahead, limit) in [false, true].into_iter().zip(limits) {
                 let derived = cold(&site, ahead, &asked.replace('%', ":m/a*"), rows).await?;
                 let stored = cold(&site, ahead, &asked.replace('%', ":c/a*"), rows).await?;
-                let more = if layers > 1 { stored.blocks / 3 } else { 0 };
+                let more = match layers {
+                    1 => u64::from(ahead),
+                    _ => stored.blocks / 3,
+                };
                 if derived.trips.max(stored.trips) > limit || derived.blocks > stored.blocks + more
                 {
                     dearer.push((layers, asked, ahead, derived, stored));

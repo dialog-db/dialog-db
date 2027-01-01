@@ -111,6 +111,9 @@ mod carried;
 mod reused;
 use carried::Carried;
 use reused::{Ahead, Reused, Room};
+mod winners;
+use winners::Cells;
+pub(crate) use winners::keep_handed_on;
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -273,6 +276,10 @@ pub struct Answer {
     /// Whether the row reads as one before it in what a read answers
     /// (`mark_repeats`).
     pub repeats: bool,
+    /// Whether the row lost to one that was elected before it, in a ring of
+    /// cells that read each other ([`winners`]): a read of one value elects it
+    /// only where it finds none that did not ([`keep_handed_on`]).
+    pub passed_over: bool,
 }
 
 /// Which reads of its concept find a row a cycle holds.
@@ -309,6 +316,7 @@ impl Answer {
             displaced: BTreeSet::new(),
             held: None,
             repeats: false,
+            passed_over: false,
         }
     }
 
@@ -499,6 +507,16 @@ pub struct InMemoryAnswerTable {
     /// The rows of the total by the thing they are about, of each concept
     /// [`index`](Self::index) was asked to keep them of.
     about: BTreeMap<Entity, AboutEach>,
+    /// The rows given by the rules that read nothing of the recursion, each
+    /// as those alone give it, where a rule elects a value of what the
+    /// recursion concludes.
+    given: Option<Rows>,
+    /// The rows by their cell, of each relation a value of which a rule of
+    /// the recursion elects, where one does.
+    cells: Option<Cells>,
+    /// What the rows come to once nothing rests on a value that lost
+    /// ([`winners`]), where something did.
+    settled: Option<Box<InMemoryAnswerTable>>,
 }
 
 /// The keys ([`row_key`]) of the rows about each thing.
@@ -704,6 +722,27 @@ impl InMemoryAnswerTable {
         answers(self.delta.get(concept))
     }
 
+    /// The table a read leaving the component reads.
+    fn answering(&self) -> &Self {
+        self.settled.as_deref().unwrap_or(self)
+    }
+
+    /// Settles what the rows come to where some rest on a value that lost.
+    async fn settle<'a, Env>(
+        &mut self,
+        members: &BTreeMap<Entity, Member>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<(), EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.settled = winners::settle(members, self, env, descent)
+            .await?
+            .map(Box::new);
+        Ok(())
+    }
+
     /// Finds the rows by the entities they hold from now on, and notes those
     /// that change.
     fn carry(&mut self, members: &BTreeMap<Entity, Member>) {
@@ -820,6 +859,9 @@ impl InMemoryAnswerTable {
     /// so the total is the only place a retained row lives.
     fn remove(&mut self, concept: &Entity, row: &Row) {
         let key = row_key(row);
+        if let Some(rows) = self.given.as_mut().and_then(|given| given.get_mut(concept)) {
+            rows.remove(&key[..]);
+        }
         let removed = self
             .total
             .get_mut(concept)
@@ -830,6 +872,9 @@ impl InMemoryAnswerTable {
         if let Some(carried) = &mut self.carried {
             carried.note(concept, &key, Some(&held));
             carried.remove(concept, &key, &held.first.row);
+        }
+        if let Some(cells) = &mut self.cells {
+            cells.remove(concept, &key, &held.first.row);
         }
         if let Some(about) = self.about.get_mut(concept)
             && let Some(this) = thing(row)
@@ -860,6 +905,21 @@ impl InMemoryAnswerTable {
     fn stage(&mut self, concept: &Entity, mut answer: Answer, given: bool) -> bool {
         answer.given = given;
         let key = row_key(&answer.row);
+        if given && let Some(rows) = &mut self.given {
+            match rows
+                .entry(concept.clone())
+                .or_default()
+                .entry(key[..].into())
+            {
+                Entry::Vacant(row) => {
+                    row.insert(Held::of(answer.clone()));
+                }
+                Entry::Occupied(mut row) => match row.get_mut().beside(&answer) {
+                    Some(held) => held.take(answer.clone()),
+                    None => row.get_mut().others.push(answer.clone()),
+                },
+            }
+        }
         let held = self
             .total
             .get_mut(concept)
@@ -1058,7 +1118,8 @@ impl InMemoryAnswerTable {
     /// Drops the table. One that went over a limit holds so many rows that
     /// freeing them takes many turns.
     async fn let_go(self, turn: &mut Turn) {
-        for tables in [self.staged, self.delta, self.total] {
+        let given = self.given.unwrap_or_default();
+        for tables in [self.staged, self.delta, self.total, given] {
             for mut rows in tables.into_values() {
                 while let Some(row) = rows.pop_first() {
                     drop(row);
@@ -1170,6 +1231,9 @@ impl AnswerTable for InMemoryAnswerTable {
                         if let Some(carried) = &mut self.carried {
                             carried.note(concept, key, None);
                             carried.add(concept, key, &raised.first.row);
+                        }
+                        if let Some(cells) = &mut self.cells {
+                            cells.add(concept, key, &raised.first.row);
                         }
                         row.insert(raised.clone());
                     }
@@ -1702,6 +1766,7 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
 /// premises (the *recursive occurrences*, evaluated from the answer
 /// table) and everything else (the *base premises*, evaluated
 /// top-down).
+#[derive(Clone)]
 struct SplitRule {
     rule: DeductiveRule,
     /// Since when the rule is in force. `None` for the concept's own reading
@@ -1900,6 +1965,7 @@ impl SplitRule {
 /// A component member: its descriptor (for row projection), its split
 /// rules, and the key operand beside its attribute field when it is an
 /// attribute concept over a keyed collection.
+#[derive(Clone)]
 struct Member {
     descriptor: ConceptDescriptor,
     /// Its operands, by the names its rows share.
@@ -2991,6 +3057,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         displaced: displaced_by(member, split, matched),
         held: None,
         repeats: false,
+        passed_over: false,
     })
 }
 
@@ -3682,7 +3749,11 @@ where
     #[cfg(test)]
     evaluations::note_settled();
     let root_entity = ProgramAnalysis::node(root);
-    let members = discover(root, analysis, on, env).await?;
+    let mut members = discover(root, analysis, on, env).await?;
+    if winners::elects(&members) {
+        table.given.get_or_insert_default();
+        table.cells.get_or_insert_with(|| Cells::of(&members));
+    }
 
     // Seed round: rules with no recursive occurrence evaluate fully
     // top-down. A reducing seed rule folds its body first — the stratification check
@@ -3728,8 +3799,9 @@ where
     }
 
     let entries = analysis.entries_on(on);
-    settle(&root_entity, members, entries, table, env, descent).await?;
-    Ok(table.found(root))
+    settle(&root_entity, &mut members, entries, table, env, descent).await?;
+    table.settle(&members, env, descent).await?;
+    Ok(table.answering().found(root))
 }
 
 /// Run the recursion through `members` from what `table` has staged, the
@@ -3760,7 +3832,7 @@ where
 /// those of its keyed collections the recursion goes through.
 async fn settle<'a, Env>(
     root: &Entity,
-    mut members: BTreeMap<Entity, Member>,
+    members: &mut BTreeMap<Entity, Member>,
     entries: Vec<Entity>,
     table: &mut InMemoryAnswerTable,
     env: &'a Env,
@@ -3769,9 +3841,9 @@ async fn settle<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let (nodes, _, makers) = grown(&members);
+    let (nodes, _, makers) = grown(members);
     if makers.is_empty() {
-        return delta_rounds(root, &members, table, Limit::large(), env, descent).await;
+        return delta_rounds(root, members, table, Limit::large(), env, descent).await;
     }
     let component: Vec<Entity> = nodes.into_iter().cloned().chain(entries).collect();
     let asked = Settled {
@@ -3788,7 +3860,7 @@ where
                 !rule.is_some_and(|rule| left_out.rules.contains(&rule))
             });
         }
-        delta_rounds(root, &members, table, Limit::large(), env, descent).await?;
+        delta_rounds(root, members, table, Limit::large(), env, descent).await?;
         table.left_out = left_out;
         let told = Unsettled {
             component,
@@ -3822,7 +3894,7 @@ where
         true => Limit::large(),
         false => Limit::together(),
     };
-    match delta_rounds(root, &members, table, limit, env, descent).await {
+    match delta_rounds(root, members, table, limit, env, descent).await {
         Err(EvaluationError::FixpointDivergence { .. }) if !unnamed => {}
         ended => {
             ended?;
@@ -3848,7 +3920,7 @@ where
 
     // The rules that make values, each out of its member until it is kept.
     let mut waiting: Vec<Vec<(Entity, SplitRule)>> = suspects.iter().map(|_| Vec::new()).collect();
-    for (node, member) in &mut members {
+    for (node, member) in members.iter_mut() {
         for split in mem::take(&mut member.rules) {
             let rule = split.rule.compiled_identity();
             match suspects
@@ -3862,23 +3934,15 @@ where
     }
     let tried = mem::replace(table, staged.clone());
     tried.let_go(&mut Turn::default()).await;
-    delta_rounds(root, &members, table, Limit::large(), env, descent).await?;
+    delta_rounds(root, members, table, Limit::large(), env, descent).await?;
 
     // Each rule in turn beside those kept.
     let mut rules = Vec::new();
     for (rule, (_, held, suspect, concept)) in waiting.iter_mut().zip(suspects) {
         // One alone went over the limit already.
         if !alone
-            && let Some(with) = attempt(
-                root,
-                &mut members,
-                rule,
-                table,
-                Limit::large(),
-                env,
-                descent,
-            )
-            .await?
+            && let Some(with) =
+                attempt(root, members, rule, table, Limit::large(), env, descent).await?
         {
             *table = with;
             continue;
@@ -4028,7 +4092,7 @@ where
 {
     let mut table = InMemoryAnswerTable::default();
     let rows = evaluate_table_within(root, analysis, on, env, &mut table, descent).await?;
-    elect_fields(root, analysis, on, &table, None, rows)
+    elect_fields(root, analysis, on, table.answering(), None, rows)
 }
 
 /// The fields of `root` whose one value is elected among rows of its own
@@ -4182,7 +4246,7 @@ fn elect_fields(
             Some(things) => table.rows_of(&relation, things, &Finding::of(&attribute)),
             None => table.found(&attribute),
         };
-        let candidates = read_out(candidates, &attribute);
+        let mut candidates = read_out(candidates, &attribute);
         let entry = |row: &Row, key: &str| {
             [row.get("this"), row.get(key)].map(|operand| operand.map(Value::identity_key))
         };
@@ -4191,6 +4255,7 @@ fn elect_fields(
             .iter()
             .map(|answer| entry(&answer.row, &VALUE_KEY))
             .collect();
+        keep_handed_on(&mut candidates, ConceptDescriptor::VALUE);
         let mut elected = election.elect_component(candidates, ConceptDescriptor::VALUE)?;
         hold(&mut elected);
         let elected: HashSet<_> = elected
@@ -4589,7 +4654,11 @@ where
             let descent = Descent::default();
             let extended =
                 extend_within(root, &members, &moves, env, table, additions, &descent).await?;
-            Ok(extended.map(|()| table.found(root)))
+            if extended.is_none() {
+                return Ok(None);
+            }
+            table.settle(&members, env, &descent).await?;
+            Ok(Some(table.answering().found(root)))
         }
         _ => Ok(None),
     }
@@ -5160,14 +5229,15 @@ impl Evaluated {
         on: usize,
     ) -> Result<Vec<Answer>, EvaluationError> {
         let moved = self.moved.as_ref();
+        let table = self.table.answering();
         let rows = match moved {
             Some(moved) => {
                 let concept = ProgramAnalysis::node(root);
-                self.table.rows_of(&concept, moved, &Finding::of(root))
+                table.rows_of(&concept, moved, &Finding::of(root))
             }
-            None => self.table.found(root),
+            None => table.found(root),
         };
-        elect_fields(root, analysis, on, &self.table, moved, rows)
+        elect_fields(root, analysis, on, table, moved, rows)
     }
 }
 
@@ -5272,6 +5342,7 @@ impl Continuation {
         let prior = (self.tables.lock().expect("fixpoint table lock").0)
             .remove(&on)
             .filter(|table| table.left_out.rules.is_empty() || self.deletions.is_empty());
+        let mut settled = prior.as_ref().is_some_and(|table| table.settled.is_some());
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {
@@ -5286,8 +5357,12 @@ impl Continuation {
             }
             _ => None,
         };
+        settled |= maintained
+            .as_ref()
+            .is_some_and(|table| table.settled.is_some());
         let evaluated = match maintained {
-            Some(table) if !self.whole && self.answers == Some(on) => {
+            // What rests on a winner may differ anywhere below what changed.
+            Some(table) if !self.whole && self.answers == Some(on) && !settled => {
                 Evaluated::carried(table, root, analysis, on)
             }
             Some(table) => Evaluated { table, moved: None },
@@ -5342,10 +5417,15 @@ impl Continuation {
         {
             return Ok(None);
         }
-        if added.is_empty() && !moves.gain() {
-            return Ok(Some(()));
+        if (!added.is_empty() || moves.gain())
+            && extend_within(root, &members, &moves, env, table, added, descent)
+                .await?
+                .is_none()
+        {
+            return Ok(None);
         }
-        extend_within(root, &members, &moves, env, table, added, descent).await
+        table.settle(&members, env, descent).await?;
+        Ok(Some(()))
     }
 }
 

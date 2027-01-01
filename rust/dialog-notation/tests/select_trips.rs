@@ -686,15 +686,14 @@ async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> 
     let mut dearer = Vec::new();
     // The most trips and requests of the two reads alone, then of the others.
     // Looked up card by card, those of 2,000 cards take three times the trips.
-    // Where one card in 50 has the second number, the reads alone are looked up
-    // so. An optional read asks for one block more of 20 cards.
+    // An optional read asks for two blocks more in three layers.
     for (layers, cards, every, reads, most) in [
-        (1, 20, 1, (4, 5), (4, 6)),
-        (1, 2_000, 1, (4, 19), (5, 19)),
-        (1, 2_000, 50, (7, 16), (4, 11)),
-        (3, 20, 1, (6, 11), (6, 11)),
-        (3, 2_000, 1, (6, 25), (7, 24)),
-        (3, 2_000, 50, (9, 24), (6, 16)),
+        (1, 20, 1, (4, 7), (4, 7)),
+        (1, 2_000, 1, (5, 21), (5, 21)),
+        (1, 2_000, 50, (4, 13), (4, 13)),
+        (3, 20, 1, (7, 10), (7, 12)),
+        (3, 2_000, 1, (8, 24), (8, 26)),
+        (3, 2_000, 50, (7, 16), (7, 18)),
     ] {
         let joined = Joined {
             cards,

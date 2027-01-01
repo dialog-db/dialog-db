@@ -200,6 +200,8 @@ mod float_ties;
 mod fold_beside_an_entry;
 #[path = "folds_over_the_head.rs"]
 mod folds_over_the_head;
+#[path = "follows_the_winner.rs"]
+mod follows_the_winner;
 #[path = "form_values.rs"]
 mod form_values;
 #[path = "forms.rs"]
@@ -579,6 +581,8 @@ mod star;
 mod star_at_use;
 #[path = "store.rs"]
 mod store;
+#[path = "stored_constants.rs"]
+mod stored_constants;
 #[path = "stored_pick.rs"]
 mod stored_pick;
 #[path = "stored_shapes.rs"]

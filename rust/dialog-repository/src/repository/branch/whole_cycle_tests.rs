@@ -226,9 +226,11 @@ async fn install<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> R
 
 /// Three entities, each next to the one after it: a value stored, derived,
 /// stored again and taken back, on the entity asked and on one it follows,
-/// beside marks that are newer. After each write `a:1` has the rows said,
-/// a read has the rows its fields' relations join to, and so does a
-/// subscription held throughout.
+/// beside marks that are newer. What a rule derives is as new as the newest
+/// fact that contributed to it, so the side `a:2` derives beside a newer value
+/// overrules the older one it holds, and `a:1` follows. After each write
+/// `a:1` has the rows said, a read has the rows its fields' relations join
+/// to, and so does a subscription held throughout.
 async fn standing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     use Write::{Assert, Retract};
     let repository = test_repo(session, peer).await;
@@ -283,15 +285,15 @@ async fn standing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         ),
         (
             vec![Assert(copied(), "a:3", number(4))],
-            rows_of("a:1", &["old", "new"], &number(4), 1),
+            rows_of("a:1", &["old", "new"], &number(4), 2),
         ),
         (
             vec![Assert(copied(), "a:1", text("b"))],
-            rows_of("a:1", &["old", "new"], &text("b"), 1),
+            rows_of("a:1", &["old", "new"], &text("b"), 2),
         ),
         (
             vec![Retract(copied(), "a:1", text("b"))],
-            rows_of("a:1", &["old", "new"], &number(4), 1),
+            rows_of("a:1", &["old", "new"], &number(4), 2),
         ),
         (
             vec![Retract(copied(), "a:3", number(4))],

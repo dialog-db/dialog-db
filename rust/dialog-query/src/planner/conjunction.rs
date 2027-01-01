@@ -13,6 +13,7 @@ use crate::corpus::CorpusRelation;
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::rule::statement::Reach;
+use crate::schema::Requirement;
 use crate::selection::{Match, Run, Selection};
 use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
@@ -31,6 +32,7 @@ use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all
 use futures_util::stream::Fuse;
 use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, ready, stream};
 use std::collections::{BTreeSet, HashSet};
+use std::mem;
 use std::ops::Range;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -190,7 +192,7 @@ struct Computed<'a> {
 impl<'a> Computed<'a> {
     fn add(&mut self, step: &'a Plan) {
         match step.binds().is_empty() {
-            true => self.selects = true,
+            true => self.selects |= !gives_unasked(step),
             false => self.binds.push(step.binds()),
         }
     }
@@ -207,6 +209,23 @@ impl<'a> Computed<'a> {
                     .filter_map(|(_, term)| term.name())
                     .any(|name| self.binds.iter().any(|binds| binds.contains(name))))
     }
+}
+
+/// Whether `step` is a formula that gives what nothing asks for, a blank, and
+/// so compares nothing: that it binds nothing does not say that it leaves rows
+/// out.
+fn gives_unasked(step: &Plan) -> bool {
+    let Plan::Formula(_, query) = step else {
+        return false;
+    };
+    let (cells, terms) = (query.cells(), query.parameters());
+    let given = terms.iter().filter(|(cell, _)| {
+        let cell = cells.get(cell.as_str());
+        cell.is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional))
+    });
+    let mut given = given.peekable();
+    given.peek().is_some()
+        && given.all(|(_, term)| matches!(term, Term::Variable { name: None, .. }))
 }
 
 /// The terms of a step that can be an input of a merge.
@@ -1304,6 +1323,11 @@ impl Conjunction {
                         let found = read_on(begun).await?;
                         reading = None;
                         narrow = found < READ_ON && (found <= LOOKED_AT || !number);
+                        // The estimates may have come with the last of the
+                        // rows, and the choice is made then.
+                        if narrow {
+                            give_way().await;
+                        }
                     }
                     if narrow {
                         let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
@@ -2319,6 +2343,20 @@ impl Begun<'_> {
             self.found.extend(row);
         }
     }
+}
+
+/// Waits for one turn of the task: what is polled beside this is polled before
+/// this goes on.
+async fn give_way() {
+    let mut gave = false;
+    future::poll_fn(move |context| {
+        if mem::replace(&mut gave, true) {
+            return Poll::Ready(());
+        }
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// How many rows are read on for while a plan is chosen: enough to be through
@@ -4067,7 +4105,7 @@ mod tests {
 
     /// Reads are not merged where one looks up what a formula makes, nor
     /// where a condition on what one gives says which rows the other is
-    /// looked up for.
+    /// looked up for. Beside a formula whose outcome nothing asks for they are.
     #[dialog_common::test]
     fn it_folds_a_read_that_needs_what_is_computed_before_it() -> anyhow::Result<()> {
         let v = variable;
@@ -4079,7 +4117,12 @@ mod tests {
             "math/sum",
             serde_json::json!({ "of": v("a"), "with": 1, "is": 5 }),
         );
-        for computed in [made, asked] {
+        // What nothing asks for leaves no row out.
+        let unasked = computed_of(
+            "math/sum",
+            serde_json::json!({ "of": v("a"), "with": 1, "is": { "?": {} } }),
+        );
+        for (computed, merged) in [(made, None), (asked, None), (unasked, Some("this"))] {
             let rule = concluding_r(
                 vec![
                     read_of("cell/one", "a"),
@@ -4096,7 +4139,7 @@ mod tests {
                 .expect("a computed step");
             let step = plan.steps.remove(at);
             plan.steps.insert(1, step);
-            assert_eq!(plan.merge_variable(), None, "{computed}");
+            assert_eq!(plan.merge_variable().as_deref(), merged, "{computed}");
         }
         Ok(())
     }
