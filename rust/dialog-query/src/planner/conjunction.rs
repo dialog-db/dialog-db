@@ -17,7 +17,7 @@ use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
-use crate::{Binding, Environment, EvaluationError, Parameters, SortOrder, Term};
+use crate::{Binding, Environment, EvaluationError, Parameters, Premise, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::{Pending, Provider};
 use dialog_common::ConditionalSync;
@@ -1360,35 +1360,21 @@ impl Conjunction {
             return Ok(false);
         };
         let first = &self.steps[at];
-        let others: Vec<&Plan> = self.steps[at + 1..]
+        let others: Vec<Premise> = self.steps[at + 1..]
             .iter()
             .filter(|step| matches!(step, Plan::Concept(..)))
+            .map(Plan::as_premise)
             .collect();
         if others.is_empty() {
             return Ok(false);
         }
-        // The relations a step reads, or the one range that answers it: an
-        // entry of a collection is read by its key, and names no relation.
-        let reads = async |step: &Plan| {
-            let reads = reads_of_premise(&step.as_premise(), env).await?;
+        let relations = async |premise: Premise| {
+            let reads = reads_of_premise(&premise, env).await?;
             let relations = reads.attributes().iter().map(|the| match the {
                 Term::Constant(Value::Symbol(the)) => Some(the.clone()),
                 _ => None,
             });
-            if let Some(relations) = relations.collect::<Option<BTreeSet<_>>>() {
-                return Ok(Some((relations, None)));
-            }
-            let Plan::Concept(header, query) = step else {
-                return Ok(None);
-            };
-            let bounds = header.ranges.as_deref();
-            let narrowing = header.narrowing.as_deref();
-            let range = query.stored_range(row, bounds, narrowing, env).await;
-            Ok::<_, EvaluationError>(range.map(|range| (BTreeSet::new(), Some(range))))
-        };
-        let ranges = |relations: &BTreeSet<_>| -> Vec<Selector<Constrained>> {
-            let each = relations.iter().cloned();
-            each.map(|the| Selector::new().the(the)).collect()
+            Ok::<Option<BTreeSet<_>>, EvaluationError>(relations.collect())
         };
         let begun = async {
             match first {
@@ -1397,30 +1383,29 @@ impl Conjunction {
                     let selector = query.resolved_selector(row).ok();
                     Ok((selector.into_iter().collect(), BTreeSet::new()))
                 }
-                step => reads(step).await.map(|known| {
-                    let (known, range) = known.unwrap_or_default();
-                    let begun = ranges(&known).into_iter().chain(range).collect();
-                    (begun, known)
+                step => relations(step.as_premise()).await.map(|known| {
+                    let known = known.unwrap_or_default();
+                    let each = known.iter().cloned();
+                    (each.map(|the| Selector::new().the(the)).collect(), known)
                 }),
             }
         };
-        let (begun, others) = future::join(begun, join_all(others.into_iter().map(&reads))).await;
+        let (begun, others) =
+            future::join(begun, join_all(others.into_iter().map(&relations))).await;
         // Either plan reads the rules of its first read, and only one that
         // finds something reads those of the others.
-        let (begun, read): (Vec<_>, _) = begun?;
+        let (begun, read) = begun?;
         let Ok(Some(others)) = others
             .into_iter()
             .collect::<Result<Option<Vec<_>>, EvaluationError>>()
         else {
             return Ok(true);
         };
-        let (others, entries): (Vec<_>, Vec<_>) = others.into_iter().unzip();
         // What the first read is of itself makes no other read the larger.
         let others: BTreeSet<_> = others.into_iter().flatten().collect();
-        let others = ranges(&others.difference(&read).cloned().collect());
         let others: Vec<_> = others
-            .into_iter()
-            .chain(entries.into_iter().flatten())
+            .difference(&read)
+            .map(|the| Selector::new().the(the.clone()))
             .collect();
         if others.is_empty() {
             return Ok(false);
