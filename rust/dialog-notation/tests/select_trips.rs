@@ -616,6 +616,49 @@ async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Resul
     Ok(())
 }
 
+/// A relation that a rule derives of one relation, read twice, which a rule
+/// derives too, is read in the trips of what is stored of them, alone and
+/// beside another read. Looked up card by card it waited for three times as
+/// many.
+#[tokio::test(start_paused = true)]
+async fn it_reads_what_is_derived_twice_of_one_relation_in_few_trips() -> Result<()> {
+    let _alone = simulation::counting().await;
+    const HEAD: &str = "(concept :a/v :the app.a/v :as natural) \
+         (concept :b/v :the app.b/v :as natural) \
+         (concept :r/zero :the out.r/zero :as any) \
+         (concept :r/one :the out.r/one :as any)";
+    let joined = Joined {
+        cards: 2_000,
+        every: 1,
+        rules: format!(
+            "{HEAD} (rule (deduce (?p :r/zero* ?z)) \
+               (?z = {{:inner ?m :v ?x}}) (?p :b/v ?x) (?m = {{:v ?x :w ?x}})) \
+             (rule (deduce (?p :r/one* ?z)) \
+               (?z = [?x ?p]) (?p :r/zero* ?y) (?p :r/zero* ?x))"
+        ),
+    };
+    let texts = [
+        "(select (?p :b/v ?x))",
+        "(select (?p :r/one* ?z))",
+        "(select [?p ?z] (?p :r/one* ?z) (?p :a/v ?y))",
+        "(select [?p ?z] (?p :r/zero* ?z) (?p :a/v ?y))",
+    ]
+    .map(|select| format!("{HEAD} {select}"));
+    let runs = texts.each_ref().map(|text| (text.as_str(), 0..0));
+    for layers in [1, 3] {
+        let costs = costs_over(&runs, layers, &joined).await?;
+        for (text, cost) in texts.iter().zip(&costs) {
+            // Seen with `--nocapture`.
+            let asked = &text[HEAD.len() + 1..];
+            println!("{layers} layers: {}/{} {asked}", cost.trips, cost.requests);
+            assert_eq!(cost.failed, 0, "{text}");
+            assert_eq!(cost.answers.concat().len(), 2_000, "{text}");
+            assert!(cost.trips <= costs[0].trips + 2, "{layers} layers: {text}");
+        }
+    }
+    Ok(())
+}
+
 /// A formula or a comparison of the numbers two reads give costs no trip and
 /// no request beyond those of the reads: each relation is read once, in
 /// order, however many cards there are (#2048). An optional read is one of

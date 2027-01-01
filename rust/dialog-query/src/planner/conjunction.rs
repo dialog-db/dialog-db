@@ -9,6 +9,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::affected::reads_of_premise;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
+use crate::corpus::CorpusRelation;
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::rule::statement::Reach;
@@ -591,7 +592,7 @@ impl Conjunction {
         // Begun with the narrowest read, it is that one the loop drives from.
         let merged = merged
             && self
-                .scans_balanced_by(row, env, Driver::Narrowest)
+                .scans_balanced_by(row, env, Driver::Narrowest, true)
                 .await
                 .unwrap_or(false);
         if merged {
@@ -924,6 +925,20 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
+        self.scans_balanced_below(base, env, true).await
+    }
+
+    /// [`scans_balanced_for`](Self::scans_balanced_for), where what two reads
+    /// both derive is derived twice only if they `may_repeat` it.
+    async fn scans_balanced_below<'a, Env>(
+        &self,
+        base: &Match,
+        env: &'a Env,
+        may_repeat: bool,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
         // The rows a plan of plain reads looks up are weighed by the narrowest
         // of them: where a rule's rows are looked up by entity afterwards, its
         // loop has fetched the blocks they lie on, and a merge has not.
@@ -931,7 +946,7 @@ impl Conjunction {
             true => Driver::First,
             false => Driver::Narrowest,
         };
-        self.scans_balanced_by(base, env, by).await
+        self.scans_balanced_by(base, env, by, may_repeat).await
     }
 
     /// [`scans_balanced_for`](Self::scans_balanced_for), weighed against a
@@ -941,6 +956,7 @@ impl Conjunction {
         base: &Match,
         env: &'a Env,
         by: Driver,
+        may_repeat: bool,
     ) -> Result<bool, EvaluationError>
     where
         Env: crate::Scope<'a>,
@@ -1054,7 +1070,7 @@ impl Conjunction {
         let mut estimates = pin!(future::join3(
             join_all(selectors.into_iter().map(&estimate)),
             join_all(optional.into_iter().map(&estimate)),
-            self.derives_far_more(base, env),
+            self.derives_far_more(base, env, may_repeat),
         ));
         let made = match at_once {
             Some(_) => estimates.as_mut().now_or_never(),
@@ -1216,7 +1232,7 @@ impl Conjunction {
             true => Choice::Merge,
             false => Choice::Loop,
         };
-        let mut estimates = pin!(self.scans_balanced_for(row, env));
+        let mut estimates = pin!(self.scans_balanced_below(row, env, descent.may_repeat()));
         // Where nothing is estimated nothing is read ahead: a read begun and
         // dropped is a request that brings nothing.
         if let Some(balanced) = estimates.as_mut().now_or_never() {
@@ -1229,9 +1245,9 @@ impl Conjunction {
         // Reads through a concept have no range that is estimated as a scan's
         // is: only what they are derived from is weighed. A merge reads them
         // all, and a loop begins with one of them, so all are read on for it,
-        // but for those a rule derives: such a read begins the reads of its
-        // rules, which begin those of theirs, so that a chain of rules, each
-        // reading the one before it twice, would begin twice as many a link.
+        // but for those a rule derives: how much that reads is not known, and
+        // such a read begins the reads of its rules, which begin those of
+        // theirs, so that a chain of rules would begin more at every link.
         let reads = || self.steps.iter().filter(|step| !is_computed(step));
         if !picks && reads().all(|step| matches!(step, Plan::Concept(..))) {
             let inputs = reads().map(|step| {
@@ -1378,21 +1394,48 @@ impl Conjunction {
         Ok(())
     }
 
+    /// Whether a rule derives one of the relations that two reads are derived
+    /// from: the one that is derived from `first`, or one of `others`. One of
+    /// which that cannot be told is taken for derived.
+    async fn share_derived<'a, Env>(
+        first: &BTreeSet<CorpusRelation>,
+        others: &[BTreeSet<CorpusRelation>],
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let mut met = first.clone();
+        let shared: BTreeSet<_> = others
+            .iter()
+            .flatten()
+            .filter(|the| !met.insert((*the).clone()))
+            .collect();
+        let derived = shared.into_iter().map(async |the| {
+            Provider::<DerivesRelation>::execute(env, Reach::Relation(the.clone()))
+                .await
+                .unwrap_or(true)
+        });
+        join_all(derived).await.contains(&true)
+    }
+
     /// Whether a relation this plan reads through a concept is derived from far
     /// more facts than its first read finds for `row`, more than
     /// [`MERGE_NUMBER_BALANCE`] times as many. How many rows a rule derives is
     /// not known, but what its rules read is, at any depth.
     ///
     /// A merge derives the whole of each such relation, where the loop asks
-    /// for the entities the first read gives. So it does where two of the reads
-    /// are derived from one relation that is itself derived, which each of them
-    /// would derive, whatever it is derived from. It is asked only where a step
+    /// for the entities the first read gives. Where the reads may not
+    /// [repeat](Descent::may_repeat) what they derive, so it does for two that
+    /// are derived from one relation which is itself derived, whatever that is
+    /// derived from. It is asked only where a step
     /// computes: a plan of reads alone is merged whatever they are derived
     /// from. One of which it is not known is taken to be derived from more.
     async fn derives_far_more<'a, Env>(
         &self,
         row: &Match,
         env: &'a Env,
+        may_repeat: bool,
     ) -> Result<bool, EvaluationError>
     where
         Env: crate::Scope<'a>,
@@ -1455,22 +1498,11 @@ impl Conjunction {
         else {
             return Ok(true);
         };
-        // Two reads derived from one relation that a rule derives would each
-        // derive it: a chain of rules, each reading the one before it twice,
-        // would do twice the work at every link. The loop looks it up.
-        let mut derived = read.clone();
-        let mut twice = BTreeSet::new();
-        for the in others.iter().flatten() {
-            if !derived.insert(the.clone()) {
-                twice.insert(the.clone());
-            }
-        }
-        let twice = twice.into_iter().map(async |the| {
-            Provider::<DerivesRelation>::execute(env, Reach::Relation(the))
-                .await
-                .unwrap_or(true)
-        });
-        if join_all(twice).await.contains(&true) {
+        // Two reads derived from one relation that a rule derives each derive
+        // it where they are merged: a chain of rules, each reading the one
+        // before it twice, would do twice the work at every link. Below the
+        // first of them the loop looks it up.
+        if !may_repeat && Self::share_derived(&read, &others, env).await {
             return Ok(true);
         }
         // What the first read is of itself makes no other read the larger.
@@ -1923,7 +1955,12 @@ impl Conjunction {
             };
 
             // The merge ends with the first input that does.
-            let partial = descent.clone().in_part();
+            // Two that rules derive may each derive the same.
+            let relations = scans.iter().filter(|scan| matches!(scan, MergeInput::Relation(..)));
+            let partial = match relations.count() {
+                0 | 1 => descent.clone().in_part(),
+                _ => descent.clone().repeating().in_part(),
+            };
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
             // Which inputs do not answer in order, the optional sides after the
@@ -3061,9 +3098,10 @@ mod tests {
     }
 
     /// Two reads of which a rule derives both from one relation loop where a
-    /// step computes of them, if that relation is derived itself: merged, each
-    /// would derive it, and so on down a chain of such rules. So do two reads
-    /// of one derived relation. Two that share only what is stored merge.
+    /// step computes of them and they may not repeat what they derive, if that
+    /// relation is derived itself: merged, each would derive it, and so on down
+    /// a chain of such rules. So do two reads of one derived relation. Two that
+    /// share only what is stored merge, and so do all at the head of a chain.
     #[dialog_common::test]
     async fn it_loops_over_reads_that_would_derive_one_relation_twice() -> anyhow::Result<()> {
         let (operator, branch) = held_by_value().await?;
@@ -3108,8 +3146,14 @@ mod tests {
             ])
             .plan(&Environment::new())?;
             assert_eq!(plan.merge_variable().as_deref(), Some("this"));
-            let balanced = plan.scans_balanced_for(&Match::new(), &env).await?;
-            assert_eq!(balanced, merged, "{one} beside {other}");
+            for (may_repeat, merged) in [(true, true), (false, merged)] {
+                let balanced = plan.scans_balanced_below(&Match::new(), &env, may_repeat);
+                assert_eq!(
+                    balanced.await?,
+                    merged,
+                    "{one} beside {other}, {may_repeat}"
+                );
+            }
         }
         Ok(())
     }
