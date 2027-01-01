@@ -276,3 +276,22 @@ async fn dropped_after(
     .await;
     Ok(ended.transpose()?)
 }
+
+/// A page names one entity, and its lists hold rows of many others. Its first
+/// frame looks up the rows of the page: it doesn't read a list from its start
+/// while it waits to know how many entities the page names.
+#[dialog_common::test]
+async fn it_reads_the_lists_of_one_page_by_the_page() -> Result<()> {
+    let written = Written::new().await?;
+    let mut page = written.page().await?;
+    let env = Counting::new(page.reader.clone());
+    let frame = page.leveled.poll(&env).await?;
+    let drawn = page.draw(frame)?;
+    assert!(drawn.contains("first row"), "{drawn}");
+    assert!(!drawn.contains("first 0"), "{drawn}");
+    // Three waves of one block each.
+    let (fetches, _) = env.fetched_blocks();
+    assert!(env.fetch_chain() <= 3, "{} waves", env.fetch_chain());
+    assert!(fetches <= 3, "{fetches} fetches");
+    Ok(())
+}
