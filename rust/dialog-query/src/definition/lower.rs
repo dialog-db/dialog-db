@@ -2167,10 +2167,20 @@ fn whole(value: &Value) -> bool {
 
 /// The type a constant written says its relation is of. A number says none: a
 /// definition says the type of one, `(integer 4)`, where its relation has one.
+/// Nor does a map, a tuple, a list or a set, which is found by its shape.
 fn carried(value: &Value) -> Option<ValueType> {
     match value {
-        Value::String(_) | Value::Boolean(_) | Value::Entity(_) => Some(ValueType::from(value)),
-        _ => None,
+        Value::String(_)
+        | Value::Boolean(_)
+        | Value::Entity(_)
+        | Value::Symbol(_)
+        | Value::Bytes(_)
+        | Value::Record(_) => Some(ValueType::from(value)),
+        Value::UnsignedInt(_)
+        | Value::SignedInt(_)
+        | Value::Float(_)
+        | Value::Decimal(_)
+        | Value::Composite(_) => None,
     }
 }
 
