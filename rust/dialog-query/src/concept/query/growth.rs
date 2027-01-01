@@ -283,6 +283,11 @@ pub(crate) fn largest(bounded: bool) -> usize {
     }
 }
 
+/// How many rows a recursion may make at one place ([`MAX_MADE_OF_ONE`]).
+pub(super) fn most_at_one_place() -> usize {
+    Limits::in_force().of_one
+}
+
 /// What a rule on a cycle answers that would make too large a value: that its
 /// recursion has no end, for the recursion to name itself.
 pub(crate) fn outgrown() -> EvaluationError {

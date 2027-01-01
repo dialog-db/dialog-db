@@ -3915,6 +3915,30 @@ Why: what a page says in one place does not depend on what stands beside it.
   stored one. What an unreleased build of 0.6 stored answers as it did until its
   text is applied again.
 
+### A rule that counts round a loop of facts is left out at once
+
+[#2782](https://github.com/dialog-db/dialog-db/pull/2782), for [#2770](https://github.com/dialog-db/dialog-db/issues/2770).
+
+A rule may count along a link: a thing is one deeper than the thing it is under.
+Where the facts lead round in a loop, such a count has no end. The rule is then
+left out and reported, and the other rules answer. That took seconds at the first
+read, since it was only found once the rule had made very many rows. It is now
+found after a few laps round the loop.
+
+What this changes for you:
+
+- The first read over such a loop takes some milliseconds instead of seconds. What
+  it answers and which rule it reports are as they were.
+- This holds for a rule that adds to a number or takes from it, also where it
+  compares the number with one it names, or with one it reads. A rule that makes a
+  number otherwise, or a text that grows, is still stopped by the limits of a
+  recursion.
+
+Compatibility and migration: nothing stored changes.
+
+Why: one fact of a peer can close such a loop, and every device then waited at its
+next read.
+
 ### An event that waited is sent as one of the stream it was fired under
 
 [#2530](https://github.com/dialog-db/dialog-db/pull/2530), for [#2529](https://github.com/dialog-db/dialog-db/issues/2529).

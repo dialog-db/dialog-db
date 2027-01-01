@@ -53,7 +53,7 @@
 use super::affected::{MovedRead, moved_reads, relations_read};
 use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
-    opened, outgrown,
+    most_at_one_place, opened, outgrown,
 };
 use super::lookup::Lookup;
 use super::nesting::Descent;
@@ -108,8 +108,10 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 pub(crate) mod beside;
 use beside::{AT_ONCE, Allowance, Derived, ROWS, Turns, reads_stored};
 mod carried;
+mod laps;
 mod reused;
 use carried::Carried;
+use laps::{Lap, Laps, Noted, Trial};
 use reused::{Ahead, Reused, Room};
 mod winners;
 use winners::Cells;
@@ -3214,9 +3216,15 @@ where
     // Which rules that make values are left out follows from what each may
     // hold ([`settle`]), so those are read one after another.
     let mut together = making.is_empty().then(Together::default);
+    let mut laps = match making.is_empty() {
+        true => None,
+        false => Laps::of(members),
+    };
     loop {
         let more = table.advance();
         rounds += 1;
+        #[cfg(test)]
+        evaluations::note_round();
         table.count(members, from);
         if table
             .made
@@ -3260,6 +3268,13 @@ where
         if !more {
             break;
         }
+        if let Some(laps) = &mut laps {
+            let found = laps.round(table);
+            let goes_on = goes_on(&found, laps, members, table, &mut turn, env, descent);
+            if goes_on.await.map_err(|error| named(error, root, rounds))? {
+                return Err(endless());
+            }
+        }
 
         let linking = |made: &Made| made.links().is_some();
         let mut read = HashSet::new();
@@ -3300,6 +3315,9 @@ where
                     if delta.is_empty() || read.contains(&occurrence) {
                         continue;
                     }
+                    let noted = laps.as_mut().filter(|laps| laps.notes(&occurrence));
+                    let reading = occurrence.clone();
+                    let noted = noted.map(|laps| Noted::Steps(laps, &reading));
                     derived.push(
                         fire_occurrence(
                             member,
@@ -3308,6 +3326,7 @@ where
                             &delta,
                             &totals,
                             linked,
+                            noted,
                             (table, limit),
                             &mut steps,
                             stages.entry(occurrence).or_insert_with(|| Stages {
@@ -3339,6 +3358,85 @@ where
         }
     }
     Ok(())
+}
+
+/// Whether the rules of `members` take the numbers of one of `found` far on as
+/// they took those it was seen with, so that it has no end.
+///
+/// The first trial of each is made before the others: it tells of most that
+/// they end. The trials of one rule are made together, so that what it joins
+/// besides is walked once however many there are.
+async fn goes_on<'a, Env>(
+    found: &[Lap],
+    laps: &Laps,
+    members: &BTreeMap<Entity, Member>,
+    table: &InMemoryAnswerTable,
+    turn: &mut Turn,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut goes_on = vec![true; found.len()];
+    for first in [true, false] {
+        let mut readings: BTreeMap<&Occurrence, Vec<(usize, &Trial)>> = BTreeMap::new();
+        for (at, lap) in found.iter().enumerate() {
+            let (one, others) = lap.trials().split_at(1);
+            for trial in if first { one } else { others } {
+                let trials = readings.entry(&trial.reading).or_default();
+                trials.push((at, trial));
+            }
+        }
+        for (reading, mut trials) in readings {
+            trials.retain(|(lap, _)| goes_on[*lap]);
+            if trials.is_empty() {
+                continue;
+            }
+            let (node, rule, index) = reading;
+            let member = &members[node];
+            let split = &member.rules[*rule];
+            let trying: Vec<&Trial> = trials.iter().map(|(_, trial)| *trial).collect();
+            #[cfg(test)]
+            evaluations::note_trials(trying.len());
+            let from = trying.iter();
+            let from: Vec<Answer> = from
+                .map(|trial| laps.asks(&split.reads[*index], trial))
+                .collect();
+            let mut held = vec![false; trials.len()];
+            let fired = fire_occurrence(
+                member,
+                split,
+                *index,
+                &from.iter().collect::<Vec<_>>(),
+                &Total::each(split, table),
+                None,
+                Some(Noted::Trials(laps, &trying, &mut held)),
+                (table, Limit::large()),
+                &mut HashSet::new(),
+                // As one that makes values, so it keeps no rows it reads.
+                &mut Stages {
+                    keeping: true,
+                    makes: true,
+                    ..Stages::default()
+                },
+                turn,
+                env,
+                descent,
+            )
+            .await;
+            match fired {
+                Ok(_) => {}
+                // What the numbers far on are too much for is for the limits.
+                Err(error) if is_outgrown(&error) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+            for ((lap, _), held) in trials.iter().zip(held) {
+                goes_on[*lap] &= held;
+            }
+        }
+    }
+    Ok(goes_on.contains(&true))
 }
 
 /// A rule's occurrence that reads what a round changed: the member the rule is
@@ -3521,6 +3619,7 @@ where
         &delta,
         &totals,
         None,
+        None,
         (table, limit),
         &mut HashSet::new(),
         &mut stages,
@@ -3598,6 +3697,7 @@ where
                 totals[0].rows(),
                 &totals,
                 linked,
+                None,
                 (table, Limit::large()),
                 &mut steps,
                 &mut Stages {
@@ -3628,6 +3728,7 @@ async fn fire_occurrence<'a, Env>(
     delta: &[&Answer],
     totals: &[Total<'_>],
     linked: Option<(&Made, bool)>,
+    mut noted: Option<Noted<'_>>,
     (table, limit): (&InMemoryAnswerTable, Limit),
     steps: &mut HashSet<Step>,
     stages: &mut Stages,
@@ -3692,6 +3793,9 @@ where
                 let reads = reads.map(|read| read_at(read, complete, made)).collect();
                 let place = made.place(&node, &answer.row);
                 steps.insert((reads, (node.clone(), place), makes));
+            }
+            if let Some(noted) = &mut noted {
+                noted.leads(&split.reads[delta_index], (at, row), &answer.row);
             }
             derived.push(answer);
         }
@@ -4007,6 +4111,7 @@ where
             0,
             totals[0].rows(),
             &totals,
+            None,
             None,
             (&with, limit),
             none,
@@ -4956,6 +5061,7 @@ where
                         delta_index,
                         &rows,
                         &Total::each(split, table),
+                        None,
                         None,
                         (table, Limit::large()),
                         &mut HashSet::new(),
