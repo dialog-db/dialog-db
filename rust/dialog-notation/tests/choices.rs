@@ -302,14 +302,15 @@ async fn it_loads_a_macro_that_writes_a_list_for_a_type() -> Result<()> {
     // A session that has not seen the text reads all of it from the store.
     let (branch, operator) = (&notebook.branch, &notebook.operator);
     let good = "(rule (deduce (?t :t/title \"x\")) (?t :t/state (#[:open] _)))";
-    let checked = dialog_notation::check(&Analyzer::new()?, branch, good, operator).await?;
+    let checked = dialog_notation::check_on(&Analyzer::new()?, branch, good, operator).await?;
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
-        checked.diagnostics
+        checked.diagnostics()
     );
     for document in ["(app/old :a/a xyz.a/a)", "(app/cast)"] {
-        let checked = dialog_notation::check(&Analyzer::new()?, branch, document, operator).await?;
+        let checked =
+            dialog_notation::check_on(&Analyzer::new()?, branch, document, operator).await?;
         let refused = checked.refusals().next();
         let refused = refused.and_then(|refused| refused.refusal.as_ref());
         assert!(

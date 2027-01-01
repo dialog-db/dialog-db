@@ -652,7 +652,7 @@ impl Mistyped {
         if !self.folds
             && let Some(why) = self.shares()
         {
-            let read = match self.declared.starts_with('[') {
+            let read = match cases(&self.declared).is_some() {
                 true => read_listed(&self.variable, &self.declared),
                 false => format!(
                     "read {} through a concept of `{}` over the attribute it is read from",
