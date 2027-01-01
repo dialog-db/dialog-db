@@ -472,9 +472,9 @@ impl Synced {
     }
 
     /// A third device, which holds what `from` does.
-    async fn third(&self, from: &Branch) -> Result<Branch> {
+    async fn third(&self, name: &str, from: &Branch) -> Result<Branch> {
         let Two { store, wrote, .. } = &self.two;
-        let third = store.branch("third").await?;
+        let third = store.branch(name).await?;
         store.pull(&third, from).await?;
         ran(store, &third, wrote).await?;
         let upstream = third.set_upstream(&self.hub);
@@ -648,7 +648,7 @@ async fn it_keeps_a_later_value_over_what_its_own_migration_wrote_again() -> Res
     for ahead in [0, 0, 0, 0, 1, 1, 1, 1, 2, 3] {
         let synced = Synced::open(0, true).await?;
         let two = &synced.two;
-        let third = synced.third(&two.b).await?;
+        let third = synced.third("third", &two.b).await?;
 
         synced.syncs(&two.a).await?;
         two.says(&third, LABEL, of, text("early")).await?;
@@ -680,30 +680,26 @@ async fn it_keeps_a_later_value_over_what_its_own_migration_wrote_again() -> Res
 
 /// A device that changed nothing may have to write the later of two labels again,
 /// where a migration wrote the earlier one again. Where the text was changed after
-/// both, the rule's value is still the one that is read.
+/// both, the rule's value is still the one that is read. Not every device writes it
+/// again: the one named `fourth` does, and `third` is held to the same.
 #[dialog_common::test]
 async fn it_reads_a_text_changed_after_the_later_of_two_labels() -> Result<()> {
     let of = "id:later";
-    let synced = Synced::open(0, true).await?;
-    let two = &synced.two;
-    two.says(&two.a, TEXT, of, text("before")).await?;
-    two.says(&two.a, VIEW.0, of, two.was.clone()).await?;
-    two.says(&two.a, LABEL, of, text("before")).await?;
-    for branch in [&two.b, &synced.hub] {
-        two.store.pull(branch, &two.a).await?;
-        ran(&two.store, branch, &two.wrote).await?;
-    }
-    let third = synced.third(&two.a).await?;
-    two.says(&two.a, LABEL, of, text("theirs")).await?;
-    notes(two, &two.a, 4).await?;
-    notes(two, &two.b, 1).await?;
-    two.says(&two.b, LABEL, of, text("mine")).await?;
-    two.says(&two.b, TEXT, of, text("new")).await?;
-    let read = rows(&[("id:earlier", "the rule's"), (of, "new")]);
-    synced.syncs(&two.a).await?;
-    for branch in [&two.b, &third, &two.a, &two.b] {
-        synced.syncs(branch).await?;
-        assert_eq!(shown(two, branch).await?, read);
+    for name in ["third", "fourth"] {
+        let synced = Synced::open(0, true).await?;
+        let two = &synced.two;
+        let third = synced.third(name, &two.a).await?;
+        two.says(&two.a, LABEL, of, text("theirs")).await?;
+        notes(two, &two.a, 4).await?;
+        notes(two, &two.b, 1).await?;
+        two.says(&two.b, LABEL, of, text("mine")).await?;
+        two.says(&two.b, TEXT, of, text("new")).await?;
+        let read = rows(&[("id:earlier", "the rule's"), (of, "new")]);
+        synced.syncs(&two.a).await?;
+        for branch in [&two.b, &third, &two.a, &two.b] {
+            synced.syncs(branch).await?;
+            assert_eq!(shown(two, branch).await?, read, "{name}");
+        }
     }
     Ok(())
 }
@@ -716,7 +712,7 @@ async fn it_dates_a_value_by_the_newest_of_what_it_was_written_over() -> Result<
     let of = "id:later";
     let synced = Synced::open(0, true).await?;
     let two = &synced.two;
-    let third = synced.third(&two.b).await?;
+    let third = synced.third("third", &two.b).await?;
     let again = async |branch: &Branch, the: &str, is: Value| {
         two.takes(branch, the, of, is.clone()).await?;
         two.says(branch, the, of, is).await

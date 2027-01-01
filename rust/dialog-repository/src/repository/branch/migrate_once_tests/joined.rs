@@ -492,7 +492,12 @@ async fn labelled(packed: &[u8], cells: usize) -> Result<Joined> {
     }
     // Only a head that says it is migrated is pushed.
     let migrated = Joined::open(SHARED[0].1).await?;
-    migrated.branch.migrate().perform(&migrated.env).await?;
+    migrated
+        .branch
+        .migrate()
+        .alone()
+        .perform(&migrated.env)
+        .await?;
     migrated.branch.refresh(&migrated.env).await?;
     let format = migrated.branch.revision().expect("a head").format;
     let head = branch.revision().expect("a head");
@@ -541,7 +546,7 @@ async fn renames(device: &Joined, order: Order) -> Result<Vec<usize>> {
     let (branch, env) = (&device.branch, &device.env);
     env.reset();
     let migrate = async {
-        let begun = branch.migration().perform(env).await?;
+        let begun = branch.migration().alone().perform(env).await?;
         let batch = begun.expect("a head").batch;
         let batch = batch.rename(NAMED.0.parse()?, NAMED.1.parse()?);
         batch.migrate().perform(env).await?;
