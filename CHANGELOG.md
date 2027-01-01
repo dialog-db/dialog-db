@@ -351,6 +351,42 @@ What this changes for you:
 Why: a page that shows 500 tasks took longer to follow a change of them all than
 under 0.5 (#2700).
 
+### Breaking: what a recursion concludes from a relation of one value comes from the value a read gives
+
+[#2824](https://github.com/dialog-db/dialog-db/pull/2824), for [#2769](https://github.com/dialog-db/dialog-db/issues/2769).
+
+```clj
+(concept :t/from :the app.t/from :as natural)
+(concept :t/up :the app.t/up :as entity)
+(concept :t/also :the app.t/also :as entity)
+(concept :t/depth :the app.t/depth :as natural)
+(rule (deduce (?t :t/depth ?v)) (?t :t/from ?v))
+(rule (deduce (?t :t/depth ?v)) (?t :t/up ?u) (?u :t/depth ?v))
+(rule (deduce (?t :t/depth ?v)) (?t :t/also ?u) (?u :t/depth ?v))
+```
+
+Where `t:c` is under one thing that says 1 and also under one that says 5, it
+reads as one of the two. What is under `t:c` reads as the same now. In some
+orders of writing it read as the other.
+
+What this changes for you:
+
+- A value that lost gives nothing to what reads its relation in the same
+  recursion, also where a rule counts on from it.
+- Things that are under each other in a ring come to one answer, the same on
+  every device that holds the same facts.
+- Two relations copied into each other, one given `[4 5]` and the other `4`
+  later: both read as `4`, as before. Asked for a tuple, the one that was given
+  `[4 5]` still answers it, and the one that only copies it answers nothing,
+  as it does without the ring.
+- A recursion in which one thing has several candidates, and another reads it,
+  takes longer to evaluate, and a live query over it is worked out as a whole
+  after each change. One in which no thing has several costs what it did.
+
+Nothing stored changes.
+
+Why: a thing that has its value from another has to agree with it.
+
 ### Breaking: a macro's pattern says `(option ?x)` of a last part that may be missing
 
 [#2750](https://github.com/dialog-db/dialog-db/pull/2750), for [#2308](https://github.com/dialog-db/dialog-db/issues/2308).

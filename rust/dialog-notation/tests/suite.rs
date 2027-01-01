@@ -198,6 +198,8 @@ mod float_ties;
 mod fold_beside_an_entry;
 #[path = "folds_over_the_head.rs"]
 mod folds_over_the_head;
+#[path = "follows_the_winner.rs"]
+mod follows_the_winner;
 #[path = "form_values.rs"]
 mod form_values;
 #[path = "forms.rs"]
