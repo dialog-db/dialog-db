@@ -28,7 +28,7 @@ const CLAIMS: &str = "
 (concept :c/n :the xyz.c/n :as natural)
 (concept :c/any :the xyz.c/any :as any)
 (concept :c/r :the xyz.c/r :as {:x text})
-(concept :c/e :the xyz.c/e :as [:lo :hi])
+(concept :c/e :the xyz.c/e :as #[:lo :hi])
 (concept :c/k :the xyz.c.k :as {text natural})
 (concept :c/two :the xyz.c/two :as text)
 (concept :c/deux :the xyz.c/two :as natural)
@@ -188,7 +188,7 @@ fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
             "entity",
             "keyword",
             "bytes",
-            "[:lo :hi]",
+            "#[:lo :hi]",
             "any",
         ] {
             let claims = format!(
@@ -444,8 +444,8 @@ fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
         "integer",
         "entity",
         "keyword",
-        "[:lo :hi]",
-        "[:lo :mid]",
+        "#[:lo :hi]",
+        "#[:lo :mid]",
         "{:x text}",
         "{:x natural}",
     ];
@@ -487,10 +487,10 @@ fn it_refuses_a_primitive_read_of_any_into_every_type() -> Result<()> {
         "boolean",
         "entity",
         "keyword",
-        "[:lo :hi]",
+        "#[:lo :hi]",
         "{:x text}",
         "{:x natural :y (option text)}",
-        "{:x [:lo :hi]}",
+        "{:x #[:lo :hi]}",
     ] {
         for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
             let text = rule(

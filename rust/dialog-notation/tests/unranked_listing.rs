@@ -1,5 +1,5 @@
 //! `(max ?p)` and `(min ?p)` where `?p` is one of a listing's cases,
-//! `[:low :mid :high]`, are refused at the check: a listing means the same in
+//! `#[:low :mid :high]`, are refused at the check: a listing means the same in
 //! any order, so none of its cases is the greatest (#1195). They answered by
 //! the names, `:mid` for that listing. What the refusal says to write is run
 //! here too, and a rule a peer stored so is run as it stands.
@@ -21,15 +21,15 @@ mod session;
 
 use session::Notebook;
 
-const CLAIMS: &str = "(concept :t/level :the mx.t/level :as [:low :mid :high])
-    (concept :t/only :the mx.t/only :as [:done])
+const CLAIMS: &str = "(concept :t/level :the mx.t/level :as #[:low :mid :high])
+    (concept :t/only :the mx.t/only :as #[:done])
     (concept :t/any :the mx.t/any :as entity)
     (concept :t/size :the mx.t/size :as natural)
     (concept :o/any :the mx.o/any :as any)
     (concept :o/pick :the mx.o/pick :as {:v any})
     (concept :o/ranked :the mx.o/ranked :as {:rank any :v any})
-    (concept :o/case :the mx.o/case :as [:low :mid])
-    (concept :o/cased :the mx.o/cased :as {:n any :v [:low :mid]})
+    (concept :o/case :the mx.o/case :as #[:low :mid])
+    (concept :o/cased :the mx.o/cased :as {:n any :v #[:low :mid]})
     (concept :o/page :the mx.o/page :as {:html any})";
 
 /// What the check of `document` after [`CLAIMS`] refuses, and whether it keeps
@@ -61,7 +61,7 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
             "(rule (deduce (?t :o/any* ?p)) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(rule (deduce (?t :o/pick {:v ?p})) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/level* ?p))",
-            "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/any* ([:low :mid] ?p)))",
+            "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/any* (#[:low :mid] ?p)))",
             "(rule (deduce (?t :o/pick {:v (max ?q)})) (?t :t/level* ?p) (?q = ?p))",
             "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/any* ?p) (?t :t/level* ?p))",
             "(rule (deduce (?t :o/any* 1)) (?t :t/level* ?p) (?m = (max ?p)) (unless (?t :t/any* ?m)))",
@@ -89,7 +89,7 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
     }
     let (refused, _) = checked("(select (?t :t/level* (max ?p)))")?;
     let said = refused[0].to_string();
-    assert!(said.contains("[:low :mid :high]"), "{said}");
+    assert!(said.contains("#[:low :mid :high]"), "{said}");
     assert!(said.contains("{:rank (max ?rank) :state ?p}"), "{said}");
     Ok(())
 }
@@ -160,12 +160,12 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
              (concept :s/known :the mx.s/known :as boolean)
              (concept :s/case :the mx.s/case :as {:rank natural :state entity})
              (concept :s/picked :the mx.s/picked :as {:rank natural :state entity})
-             (concept :s/state :the mx.s/state :as [:seeding :held :remote])
+             (concept :s/state :the mx.s/state :as #[:seeding :held :remote])
              (rule (deduce (?s :s/case* {:rank 0 :state :seeding})) (?s :s/seeding true :in _))
              (rule (deduce (?s :s/case* {:rank 1 :state :held})) (?s :s/held true))
              (rule (deduce (?s :s/case* {:rank 2 :state :remote})) (?s :s/known true))
              (rule (deduce (?s :s/picked {:rank (min ?r) :state ?c})) (?s :s/case* {:rank ?r :state ?c}))
-             (rule (deduce (?s :s/state ?c)) (?s :s/picked {:state ([:seeding :held :remote] ?c)}))",
+             (rule (deduce (?s :s/state ?c)) (?s :s/picked {:state (#[:seeding :held :remote] ?c)}))",
         )
         .await?;
     assert!(told.is_empty(), "{told:?}");
@@ -200,7 +200,7 @@ async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
     let rule = "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/level* ?p))";
     let pick = "(concept :o/pick :the mx.o/pick :as {:v any})";
     let entities = format!("(concept :t/level :the mx.t/level :as entity) {pick}");
-    let listing = format!("(concept :t/level :the mx.t/level :as [:low :mid :high]) {pick}");
+    let listing = format!("(concept :t/level :the mx.t/level :as #[:low :mid :high]) {pick}");
     let (mut peer, mut here) = Notebook::open_two().await?;
     peer.submit(&entities).await?;
     peer.submit(rule).await?;

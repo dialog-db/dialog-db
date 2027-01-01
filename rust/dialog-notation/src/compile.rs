@@ -2860,7 +2860,7 @@ fn shape_as(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
-            // One typed by a listing or a record, `([:done :todo] ?s)` or
+            // One typed by a listing or a record, `(#[:done :todo] ?s)` or
             // `({:x text} ?r)`: a variable or a blank of just those values.
             Syntax::Application(..) if crate::phase::stating(node).is_some() => {
                 let Some((said, inner)) = crate::phase::stating(node) else {
@@ -4318,7 +4318,7 @@ impl Scope {
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
                 let only = match formula.at("cases") {
-                    Some(Term::Struct(said)) => Some(Type::read(said)?),
+                    Some(Term::Struct(said)) => Some(Type::of_cell(said)?),
                     _ => None,
                 };
                 for cell in ["source", "fallback", "is"] {

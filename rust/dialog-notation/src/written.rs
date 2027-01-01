@@ -164,6 +164,17 @@ pub struct RecordArgument {
     pub after: Option<Comment>,
 }
 
+impl Note {
+    /// The name of the tag a call was written with, `shop/price` of
+    /// `#shop/price 3`. `#[`, which opens a choice, is none.
+    pub(crate) fn tag(&self) -> Option<&str> {
+        self.spelling
+            .as_deref()?
+            .strip_prefix('#')
+            .filter(|name| *name != "[")
+    }
+}
+
 /// What a tree left out of one node.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Note {

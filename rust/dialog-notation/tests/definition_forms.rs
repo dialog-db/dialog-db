@@ -34,7 +34,7 @@ const CLAIMS: &str = "
 (concept :task/pair :the demo.task/pair :as any)
 (concept :task/place :the demo.task/place :as text)
 (concept :task/rank :the demo.task/rank :as natural)
-(concept :task/state :the demo.task/state :as [:open :closed])
+(concept :task/state :the demo.task/state :as #[:open :closed])
 (concept :task/tag :the demo.task/tag :as keyword)
 (concept :task/title :the demo.task/title :as text)
 (concept :task/total :the demo.task/total :as natural)

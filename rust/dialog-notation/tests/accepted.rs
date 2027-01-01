@@ -24,7 +24,7 @@ const CLAIMS: &str = r#"
 (concept :app/source :the demo.app/source :as text)
 (concept :app/label :the demo.app/label :as {:name text})
 (concept :app/score :the demo.app/score :as integer)
-(concept :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
+(concept :app/local-card :the demo.app/local-card :as {:state #[:draft :published] :title text})
 (concept :app/page :the demo.app/page :as {:html any})"#;
 
 /// What a row's document does at the check.
@@ -130,7 +130,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "election table: a ranked sentinel in a concept head (A2, not built)",
             r#"(concept :app/card :the demo.app/card :as {:state any :title text})
-               (rule (deduce (?d :app/card {:state ([:draft :published] ?state) :title ?t}))
+               (rule (deduce (?d :app/card {:state (#[:draft :published] ?state) :title ?t}))
                  (?d :app/local-card {:state ?state :title ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("ranked")),

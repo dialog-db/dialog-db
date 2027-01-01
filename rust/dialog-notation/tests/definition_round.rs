@@ -125,8 +125,8 @@ const CLAIMS: &str = "
     (concept :c/p :the xyz.c.p :as {position entity})
     (concept :out/a :the xyz.out/a :as any) (concept :out/n :the xyz.out/n :as natural)
     (concept :out/ns :the xyz.out/ns :as natural)
-    (concept :c/w :the xyz.c/w :as {:l [:a :b] :t text :a any :m (option natural)})
-    (concept :out/w :the xyz.out/w :as {:l [:a :b] :t text :a any :m (option natural)})
+    (concept :c/w :the xyz.c/w :as {:l #[:a :b] :t text :a any :m (option natural)})
+    (concept :out/w :the xyz.out/w :as {:l #[:a :b] :t text :a any :m (option natural)})
     (concept :out/r :the xyz.out/r :as any) (concept :out/go :the xyz.out/go :as text)";
 
 /// Premises of each kind. Every one stands in a rule of `(?p :c/n ?n)`.
@@ -149,7 +149,7 @@ const PREMISES: &[&str] = &[
     "(?p :c/w ?o)",
     "(?p :c/w {:l ?l :t ?t})",
     "(?p :c/a ({:k text} ?r))",
-    "(?p :c/a ([:a :b] ?l))",
+    "(?p :c/a (#[:a :b] ?l))",
     "(unless (?p :c/w _))",
     "(?p :c/l [?a ?b])",
     "(?p :c/l [?a ...?b])",

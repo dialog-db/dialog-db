@@ -23,7 +23,7 @@ const SIMPLE: [&str; 7] = [
     "entity",
     "keyword",
     "bytes",
-    "[:lo :hi]",
+    "#[:lo :hi]",
 ];
 
 /// Values of several parts.

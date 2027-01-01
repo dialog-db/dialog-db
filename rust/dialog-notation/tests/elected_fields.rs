@@ -18,13 +18,13 @@ use session::Notebook;
 mod spellings;
 use spellings::orders;
 
-const CLAIMS: &str = "(concept :s/case :the xyz.s/case :as {:rank natural :state [:a :b]})
+const CLAIMS: &str = "(concept :s/case :the xyz.s/case :as {:rank natural :state #[:a :b]})
     (concept :s/wide :the xyz.s/case :as {:rank natural :state any})
-    (concept :s/less :the xyz.s/less :as {:rank natural :state [:a]})
+    (concept :s/less :the xyz.s/less :as {:rank natural :state #[:a]})
     (concept :s/any :the xyz.s/any :as {:rank natural :state any})
-    (concept :s/pick :the xyz.s/pick :as {:rank natural :state [:a :b]})
-    (concept :s/keyed :the xyz.s.keyed :as {text [:a :b]})
-    (concept :s/set :the xyz.s/set :as [:a :b])";
+    (concept :s/pick :the xyz.s/pick :as {:rank natural :state #[:a :b]})
+    (concept :s/keyed :the xyz.s.keyed :as {text #[:a :b]})
+    (concept :s/set :the xyz.s/set :as #[:a :b])";
 
 const FACTS: &str =
     "(assert (s:1 :s/case* {:rank 2 :state :b})) (assert (s:1 :s/case* {:rank 1 :state :a}))
@@ -49,7 +49,7 @@ async fn it_takes_a_listed_field_from_one_that_lists_the_same() -> Result<()> {
         (
             "{:rank (min ?r) :state ?c}",
             ":s/case*",
-            "([:a :b] ?c)",
+            "(#[:a :b] ?c)",
             &least,
         ),
         ("{:rank (max ?r) :state ?c}", ":s/case*", "?c", &last),
@@ -91,7 +91,7 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
             ["(s:1 :s/set* :a)", "(s:1 :s/set* :b)"],
         ),
     ] {
-        for state in ["?c", "([:a :b] ?c)"] {
+        for state in ["?c", "(#[:a :b] ?c)"] {
             let rule =
                 format!("(rule (deduce (?s {head})) (?s :s/case* {{:rank ?r :state {state}}}))");
             let mut notebook = Notebook::open().await?;
@@ -110,7 +110,7 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
 async fn it_picks_among_the_cases_a_field_of_any_is_read_by() -> Result<()> {
     for head in ["{:rank (min ?r) :state ?c}", "{:rank (max ?r) :state ?c}"] {
         let rule = format!(
-            "(rule (deduce (?s :s/pick {head})) (?s :s/any* {{:rank ?r :state ([:a :b] ?c)}}))"
+            "(rule (deduce (?s :s/pick {head})) (?s :s/any* {{:rank ?r :state (#[:a :b] ?c)}}))"
         );
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;

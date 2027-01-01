@@ -1488,7 +1488,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
 /// The claims of the haiku todo list a count is read over.
 const LISTS: &str = r#"
   (concept :list/item :the app.list.item :as {text entity})
-  (concept :todo/status :the app.todo/status :as [:todo :done])"#;
+  (concept :todo/status :the app.todo/status :as #[:todo :done])"#;
 
 /// A count is a concept's, of the rows its premises match, grouped by
 /// its head. Where it cannot be counted so, in a select or inside

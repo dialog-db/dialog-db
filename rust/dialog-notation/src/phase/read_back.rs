@@ -15,8 +15,9 @@ use crate::compile::{PARTITION, PARTITION_LABEL, cells};
 use crate::primitive::{AGAIN, CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
+use super::claim::Type;
 use super::primitive::{Fact, Premise, Selector, The};
-use super::{apply, compile, keyword, wrapped};
+use super::{apply, compile, keyword, stated, wrapped};
 
 /// The premise `tree` was made of.
 pub(crate) fn premise(tree: &Syntax) -> Result<Premise, Error> {
@@ -67,7 +68,7 @@ fn applied(
     if word == "coalesce" {
         let is = cell("is").ok_or_else(|| unread(tree))?;
         let right = match (cell("cases"), cell("as")) {
-            (Some(cases), _) => listed(cases, is),
+            (Some(said), _) => stated(&Type::of_cell(&said)?, is),
             (None, Some(Syntax::Reference(word))) => apply(&word, vec![is]),
             _ => is,
         };
@@ -154,7 +155,7 @@ fn fact(tree: &Syntax, domain: &str, of: &Syntax, operand: &Parameters) -> Resul
             ONLY => cases = Some(term("cases")?),
             kind => {
                 read.is = match (cases.take(), inner) {
-                    (Some(cases), of) => listed(cases, of.clone()),
+                    (Some(said), of) => stated(&Type::of_cell(&said)?, of.clone()),
                     // A value written out has the type it carries.
                     (None, Syntax::Constant(value)) if compile::carried(value) == Some(kind) => {
                         inner.clone()
@@ -186,17 +187,6 @@ fn marked(held: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
         return None;
     };
     Some((operator.as_label()?, inner, operand))
-}
-
-/// `([:done :todo] of)`.
-fn listed(cases: Syntax, of: Syntax) -> Syntax {
-    Syntax::Application(
-        Box::new(cases),
-        Parameters {
-            items: vec![of],
-            terms: Default::default(),
-        },
-    )
 }
 
 /// The premises of `trees`: those that must hold, and those that must not, each

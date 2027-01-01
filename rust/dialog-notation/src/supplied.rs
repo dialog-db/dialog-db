@@ -499,6 +499,9 @@ fn word(error: &Error) -> &str {
         Error::TwoMeanings(..) => "two-meanings",
         Error::PremisedWrite(_) => "premised-write",
         Error::Bare(..) => "bare",
+        Error::ListForChoice(..) => "list-for-choice",
+        Error::Cases(..) => "cases",
+        Error::ChoiceForValue(..) => "choice-for-value",
         Error::Retired(..) => "retired",
     }
 }

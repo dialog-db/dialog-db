@@ -631,7 +631,7 @@ async fn a_retraction<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         ("integer", "text", "\"old\""),
         ("integer", "text", "3"),
         ("{:a text}", "{:a text :b text}", "{:a \"old\" :b \"old\"}"),
-        ("[:off :on]", "[:gone :on]", ":gone"),
+        ("#[:off :on]", "#[:gone :on]", ":gone"),
         ("any", "text", "\"old\""),
     ]
     .into_iter()
@@ -1486,8 +1486,8 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
         assert!(same(record, other)?, "{other}");
     }
     assert!(same(
-        "(concept :t/state :the xyz.t/state :as [:todo :done])",
-        "(concept :t/state :the xyz.t/state :as [:done :todo])"
+        "(concept :t/state :the xyz.t/state :as #[:todo :done])",
+        "(concept :t/state :the xyz.t/state :as #[:done :todo])"
     )?);
     for other in [
         "(concept :chat/say :the xyz.chat/say :as {:text natural :at natural})",
@@ -1507,12 +1507,12 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
         ("text", "*", ""),
         ("keyword", "", ""),
         ("integer", "", ""),
-        ("[:todo :done]", "", ""),
-        ("{:b (option integer) :c [:x :y] :text text}", "", ""),
+        ("#[:todo :done]", "", ""),
+        ("{:b (option integer) :c #[:x :y] :text text}", "", ""),
         ("{text entity}", "", "."),
-        ("{position [:a :b]}", "*", "."),
+        ("{position #[:a :b]}", "*", "."),
         ("(option text)", "", ""),
-        ("(option [:todo :done])", "", ""),
+        ("(option #[:todo :done])", "", ""),
     ]
     .into_iter()
     .enumerate()
@@ -1556,7 +1556,7 @@ const ENTITIES: [(&str, &str); 11] = [
         "concept:5uuvRmn5SJHvQvtpLXUFBMWozS8QyXc5gyJKnbjVs7gU",
     ),
     (
-        "(concept :t/k :the xyz.t/k :as (option [:todo :done]))",
+        "(concept :t/k :the xyz.t/k :as (option #[:todo :done]))",
         "concept:6Wm7YbFz9fYvDYSt9ft1PpxUdjbmR3PYkWdg2bXHqigQ",
     ),
     (
@@ -1580,11 +1580,11 @@ const ENTITIES: [(&str, &str); 11] = [
         "concept:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
     ),
     (
-        "(concept :t/k :the xyz.t/k :as [:todo :done])",
+        "(concept :t/k :the xyz.t/k :as #[:todo :done])",
         "concept:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
     ),
     (
-        "(concept :t/k :the xyz.t/k :as {:b (option integer) :c [:x :y] :text text})",
+        "(concept :t/k :the xyz.t/k :as {:b (option integer) :c #[:x :y] :text text})",
         "concept:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
     ),
     (
@@ -1592,7 +1592,7 @@ const ENTITIES: [(&str, &str); 11] = [
         "concept:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
     ),
     (
-        "(concept :t/k :the xyz.t.k :as {position [:a :b]})",
+        "(concept :t/k :the xyz.t.k :as {position #[:a :b]})",
         "concept:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
     ),
 ];
@@ -1858,7 +1858,7 @@ async fn it_copies_every_form_a_document_stores() -> Result<()> {
     desk(space).submit(CLAIMS).await?;
     let titled = word("app/titled", "?t ?x", "(assert (?t :todo/title ?x))");
     let forms = [
-        "(concept :todo/state :the app.todo/state :as [:open :done])",
+        "(concept :todo/state :the app.todo/state :as #[:open :done])",
         "(concept :todo/close :the app.todo/close :as {:todo entity})",
         "(concept :todo/card :the app.todo/card :as {:title text} @description \"One.\")",
         LOUD,

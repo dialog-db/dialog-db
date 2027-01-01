@@ -28,7 +28,7 @@ const BASE: &str = r#"
     (concept :c/t :the xyz.c/t :as text)
     (concept :c/e :the xyz.c/e :as entity)
     (concept :c/go :the xyz.c/go :as entity)
-    (concept :c/r :the xyz.c/r :as {:m [:done :todo]})
+    (concept :c/r :the xyz.c/r :as {:m #[:done :todo]})
     (concept :rule/quarantined :the dialog.rule/quarantined :as entity)
     (concept :out/a :the xyz.out/a :as any)
     (concept :out/f :the xyz.out/f :as any)
@@ -550,8 +550,8 @@ const TYPES: [&str; 11] = [
     "integer",
     "integer8",
     "float",
-    "[:done :todo]",
-    "[:done]",
+    "#[:done :todo]",
+    "#[:done]",
 ];
 
 /// What `text` comes to after `before`: its identities, or its refusals'
@@ -642,7 +642,7 @@ fn it_types_a_member_alike_in_either_order_of_its_premises() -> Result<()> {
 
 #[dialog_common::test]
 fn it_types_a_member_alike_under_a_narrower_claim() -> Result<()> {
-    let declared = &["natural", "keyword", "[:done :todo]", "[:done]"];
+    let declared = &["natural", "keyword", "#[:done :todo]", "#[:done]"];
     types_a_member_alike_in_either_order_of_its_premises(declared)
 }
 

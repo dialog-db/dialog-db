@@ -672,11 +672,11 @@ fn permutations<'a>(parts: &[&'a str]) -> Vec<Vec<&'a str>> {
 }
 
 const LISTINGS: &str = r#"
-    (concept :c/s :the xyz.c/s :as [:done :todo])
-    (concept :c/again :the xyz.c/again :as [:todo :done])
-    (concept :c/done :the xyz.c/done :as [:done])
-    (concept :c/wide :the xyz.c/wide :as [:done :huge])
-    (concept :out/s :the xyz.out/s :as [:done :todo])
+    (concept :c/s :the xyz.c/s :as #[:done :todo])
+    (concept :c/again :the xyz.c/again :as #[:todo :done])
+    (concept :c/done :the xyz.c/done :as #[:done])
+    (concept :c/wide :the xyz.c/wide :as #[:done :huge])
+    (concept :out/s :the xyz.out/s :as #[:done :todo])
     (assert (c:1 :c/s :done))
     (assert (c:1 :c/again :todo))
     (assert (c:1 :c/done :done))
@@ -692,7 +692,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
     let member = "(rule (deduce (?x :k/r {:a ?v})) (?x :k/w ?v))";
     let record = "(select (?t :k/r ?v))";
     let written = "(select (?t :out/s* ?v))";
-    let of_w = "(concept :k/w :the app.k/w :as [:done :todo])";
+    let of_w = "(concept :k/w :the app.k/w :as #[:done :todo])";
     let of_r = "(concept :k/r :the app.k/r :as {:a any})";
     for (parts, read, expected) in [
         (
@@ -723,7 +723,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
         (
             vec![
                 of_w,
-                "(concept :k/c :the app.k/c :as [:done :todo])",
+                "(concept :k/c :the app.k/c :as #[:done :todo])",
                 concept,
                 chain,
                 "(rule (deduce (?t :out/s* ?v)) (?t :k/c ?v))",
@@ -734,7 +734,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
         (
             vec![
                 of_w,
-                "(concept :k/r :the app.k/r :as {:a [:done :todo]})",
+                "(concept :k/r :the app.k/r :as {:a #[:done :todo]})",
                 concept,
                 member,
                 "(rule (deduce (?t :out/s* ?v)) (?t :k/r {:a ?v}))",
@@ -746,7 +746,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
         // listing is written in.
         (
             vec![
-                "(concept :k/w :the app.k/w :as [:done :todo])",
+                "(concept :k/w :the app.k/w :as #[:done :todo])",
                 "(rule (deduce (?x :k/w* ?v)) (?x :c/s ?v))",
                 "(rule (deduce (?x :k/w* ?v)) (?x :c/again ?v))",
                 "(rule (deduce (?t :out/s* ?v)) (?t :k/w* ?v))",
@@ -1055,13 +1055,13 @@ async fn it_judges_a_write_without_a_refused_definition() -> Result<()> {
 
 /// The claims of the programs below.
 const CASES: &str = "
-    (concept :c/s :the xyz.c/s :as [:done :todo])
-    (concept :c/again :the xyz.c/again :as [:todo :done])
-    (concept :c/done :the xyz.c/done :as [:done])
-    (concept :c/wide :the xyz.c/wide :as [:done :huge])
+    (concept :c/s :the xyz.c/s :as #[:done :todo])
+    (concept :c/again :the xyz.c/again :as #[:todo :done])
+    (concept :c/done :the xyz.c/done :as #[:done])
+    (concept :c/wide :the xyz.c/wide :as #[:done :huge])
     (concept :c/n :the xyz.c/n :as natural)
-    (concept :out/s :the xyz.out/s :as [:done :todo])
-    (concept :out/three :the xyz.out/three :as [:done :huge :todo])
+    (concept :out/s :the xyz.out/s :as #[:done :todo])
+    (concept :out/three :the xyz.out/three :as #[:done :huge :todo])
     (concept :out/n :the xyz.out/n :as natural)
     (concept :out/t :the xyz.out/t :as text)
     (concept :do/it :the xyz.do/it :as {:v text})
@@ -1114,7 +1114,7 @@ const STORED: [(&str, &str, OfType); 5] = [
     ("t", "text", |value| value.starts_with('"')),
     ("n", "natural", |value| value.parse::<u64>().is_ok()),
     ("i", "integer", |value| value.parse::<i64>().is_ok()),
-    ("s", "[:done :todo]", entity),
+    ("s", "#[:done :todo]", entity),
     ("e", "entity", entity),
 ];
 

@@ -60,6 +60,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "choices.rs"]
+mod choices;
 #[path = "claim_spelling.rs"]
 mod claim_spelling;
 #[path = "claim_takes.rs"]

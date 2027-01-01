@@ -485,7 +485,7 @@ pub(crate) const WHILE: &str = "deduce while";
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
 /// none may be.
-pub const FORMS: [&str; 22] = [
+pub const FORMS: [&str; 23] = [
     "concept",
     "command",
     "deduce",
@@ -504,6 +504,7 @@ pub const FORMS: [&str; 22] = [
     "quote",
     "quasiquote",
     "distinct",
+    "variant",
     "position",
     "syntax-read",
     "syntax-expand",

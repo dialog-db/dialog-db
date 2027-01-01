@@ -506,9 +506,9 @@ async fn it_stands_a_member_written_under_two_keys_at_each() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
     let (refused, steps) = refusal(
-        "(concept :doc/local-card :the app.doc/local-card :as {:state [:draft :published] :title text})
+        "(concept :doc/local-card :the app.doc/local-card :as {:state #[:draft :published] :title text})
 (concept :doc/card :the app.doc/card :as {:state any :title text})
-(rule (deduce (?d :doc/card {:state ([:draft :published] ?state) :title ?t}))
+(rule (deduce (?d :doc/card {:state (#[:draft :published] ?state) :title ?t}))
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
     assert!(
