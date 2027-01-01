@@ -489,7 +489,7 @@ what somebody else says.
 
 ### A change made after a migration is read over an older value that another device migrates
 
-[#2797](https://github.com/dialog-db/dialog-db/pull/2797), for [#2767](https://github.com/dialog-db/dialog-db/issues/2767).
+[#2826](https://github.com/dialog-db/dialog-db/pull/2826), from [#2797](https://github.com/dialog-db/dialog-db/pull/2797), for [#2767](https://github.com/dialog-db/dialog-db/issues/2767).
 
 A migration writes some values again, and they are then newer than what a device
 changed that had migrated earlier. When the two synced, the older value was read,
@@ -525,7 +525,7 @@ Why: nobody chose the older value anew, so it is not the later one.
 
 ### A value stored over what a rule concludes is still read after a migration
 
-[#2731](https://github.com/dialog-db/dialog-db/pull/2731), for [#2669](https://github.com/dialog-db/dialog-db/issues/2669).
+[#2826](https://github.com/dialog-db/dialog-db/pull/2826), from [#2731](https://github.com/dialog-db/dialog-db/pull/2731), for [#2669](https://github.com/dialog-db/dialog-db/issues/2669).
 
 What a rule concludes is as new as the newest claim it read. The one-time
 migration writes a reference to a renamed concept anew, so a rule that reads one
