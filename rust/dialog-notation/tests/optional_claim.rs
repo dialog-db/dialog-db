@@ -15,7 +15,7 @@ use session::Notebook;
 const CLAIMS: &str = "\
 (concept :app/name :the demo.app/name :as text)
 (concept :app/nick :the demo.app/nick :as (option text))
-(concept :app/mood :the demo.app/mood :as (option [:good :bad]))
+(concept :app/mood :the demo.app/mood :as (option #[:good :bad]))
 (concept :app/pal :the demo.app/pal :as (option entity))
 (concept :app/title :the demo.app/title :as text)
 (concept :app/shown :the demo.app/shown :as text)
@@ -655,7 +655,7 @@ async fn it_takes_a_mark_that_is_no_constants() -> Result<()> {
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     // A type says of a member that it may be missing, by a type.
-    for kind in ["{:a (option natural)}", "{:a (option [:x :y])}"] {
+    for kind in ["{:a (option natural)}", "{:a (option #[:x :y])}"] {
         let text = format!("(select (?p :app/name _) (?p :app/any ({kind} ?r)))");
         let (rows, _) = notebook.submit(&text).await.context(text)?;
         assert!(rows.is_empty(), "{rows:?}");

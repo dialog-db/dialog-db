@@ -36,7 +36,7 @@ const CONCEPTS: &str = r#"
     (concept :list/name :the xyz.list/name :as text)
     (concept :todo/list :the xyz.todo/list :as entity)
     (concept :todo/title :the xyz.todo/title :as text)
-    (concept :todo/state :the xyz.todo/state :as [:open :done])"#;
+    (concept :todo/state :the xyz.todo/state :as #[:open :done])"#;
 
 /// The card of a list: its name, and an item a to-do, each a view of its
 /// own, the card placing each item in a repeat.

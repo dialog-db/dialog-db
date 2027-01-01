@@ -1,4 +1,4 @@
-//! Claims that list their cases, `:as [:open :done]`, beside the rules
+//! Claims that list their cases, `:as #[:open :done]`, beside the rules
 //! stored over them: a stored rule does not say the cases, the claim does.
 //! What the notation finds by the claim it finds beside a rule that came
 //! back from the branch too, in the program that wrote it and in one that
@@ -15,11 +15,11 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(concept :job/ask :the xyz.job/ask :as [:open :done])
-(concept :job/set :the xyz.job/set :as {:to [:open :done]})
-(concept :job/mark :the xyz.job/mark :as [:open :done])
-(concept :job/state :the xyz.job/state :as [:open :done] @description "How it stands.")
-(concept :job/seen :the xyz.job/seen :as [:open :done] @description "What was seen.")
+(concept :job/ask :the xyz.job/ask :as #[:open :done])
+(concept :job/set :the xyz.job/set :as {:to #[:open :done]})
+(concept :job/mark :the xyz.job/mark :as #[:open :done])
+(concept :job/state :the xyz.job/state :as #[:open :done] @description "How it stands.")
+(concept :job/seen :the xyz.job/seen :as #[:open :done] @description "What was seen.")
 (concept :job/view :the xyz.job/view :as {:html any})
 (concept :rule/invalid :the dialog.rule/invalid :as text)
 (concept :rule/warning :the dialog.rule/warning :as text)
@@ -134,7 +134,7 @@ async fn it_finds_the_claim_beside_the_rules_stored_over_it() -> Result<()> {
         ] {
             let said = refused(notebook, text).await?;
             assert!(
-                said.contains(relation) && said.contains("`:later` is no [:open :done]"),
+                said.contains(relation) && said.contains("`:later` is no #[:open :done]"),
                 "{text}: {said}"
             );
         }
@@ -152,7 +152,7 @@ async fn it_concludes_no_case_the_claim_does_not_list() -> Result<()> {
     notebook.submit(RULES).await?;
     notebook
         .submit(
-            "(concept :wide/state :the xyz.job/state :as [:open :done :later])
+            "(concept :wide/state :the xyz.job/state :as #[:open :done :later])
              (assert (x:4 :wide/state :later)) (assert (x:5 :job/state :open))",
         )
         .await?;

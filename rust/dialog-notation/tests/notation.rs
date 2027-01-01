@@ -40,8 +40,8 @@ async fn report<E: dialog_notation::apply::Writer>(
 const TODO: &str = r#"
     (concept :todo/list :the xyz.todo/list :as entity)
     (concept :todo/text :the xyz.todo/text :as text)
-    (concept :todo/state :the xyz.todo/state :as [:open :done])
-    (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :text text})
+    (concept :todo/state :the xyz.todo/state :as #[:open :done])
+    (concept :todo/item :the xyz.todo/item :as {:list entity :state #[:done :open] :text text})
     (rule (deduce (?t :todo/item {:list ?l :text ?x :state ?s}))
       (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
 
@@ -125,12 +125,12 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
                         :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
                (select (?t :todo/text ?x))
                (concept :todo/add :the xyz.todo/add :as {:todo entity :list entity :text text})
-               (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :text text})
+               (concept :todo/item :the xyz.todo/item :as {:list entity :state #[:done :open] :text text})
                (rule (deduce (?t :todo/item {:list ?l :text ?x :state ?s}))
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/text :the xyz.todo/text :as text)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])"#,
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -166,8 +166,8 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
         .submit(
             r#"(concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/text :the xyz.todo/text :as text)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])
-               (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :text text})
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])
+               (concept :todo/item :the xyz.todo/item :as {:list entity :state #[:done :open] :text text})
                (rule (deduce (?t :todo/item {:list ?l :text ?x :state ?s}))
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (concept :todo/add :the xyz.todo/add :as {:list entity :text text})
@@ -411,8 +411,8 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
     notebook
         .submit(
             r#"(concept :todo/text :the xyz.todo/text :as text)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])
-               (concept :todo/item :the xyz.todo/item :as {:state [:done :open] :text text})
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])
+               (concept :todo/item :the xyz.todo/item :as {:state #[:done :open] :text text})
                (rule (deduce (?t :todo/item {:text ?x :state ?s}))
                  (?t :todo/text ?x)
                  (?t :todo/state ?s))
@@ -840,8 +840,8 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
 /// author reads, "no text is an entity".
 #[dialog_common::test]
 async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deduction() -> Result<()> {
-    let claims = r#"(concept :k/lvl :the xyz.k/lvl :as [:low :mid :high])
-        (concept :k/d :the xyz.k/d :as [:low :mid :high])
+    let claims = r#"(concept :k/lvl :the xyz.k/lvl :as #[:low :mid :high])
+        (concept :k/d :the xyz.k/d :as #[:low :mid :high])
         (concept :k/raw :the xyz.k/raw :as keyword)
         (concept :k/name :the xyz.k/name :as text)
         (concept :k/ref :the xyz.k/ref :as entity)"#;
@@ -879,7 +879,7 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
         assert!(
             matches!(&refused, Err(Ok(Error::Unlisted(unlisted)))
                 if unlisted.variable == variable && unlisted.bound == bound
-                    && unlisted.listing == "[:low :mid :high]"),
+                    && unlisted.listing == "#[:low :mid :high]"),
             "{text}: {refused:?}"
         );
         assert_eq!(
@@ -1009,7 +1009,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     for (at, (name, kind, attr, layer, description, written_form, descriptor)) in [
         ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A concept is one attribute: its relation and\ntype, and the attribute it is kept as; one value a to-do."), "(concept :todo/list :the xyz.todo/list :as entity)", json!({"the": "xyz.todo/list", "as": "entity:"})),
         ("todo/text", "text", "xyz.todo/text", "", None, "(concept :todo/text :the xyz.todo/text :as text)", json!({"the": "xyz.todo/text", "as": "text:"})),
-        ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(concept :todo/state :the xyz.todo/state :as [:open :done])", json!({"the": "xyz.todo/state", "as": "entity:"})),
+        ("todo/state", "#[:open :done]", "xyz.todo/state", "", None, "(concept :todo/state :the xyz.todo/state :as #[:open :done])", json!({"the": "xyz.todo/state", "as": "entity:"})),
         // A command is a claim in no layer, sent by its `!` name (R46);
         // its descriptor names no layer.
         ("todo/add", "{:list entity :text text}", "xyz.todo/add", "", Some("Adding a to-do, to a list."), "(concept :todo/add :the xyz.todo/add :as {:list entity :text text})", json!({"the": "xyz.todo/add"})),
@@ -1256,9 +1256,9 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
 /// The to-dos the write tests below start from: two, each with all
 /// three fields, and a command that names one to drop.
 const DROPPABLE: &str = r#"(concept :todo/title :the xyz.todo/title :as text)
-    (concept :todo/state :the xyz.todo/state :as [:open :done])
+    (concept :todo/state :the xyz.todo/state :as #[:open :done])
     (concept :todo/list :the xyz.todo/list :as entity)
-    (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :title text})
+    (concept :todo/item :the xyz.todo/item :as {:list entity :state #[:done :open] :title text})
     (rule (deduce (?t :todo/item {:title ?title :state ?s :list ?l}))
       (?t :todo/title ?title)
       (?t :todo/state ?s)
@@ -1432,10 +1432,10 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(
             r#"(concept :todo/title :the xyz.todo/title :as text)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])
                (concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/tag :the xyz.todo/tag :as text)
-               (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :title text})
+               (concept :todo/item :the xyz.todo/item :as {:list entity :state #[:done :open] :title text})
                (rule (deduce (?i :todo/item {:list ?l :title ?t :state ?s}))
                  (?i :todo/title ?t)
                  (?i :todo/state ?s)
@@ -1519,7 +1519,7 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(
             "(concept :account/status :the xyz.account/status
-               :as [:suspended :active :registered :archived])
+               :as #[:suspended :active :registered :archived])
              (concept :account/least :the xyz.account/least :as {:status any})
              (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
              (concept :account/latest :the xyz.account/latest :as {:status any})
@@ -1996,7 +1996,7 @@ async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
         .submit(
             r#"(concept :list/name :the xyz.list/name :as text)
                (concept :todo/list :the xyz.todo/list :as entity)
-               (concept :todo/state :the xyz.todo/state :as [:open :done])
+               (concept :todo/state :the xyz.todo/state :as #[:open :done])
                (concept :todo/home :the xyz.todo/home :as {:name text})
                (rule (deduce (?t :todo/home {:name ?n}))
                  (?t :todo/list ?l)
@@ -4174,8 +4174,8 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
 #[dialog_common::test]
 async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     use dialog_corpus::{Cardinality, Changes, Fact, Instruction};
-    let claims = r#"(concept :k/lvl :the xyz.k/lvl :as [:low :mid :high])
-        (concept :k/set :the xyz.k/set :as {:subject entity :to [:low :mid :high]})
+    let claims = r#"(concept :k/lvl :the xyz.k/lvl :as #[:low :mid :high])
+        (concept :k/set :the xyz.k/set :as {:subject entity :to #[:low :mid :high]})
         (concept :k/pass :the xyz.k/pass :as {:subject entity :to entity})
         (concept :k/bump :the xyz.k/bump :as {:subject entity})"#;
     let lvl = "(select (x:1 :k/lvl ?v))";
@@ -4197,7 +4197,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("`:huge`") && why.contains("[:low :mid :high]")),
+            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("`:huge`") && why.contains("#[:low :mid :high]")),
             "{text}: {refused:?}"
         );
         notebook.submit("(:k/bump! {:subject x:1})").await?;
@@ -4221,7 +4221,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         .map_err(|error| error.downcast::<Error>());
     assert!(
         matches!(&passed, Err(Ok(Error::Unlisted(unlisted)))
-            if unlisted.variable == "?l" && unlisted.listing == "[:low :mid :high]"
+            if unlisted.variable == "?l" && unlisted.listing == "#[:low :mid :high]"
                 && unlisted.bound == "entity"),
         "{passed:?}"
     );
@@ -4502,7 +4502,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (concept :c/ref :the xyz.c/ref :as entity)
              (concept :c/k :the xyz.c/k :as natural)
              (concept :c/kw :the xyz.c/kw :as keyword)
-             (concept :out/level :the xyz.out/level :as [:low :high])
+             (concept :out/level :the xyz.out/level :as #[:low :high])
              (concept :out/kw :the xyz.out/kw :as keyword)
              (concept :out/b :the xyz.out/b :as boolean)
              (concept :c/ok :the xyz.c/ok :as boolean)
@@ -4593,7 +4593,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // The cases of a listing have no order to pick by.
         (
             "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
-            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "[:low :high]"),
+            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "#[:low :high]"),
         ),
         // Only a head of a word folds.
         ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
@@ -4768,7 +4768,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
     const DEFINED: &str = "(concept :c/n :the xyz.c/n :as natural)
-         (concept :c/s :the xyz.c/s :as [:done :todo])
+         (concept :c/s :the xyz.c/s :as #[:done :todo])
          (concept :c/i :the xyz.c/i :as integer)
          (assert (c:1 :c/n 4 :c/s :done :c/i 2))";
     for (value, head, body, answered) in [
@@ -4809,7 +4809,7 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
         ("text", "7", "(?x :c/n _)"),
         ("natural", "?i", "(?x :c/i ?i)"),
         ("{:a natural}", "{:a ?i}", "(?x :c/i ?i)"),
-        ("[:done]", "?s", "(?x :c/s ?s)"),
+        ("#[:done]", "?s", "(?x :c/s ?s)"),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(DEFINED).await?;
@@ -4821,7 +4821,7 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
         let error = refused.downcast_ref::<Error>();
         assert!(
             match value {
-                "[:done]" => matches!(error, Some(Error::Unlisted(_))),
+                "#[:done]" => matches!(error, Some(Error::Unlisted(_))),
                 "text" => matches!(error, Some(Error::Refused(why)) if why.contains("is no text")),
                 _ => matches!(error, Some(Error::Mistyped(said)) if said.declared == "natural"),
             },

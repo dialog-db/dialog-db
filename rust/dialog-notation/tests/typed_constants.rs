@@ -48,7 +48,7 @@ const TYPED: [(&str, &str, &str); 7] = [
     ("(boolean ?v)", "true", "false"),
     ("(natural ?v)", "3", "4"),
     ("(any ?v)", ":done", "\"u\""),
-    ("([:done :todo] ?v)", ":done", ":todo"),
+    ("(#[:done :todo] ?v)", ":done", ":todo"),
 ];
 
 /// The value equal to the constant is answered and no other, in a rule, a
@@ -130,7 +130,7 @@ async fn it_chooses_by_the_type_and_then_compares() -> Result<()> {
     other.submit("(assert (t:1 :c/any :draft))").await?;
     main.submit(CLAIMS).await?;
     main.submit("(assert (t:1 :c/any :done))").await?;
-    let values = [("[:draft :todo]", ":draft"), ("[:done :todo]", ":done")];
+    let values = [("#[:draft :todo]", ":draft"), ("#[:done :todo]", ":done")];
     for (at, (kind, value)) in values.iter().enumerate() {
         let rule = format!(
             "(deduce {{:when #{{(?t :c/any ({kind} ?v)) (?v = {value})}} :assert #{{(?t :out/v* [{at} ?v])}}}})"
@@ -172,7 +172,7 @@ fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
         "(?t :c/any (text ?v)) (?v = ?w) (?w = \"t\")",
         "(?t :c/any (text ?v)) (?t :c/one ?v) (?v = \"t\")",
         "(?t :c/one ?v) (?v = \"t\") (unless (?t :c/any (text ?v)))",
-        "(?t :c/one ?v) (?v = :done) (unless (?t :c/any ([:done] ?v)))",
+        "(?t :c/one ?v) (?v = :done) (unless (?t :c/any (#[:done] ?v)))",
     ] {
         for text in [
             format!("(rule (deduce (?t :out/v* ?v)) {body})"),
@@ -195,8 +195,8 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
         ("(keyword ?v)", "\"t\""),
         ("(entity ?v)", "3"),
         ("(natural ?v)", "\"t\""),
-        ("([:done :todo] ?v)", ":huge"),
-        ("([:done :todo] ?v)", "\"t\""),
+        ("(#[:done :todo] ?v)", ":huge"),
+        ("(#[:done :todo] ?v)", "\"t\""),
     ] {
         let read = format!("(?t :c/any {typed})");
         let tie = format!("(?v = {constant})");

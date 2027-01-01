@@ -24,7 +24,7 @@ use replicas::Origin;
 const CONCEPTS: &str = "(concept :c/of :the up.c/of :as entity)
     (concept :r/is :the up.r/is :as {:x text :n natural})
     (concept :r/any :the up.r/is :as any)
-    (concept :l/is :the up.l/is :as [:a :b])
+    (concept :l/is :the up.l/is :as #[:a :b])
     (concept :l/any :the up.l/is :as any)
     (concept :fill/v :the up.fill/v :as text)";
 

@@ -27,14 +27,14 @@ const CLAIMS: &str = "
     (concept :t/rec :the fit.t/rec :as {:p entity :r natural})
     (concept :t/mix :the fit.t/mix :as {:p any :r natural})
     (concept :t/edge :the fit.t/edge :as entity)
-    (concept :o/one :the fit.o/one :as [:low])
-    (concept :o/case :the fit.o/case :as [:low :mid])
+    (concept :o/one :the fit.o/one :as #[:low])
+    (concept :o/case :the fit.o/case :as #[:low :mid])
     (concept :o/text :the fit.o/text :as text)
     (concept :o/size :the fit.o/size :as natural8)
     (concept :o/any :the fit.o/any :as any)
-    (concept :o/row :the fit.o/row :as {:v [:low :mid] :r natural})
+    (concept :o/row :the fit.o/row :as {:v #[:low :mid] :r natural})
     (concept :o/line :the fit.o/line :as {:v text :r natural})
-    (concept :o/note :the fit.o/note :as {:v [:low :mid] :r natural :of (option text)})";
+    (concept :o/note :the fit.o/note :as {:v #[:low :mid] :r natural :of (option text)})";
 
 /// Each rule, the relation it concludes and what it finds: with the greatest
 /// of what it ranks out of the claim, and then without that one.
@@ -385,7 +385,7 @@ async fn it_refuses_a_pick_that_says_what_it_has_to_be() -> Result<()> {
         "(rule (deduce (?t :o/any (max ?p :as (text _)))) (?t :t/any* ?p))",
         "(rule (deduce (?t :o/any (max ?p :by ?r :as (text _)))) (?t :t/rec* {:p ?p :r ?r}))",
         "(rule (deduce (?t :o/any (min ?p :by ?r :as ?q))) (?t :t/rec* {:p ?p :r ?r}))",
-        "(rule (deduce (?t :o/case (max ?p :by ?r :as [:low]))) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/case (max ?p :by ?r :as #[:low]))) (?t :t/rec* {:p ?p :r ?r}))",
         "(rule (deduce (?t :o/any {:v ?p :r (max ?r :as natural)})) (?t :t/rec* {:p ?p :r ?r}))",
         "(select [?t (max ?p :as (text _))] (?t :t/any* ?p))",
         "(select (max ?p :as (text _)) (?t :t/any* ?p))",
@@ -411,7 +411,7 @@ const KEYED: &str = "
     (concept :k/word :the fit.k/word :as keyword)
     (concept :k/text :the fit.k/text :as text)
     (concept :o/kw :the fit.o/kw :as {:key keyword :value text})
-    (concept :o/listed :the fit.o/listed :as {:key [:p :q] :value text})
+    (concept :o/listed :the fit.o/listed :as {:key #[:p :q] :value text})
     (concept :o/said :the fit.o/said :as {:key text :value text})
     (concept :o/open :the fit.o/open :as {:key any :value text})
     (concept :o/top :the fit.o/top :as keyword)
@@ -458,7 +458,7 @@ async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
             ":o/listed",
             "?k",
             "text",
-            "[:p :q]",
+            "#[:p :q]",
         ),
         (
             "(rule (deduce (?x :o/kw* {:key ?k :value ?v})) (?x :k/entry* {?k ?v}))",

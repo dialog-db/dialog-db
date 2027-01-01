@@ -284,7 +284,7 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
 fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
     const CONCEPTS: &str = "(concept :c/any :the xyz.c/any :as any) (concept :c/t :the xyz.c/t :as text)
         (concept :out/any :the xyz.out/any :as any) (concept :out/text :the xyz.out/text :as text)
-        (concept :out/done :the xyz.out/done :as [:done]) (concept :out/key :the xyz.out.key :as {text [:done]})
+        (concept :out/done :the xyz.out/done :as #[:done]) (concept :out/key :the xyz.out.key :as {text #[:done]})
         (concept :k/v :the xyz.k/v :as any)
         (rule (deduce (?t :k/v ?v)) (?t :c/any ?v))
         (concept :k/r :the xyz.k/r :as {:m any})

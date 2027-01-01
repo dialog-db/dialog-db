@@ -13,7 +13,7 @@
 //! |---|---|
 //! | one a subject may have no value of, `(option text)` | `{"option" "text"}`, around any type but a record or a collection |
 //! | a word, `any`, `keyword` | its text, `"integer"` |
-//! | an enum, `[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
+//! | an enum, `#[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
 //! | a keyed collection, `{text entity}` | `{"key" "text" "value" "entity"}` |
 //!

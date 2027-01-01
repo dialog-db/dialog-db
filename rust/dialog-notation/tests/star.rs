@@ -292,7 +292,7 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 /// declares is refused as undeclared.
 #[dialog_common::test]
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
-    let claims = "(concept :todo/status :the app.todo/status :as [:todo :done])
+    let claims = "(concept :todo/status :the app.todo/status :as #[:todo :done])
                   (concept :todo/done :the app.todo/done :as {:todo entity})";
     let bare = "(induce {:when   #{(:todo/done! {:todo ?todo})}
                          :assert #{(?todo :todo/status :done)}})";

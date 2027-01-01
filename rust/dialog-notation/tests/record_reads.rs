@@ -12,7 +12,7 @@ mod session;
 use dialog_notation::Error;
 use session::Notebook;
 
-const CLAIMS: &str = "(concept :s/pick :the x.s/pick :as {:rank natural :state [:a :b]})
+const CLAIMS: &str = "(concept :s/pick :the x.s/pick :as {:rank natural :state #[:a :b]})
     (concept :s/other :the x.s/pick :as {:rank text :state any})
     (concept :s/any :the x.s/pick :as any)
     (concept :s/in :the x.s/in :as {:rank text :state any})";
@@ -51,9 +51,9 @@ async fn it_reads_a_record_by_the_type_written_on_it() -> Result<()> {
         let (_, refused) = notebook.submitted(&written).await?;
         assert!(refused.is_empty(), "{written}: {refused:?}");
         for read in [
-            "(select (?s :s/any ({:rank natural :state (option [:a :b])} ?v)))",
-            "(select (?s :s/any* ({:state (option [:b :a]) :rank natural} ?v)))",
-            "(select (?s :s/any ({:rank natural :state (option [:a :b])} _)))",
+            "(select (?s :s/any ({:rank natural :state (option #[:a :b])} ?v)))",
+            "(select (?s :s/any* ({:state (option #[:b :a]) :rank natural} ?v)))",
+            "(select (?s :s/any ({:rank natural :state (option #[:a :b])} _)))",
         ] {
             let found = rows(&mut notebook, read).await?;
             assert_eq!(found, usize::from(holds), "{value}: {read}");
@@ -148,7 +148,7 @@ async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
     const MORE: &str = "(concept :s/n :the x.s/n :as natural)
-        (concept :s/c :the x.s/c :as [:a :b])
+        (concept :s/c :the x.s/c :as #[:a :b])
         (concept :s/n-every :the x.s/n :as any)
         (concept :s/c-every :the x.s/c :as any)";
     let from = "(?s :s/in {:rank ?r :state ?c})";
@@ -266,8 +266,8 @@ async fn it_refuses_a_record_that_types_no_read() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_listed_member_by_its_cases() -> Result<()> {
     const ELECTS: &str =
-        "(concept :s/note :the x.s/note :as {:state (option [:a :b]) :rank natural})
-        (concept :s/noted :the x.s/note :as {:state [:a :b] :rank natural})
+        "(concept :s/note :the x.s/note :as {:state (option #[:a :b]) :rank natural})
+        (concept :s/noted :the x.s/note :as {:state #[:a :b] :rank natural})
         (concept :s/note-any :the x.s/note :as any)
         (concept :s/out :the x.s/out :as any)";
     for (stored, rows, may) in [

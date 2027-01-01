@@ -481,23 +481,43 @@ pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
     }
 }
 
-/// The cases and the term of a term typed by a listing, `([:done :todo]
+/// The cases and the term of a term typed by a listing, `(#[:done :todo]
 /// ?x)`: a value read so is one of the cases ([`dialog_query`]'s `among`),
 /// whatever the claim it is read by holds.
 pub(crate) fn listing(written: &Syntax) -> Option<(Vec<&str>, &Syntax)> {
     let Syntax::Application(operator, operand) = written else {
         return None;
     };
-    let (Syntax::Tuple(cases), [inner], true) = (
-        &**operator,
+    let (cases, [inner], true) = (
+        cases(operator)?,
         operand.items.as_slice(),
         operand.terms.is_empty(),
     ) else {
         return None;
     };
-    let cases: Vec<&str> = cases.iter().map(Syntax::as_label).collect::<Option<_>>()?;
-    (!cases.is_empty() && matches!(inner, Syntax::Variable(_) | Syntax::Blank))
-        .then_some((cases, inner))
+    matches!(inner, Syntax::Variable(_) | Syntax::Blank).then_some((cases, inner))
+}
+
+/// The type of a value that is one of `cases`, `#[:open :done]`.
+pub(crate) fn variant(cases: Vec<Syntax>) -> Syntax {
+    apply(crate::primitive::VARIANT, cases)
+}
+
+/// The cases of a choice of constants, `#[:open :done]`: each a keyword, and
+/// one at least.
+pub(crate) fn cases(written: &Syntax) -> Option<Vec<&str>> {
+    let Syntax::Application(_, operand) = written else {
+        return None;
+    };
+    (written.applies() == Some(crate::primitive::VARIANT) && operand.terms.is_empty())
+        .then(|| labels(&operand.items))
+        .flatten()
+}
+
+/// The names of `items` where each is a keyword, and there is one at least.
+pub(crate) fn labels(items: &[Syntax]) -> Option<Vec<&str>> {
+    let labels: Vec<&str> = items.iter().map(Syntax::as_label).collect::<Option<_>>()?;
+    (!labels.is_empty()).then_some(labels)
 }
 
 /// The type and the term of a term typed by a record, `({:x text} ?r)`: a
@@ -528,7 +548,7 @@ pub(crate) fn stating(written: &Syntax) -> Option<(claim::Type, &Syntax)> {
     Some((claim::Type::read(kind).ok()?, inner))
 }
 
-/// `term` typed by `kind`, as an author writes it: `(text ?x)`, `([:a :b]
+/// `term` typed by `kind`, as an author writes it: `(text ?x)`, `(#[:a :b]
 /// ?x)` or `({:x text} ?r)`.
 pub(crate) fn stated(kind: &claim::Type, term: Syntax) -> Syntax {
     Syntax::Application(

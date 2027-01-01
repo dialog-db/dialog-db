@@ -567,11 +567,11 @@ fn record_type(said: &Syntax) -> Result<Value, Error> {
     let kind = |said: &Syntax| match said {
         Syntax::Reference(name) if name == "keyword" => word("entity"),
         Syntax::Reference(name) => word(name),
-        Syntax::Tuple(cases) => {
-            let cases: Vec<Value> = cases.iter().map(constant).collect::<Result<_, _>>()?;
-            data::tuple(cases)
-        }
         Syntax::Map(_) => record_type(said),
+        said if let Some(cases) = super::cases(said) => {
+            let cases = cases.into_iter().map(|case| constant(&keyword(case)));
+            data::tuple(cases.collect::<Result<Vec<_>, _>>()?)
+        }
         _ => Err(unsaid(said)),
     };
     let Syntax::Map(members) = said else {
