@@ -523,7 +523,7 @@ where
             let Some(edit) = upcoming.pop_front()? else {
                 break;
             };
-            self = self.apply_one(edit, &mut upcoming, storage).await?;
+            self.apply_one(edit, &mut upcoming, storage).await?;
         }
         Ok(self)
     }
@@ -533,20 +533,23 @@ where
     /// Its own future, rather than inline in [`replay`](Self::replay)'s
     /// loop, so the loop's future holds the queue and this one, not every
     /// local of an edit's path. A write that replays nothing still sets up
-    /// the future of a write that could, and a smaller one costs it less.
+    /// the future of a write that could, and a smaller one costs it less. It
+    /// borrows the batch, which is large to move in and out for each edit;
+    /// an error leaves it without its root, and ends it.
     async fn apply_one<Env>(
-        mut self,
+        &mut self,
         edit: Edit<Key, Value>,
         ahead: &mut Upcoming<Key, Value>,
         storage: &Env,
-    ) -> Result<Self, DialogSearchTreeError>
+    ) -> Result<(), DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
         let (env, reading) = (storage, &self.reading);
-        let (loaded, manifest) = Self::load(self.root, env, reading, self.manifest.take()).await?;
+        let root = mem::replace(&mut self.root, TransientRoot::Empty);
+        let (loaded, manifest) = Self::load(root, env, reading, self.manifest.take()).await?;
         self.manifest = Some(manifest.clone());
         self.root = match (loaded, edit) {
             // The first entry of an empty tree: the lone segment
@@ -562,7 +565,7 @@ where
                 None => TransientRoot::Empty,
             },
         };
-        Ok(self)
+        Ok(())
     }
 
     /// Deletes a key, mutating the transient tree in place. A missing key is a
@@ -1514,11 +1517,29 @@ where
         // The leaf the last path ended in, and the pieces beside it that are
         // not known to be held.
         let mut run: Option<(Blake3Hash, Vec<Blake3Hash>)> = None;
+        // Where the last path left the spine: the next one mostly does there
+        // too. And whether that is a leaf with nothing more to ask about.
+        let mut exit: Option<Exit<'_, Key, Value>> = None;
+        let mut settled = false;
         for op in ops {
-            let Some((first, mut above)) = self.handed_over(&op.key) else {
+            let exit = match &mut exit {
+                Some(exit) if exit.takes(&op.key) => exit,
+                exit => {
+                    settled = false;
+                    exit.insert(self.exit(&op.key))
+                }
+            };
+            if settled {
+                continue;
+            }
+            let Some(first) = exit.stored() else {
+                // In memory, or nowhere: there is nothing to read.
+                settled = true;
                 continue;
             };
-            let mut next = first.clone();
+            let spine = &exit.above;
+            let mut stored = None;
+            let mut next = Blake3Hash::clone(first);
             for passed in &mut passed {
                 let node = match passed {
                     Some(node) if node.hash() == &next => node,
@@ -1531,9 +1552,12 @@ where
                     crate::NodeBody::Index(index) => index,
                     crate::NodeBody::Segment(_) => {
                         if run.as_ref().is_none_or(|(leaf, _)| leaf != &next) {
+                            let above = stored.as_ref().unwrap_or(spine);
                             let beside = above.stored_pieces_beside(self.manifest.as_ref());
                             run = Some((next, beside));
                         }
+                        settled = stored.is_none()
+                            && run.as_ref().is_some_and(|(_, beside)| beside.is_empty());
                         // Read only for a change that reshapes the leaf.
                         let adds = matches!(op.op, NoveltyOp::Assert(_));
                         if let Some((_, beside)) = run.as_mut().filter(|run| !run.1.is_empty())
@@ -1553,7 +1577,7 @@ where
                     break;
                 };
                 next = hash.clone();
-                above = Above::Stored(node.clone(), child);
+                stored = Some(Above::Stored(node.clone(), child));
             }
         }
         true
@@ -1568,28 +1592,46 @@ where
     /// (`child_for`) and reads no storage, so it can never name a node the
     /// descent would not read.
     fn handed_over(&self, key: &[u8]) -> Option<(&Blake3Hash, Above<'_, Key, Value>)> {
+        let exit = self.exit(key);
+        Some((exit.stored()?, exit.above))
+    }
+
+    /// Where the descent of `key` leaves the indexes held in memory.
+    fn exit(&self, key: &[u8]) -> Exit<'_, Key, Value> {
+        let mut exit = Exit {
+            root: None,
+            above: Above::Nothing,
+            from: None,
+            to: None,
+        };
         let mut node = match &self.root {
             // An empty tree has no node to descend into.
-            TransientRoot::Empty => return None,
-            TransientRoot::Unloaded(hash) => return Some((hash, Above::Nothing)),
+            TransientRoot::Empty => return exit,
+            TransientRoot::Unloaded(hash) => {
+                exit.root = Some(hash);
+                return exit;
+            }
             TransientRoot::Loaded(node) => node,
         };
-
-        loop {
-            match node {
-                TransientNode::Index(index) => {
-                    let at = child_for::<Key, Value>(&index.children, key).ok()?;
-                    match &index.children[at] {
-                        Node::Persistent(link) => {
-                            return Some((&link.node, Above::Spine(&index.children, at)));
-                        }
-                        Node::Transient(child) => node = child,
-                    }
-                }
-                // An in-memory leaf: the edit descends no further.
-                TransientNode::Segment(_) => return None,
+        // An in-memory leaf: the edit descends no further.
+        while let TransientNode::Index(index) = node {
+            let children = index.children.as_slice();
+            let Ok(at) = child_for::<Key, Value>(children, key) else {
+                exit.above = Above::Nothing;
+                break;
+            };
+            let edge = |at: usize| children.get(at).and_then(|child| child.separator().ok());
+            if at > 0 {
+                exit.from = edge(at);
+            }
+            exit.to = edge(at + 1).or(exit.to);
+            exit.above = Above::Spine(children, at);
+            match &children[at] {
+                Node::Persistent(_) => break,
+                Node::Transient(child) => node = child,
             }
         }
+        exit
     }
 
     /// Builds a tree whose content is the concatenation of `pieces`, reusing
@@ -2600,17 +2642,24 @@ where
             && !widened
             && !over_ceiling
         {
-            let following = room_wanted::<Key, Value>(&root, &path, self.key(), ahead)?;
-            let TransientNode::Segment(segment) = follow(&mut root, &path)? else {
-                return Err(DialogSearchTreeError::Node(
-                    "Path did not reach a segment".into(),
-                ));
-            };
+            let segment = segment_at(&mut root, &path)?;
             if fast_path_keeps_canonical::<Key, Value, D>(segment.entries(), &self, &manifest) {
                 match self {
-                    Edit::Upsert(entry) => segment.upsert_ahead_of(entry, following),
+                    Edit::Upsert(entry) => {
+                        let place = segment.place(&entry.key);
+                        // Most writes find the room there, or a value to
+                        // replace: what follows is counted for the others.
+                        if place.is_err() && segment.is_full() {
+                            let following = room_wanted(&root, &path, &entry.key, ahead)?;
+                            if following > 0 {
+                                segment_at(&mut root, &path)?.make_room(following);
+                            }
+                        }
+                        segment_at(&mut root, &path)?.put(place, entry);
+                    }
                     Edit::Delete(key) => segment.delete(&key),
                 }
+                let segment = segment_at(&mut root, &path)?;
                 // The seam at the segment's left edge moves with its first
                 // key: only a min-move re-derives the separator. Re-deriving
                 // unconditionally was NOT the no-op its idempotence argument
@@ -4415,9 +4464,21 @@ fn follow<'a, Key, Value>(
     Ok(node)
 }
 
+/// The leaf at the end of `path`, as [`follow`] finds it.
+fn segment_at<'a, Key, Value>(
+    root: &'a mut TransientNode<Key, Value>,
+    path: &[usize],
+) -> Result<&'a mut TransientSegment<Key, Value>, DialogSearchTreeError> {
+    match follow(root, path)? {
+        TransientNode::Segment(segment) => Ok(segment),
+        TransientNode::Index(_) => Err(DialogSearchTreeError::Node(
+            "Path did not reach a segment".into(),
+        )),
+    }
+}
+
 /// How many of the edits `ahead` land in the leaf at `path`, right after one
-/// of `key` does. Counted only where the leaf has to grow for that one, and 0
-/// elsewhere.
+/// of `key` does.
 fn room_wanted<Key, Value>(
     root: &TransientNode<Key, Value>,
     path: &[usize],
@@ -4446,8 +4507,8 @@ where
         node = child;
     }
     Ok(match node {
-        TransientNode::Segment(segment) if segment.is_full() => ahead.within(key.as_ref(), bound),
-        _ => 0,
+        TransientNode::Segment(_) => ahead.within(key.as_ref(), bound),
+        TransientNode::Index(_) => 0,
     })
 }
 
@@ -4948,6 +5009,38 @@ impl<'a, Key, Value> Stop<'a, Key, Value> {
         Self {
             paths: Vec::new(),
             above,
+        }
+    }
+}
+
+/// Where a path leaves the indexes a batch holds in memory, and the keys
+/// whose paths leave them there too.
+struct Exit<'a, Key, Value> {
+    /// The root, where it is not read yet.
+    root: Option<&'a Blake3Hash>,
+    /// The last index in memory, and the child of it the path takes.
+    above: Above<'a, Key, Value>,
+    /// The first of those keys, where a path that goes before it goes
+    /// elsewhere.
+    from: Option<&'a [u8]>,
+    /// The first key after them.
+    to: Option<&'a [u8]>,
+}
+
+impl<'a, Key, Value> Exit<'a, Key, Value> {
+    /// Whether the path of `key` leaves here too.
+    fn takes(&self, key: &[u8]) -> bool {
+        self.to.is_none_or(|to| key < to) && self.from.is_none_or(|from| from <= key)
+    }
+
+    /// The node the path goes on with, where that one is stored.
+    fn stored(&self) -> Option<&'a Blake3Hash> {
+        match &self.above {
+            Above::Spine(children, at) => match &children[*at] {
+                Node::Persistent(link) => Some(&link.node),
+                Node::Transient(_) => None,
+            },
+            _ => self.root,
         }
     }
 }
@@ -14933,6 +15026,50 @@ mod replay_tests {
         // next is not held: that is read ahead, and looked at no more.
         assert_eq!(looked[1], 3_000);
         assert!(looked.iter().all(|edits| *edits <= 3_000), "{looked:?}");
+        Ok(())
+    }
+
+    /// Whether the leaves of a batch are held is the same asked of the whole
+    /// batch, which passes over the edits that land where the one before did,
+    /// as asked of each edit by itself, which passes over nothing. For
+    /// batches in key order and in arrival order, on trees part of which is
+    /// in memory and of whose nodes some are held.
+    #[dialog_common::test]
+    async fn it_tells_held_leaves_of_a_batch_as_of_its_edits() -> Result<()> {
+        let storage = Blocks::new();
+        let seeds: u64 = if cfg!(target_arch = "wasm32") { 4 } else { 16 };
+        let mut rng = 0x2545_F491_4F6C_DD1Du64;
+        let mut answers = [0usize; 2];
+        for manifest in manifests() {
+            for seed in 0..seeds {
+                let (tree, held, batches) = seeded(&manifest, seed, &storage).await?;
+                for (round, ops) in batches.iter().enumerate() {
+                    let holding = Holding::new(&storage);
+                    let few = batches[(round + 1) % batches.len()].iter().take(3);
+                    let edit = tree.edit().replay(few.cloned().collect(), &holding).await?;
+                    // A share of the keys read before, from none to all.
+                    let share = xorshift(&mut rng) % 5;
+                    for key in &held {
+                        if xorshift(&mut rng) % 4 < share {
+                            tree.get(key, &holding).await?;
+                        }
+                    }
+                    let each = |op: &NoveltyEntry<Vec<u8>>| {
+                        edit.holds_ahead(std::slice::from_ref(op), &holding)
+                    };
+                    for ops in [&ops[..], &ops[..ops.len().div_ceil(8)]] {
+                        let expected = ops.iter().all(each);
+                        assert_eq!(
+                            edit.holds_ahead(ops, &holding),
+                            expected,
+                            "seed {seed} round {round} under {manifest:?}"
+                        );
+                        answers[usize::from(expected)] += 1;
+                    }
+                }
+            }
+        }
+        assert!(answers.iter().all(|count| *count > 50), "{answers:?}");
         Ok(())
     }
 
