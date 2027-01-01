@@ -751,8 +751,8 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
         ("text", "[1 2]", "[1 2] where text stands"),
         (
             "#[:a :b]",
-            "#[:a :b]",
-            "#[:a :b] where one of `:a`, `:b` stands",
+            "[:a :b]",
+            "[:a :b] where one of `:a`, `:b` stands",
         ),
         ("natural", "-1e30", "`-1e30` is no natural"),
         (
