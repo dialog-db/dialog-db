@@ -376,7 +376,6 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
         ] {
             let [both, again] =
                 cost_of(&site, 1, &format!("(select {select})"), rows, ahead).await?;
-            println!("{ahead} {both:?} {select}");
             assert!(
                 both.trips <= alone.trips.max(other.trips) + more,
                 "{select}: {both:?}, alone {alone:?} and {other:?}"
@@ -387,6 +386,11 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
             );
             assert_eq!(again.requests, 0, "{select}");
         }
+        // Of another entity the rule says nothing, which is known before its
+        // conditions are read.
+        let [none, _] = cost(&site, 1, "(few:0 :c/many* ?n)", 0, ahead).await?;
+        // The five are those of the rule.
+        assert!(none.blocks <= 5, "{none:?}");
     }
     Ok(())
 }
