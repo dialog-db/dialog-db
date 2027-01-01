@@ -3060,6 +3060,60 @@ mod tests {
         Ok(())
     }
 
+    /// Two reads of which a rule derives both from one relation loop where a
+    /// step computes of them, if that relation is derived itself: merged, each
+    /// would derive it, and so on down a chain of such rules. So do two reads
+    /// of one derived relation. Two that share only what is stored merge.
+    #[dialog_common::test]
+    async fn it_loops_over_reads_that_would_derive_one_relation_twice() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let mut rules = RuleRegistry::new();
+        for (derived, of) in [
+            ("test/once", "test/a"),
+            ("test/other", "test/a"),
+            ("test/left", "test/once"),
+            ("test/right", "test/once"),
+        ] {
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": { "with": { "is": { "the": derived, "as": "text:" } } },
+                "when": [{
+                    "assert": { "with": { "is": { "the": of, "as": "text:" } } },
+                    "where": { "this": variable("this"), "is": variable("is") }
+                }]
+            }))?;
+            rules.register(rule.compile()?)?;
+        }
+        let env = TestEnv::new(&branch, &operator, rules);
+        for (one, other, merged) in [
+            ("test/left", "test/right", false),
+            ("test/left", "test/once", false),
+            ("test/once", "test/once", false),
+            ("test/once", "test/other", true),
+        ] {
+            let read = |the: &str, is: &str| -> anyhow::Result<Premise> {
+                let read = serde_json::json!({
+                    "assert": { "with": { "is": { "the": the, "as": "text:" } } },
+                    "where": { "this": variable("this"), "is": variable(is) }
+                });
+                Ok(Premise::Assert(serde_json::from_value(read)?))
+            };
+            let computed = serde_json::json!({
+                "assert": "text/upper-case",
+                "where": { "of": variable("x"), "is": variable("upper") }
+            });
+            let plan = Planner::from(vec![
+                read(one, "x")?,
+                read(other, "y")?,
+                Premise::Assert(serde_json::from_value(computed)?),
+            ])
+            .plan(&Environment::new())?;
+            assert_eq!(plan.merge_variable().as_deref(), Some("this"));
+            let balanced = plan.scans_balanced_for(&Match::new(), &env).await?;
+            assert_eq!(balanced, merged, "{one} beside {other}");
+        }
+        Ok(())
+    }
+
     /// The merge-versus-fold choice follows the rows' bound VALUES, not
     /// just the first row: a run of rows pinning a broad value merges, a
     /// run pinning a rare one folds, and either way every row's rows come
