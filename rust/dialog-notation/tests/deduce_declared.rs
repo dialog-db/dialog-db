@@ -239,7 +239,7 @@ async fn it_draws_a_view_named_in_full_through_a_concept() -> Result<()> {
     let after = notebook.submit(stored).await?.0;
     let new: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
     assert!(
-        matches!(new.as_slice(), [view] if view.contains("(view/html (?0 :t.zork/page")),
+        matches!(new.as_slice(), [view] if view.contains("(view/html (?p :t.zork/page")),
         "{new:?}"
     );
     let drawn = notebook

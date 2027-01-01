@@ -1072,6 +1072,62 @@ What this changes for you:
 
 Why: no everyday step should take more round trips than in 0.5.1.
 
+### A stored rule is shown as its author wrote it
+
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
+[#1512](https://github.com/dialog-db/dialog-db/issues/1512)
+
+A rule is stored in one spelling, whoever writes it: its variables are numbered
+and its parts sorted. `(select (?def :syntax ?form))` gave that spelling,
+`(rule (deduce (?1 :task/title ?0)) (?1 :task/name ?0))`. A rule or a view
+submitted as notation now has a source map, `dialog.source/names`, and the
+select gives `(rule (?task :task/name ?name) (deduce (?task :task/title
+?name)))`, as it was written. No text is stored.
+
+What this changes for you:
+
+- The form of a stored rule has its author's names, those of variables used once
+  too, and its parts in the order written, what it counts or lists among them. The
+  members of a `{key value}` are sorted, as in any answer. A pattern finds
+  the rules it found, whatever they were written as.
+- A rule written in two ways is still one rule, shown as it was written first.
+  Where two replicas write it at once it holds a map of each, and one of the two
+  is shown, the same on every replica.
+- The map is no part of what the rule is. The form it gives is shown only where it
+  is a form of that very rule. A map a peer wrote that gives another rule, two
+  variables of one name, or a place there is none of, is passed over, and the rule
+  is shown as before.
+- A map is read only where a rule is shown, never to run a rule or to save. Where
+  it cannot be fetched, the rule is shown as before.
+- Rules stored before, rules built in Rust, and what a rule about syntax expands to
+  have no map and are shown as before. Nor has a rule that says something the
+  stored one does not hold, such as one condition twice or a count that nothing
+  uses, or that names two gathers of the same conditions.
+- A map is kept on an entity of its own, `source:` and the rule's entity,
+  `source:rule:…`.
+- A commit takes a map that it writes with the rule it describes. Any other is
+  refused as before, `CommitError::Fact(ReservedRelation)`. An exported file holds
+  the maps, and an import takes each with its rule.
+- New in `dialog_query::rule::source`: `SourceMap::{named, order, blanks, ties,
+  ordered, blank, tied, is_empty}`, `Tie`, `maps_at` and `mapped`, which give the
+  entity of a rule's maps and back, and `Mapped`, which asserts a rule with a map.
+
+Why: a person who asks what a space holds should read what was written. The names
+an author chose say what a rule is about, and nothing else stored says them.
+
+#### Compatibility and migration
+
+- Each rule submitted as notation takes one fact more. Its value is 30 to 110
+  bytes, and a space on disk grows by 0.8 to 1.0 KB for each rule, 11 to 18% of
+  what the rule takes. No save asks for a map. With 300 rules, a save from a
+  replica that holds nothing yet waits for as many waves of fetches as without the
+  maps, whether of one fact, one rule or a document of 30 names, over 24 sets of
+  names. A file of 8 views waits for one wave more, 5, as one of 10 did before.
+- Nothing stored is rewritten and no rule's identity moves. A release before 0.6
+  ignores the map, and the rule answers there as it did.
+- Embedders: nothing to run. A rule stored before has no map, and gets none when
+  its form is submitted again, since that writes nothing.
+
 ### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -1538,6 +1594,36 @@ Why: `(option ?x)` means one thing wherever it stands.
 - One such rule was accepted before: an effect that asserts and retracts the
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
+
+### A source map of a later release is read in silence
+
+[#2809](https://github.com/dialog-db/dialog-db/pull/2809), part of
+[#1512](https://github.com/dialog-db/dialog-db/issues/1512)
+
+A source map (`dialog.source/names`) says how a rule was written. This release
+writes one of names alone, for a rule whose layer is a variable. A later one will
+write maps that say other things, and on other definitions than rules.
+
+What this changes for you:
+
+- `SourceMap::decode` reads a map that has no names, or no `names` key, as a map
+  of no name. It was `SourceMapError::Undecodable`. `SourceMap::new` still makes
+  no such map.
+- `dialog.source/invalid` has no row for such a map, nor for one that decodes and
+  sits on a definition that is no rule of facts: a concept, or a rule about
+  syntax. It said `orphaned` of those. A map whose names do not decode is reported
+  wherever it sits, and so is one on a rule whose body is gone.
+- No commit writes such a map: a local one is refused as before.
+- The names in a map are encoded as a map from each stored name to the written one.
+  They were a list of `{stored, written}` maps, which took 25 bytes a name for 9.
+
+Why: a space shared with a newer release would have shown a report for each map
+that release wrote, though nothing was wrong.
+
+#### Compatibility and migration
+
+- Nothing is rewritten and there is nothing to run. No commit has stored a map yet,
+  so none is in the earlier encoding. A release before 0.6 ignores maps.
 
 ### Breaking: an invocation is addressed to its subject, or refused
 

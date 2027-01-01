@@ -49,7 +49,9 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::InduceDescriptor;
-use dialog_query::rule::source::{Name, SourceMap, SourceMapError, body_variables, names_attr};
+use dialog_query::rule::source::{
+    Mapped, Name, SourceMap, SourceMapError, body_variables, maps_at, names_attr,
+};
 use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_query::{
     ConceptConclusion, DeductiveRule, EvaluationError, InductiveRule, Parameters, Term,
@@ -60,6 +62,7 @@ use std::result::Result as StdResult;
 use std::slice;
 use std::sync::atomic::Ordering;
 
+use super::syntax_rule_tests::expands;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Failing, Interposing, Under, arrive, test_repo};
@@ -230,7 +233,7 @@ async fn stored<S: PeerSpace>(
     Ok(facts)
 }
 
-/// The maps `branch` stores on `rule`: its `dialog.source/names`
+/// The maps `branch` stores of `rule`: its `dialog.source/names`
 /// values, in the order a pick reads them.
 async fn maps<S: PeerSpace>(
     branch: &Branch,
@@ -240,7 +243,7 @@ async fn maps<S: PeerSpace>(
     let facts: Vec<Fact> = stored(branch, operator, "dialog.source/names")
         .await?
         .into_iter()
-        .filter(|fact| fact.of == *rule)
+        .filter(|fact| fact.of == maps_at(rule))
         .collect();
     Ok(map_values(facts))
 }
@@ -357,8 +360,7 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         ),
         "{committed:?}"
     );
-    // Laid over a query, the map is an ordinary fact of the overlay,
-    // beside the rule's body.
+    // Laid over a query, the map is an ordinary fact of the overlay.
     let laid = branch.query().with(&placed);
     let laid_maps: Vec<_> = laid
         .changes()
@@ -369,7 +371,7 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     assert_eq!(
         laid_maps,
         vec![(
-            placed.this(),
+            maps_at(&placed.this()),
             "dialog.source/names".to_string(),
             map.encode()
         )],
@@ -476,7 +478,7 @@ async fn it_keeps_one_rule_and_two_maps_for_two_spellings_on_a_filesystem_branch
 }
 
 /// Maps a peer wrote that this release does not read: one whose names
-/// are no list, and one naming a variable its rule does not hold, each
+/// are no map, and one naming a variable its rule does not hold, each
 /// arriving as a peer's data does. The replica opens again, the rule
 /// answers, every other read is as it was, and both maps are reported
 /// under `dialog.source/invalid`; a refusal of a placed rule a peer
@@ -507,7 +509,7 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     for is in [undecodable.clone(), unknown.encode()] {
         foreign.associate(
             "dialog.source/names".parse()?,
-            entity.clone(),
+            maps_at(&entity),
             is,
             dialog_corpus::Cardinality::Many,
         );
@@ -518,7 +520,7 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     let mut changes = facts_of(&placed);
     changes.associate(
         "dialog.source/names".parse()?,
-        placed.this(),
+        maps_at(&placed.this()),
         Value::UnsignedInt(7),
         dialog_corpus::Cardinality::Many,
     );
@@ -580,6 +582,96 @@ async fn it_passes_over_a_corrupt_map_and_reports_it_on_a_filesystem_branch() ->
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     corrupt_scenario(&session, &peer).await
+}
+
+/// Maps a later release may write, each arriving as a peer's: one that says
+/// other things and no names, on a rule, and one naming variables on a
+/// definition whose variables are not known here, a concept and a rule about
+/// syntax. None is reported, a refusal is still said by the map beside them
+/// that names its variable, the rules answer, and a rule retracted takes
+/// its map along. What is no map at all is reported on a concept too.
+async fn later_maps_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = tag("heading")?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    let tags = answers(&branch, operator, "doc/tag").await?;
+    let placed = placed("layer", "text")?;
+    // `{order: [1, 0]}`, in dag-cbor.
+    let later = Value::Bytes(b"\xa1\x65order\x82\x01\x00".to_vec());
+    let named = map_of(&[("~7", "title")])?;
+    let concept: Entity = "concept:later".parse()?;
+    let about_syntax = expands("app/later", "app/made")?;
+    let mut changes = facts_of(&placed);
+    for (of, is) in [
+        (rule.this(), &later),
+        (placed.this(), &later),
+        (concept.clone(), &later),
+        (concept.clone(), &named),
+        (about_syntax.entity().clone(), &named),
+    ] {
+        changes.associate(
+            names_attr(),
+            maps_at(&of),
+            is.clone(),
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+    about_syntax.assert(&mut changes);
+    arrive(&branch, operator, changes).await?;
+    branch.refresh(operator).await?;
+
+    let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
+    assert!(invalid.is_empty(), "{invalid:?}");
+    let errors = reported(&branch, operator, "dialog.rule/error").await?;
+    assert!(
+        matches!(&errors[..], [(of, why), ..] if *of == placed.this() && why.contains("?layer")),
+        "{errors:?}"
+    );
+    assert_eq!(answers(&branch, operator, "doc/tag").await?, tags);
+
+    arrive(
+        &branch,
+        operator,
+        mapped(&concept, &[Value::String("junk".into())]),
+    )
+    .await?;
+    branch
+        .transaction()
+        .retract(&rule)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert!(maps(&branch, operator, &rule.this()).await?.is_empty());
+    let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
+    assert!(
+        matches!(&invalid[..], [(of, why)] if *of == concept && why.starts_with("undecodable:")),
+        "{invalid:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_the_maps_of_a_later_release_in_silence_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    later_maps_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_the_maps_of_a_later_release_in_silence_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    later_maps_scenario(&session, &peer).await
 }
 
 /// A branch whose rules carry maps and the same branch whose rules carry
@@ -729,7 +821,7 @@ async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
             let mut written = Changes::new();
             written.associate(
                 "dialog.source/names".parse()?,
-                entity.clone(),
+                maps_at(&entity),
                 rule.source_map().expect("a map").encode(),
                 dialog_corpus::Cardinality::Many,
             );
@@ -819,12 +911,12 @@ async fn it_writes_no_map_for_a_rule_naming_no_layer_variable_on_a_filesystem_br
     unprinted_scenario(&session, &peer).await
 }
 
-/// A `dialog.source/names` fact a local commit asserts is refused, since
-/// no rule a commit installs carries one: a hand-made `RuleFact` of junk
-/// on any entity, a well-formed `RuleFact` map naming the rule's own
-/// `this` beside its body in the same commit (the reviewer's probe), and
-/// a batch recording a well-formed map on a rule the branch holds. Each
-/// is `CommitError::Fact(ReservedRelation)`, and nothing is written.
+/// A `dialog.source/names` fact lands with a commit where it describes a
+/// rule the same commit writes, and is refused otherwise: a hand-made
+/// `RuleFact` of junk on any entity, a map naming a variable the body beside
+/// it does not hold, and a batch recording a well-formed map on a rule the
+/// branch holds already. Each is `CommitError::Fact(ReservedRelation)`, and
+/// nothing is written.
 async fn hand_written_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -861,32 +953,27 @@ async fn hand_written_scenario<S: PeerSpace>(
     assert!(refused(&committed), "a RuleFact of junk: {committed:?}");
     assert_eq!(branch.revision(), before, "nothing is written");
 
-    // A well-formed map, naming a variable the body holds, written by
-    // hand beside the rule's body in the same commit.
-    let forged = SourceMap::new([Name {
-        stored: "this".into(),
-        written: "evil".into(),
-    }])?;
+    // Beside the rule's body, a map that names no variable of it.
+    let beside = |stored: &str| -> Result<RuleFact> {
+        let names = [Name {
+            stored: stored.into(),
+            written: "entry".into(),
+        }];
+        Ok(RuleFact {
+            the: names_attr(),
+            of: maps_at(&rule.this()),
+            is: SourceMap::new(names)?.encode(),
+        })
+    };
     let committed = branch
         .transaction()
         .assert(&rule)
-        .assert(RuleFact {
-            the: names_attr(),
-            of: rule.this(),
-            is: forged.encode(),
-        })
+        .assert(beside("~99")?)
         .commit()
         .publish()
         .perform(operator)
         .await;
-    assert!(
-        matches!(
-            &committed,
-            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(the)))
-                if the.starts_with("dialog.source/names")
-        ),
-        "a well-formed map beside its rule: {committed:?}"
-    );
+    assert!(refused(&committed), "a map of no variable: {committed:?}");
     assert_eq!(branch.revision(), before, "nothing is written");
     assert!(maps(&branch, operator, &rule.this()).await?.is_empty());
 
@@ -894,7 +981,7 @@ async fn hand_written_scenario<S: PeerSpace>(
     let mut recorded = Changes::new();
     recorded.record(
         names_attr(),
-        rule.this(),
+        maps_at(&rule.this()),
         map.encode(),
         dialog_corpus::Cardinality::Many,
     );
@@ -909,6 +996,37 @@ async fn hand_written_scenario<S: PeerSpace>(
     assert_eq!(branch.revision(), before, "nothing is written");
     assert!(
         stored(&branch, operator, "dialog.source/names")
+            .await?
+            .is_empty()
+    );
+
+    // One that names a variable the body holds is refused where an application
+    // writes the fact, and taken as the engine's own.
+    let committed = branch
+        .transaction()
+        .assert(&rule)
+        .assert(beside("0")?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(refused(&committed), "a map as a fact: {committed:?}");
+    assert_eq!(branch.revision(), before, "nothing is written");
+    let map = SourceMap::decode(&beside("0")?.is)?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .assert(Mapped {
+            rule: rule.this(),
+            map,
+        })
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(maps(&branch, operator, &rule.this()).await?.len(), 1);
+    assert!(
+        reported(&branch, operator, "dialog.source/invalid")
             .await?
             .is_empty()
     );
@@ -1033,10 +1151,18 @@ async fn orphaned_scenario<S: PeerSpace>(
     let rule = placed("layer", "text")?;
     let map = rule.source_map().expect("a map").encode();
     let alone: Entity = "rule:alone".parse()?;
+    let stray: Entity = "rule:stray".parse()?;
     let mut changes = facts_of(&rule);
     changes.associate(
         "dialog.source/names".parse()?,
-        alone.clone(),
+        maps_at(&alone),
+        map.clone(),
+        dialog_corpus::Cardinality::Many,
+    );
+    // Where no map of a rule is kept.
+    changes.associate(
+        names_attr(),
+        stray.clone(),
         map.clone(),
         dialog_corpus::Cardinality::Many,
     );
@@ -1065,7 +1191,7 @@ async fn orphaned_scenario<S: PeerSpace>(
         "an undecodable body is left: the map stays"
     );
     let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
-    for of in [&alone, &rule.this()] {
+    for of in [&alone, &stray, &rule.this()] {
         assert!(
             invalid
                 .iter()
@@ -1144,7 +1270,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
     for map in [&of_placed, &of_other] {
         changes.associate(
             names_attr(),
-            rule.this(),
+            maps_at(&rule.this()),
             map.encode(),
             dialog_corpus::Cardinality::Many,
         );
@@ -1251,7 +1377,7 @@ async fn layered_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         .assert(
             RuleFact {
                 the: names_attr(),
-                of: rule.this(),
+                of: maps_at(&rule.this()),
                 is: map.encode(),
             }
             .at(tab.clone()),
@@ -1273,7 +1399,7 @@ async fn layered_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     recorded.record_in(
         tab.clone(),
         names_attr(),
-        rule.this(),
+        maps_at(&rule.this()),
         map.encode(),
         dialog_corpus::Cardinality::Many,
     );
@@ -1326,7 +1452,7 @@ fn mapped(rule: &Entity, maps: &[Value]) -> Changes {
     for map in maps {
         changes.associate(
             names_attr(),
-            rule.clone(),
+            maps_at(rule),
             map.clone(),
             dialog_corpus::Cardinality::Many,
         );
@@ -1345,7 +1471,7 @@ const REPORTS: [&str; 3] = [
 fn unmapping(rule: &Entity, maps: &[Value]) -> Changes {
     let mut changes = Changes::new();
     for map in maps {
-        changes.dissociate(names_attr(), rule.clone(), map.clone());
+        changes.dissociate(names_attr(), maps_at(rule), map.clone());
     }
     changes
 }
@@ -1616,7 +1742,7 @@ async fn left_out_scenario<S: PeerSpace>(
         .transaction()
         .retract(RuleFact {
             the: names_attr(),
-            of: rule.this(),
+            of: maps_at(&rule.this()),
             is: map.clone(),
         })
         .commit()
@@ -1922,8 +2048,8 @@ async fn unread_names_scenario<S: PeerSpace>(
                 _ => None,
             })
             .collect();
-        // The nodes that fail may hold the names of the other rules too: no
-        // body lies among them that would have been read before.
+        // The nodes that fail may hold the names of every other rule too, as
+        // maps lie side by side.
         assert!(unread.contains(&maps[0].0), "{unread:?}");
         assert_eq!(
             unread.len(),
@@ -2182,8 +2308,8 @@ async fn unhelpful_scenario<S: PeerSpace>(
     );
     let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
     assert!(
-        matches!(invalid.as_slice(), [(of, why)] if *of == entity && why.starts_with("undecodable:")),
-        "the empty map is reported, and it alone: {invalid:?}"
+        invalid.is_empty(),
+        "one that says nothing is as good a map: {invalid:?}"
     );
     Ok(())
 }
@@ -2234,13 +2360,13 @@ async fn channel_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         recorded.record_in(
             mail.clone(),
             names_attr(),
-            placed.this(),
+            maps_at(&placed.this()),
             is.clone(),
             dialog_corpus::Cardinality::Many,
         );
         let by_hand = RuleFact {
             the: names_attr(),
-            of: placed.this(),
+            of: maps_at(&placed.this()),
             is,
         };
         stack

@@ -448,7 +448,7 @@ fn says_something(pattern: &Syntax, parts: &[Syntax]) -> Result<(), Error> {
 }
 
 /// The parts one written `item` is.
-fn part(item: &Syntax, worded: bool) -> Result<Vec<Syntax>, Error> {
+pub(crate) fn part(item: &Syntax, worded: bool) -> Result<Vec<Syntax>, Error> {
     let as_is = || Ok(vec![item.clone()]);
     if matches!(item, Syntax::Reference(name) if name == REST) {
         return Ok(vec![rest(Syntax::Blank)]);
@@ -752,7 +752,7 @@ impl Of {
 }
 
 /// The two sides of `(a = b)`.
-fn equality(part: &Syntax) -> Option<(&Syntax, &Syntax)> {
+pub(crate) fn equality(part: &Syntax) -> Option<(&Syntax, &Syntax)> {
     match part {
         Syntax::Application(left, operand) => match operand.items.as_slice() {
             [Syntax::Reference(name), right] if name == "=" => Some((left, right)),

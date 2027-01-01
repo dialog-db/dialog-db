@@ -14,6 +14,8 @@
 //!   [`Branch::migrate`](crate::Branch::migrate) makes of it, under the entity
 //!   it has now, and what the file says of it and of the concept it concludes
 //!   goes with it. One the migration would leave, or make no rule, stays out.
+//!   How its author wrote it, its source map, goes in beside it where it says so
+//!   of that body.
 //! - A declaration of an attribute, its revocation and the mark of a command go
 //!   in where they read as one, and so does what the author of a definition said
 //!   of it, such as its name: no reader trusts it for more.
@@ -39,12 +41,14 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
+use std::slice;
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::{
     CLAIM_VALUE, CorpusNode, META, META_NAME, is_attribute_storage, is_reserved, is_rule_storage,
+    is_source_storage,
 };
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Fact, Importer, Instruction, Update as _,
@@ -59,11 +63,13 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::attribute::declaration::{revocation, revoked_attr};
 use dialog_query::attribute::{Declaration, DeclarationError};
+use dialog_query::rule::source::{body_variables, mapped};
 use dialog_search_tree::nodes;
 use futures_util::{StreamExt as _, stream};
 
 use crate::placement::{declaration, layer_type_attr};
 use crate::rules::error::install;
+use crate::rules::source::read_against;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
 use dialog_query::rule::statement::{index_attrs, moved_from_attr, name_attr};
@@ -299,6 +305,11 @@ impl Sorted {
             self.said.push(fact);
         } else if is_rule_storage(the) {
             self.rules.entry(fact.of.clone()).or_default().push(fact);
+        } else if is_source_storage(the) {
+            match mapped(&fact.of) {
+                Some(rule) => self.rules.entry(rule).or_default().push(fact),
+                None => self.withhold(fact),
+            }
         } else if is_attribute_storage(the) {
             (self.attributes.entry(fact.of.clone()).or_default()).push(fact);
         } else if the.starts_with(META) {
@@ -323,6 +334,8 @@ impl Sorted {
     /// Install the rule stored under `rule` as `facts`, or say why not.
     fn install(&mut self, rule: Entity, facts: Vec<Fact>, cache: &RuleCache) {
         let source = source_attr();
+        let is_map = |fact: &Fact| is_source_storage(fact.the.as_str());
+        let (maps, facts): (Vec<_>, Vec<_>) = facts.into_iter().partition(is_map);
         let (mut bodies, said): (Vec<_>, Vec<_>) =
             facts.into_iter().partition(|fact| fact.the == source);
         // As a branch reads an entity holding several, the least that is a
@@ -336,7 +349,7 @@ impl Sorted {
         let mut refused: Vec<(Fact, CommitError)> = Vec::new();
         for body in bodies {
             match install(&rule, &body.is, cache) {
-                Ok(changes) if installed.is_none() => installed = Some(changes),
+                Ok(changes) if installed.is_none() => installed = Some((changes, body.is)),
                 Err(reason) if is_older(&reason) => match Self::reinstall(&rule, &body.is, cache) {
                     Ok(anew) => moved.push(anew),
                     Err(why) => unmoved.push(why),
@@ -367,8 +380,9 @@ impl Sorted {
                     reason: Box::new(reason),
                 });
             } else if !older {
-                // What a rule is found by, and no rule.
-                return said.into_iter().for_each(|fact| self.withhold(fact));
+                // What a rule is found by, or was written as, and no rule.
+                let said = said.into_iter().chain(maps);
+                return said.for_each(|fact| self.withhold(fact));
             }
             return self.meta.retain(|said| said.of != rule);
         }
@@ -378,7 +392,7 @@ impl Sorted {
         // What is said of the entity stays with the rule that keeps it, and
         // goes with those that leave it where none does.
         match &installed {
-            Some(installed) => {
+            Some((installed, _)) => {
                 for fact in said {
                     let mut written = installed.cell(None, &fact.the, &fact.of).iter();
                     let written = written.any(|written| *written.value() == fact.is);
@@ -415,8 +429,20 @@ impl Sorted {
             self.concepts.extend(anew.called);
             self.put(changes, found);
         }
-        if let Some(installed) = installed {
+        // How a rule was written is said of its own body: of one an earlier
+        // release wrote, none said it.
+        let mut variables = None;
+        if let Some((installed, body)) = installed {
             self.put(installed, found);
+            variables = Some(body_variables(&body).unwrap_or_default());
+        }
+        for map in maps {
+            match &variables {
+                Some(held) if read_against(&map.is, Some(slice::from_ref(held))).is_ok() => {
+                    self.take(map)
+                }
+                _ => self.withhold(map),
+            }
         }
     }
 

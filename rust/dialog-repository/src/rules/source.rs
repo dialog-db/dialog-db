@@ -3,8 +3,8 @@
 //!
 //! A rule's body is stored in its canonical spelling, which names its
 //! variables `~N` ([`dialog_query::rule::canonical`]), and the names its
-//! author wrote are kept on the rule's entity beside it, under
-//! `dialog.source/names` ([`dialog_query::rule::source`]). A refusal about
+//! author wrote are kept apart, under `dialog.source/names`
+//! ([`dialog_query::rule::source`]). A refusal about
 //! a stored body is made from the body, so it names a variable as the
 //! body does; where it names one, [`RuleError::written`](crate::RuleError)
 //! says it as the map says it was written.
@@ -33,11 +33,11 @@ use std::collections::BTreeSet;
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Entity, Fact, Selector, Value};
-use dialog_query::rule::source::{SourceMap, SourceMapError, names_attr};
+use dialog_query::rule::source::{SourceMap, SourceMapError, maps_at, names_attr};
 
-/// The selector of the maps `subject` holds.
+/// The selector of the maps of the rule `subject`.
 pub(crate) fn maps_of(subject: &Entity) -> Selector<Constrained> {
-    Selector::new().the(names_attr()).of(subject.clone())
+    Selector::new().the(names_attr()).of(maps_at(subject))
 }
 
 /// The selector of every map held.
@@ -83,11 +83,16 @@ fn read_map(value: &Value, variables: &BTreeSet<String>) -> Result<SourceMap, So
 /// so it reads if it reads against any. Where it reads against none, why
 /// it does not read against the first; where no body decodes there, it
 /// describes no rule here ([`SourceMapError::Orphaned`]), as one whose
-/// body a peer withdrew alone.
+/// body a peer withdrew alone. `None` where the entity is of another
+/// definition, whose variables are not known here: the map has only to
+/// decode.
 pub(crate) fn read_against(
     value: &Value,
-    bodies: &[BTreeSet<String>],
+    bodies: Option<&[BTreeSet<String>]>,
 ) -> Result<SourceMap, SourceMapError> {
+    let Some(bodies) = bodies else {
+        return SourceMap::decode(value);
+    };
     let Some(first) = bodies.first() else {
         return Err(SourceMapError::Orphaned);
     };
@@ -195,16 +200,24 @@ mod tests {
         for bodies in [[one.clone(), two.clone()], [two, one]] {
             for map in [&of_one, &of_two] {
                 assert_eq!(
-                    read_against(map, &bodies),
+                    read_against(map, Some(&bodies)),
                     SourceMap::decode(map),
                     "{bodies:?}"
                 );
             }
             assert!(matches!(
-                read_against(&of_neither, &bodies),
+                read_against(&of_neither, Some(&bodies)),
                 Err(SourceMapError::Unknown { name }) if name == "~7"
             ));
         }
-        assert_eq!(read_against(&of_one, &[]), Err(SourceMapError::Orphaned));
+        assert_eq!(
+            read_against(&of_one, Some(&[])),
+            Err(SourceMapError::Orphaned)
+        );
+        assert_eq!(read_against(&of_one, None), SourceMap::decode(&of_one));
+        assert!(matches!(
+            read_against(&Value::String("x".into()), None),
+            Err(SourceMapError::Undecodable { .. })
+        ));
     }
 }
