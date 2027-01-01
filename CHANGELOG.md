@@ -505,6 +505,24 @@ What this changes for you:
 
 Why: whether a block is there is a question about one remote.
 
+### A live query finds what a commit changed in a third of the time
+
+[#2812](https://github.com/dialog-db/dialog-db/pull/2812)
+
+After a commit every live query compares the tree before and after, over what
+it read. It no longer builds the parts of the tree that lie outside of that, and
+each write that waits in a node is looked at once and not once for every child.
+
+What this changes for you:
+
+- With 20,000 facts a comparison takes 0.2 ms where it took 0.6, and with 60,000
+  facts 0.3 where it took 1.5, for a query over a few attributes. One over 40
+  attributes takes about half of what it took.
+- The answers, the blocks fetched and the round trips are the same.
+
+Why: every open live query pays for this at every commit, also where the
+change does not concern it.
+
 ### Breaking: a revision record can gain fields, and this release still reads it
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
@@ -925,6 +943,26 @@ What this changes for you:
   under a version of its own. `Stamp::Amend` is as it was.
 
 Why: no everyday step should take more round trips than in 0.5.1.
+
+### A rule that puts a record together reads its conditions side by side
+
+[#2829](https://github.com/dialog-db/dialog-db/pull/2829).
+
+Where a rule's conditions are about one entity and each is met by many, Dialog
+reads them side by side and keeps the entities that meet all. It did so only
+where the rule did nothing but read. A rule that concludes a record, a list or
+a constant has a step more, and looked up each entity the first condition found
+in the second instead.
+
+What this changes for you:
+
+- Such a rule waits less on a replica that holds only part of a space. Two
+  conditions that some 1,000 entities each meet, and 2 both, took 9 waves of
+  requests and 162 blocks, and take 5 and 10.
+- The answers are the same. Nothing stored changes.
+
+Why: the value is made of what the conditions find, so none of them has to
+wait for it.
 
 ### A command written again in a text is one command
 
