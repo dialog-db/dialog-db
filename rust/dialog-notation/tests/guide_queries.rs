@@ -132,12 +132,12 @@ async fn it_fills_in_what_a_question_says_an_answer_is() -> Result<()> {
             vec!["[shop:bakery]", "[shop:market]"],
         ),
         (
-            "(select {:shop ?where :items (count ?item)}
-  (?item :grocery/shop ?shop)
-  (?shop :shop/name ?where))",
+            "(select {:shop ?shop :name ?where :items (count ?item)}
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop))",
             vec![
-                r#"{:shop "Bakery" :items 2}"#,
-                r#"{:shop "Market" :items 2}"#,
+                r#"{:shop shop:bakery :name "Bakery" :items 2}"#,
+                r#"{:shop shop:market :name "Market" :items 2}"#,
             ],
         ),
         (

@@ -191,10 +191,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
             let each = format!("(rule (deduce (?x :k/each* ?v)) {reads})");
             let instead = format!("(?x :k/on true) (?x :k/each* ?each) (?n = ({word} ?each))");
             for (rules, select) in [
-                (
-                    each.clone(),
-                    format!("(select [?x ?n] (?x :k/each* ({word} ?n)) (?x :k/on true))"),
-                ),
+                (each.clone(), format!("(select [?x ?n] {instead})")),
                 (
                     format!("{each} (rule (deduce (?x :k/held* ?n)) {instead})"),
                     "(select (?x :k/held* ?n))".into(),

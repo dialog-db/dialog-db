@@ -1275,6 +1275,7 @@ It is a rule asked once and not kept:
 
 ```clj
 (select {:query :shops :shop ?shop :items (count ?item)}
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ; {:query :shops :shop shop:bakery :items 2}
 ```
@@ -1294,7 +1295,11 @@ What this changes for you:
   `distinct`, `max`, `min` and `[... {?at ?row}]`. It gathers for each
   combination of the other variables in it, and equal answers are one. It
   needs no concept, and nothing is stored.
-- Where nothing matches there is no answer, for `(count ?x)` too.
+- It gathers as a rule does. Nothing to gather is `0`, `#{}` or `[]`, `max` and
+  `min` of nothing give no answer, and a condition of its own has to say what
+  is counted for, or the select is refused with the line to add.
+  `(?c = (count ?x))` as a condition is the same count, and another condition
+  can compare it.
 - A variable read by `(option ?x)` is written `(option ?x)` in the head, and
   its member is left out where it has no value.
 - `(select (_ :g/tag* "a"))` is taken, and each answer shows the entity it is

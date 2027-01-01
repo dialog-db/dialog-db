@@ -79,15 +79,17 @@ Equal answers are one answer. `(select [?shop] (_ :grocery/shop ?shop))` gives e
 And it may gather, as a rule does. `(count ?item)` is how many there are for each combination of the other blanks in the answer, here for each shop:
 
 ```clj
-(select {:shop ?where :items (count ?item)}
-  (?item :grocery/shop ?shop)
-  (?shop :shop/name ?where))
+(select {:shop ?shop :name ?where :items (count ?item)}
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop))
 ```
 
 ```clj
-{:shop "Bakery" :items 2}
-{:shop "Market" :items 2}
+{:shop shop:bakery :name "Bakery" :items 2}
+{:shop shop:market :name "Market" :items 2}
 ```
+
+The pattern `(?shop :shop/name ?where)` says which shops there are, whether or not they have items, so a shop with none would be there with `0`. Without such a pattern the question is refused, and the message shows one to add. [Definitions](./definitions.md#the-rule-and-the-view) has the whole rule, which is the same for a `deduce`.
 
 `(distinct ?x)` gathers the set, and `(max ?x)` and `(min ?x)` give the greatest and the least. With no other blank in it, `(select {:items (count ?item)} (?item :grocery/name _))` counts them all.
 

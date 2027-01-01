@@ -117,15 +117,11 @@ impl Replicas {
     /// the one it is written with first.
     async fn holds(&mut self, premises: &[&str], expected: &[&str]) -> Result<()> {
         for (at, order) in orders(premises).into_iter().enumerate() {
-            let mut body = order.join(" ");
+            let body = order.join(" ");
             let at = format!("{}o{at}", self.told.len());
             if order[0] == premises[0] {
                 let select = asking(&body);
                 assert_eq!(self.read(&select).await?, set(expected), "{select}");
-            }
-            // A rule names what a select elects in its first fact.
-            if body.contains("(max ?n)") {
-                body = body.replace("(max ?n)", "?each") + " (?n = (max ?each))";
             }
             let deduce = format!(
                 "(concept :out/r{at} :the xyz.out/r{at} :as any)
@@ -210,7 +206,10 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
         .holds(&["(?p :k/w 5)", "(?p :c/v* 3)"], &["x:1"])
         .await?;
     replicas
-        .holds(&["(?p :k/s* (max ?n))", "(?p :c/v* 5)"], &["x:1"])
+        .holds(
+            &["(?p :c/v* 5)", "(?p :k/s* ?each)", "(?n = (max ?each))"],
+            &["x:1"],
+        )
         .await
 }
 

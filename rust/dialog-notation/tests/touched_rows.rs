@@ -235,6 +235,13 @@ async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
             }
             let mut pinned = [read_by_each; 20];
             pinned[16] = again;
+            // One change of the twenty reads one row more, and with 200 items
+            // so does the poll that tries both ways.
+            match (text, items) {
+                (FEW_OF_MANY, 200) => (pinned[2], pinned[16]) = (32, 65),
+                (FEW_OF_MANY, _) => pinned[13] = 32,
+                _ => {}
+            }
             assert_eq!(read, pinned, "{items} items: {text}");
         }
     }
