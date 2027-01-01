@@ -51,11 +51,6 @@ pub const FOLDED: &str = dialog_query::notation::FOLDED;
 /// never one of its rows.
 const HEAD_FOLDED: &str = dialog_query::notation::HEAD_FOLDED;
 
-/// What stands for the domain of a select's head while it is named by what it
-/// gathers ([`named`]): of the family, as each such domain is
-/// ([`is_head_folded`]), since a rule is compiled by what it concludes.
-const HELD_OUT: &str = "dialog.n.h.held";
-
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
 pub(crate) fn is_folded(relation: &str) -> bool {
@@ -120,7 +115,10 @@ pub(crate) fn named(
     laid: &mut [Syntax],
     select: Option<&mut Syntax>,
 ) -> Result<Vec<Syntax>, Error> {
-    let held_out = |tree: &Syntax| redomained(tree.clone(), domain, HELD_OUT);
+    // One of the family, as each such domain is ([`is_head_folded`]), since a
+    // rule is compiled by what it concludes.
+    let held = format!("{HEAD_FOLDED}.held");
+    let held_out = |tree: &Syntax| redomained(tree.clone(), domain, &held);
     // A claim reads its relation by its short name as well.
     let claimed = |claim: &Syntax, named: &str| {
         let full = redomained(claim.clone(), domain, named);
@@ -149,9 +147,7 @@ pub(crate) fn named(
         }
     }
     bodies.sort();
-    let said = claims
-        .iter()
-        .map(|claim| claimed(claim, HELD_OUT).to_string());
+    let said = claims.iter().map(|claim| claimed(claim, &held).to_string());
     let framed = data::tuple(
         std::iter::once("select".to_string())
             .chain(said)
