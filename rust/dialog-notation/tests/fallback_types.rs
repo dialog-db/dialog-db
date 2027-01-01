@@ -9,6 +9,10 @@ use anyhow::{Result, anyhow};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -616,7 +620,7 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             .0
             .iter()
             .filter_map(|row| row.split_once(&format!("{head} ")))
-            .map(|(_, value)| value.trim_end_matches(')').to_string())
+            .map(|(_, value)| value.trim_end_matches([')', ']']).to_string())
             .collect();
         held.sort();
         held.dedup();
@@ -724,7 +728,7 @@ async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
                  (assert (t:3 :c/z 1))"
             ))
             .await?;
-        let held = notebook.submit(&format!("(select {head})")).await?.0;
+        let held = notebook.submit(&asking(head)).await?.0;
         assert_eq!(held.len(), 3, "{held:?}");
         assert!(held.iter().all(|row| !row.contains("text")), "{held:?}");
     }

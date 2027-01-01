@@ -499,7 +499,7 @@ async fn keeps_a_plain_read<E: Writer>(space: Space<'_, E>) -> Result<()> {
         space.submit("(select (?t :task/title ?n))").await?,
         [r#"(task:1 :task/title "milk")"#]
     );
-    let plain = "(select (?t :task/title _) (?t :task/name ?n))";
+    let plain = "(select {:t ?t} (?t :task/title _) (?t :task/name ?n))";
     let refused = space.refused(plain).await?;
     assert!(
         matches!(&refused[..], [Error::ReadUnmarked(_)]),

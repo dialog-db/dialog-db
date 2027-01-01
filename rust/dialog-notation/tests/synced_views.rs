@@ -49,6 +49,10 @@ use dialog_varsig::Did as Principal;
 use serde_json::json;
 use session::Notebook;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 
@@ -813,8 +817,8 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
         let typed = format!("(?l :list/free ({kind} ?v))");
         for read in ["(?l :list/read ?v)", "(?l :list/read* ?v)", &typed] {
             for (rule, asked) in [
-                (None, format!("(select {read})")),
-                (None, format!("(select {})", read.replace("?l", "l:1"))),
+                (None, asking(read)),
+                (None, asking(&read.replace("?l", "l:1"))),
                 (
                     Some(format!(
                         "(rule (deduce (?l :list/again {{:got ?v}})) {read})"
@@ -1947,7 +1951,7 @@ async fn it_draws_no_view_whose_rule_is_set_aside() -> Result<()> {
         is,
     };
     let page = "(select (i:1 :a/part {:html ?html}))";
-    let whole = "(select (i:1 :a/part ?v) (i:1 :item/title _))";
+    let whole = "(select {:v ?v} (i:1 :a/part ?v) (i:1 :item/title _))";
     let before = naming(&branch, &env).await?.ask(page).await?;
     assert!(before.1 && before.0.len() == 1, "{before:?}");
     let mut open = Page::open(&naming(&branch, &env).await?, page).await?;
@@ -2010,8 +2014,8 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
             format!("(select (i:1 {item} {{:html ?html}}))"),
         ];
         let whole = [
-            format!("(select (l:1 {list} ?v) (l:1 :list/name _))"),
-            format!("(select (i:1 {item} ?v) (i:1 :item/title _))"),
+            format!("(select [?v] (l:1 {list} ?v) (l:1 :list/name _))"),
+            format!("(select [?v] (i:1 {item} ?v) (i:1 :item/title _))"),
         ];
         let reader = naming(&branch, &env).await?;
         let mut before = Vec::new();
@@ -2094,7 +2098,7 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             }
             let reader = naming(&branch, &env).await?;
             let read = reader
-                .ask("(select (l:1 :z/whole ?v) (l:1 :list/name _))")
+                .ask("(select {:v ?v} (l:1 :z/whole ?v) (l:1 :list/name _))")
                 .await?
                 .0;
             let (rows, drawn, said) = reader.ask("(select (l:1 :z/whole {:html ?html}))").await?;
@@ -2356,7 +2360,7 @@ async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Res
         author.write(FACTS).await?;
         let both = views(item, list);
         author.write(&both).await?;
-        let whole = format!("(select (l:1 {list} ?v) (l:1 :list/name _))");
+        let whole = format!("(select [?v] (l:1 {list} ?v) (l:1 :list/name _))");
         let page = format!("(select (l:1 {list} {{:html ?html}}))");
         let reader = naming(&branch, &env).await?;
         let read = reader.ask(&whole).await?.0;

@@ -11,6 +11,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::{Notebook, renderers};
@@ -57,7 +61,7 @@ const TIED: [(&str, &str, &str, &[&str]); 4] = [
 /// Where the premises stand, `%`, and what reads the answer there, `#` the
 /// number of the case.
 const PLACES: [(&str, &str, &str); 5] = [
-    ("select", "", "(select (?c :c/l ?l) %)"),
+    ("select", "", "(select {:c ?c :l ?l} (?c :c/l ?l) %)"),
     (
         "deduce",
         "(concept :out/d# :the fm.out/d# :as text) (rule (deduce (?c :out/d# ?l)) (?c :c/l ?l) %)",
@@ -257,10 +261,7 @@ async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
             .await?;
         let live = Live::new(notebook.branch.clone());
         let env = notebook.operator.clone();
-        for select in [
-            format!("(select {premises})"),
-            "(select (?c :out/d ?l))".into(),
-        ] {
+        for select in [asking(&premises), "(select (?c :out/d ?l))".into()] {
             let mut standing = live.standing(notebook.select(&select)?)?;
             let mut rows = Vec::new();
             let first = standing.poll(&env).await?;
@@ -309,7 +310,7 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
                 for order in orders(&premises) {
                     let premises = order.join(" ");
                     for form in [
-                        "(select (?c :c/l ?l) %)",
+                        "(select {:c ?c :l ?l} (?c :c/l ?l) %)",
                         "(rule (deduce (?c :c/l \"x\")) %)",
                     ] {
                         let checked = check(&analyzer, &form.replace('%', &premises));
@@ -439,7 +440,8 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                             "(concept :out/r{at} :the fm.out/r{at} :as text)
                              (rule (deduce (?c :out/r{at} ?l)) (?c :c/l ?l) {body})"
                         );
-                        let mut asked = vec![(format!("(select (?c :c/l ?l) {body})"), None)];
+                        let mut asked =
+                            vec![(format!("(select [?c ?l] (?c :c/l ?l) {body})"), None)];
                         asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));
                         // An optional read first is no select yet (#1124).
                         // A greatest read first is that of the select's rows, and one
@@ -449,7 +451,7 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                             && !order[0].contains("(max")
                             && !order[0].contains("?each");
                         if first {
-                            asked.push((format!("(select {body})"), None));
+                            asked.push((asking(&body), None));
                         }
                         for (select, rule) in asked {
                             let found = async {

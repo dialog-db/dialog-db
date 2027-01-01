@@ -327,27 +327,27 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?i :grocery/count ?c) (?i :grocery/count ?c)
+            "(select {:i ?i :c ?c} (?i :grocery/count ?c) (?i :grocery/count ?c)
                ({:of ?c :with 1} math-sum ?more) (?more < 10))"
         )
         .await?,
-        ["(item:1 :grocery/count 2)"]
+        ["{:i item:1 :c 2}"]
     );
     assert_eq!(
         rows(
             &mut notebook,
-            r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (unless (?n = "milk")))"#
+            r#"(select {:i ?i :n ?n} (?i :grocery/name ?n) (?i :grocery/name ?n) (unless (?n = "milk")))"#
         )
         .await?,
-        [r#"(item:2 :grocery/name "eggs")"#]
+        [r#"{:i item:2 :n "eggs"}"#]
     );
     assert_eq!(
         rows(
             &mut notebook,
-            r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n = "milk"))"#
+            r#"(select {:i ?i :n ?n} (?i :grocery/name ?n) (?i :grocery/name ?n) (?n = "milk"))"#
         )
         .await?,
-        [r#"(item:1 :grocery/name "milk")"#]
+        [r#"{:i item:1 :n "milk"}"#]
     );
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
@@ -365,14 +365,10 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
     Ok(())
 }
 
-/// A select's first fact is read as well as reported, beside the facts
-/// after it: two reads of one subject answer the rows both hold, and
-/// writing the report again as a premise answers the same. Before, the
-/// report was no premise, so `(select (?i :grocery/name ?n) (?i
-/// :grocery/count ?c))` was refused at check, "the report holds ?n,
-/// which no premise binds".
+/// Each fact among a select's conditions is read: two reads of one subject
+/// answer the rows both hold, and one written twice answers the same.
 #[dialog_common::test]
-async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<()> {
+async fn it_reads_every_fact_among_a_selects_conditions() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
@@ -380,11 +376,11 @@ async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<(
                (assert (item:2 :grocery/name "eggs"))"#,
         )
         .await?;
-    let expected = [r#"(item:1 :grocery/name "milk")"#];
+    let expected = [r#"{:i item:1 :n "milk"}"#];
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?i :grocery/name ?n) (?i :grocery/count ?c))"
+            "(select {:i ?i :n ?n} (?i :grocery/name ?n) (?i :grocery/count ?c))"
         )
         .await?,
         expected
@@ -392,7 +388,7 @@ async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<(
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?i :grocery/count ?c))"
+            "(select {:i ?i :n ?n} (?i :grocery/name ?n) (?i :grocery/name ?n) (?i :grocery/count ?c))"
         )
         .await?,
         expected
@@ -404,8 +400,9 @@ async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<(
 /// for its reason.
 #[dialog_common::test]
 fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
-    let refused =
-        refusals("(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n text/reverse ?r))")?;
+    let refused = refusals(
+        "(select {:i ?i :n ?n} (?i :grocery/name ?n) (?i :grocery/name ?n) (?n text/reverse ?r))",
+    )?;
     assert!(
         matches!(refused.as_slice(), [Error::UnknownFormula(_, name, _)] if name == "text/reverse"),
         "{refused:?}"
@@ -428,8 +425,9 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("say what is counted, `(?l :list/item* ?t) (?n = (count ?t))`")),
         "{refused:?}"
     );
-    let refused =
-        refusals("(select (?i :grocery/count ?c) (?i :grocery/count ?c) (?c boolean-and ?d))")?;
+    let refused = refusals(
+        "(select {:i ?i :c ?c} (?i :grocery/count ?c) (?i :grocery/count ?c) (?c boolean-and ?d))",
+    )?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("give them as a record")),
         "{refused:?}"

@@ -586,9 +586,9 @@ async fn it_looks_an_entry_up_by_a_keyword() -> Result<()> {
     book.submit(ENTRIES).await?;
     book.submit("(assert (t:1 :k/entry* {:q \"d\"}))").await?;
     for premises in ["(?k = :q)", "(:q = ?k)", "(?k = ?j) (?j = :q)"] {
-        let select = format!("(select (t:1 :k/entry* {{?k ?v}}) {premises})");
+        let select = format!("(select [?k ?v] (t:1 :k/entry* {{?k ?v}}) {premises})");
         let (rows, _) = book.submit(&select).await.context(select.clone())?;
-        assert_eq!(rows, ["(t:1 :k/entry* {\"q\" \"d\"})"], "{select}");
+        assert_eq!(rows, ["[:q \"d\"]"], "{select}");
     }
     Ok(())
 }

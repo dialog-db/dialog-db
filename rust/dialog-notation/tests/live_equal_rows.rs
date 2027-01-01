@@ -58,10 +58,10 @@ const VIEWS: [&str; 8] = [
 
 /// Selects of the same read: its rows, and folds of them.
 const SELECTS: [&str; 5] = [
-    "(select (?p :z/on ?m) (?p :z/log {?k ?m}))",
+    "(select {:p ?p :m ?m} (?p :z/on ?m) (?p :z/log {?k ?m}))",
     "(select (?p :z/entries ?n))",
     "(select (?p :z/top {:n ?n}))",
-    "(select (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
+    "(select {:p ?p :n ?n} (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
     // Two numbers read as one integer are two equal rows (#1388).
     "(select (?p :z/measure* (integer ?n)))",
 ];

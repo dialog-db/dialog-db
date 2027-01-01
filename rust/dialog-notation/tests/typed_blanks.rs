@@ -7,6 +7,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -61,7 +65,7 @@ async fn rows(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
 fn entities(rows: &[String]) -> Vec<&str> {
     let mut found: Vec<&str> = rows
         .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_matches(['(', '[', ']']).split(' ').next())
         .collect();
     found.sort_unstable();
     found.dedup();
@@ -87,12 +91,21 @@ async fn it_answers_a_typed_blank_wherever_it_is_written() -> Result<()> {
     for (fact, expected) in TYPED {
         let variable = named(fact);
         for after in ["", " (?x :m/b* ?v)"] {
-            let blank = rows(&mut notebook, &format!("(select {fact}{after})")).await?;
+            // Beside another premise a select says what to show.
+            let asking = |fact: &str| match after {
+                "" => format!("(select {fact})"),
+                _ => format!("(select [?x] {fact}{after})"),
+            };
+            let blank = rows(&mut notebook, &asking(fact)).await?;
             assert_eq!(entities(&blank), expected, "{fact}{after}");
-            let written = rows(&mut notebook, &format!("(select {variable}{after})")).await?;
+            let written = rows(&mut notebook, &asking(&variable)).await?;
             assert_eq!(blank, written, "{fact}{after} beside {variable}{after}");
         }
-        let second = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {fact})")).await?;
+        let second = rows(
+            &mut notebook,
+            &format!("(select [?x ?v] (?x :m/b* ?v) {fact})"),
+        )
+        .await?;
         assert_eq!(entities(&second), expected, "{fact} second");
     }
     Ok(())
@@ -114,8 +127,16 @@ async fn it_reads_a_listing_in_any_relation_of_a_fact() -> Result<()> {
                 format!("(?x :m/b* ?v :m/s (option (#[:a] {held})))"),
             ),
         ] {
-            let first = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {fact})")).await?;
-            let second = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {swapped})")).await?;
+            let first = rows(
+                &mut notebook,
+                &format!("(select [?x ?v] (?x :m/b* ?v) {fact})"),
+            )
+            .await?;
+            let second = rows(
+                &mut notebook,
+                &format!("(select [?x ?v] (?x :m/b* ?v) {swapped})"),
+            )
+            .await?;
             assert!(!first.is_empty(), "{fact}");
             assert_eq!(first, second, "{fact} beside {swapped}");
         }
@@ -134,7 +155,7 @@ async fn it_leaves_out_what_a_typed_blank_matches() -> Result<()> {
         if fact.contains("{?k") || fact.contains("{_") || fact.matches(" :m/").count() > 1 {
             continue;
         }
-        let text = format!("(select (?x :m/b* ?v) (unless {fact}))");
+        let text = format!("(select [?x ?v] (?x :m/b* ?v) (unless {fact}))");
         let left: Vec<&str> = ["t:1", "t:2"]
             .into_iter()
             .filter(|entity| !expected.contains(entity))
@@ -152,7 +173,7 @@ async fn it_reads_a_blank_that_may_be_missing_as_a_variable_there() -> Result<()
     let mut notebook = notebook().await?;
     for word in ["(option _)", "(option (text _))"] {
         for (before, after) in [("", ""), ("", " (?x :m/b* ?v)"), (":m/a* ?a ", "")] {
-            let ask = |value: &str| format!("(select (?x {before}:m/one {value}){after})");
+            let ask = |value: &str| format!("(select [?x] (?x {before}:m/one {value}){after})");
             let blank = notebook.submitted(&ask(word)).await;
             let variable = notebook.submitted(&ask(&word.replace('_', "?w"))).await;
             match (blank, variable) {
@@ -201,8 +222,8 @@ async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
     ] {
         for text in [
             format!("(select (?x {relation} {value}))"),
-            format!("(select (?x {relation} {value}) (?x :m/b* ?v))"),
-            format!("(select (?x :m/b* ?v) (?x {relation} {value}))"),
+            format!("(select [?x] (?x {relation} {value}) (?x :m/b* ?v))"),
+            format!("(select [?x ?v] (?x :m/b* ?v) (?x {relation} {value}))"),
             format!("(select (?x {relation} {value} :m/b* ?v))"),
             format!("(select (?x :m/b* ?v {relation} {value}))"),
         ] {
@@ -228,8 +249,8 @@ async fn it_refuses_a_blank_member_that_may_be_missing_in_every_place() -> Resul
     for value in ["{:u (option _)}", "{:u (option (text _))}"] {
         for text in [
             format!("(select (?x :m/u {value}))"),
-            format!("(select (?x :m/u {value}) (?x :m/b* ?v))"),
-            format!("(select (?x :m/b* ?v) (?x :m/u {value}))"),
+            format!("(select [?x] (?x :m/u {value}) (?x :m/b* ?v))"),
+            format!("(select [?x ?v] (?x :m/b* ?v) (?x :m/u {value}))"),
             format!("(select (?x :m/u {value} :m/b* _))"),
             format!("(select (?x :m/b* _ :m/u {value}))"),
         ] {
@@ -273,9 +294,9 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                 format!("(?x {read} :m/s (#[:a] _))"),
             ] {
                 for select in [
-                    format!("(select {fact})"),
-                    format!("(select {fact} (?x :m/b* ?n))"),
-                    format!("(select (?x :m/b* ?n) {fact})"),
+                    asking(&fact),
+                    asking(&format!("{fact} (?x :m/b* ?n)")),
+                    format!("(select [?x ?n] (?x :m/b* ?n) {fact})"),
                 ] {
                     let answered = rows(&mut stored, &select).await?;
                     assert_eq!(entities(&answered), ["t:1"], "{select}");
@@ -306,7 +327,7 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
             if read.contains("{_") {
                 continue;
             }
-            let select = format!("(select (?x :m/b* ?n) (unless (?x {read})))");
+            let select = format!("(select [?x ?n] (?x :m/b* ?n) (unless (?x {read})))");
             let answered = rows(&mut stored, &select).await?;
             assert_eq!(entities(&answered), ["t:2"], "{select}");
         }

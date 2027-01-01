@@ -27,6 +27,10 @@ use std::collections::BTreeSet;
 mod replicas;
 use replicas::{Env, Origin};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -3415,7 +3419,7 @@ async fn tags_expand_in_facts_rules_and_questions() -> Result<()> {
         ("(?item :grocery/other [3 7])", "item:list"),
         ("(?item :grocery/other {:x 7})", "item:map"),
     ] {
-        let ask = format!("(select {question})");
+        let ask = asking(question);
         let (_, applied) = run(&mut user, &origin.branch, &ask, &origin.writer).await?;
         let rows = applied
             .answers

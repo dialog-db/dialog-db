@@ -11,6 +11,10 @@ use dialog_notation::live::{Live, Standing};
 use dialog_repository::Download;
 use std::iter;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -80,7 +84,7 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                     notebook.submit(&line).await?;
                 }
                 for (form, select) in [
-                    ("select", format!("(select {read})")),
+                    ("select", asking(&read)),
                     ("rule", "(select (?t :out/rule* ?v))".to_string()),
                     ("concept", "(select (?t :k/v {:g ?g}))".to_string()),
                     ("effect", "(select (?t :out/effect* ?v))".to_string()),
@@ -176,7 +180,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                                             (unless (?t :out/induce{at}* true))}}
                                    :assert #{{(?t :out/induce{at}* true)}}}})"
                     );
-                    selects.push(format!("(select {read})"));
+                    selects.push(asking(&read));
                     selects.push(format!("(select (?t :k/v{at} {{:t ?u}}))"));
                 }
                 let (mut here, mut there) = Notebook::open_two().await?;
@@ -300,7 +304,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                             "(rule (deduce (?t :out/unless{at}* true)) (?t :c/go ?g) (unless {read}))"
                         );
                     }
-                    selects.push(format!("(select {read})"));
+                    selects.push(asking(read));
                     selects.push(format!("(select (?t :k/v{at} {{:t ?u}}))"));
                 }
                 let mut notebook = Notebook::open().await?;
@@ -368,7 +372,7 @@ async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<
         ("(?t :k/x 1)", false),
         ("(?t :k/x \"x\")", true),
     ] {
-        let rows = notebook.submit(&format!("(select {read})")).await?.0;
+        let rows = notebook.submit(&asking(read)).await?.0;
         assert_eq!(!rows.is_empty(), holds, "{read}: {rows:?}");
     }
     Ok(())
@@ -414,7 +418,7 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
     ];
     let mut kept = Vec::new();
     for (read, holds) in &reads {
-        let select = format!("(select {read})");
+        let select = asking(read);
         let query = notebook.select(&select)?;
         let standing = Live::new(notebook.branch.clone()).standing(&query)?;
         kept.push((select, standing, *holds, Vec::new()));

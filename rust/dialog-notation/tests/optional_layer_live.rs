@@ -283,17 +283,21 @@ async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<(
         for value in ["?y", "_"] {
             let optional = format!("(?t {relation} (option {value}) :in _)");
             let plain = "(?t :n/w* ?x)";
-            // A row is shown as the first premise it answers.
+            // What is there is in the answer, and what is not is left out.
+            let (head, seven, eight) = match value {
+                "_" => ("[?t]", "[n:1]", "[n:2]"),
+                _ => ("[?t (option ?y)]", "[n:1 7]", "[n:2 8]"),
+            };
             for (select, found, missing) in [
                 (
-                    format!("(select {optional} {plain})"),
-                    format!("(n:1 {relation} 7)"),
-                    ["(n:2)".to_string(), format!("(n:2 {relation} 8)")],
+                    format!("(select {head} {optional} {plain})"),
+                    seven.to_string(),
+                    ["[n:2]".to_string(), eight.to_string()],
                 ),
                 (
-                    format!("(select {plain} {optional})"),
-                    "(n:1 :n/w* 1)".to_string(),
-                    ["(n:2 :n/w* 1)".to_string(), "(n:2 :n/w* 1)".to_string()],
+                    format!("(select [?t ?x] {plain} {optional})"),
+                    "[n:1 1]".to_string(),
+                    ["[n:2 1]".to_string(), "[n:2 1]".to_string()],
                 ),
             ] {
                 let mut replica = Replica::open(PROGRAM).await?;

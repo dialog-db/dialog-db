@@ -340,7 +340,10 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
         for (read, rows) in [
             ("(select (i:1 :o/shown ?b))", plain),
             ("(select (i:1 :o/shown ?b :in session:a))", 0),
-            ("(select (w:1 :w/at ?at) (i:1 :o/shown ?b :in ?at))", 0),
+            (
+                "(select {:at ?at} (w:1 :w/at ?at) (i:1 :o/shown ?b :in ?at))",
+                0,
+            ),
         ] {
             let checked = check(&space.analyzer, read);
             assert_eq!(checked.refusals().next(), None, "{read}");
@@ -534,12 +537,12 @@ async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result
     ];
     let mut cases: Vec<Case<'_>> = Vec::new();
     for select in [
-        "(select (?y :g/p ?x) (?x :d/a 4))",
-        "(select (?y :g/p ?x) (?x :d/a ?v))",
-        "(select (?y :g/p ?x) (?x :d/a ?v) (?v <= 4))",
-        "(select (?y :g/p ?x) (unless (?x :d/a 4)))",
-        "(select (?y :g/p ?x) (?x :d/a 4 :in memory:a))",
-        "(select (?y :g/p ?x) (?x :d/a ?v :in ?at))",
+        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a 4))",
+        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a ?v))",
+        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a ?v) (?v <= 4))",
+        "(select {:y ?y :x ?x} (?y :g/p ?x) (unless (?x :d/a 4)))",
+        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a 4 :in memory:a))",
+        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a ?v :in ?at))",
     ] {
         cases.push((rules, select, facts, writes));
     }
@@ -549,7 +552,7 @@ async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result
     // The same with and without a claim of the cell in another layer.
     let rules = "(rule (deduce (?x :d/a ?lo)) (e:0 :g/a ?lo) (?x :g/p _))
         (rule (deduce (?x :d/a ?v)) (?x :g/p ?y) (?y :g/a ?v))";
-    let select = "(select (?y :g/a ?lo) (?y :g/p _) (?x :d/a ?v) (?lo <= ?v))";
+    let select = "(select {:y ?y :lo ?lo} (?y :g/a ?lo) (?y :g/p _) (?x :d/a ?v) (?lo <= ?v))";
     let facts = "(assert (e:0 :g/a 5 :g/p e:3))";
     let beside = format!("{facts} (assert (e:3 :g/a 3 :in memory:b))");
     let writes: &[&str] = &["(assert (e:3 :g/a 2))"];
@@ -569,7 +572,7 @@ async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
         (rule (deduce (?x :d/b* ?v)) (?x :d/a ?v) (unless (?x :g/p e:1)))";
     keeps(&[(
         rules,
-        "(select (?x :d/b* ?v) (?x :g/a ?w))",
+        "(select {:x ?x :v ?v} (?x :d/b* ?v) (?x :g/a ?w))",
         "(assert (e:0 :g/a 5 :g/p e:1)) (assert (e:0 :g/a 1 :in memory:a))
          (assert (e:0 :g/p e:3 :in :session))",
         &["(assert (e:0 :g/p e:4))", "(assert (e:0 :g/p e:1))"],

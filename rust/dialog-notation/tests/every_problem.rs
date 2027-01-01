@@ -103,7 +103,7 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
         "(unless (?c :no/d ?x))",
     ];
     let parts = [":no/a", ":no/b", ":no/c", ":no/d"];
-    assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused("(select {:c ?c :n ?n} (?c :c/n ?n) %)", &premises, &parts)?;
     assert_refused("(rule (deduce (?c :out/t ?t)) %)", &premises, &parts)?;
     assert_refused("(rule (deduce (?c :it/text {:t ?t})) %)", &premises, &parts)?;
     assert_refused(
@@ -118,7 +118,7 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
 #[dialog_common::test]
 fn it_says_problems_of_several_kinds() -> Result<()> {
     assert_refused(
-        "(select (?c :c/n ?h) %)",
+        "(select {:c ?c :h ?h} (?c :c/n ?h) %)",
         &[
             "(?h != ?n)",
             "(?h :c/tag x:1)",
@@ -213,7 +213,7 @@ fn it_says_the_part_as_written_of_a_form_read_as_another() -> Result<()> {
 #[dialog_common::test]
 fn it_says_the_part_as_written_of_a_select_with_an_equality() -> Result<()> {
     assert_refused(
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         &[
             "(?m = ?n)",
             "(?c :c/m ?m)",
@@ -223,7 +223,7 @@ fn it_says_the_part_as_written_of_a_select_with_an_equality() -> Result<()> {
         &[":no/a", ":no/b"],
     )?;
     assert_refused(
-        "(select (?c :c/n ?n :c/any {:a ?a}) %)",
+        "(select {:c ?c :n ?n :a ?a} (?c :c/n ?n :c/any {:a ?a}) %)",
         &["(?k = \"a\")", "(?c :c/t ?k)", "(?c :no/a ?x)"],
         &[":no/a"],
     )
@@ -235,7 +235,7 @@ fn it_says_the_part_as_written_of_a_select_with_an_equality() -> Result<()> {
 fn it_says_every_contradiction() -> Result<()> {
     let premises = ["(?a = 1)", "(?a = 2)", "(?b = 3)", "(?b = 4)"];
     for form in [
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
         "(rule (deduce (?c :xyz-it/is {:n ?n})) (?c :c/n ?n) %)",
     ] {
@@ -261,9 +261,9 @@ fn it_says_every_contradiction() -> Result<()> {
 #[dialog_common::test]
 fn it_says_a_value_bound_twice_alike() -> Result<()> {
     assert_refused(
-        "(select (?c :c/t ?t) %)",
+        "(select {:c ?c :t ?t} (?c :c/t ?t) %)",
         &["(?h = [:h1 ?t])", "(?h = [:h2 ?t])", "(?c :c/n ?n)"],
-        &["(select (?c :c/t ?t) %)"],
+        &["(select {:c ?c :t ?t} (?c :c/t ?t) %)"],
     )
 }
 
@@ -273,7 +273,7 @@ fn it_says_a_value_bound_twice_alike() -> Result<()> {
 fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
     for (p, q) in [("?p", "?q"), ("?q", "?p")] {
         for form in [
-            "(select (?c :c/tag ?g) %)",
+            "(select {:c ?c :g ?g} (?c :c/tag ?g) %)",
             "(rule (deduce (?c :c/tag ?g)) (?c :c/tag ?g) %)",
         ] {
             let reads = [
@@ -302,7 +302,7 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
         let first = format!("({{:of ?n :with ?f}} math-sum {p})");
         let second = format!("({{:of ?f :times ?n}} math-product {q})");
         assert_refused(
-            "(select (?c :c/tag ?g) %)",
+            "(select {:c ?c :g ?g} (?c :c/tag ?g) %)",
             &["(?c :c/n ?n)", "(?c :c/f ?f)", &first, &second],
             &[&first, &second],
         )?;
@@ -315,7 +315,7 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
 #[dialog_common::test]
 fn it_says_every_type_and_spelling_not_built() -> Result<()> {
     for form in [
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
     ] {
         assert_refused(
@@ -327,7 +327,7 @@ fn it_says_every_type_and_spelling_not_built() -> Result<()> {
     let premises = ["(?c :c/any ?x :in (max ?l))", "(?c :c/m ?y :in (min ?l))"];
     let mut first = None;
     for order in orders(&premises) {
-        let document = format!("(select (?c :c/n ?n) {})", order.join(" "));
+        let document = format!("(select [?c ?n] (?c :c/n ?n) {})", order.join(" "));
         let said: BTreeSet<String> = refused(&document)?
             .iter()
             .map(|(error, _)| error.to_string())
@@ -343,7 +343,7 @@ fn it_says_every_type_and_spelling_not_built() -> Result<()> {
 #[dialog_common::test]
 fn it_says_what_stands_beside_a_contradiction() -> Result<()> {
     for form in [
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
         "(rule (deduce (?c :xyz-it/is {:n ?n})) (?c :c/n ?n) %)",
     ] {
@@ -368,7 +368,7 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
     ];
     let mut first = None;
     for order in orders(&premises) {
-        let document = format!("(select (?c :c/tag ?g) {})", order.join(" "));
+        let document = format!("(select [?c ?g] (?c :c/tag ?g) {})", order.join(" "));
         let said: Vec<(String, String)> = refused(&document)?
             .into_iter()
             .map(|(error, part)| (error.to_string(), part))
@@ -391,7 +391,7 @@ fn it_says_every_value_that_may_be_missing() -> Result<()> {
         "(?c :c/pal (option ?p))",
     ];
     let parts = ["(?c :c/nick ?k)", "(?c :c/alias ?a)", ":no/a"];
-    assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused("(select {:c ?c :n ?n} (?c :c/n ?n) %)", &premises, &parts)?;
     assert_refused(
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
         &premises,
@@ -410,7 +410,7 @@ fn it_says_every_value_that_may_be_missing() -> Result<()> {
 fn it_says_every_member_that_may_be_missing() -> Result<()> {
     let card = "(?c :c/card {:name ?m :nick ?k :age ?a})";
     for form in [
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
     ] {
         assert_refused(form, &[card, "(?c :no/a ?x)"], &[card, ":no/a"])?;
@@ -461,7 +461,7 @@ fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
 fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
     let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
     for form in [
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
     ] {
         for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
@@ -479,7 +479,7 @@ fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
 #[dialog_common::test]
 fn it_says_a_fact_that_does_not_read_beside_the_others() -> Result<()> {
     assert_refused(
-        "(select (?c :c/n ?n) %)",
+        "(select {:c ?c :n ?n} (?c :c/n ?n) %)",
         &[
             "(?c :c/t ?t :c/m)",
             "(?c :c/t ?u :c/n)",

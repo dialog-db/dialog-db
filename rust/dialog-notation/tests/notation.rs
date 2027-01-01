@@ -188,11 +188,11 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
 
     let named = report(
         &mut notebook,
-        r#"(select (?t :todo/text ?x) ({:list list:home :text "Buy milk"} entity-from ?t))"#,
+        r#"(select [?t ?x] (?t :todo/text ?x) ({:list list:home :text "Buy milk"} entity-from ?t))"#,
     )
     .await?;
     let entity = |row: &str| {
-        row.trim_start_matches('(')
+        row.trim_start_matches(['(', '['])
             .split_whitespace()
             .next()
             .map(str::to_string)
@@ -481,12 +481,12 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?p :pair/left ?l)
+            "(select {:p ?p :l ?l} (?p :pair/left ?l)
                (?p :pair/right ?r)
                (unless (?l = ?r)))"
         )
         .await?,
-        vec![r#"(pair:2 :pair/left "a")"#]
+        vec![r#"{:p pair:2 :l "a"}"#]
     );
     Ok(())
 }
@@ -601,7 +601,7 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         .await?;
     let tagged = report(&mut notebook, "(select (?t :todo/tag ?g))").await?;
     let entity = |row: &str| {
-        row.trim_start_matches('(')
+        row.trim_start_matches(['(', '['])
             .split_whitespace()
             .next()
             .map(str::to_string)
@@ -2245,24 +2245,24 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?p :person/name* ?n)
+            "(select {:p ?p :n ?n} (?p :person/name* ?n)
                    (?p :person/name* ?n)
                    (unless (?p :person/author* _)))"
         )
         .await?,
-        vec![r#"(person:bob :person/name* "Bob")"#]
+        vec![r#"{:p person:bob :n "Bob"}"#]
     );
     // What must not hold may stand anywhere among the premises: before
     // the read it excludes from, it is the same rule.
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?p :person/name* ?n)
+            "(select {:p ?p :n ?n} (?p :person/name* ?n)
                (unless (?p :person/author* _))
                (?p :person/name* ?n))"
         )
         .await?,
-        vec![r#"(person:bob :person/name* "Bob")"#]
+        vec![r#"{:p person:bob :n "Bob"}"#]
     );
     Ok(())
 }
@@ -2338,11 +2338,11 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
     assert_eq!((span.end.line, span.end.column), (1, 32));
 
     let refused = notebook
-        .submit("\n\n  (select (?a :a/n ?n) (?n like \"x\"))")
+        .submit("\n\n  (select [?a ?n] (?a :a/n ?n) (?n like \"x\"))")
         .await
         .expect_err("the compiler has no counterpart for it");
     assert!(
-        refused.to_string().contains("line 3, column 24"),
+        refused.to_string().contains("line 3, column 32"),
         "{refused:#}"
     );
     assert!(matches!(
@@ -2776,12 +2776,12 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?p :person/name ?who)
+            "(select {:p ?p :who ?who} (?p :person/name ?who)
                (?n :note/about {:author ?who :tags _ :pinned _})
                (?p :person/name ?who))",
         )
         .await?,
-        vec![r#"(person:ada :person/name "Ada")"#]
+        vec![r#"{:p person:ada :who "Ada"}"#]
     );
 
     // A concept that holds a struct is kept on the branch like any
@@ -2807,13 +2807,13 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?p :person/name ?who)
+            "(select {:p ?p :who ?who} (?p :person/name ?who)
                (?n :note/by* {:author ?who}) (?p :person/name ?who))",
         )
         .await?,
         vec![
-            r#"(person:ada :person/name "Ada")"#,
-            r#"(person:grace :person/name "Grace")"#,
+            r#"{:p person:ada :who "Ada"}"#,
+            r#"{:p person:grace :who "Grace"}"#,
         ]
     );
 
@@ -3200,12 +3200,11 @@ async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> 
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (?n :note/same {:at ?a})
-                 (?n :note/form ?f)
+            r#"(select {:n ?n :a ?a} (?n :note/form ?f)
                  ({:text "(?t :todo/title \"x\")"} syntax-read {:tree ?f :at ?a}))"#
         )
         .await?,
-        vec!["(note:1 :note/same {:at 0})"]
+        vec!["{:n note:1 :a 0}"]
     );
     Ok(())
 }
@@ -3260,7 +3259,7 @@ async fn it_refuses_and_says_what_is_not_supported() -> Result<()> {
     // A variable in `unless` is one a premise binds.
     let unbound = notebook
         .submit(
-            "(select (?t :todo/text ?x)
+            "(select {:t ?t :x ?x} (?t :todo/text ?x)
                (?t :todo/text ?x)
                (unless (?t :todo/list ?l)))",
         )
@@ -3343,7 +3342,7 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
     )
     .await?;
     let entity = |row: &str| {
-        row.trim_start_matches('(')
+        row.trim_start_matches(['(', '['])
             .split_whitespace()
             .next()
             .map(str::to_string)
@@ -3418,11 +3417,11 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
     assert_eq!(made.len(), 1, "{made:?}");
     let named = report(
         &mut notebook,
-        "(select (?t :todo/n ?n) ({:list list:home :n 1} entity-from ?t))",
+        "(select [?t ?n] (?t :todo/n ?n) ({:list list:home :n 1} entity-from ?t))",
     )
     .await?;
     let entity = |row: &str| {
-        row.trim_start_matches('(')
+        row.trim_start_matches(['(', '['])
             .split_whitespace()
             .next()
             .map(str::to_string)
@@ -3570,7 +3569,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
     .await?;
     assert_eq!(made.len(), 1, "{made:?}");
     let block = made[0]
-        .trim_start_matches('(')
+        .trim_start_matches(['(', '['])
         .split_whitespace()
         .next()
         .ok_or_else(|| anyhow::anyhow!("a block"))?
@@ -4365,46 +4364,41 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         .await?;
     for (select, answers) in [
         (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v))",
-            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+            "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))",
+            vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
         ),
         (
-            "(select (?t :out/m (min ?v)) (?t :c/v* ?v))",
-            vec!["(c:1 :out/m -5)", "(c:2 :out/m 7)"],
+            "(select {:t ?t :m (min ?v)} (?t :c/v* ?v))",
+            vec!["{:t c:1 :m -5}", "{:t c:2 :m 7}"],
         ),
         (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/name _))",
-            vec!["(c:1 :out/m 3)"],
+            "(select {:t ?t :m (max ?v)} (?t :c/v* ?v) (?t :c/name _))",
+            vec!["{:t c:1 :m 3}"],
         ),
-        (
-            "(select (c:1 :out/m (max ?v)) (c:1 :c/v* ?v))",
-            vec!["(c:1 :out/m 3)"],
-        ),
+        ("(select {:m (max ?v)} (c:1 :c/v* ?v))", vec!["{:m 3}"]),
         // The author's own `?s`, a name the lowering's templates use too.
         (
-            "(select (?t :out/m (max ?s)) (?t :c/v* ?s))",
-            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+            "(select {:t ?t :m (max ?s)} (?t :c/v* ?s))",
+            vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
         ),
         (
-            "(select (?o :out/m (max ?v)) (?o :c/v* ?v))",
-            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+            "(select {:o ?o :m (max ?v)} (?o :c/v* ?v))",
+            vec!["{:o c:1 :m 3}", "{:o c:2 :m 7}"],
         ),
-        // A comparison makes nothing: the head elects what it reads, as
-        // before.
+        // A comparison makes nothing: the head elects what the rows read.
         (
-            "(select (?t :c/v* (max ?v)) (0 < ?v))",
-            vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
+            "(select {:t ?t :v (max ?v)} (?t :c/v* ?v) (0 < ?v))",
+            vec!["{:t c:1 :v 3}", "{:t c:2 :v 7}"],
         ),
-        // The head's relation is a premise's too: the rows fold, so every
-        // named subject answers the value the equality ties, held or not.
+        // Every named subject answers the value the equality ties.
         (
-            "(select (?t :c/v* (max ?v)) (?t :c/name _) (?v = 3))",
-            vec!["(c:1 :c/v* 3)", "(c:3 :c/v* 3)"],
+            "(select {:t ?t :v (max ?v)} (?t :c/name _) (?v = 3))",
+            vec!["{:t c:1 :v 3}", "{:t c:3 :v 3}"],
         ),
         // A value a formula makes is a value a premise binds.
         (
-            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) ({:of ?x :with 1} math-sum ?n))",
-            vec!["(c:1 :out/m 4)", "(c:2 :out/m 8)"],
+            "(select {:t ?t :m (max ?n)} (?t :c/v* ?x) ({:of ?x :with 1} math-sum ?n))",
+            vec!["{:t c:1 :m 4}", "{:t c:2 :m 8}"],
         ),
         (
             "(select (?t :c/v* (max ?v)))",
@@ -4413,9 +4407,9 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // A select written twice in one document is asked once, its fold
         // laid over it once.
         (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v))
-             (select (?t :out/m (max ?v)) (?t :c/v* ?v))",
-            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+            "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))
+             (select {:t ?t :m (max ?v)} (?t :c/v* ?v))",
+            vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
         ),
         // A concept over a declared claim reads as the claim says: its
         // read folds, whichever document defines it.
@@ -4423,20 +4417,18 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(concept :k/d :the xyz.k/d :as {:a text})
              (rule (deduce (?x :k/d {:a ?n})) (?x :c/name ?n))
              (concept :out/t :the xyz.out/t :as text)
-             (select (?t :out/t (max ?v)) (?t :k/d {:a ?v}))",
-            vec![r#"(c:1 :out/t "one")"#, r#"(c:3 :out/t "three")"#],
+             (select {:t ?t :t (max ?v)} (?t :k/d {:a ?v}))",
+            vec![r#"{:t c:1 :t "one"}"#, r#"{:t c:3 :t "three"}"#],
         ),
-        // A formula reading `?v` binds it not: the head elects what it
-        // reads, as before.
+        // A formula reading `?v` leaves the rows as they are.
         (
-            "(select (?t :c/v* (max ?v)) ({:of ?v :with 1} math-sum ?n))",
-            vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
+            "(select {:t ?t :v (max ?v)} (?t :c/v* ?v) ({:of ?v :with 1} math-sum ?n))",
+            vec!["{:t c:1 :v 3}", "{:t c:2 :v 7}"],
         ),
-        // A value read of `any` that the head's claim does not hold is
-        // left out, as a rule writing it leaves it out: c:1's text.
+        // A head has no type of its own: a value read of `any` is shown.
         (
-            "(select (?t :out/m (max ?v)) (?t :c/a ?v))",
-            vec!["(c:2 :out/m 4)"],
+            "(select {:t ?t :m (max ?v)} (?t :c/a ?v))",
+            vec![r#"{:t c:1 :m "txt"}"#, "{:t c:2 :m 4}"],
         ),
     ] {
         assert_eq!(report(&mut notebook, select).await?, answers, "{select}");
@@ -4446,7 +4438,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         Vec::<String>::new(),
         "the head's relation holds nothing: it is not written"
     );
-    let select = "(select (?t :out/m (max ?v)) (?t :c/v* ?v))";
+    let select = "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))";
     let live = dialog_notation::live::Live::new(notebook.branch.clone());
     let mut standing = live.standing(notebook.select(select)?)?;
     let env = notebook.operator.clone();
@@ -4458,306 +4450,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("the write moved the select"))?;
     let mut answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
     answers.sort();
-    assert_eq!(answers, ["(c:1 :out/m 3)", "(c:2 :out/m 9)"]);
-    Ok(())
-}
-
-/// A select whose head folds its rows is refused at the check, each with
-/// its own variant, where it cannot answer as the author means, and
-/// nothing is written; it is never read as an election of its head
-/// instead:
-/// - a premise a head fold does not take, `(option …)`, `unless`, a
-///   supplied formula, or a tie of variables no other premise binds,
-///   `Error::Unsupported`, naming the premise;
-/// - a head of a listing, `keyword`, `any` or `boolean`, or a view's
-///   relation, `Error::Unsupported`;
-/// - a variable tied to two values, `Error::Refused`, as a select's own
-///   premises are;
-/// - a relation naming several claims, `Error::Several`, as before (it
-///   reads its head as before);
-/// - a head of no subject, `Error::Refused`, as before (it reads its
-///   head as before);
-/// - a subject no read binds, a variable (an equality or a formula does
-///   not) or a constant, `Error::Refused`;
-/// - a head naming a layer, `:in` or a `!` name, `Error::Refused`;
-/// - a head of several relations, one folding, `Error::Unsupported`;
-/// - a value a read of a view binds, `Error::Unsupported`;
-/// - a relation no claim declares, `Error::Undeclared`;
-/// - a head beside a premise that folds too, `Error::Unsupported`;
-/// - a value the head's claim holds none of, `Error::Mistyped`, naming
-///   the head as written;
-/// - arithmetic making a value of another kind than the head's claim,
-///   `Error::Unsupported`, naming the head.
-#[dialog_common::test]
-async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            "(concept :c/v :the xyz.c/v :as integer)
-             (concept :c/name :the xyz.c/name :as text)
-             (concept :out/m :the xyz.out/m :as integer)
-             (concept :out/any :the xyz.out/any :as any)
-             (concept :out/two :the xyz.out/two :as integer)
-             (concept :out/two :the xyz.out/two-text :as text)
-             (concept :c/ref :the xyz.c/ref :as entity)
-             (concept :c/k :the xyz.c/k :as natural)
-             (concept :c/kw :the xyz.c/kw :as keyword)
-             (concept :out/level :the xyz.out/level :as #[:low :high])
-             (concept :out/kw :the xyz.out/kw :as keyword)
-             (concept :out/b :the xyz.out/b :as boolean)
-             (concept :c/ok :the xyz.c/ok :as boolean)
-             (concept :out/f :the xyz.out/f :as float)
-             (concept :out/s :the xyz.out/s :as symbol)
-             (concept :out/y :the xyz.out/y :as bytes)
-             (concept :out/i8 :the xyz.out/i8 :as integer8)
-             (assert (c:1 :c/v* 3))",
-        )
-        .await?;
-    type Matched = fn(&Error) -> bool;
-    let cases: &[(&str, Matched)] = &[
-        // A tie of two variables no other premise reads would leave the
-        // laid rule deriving what it does not bind.
-        (
-            "(select (?t :c/v* (max ?v)) (?t :c/name _) (?v = 3) (?q = ?r))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("(?q = ?r)") && why.contains("no other premise binds"))
-            },
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?q < ?r))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("(?q < ?r)") && why.contains("no other premise binds"))
-            },
-        ),
-        // An equality may bind `?v`: tied to a variable nothing binds, it
-        // is refused, though the head alone read `:c/v*` before.
-        ("(select (?t :c/v* (max ?v)) (?v = ?w))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains("(?v = ?w)") && why.contains("no other premise binds"))
-        }),
-        // A premise that is not plain is named, with the plain forms.
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("(?t :c/v* (option ?v)) is none of these")
-                    && why.contains("a read of one relation"))
-            },
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* (option ?x)) (?v = ?x))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("(option ?x)")),
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("(option ?t)")),
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v :in :session))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains(":in :session) is none of these"))
-            },
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v :c/name ?n))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains(":c/name ?n) is none of these"))
-            },
-        ),
-        (
-            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 ?x)))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("?x)) is none of these"))
-            },
-        ),
-        (
-            "(select (c:1 :out/m (max ?v)) (c:1 :c/v* ?v) (unless (c:1 :c/name _)))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("(unless") && why.contains("is none of these"))
-            },
-        ),
-        (
-            "(select (?c :out/m (max ?n)) (?c :c/v* ?n) (?c :c/name ?s)
-               ({:text ?s} syntax-read {:at ?k :tree ?t}))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("syntax-read") && why.contains("supplied formula"))
-            },
-        ),
-        // The cases of a listing have no order to pick by.
-        (
-            "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
-            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "#[:low :high]"),
-        ),
-        // Only a head of a word folds.
-        ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/kw") && why.contains("a concept of keyword"))
-        }),
-        // A premise relation no claim declares is refused as the select
-        // refuses it, naming the claim to write, never as a concept.
-        ("(select (?t :out/m (max ?v)) (?t :nope/x ?v))", |error| {
-            matches!(error, Error::Undeclared(_))
-        }),
-        // A head of several relations, one folding, is refused, never
-        // read as an election of `:out/m`.
-        (
-            "(select (?t :out/m (max ?v) :c/name ?n) (?t :c/v* ?v))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v beside other relations"))
-            },
-        ),
-        // A `!` name is the channel's: a layer.
-        (
-            "(select (?t :out/m! (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("names a layer")),
-        ),
-        // `symbol` and `bytes` are words whose values are not ordered.
-        (
-            "(select (?t :out/s (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("a concept of symbol")),
-        ),
-        (
-            "(select (?t :out/y (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("a concept of bytes")),
-        ),
-        // A number of another size is a misfit as for a rule's write.
-        ("(select (?t :out/i8 (max ?v)) (?t :c/v* ?v))", |error| {
-            matches!(error, Error::Mistyped(mistyped)
-                if mistyped.folds && mistyped.declared == "integer8")
-        }),
-        // `boolean` is a word whose values are not ordered.
-        ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/b") && why.contains("a concept of boolean")
-                    && why.contains("ordered"))
-        }),
-        // A misfit is said as the head's fold, not a rule's write.
-        ("(select (?t :out/f (max ?v)) (?t :c/v* ?v))", |error| {
-            matches!(error, Error::Mistyped(mistyped) if mistyped.folds
-                && error.to_string().contains("(?t :out/f (max ?v)) folds ?v")
-                && !error.to_string().contains("rule"))
-        }),
-        ("(select (?t :out/any (max ?v)) (?t :c/v* ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/any") && why.contains("a concept of any"))
-        }),
-        // A `_` subject is refused by the head's reading, as before, on
-        // any head.
-        (
-            "(select (_ :out/any (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("reported of no entity")),
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
-            |error| matches!(error, Error::Refused(why) if why.contains("tied to both")),
-        ),
-        ("(select (?t :out/two (max ?v)) (?t :c/v* ?v))", |error| {
-            matches!(error, Error::Several(..))
-        }),
-        (
-            "(select (_ :out/m (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("reported of no entity")),
-        ),
-        (
-            "(select (?t :out/m (max ?n)) (?t :c/k ?x) ({:of ?x :with 1} math-sum ?n))",
-            |error| {
-                matches!(error, Error::Unsupported(why)
-                if why.contains("(?t :out/m (max ?n)) folds ?n") && why.contains("arithmetic"))
-            },
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?t = c:1) (?x :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
-        ),
-        (
-            "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
-        ),
-        (
-            "(select (?t :out/m (max ?v)) (?x :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
-        ),
-        (
-            "(select (?t :out/m (max ?v) :in :session) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("names a layer")),
-        ),
-        ("(select (?t :out/none (max ?v)) (?t :c/v* ?v))", |error| {
-            matches!(error, Error::Undeclared(_))
-        }),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* ?each) (?n = (count ?each)))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("folds as well")),
-        ),
-        ("(select (?t :out/m (max ?n)) (?t :c/name ?n))", |error| {
-            matches!(error, Error::Mistyped(mistyped)
-                if mistyped.write.contains(":out/m") && mistyped.declared == "integer"
-                    && mistyped.folds)
-        }),
-    ];
-    for (select, matched) in cases {
-        let before = notebook.branch.revision();
-        let refused = notebook
-            .submit(select)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(error)) if matched(error)),
-            "{select}: {refused:?}"
-        );
-        assert_eq!(notebook.branch.revision(), before, "{select}");
-    }
-    // A view the same document defines has no claim yet when the fold is
-    // lifted: a value its read binds, or a head of its relation, is
-    // refused as one an earlier document defined is, in the head's words.
-    for (document, says) in [
-        (
-            "(concept :c/name :the xyz.c/name :as text)
-             (view/html (?t :app/page [:h1 ?n]) (?t :c/name ?n))
-             (select (?t :out/m (max ?v)) (?t :app/page ?v))",
-            "folds ?v, which a read of what a rule concludes binds",
-        ),
-        // A view's relation is derived by the view, never folded into.
-        (
-            "(concept :c/name :the xyz.c/name :as text)
-             (view/html (?t :app/page [:h1 ?n]) (?t :c/name ?n))
-             (select (?t :app/page (max ?v)) (?t :c/v* ?v))",
-            "which a rule concludes",
-        ),
-        // One written with its relation in full holds its own claim:
-        // refused as in a later document.
-        (
-            "(concept :c/name :the xyz.c/name :as text)
-             (view/html (?t :xyz.app/page [:h1 ?n]) (?t :c/name ?n))
-             (select (?t :out/m (max ?v)) (?t :xyz.app/page ?v))",
-            "folds ?v, which a read of what a rule concludes binds",
-        ),
-    ] {
-        let checked = driven::check(
-            &dialog_notation::Analyzer::new()?,
-            &format!(
-                "(concept :c/v :the xyz.c/v :as integer)
-                 (concept :c/k :the xyz.c/k :as natural)
-                 (concept :out/m :the xyz.out/m :as integer)
-                 {document}"
-            ),
-        )
-        .await?;
-        let refusals: Vec<_> = checked.refusals().map(|found| &found.refusal).collect();
-        assert!(
-            matches!(refusals.as_slice(),
-                [Some(Error::Unsupported(why))] if why.contains(says) && !why.contains("fold-")),
-            "{document}: {:?}",
-            checked.diagnostics()
-        );
-    }
+    assert_eq!(answers, ["{:t c:1 :m 3}", "{:t c:2 :m 9}"]);
     Ok(())
 }
 
@@ -4848,10 +4541,13 @@ async fn it_folds_what_a_claimed_concept_concludes() -> Result<()> {
          (assert (c:1 :c/v* 3))";
     for (select, answered) in [
         (
-            "(select (?t :out/m (max ?v)) (?t :k/w* ?v))",
-            "(c:1 :out/m 3)",
+            "(select {:t ?t :m (max ?v)} (?t :k/w* ?v))",
+            "{:t c:1 :m 3}",
         ),
-        ("(select (?t :k/z (max ?v)) (?t :c/v* ?v))", "(c:1 :k/z 3)"),
+        (
+            "(select {:t ?t :z (max ?v)} (?t :c/v* ?v))",
+            "{:t c:1 :z 3}",
+        ),
     ] {
         let mut later = Notebook::open().await?;
         later.submit(DEFINED).await?;
@@ -4867,7 +4563,7 @@ async fn it_folds_what_a_claimed_concept_concludes() -> Result<()> {
 /// so does its head fold: the laid rule folds what the select's premises
 /// read, never a value the session alone holds, and a subject the
 /// session alone holds answers nothing, as the select of the premises
-/// alone does. A premise naming a layer is refused beside a head fold.
+/// alone does. One whose premise names a layer folds what that layer holds.
 #[dialog_common::test]
 async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4886,27 +4582,21 @@ async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> 
         "the premises alone read the primary"
     );
     assert_eq!(
-        report(&mut notebook, "(select (?t :out/m (max ?v)) (?t :c/v* ?v))").await?,
-        vec!["(c:1 :out/m 3)"],
+        report(&mut notebook, "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))").await?,
+        vec!["{:t c:1 :m 3}"],
         "the head fold folds what the premises read"
     );
-    let refused = notebook
-        .submit("(select (?t :out/m (max ?v)) (?t :c/v* ?v :in :session))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&refused, Err(Ok(Error::Unsupported(why)))
-            if why.contains(":in :session) is none of these")),
-        "{refused:?}"
+    let session = "(select {:t ?t :m (max ?v)} (?t :c/v* ?v :in :session))";
+    assert_eq!(
+        report(&mut notebook, session).await?,
+        vec!["{:t c:1 :m 100}", "{:t c:2 :m 9}"],
+        "one whose premise names a layer folds what is in it"
     );
     Ok(())
 }
 
-/// A claim a rule about syntax declares beside a concept is the claim a
-/// head fold reads and folds into, whether the
-/// rule's use is in an earlier document or in the select's own: the
-/// select folds, or is refused in the head's words, the same way in
-/// both.
+/// A select folds beside a claim a rule about syntax declares with a concept,
+/// whether the rule's use is in an earlier document or in the select's own.
 #[dialog_common::test]
 async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Result<()> {
     const BASE: &str = "(concept :c/k :the xyz.c/k :as natural)
@@ -4938,26 +4628,14 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             };
             let folded = run(
                 beside("natural", other),
-                "(select (?t :k/c (max ?v)) (?t :c/v* ?v))",
+                "(select {:t ?t :c (max ?v)} (?t :c/v* ?v))",
             )
             .await?;
             assert_eq!(
                 folded.map_err(|error| anyhow::anyhow!("{other}, split {split}: {error}"))?,
-                vec!["(c:1 :k/c 1)", "(c:2 :k/c 2)"],
+                vec!["{:t c:1 :c 1}", "{:t c:2 :c 2}"],
                 "{other}, split {split}"
             );
-            for select in [
-                "(select (?t :out/m (max ?v)) (?t :k/c ?v))",
-                "(select (?t :k/c (max ?v)) (?t :c/v* ?v))",
-            ] {
-                let refused = run(beside("text", other), select)
-                    .await?
-                    .map_err(|error| error.downcast::<Error>());
-                assert!(
-                    matches!(&refused, Err(Ok(Error::Mistyped(mistyped))) if mistyped.folds),
-                    "{other}, split {split}, {select}: {refused:?}"
-                );
-            }
         }
     }
     // So does one declared beside a form that defines nothing, in either
@@ -4969,7 +4647,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
         for split in [true, false] {
             let mut notebook = Notebook::open().await?;
             let defined = beside("natural", other);
-            let select = "(select (?t :k/c (max ?v)) (?t :c/v* ?v))";
+            let select = "(select {:t ?t :c (max ?v)} (?t :c/v* ?v))";
             let (rows, _) = match split {
                 true => {
                     notebook.submit(&format!("{BASE} {defined}")).await?;
@@ -4983,7 +4661,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             };
             assert_eq!(
                 rows,
-                ["(c:1 :k/c 1)", "(c:2 :k/c 2)"],
+                ["{:t c:1 :c 1}", "{:t c:2 :c 2}"],
                 "{other}, split {split}"
             );
         }
@@ -5010,7 +4688,7 @@ async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
              (assert (c:1 :c/name \"one\"))",
         )
         .await?;
-    let select = "(select (?t :out/m (max ?v)) (?t :c/v* ?v))";
+    let select = "(select {:t ?t :m (max ?v)} (?t :c/v* ?v))";
     let query = notebook.select(select)?;
     let described = format!("{:?}", query.laid);
     let attribute: String = described
@@ -5021,7 +4699,7 @@ async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
                 .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-'))
                 .collect::<String>()
         })
-        .find(|name| name.ends_with("/max"))
+        .find(|name| name.ends_with("/max-0"))
         .ok_or_else(|| anyhow::anyhow!("no head fold laid: {described}"))?;
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
@@ -5040,7 +4718,7 @@ async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
     notebook.branch.refresh(&notebook.operator).await?;
     assert_eq!(
         report(&mut notebook, select).await?,
-        vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+        vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
         "the peer's fact under {attribute} is no row of the fold"
     );
     assert_eq!(
@@ -5068,7 +4746,7 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
         )
         .await?;
     for (text, says) in [
-        ("(select (?t :out/m (sum ?v)) (?t :c/v* ?v))", "is a fold"),
+        ("(select {:t ?t :m (sum ?v)} (?t :c/v* ?v))", "(sum ?v)"),
         (
             "(induce {:when   #{(?t :c/v* ?v)}
                       :assert #{(?t :out/m (max ?v))}})",
@@ -5469,407 +5147,6 @@ fn premise_orders(premises: &[&str]) -> Vec<Vec<String>> {
         }
     }
     all
-}
-
-/// The variable names in `text`, each `?name` but `?` alone.
-fn variable_names(text: &str) -> std::collections::BTreeSet<String> {
-    let mut found = std::collections::BTreeSet::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('?') {
-        let name: String = rest[at + 1..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
-            .collect();
-        if !name.is_empty() {
-            found.insert(name.clone());
-        }
-        rest = &rest[at + 1 + name.len()..];
-    }
-    found
-}
-
-/// `text` with each `?name` in `names` named as `names` says.
-fn renamed_variables(text: &str, names: &std::collections::BTreeMap<String, String>) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('?') {
-        out.push_str(&rest[..=at]);
-        let name: String = rest[at + 1..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
-            .collect();
-        out.push_str(names.get(&name).unwrap_or(&name));
-        rest = &rest[at + 1 + name.len()..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// A name for each variable in `text`, in the reverse of their
-/// alphabetical order.
-fn reversed_names(text: &str) -> std::collections::BTreeMap<String, String> {
-    let all = variable_names(text);
-    all.iter()
-        .enumerate()
-        .map(|(at, name)| (name.clone(), format!("v{:04}", all.len() - at)))
-        .collect()
-}
-
-/// The claims a head fold below reads, and its head.
-const HEAD_FOLD_CLAIMS: &str = "(concept :c/v :the xyz.c/v :as integer)
-     (concept :c/name :the xyz.c/name :as text)
-     (concept :c/tag :the xyz.c/tag :as text)
-     (concept :out/m :the xyz.out/m :as integer)";
-const HEAD_FOLD: &str = "(?h :out/m (max ?n))";
-
-/// An analyzer that knows [`HEAD_FOLD_CLAIMS`].
-fn head_fold_analyzer() -> Result<dialog_notation::Analyzer> {
-    let mut analyzer = dialog_notation::Analyzer::new()?;
-    let checked = dialog_notation::compiler::check(&analyzer, HEAD_FOLD_CLAIMS);
-    analyzer.applied(&checked);
-    assert_eq!(checked.refusals().count(), 0, "the claims are accepted");
-    Ok(analyzer)
-}
-
-/// What the select of [`HEAD_FOLD`] over `premises` is refused with,
-/// which is `Error::Unsupported`. `names` renames its variables.
-fn head_fold_refusal(
-    analyzer: &mut dialog_notation::Analyzer,
-    names: &std::collections::BTreeMap<String, String>,
-    premises: &[String],
-) -> Result<String> {
-    let select = renamed_variables(
-        &format!("(select {HEAD_FOLD} {})", premises.join(" ")),
-        names,
-    );
-    let checked = dialog_notation::compiler::check(analyzer, &select);
-    let found = checked
-        .refusals()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
-    assert!(
-        matches!(found.refusal, Some(Error::Unsupported(_))),
-        "{select}: {found:?}"
-    );
-    Ok(found.message.clone())
-}
-
-/// Asserts that one select, in each of its `spellings`, is refused
-/// alike: in every order of its premises, as written and with every
-/// variable renamed so that their alphabetical order is reversed. A
-/// spelling is its premises and what its refusal says of those that
-/// block. Where that quotes a premise it is in the spelling's own names
-/// and order; the rest of the message is one text for all, the head's
-/// variables aside.
-fn assert_head_fold_refused_alike(spellings: &[(&[&str], &str)]) -> Result<()> {
-    let mut analyzer = head_fold_analyzer()?;
-    let mut expected: Option<String> = None;
-    for (premises, said) in spellings {
-        let reversed = reversed_names(&format!("{HEAD_FOLD} {}", premises.join(" ")));
-        for names in [Default::default(), reversed] {
-            let head = renamed_variables(HEAD_FOLD, &names);
-            let said = renamed_variables(said, &names);
-            for order in premise_orders(premises) {
-                let message = head_fold_refusal(&mut analyzer, &names, &order)?;
-                assert!(
-                    message.contains(&said),
-                    "{order:?}, renamed {names:?}, does not say {said}: {message}"
-                );
-                let rest = message.replace(&said, "<said>").replace(&head, "<head>");
-                assert_eq!(
-                    &rest,
-                    expected.get_or_insert_with(|| rest.clone()),
-                    "{order:?}, renamed {names:?}"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// A head fold refused for its premises names the same premise, and says
-/// the same of it, whatever order the premises are written in and
-/// whatever their variables are named: premises are a set, and names are
-/// the author's. Each case holds two blocking premises of different
-/// forms: a supplied formula is named before a form a head fold does not
-/// take, and of two refused alike the one of the least form.
-#[dialog_common::test]
-fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() -> Result<()> {
-    let read = "(?h :c/v* ?n)";
-    let cases = [
-        (
-            "({:text ?s} syntax-read {:at ?k :tree ?t})",
-            "(?h :c/v* (option ?z))",
-            "rows, and ({:text ?s} syntax-read {:at ?k :tree ?t}) asks a supplied formula: ",
-        ),
-        (
-            "(?h :c/v* (option ?z))",
-            "(unless (?h :c/name _))",
-            "rows, and (?h :c/v* (option ?z)) is none of these: ",
-        ),
-        (
-            "(?x = (count ?n))",
-            "(?y = (distinct ?n))",
-            "rows, and the premise (?x = (count ?n)) folds as well: fold the premise's read ",
-        ),
-        (
-            "(?q = ?r)",
-            "(?a < ?b)",
-            "rows, and (?a < ?b) reads a variable no other premise binds, ",
-        ),
-    ];
-    for (one, other, said) in cases {
-        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
-    }
-    Ok(())
-}
-
-/// Blocking premises alike but for their variables' names are counted
-/// and said by their form with no variable named, whatever the names and
-/// the order: to quote one of them would choose by either. One case for
-/// each reason a premise blocks.
-#[dialog_common::test]
-fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()> {
-    let read = "(?h :c/v* ?n)";
-    let cases = [
-        (
-            "({:text ?s} syntax-read {:at ?k :tree ?t})",
-            "({:text ?u} syntax-read {:at ?j :tree ?w})",
-            "rows, and 2 premises of the form `({:text ?} syntax-read {:at ? :tree ?})` ask a \
-             supplied formula: ",
-        ),
-        (
-            "(?a :c/v* (option ?b))",
-            "(?h :c/v* (option ?z))",
-            "rows, and 2 premises of the form `(? :c/v* (option ?))` are none of these: ",
-        ),
-        (
-            "(?b = (count ?n))",
-            "(?x = (count ?n))",
-            "rows, and 2 premises of the form `(? = (count ?))` fold as well: fold each \
-             premise's read ",
-        ),
-        (
-            "(?a < ?b)",
-            "(?q < ?n)",
-            "rows, and 2 premises of the form `(? < ?)` read variables no other premise binds, ",
-        ),
-    ];
-    for (one, other, said) in cases {
-        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
-    }
-    Ok(())
-}
-
-/// Blocking premises that share their variables, so that nothing or
-/// little but the names tells them apart, are counted alike in every
-/// order and naming: a cycle of three, two cycles of two, a premise
-/// written twice, and six where a variable compared with itself is no
-/// renaming of one that is not.
-#[dialog_common::test]
-fn it_counts_every_blocking_premise_alike_in_a_head_fold_refusal() -> Result<()> {
-    let cases: [(&[&str], usize); 4] = [
-        (&["(?h :c/v* ?n)", "(?p < ?q)", "(?q < ?r)", "(?r < ?p)"], 3),
-        (
-            &[
-                "(?h :c/v* ?n)",
-                "(?a < ?b)",
-                "(?b < ?a)",
-                "(?c < ?d)",
-                "(?d < ?c)",
-            ],
-            4,
-        ),
-        (&["(?h :c/v* ?n)", "(?a < ?b)", "(?a < ?b)"], 2),
-        (
-            &[
-                "(?h :c/v* ?n)",
-                "(?a < ?a)",
-                "(?a < ?b)",
-                "(?b < ?a)",
-                "(?b < ?c)",
-                "(?c < ?b)",
-                "(?c < ?c)",
-            ],
-            6,
-        ),
-    ];
-    for (premises, count) in cases {
-        let said = format!(
-            "rows, and {count} premises of the form `(? < ?)` read variables no other premise \
-             binds, "
-        );
-        assert_head_fold_refused_alike(&[(premises, &said)])?;
-    }
-    Ok(())
-}
-
-/// The order written inside a premise that carries no meaning, of the
-/// members of an `unless` or a set, the fields of a struct and the
-/// relations of a fact of several, at any depth, changes neither which
-/// premise a head fold's refusal names nor how many. In each case the
-/// first premise is named, and as text its second spelling sorts after
-/// the other premise.
-#[dialog_common::test]
-fn it_refuses_a_head_fold_alike_whatever_order_a_blocking_premise_is_written_in() -> Result<()> {
-    let read = "(?h :c/v* ?n)";
-    let cases = [
-        (
-            "(unless (?h :c/name _) (?h :c/v* _))",
-            "(unless (?h :c/v* _) (?h :c/name _))",
-            "(unless (?h :c/tag _))",
-        ),
-        (
-            "(unless (?h :c/v* _) (unless (?h :c/name _) (?h :c/tag _)))",
-            "(unless (unless (?h :c/tag _) (?h :c/name _)) (?h :c/v* _))",
-            "(unless (?h :c/v* _) (unless (?h :c/name _) (?h :c/v* _)))",
-        ),
-        (
-            "(unless (?h :c/name #{\"a\" \"c\"}))",
-            "(unless (?h :c/name #{\"c\" \"a\"}))",
-            "(unless (?h :c/name #{\"b\"}))",
-        ),
-        (
-            "(unless (?h :c/name [{:a ?x :c ?y}]))",
-            "(unless (?h :c/name [{:c ?y :a ?x}]))",
-            "(unless (?h :c/name [{:b ?z}]))",
-        ),
-        (
-            "(?h :c/name ?s :c/v* ?k)",
-            "(?h :c/v* ?k :c/name ?s)",
-            "(?h :c/tag ?t :c/v* ?j)",
-        ),
-    ];
-    for (one, swapped, other) in cases {
-        let said = |premise: &str| format!("rows, and {premise} is none of these: ");
-        assert_head_fold_refused_alike(&[
-            (&[read, one, other], &said(one)),
-            (&[read, swapped, other], &said(swapped)),
-        ])?;
-    }
-    // Two premises that write one struct's fields in different orders
-    // are alike.
-    let (one, swapped) = (
-        "({:text ?s} syntax-read {:at ?k :tree ?t})",
-        "({:text ?s} syntax-read {:tree ?t :at ?k})",
-    );
-    let (other, other_swapped) = (
-        "({:text ?u} syntax-read {:at ?j :tree ?w})",
-        "({:text ?u} syntax-read {:tree ?w :at ?j})",
-    );
-    let said = "rows, and 2 premises of the form `({:text ?} syntax-read {:at ? :tree ?})` ask a \
-                supplied formula: ";
-    assert_head_fold_refused_alike(&[
-        (&[read, one, other_swapped], said),
-        (&[read, swapped, other], said),
-        (&[read, one, other], said),
-        (&[read, swapped, other_swapped], said),
-    ])
-}
-
-/// The order of a tuple's items and of a formula's positions carries
-/// meaning, so premises alike but for it are of two forms: the one of the
-/// least form is quoted, and the two are not counted as one.
-#[dialog_common::test]
-fn it_tells_the_order_of_a_tuple_and_a_formula_apart_in_a_head_fold_refusal() -> Result<()> {
-    let read = "(?h :c/v* ?n)";
-    let cases = [
-        (
-            "(unless (?h :c/name [1 ?a]))",
-            "(unless (?h :c/name [?b 1]))",
-            "rows, and (unless (?h :c/name [1 ?a])) is none of these: ",
-        ),
-        (
-            "(1 < ?a)",
-            "(?b < 1)",
-            "rows, and (1 < ?a) reads a variable no other premise binds, ",
-        ),
-    ];
-    for (one, other, said) in cases {
-        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
-    }
-    Ok(())
-}
-
-/// Several hundred premises alike are refused in time that does not run
-/// away with their number, and alike as written, backwards and renamed:
-/// comparisons of variables of their own, a chain of them, and ties of
-/// one variable to each of the others.
-#[dialog_common::test]
-fn it_refuses_a_head_fold_of_hundreds_of_alike_premises_promptly() -> Result<()> {
-    const COUNT: usize = 400;
-    let mut analyzer = head_fold_analyzer()?;
-    type Premise = fn(usize) -> String;
-    let cases: [(&str, Premise); 3] = [
-        ("(? < ?)", |at| format!("(?a{at} < ?b{at})")),
-        ("(? < ?)", |at| format!("(?a{at} < ?a{})", at + 1)),
-        ("(? = ?)", |at| format!("(?a = ?b{at})")),
-    ];
-    for (form, premise) in cases {
-        let mut premises: Vec<String> = std::iter::once("(?h :c/v* ?n)".to_string())
-            .chain((0..COUNT).map(premise))
-            .collect();
-        let said = format!(
-            "rows, and {COUNT} premises of the form `{form}` read variables no other premise \
-             binds, "
-        );
-        let reversed = reversed_names(&format!("{HEAD_FOLD} {}", premises.join(" ")));
-        let started = dialog_common::time::Instant::now();
-        let written = head_fold_refusal(&mut analyzer, &Default::default(), &premises)?;
-        assert!(written.contains(&said), "{written}");
-        premises.reverse();
-        assert_eq!(
-            head_fold_refusal(&mut analyzer, &Default::default(), &premises)?,
-            written
-        );
-        assert_eq!(
-            head_fold_refusal(&mut analyzer, &reversed, &premises)?,
-            written.replace(HEAD_FOLD, &renamed_variables(HEAD_FOLD, &reversed))
-        );
-        // Far more than it takes, and far less than a refusal that
-        // compares each premise with every other in rounds. That each
-        // variable is asked for once is counted beside `lift_head`, in
-        // `it_asks_once_whether_each_variable_of_a_head_fold_is_bound`.
-        let taken = started.elapsed();
-        assert!(taken.as_secs() < 10, "{form}: {taken:?}");
-    }
-    Ok(())
-}
-
-/// A head fold whose value the premises read as several kinds, none of
-/// them the head's claim's, is refused naming the same kind whatever
-/// order the premises are written in: the least by its written form.
-/// Every order of the premises is tried. A value tied, `(?n = ?a)`, to
-/// values read as several kinds is not yet alike in every order (#1202).
-#[dialog_common::test]
-fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
-    const CLAIMS: &str = "(concept :c/v :the xyz.c/v :as integer)
-         (concept :c/t :the xyz.c/t :as text)
-         (concept :c/b :the xyz.c/b :as boolean)
-         (concept :out/m :the xyz.out/m :as integer)";
-    let cases: [(&[&str], &str); 1] = [(
-        &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
-        "boolean",
-    )];
-    for (premises, bound) in cases {
-        for order in premise_orders(premises) {
-            let select = format!("(select (?c :out/m (max ?n)) {})", order.join(" "));
-            let checked = dialog_notation::compiler::check(
-                &dialog_notation::Analyzer::new()?,
-                &format!("{CLAIMS} {select}"),
-            );
-            let found = checked
-                .refusals()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
-            assert!(
-                matches!(&found.refusal, Some(Error::Mistyped(mistyped))
-                    if mistyped.bound == bound && mistyped.folds),
-                "{select}: {found:?}"
-            );
-        }
-    }
-    Ok(())
 }
 
 /// A rule that writes a value its premises read as several kinds, more

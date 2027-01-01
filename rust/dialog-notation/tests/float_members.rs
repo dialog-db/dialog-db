@@ -9,6 +9,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -61,7 +65,7 @@ fn subjects(rows: &[String]) -> Vec<String> {
     let mut subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
+            row.trim_start_matches(['(', '['])
                 .split_whitespace()
                 .next()
                 .map(str::to_string)
@@ -271,11 +275,11 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
         }
         let mut wrong = Vec::new();
         for (read, answer) in [
-            (format!("(select {pattern})"), &held),
+            (asking(pattern), &held),
             ("(select (?p :hit/a ?n))".to_string(), &held),
             ("(select (?p :app/page ?h))".to_string(), &held),
             (
-                format!("(select (?p :app/title ?t) (unless {pattern}))"),
+                format!("(select [?p ?t] (?p :app/title ?t) (unless {pattern}))"),
                 &other,
             ),
         ] {

@@ -406,9 +406,9 @@ async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     // Both in one document are one claim, and an `assert` through the plain
     // name takes the place of the last value.
     desk.submit("(assert (b:1 :badge/tag :newest))").await?;
-    let both = "(select (?b :badge/tag ?last) (?b :badge/tag* ?tag))";
+    let both = "(select {:b ?b :last ?last} (?b :badge/tag ?last) (?b :badge/tag* ?tag))";
     assert_eq!(desk.check(both).await?.taken().len(), 1);
-    assert_eq!(desk.submit(both).await?, ["(b:1 :badge/tag :newest)"]);
+    assert_eq!(desk.submit(both).await?, ["{:b b:1 :last :newest}"]);
     let mut every = desk.submit("(select (?b :badge/tag* ?tag))").await?;
     every.sort();
     assert_eq!(
@@ -843,13 +843,13 @@ async fn two_names<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(concept :todo/title :the app.todo/title :as text @name :task/label) {MILK}"
     ))
     .await?;
-    let both = "(select (?t :todo/title ?x) (?t :task/label ?x))";
+    let both = "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :task/label ?x))";
     let checked = desk.check(both).await?;
     no_refusal(&checked);
     let this = stored("(concept :todo/title :the app.todo/title :as text)")?.this;
     assert_eq!(checked.taken().len(), 2);
     assert!(checked.taken().iter().all(|taken| taken.this == this));
-    assert_eq!(desk.submit(both).await?, ["(todo:1 :todo/title \"milk\")"]);
+    assert_eq!(desk.submit(both).await?, ["{:t todo:1 :x \"milk\"}"]);
     assert_eq!(
         desk.submit("(select (?t :task/label ?x))").await?,
         ["(todo:1 :task/label \"milk\")"]
@@ -1278,7 +1278,7 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             .for_each(|claim| claim.assert(changes));
     })
     .await?;
-    let label = "(select (?t :peer/label ?x) (?t :task/label ?x))";
+    let label = "(select {:t ?t :x ?x} (?t :peer/label ?x) (?t :task/label ?x))";
     no_refusal(&desk.check(label).await?);
     desk.submit(&format!("(uninstall {this})")).await?;
     for name in ["peer/label", "task/label"] {
@@ -1602,8 +1602,9 @@ const SHOP: &str = "(concept :shop/name :the app.shop/name :as text)
      (assert (shop:corner :shop/name \"Corner\"))
      (assert (shop:market :shop/name \"Market\" :shop/note \"cash only\"))";
 const NOTED: &str = "(concept :shop/note :the app.shop/note :as text)";
-const PLAIN: &str = "(select (?s :shop/name ?name) (?s :shop/note ?note))";
-const MARKED: &str = "(select (?s :shop/name ?name) (?s :shop/note (option ?note)))";
+const PLAIN: &str = "(select {:s ?s :name ?name} (?s :shop/name ?name) (?s :shop/note ?note))";
+const MARKED: &str =
+    "(select {:s ?s :name ?name} (?s :shop/name ?name) (?s :shop/note (option ?note)))";
 
 /// A concept says that a subject may have no value, and a program that knows
 /// it from the database alone is held to it as its author's is: a plain read,

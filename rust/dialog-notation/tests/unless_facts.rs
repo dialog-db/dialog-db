@@ -6,6 +6,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_notation::{Error, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -56,7 +60,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
     let body = format!(r#"(?x :m/go "k") (unless {unless})"#);
     let asked = |name: &str| format!("(select (?x :out/{name}* true))");
     [
-        ("select", String::new(), format!("(select {body})")),
+        ("select", String::new(), asking(&body)),
         (
             "deduce",
             format!("(rule (deduce (?x :out/rule* true)) {body})"),
@@ -88,7 +92,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
 fn subjects(report: &[String]) -> BTreeSet<String> {
     report
         .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
         .map(str::to_string)
         .collect()
 }
@@ -191,8 +195,8 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
     for others in [0, 40] {
         for ask in [
             "(select (?x :out/found {:go ?g}))",
-            "(select (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
-            "(select (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
+            "(select [?x ?g] (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
+            "(select [?x ?g] (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
         ] {
             keeps_current(others, ask).await?;
         }
@@ -295,7 +299,9 @@ async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
             .collect();
         for unless in ["(?x :m/a* 5 :m/c* 3)", "(?x :d/c* 3 :d/a* 5)"] {
             let (report, _) = notebook
-                .submitted(&format!(r#"(select (?x :m/go "k") (unless {unless}))"#))
+                .submitted(&format!(
+                    r#"(select [?x] (?x :m/go "k") (unless {unless}))"#
+                ))
                 .await?;
             assert_eq!(subjects(&report), expected, "{count}: {unless}");
         }
@@ -358,7 +364,7 @@ async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
         ] {
             let mut answers = Vec::new();
             for body in ["", fact, &format!("(unless {fact})")] {
-                let select = format!(r#"(select (?x :m/go "k") (?x :m/n ?n) {body})"#);
+                let select = format!(r#"(select [?x] (?x :m/go "k") (?x :m/n ?n) {body})"#);
                 answers.push(subjects(&notebook.submitted(&select).await?.0));
             }
             let [all, found, kept] = &answers[..] else {

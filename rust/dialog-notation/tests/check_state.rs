@@ -167,7 +167,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
         r#"(retract (b:1 :board/name "Home"))"#,
         "(select (?b :board/name ?n))",
         "(select (?b :board/tag* (count ?t)))",
-        "(select (?b :board/name _) (?b :board/tag* ?each) (?t = (count ?each)))",
+        "(select {:b ?b} (?b :board/name _) (?b :board/tag* ?each) (?t = (count ?each)))",
     ] {
         checked(&mut analyzer, facts)?;
         assert!(analyzer.is_current(&waiting), "{facts}");

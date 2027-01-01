@@ -177,16 +177,16 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         // In a select alone.
         (
             String::new(),
-            "(select (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
+            "(select {:l ?l :x ?x} (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
              (unless (?l :list/cap ?c)))",
-            &["(l:2 :list/name \"b\")"],
-            &["(l:1 :list/name \"a\")", "(l:2 :list/name \"b\")"],
+            &["{:l l:2 :x \"b\"}"],
+            &["{:l l:1 :x \"a\"}", "{:l l:2 :x \"b\"}"],
         ),
         (
             String::new(),
-            "(select (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
+            "(select {:l ?l :x ?x} (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
              ({:of ?c :with 1} math-sum ?s) (_ :badge/at ?s))",
-            &["(l:1 :list/name \"a\")"],
+            &["{:l l:1 :x \"a\"}"],
             &[],
         ),
     ] {

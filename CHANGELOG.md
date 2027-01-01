@@ -1289,6 +1289,26 @@ an author chose say what a rule is about, and nothing else stored says them.
 - Embedders: nothing to run. A rule stored before has no map, and gets none when
   its form is submitted again, since that writes nothing.
 
+### A rule that puts a record together reads its conditions side by side
+
+[#2829](https://github.com/dialog-db/dialog-db/pull/2829).
+
+Where a rule's conditions are about one entity and each is met by many, Dialog
+reads them side by side and keeps the entities that meet all. It did so only
+where the rule did nothing but read. A rule that concludes a record, a list or
+a constant has a step more, and looked up each entity the first condition found
+in the second instead.
+
+What this changes for you:
+
+- Such a rule waits less on a replica that holds only part of a space. Two
+  conditions that some 1,000 entities each meet, and 2 both, took 9 waves of
+  requests and 162 blocks, and take 5 and 10.
+- The answers are the same. Nothing stored changes.
+
+Why: the value is made of what the conditions find, so none of them has to
+wait for it.
+
 ### A command written again in a text is one command
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -1684,6 +1704,53 @@ Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet t
 
 - Nothing stored or synced changes, and the wire's version stays 5. An embedder with an
   applier of its own does the same (`dialog_html::wire`, `Set`).
+
+### Breaking: a select says what an answer is, and its conditions follow
+
+[#2746](https://github.com/dialog-db/dialog-db/pull/2746).
+
+`(select HEAD premise…)` takes a record or a list, filled in for each answer.
+It is a rule asked once and not kept:
+
+```clj
+(select {:query :shops :shop ?shop :items (count ?item)}
+  (?shop :shop/name _)
+  (?item :grocery/shop ?shop))
+; {:query :shops :shop shop:bakery :items 2}
+```
+
+What this changes for you:
+
+- `(select FACT)` alone is as it was, answers included.
+- `(select FACT premise…)` is refused, `Error::Conditioned`, and the message
+  shows the select to write. A fact that was read stays as the first condition:
+  `(select (?i :g/name ?n) (?i :g/tag* ?t))` becomes
+  `(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))`, and
+  `(select (?i :out/most (max ?v)) (?i :g/v* ?v))` becomes
+  `(select {:i ?i :most (max ?v)} (?i :g/v* ?v))`. Its answers are records, no
+  longer facts, so code that reads them has to change too.
+- A head may hold constants (`{:query :shops …}`), be a list
+  (`[?shop ?item]`), nest records, lists and sets, and gather with `count`,
+  `distinct`, `max`, `min` and `[... {?at ?row}]`. It gathers for each
+  combination of the other variables in it, and equal answers are one. It
+  needs no concept, and nothing is stored.
+- It gathers as a rule does. Nothing to gather is `0`, `#{}` or `[]`, `max` and
+  `min` of nothing give no answer, and a condition of its own has to say what
+  is counted for, or the select is refused with the line to add.
+  `(?c = (count ?x))` as a condition is the same count, and another condition
+  can compare it.
+- A variable read by `(option ?x)` is written `(option ?x)` in the head, and
+  its member is left out where it has no value.
+- `(select (_ :g/tag* "a"))` is taken, and each answer shows the entity it is
+  of: the facts `(retract (_ :g/tag* "a"))` takes. `_` as the subject of what a
+  rule writes is refused as before.
+- A macro that writes a select of a fact with conditions is refused where it is
+  defined. One already stored is refused where it is used, and the message shows
+  the select to write and says to define the macro again.
+
+Why: the first fact of a select was read and reported, so a question whose
+answer was no stored relation needed a concept declared for it, and one word
+in it, `max`, turned the read into a conclusion.
 
 ### A record saved whole where a rule puts it together gets a warning
 
@@ -27672,6 +27739,9 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
+- **A select with conditions** (#2746) has another spelling. No select is stored and no
+  rule changes its form or its name, so nothing is rewritten. A stored macro that
+  writes the old spelling is refused at each use until it is defined again.
 - **`(option …)` around a constant** (#2755). Nothing is rewritten, and no rule
   gets another identity. A stored rule or macro that holds one loads and answers
   as before: there it means the constant. Only writing it again is refused.

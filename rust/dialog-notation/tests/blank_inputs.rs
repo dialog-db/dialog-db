@@ -11,6 +11,10 @@ use dialog_query::rule::DeduceDescriptor;
 use dialog_repository::CommitError;
 use serde_json::{Value, json};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 
@@ -25,7 +29,7 @@ const CLAIMS: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :o/r :the
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
-    "(select (?e :c/v ?a) %)",
+    "(select {:e ?e :a ?a} (?e :c/v ?a) %)",
     "(rule (deduce (?e :k/r* ?a)) (?e :c/v ?a) %)",
     "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) %)",
     "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
@@ -226,7 +230,7 @@ async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
             .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
             .await?;
         let selected = notebook
-            .submit(&format!("(select {read} {premises})"))
+            .submit(&asking(&format!("{read} {premises}")))
             .await?;
         assert_eq!(selected.0.len(), expected.len(), "{premises}");
         notebook
@@ -346,9 +350,9 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
         assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
         // A select answers by the same premises as the rule.
         let answered = notebook
-            .submit(&format!("(select (?e :c/v ?a) {premise})"))
+            .submit(&format!("(select [?e ?a] (?e :c/v ?a) {premise})"))
             .await?;
-        assert_eq!(answered.0, ["(c:1 :c/v 3)"], "{premise}");
+        assert_eq!(answered.0, ["[c:1 3]"], "{premise}");
     }
     Ok(())
 }
@@ -440,7 +444,7 @@ async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
             .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
             .await?;
         let premises = format!("(?e :c/v ?a) (?e :c/m (option ?m)) {fallback}");
-        let selected = notebook.submit(&format!("(select {premises})")).await?;
+        let selected = notebook.submit(&asking(&premises)).await?;
         assert_eq!(selected.0.len(), 2, "{premises}");
         notebook
             .submit(&format!("(rule (deduce (?e :o/r* ?b)) {premises})"))
@@ -555,10 +559,13 @@ async fn it_builds_a_source_or_a_fallback() -> Result<()> {
                 .await?;
             // What a select gives under `?b`, by asking for the value.
             for (of, is) in [("c:1", first), ("c:2", second)] {
-                let asked = format!("(select {premises} (?b = {is}))");
+                let asked = asking(&format!("{premises} (?b = {is})"));
                 let rows = notebook.submit(&asked).await?.0;
                 assert_eq!(rows.len(), 1, "{asked}: {rows:?}");
-                assert!(rows[0].starts_with(&format!("({of} ")), "{asked}: {rows:?}");
+                assert!(
+                    rows[0][1..].starts_with(&format!("{of} ")),
+                    "{asked}: {rows:?}"
+                );
             }
             notebook.submit(&form).await?;
             let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
@@ -614,7 +621,9 @@ async fn it_refuses_to_build_a_fallback_under_unless() -> Result<()> {
         .submit("(assert (c:1 :c/v 3 :c/m 7 :c/l [1 1])) (assert (c:2 :c/v 4 :c/l [1 1]))")
         .await?;
     let read = "(?e :c/v ?a) (?e :c/l ?l) (?e :c/m (option ?m))";
-    let refused = format!("(select {read} (unless ({{:source ?m :fallback [1 1]}} coalesce ?l)))");
+    let refused = asking(&format!(
+        "{read} (unless ({{:source ?m :fallback [1 1]}} coalesce ?l))"
+    ));
     let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {refused}"));
     let said: Vec<_> = checked
         .refusals()
@@ -624,11 +633,11 @@ async fn it_refuses_to_build_a_fallback_under_unless() -> Result<()> {
         matches!(said.as_slice(), [Error::Unsupported(why)] if why.contains("(?value = [1 1])")),
         "{said:?}"
     );
-    let taken = format!(
-        "(select {read} (?value = [1 1]) (unless ({{:source ?m :fallback ?value}} coalesce ?l)))"
-    );
+    let taken = asking(&format!(
+        "{read} (?value = [1 1]) (unless ({{:source ?m :fallback ?value}} coalesce ?l))"
+    ));
     let rows = notebook.submit(&taken).await?.0;
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(rows[0].starts_with("(c:1 "), "{rows:?}");
+    assert!(rows[0][1..].starts_with("c:1 "), "{rows:?}");
     Ok(())
 }

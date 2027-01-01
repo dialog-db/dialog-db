@@ -101,15 +101,16 @@ So the question has to say what it means about a value that may be missing. `(op
 (item:2 :grocery/name "Eggs")
 ```
 
-A question can also ask for something *not* to be there. A second pattern after the first is a condition on its answers, and `(unless …)` around a condition holds when nothing matches it. This asks for what is not in the basket yet:
+A question can also ask for something *not* to be there. A question with more than one condition says first what an answer is, here a record of the item and its name, and then the conditions. `(unless …)` around a condition holds when nothing matches it. This asks for what is not in the basket yet:
 
 ```clj
-(select (?item :grocery/name ?name)
+(select {:item ?item :name ?name}
+  (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
 
 ```clj
-(item:2 :grocery/name "Eggs")
+{:item item:2 :name "Eggs"}
 ```
 
 ## Changing a fact, and taking one back
@@ -170,16 +171,18 @@ A shop is a thing of its own, so it gets an entity of its own, and an item point
 The value of `:grocery/shop` is an entity. A question follows it by using one blank in two places, once as a value and once as an entity:
 
 ```clj
-(select (?item :grocery/name ?name :grocery/shop ?shop)
-  (?shop :shop/name "Market"))
+(select {:name ?name :shop ?where}
+  (?item :grocery/name ?name :grocery/shop ?shop)
+  (?shop :shop/name ?where))
 ```
 
 ```clj
-(item:1 :grocery/name "Oat milk, 1 L" :grocery/shop shop:market)
-(item:2 :grocery/name "Eggs" :grocery/shop shop:market)
+{:name "Bread" :shop "Bakery"}
+{:name "Eggs" :shop "Market"}
+{:name "Oat milk, 1 L" :shop "Market"}
 ```
 
-The first pattern is what the answer is made of. The second only says which shop is meant. So the answer names the shop by its entity, and the word "Market" is not in it.
+The record says what each answer shows, so the shop is there by its name, and its entity, which only ties the two conditions together, is not.
 
 ## A rule
 
@@ -378,7 +381,8 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
 | `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |
-| `(select FACT condition…)` | Asks for the facts that fit, under the conditions |
+| `(select FACT)` | Asks for the facts that fit |
+| `(select {:name ?name} condition…)` | Asks for a record, or a list `[?name]`, for each way the conditions hold |
 
 | In a fact or a condition | Means |
 |---|---|

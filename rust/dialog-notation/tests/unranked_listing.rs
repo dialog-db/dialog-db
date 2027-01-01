@@ -56,8 +56,8 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
     for word in ["max", "min"] {
         for form in [
             "(select (?t :t/level* (max ?p)))",
-            "(select (?t :o/any* ?p) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
-            "(select (?t :o/any* (max ?p)) (?t :t/level* ?p))",
+            "(select {:t ?t :p ?p} (?t :o/any* ?p) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
+            "(select {:t ?t :any (max ?p)} (?t :t/level* ?p))",
             "(rule (deduce (?t :o/any* ?p)) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(rule (deduce (?t :o/pick {:v ?p})) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/level* ?p))",
@@ -127,7 +127,7 @@ fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
         "(select (?t :t/any* (max ?e)))",
         "(select (?t :t/only* (max ?p)))",
         "(select (?t :t/level* ?p))",
-        "(select (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
+        "(select {:t ?t :p ?p} (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",
         "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
         "(rule (deduce (?t :o/ranked {:rank (max ?n) :v ?p})) (?t :t/size* ?n) (?t :t/level* ?p))",

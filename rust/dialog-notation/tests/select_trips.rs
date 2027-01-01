@@ -129,6 +129,14 @@ struct Joined {
     rules: String,
 }
 
+/// A database that holds the rules of `stored` and nothing else of its own.
+fn joined(stored: &str) -> Joined {
+    Joined {
+        rules: stored.to_string(),
+        ..Joined::default()
+    }
+}
+
 /// [`costs_failing`], over a database that holds `joined` too.
 async fn costs_over(
     texts: &[(&str, Range<u64>)],
@@ -359,6 +367,63 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
     Ok(())
 }
 
+/// A select that gathers waits at most once more than one that shows the rows
+/// it gathers over, which are read side by side: what it gathers for a thing is
+/// asked for once the thing is known. One that gathers over all of them names
+/// nothing of theirs beside, and waits for the trips of a stored rule that says
+/// the same.
+#[tokio::test(start_paused = true)]
+async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let premises = "(?t :k3/v* _) (?t :k3/v* ?x) (?t :k3/v ?y)";
+    let concept = "(concept :z/many :the app.z/many :as integer)";
+    let stored = format!(
+        "{}{concept}(rule (deduce (z:1 :z/many (count ?x))) {premises})",
+        claims()
+    );
+    let select = |head: &str| format!("(select {head} {premises})");
+    for (more, texts) in [
+        (
+            1,
+            [
+                select("[?t ?x ?y]"),
+                select("{:t ?t :most (max ?x)}"),
+                select("{:t ?t :many (count ?x) :all (distinct ?y)}"),
+                select("[?t ?y [... {?x ?x}]]"),
+            ],
+        ),
+        (
+            0,
+            [
+                format!("{concept} (select (z:1 :z/many ?n))"),
+                select("{:most (max ?x)}"),
+                select("{:many (count ?x) :all (distinct ?y)}"),
+                select("[... {?y [?t ?x]}]"),
+            ],
+        ),
+    ] {
+        for layers in [1, 3] {
+            let runs = texts.each_ref().map(|text| (text.as_str(), 0..0));
+            let costs = costs_over(&runs, layers, &joined(&stored)).await?;
+            for (text, cost) in texts.iter().zip(&costs) {
+                // Seen with `--nocapture`.
+                println!("{layers} layers: {}/{} {text}", cost.trips, cost.requests);
+                assert_eq!(cost.failed, 0, "{text}");
+                assert!(cost.answers.iter().any(|rows| !rows.is_empty()), "{text}");
+                assert!(
+                    cost.trips <= costs[0].trips + more,
+                    "{layers} layers: {text}"
+                );
+                assert!(
+                    cost.requests <= costs[0].requests + layers as u64,
+                    "{layers} layers: {text}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A search of the stored definitions waits for no more trips than a select of
 /// one relation: their bodies are read beside the claims they are given by.
 /// Definitions are long, so 200 of them fill enough blocks to give the tree
@@ -381,11 +446,7 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
             "(select (?def :syntax `(rule (_ :k7/v _) ... _)))",
         ];
         let runs = texts.map(|text| (text, 0..0));
-        let stored = Joined {
-            rules: stored,
-            ..Joined::default()
-        };
-        let costs = costs_over(&runs, 1, &stored).await?;
+        let costs = costs_over(&runs, 1, &joined(&stored)).await?;
         let rows: Vec<usize> = (costs.iter())
             .map(|cost| cost.answers.iter().flatten().count())
             .collect();

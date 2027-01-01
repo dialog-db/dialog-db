@@ -203,7 +203,7 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
                     }
                 }
                 // The value is bound before the rule is asked.
-                let read = format!("(select (?p :a/zero ?v) (?p {field}* ?v))");
+                let read = format!("(select [?p ?v] (?p :a/zero ?v) (?p {field}* ?v))");
                 let found = rows(&mut notebook, &read).await?;
                 if found.len() != concluded.len() {
                     wrong.push(format!("{form} {body:?} {read}: {found:?}"));

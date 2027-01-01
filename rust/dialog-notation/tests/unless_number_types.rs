@@ -10,6 +10,10 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -18,7 +22,7 @@ use session::Notebook;
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
+            row.trim_start_matches(['(', '['])
                 .split_whitespace()
                 .next()
                 .map(str::to_string)
@@ -95,8 +99,8 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
                         let mut notebook = notebook(&claims, &facts).await?;
                         for read in [
                             "(select (?p :a/v ?v))".to_string(),
-                            format!("(select (?p :a/v ?v) (?p {over} ?v))"),
-                            format!("(select (?p :a/v ?v) (unless (?p {over} ?v)))"),
+                            format!("(select [?p ?v] (?p :a/v ?v) (?p {over} ?v))"),
+                            format!("(select [?p ?v] (?p :a/v ?v) (unless (?p {over} ?v)))"),
                         ] {
                             let (found, _) = notebook.submit(&read).await?;
                             said.push(subjects(&found).len());
@@ -156,7 +160,7 @@ async fn it_joins_two_number_types_alike_in_every_form() -> Result<()> {
     ] {
         let expected: BTreeSet<String> = expected.into_iter().map(str::to_string).collect();
         let mut asked = notebook(claims, &facts).await?;
-        let (rows, said) = asked.submit(&format!("(select {body})")).await?;
+        let (rows, said) = asked.submit(&asking(body)).await?;
         if subjects(&rows) != expected {
             wrong.push(format!("select {body}: {rows:?} {said:?}"));
         }

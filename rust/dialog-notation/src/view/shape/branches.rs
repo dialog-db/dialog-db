@@ -27,7 +27,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_corpus::Value;
+
 use super::{Part, above};
+use crate::primitive::OPTIONAL;
 use crate::syntax::Syntax;
 
 /// Premises, by their place among the rule's.
@@ -45,13 +48,25 @@ pub(crate) struct Branches<'a> {
 }
 
 /// `premise` as the line that says which `free` there are, without what it says
-/// of anything else.
+/// of anything else. A read that holds of an entity with no value too,
+/// `(option ?x)`, says of none that it is there.
 pub(crate) fn rooting(premise: &Syntax, free: &str) -> Syntax {
     let mut others = Vec::new();
     premise.variables(&mut others);
     others.retain(|name| name != free);
     let blank = others.into_iter().map(|name| (name, Syntax::Blank));
-    crate::pattern::replaced(premise, &blank.collect())
+    let there = |part: &Syntax| match part {
+        // As a read is written, and as the engine has it.
+        Syntax::Application(wrapper, held)
+            if matches!(&**wrapper, Syntax::Constant(Value::Entity(label))
+                if label.as_str().strip_suffix(':') == Some(OPTIONAL)) =>
+        {
+            held.items.first().cloned()
+        }
+        _ => crate::phase::option(part).cloned(),
+    };
+    let premise = crate::phase::answer::changed(premise, &mut |part| there(part));
+    crate::pattern::replaced(&premise, &blank.collect())
 }
 
 /// A part's gathers: each a branch, with what it shows that the part does not.

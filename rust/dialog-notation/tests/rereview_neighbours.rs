@@ -102,16 +102,25 @@ const READS: [(&str, &str); 9] = [
         ":dst/f2 9007199254740992.0)",
     ),
     ("(select (?p :dst/f2 0.1))", ":dst/f2 0.1)"),
-    ("(select (?p :dst/f2 ?v) (?v <= 0.1))", ":dst/f2 0.1)"),
-    ("(select (?p :dst/f2 ?v) (0.1 >= ?v))", ":dst/f2 0.1)"),
-    ("(select (?p :dst/f2 ?v) (?v = 0.1))", ":dst/f2 0.1)"),
     (
-        "(select (?p :dst/f2 ?v) (?v > 0.1))",
-        ":dst/f2 9007199254740992.0)",
+        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v <= 0.1))",
+        ":v 0.1}",
     ),
     (
-        "(select (?p :dst/f2 ?v) (?v >= 9007199254740993))",
-        ":dst/f2 9007199254740992.0)",
+        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (0.1 >= ?v))",
+        ":v 0.1}",
+    ),
+    (
+        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v = 0.1))",
+        ":v 0.1}",
+    ),
+    (
+        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v > 0.1))",
+        ":v 9007199254740992}",
+    ),
+    (
+        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v >= 9007199254740993))",
+        ":v 9007199254740992}",
     ),
 ];
 
@@ -185,7 +194,7 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> 
         (
             "0.1",
             ":dst/f2 0.1)",
-            "(select (?p :dst/f2 ?v) (?v <= 0.1))",
+            "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v <= 0.1))",
         ),
     ] {
         let mut notebook = notebook(&[
@@ -346,7 +355,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
                               :assert #{{(?p :dst/any ?r)}}}})"
             ),
             format!("(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) {premises})"),
-            format!("(select (?p :src/n ?x) {premises})"),
+            format!("(select [?p ?x] (?p :src/n ?x) {premises})"),
             format!("(view/html (?p :app/page [:h1 ?r]) (?p :src/n ?x) {premises})"),
         ] {
             let refused = refusals(&document);
@@ -363,7 +372,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     // of naturals divided naturals.
     for document in [
         "(deduce {:when #{(?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r)} :assert #{(?p :dst/any ?r)}})",
-        "(select (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r))",
+        "(select {:p ?p :x ?x} (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r))",
     ] {
         let refused = refusals(document);
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -496,7 +505,7 @@ async fn it_takes_a_write_of_a_concept_defined_and_retracted_in_one_document() -
 async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
     let mut notebook = notebook(&["(assert (e:1 :app/title \"t\"))"]).await?;
     let (once, _) = notebook
-        .submit("(select (?p :app/title ?t) (?h = 1))")
+        .submit("(select [?p ?t] (?p :app/title ?t) (?h = 1))")
         .await?;
     assert_eq!(once.len(), 1, "{once:?}");
     for ties in [
@@ -507,14 +516,14 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
         "(?h = -2) (?h = -2.0)",
         "(?h = 0) (?h = -0.0)",
     ] {
-        let read = format!("(select (?p :app/title ?t) {ties})");
+        let read = format!("(select [?p ?t] (?p :app/title ?t) {ties})");
         let refused = refusals(&read);
         assert!(refused.is_empty(), "{read}: {refused:?}");
         let (rows, _) = notebook.submit(&read).await?;
         assert_eq!(rows, once, "{read}");
     }
     for ties in ["(?h = 1) (?h = 1.5)", "(?h = 1) (?g = ?h) (?g = 2.0)"] {
-        let read = format!("(select (?p :app/title ?t) {ties})");
+        let read = format!("(select [?p ?t] (?p :app/title ?t) {ties})");
         let refused = refusals(&read);
         assert!(
             matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("tied to both")),

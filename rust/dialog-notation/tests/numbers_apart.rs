@@ -9,6 +9,10 @@ use anyhow::{Context as _, Result};
 use dialog_notation::live::Live;
 use std::collections::BTreeMap;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -59,7 +63,7 @@ async fn concluded(
     body: &str,
 ) -> Result<BTreeMap<usize, String>> {
     let rows = match head {
-        None => notebook.submitted(&format!("(select {body})")).await?.0,
+        None => notebook.submitted(&asking(body)).await?.0,
         Some(head) => {
             let rule = format!(
                 "(concept :o/x{at} :the fm.o/x{at} :as {head}) (rule (deduce (?b :o/x{at} ?n)) {body})"
@@ -77,7 +81,7 @@ async fn concluded(
                 .and_then(|rest| rest.split(' ').next());
             let subject = subject
                 .context("no subject")?
-                .trim_end_matches(')')
+                .trim_end_matches([')', ']'])
                 .parse()?;
             let number = match head {
                 None => String::new(),
@@ -85,7 +89,7 @@ async fn concluded(
                     .rsplit(' ')
                     .next()
                     .unwrap_or_default()
-                    .trim_end_matches(')')
+                    .trim_end_matches([')', ']'])
                     .into(),
             };
             Ok((subject, number))

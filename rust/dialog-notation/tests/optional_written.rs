@@ -59,7 +59,7 @@ const TAKES: &[&str] = &[
     "(rule (_ :item/go! {:item ?i}) READ (assert (:item/share! {:item ?i :note %})))",
     "(rule (deduce (?i :item/any ?card)) READ (?card = {:name ?name :note %}))",
     "(rule (deduce (?i :item/any ?card)) READ ({:name ?name :note %} = ?card))",
-    "(select READ (?card = {:name ?name :note %}))",
+    "(select {:i ?i :name ?name} READ (?card = {:name ?name :note %}))",
     // One that is built, and then used in another, tied or given to a formula,
     // is built all the same.
     "(rule (deduce (?i :item/any ?card)) READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
@@ -67,7 +67,7 @@ const TAKES: &[&str] = &[
     "(rule (deduce (?i :item/any ?card)) READ (?in = {:name ?name :note %}) (?card = ?in))",
     "(rule (_ :item/go! {:item ?i}) READ (?in = {:name ?name :note %}) (?card = {:in ?in})
        (assert (?i :item/any ?card)))",
-    "(select READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
+    "(select {:i ?i :name ?name} READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
     "(rule (deduce (?i :item/any ?card)) READ (?i :item/label (option ?label))
        (?in = {:note %}) ({:source ?label :fallback ?in} coalesce ?card))",
 ];
@@ -191,7 +191,7 @@ fn it_refuses_a_plain_member_of_a_record_taken_apart() -> Result<()> {
     for form in [
         "(rule (deduce (?i :item/label ?note)) (?i :item/card ?card) %)",
         "(rule (_ :item/go! {:item ?i}) (?i :item/card ?card) % (assert (?i :item/told ?note)))",
-        "(select (?i :item/card ?card) %)",
+        "(select {:i ?i :card ?card} (?i :item/card ?card) %)",
     ] {
         for record in ["{:note % ... _}", "{:name _ :note %}"] {
             for equality in ["(?card = RECORD)", "(RECORD = ?card)"] {

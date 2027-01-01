@@ -19,6 +19,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -67,8 +71,8 @@ async fn notebook() -> Result<Notebook> {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -209,9 +213,9 @@ async fn complement(
     all: &BTreeSet<String>,
     tally: &mut Tally,
 ) {
-    let held = answer(notebook, &format!("(select {premises} {positive})")).await;
+    let held = answer(notebook, &asking(&format!("{premises} {positive}"))).await;
     for negation in negated {
-        let not = answer(notebook, &format!("(select {premises} {negation})")).await;
+        let not = answer(notebook, &asking(&format!("{premises} {negation}"))).await;
         match (&held, &not) {
             (Ok(held), Ok(not)) => {
                 let both: Vec<_> = held.intersection(not).collect();
@@ -266,7 +270,7 @@ async fn spellings(junk: bool) -> Result<()> {
             for y in KINDS {
                 for r in KINDS {
                     let premises = format!("(?p :a/{x} ?x) (?p :b/{y} ?y) (?p :r/{r} ?r)");
-                    let all = answer(&mut notebook, &format!("(select {premises})"))
+                    let all = answer(&mut notebook, &asking(&premises))
                         .await
                         .expect("the premises alone");
                     let by_name = format!("({{:of ?x :{second} ?y}} {name} ?r)");
@@ -324,7 +328,7 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
             for r in ["n", "f", "any"] {
                 let premises = format!("(?p :r/{r} ?r) (?p :{concept} {{:x ?x :y ?y}})");
-                let all = answer(&mut notebook, &format!("(select {premises})"))
+                let all = answer(&mut notebook, &asking(&premises))
                     .await
                     .expect("the premises alone");
                 for (name, second) in [
@@ -398,33 +402,33 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
             vec!["x:1"],
         ),
-        ("(select (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
-        ("(select (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
+        ("(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
+        ("(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
-            vec!["x:1"],
-        ),
-        (
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
             vec![],
         ),
         (
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (unless (?x = 0.1)))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (unless (?x = 0.1)))",
             vec![],
         ),
         ("(select (?p :a/any 0.1))", vec!["x:1"]),
@@ -479,29 +483,29 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     let mut wrong = Vec::new();
     for (one, other) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?x))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?x))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) (?x = ?z))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = ?z))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) (?x = ?z))",
+            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = ?z))",
         ),
         ("(select (?p :c/k {:x 0.1}))", "(select (?p :c/j {:x 0.1}))"),
         (
-            "(select (?p :c/k {:x ?x}) (?x = 0.1))",
-            "(select (?p :c/j {:x ?x}) (?x = 0.1))",
+            "(select [?p ?x] (?p :c/k {:x ?x}) (?x = 0.1))",
+            "(select [?p ?x] (?p :c/j {:x ?x}) (?x = 0.1))",
         ),
     ] {
         let first = answer(&mut notebook, one).await;
@@ -538,10 +542,10 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :a/f2 ?v) (unless (?p :a/f2 0)))",
-        "(select (?p :a/f2 ?v) (unless (?p :a/f2 0.0)))",
-        "(select (?p :a/f2 ?v) (unless (?p :a/f2 -0.0)))",
-        "(select (?p :a/f2 ?v) (unless (?v = 0)))",
+        "(select [?p ?v] (?p :a/f2 ?v) (unless (?p :a/f2 0)))",
+        "(select [?p ?v] (?p :a/f2 ?v) (unless (?p :a/f2 0.0)))",
+        "(select [?p ?v] (?p :a/f2 ?v) (unless (?p :a/f2 -0.0)))",
+        "(select [?p ?v] (?p :a/f2 ?v) (unless (?v = 0)))",
     ] {
         let found = answer(&mut notebook, read).await;
         let expected: BTreeSet<String> = ["x:2".to_string()].into();
@@ -577,7 +581,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/n", "x:2", n(2)),
                 ("xyz.r/f2", "x:2", n(7)),
             ],
-            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ({:of ?x :with ?y} math-sum ?r))",
+            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ({:of ?x :with ?y} math-sum ?r))",
         ),
         (
             vec![
@@ -588,7 +592,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/any", "x:2", n(0)),
                 ("xyz.r/any", "x:2", Value::Float(0.6)),
             ],
-            "(select (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ({:of ?x :times ?y} math-product ?r))",
+            "(select [?p ?x] (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ({:of ?x :times ?y} math-product ?r))",
         ),
         (
             vec![
@@ -597,7 +601,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.a/n", "x:2", n(3)),
                 ("xyz.r/n", "x:2", n(1)),
             ],
-            "(select (?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math-quotient ?r))",
+            "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math-quotient ?r))",
         ),
     ] {
         let mut notebook = notebook().await?;
@@ -629,7 +633,7 @@ async fn it_negates_the_formulas_by_name_alone_against_every_result_type() -> Re
         for x in KINDS {
             for y in KINDS {
                 let premises = format!("(?p :a/{x} ?x) (?p :b/{y} ?y) (?p :r/{r} ?r)");
-                let all = answer(&mut notebook, &format!("(select {premises})"))
+                let all = answer(&mut notebook, &asking(&premises))
                     .await
                     .expect("the premises alone");
                 let positive = "({:of ?x :by ?y} math-modulo ?r)";
@@ -645,7 +649,7 @@ async fn it_negates_the_formulas_by_name_alone_against_every_result_type() -> Re
                 .await;
             }
             let premises = format!("(?p :a/{x} ?x) (?p :r/{r} ?r)");
-            let all = answer(&mut notebook, &format!("(select {premises})"))
+            let all = answer(&mut notebook, &asking(&premises))
                 .await
                 .expect("the premises alone");
             for name in ["math-floor", "math-round", "math-truncate"] {

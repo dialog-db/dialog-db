@@ -138,10 +138,10 @@ async fn a_literal_kept_in_a_float_field_is_its_nearest_float_however_read() -> 
         "a float fact reported as 9007199254740993: {rows:?}"
     );
     let (rows, _) = notebook
-        .submit("(select (?p :dst/f2 ?v) (?v <= 0.1))")
+        .submit("(select [?p ?v] (?p :dst/f2 ?v) (?v <= 0.1))")
         .await?;
     assert!(
-        rows.iter().any(|row| row.starts_with("(x:2 ")),
+        rows.iter().any(|row| row.starts_with("[x:2 ")),
         "0.1 written in is not at most 0.1: {rows:?}"
     );
     Ok(())
@@ -154,7 +154,7 @@ async fn a_literal_kept_in_a_float_field_is_its_nearest_float_however_read() -> 
 /// answers what `(?h = 1) (?h = 1)` answers.
 #[dialog_common::test]
 async fn one_variable_tied_to_one_number_written_two_ways_is_one_value() -> Result<()> {
-    let read = "(select (?p :app/title ?t) (?h = 1) (?h = 1.0))";
+    let read = "(select {:p ?p :t ?t} (?p :app/title ?t) (?h = 1) (?h = 1.0))";
     let refused = refusals(read);
     assert!(refused.is_empty(), "{refused:?}");
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
@@ -162,7 +162,7 @@ async fn one_variable_tied_to_one_number_written_two_ways_is_one_value() -> Resu
     notebook.submit("(assert (e:1 :app/title \"t\"))").await?;
     let (rows, _) = notebook.submit(read).await?;
     let (same, _) = notebook
-        .submit("(select (?p :app/title ?t) (?h = 1) (?h = 1))")
+        .submit("(select {:p ?p :t ?t} (?p :app/title ?t) (?h = 1) (?h = 1))")
         .await?;
     assert_eq!(rows, same);
     assert_eq!(rows.len(), 1, "{rows:?}");

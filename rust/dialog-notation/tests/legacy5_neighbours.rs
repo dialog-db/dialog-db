@@ -20,6 +20,10 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -66,8 +70,8 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
-                .split_whitespace()
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
                 .next()
                 .map(str::to_string)
         })
@@ -104,7 +108,7 @@ async fn answered(
     extra: &str,
 ) -> Result<BTreeSet<String>, String> {
     match notebook
-        .submit(&format!("(select {premises} {extra})"))
+        .submit(&asking(&format!("{premises} {extra}")))
         .await
     {
         Ok((rows, said)) => match said.iter().find_map(|said| said.refusal.as_ref()) {
@@ -257,7 +261,7 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
         ),
     ] {
         for form in [holds.to_string(), format!("(unless {holds})")] {
-            let read = format!("(select {premises} {form})");
+            let read = asking(&format!("{premises} {form}"));
             let refused = refusals(&read);
             if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
                 wrong.push(format!("{read}: {refused:?}"));
@@ -450,7 +454,7 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
         "({:of ?o :with 1} math-sum ?s) ({:of ?s :with 2} math-sum ?r)",
     ] {
         for stands in [arithmetic.to_string(), format!("(unless {arithmetic})")] {
-            let document = format!("(select (?p :src/n ?r) (?p :src/t ?o) {stands})");
+            let document = format!("(select [?p ?r] (?p :src/n ?r) (?p :src/t ?o) {stands})");
             let refused = refusals(&document);
             if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.variable == "?o") {
                 wrong.push(format!("{document}: {refused:?}"));
@@ -503,7 +507,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     ];
     let forms = |reads: &str, tie: &str| {
         [
-            format!("(select {reads} {tie})"),
+            asking(&format!("{reads} {tie}")),
             format!("(rule (deduce (?p :dst/any ?x)) {reads} {tie})"),
             format!(
                 "(concept :c/v :the app.c/v :as {{:x any}})
@@ -563,11 +567,11 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         }
     }
     for document in [
-        "(select (?p :src/f2 ?x) (?x = 0.1))",
-        "(select (?p :src/f2 ?x) (?q :src/f2 ?x) (?x = 0.1))",
-        "(select (?p :src/any ?x) (?p :src/f2 ?x) (unless (?x = 0.1)))",
-        "(select (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
-        "(select (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
+        "(select [?p ?x] (?p :src/f2 ?x) (?x = 0.1))",
+        "(select [?p ?x] (?p :src/f2 ?x) (?q :src/f2 ?x) (?x = 0.1))",
+        "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?x) (unless (?x = 0.1)))",
+        "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
+        "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
         "(deduce {:when #{(?p :src/f ?x) (?p :src/g ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})",
         "(concept :c/w :the xyz.c/w :as {:x any}) (rule (deduce (?p :c/w {:x ?x})) (?p :src/any ?x) (?x = 0.1))",
     ] {
@@ -623,7 +627,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(rows[0].starts_with("(x:1 "), "{rows:?}");
+    assert!(rows[0][1..].starts_with("x:1 "), "{rows:?}");
     Ok(())
 }
 

@@ -16,6 +16,10 @@ use std::collections::BTreeSet;
 use anyhow::{Context as _, Result};
 use dialog_query::Value;
 
+#[path = "support/asking.rs"]
+mod asking;
+use asking::asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -29,7 +33,7 @@ const CLAIMS: &str = r#"
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .filter_map(|row| {
-            row.trim_start_matches('(')
+            row.trim_start_matches(['(', '['])
                 .split_whitespace()
                 .next()
                 .map(str::to_string)
@@ -124,7 +128,7 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
     for (at, (body, expected)) in reads().into_iter().enumerate() {
         let expected = set(expected);
         let mut notebook = notebook(&facts()).await?;
-        let (rows, _) = notebook.submit(&format!("(select {body})")).await?;
+        let (rows, _) = notebook.submit(&asking(body)).await?;
         let selected = subjects(&rows);
         if selected != expected {
             wrong.push(format!("(select {body}): {selected:?}"));
@@ -346,9 +350,12 @@ async fn it_reads_the_number_written_last_and_no_other() -> Result<()> {
                     let found = number == last;
                     for (select, holds) in [
                         (format!("(select (?t :c/v {number}))"), found),
-                        (format!("(select (?t :c/v ?v) (?v = {number}))"), found),
                         (
-                            format!("(select (?t :c/v ?v) (unless (?v = {number})))"),
+                            format!("(select [?t ?v] (?t :c/v ?v) (?v = {number}))"),
+                            found,
+                        ),
+                        (
+                            format!("(select [?t ?v] (?t :c/v ?v) (unless (?v = {number})))"),
                             !found,
                         ),
                     ] {
@@ -492,7 +499,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
             answers.push(rows);
             // A select answers its first premise's rows: the subjects
             // the join holds of in that premise.
-            let (rows, _) = notebook.submit(&format!("(select {body})")).await?;
+            let (rows, _) = notebook.submit(&asking(&body)).await?;
             selected.push(subjects(&rows));
         }
         // What the rules conclude, the same in every variant when the
@@ -501,7 +508,9 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
             answers[0]
                 .iter()
                 .filter_map(|row| {
-                    let row = row.trim_start_matches('(').trim_end_matches(')');
+                    let row = row
+                        .trim_start_matches(['(', '['])
+                        .trim_end_matches([')', ']']);
                     let parts: Vec<&str> = row.split_whitespace().collect();
                     match at {
                         0 => parts.first().map(|part| part.to_string()),
@@ -621,7 +630,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for (read, expected) in [
-            (format!("(select {body})"), expected),
+            (asking(&body), expected),
             (format!("(select (?p :d{at}/v* ?q))"), expected),
             (format!("(select (?p :c{at}/k {{:x ?q}}))"), expected),
         ] {
@@ -678,7 +687,7 @@ async fn it_reads_a_decimal_as_the_float_nearest_it_in_every_premise_order() -> 
                 .await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
             for read in [
-                format!("(select {body})"),
+                asking(&body),
                 format!("(select (?p :{name}/v* ?q))"),
                 format!("(select (?p :{name}/k {{:x ?q}}))"),
             ] {
@@ -723,7 +732,7 @@ async fn it_concludes_the_float_a_concept_reads_and_a_fallback_as_written() -> R
         (fallback.clone(), set(&["y:2"])),
         (format!("{fallback} (?q :a/f ?x)"), set(&[])),
     ] {
-        let (rows, said) = notebook.submit(&format!("(select {body})")).await?;
+        let (rows, said) = notebook.submit(&asking(&body)).await?;
         let refused: Vec<_> = said
             .iter()
             .filter_map(|said| said.refusal.as_ref())
