@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A refusal is said in the words of the text it refuses
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR)
+[#2894](https://github.com/dialog-db/dialog-db/pull/2894)
 
 Some refusals quoted a form of the engine nobody had written, named a step of
 our plan, or said that something was missing and not what.
