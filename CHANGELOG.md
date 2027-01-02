@@ -237,6 +237,37 @@ What this changes for you:
 
 Why: what the check accepts has to run.
 
+### Breaking: a comparison that can never hold is refused
+
+[#2884](https://github.com/dialog-db/dialog-db/pull/2884).
+
+```clj
+(select [?title]
+  (?t :todo/title ?title)      ; text
+  (?t :todo/due ?due)          ; text
+  (today: :day/now ?now)       ; integer
+  (unless (?due < ?now)))
+```
+
+A text is never before or after a number, so this answered every todo, and the
+same without the `unless` answered none. Neither said why. Now the check says
+it: `(?due < ?now) never holds: ?due is a text and ?now is a number`.
+
+What this changes for you:
+
+- `<`, `<=`, `>` and `>=` are refused, `Error::Unordered`, where the types of
+  both sides are known and no value of one is before or after a value of the
+  other. Two numbers of any types compare, and so do two texts, two entities,
+  two symbols and two `bytes`. A choice or a keyword is an entity here.
+- The same is said of a value written out, `(?due < 20270110)`, which was
+  refused in the words of the type inference, and accepted under `unless`.
+- A side of type `any` may be anything, so nothing is said of it.
+
+Nothing stored changes. A rule stored with such a comparison runs as it did.
+
+Why: it is a mistake every time, and the concepts say so before anything runs.
+`=` between two such values was refused already.
+
 ### A large rule is prepared in time that grows with its size
 
 [#2862](https://github.com/dialog-db/dialog-db/pull/2862)
