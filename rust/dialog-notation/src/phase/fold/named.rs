@@ -634,6 +634,15 @@ fn determined(
     }
 }
 
+/// Whether the record of `head`, whose field `?rank` picks by, `{:age ?age :name
+/// ?title}` of `(max ?age)`, shows beside it only what `written` say one value of
+/// for what the head is of: then the record picked whole says what the field
+/// gathered alone does.
+pub(crate) fn picks_whole(head: &Syntax, rank: &str, written: &[Syntax]) -> bool {
+    let written: Vec<&Syntax> = written.iter().collect();
+    elects_alone(std::slice::from_ref(head), rank, &written)
+}
+
 /// Whether `name`, the greatest or the least of some, can be said in its place
 /// in `heads`. A head that elects takes all it shows of the one it elects, so
 /// what stands beside `name` there has to be one value of what the head is of.

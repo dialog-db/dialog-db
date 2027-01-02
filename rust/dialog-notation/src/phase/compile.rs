@@ -358,7 +358,10 @@ fn ungathered(value: &Syntax) -> Syntax {
     match value {
         Syntax::Map(entries) => Syntax::Map(
             (entries.iter())
-                .map(|(key, held)| (key.clone(), ungathered(held)))
+                .map(|(key, held)| {
+                    let gather = spread::Gather::elected(held);
+                    (key.clone(), ungathered(gather.as_ref().unwrap_or(held)))
+                })
                 .collect(),
         ),
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ungathered).collect()),
@@ -393,8 +396,26 @@ impl Heads {
         Syntax::Variable(self.counted[at].0.clone())
     }
 
-    /// `value` with a variable in the place of each count and set.
+    /// `value` with a variable in the place of each count and set, and of each
+    /// greatest and least a field of it is. One that is the whole value is
+    /// picked by the engine.
     fn apart(&mut self, value: &Syntax) -> Syntax {
+        match value {
+            Syntax::Map(entries) => {
+                let held = entries.iter().map(|(key, held)| {
+                    let held = match spread::Gather::elected(held) {
+                        Some(gather) => self.gathered(gather),
+                        None => self.apart(held),
+                    };
+                    (key.clone(), held)
+                });
+                Syntax::Map(held.collect())
+            }
+            other => self.apart_whole(other),
+        }
+    }
+
+    fn apart_whole(&mut self, value: &Syntax) -> Syntax {
         if let Some(gather) = spread::Gather::node(value) {
             return self.gathered(gather);
         }
@@ -422,12 +443,6 @@ impl Heads {
             Syntax::Tuple(items) => {
                 Syntax::Tuple(items.iter().map(|item| self.apart(item)).collect())
             }
-            Syntax::Map(entries) => Syntax::Map(
-                entries
-                    .iter()
-                    .map(|(key, held)| (key.clone(), self.apart(held)))
-                    .collect(),
-            ),
             other => {
                 other.variables(&mut self.group);
                 other.clone()
@@ -657,11 +672,50 @@ fn singular(definition: &Definition) -> Result<(), Error> {
         let hole = shape::undetermined(&given, &fact.is, &premises);
         match hole {
             Some(hole) if entry => return Err(ShapeError::UndeterminedEntry(hole).into()),
-            Some(hole) => return Err(ShapeError::Undetermined(hole).into()),
+            Some(hole) => {
+                let refused = match picked_whole(&fact.is) {
+                    Some((gather, pick)) => {
+                        ShapeError::Unpicked(hole, gather.to_string(), pick.to_string())
+                    }
+                    None => ShapeError::Undetermined(hole),
+                };
+                return Err(refused.into());
+            }
             None => {}
         }
     }
     Ok(())
+}
+
+/// The one field of the record `value` that is the greatest or the least of
+/// something, and the record picked whole by it, `(max {:age ?age :name ?name}
+/// :by ?age)`. `None` where there is no such field, or where another gathers too
+/// and is none of what a record picks.
+fn picked_whole(value: &Syntax) -> Option<(&Syntax, Syntax)> {
+    let Syntax::Map(entries) = value else {
+        return None;
+    };
+    let gathers = |held: &Syntax| {
+        spread::Gather::elected(held).is_some() || spread::Gather::node(held).is_some()
+    };
+    let mut gathered = entries.iter().filter(|(_, held)| gathers(held));
+    let (Some((_, gather)), None) = (gathered.next(), gathered.next()) else {
+        return None;
+    };
+    let word = gather
+        .applies()
+        .filter(|word| primitive::FOLDS.contains(word))?;
+    let by = gather.operand()?.items.first()?;
+    let record = entries.iter().map(|(key, held)| {
+        let held = if held == gather { by } else { held };
+        (key.clone(), held.clone())
+    });
+    let items = vec![
+        Syntax::Map(record.collect()),
+        super::keyword("by"),
+        by.clone(),
+    ];
+    Some((gather, super::apply(word, items)))
 }
 
 /// The premises of `definition` as the engine reads them.
