@@ -260,7 +260,11 @@ pub(crate) fn relate(
         let Some((at, path)) = origin(*of) else {
             continue;
         };
-        match crate::compile::compiled_with(tree, judge.shapes()) {
+        match crate::compile::compiled_with(
+            tree,
+            judge.shapes(),
+            crate::phase::compile::Lowers::Now,
+        ) {
             Ok(compiled) => steps.extend(compiled.into_iter().map(|step| (at, step))),
             Err(error) if !diagnostics.iter().any(|said| said.path == path) => {
                 diagnostics.push(Diagnostic::refused(Some(tree.clone()), path, error));
