@@ -345,7 +345,6 @@ session wrote them.
   two such rules were written in different sessions holds both already, and both
   answer as they did there. One session no longer takes the first back.
 
-
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).
