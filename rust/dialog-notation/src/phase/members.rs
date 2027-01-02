@@ -153,9 +153,14 @@ impl Parted<'_> {
     /// The set of `entries`, with the premises that find in what is left the
     /// members that are not written out.
     fn members(&mut self, entries: &[(Syntax, Syntax)]) -> Syntax {
-        let (mut parts, others): (Vec<Syntax>, Vec<Syntax>) = (entries.iter())
-            .map(|(_, member)| member.clone())
-            .partition(is_ground);
+        let mut written: Vec<Syntax> = Vec::new();
+        for (_, member) in entries {
+            if !(written.contains(member) && (is_ground(member) || is_one(member))) {
+                written.push(member.clone());
+            }
+        }
+        let (mut parts, others): (Vec<Syntax>, Vec<Syntax>) =
+            written.into_iter().partition(is_ground);
         let left = self.named("rest");
         let length = Syntax::Constant(Value::UnsignedInt(others.len() as u128));
         self.beside.push(given(&left, "collection-length", length));
@@ -200,6 +205,17 @@ fn given(of: &Syntax, formula: &str, is: Syntax) -> Syntax {
             terms: Default::default(),
         },
     )
+}
+
+/// Whether `member` stands for one value once its variables do, so that written
+/// twice it is one member, as `?x` is in `#{?x ?x}`. A blank may be another
+/// value each time, and a record may hold other entries.
+fn is_one(member: &Syntax) -> bool {
+    match member {
+        Syntax::Variable(_) | Syntax::Constant(_) => true,
+        Syntax::Tuple(items) => items.iter().all(is_one),
+        _ => crate::pattern::rest_of(member).is_some_and(is_one),
+    }
 }
 
 /// `member`, which an equality reads, taking the records that hold more, as one

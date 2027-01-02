@@ -1096,6 +1096,7 @@ What this changes for you:
 - A variable, and a tuple, a record or a set with one in it, may stand in a set
   with no `...`, in a fact, in what a formula gives and in what equals a value that
   was read. It was refused, `Error::SetPattern`.
+- A member written twice is one: `#{?x ?x}` reads what `#{?x}` does.
 - Still refused is one such member beside `...`, `#{?x ... ?rest}`, where nothing
   says which member it is, and one under `unless`.
 - `collection-length` is new: `(?tags collection-length ?n)` is how many members a

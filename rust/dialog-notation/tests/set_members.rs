@@ -30,12 +30,12 @@ const STORED: &str = r#"
 
 async fn open() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
-    notebook.submitted(STORED).await?;
+    notebook.submit(STORED).await?;
     Ok(notebook)
 }
 
 async fn answers(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
-    let (mut rows, _) = notebook.submitted(text).await.context(text.to_string())?;
+    let (mut rows, _) = notebook.submit(text).await.context(text.to_string())?;
     rows.sort();
     Ok(rows)
 }
@@ -55,12 +55,28 @@ async fn it_reads_a_set_of_as_many_members_as_are_written() -> Result<()> {
                 r#"[s:8 #{"a"}]"#,
             ],
         ),
+        // Written twice it is one member.
+        (
+            "[?s ?x]",
+            "(?s :s/set #{?x ?x})",
+            vec![
+                r#"[s:1 "a"]"#,
+                r#"[s:5 ["tag" 1]]"#,
+                "[s:7 {:a 1 :b 2}]",
+                r#"[s:8 #{"a"}]"#,
+            ],
+        ),
         (
             "[?s ?x ?y]",
             r#"(?s :s/set #{?x ?y}) (?s :s/set #{"b" ... _})"#,
             vec![r#"[s:2 "a" "b"]"#, r#"[s:2 "b" "a"]"#],
         ),
         ("[?s ?x]", r#"(?s :s/set #{"a" ?x})"#, vec![r#"[s:2 "b"]"#]),
+        (
+            "[?s ?x]",
+            r#"(?s :s/set #{"a" ?x "a" ?x})"#,
+            vec![r#"[s:2 "b"]"#],
+        ),
         (
             "[?s ?x ?y]",
             r#"(?s :s/set #{"a" ?x ?y})"#,
@@ -140,7 +156,7 @@ async fn it_refuses_a_member_no_count_tells() -> Result<()> {
         "(rule (deduce (?s :o/a 1)) (?s :s/name ?x) (unless (?s :s/set #{?x})))",
         "(select [?pair] (?s :s/name ?x) (?pair = #{?x 9}))",
     ] {
-        let Err(refused) = notebook.submitted(text).await else {
+        let Err(refused) = notebook.submit(text).await else {
             anyhow::bail!("{text} is taken");
         };
         assert!(
