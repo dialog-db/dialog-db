@@ -119,7 +119,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(concept :t/g :the xyz.t/g :as any) (concept :t/k :the xyz.t/k :as any) \
                  (concept :t/p :the xyz.t/p :as any) (concept :o/u :the xyz.o/u :as any) \
-                 (rule (deduce (?g :o/u [... {?k ?v}])) (_ :t/g ?g) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (rule (deduce (?g :o/u (list ?v :by ?k))) (_ :t/g ?g) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
@@ -182,15 +182,19 @@ fn of_entries(value: &str, named: &str) -> String {
 async fn it_spreads_an_item_for_each_entry() -> Result<()> {
     let key = "(?key = [?at ?t])";
     for (value, beside, listed) in [
-        ("[... {?at ?t}]", "", r#"["b" "c" "b" "a" "a"]"#),
+        ("(list ?t :by ?at)", "", r#"["b" "c" "b" "a" "a"]"#),
         (
-            "{:all [... {?at ?t}]}",
+            "{:all (list ?t :by ?at)}",
             "",
             r#"{:all ["b" "c" "b" "a" "a"]}"#,
         ),
-        ("[0 ... {?at ?t}]", "", r#"[0 "b" "c" "b" "a" "a"]"#),
-        ("[... {?at ?i}]", "", "[i:b i:c i:d i:a i:a]"),
-        ("[... {?key ?i}]", key, "[i:b i:d i:c i:a i:a]"),
+        (
+            "[0 ... (list ?t :by ?at)]",
+            "",
+            r#"[0 "b" "c" "b" "a" "a"]"#,
+        ),
+        ("(list ?i :by ?at)", "", "[i:b i:c i:d i:a i:a]"),
+        ("(list ?i :by ?key)", key, "[i:b i:d i:c i:a i:a]"),
         ("{:n (count ?i)}", "", "{:n 4}"),
         (
             "{:n (count ?t) :all (distinct ?t)}",
@@ -225,7 +229,7 @@ async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
         .submit(
             "(concept :l/slot :the xyz.l.slot :as {keyword keyword})
              (concept :l/all :the xyz.l/all :as {:list any :set any})
-             (rule (deduce (?l :l/all {:list [... {?k ?v}] :set [... (distinct ?v)]}))
+             (rule (deduce (?l :l/all {:list (list ?v :by ?k) :set [... (distinct ?v)]}))
                (?l :l/slot* {_ _}) (?l :l/slot* {?k ?v}))
              (assert (l:1 :l/slot* {:a :A})) (assert (l:1 :l/slot* {:a :B})) (assert (l:1 :l/slot* {:b :B}))",
         )
@@ -239,19 +243,18 @@ async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
     Ok(())
 }
 
-/// `list` is no word of a rule: each spelling of it is refused with the spread
-/// that says it.
+/// A list says what it goes by with `:by`: each other spelling of it is refused
+/// with the list to write.
 #[dialog_common::test]
-fn it_refuses_a_list_with_the_spread_that_says_it() -> Result<()> {
-    let spread = "`[... {?at ?t}]`";
+fn it_refuses_a_list_that_says_its_order_otherwise() -> Result<()> {
+    let list = "`(list ?x :by ?at)`";
     for (value, beside, says) in [
-        ("(list ?t :by ?at)", "", spread),
-        ("(list {?at ?t})", "", spread),
-        ("{:all (list {?at ?t})}", "", spread),
-        ("(list {:of ?t :order ?at})", "", spread),
-        ("(list ?t)", "", spread),
-        ("?xs", "(?xs = (list {?at ?t}))", spread),
-        ("?xs", "(?xs = (list {:of ?t :order ?at}))", spread),
+        ("(list {?at ?t})", "", list),
+        ("{:all (list {?at ?t})}", "", list),
+        ("(list {:of ?t :order ?at})", "", list),
+        ("(list ?t)", "", list),
+        ("?xs", "(?xs = (list {?at ?t}))", list),
+        ("?xs", "(?xs = (list {:of ?t :order ?at}))", list),
     ] {
         let rule = of_entries(value, beside);
         let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));

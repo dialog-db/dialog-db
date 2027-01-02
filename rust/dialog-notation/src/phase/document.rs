@@ -14,6 +14,7 @@ use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::is_marked;
+use crate::view::shape::ShapeError;
 use crate::written::{Path, Segment};
 
 use super::claim::{
@@ -1154,6 +1155,23 @@ fn concludes(head: &Syntax) -> bool {
     super::expand::is_shaped("fact", head)
 }
 
+/// Whether the first record of one entry after `...` in `tree` stands in a fact
+/// a condition of it reads, and not in what the form concludes or shows.
+fn keyed_read(tree: &Syntax, words: &Words) -> bool {
+    let refused = |part: &Syntax| {
+        let read = crate::view::shape::spread::written(part);
+        matches!(read, Err(ShapeError::Keyed { .. }))
+    };
+    let head = match (tree.applies(), tree.operand()) {
+        (Some("select"), Some(operand)) => operand.items.first(),
+        _ => None,
+    };
+    let premises = premises_of(tree, &|word| words.builtin(word).is_some()).unwrap_or_default();
+    !head.is_some_and(refused)
+        && (premises.iter())
+            .any(|premise| super::formula_parts(premise).is_none() && refused(premise))
+}
+
 /// The premises of the form `tree`: a select's items, its head among them, and
 /// what a rule, an effect or a view reads. `None` of a form that reads nothing.
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
@@ -1195,6 +1213,55 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Synt
     Some(premises)
 }
 
+/// `tree` with each of its premises read as [`super::unmarked`] has it, where
+/// one is written otherwise.
+fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
+    let word = tree.applies().map(str::to_string);
+    let Syntax::Application(_, operand) = tree else {
+        return;
+    };
+    let read = |premise: &mut Syntax| {
+        if let Some(bare) = super::unmarked::premise(premise) {
+            *premise = bare;
+        }
+    };
+    let of_a_fact = operand.items.first().is_some_and(concludes);
+    match word.as_deref() {
+        Some("select") => operand.items.iter_mut().for_each(read),
+        Some(WHILE | "deduce" | "induce") if of_a_fact => {
+            operand.items.iter_mut().skip(1).for_each(read);
+        }
+        Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
+            let writes = |part: &&mut Syntax| matches!(part.applies(), Some("assert" | "retract"));
+            (operand.items.iter_mut())
+                .filter(|part| !writes(part))
+                .for_each(read);
+        }
+        Some(WHILE | "deduce" | "induce") => {
+            let when = match operand.terms.contains_key("when") {
+                true => operand.terms.get_mut("when"),
+                false => match operand.items.first_mut() {
+                    Some(Syntax::Map(entries)) => (entries.iter_mut())
+                        .find(|(key, _)| key.as_label() == Some("when"))
+                        .map(|(_, when)| when),
+                    _ => None,
+                },
+            };
+            // A rule written as it is stored is of primitive reads alone, and
+            // a record in a formula beside them is all of it too.
+            let primitive =
+                |(_, premise): &(Syntax, Syntax)| super::unmarked::is_primitive(premise);
+            if let Some(Syntax::Map(members)) = when
+                && !members.iter().any(primitive)
+            {
+                members.iter_mut().for_each(|(_, premise)| read(premise));
+            }
+        }
+        Some(word) if display(word) => operand.items.iter_mut().skip(1).for_each(read),
+        _ => {}
+    }
+}
+
 /// Put `trees` through the phases, declaring into `relations`, and
 /// keeping into `rules` the rules about syntax they write. A view whose
 /// markup repeats, or places the markup of another such view, is read as
@@ -1219,7 +1286,19 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             let rule = matches!(tree.applies(), Some("deduce" | WHILE));
             (rule && reads_form(tree)).then(|| about_syntax(tree))
         };
-        if let Some(error) = super::core::unwritten(tree)
+        let list = crate::view::shape::spread::written(&trees[at]);
+        if let Ok(Some(read)) = &list {
+            trees[at] = read.clone();
+        }
+        // A fact a condition reads is told of what it can take.
+        let list = list.map_err(|error| match error {
+            ShapeError::Keyed { said, .. } if keyed_read(tree, words) => {
+                ShapeError::KeyedRead(said)
+            }
+            error => error,
+        });
+        if let Some(error) = (list.err().map(Error::from))
+            .or_else(|| super::core::unwritten(tree))
             .or_else(about_syntax)
             .or_else(|| super::answer::headless(tree))
         {
@@ -1233,6 +1312,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         }
     }
     for tree in &mut trees {
+        unmarked(tree, &|word| words.builtin(word).is_some());
         if let Some(named) = super::answer::of_any(tree) {
             *tree = named;
         }

@@ -62,7 +62,7 @@ pub const LIST: &str = r#"
                     (?l :list/item* {?was ?t})}
          :retract #{(?l :list/item* {?was ?t})}})
 
-(rule (deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]}))
+(rule (deduce (?l :list/view {:name ?n :items (list {:title ?title} :by ?at)}))
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -257,7 +257,7 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// Two replicas each write another member at the position a third
 /// stands at, C here and A there, neither in the members' order. Once each has pulled
 /// the other's, every member stands at that position on both, and the
-/// list the spread keeps, `[... {?at ROW}]`, shows them in one order on
+/// list the spread keeps, `(list ROW :by ?at)`, shows them in one order on
 /// both, the members', whichever pulled first.
 #[dialog_common::test]
 async fn it_shows_members_two_replicas_write_at_one_position_in_one_order() -> Result<()> {

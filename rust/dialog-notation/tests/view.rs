@@ -2186,11 +2186,11 @@ async fn it_spreads_a_keyed_collection_of_an_entity_it_shows() -> Result<()> {
     let notebook = rooms().await?;
     for (value, expected) in [
         (
-            "(?view = [:ul {:of ?c} ... {?k [:li ?x]}])",
+            "(?view = [:ul {:of ?c} ... (list [:li ?x] :by ?k)])",
             r#"<ul of="room:1"><li>two</li><li>one</li><li>two</li></ul>"#,
         ),
         (
-            "(?view = [:ul {:of ?c} ... {?k [:li {:data-m ?m} ?x]}])",
+            "(?view = [:ul {:of ?c} ... (list [:li {:data-m ?m} ?x] :by ?k)])",
             r#"<ul of="room:1"><li data-m="message:2">two</li><li data-m="message:1">one</li><li data-m="message:3">two</li></ul>"#,
         ),
     ] {
@@ -2219,7 +2219,7 @@ async fn it_keeps_a_spread_of_an_entity_it_shows() -> Result<()> {
             "(?p :page/shows ?c)",
             "(?c :room/log {?k ?m})",
             "(?m :message/text ?x)",
-            "(?view = [:ul {:of ?c} ... {?k [:li ?x]}])",
+            "(?view = [:ul {:of ?c} ... (list [:li ?x] :by ?k)])",
         ],
     )
     .await?;
@@ -2290,7 +2290,7 @@ async fn it_spreads_what_the_entity_of_an_entry_holds() -> Result<()> {
     for (inner, spread, items) in [
         (
             "(?c :room/log {?k ?m})",
-            "... {?k [:li ?x]}",
+            "... (list [:li ?x] :by ?k)",
             "<li>two</li><li>one</li><li>two</li>",
         ),
         (
@@ -2303,7 +2303,7 @@ async fn it_spreads_what_the_entity_of_an_entry_holds() -> Result<()> {
             (" {:of ?c}", r#" of="room:1""#, r#" of="room:2""#),
             ("", "", ""),
         ] {
-            let value = format!("(?view = [:div ... {{?r [:ul{shown} ?n {spread}]}}])");
+            let value = format!("(?view = [:div ... (list [:ul{shown} ?n {spread}] :by ?r)])");
             let body = [
                 "(?p :page/title _)",
                 "(?p :page/room {?r ?c})",
@@ -2334,7 +2334,7 @@ async fn it_spreads_inside_a_row_that_shows_nothing_of_its_entry() -> Result<()>
             "(?p :page/shows ?c)",
             "(?c :room/log {?k ?m})",
             "(?m :message/tag* ?tag)",
-            "(?view = [:ul {:of ?c} ... {?k [:li ... (distinct [:b ?tag])]}])",
+            "(?view = [:ul {:of ?c} ... (list [:li ... (distinct [:b ?tag])] :by ?k)])",
         ],
     )
     .await?;
@@ -2358,12 +2358,13 @@ fn it_refuses_a_spread_under_an_entity_it_shows_where_it_is_wrong() {
         ]);
         refusal(&[CHANNELS, &view], ROOMS)
     };
-    let error = refused("(?view = [:ul {:of ?c} ... {?m [:li ?m]}])");
+    let error = refused("(?view = [:ul {:of ?c} ... (list [:li ?m] :by ?m)])");
     assert!(
         matches!(&error, Error::Shape(ShapeError::Unkeyed(_, key)) if key == "m"),
         "{error:?}"
     );
-    let error = refused("(?view = [:ul {:of ?c} ... {?k [:li ?x ... (distinct [:b ?m])]}])");
+    let error =
+        refused("(?view = [:ul {:of ?c} ... (list [:li ?x ... (distinct [:b ?m])] :by ?k)])");
     assert!(
         matches!(&error, Error::Shape(ShapeError::Unread(spread)) if spread == "... (distinct [:b ?m])"),
         "{error:?}"
@@ -2449,7 +2450,7 @@ async fn it_keeps_two_repeats_of_one_entity_apart() -> Result<()> {
             "(?m :s/name ?x)",
             "(?c :s/log {?k ?q})",
             "(?q :s/name ?y)",
-            "(?view = [:div ?h [:section ... (distinct [:p ?x])] [:ol ... {?k [:li ?y]}]])",
+            "(?view = [:div ?h [:section ... (distinct [:p ?x])] [:ol ... (list [:li ?y] :by ?k)]])",
         ],
         "<div>Home<section><p>one</p><p>two</p></section>\
          <ol><li>two</li><li>one</li></ol></div>",
@@ -2790,7 +2791,7 @@ async fn it_keeps_a_condition_on_what_no_row_shows_with_the_way_to_it() -> Resul
                 "(?a :s/has* ?x)",
                 &format!("(unless ({of} :s/block* ?x))"),
                 "(?c :s/log {?k ?b})",
-                "(?view = [:main [:div ... (distinct [:p {:of ?a}])] [:ol ... {?k [:li {:of ?b}]}]])",
+                "(?view = [:main [:div ... (distinct [:p {:of ?a}])] [:ol ... (list [:li {:of ?b}] :by ?k)]])",
             ],
             r#"<main><div><p of="e:1"></p></div><ol><li of="e:1"></li><li of="e:2"></li></ol></main>"#,
         )
@@ -3405,13 +3406,21 @@ async fn it_keeps_an_entry_that_ties_a_list_whoever_shows_its_key() -> Result<()
     let one = "<div><p>e:1</p></div>";
     for (beside, name, drawn) in [
         ("", "?m", ""),
-        ("[:div ... {?k [:p ?k]}]", "?m", "<div><p>a</p></div>"),
+        (
+            "[:div ... (list [:p ?k] :by ?k)]",
+            "?m",
+            "<div><p>a</p></div>",
+        ),
         (
             "[:div ... (distinct [:p ?k ?m])]",
             "?m",
             "<div><p>ae:1</p></div>",
         ),
-        ("[:div ... {?k [:p ?k]}]", "?n", "<div><p>a</p></div>"),
+        (
+            "[:div ... (list [:p ?k] :by ?k)]",
+            "?n",
+            "<div><p>a</p></div>",
+        ),
         ("[:p (count ?k)]", "?m", "<p>1</p>"),
     ] {
         let mut premises = vec![
@@ -3434,7 +3443,7 @@ async fn it_keeps_an_entry_that_ties_a_list_whoever_shows_its_key() -> Result<()
         "(?p :s/title _)",
         "(?p :s/log {?k ?m})",
         "(?p :s/has* ?m)",
-        "(?view = [:main [:p (count ?m)] [:div ... {?k [:p ?k]}]])",
+        "(?view = [:main [:p (count ?m)] [:div ... (list [:p ?k] :by ?k)]])",
     ];
     finds_in(facts, &counted, "<main><p>1</p><div><p>a</p></div></main>").await
 }
@@ -3704,7 +3713,7 @@ async fn asks_a_row_of_a_key_what_is_said_of_its_entry(mut part: Part) -> Result
         for (spread, entry) in [
             ("(distinct ROW)", false),
             ("(distinct ROW)", true),
-            ("{?k ROW}", false),
+            ("(list ROW :by ?k)", false),
         ] {
             for counts in [false, true] {
                 let inner = match counts {
@@ -3841,7 +3850,7 @@ async fn it_orders_a_list_by_the_entry_that_ties_its_row_to_the_page() -> Result
         "(?a :s/by ?m)",
         "(?a :s/name ?n)",
         "(?p :s/by ?m)",
-        "(?view = [:main ... (distinct [:p ?t [:u ... {?k [:b ?m ?n]}]])])",
+        "(?view = [:main ... (distinct [:p ?t [:u ... (list [:b ?m ?n] :by ?k)]])])",
     ];
     let drawn = "<main><p>t<u><b>m:1ann</b></u></p></main>";
     finds_in(facts, &body, drawn).await
@@ -3890,7 +3899,7 @@ async fn it_keeps_a_row_whose_entries_hold_what_the_page_determines() -> Result<
     ];
     for (writes, own) in [("", ""), ("[:i ?a]", "<i>a:1</i>")] {
         let view = format!(
-            "(?view = [:main {writes} [:ul ... (distinct [:li ?m [:ol ... {{?k [:li ?t]}}]])]])"
+            "(?view = [:main {writes} [:ul ... (distinct [:li ?m [:ol ... (list [:li ?t] :by ?k)]])]])"
         );
         let empty = if writes.is_empty() {
             "<li>m:2<ol></ol></li>"
@@ -3949,7 +3958,7 @@ async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
             format!("({entry} :s/name {name})"),
             format!("({entry} :s/by {room})"),
             format!("({room} :s/tag* ?t)"),
-            format!("(?view = [:main ... {{{key} [:li {name} ... (distinct [:b ?t])]}}])"),
+            format!("(?view = [:main ... (list [:li {name} ... (distinct [:b ?t])] :by {key})])"),
         ];
         let read: Vec<&str> = read.iter().map(String::as_str).collect();
         // What an entry is by has to be there: it leads from the entry to the
@@ -4760,7 +4769,7 @@ async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<
                     "(option [:p ?n ... (distinct [:q ?m])])",
                 )
                 .replace("[:p ?n])", "(option [:p ?n]))")
-                .replace("{?t [:p ?n]}", "{?t (option [:p ?n])}")
+                .replace("(list [:p ?n] :by", "(list (option [:p ?n]) :by")
                 .replace("[:q ?m]", "(option [:q ?m])"),
             false => view.to_string(),
         };
@@ -4783,14 +4792,17 @@ async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<
             ),
             // Not a set, and a row for each title all the same.
             (
-                "[:main ... {?t [:p ?n]} ... (distinct [:q ?m])]",
+                "[:main ... (list [:p ?n] :by ?t) ... (distinct [:q ?m])]",
                 format!("{both}{shared}"),
             ),
             (
-                "[:main ... (distinct [:q ?m]) ... {?t [:p ?n]}]",
+                "[:main ... (distinct [:q ?m]) ... (list [:p ?n] :by ?t)]",
                 format!("{shared}{both}"),
             ),
-            ("[:main ... {?t [:p ?n]} (count ?m)]", format!("{both}2")),
+            (
+                "[:main ... (list [:p ?n] :by ?t) (count ?m)]",
+                format!("{both}2"),
+            ),
         ] {
             let view = marked(view);
             let cards = match view.contains("?t") {
@@ -4840,15 +4852,15 @@ async fn it_draws_a_row_for_each_thing_that_is_a_member_of_its_record() -> Resul
     let layer = [title, "(?p :s/lay* {:id ?l :n ?n :m ?m} :in ?l)"];
     let twice = |row: &str| format!("{row}{row}");
     for (view, drawn) in [
-        ("[:main ... {?n [:p ?n]}]", twice("<p>A</p>")),
-        ("[:main ... {?m [:p ?n]}]", twice("<p>A</p>")),
-        ("[:main ... {?n [:p ?n ?m]}]", twice("<p>AB</p>")),
+        ("[:main ... (list [:p ?n] :by ?n)]", twice("<p>A</p>")),
+        ("[:main ... (list [:p ?n] :by ?m)]", twice("<p>A</p>")),
+        ("[:main ... (list [:p ?n ?m] :by ?n)]", twice("<p>AB</p>")),
         (
-            "[:main ... {?n [:p ?n]} ... (distinct [:q ?m])]",
+            "[:main ... (list [:p ?n] :by ?n) ... (distinct [:q ?m])]",
             format!("{}<q>B</q>", twice("<p>A</p>")),
         ),
         (
-            "[:main ... {?n [:p ?n]} (count ?m)]",
+            "[:main ... (list [:p ?n] :by ?n) (count ?m)]",
             format!("{}1", twice("<p>A</p>")),
         ),
     ] {
@@ -4863,9 +4875,9 @@ async fn it_draws_a_row_for_each_thing_that_is_a_member_of_its_record() -> Resul
     ];
     let other = [title, "(?p :s/lay* {:id ?a :n ?n :m ?m})"];
     for (view, drawn) in [
-        ("[:main ... {?n [:p ?n]}]", "<p>A</p>"),
+        ("[:main ... (list [:p ?n] :by ?n)]", "<p>A</p>"),
         (
-            "[:main ... {?n [:p {:title ?a} ?n]}]",
+            "[:main ... (list [:p {:title ?a} ?n] :by ?n)]",
             r#"<p title="e:1">A</p><p title="e:2">A</p>"#,
         ),
     ] {
@@ -6033,7 +6045,7 @@ async fn keeps_what_a_list_ties_together_whatever_other_lists_use(mut part: Part
                 "(?c :s/tag* _)",
                 "(?a :s/tag* ?t)",
                 "(?m :s/tag* ?g)",
-                "(?view = [:main [:div ... {?k [:p [:b ?g] [:div ... (distinct [:p ?t])]]}]])",
+                "(?view = [:main [:div ... (list [:p [:b ?g] [:div ... (distinct [:p ?t])]] :by ?k)]])",
             ],
             "<main><div><p><b>g</b><div></div></p></div></main>",
         ),
@@ -6211,7 +6223,7 @@ async fn keeps_what_a_list_ties_together_whatever_other_lists_use(mut part: Part
                 "(?m :s/by ?a)",
                 "(?p :s/by ?a)",
                 "(?a :s/tag* ?t)",
-                "(?view = [:main [:div ... (distinct [:p [:b ?m] [:div ... {?k [:i ?k [:div ... (distinct [:p ?t])]]}]])]])",
+                "(?view = [:main [:div ... (distinct [:p [:b ?m] [:div ... (list [:i ?k [:div ... (distinct [:p ?t])]] :by ?k)]])]])",
             ],
             "<main><div><p><b>e:1</b><div><i>a<div><p>r</p></div></i></div></p><p><b>e:3</b><div></div></p><p><b>page:1</b><div></div></p></div></main>",
         ),
@@ -6278,7 +6290,7 @@ async fn it_asks_all_of_a_way_that_a_keyed_list_names_a_part_of() -> Result<()> 
             "(?p :s/has* ?c)",
             "(?d :s/by ?c)",
             "(?p :s/log {?k ?b})",
-            "(?view = [:main [:div ... {?k [:li ?k]}] [:div ... (distinct [:p {:of ?d}])]])",
+            "(?view = [:main [:div ... (list [:li ?k] :by ?k)] [:div ... (distinct [:p {:of ?d}])]])",
         ],
         "<main><div></div><div></div></main>",
     )
@@ -6300,7 +6312,7 @@ async fn it_asks_all_of_a_way_that_a_keyed_list_names_a_part_of() -> Result<()> 
             "(?m :s/has* ?n)",
             "(?x :s/by ?n)",
             "(?x :s/log {?k ?m})",
-            "(?view = [:main {:of ?r} [:div ... (distinct [:p {:of ?x} [:div ... {?k [:li ?k]}]])]])",
+            "(?view = [:main {:of ?r} [:div ... (distinct [:p {:of ?x} [:div ... (list [:li ?k] :by ?k)]])]])",
         ],
         r#"<main of="e:0"><div><p of="e:1"><div></div></p></div></main>"#,
     )
@@ -6353,7 +6365,7 @@ async fn it_orders_entries_of_entries_by_the_key_the_spread_names() -> Result<()
             "(?p :s/title _)",
             "(?p :s/log {?k ?r})",
             "(?r :s/log {?j ?m})",
-            "(?view = [:main [:div ... {?k [:li {:of ?m}]}]])",
+            "(?view = [:main [:div ... (list [:li {:of ?m}] :by ?k)]])",
         ],
         r#"<main><div><li of="e:1"></li><li of="e:2"></li></div></main>"#,
     )
@@ -6416,7 +6428,7 @@ async fn it_draws_rows_found_in_ways_no_row_shows() -> Result<()> {
             "(?r :s/log {?k ?m})",
             "(?m :s/name ?x)",
             "(?r :s/name ?n)",
-            "(?view = [:main ... {?k [:li {:of ?q} ?x ... (distinct [:p ?n])]}])",
+            "(?view = [:main ... (list [:li {:of ?q} ?x ... (distinct [:p ?n])] :by ?k)])",
         ],
         r#"<main><li of="e:1">n1<p>n0</p></li><li of="e:2">n1<p>n0</p></li><li of="e:1">n2<p>n0</p></li><li of="e:2">n2<p>n0</p></li></main>"#,
     )
@@ -6447,7 +6459,7 @@ async fn it_spreads_two_collections_under_one_key() -> Result<()> {
             "(?c :s/log {?k ?m})",
             "(?c :s/label {?k ?l})",
             "(?m :s/name ?x)",
-            "(?view = [:ul {:of ?c} ... {?k [:li ?l ?x]}])",
+            "(?view = [:ul {:of ?c} ... (list [:li ?l ?x] :by ?k)])",
         ],
         "<ul of=\"c:1\"><li>firsttwo</li><li>secondone</li></ul>",
     )
@@ -6493,7 +6505,7 @@ async fn it_spreads_inside_a_row_ordered_by_a_value() -> Result<()> {
             "(?c :s/has* ?m)",
             "(?m :s/at ?at)",
             "(?m :s/tag* ?t)",
-            "(?view = [:ul {:of ?c} ... {?at [:li {:of ?m} ... (distinct [:p ?t])]}])",
+            "(?view = [:ul {:of ?c} ... (list [:li {:of ?m} ... (distinct [:p ?t])] :by ?at)])",
         ],
         "<ul of=\"c:1\"><li of=\"m:1\"><p>blue</p><p>red</p></li>\
          <li of=\"m:2\"><p>red</p></li></ul>",
@@ -6511,7 +6523,7 @@ async fn it_draws_a_table_whose_rows_name_the_key_of_their_cells() -> Result<()>
             "(?d :s/label {?r ?x})",
             "(?d :s/log {?r ?m})",
             "(?m :s/tag* ?t)",
-            "(?view = [:div {:of ?d} ... {?r [:p ?x ... (distinct [:b ?t])]}])",
+            "(?view = [:div {:of ?d} ... (list [:p ?x ... (distinct [:b ?t])] :by ?r)])",
         ],
         "<div of=\"c:1\"><p>first<b>red</b></p><p>second<b>blue</b><b>red</b></p></div>",
     )
@@ -6531,7 +6543,7 @@ async fn it_draws_a_table_whose_rows_name_the_key_of_their_cells() -> Result<()>
         "(?p :s/one ?c)",
         "(?c :s/log {?k ?m})",
         "(?m :s/name ?x)",
-        "(?view = [:table {:of ?c} ... {?r [:tr ... {?k [:td ?x]}]}])",
+        "(?view = [:table {:of ?c} ... (list [:tr ... (list [:td ?x] :by ?k)] :by ?r)])",
     ];
     let mut page = model::page(&notebook, &body.map(str::to_string))
         .map_err(|why| anyhow::anyhow!("{why}"))?;
@@ -6806,7 +6818,7 @@ async fn it_asks_the_same_of_an_entry_shown_by_its_key_alone() -> Result<()> {
                 (?p :s/title _) (?p :s/one ?c) (?c :s/log {{?k ?row}})
                 (?row :s/log {{?in ?a}}) (?row :s/has* ?b) (?b :s/name ?n)
                 (?view = [:main
-                  [:div ... (distinct [:p {shows} [:ul ... {{?in [:li {{:of ?a}}]}}]])]
+                  [:div ... (distinct [:p {shows} [:ul ... (list [:li {{:of ?a}}] :by ?in)]])]
                   [:div ... (distinct [:p {shows} [:ol ... (distinct [:li ?n])]])]]))"#
         );
         let documents = [model::DOC, &view];
@@ -6836,9 +6848,9 @@ async fn it_asks_the_same_of_an_entry_at_its_key_inside_another_entry() -> Resul
     let view = r#"(view/html (?p :s/view ?view)
         (?p :s/title _) (?p :s/one ?c) (?c :s/log {?k ?row})
         (?row :s/log {?in ?a}) (?a :s/log {?deep ?b})
-        (?view = [:main ... {?k [:section
-          [:div ... (distinct [:p {:at ?in} [:ul ... {?deep [:li]}]])]
-          [:div ... (distinct [:p {:at ?in}])]]}]))"#;
+        (?view = [:main ... (list [:section
+          [:div ... (distinct [:p {:at ?in} [:ul ... (list [:li] :by ?deep)]])]
+          [:div ... (distinct [:p {:at ?in}])]] :by ?k)]))"#;
     let documents = [model::DOC, view];
     let ask = "(select (page:1 :s/view {:html ?view}))";
     let mut page = Page::new(&notebook, &documents, ask)?;
@@ -6873,8 +6885,8 @@ async fn it_keeps_a_list_beside_an_empty_one_of_the_same_hidden_thing() -> Resul
         (?p :s/title _) (?p :s/has* ?a) (?a :s/by ?by)
         (?a :s/log {?k ?b}) (?b :s/name ?n) (?a :s/log {?at ?c})
         (?view = [:main
-          [:div ... (distinct [:p {:of ?by} [:ul ... {?k [:li ?n]}]])]
-          [:ol ... {?at [:li {:of ?c}]}]]))"#;
+          [:div ... (distinct [:p {:of ?by} [:ul ... (list [:li ?n] :by ?k)]])]
+          [:ol ... (list [:li {:of ?c}] :by ?at)]]))"#;
     let documents = [model::DOC, view];
     let ask = "(select (page:1 :s/view {:html ?view}))";
     let mut page = Page::new(&notebook, &documents, ask)?;
@@ -6939,7 +6951,7 @@ async fn it_stands_the_entries_at_one_key_by_what_they_hold() -> Result<()> {
     write(&mut notebook, facts).await?;
     let view = r#"(view/html (?p :s/view ?view)
         (?p :s/title _) (?p :s/has* ?a) (?a :s/by ?by) (?a :s/log {?k ?w})
-        (?view = [:main ... (distinct [:ul {:of ?by} ... {?k [:li {:of ?w}]}])]))"#;
+        (?view = [:main ... (distinct [:ul {:of ?by} ... (list [:li {:of ?w}] :by ?k)])]))"#;
     let documents = [model::DOC, view];
     let mut page = Page::new(
         &notebook,
@@ -6988,7 +7000,7 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
         // In a keyed list, the row's key changes too.
         (
             r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/log {?k ?b})
-                (?view = [:main [:ul ... (distinct [:li {:of ?a} [:ul ... {?k [:i {:of ?b}]}]])]])"#,
+                (?view = [:main [:ul ... (distinct [:li {:of ?a} [:ul ... (list [:i {:of ?b}] :by ?k)]])]])"#,
             r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/log {"c" e:4})) (assert (e:2 :s/log {"a" e:3}))"#,
             r#"(retract (e:1 :s/log {"c" e:4})) (assert (e:2 :s/log {"c" e:4})) (assert (e:2 :s/log {"b" e:4}))"#,
         ),

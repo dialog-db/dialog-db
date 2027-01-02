@@ -355,7 +355,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         .next()
         .and_then(|diagnostic| diagnostic.refusal.clone());
     assert!(
-        matches!(&refusal, Some(Error::Refused(why)) if why.contains("?title")),
+        matches!(&refusal, Some(Error::Shape(ShapeError::Undetermined(name))) if name == "title"),
         "[... {{:title ?title}}]: {refusal:?}"
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
@@ -388,8 +388,8 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
 }
 
 /// A keyed spread whose key is no entry's and no value the row reads of
-/// its own entity, `[... {?t ROW}]`, the row's entity itself, or
-/// `[... {?name ROW}]`, a value of the board above the rows, is refused
+/// its own entity, `(list ROW :by ?t)`, the row's entity itself, or
+/// `(list ROW :by ?name)`, a value of the board above the rows, is refused
 /// through the analyzer as unkeyed, naming the key it was given, and
 /// nothing is installed.
 #[dialog_common::test]
@@ -400,7 +400,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(rule (deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}}))
+                "(rule (deduce (?b :board/titles {{:titles (list {{:title ?title}} :by ?{key})}}))
                    (?b :board/name _) (?b :board/name ?name) (?t :todo/board ?b)
                    (?t :todo/title ?title))"
             ),
@@ -419,7 +419,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
 }
 
 /// A keyed spread whose key is a value one a subject the row reads of
-/// its own entity, `[... {?title ROW}]` over `(?t :todo/title ?title)`,
+/// its own entity, `(list ROW :by ?title)` over `(?t :todo/title ?title)`,
 /// is accepted, and its rows stand in the order of that value
 /// (`design/notation-integration.md`, "Lists and reorderable sets").
 #[dialog_common::test]
@@ -428,7 +428,7 @@ fn it_accepts_a_keyed_spread_by_a_value_the_rows_entity_holds() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let accepted = checked(
         &mut analyzer,
-        "(rule (deduce (?b :board/titles {:titles [... {?title {:title ?title}}]}))
+        "(rule (deduce (?b :board/titles {:titles (list {:title ?title} :by ?title)}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(!accepted.steps().is_empty(), "the rule is installed");

@@ -310,7 +310,7 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
                (assert (nb:1 :nb/title "Field notes"))
                (assert (nb:2 :nb/title "Untitled"))
                (concept :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-               (rule (deduce (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]}))
+               (rule (deduce (?n :nb/outline {:title ?t :blocks (list {:key ?k :block ?b} :by ?k)}))
                  (?n :nb/title ?t)
                  (?n :nb/block* {?k ?b}))"#,
         )

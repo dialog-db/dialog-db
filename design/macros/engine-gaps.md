@@ -1659,8 +1659,8 @@ facts on a branch.
 
 - A rule with such a premise becomes one rule an expansion, and one rule a
   choice where it has several such premises. What an expansion goes on to is
-  followed in its own rule. Under `unless` it stays one rule, `(unless A B)`,
-  which denies each.
+  followed in its own rule. Under `unless` it stays one rule,
+  `(unless A) (unless B)`, which denies each.
 - Whether a form stands as a premise is asked of the notation's own rules
   (`premise` in `engine.rs`): the form is marked, the rule around it is taken to
   its primitive form, and the mark has to be among the premises there. So a

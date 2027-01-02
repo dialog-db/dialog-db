@@ -1260,22 +1260,19 @@ async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
         r#"{OVERDUE}
 (rule (deduce (?f :syntax-expansion* `(app/overdue ?t))) @name :app/stale
   (?f :syntax-form `(app/stale ?t)))
-(rule (deduce (?f :syntax-expansion* `(unless ?a ?b))) @name :app/neither
-  (?f :syntax-form `(app/neither ?a ?b)))"#
+(rule (deduce (?f :syntax-expansion* `(unless ?a))) @name :app/never
+  (?f :syntax-form `(app/never ?a)))"#
     );
     let form = "(rule (deduce (?t :app/fine true)) (?t :todo/title ?x) \
-                (app/neither (app/stale ?t) (?t :todo/done true)))";
+                (app/never (app/stale ?t)))";
     let mut expanded = expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(
         went(&rules, &expanded)?,
-        ["app/neither", "app/stale", "app/overdue"]
+        ["app/never", "app/stale", "app/overdue"]
     );
     let made = &expanded.forms[0];
-    assert_eq!(
-        sets(made)?[1],
-        ["(?t :todo/done true)", "(?t :todo/overdue true)"]
-    );
+    assert_eq!(sets(made)?[1], ["(?t :todo/overdue true)"]);
     assert_eq!(sets(made)?, before_sets(form)?);
     Ok(())
 }
@@ -1502,7 +1499,7 @@ async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
 
 /// `(app/not-late ?t)`: its expansion names `?due`, which no part of
 /// its pattern is.
-const NOT_LATE: &str = r#"(rule (deduce (?f :syntax-expansion* `(unless (?t :todo/due ?due) (?due :due/late true))))
+const NOT_LATE: &str = r#"(rule (deduce (?f :syntax-expansion* `(unless (?t :todo/due ?due :todo/late ?due))))
   @name :app/not-late
   (?f :syntax-form `(app/not-late ?t)))"#;
 

@@ -45,9 +45,9 @@
  },
  {
   "name": "a_form_inside_is_expanded_until_no_rule_takes_it#1",
-  "rules": "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue (?f :syntax-form `(app/overdue ?t)))\n(rule (deduce (?f :syntax-expansion* `(app/overdue ?t))) @name :app/stale (?f :syntax-form `(app/stale ?t)))\n(rule (deduce (?f :syntax-expansion* `(unless ?a ?b))) @name :app/neither (?f :syntax-form `(app/neither ?a ?b)))",
+  "rules": "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue (?f :syntax-form `(app/overdue ?t)))\n(rule (deduce (?f :syntax-expansion* `(app/overdue ?t))) @name :app/stale (?f :syntax-form `(app/stale ?t)))\n(rule (deduce (?f :syntax-expansion* `(unless ?a))) @name :app/never (?f :syntax-form `(app/never ?a)))",
   "forms": [
-   "(rule (deduce (?t :app/fine true)) (?t :todo/title ?x) (app/neither (app/stale ?t) (?t :todo/done true)))"
+   "(rule (deduce (?t :app/fine true)) (?t :todo/title ?x) (app/never (app/stale ?t)))"
   ]
  },
  {

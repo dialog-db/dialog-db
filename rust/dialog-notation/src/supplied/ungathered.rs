@@ -29,6 +29,7 @@ use dialog_corpus::Value;
 
 use crate::pattern::{replaced, rest, rest_of};
 use crate::phase::compile::FOLDS;
+use crate::phase::fold::{redomained_all, renamed_by_rule};
 use crate::phase::view::events;
 use crate::phase::{apply, keyword, member, members, option, set, wrapped, written_type};
 use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
@@ -64,7 +65,7 @@ struct Gather {
 
 impl Gather {
     /// What its rows stand in the order of where that is written, `?at` of
-    /// `... {?at ROW}`. `None` where they stand in the order of what they show,
+    /// `... (list ROW :by ?at)`. `None` where they stand in the order of what they show,
     /// `... (distinct ROW)`.
     ///
     /// Both are stored as what the rows go by, and [`told`](crate::view::shape)
@@ -179,7 +180,12 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         .filter(|(key, _)| member(key) != Some("when"))
         .map(|(key, held)| (key.clone(), writing.put(held)))
         .collect();
-    let (mut when, folds) = writing.when();
+    let (mut when, mut folds) = writing.when();
+    // The branch answers by a fold only under the name made from it.
+    let named = renamed_by_rule(&mut folds).into_iter().collect();
+    for form in &mut when {
+        *form = redomained_all(std::mem::replace(form, Syntax::Blank), &named);
+    }
     let writes = |(key, _): &&mut (Syntax, Syntax)| matches!(member(key), Some("assert"));
     if let Some((_, facts)) = written.iter_mut().find(|part| writes(part)) {
         of_any(&mut when, facts);
@@ -849,7 +855,7 @@ impl Writing {
         Some(given)
     }
 
-    /// The rows of the gather `at`, as a list holds them.
+    /// The rows of the gather `at`, as a tuple that holds them spreads them.
     fn spread(&mut self, at: usize) -> Syntax {
         let gather = &self.gathers[at];
         if self.optional.contains(&at) {
@@ -860,7 +866,7 @@ impl Writing {
         let row = gather.is.clone();
         let row = self.put(&row);
         rest(match key {
-            Some(key) => Syntax::Map(vec![(Syntax::Variable(key), row)]),
+            Some(key) => apply(LIST, vec![row, keyword("by"), Syntax::Variable(key)]),
             None => apply("distinct", vec![row]),
         })
     }
@@ -918,7 +924,13 @@ impl Writing {
                     let gather = &self.gathers[at];
                     let row = gather.is.clone();
                     match gather.word.as_str() {
-                        LIST => Syntax::Tuple(vec![self.spread(at)]),
+                        LIST => match self.spread(at) {
+                            rows if self.optional.contains(&at) => Syntax::Tuple(vec![rows]),
+                            rows => match rest_of(&rows) {
+                                Some(list) if list.applies() == Some(LIST) => list.clone(),
+                                _ => Syntax::Tuple(vec![rows]),
+                            },
+                        },
                         FIRST => apply("option", vec![self.put(&row)]),
                         word => apply(word, vec![row]),
                     }

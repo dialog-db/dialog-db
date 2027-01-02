@@ -247,8 +247,8 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
         }
     }
     for document in [
-        "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) (unless ([?x 0] math-sum ?_n) ([?_n 1] math-sum ?r)))",
-        "(rule (deduce (?p :dst/any ?r)) (?p :a/n ?x) (?p :r/n ?r) (unless ([?x 0] math-sum ?_n) ([?_n 1] math-product ?r)))",
+        "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) (unless ([?x 0] math-sum ?_n)) (unless ([?_n 1] math-sum ?r)))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :a/n ?x) (?p :r/n ?r) (unless ([?x 0] math-sum ?_n)) (unless ([?_n 1] math-product ?r)))",
     ] {
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Refused(_)]) {
