@@ -442,7 +442,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(rule (deduce (?b :board/tags {:tags [... (distinct ?tag)]})) (?b :board/name _) (?b :board/tag ?tag))",
+        "(rule (deduce (?b :board/tags {:tags [... (distinct ?tag)]})) (?b :board/name _) (?b :board/tag* ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),
@@ -834,14 +834,14 @@ async fn it_refuses_two_rules_that_gather_each_other() -> Result<()> {
     let list = "[... (distinct ?v)]";
     for rules in [
         vec![
-            gathers(":shop/two", list, "(?s :shop/out ?v)"),
-            gathers(":shop/out", list, "(?s :shop/two ?v)"),
+            gathers(":shop/two", list, "(?s :shop/out* ?v)"),
+            gathers(":shop/out", list, "(?s :shop/two* ?v)"),
         ],
         // Through a third, and where one of them only holds the value.
         vec![
-            gathers(":shop/two", list, "(?s :shop/out ?v)"),
-            gathers(":shop/three", list, "(?s :shop/two ?v)"),
-            gathers(":shop/out", list, "(?s :shop/three ?v)"),
+            gathers(":shop/two", list, "(?s :shop/out* ?v)"),
+            gathers(":shop/three", list, "(?s :shop/two* ?v)"),
+            gathers(":shop/out", list, "(?s :shop/three* ?v)"),
         ],
         vec![
             gathers(
@@ -858,8 +858,12 @@ async fn it_refuses_two_rules_that_gather_each_other() -> Result<()> {
         // The second reads a part of the first's list, so the first can't be put
         // in its place.
         vec![
-            gathers(":shop/two", "{:k [... (distinct ?v)]}", "(?s :shop/out ?v)"),
-            gathers(":shop/out", list, "(?s :shop/two {:k [?v ... _]})"),
+            gathers(
+                ":shop/two",
+                "{:k [... (distinct ?v)]}",
+                "(?s :shop/out* ?v)",
+            ),
+            gathers(":shop/out", list, "(?s :shop/two* {:k [?v ... _]})"),
         ],
     ] {
         let mut notebook = Notebook::open().await?;
@@ -1060,8 +1064,8 @@ async fn it_finds_nothing_where_another_rule_holds_nothing() -> Result<()> {
         (concept :list/shape :the app.list/shape :as any)
         (concept :list/again :the app.list/again :as any)";
     for read in [
-        "(?l :list/shape {:zz ?v})",
-        "(?l :list/shape ?v :in :session)",
+        "(?l :list/shape* {:zz ?v})",
+        "(?l :list/shape* ?v :in :session)",
     ] {
         let mut opened = Notebook::open_branches(&["main", "main"])
             .await?
@@ -1075,7 +1079,7 @@ async fn it_finds_nothing_where_another_rule_holds_nothing() -> Result<()> {
         author
             .submit(
                 "(rule (deduce (?l :list/shape {:r [... (distinct ?n)]}))
-                   (?l :list/name _) (?l :list/name ?n))",
+                   (?l :list/name _) (?l :list/name* ?n))",
             )
             .await?;
         other.branch.refresh(&other.operator).await?;
