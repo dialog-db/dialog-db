@@ -167,9 +167,6 @@ impl Replicas {
                          (rule (deduce (?p :out/c* {{:v 1}})) {body})"
                 ),
             ] {
-                if document.starts_with("(select") && order[0] != premises[0] {
-                    continue;
-                }
                 let checked = check(&analyzer, &document);
                 let refusals: Vec<_> = checked.refusals().collect();
                 assert!(

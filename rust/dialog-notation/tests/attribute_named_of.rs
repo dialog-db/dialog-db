@@ -118,7 +118,8 @@ async fn it_says_and_reads_it_as_an_attribute_of_another_name() -> Result<()> {
         for document in documents {
             let expected = on.submit(document).await?;
             let expected: Vec<_> = expected.0.iter().map(|row| naming(row, "of")).collect();
-            if document.starts_with("(select") {
+            let mut asks = ["(?", "(t:", "(query"].iter();
+            if asks.any(|form| document.starts_with(form)) {
                 assert!(!expected.is_empty(), "nothing answers {document}");
             }
             match of.submit(&naming(document, "of")).await {

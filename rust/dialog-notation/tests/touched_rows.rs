@@ -129,7 +129,7 @@ impl Kept {
                 _ => None,
             })
             .expect("a select");
-        let rules: Vec<&str> = text.split("(select").collect();
+        let rules: Vec<&str> = text.split("(query").collect();
         notebook.submit(rules[0]).await?;
         // The rule that derives what is selected, where there is one, is
         // written for this query, and stands beside it on the overlay.
