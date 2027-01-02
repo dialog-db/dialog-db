@@ -1341,7 +1341,7 @@ Why: the values beyond the last were left in people's data, and nothing said so.
 
 ### Breaking: a count of what can only be one is refused
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2893](https://github.com/dialog-db/dialog-db/pull/2893).
 
 A name with no star gives one value of each thing, so a count of it for each
 thing is 1, or 0 where there is none. The star was all but certainly forgotten,
