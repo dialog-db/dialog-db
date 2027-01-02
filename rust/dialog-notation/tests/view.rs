@@ -4769,7 +4769,7 @@ async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<
                     "(option [:p ?n ... (distinct [:q ?m])])",
                 )
                 .replace("[:p ?n])", "(option [:p ?n]))")
-                .replace("{?t [:p ?n]}", "{?t (option [:p ?n])}")
+                .replace("(list [:p ?n] :by", "(list (option [:p ?n]) :by")
                 .replace("[:q ?m]", "(option [:q ?m])"),
             false => view.to_string(),
         };
