@@ -677,7 +677,7 @@ mod tests {
             Value::UnsignedInt(1),
             Value::SignedInt(-1),
             Value::Float(0.5),
-            "0.1".parse::<Decimal>().map(Value::Decimal)?,
+            "0.1".parse().map(Value::Decimal)?,
             Value::String("a".into()),
             Value::Boolean(true),
             Value::Bytes(vec![1]),
