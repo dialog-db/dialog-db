@@ -1165,12 +1165,17 @@ fn compiled_under(
     analyzer: &mut Analyzer,
     foreseen: &mut Foreseen,
 ) -> Result<Vec<Step>, Error> {
-    if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
+    if !foreseen.is_read(tree, analyzer)
+        && let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())?
+    {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
     let mut steps = foreseen.steps(at, tree, analyzer)?;
-    let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
-    if !shaped && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes()) {
+    // Another rule of its relation stands beside a view, as beside any rule.
+    let deduced = |step: &Step| matches!(step, Step::Shaped(_) | Step::Deduce(_));
+    if !steps.iter().any(deduced)
+        && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes())
+    {
         return Err(Error::Unsupported(format!(
             "{relation} is a view: the rule that defines it is what it holds, and nothing else \
              writes it. Write what that rule reads, or define it again"

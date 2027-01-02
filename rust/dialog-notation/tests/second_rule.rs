@@ -2,7 +2,8 @@
 //! they build, until one is uninstalled, and who writes the second is told.
 
 use anyhow::Result;
-use dialog_notation::Diagnostic;
+use dialog_notation::view::shape::ShapeError;
+use dialog_notation::{Diagnostic, Error};
 use dialog_repository::Download;
 
 #[path = "support/session.rs"]
@@ -17,6 +18,7 @@ const CONCEPTS: &str = "(concept :team/name :the app.team/name :as text)
     (concept :team/people :the app.team/people :as any)
     (concept :team/open :the app.team/open :as boolean)
     (concept :team/page :the app.team/page :as {:html any})
+    (concept :team/of :the app.team/of :as {:of any})
     (concept :person/name :the app.person/name :as text)
     (concept :person/age :the app.person/age :as natural)
     (concept :person/team :the app.person/team :as entity)";
@@ -322,5 +324,70 @@ async fn it_draws_what_every_rule_of_a_record_answers() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// A page draws the view of a name whatever other rule answers beside it, in
+/// either order and in any session, and the other rule is taken and told of.
+#[dialog_common::test]
+async fn it_draws_the_view_beside_a_rule_that_builds_none() -> Result<()> {
+    const CLAIM: &str = "(concept :team/card :the app.team/card :as any)";
+    const VIEW: &str = "(view/html (?team :team/card [:p ?name]) (?team :team/name ?name))";
+    for other in [
+        "(rule (deduce (?team :team/card {:name ?n})) (?team :team/name ?n))",
+        "(rule (deduce (?team :team/card {:who (distinct ?p)}))
+            (?team :team/name _) (?p :person/team ?team))",
+    ] {
+        for (first, second) in [(VIEW, other), (other, VIEW)] {
+            for how in ["written here", "opened again", "in one text"] {
+                let mut notebook = holding(&[CLAIM]).await?;
+                let said = if how == "in one text" {
+                    notebook.submit(&format!("{first} {second}")).await?.1
+                } else {
+                    notebook.submit(first).await?;
+                    notebook.submit(second).await?.1
+                };
+                assert_eq!(told(&said).len(), 1, "{how}, {second}: {said:?}");
+                if how == "opened again" {
+                    notebook.reopen(&[CONCEPTS, CLAIM])?;
+                }
+                let page = "(select (team:red :team/card {:html ?html}))";
+                let page = notebook.submitted(page).await?.0;
+                assert_eq!(
+                    page,
+                    ["(team:red :team/card {:html [:p \"Red\"]})"],
+                    "{how}, {second}"
+                );
+                let all = notebook
+                    .submitted("(select (team:red :team/card* ?x))")
+                    .await?
+                    .0;
+                assert_eq!(all.len(), 2, "{how}, {second}: {all:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A list built of its own value is refused where it is written, also where the
+/// circle runs through a name that several rules are for.
+#[dialog_common::test]
+async fn it_refuses_a_list_built_of_itself_through_a_name_of_two_rules() -> Result<()> {
+    const COPY: &str = "(rule (deduce (?team :team/of {:of ?x})) (?team :team/people ?x))";
+    const OWN: &str = "(rule (deduce (?team :team/people [... (distinct ?x)]))
+        (?team :team/name _) (?team :team/of {:of ?x}))";
+    for known in [vec![NAMES, COPY], vec![NAMES, AGES, COPY], vec![NAMES, OWN]] {
+        let mut notebook = holding(&known).await?;
+        let closing = if known.contains(&OWN) { COPY } else { OWN };
+        let checked = notebook.check(closing);
+        let refused: Vec<_> = checked.refusals().map(|it| &it.refusal).collect();
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [Some(Error::Shape(ShapeError::Recursive { .. }))]
+            ),
+            "{known:?}: {refused:?}"
+        );
+    }
     Ok(())
 }

@@ -66,7 +66,7 @@ mod from_branch {
     use crate::syntax::Syntax;
     use crate::view::answering::Answering;
     use crate::view::kept;
-    use crate::view::shape::{Shaped, reached, selected};
+    use crate::view::shape::{Shaped, reached, says_html, selected};
     use crate::{Analyzer, Checked, Diagnostic, Error, Segment, Step};
 
     /// The most views read for one document: each a view reads is asked for
@@ -533,21 +533,6 @@ mod from_branch {
         let claims = analyzer.relations().kept_under(relation);
         let built = |claim: &&Claim| !matches!(claim.value(), Type::Word(_) | Type::Enum(_));
         !crate::phase::fold::is_folded(relation) && (claims.is_empty() || claims.iter().any(built))
-    }
-
-    /// Whether `value`, what a read finds, is a record with markup.
-    fn says_html(value: &Syntax) -> bool {
-        match value {
-            Syntax::Map(entries) => entries
-                .iter()
-                .any(|(key, _)| matches!(key, Syntax::Reference(name) if name == "html")),
-            Syntax::Application(_, operand) => operand
-                .items
-                .iter()
-                .chain(operand.terms.values())
-                .any(says_html),
-            _ => false,
-        }
     }
 
     /// The names of relations written in `tree`, each with no star.

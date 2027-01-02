@@ -186,7 +186,7 @@ impl Shaped {
     /// Whether it is a view's, [`is_view`]: of several rules of one relation
     /// the page draws the latest. Of a list or a record all of them answer.
     pub(crate) fn is_view(&self) -> bool {
-        is_view(&self.value)
+        is_view(&self.value) || is_passed(&self.value)
     }
 
     /// The premises it was written with, a read of another shape a read.
@@ -689,7 +689,7 @@ fn whole_read(markup: &Syntax) -> Option<String> {
 
 /// Whether `tree` is a repeat, a spread of rows as the check reads one
 /// ([`spread`]).
-fn is_repeat(tree: &Syntax) -> bool {
+pub(crate) fn is_repeat(tree: &Syntax) -> bool {
     spread::is_rows(tree)
 }
 
@@ -708,7 +708,6 @@ pub fn is_view(tree: &Syntax) -> bool {
 
 /// Whether `tree` is the value of a view that passes another's markup on,
 /// `{:html ?view}`.
-#[cfg(feature = "repository")]
 pub(crate) fn is_passed(tree: &Syntax) -> bool {
     let Syntax::Map(entries) = tree else {
         return false;
@@ -2749,6 +2748,21 @@ pub(crate) fn selected(tree: &Syntax) -> Option<Read<'_>> {
         return None;
     }
     read_of(read)
+}
+
+/// Whether `value`, what a read finds, is a record with markup.
+pub(crate) fn says_html(value: &Syntax) -> bool {
+    match value {
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, _)| matches!(key, Syntax::Reference(name) if name == "html")),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .any(says_html),
+        _ => false,
+    }
 }
 
 /// Whether a read `:in` `layer` finds what is concluded: one of every

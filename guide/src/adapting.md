@@ -143,7 +143,7 @@ So the item should be an entity that stands for one dinner's need of one food. [
 
 The same record always gives the same entity, so the need of `dinner:1` for flour is one item however often it is asked for, on any device. The need of `dinner:2` for flour is another.
 
-Written beside the first two rules, these would give the list a second line for each food, because a rule written again in other words is another rule, and the first two are still in force. Dialog says so when the second is applied, and shows the line that takes the first back. A rule is changed by taking the old one back. Every definition has a name, a hash of what it means, which Dialog gives when the text is applied, and `uninstall` takes a rule out by it:
+Written beside the first two rules, these would give the list a second line for each food, because a rule written again in other words is another rule, and the first two are still in force. Dialog says so of the two that give a name when the second is applied, and shows the line that takes the first back. A rule is changed by taking the old one back. Every definition has a name, a hash of what it means, which Dialog gives when the text is applied, and `uninstall` takes a rule out by it:
 
 ```clj
 (uninstall deduce:1:7U3mRX3PAhhhxHHcT4g5QGiQgGW5CCAs27U9shic7BNv)

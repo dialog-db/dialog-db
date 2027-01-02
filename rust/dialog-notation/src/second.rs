@@ -28,7 +28,7 @@ use crate::diagnostic::Diagnostic;
 use crate::phase::core::Kind;
 use crate::phase::primitive::{Definition, Fact};
 use crate::syntax::Syntax;
-use crate::view::shape::is_view;
+use crate::view::shape::{is_passed, is_view};
 use crate::written::Segment;
 
 /// The most rules a warning names: a peer stores as many as it likes.
@@ -62,7 +62,8 @@ fn chosen(rule: &Definition) -> impl Iterator<Item = &Fact> {
 fn apart(one: &Fact, other: &Fact) -> bool {
     let same = matches!((&one.is, &other.is),
         (Syntax::Constant(one), Syntax::Constant(other)) if one == other);
-    let views = is_view(&one.is) && is_view(&other.is);
+    let view = |fact: &Fact| is_view(&fact.is) || is_passed(&fact.is);
+    let views = view(one) && view(other);
     attribute(one) == attribute(other) && meet(&one.of, &other.of) && !same && !views
 }
 
@@ -130,6 +131,11 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
         })
         .collect();
     here.sort_by_key(|(at, ..)| *at);
+    // Two rules that one form was expanded into are not two that were written.
+    let place = |at: usize| checked.written.span(&[Segment::Item(at)]);
+    let one_form = |one: usize, other: usize| {
+        one == other || place(one).is_some_and(|one| Some(one) == place(other))
+    };
     let mut ruled: BTreeMap<String, Vec<Ruled>> = BTreeMap::new();
     let mut said: Vec<(usize, String)> = Vec::new();
     for (at, rules, rule) in &here {
@@ -146,7 +152,7 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
             };
             let others = ruled.entry(this.the.clone()).or_default();
             let earlier = others.iter().find(|other| {
-                other.at != *at && other.rules != this.rules && apart(&other.fact, fact)
+                !one_form(other.at, *at) && other.rules != this.rules && apart(&other.fact, fact)
             });
             if let Some(earlier) = earlier {
                 said.push((*at, this.with(&earlier.shown)));
