@@ -1235,6 +1235,25 @@ Why: a variable after `...` was one collection in one place and each of several
 values in another, and a record with one entry was a list after `...` and a
 record elsewhere. The word says which it is.
 
+### A macro used with a key it does not take says which key, and how to take it
+
+[#2888](https://github.com/dialog-db/dialog-db/pull/2888)
+
+A pattern of a call is exact: `` `(app/buy {:item ?i}) `` is met by a call with
+the key `:item` and no other. `{:item ?i ...}` takes any other key too, `... _`
+says the same, and `... ?rest` binds a record of the others. A call with one key
+too many was refused with no word of the key.
+
+What this changes for you:
+
+- `(app/buy {:item item:1 :note 2})`, where no rule of `app/buy` takes `:note`, is
+  refused with `Error::Beyond`, which names the key and the record to write in the
+  rule's pattern, `{:item ?i ...}`. It was `Error::Unknown`.
+- Nothing that was taken is refused, and nothing stored changes.
+
+Why: a key too many is most often a slip of the pen, and else the macro has to say
+that it takes more. Both are seen at once when the message names them.
+
 ### Breaking: a backtick before a record says nothing of its other keys
 
 [#2871](https://github.com/dialog-db/dialog-db/pull/2871)
