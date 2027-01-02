@@ -225,6 +225,7 @@ mod diagnostic;
 mod form;
 #[cfg(feature = "repository")]
 pub mod live;
+mod meant;
 #[cfg(feature = "repository")]
 mod names;
 mod parse;
@@ -348,6 +349,9 @@ impl Error {
             .filter(|pick| phase::primitive::Selector::of(pick).is_some());
         let instead = match pick.or_else(|| renamed(name).map(str::to_string)) {
             Some(short) => format!("it is written `{short}`, short for `dialog/{short}`"),
+            None if name.contains('/') && !name.starts_with("dialog/") => {
+                format!("a relation is written with a colon, `:{name}`")
+            }
             None => format!(
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
@@ -940,10 +944,6 @@ pub struct Endless {
     pub through: Vec<String>,
 }
 
-/// The claim [`Error::Undeclared`] suggests for `relation`, as written,
-/// `:grocery/done`: of the short name, and where it is written in full,
-/// `:demo.grocery/done`, of the short name with the attribute in `:the`,
-/// since a claim names a short relation.
 /// What [`Error::DialogOwned`] says of `attribute`: a rule's body is
 /// written with `deduce` or `induce`, any other attribute in the
 /// author's own domain.
@@ -1017,25 +1017,6 @@ fn few(all: &[String], between: &str) -> String {
     match all.len().checked_sub(LISTED) {
         None | Some(0) => all.join(between),
         Some(more) => format!("{}, and {more} more", all[..LISTED].join(between)),
-    }
-}
-
-/// The claim to write for `relation`, as a use names it: a star says how many
-/// values that use means, and is no part of a claim's name. Nor is the `!` a
-/// command is sent with, and what one carries is its author's to say.
-fn declaration(relation: &str) -> String {
-    let (relation, kind) = match relation.strip_suffix('!') {
-        Some(command) => (command, "{…}"),
-        None => (relation, "text"),
-    };
-    let relation = relation.trim_end_matches('*');
-    let name = relation.strip_prefix(':').unwrap_or(relation);
-    match name.split_once('/') {
-        Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
-            "(concept :{}/{rest} :the {name} :as {kind})",
-            domain.rsplit('.').next().unwrap_or(domain)
-        ),
-        _ => format!("(concept {relation} :the domain.name/name :as {kind})"),
     }
 }
 
@@ -1168,7 +1149,7 @@ pub enum Error {
                            `(rule … (?form :syntax-form `(app/greet ?who)))`, and nothing of it is \
                            stored"
             .to_string(),
-        name => format!("declare it, `{}`", declaration(name)),
+        name => format!("declare it, `{}`", meant::declaration(name)),
     })]
     Undeclared(String),
     /// `:in` or `:deduced`, the one given, where a relation is read: it
@@ -1189,8 +1170,8 @@ pub enum Error {
          part of the form",
         claim = match .0.strip_suffix('!') {
             // A command is claimed without its `!`, by its fields.
-            Some(command) => format!("(concept {command} :the domain.name/name :as {{:field text}})"),
-            None => declaration(.0),
+            Some(command) => phase::claim::to_declare(command.trim_start_matches(':'), "{:field text}"),
+            None => meant::declaration(.0),
         }
     )]
     Unclaimed(String),

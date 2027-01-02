@@ -481,9 +481,14 @@ impl Type {
                 super::variant(cases.clone()).to_string(),
             )),
             other => Err(Error::Refused(format!(
-                "{other} is no type: a value is typed `text`, `entity`, `boolean`, `natural`, \
+                "{other} is no type: {} value is typed `text`, `entity`, `boolean`, `natural`, \
                  `integer`, `float`, `keyword`, `any`, a choice `#[:todo :done]`, a record \
-                 `{{:title text}}` or a keyed collection `{{text entity}}`"
+                 `{{:title text}}` or a keyed collection `{{text entity}}`",
+                match other {
+                    Syntax::Reference(word) => crate::meant::near_type(word),
+                    _ => None,
+                }
+                .map_or("a".to_string(), |near| format!("did you mean `{near}`? A"))
             ))),
         }
     }
@@ -690,7 +695,13 @@ impl Type {
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
             (Type::Word(word), quoted) if super::is_symbol(quoted) => {
-                (word != "symbol").then(|| format!("{value} is a symbol, and no {}", self.form()))
+                let text = if word == "text" {
+                    ": text stands in double quotes"
+                } else {
+                    ""
+                };
+                (word != "symbol")
+                    .then(|| format!("{value} is a symbol, and no {}{text}", self.form()))
             }
             // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
             // where any value is.
@@ -935,11 +946,16 @@ pub struct Claim {
 /// one: `(concept :k/w :the demo.k/w :as text)`. A star is of the use it was
 /// written at, and no claim has one.
 pub(crate) fn to_declare(name: &str, kind: &str) -> String {
+    to_declare_in(name, kind, "domain.name")
+}
+
+/// [`to_declare`], of a short name whose facts are kept in `kept`.
+pub(crate) fn to_declare_in(name: &str, kind: &str, kept: &str) -> String {
     let name = name.trim_end_matches('*');
     let (domain, own) = name.split_once('/').unwrap_or(("", name));
     match domain.rsplit_once('.') {
         Some((_, last)) => format!("(concept :{last}/{own} :the {domain}/{own} :as {kind})"),
-        None => format!("(concept :{name} :the domain.name/{own} :as {kind})"),
+        None => format!("(concept :{name} :the {kept}/{own} :as {kind})"),
     }
 }
 
@@ -1497,7 +1513,7 @@ impl Claim {
                                 path(at),
                                 format!(
                                     "{tree} keeps its facts under {said}: `:the` is an \
-                                     attribute, a dotted domain and a name, `:demo.grocery/done`"
+                                     attribute, a dotted domain and a name, `demo.grocery/done`"
                                 ),
                             ));
                         };
@@ -1560,7 +1576,11 @@ impl Claim {
         let the = the.ok_or_else(|| {
             refused(
                 vec![Segment::Item(map_at)],
-                format!("{tree} says no `:the`: the attribute its facts are kept under"),
+                format!(
+                    "{tree} says no `:the`, the attribute its facts are kept under: a dotted \
+                     domain of yours and a name, `:the domain.name/{}`",
+                    self::bare(name).rsplit('/').next().unwrap_or_default()
+                ),
             )
         })?;
         // The one claim of a name of Dialog's is what Dialog says of it: the
@@ -3492,6 +3512,11 @@ impl Relations {
     pub(crate) fn contested(&self, name: &str) -> Option<Error> {
         let lines = self.contested.get(bare(name))?;
         Some(Error::Contested(format!(":{name}"), lines.clone()))
+    }
+
+    /// Every claim held, by name.
+    pub(crate) fn every(&self) -> impl Iterator<Item = &Claim> {
+        self.claims.values().flat_map(|claims| claims.iter())
     }
 
     /// The claims of the short name `name`, every signature: none where
