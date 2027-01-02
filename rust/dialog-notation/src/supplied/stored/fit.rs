@@ -30,6 +30,7 @@ use crate::supplied::part;
 use crate::supplied::stored::kept::{
     each_member, is_kept, is_kept_open, is_kept_rest, kept_option, said,
 };
+use crate::supplied::stored::written::sealed;
 use crate::syntax::{Parameters, Syntax};
 
 /// A part of a pattern written alone, and what may stand for it.
@@ -791,7 +792,8 @@ pub(super) fn ways(
 
 /// Where each of `parts`, a rule as it was written, stands among the
 /// [`parts`](Rule::parts) of `rule`, and what each variable shown there is
-/// called in `parts`. `None` where one of them stands nowhere.
+/// called in `parts`, which are [`sealed`]. `None` where one of them stands
+/// nowhere.
 pub(super) fn aligned(
     rule: &Rule,
     parts: &[Syntax],
@@ -802,7 +804,7 @@ pub(super) fn aligned(
         let mut may = Vec::new();
         for (at, member) in members.iter().enumerate() {
             for tree in member.spelled(part, claims) {
-                let tree = kept(&tree.structured(), true);
+                let tree = kept(&sealed(&tree).structured(), true);
                 if matches_in(&tree, part, Bindings::new(), Order::Written).is_some()
                     && !hides(part, &tree)
                 {
