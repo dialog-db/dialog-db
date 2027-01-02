@@ -81,7 +81,7 @@ async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -
     );
     let refused = refusals(&send);
     assert!(refused.is_empty(), "send: {refused:?}");
-    let rows = run(rule, "(assert (e:1 :src/n 3))", "(select (?p :dst/n ?v))").await?;
+    let rows = run(rule, "(assert (e:1 :src/n 3))", "(?p :dst/n ?v)").await?;
     assert_eq!(rows, ["(e:1 :dst/n 4)"]);
     Ok(())
 }
@@ -95,7 +95,7 @@ async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
     let rule = "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of 2 :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
-    let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
+    let rows = run(rule, "(assert (e:1 :src/n 9))", "(?p :dst/n ?v)").await?;
     assert_eq!(rows, ["(e:1 :dst/n 3)"]);
     Ok(())
 }
@@ -111,7 +111,7 @@ async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
     );
     let rule = "(rule (deduce (?p :dst/n 5.0)) (?p :src/n ?x))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
-    let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
+    let rows = run(rule, "(assert (e:1 :src/n 9))", "(?p :dst/n ?v)").await?;
     assert_eq!(rows, ["(e:1 :dst/n 5)"]);
     Ok(())
 }
@@ -163,12 +163,12 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
     for (write, read, expected) in [
         (
             "(assert (x:1 :dst/f2 9007199254740993))",
-            "(select (?p :dst/f2 ?v))",
+            "(?p :dst/f2 ?v)",
             "(x:1 :dst/f2 9007199254740992.0)",
         ),
         (
             "(assert (x:1 :dst/f2 0.1))",
-            "(select (?p :dst/f2 ?v))",
+            "(?p :dst/f2 ?v)",
             "(x:1 :dst/f2 0.1)",
         ),
     ] {
@@ -189,7 +189,7 @@ async fn it_matches_a_whole_float_literal_in_a_read_to_the_one_number() -> Resul
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit("(assert (e:1 :src/n 5))").await?;
-    let (rows, said) = notebook.submit("(select (?p :src/n 5.0))").await?;
+    let (rows, said) = notebook.submit("(?p :src/n 5.0)").await?;
     assert_eq!(rows.len(), 1, "{rows:?} {said:?}");
     Ok(())
 }
@@ -218,7 +218,7 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
         .await?;
     let (_, said) = notebook.submit(view).await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
+    let (rows, _) = notebook.submit("(?p :app/page ?h)").await?;
     assert!(
         !rows.iter().any(|row| row.starts_with("(x:1 ")),
         "the text value is drawn with a natural send: {rows:?}"
@@ -248,7 +248,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
     for (head, close) in [
         ("(rule (deduce (?p :app/page {:html ?h}))", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
-        ("(select {:p ?p :h ?h}", ")"),
+        ("(query (deduce (my:row :my/row* {:p ?p :h ?h}))", ")"),
         (
             "(deduce {:assert #{(?p :app/page {:html ?h})} :when #{",
             "}})",
@@ -286,7 +286,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
 /// (`expand/closure.rs` `clash` compares constants by their syntax).
 #[dialog_common::test]
 fn it_takes_lists_differing_only_by_how_a_number_is_written_as_no_conflict() {
-    let document = "(select {:p ?p :t ?t} (?p :app/title ?t) (?h = [:a 1]) (?h = [:a 1.0]))";
+    let document = "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :app/title ?t) (?h = [:a 1]) (?h = [:a 1.0]))";
     let refused = refusals(document);
     assert!(
         !refused

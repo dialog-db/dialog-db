@@ -136,8 +136,8 @@ mod tests {
         (rule (deduce (?c :card/value {:title ?ct :lists [... (distinct ?l)]}))
           (?c :card/title ?ct) (?c :card/list ?l))
         (rule (deduce (?b :board/loud ?bn)) (?b :board/name ?bn))
-        (select (?b :board/name ?n))
-        (select (?b :board/loud ?n))
+        (?b :board/name ?n)
+        (?b :board/loud ?n)
     "#;
 
     /// What `steps` install and keep, a shape as the rules it is stored as.

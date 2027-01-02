@@ -86,7 +86,7 @@ async fn it_answers_a_peers_rule_of_two_optional_reads_by_value() -> Result<()> 
                 notebook.branch.refresh(&notebook.operator).await?;
             }
 
-            let (mut rows, _) = notebook.submit("(select (?e :o/t ?t))").await?;
+            let (mut rows, _) = notebook.submit("(?e :o/t ?t)").await?;
             rows.sort();
             assert_eq!(
                 rows,
@@ -97,7 +97,7 @@ async fn it_answers_a_peers_rule_of_two_optional_reads_by_value() -> Result<()> 
                 ],
                 "{body}, the facts first: {facts_first}"
             );
-            let (rows, _) = notebook.submit("(select (?e :a/t ?t))").await?;
+            let (rows, _) = notebook.submit("(?e :a/t ?t)").await?;
             assert_eq!(rows.len(), 6, "{rows:?}");
         }
     }

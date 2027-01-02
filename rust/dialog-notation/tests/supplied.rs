@@ -35,13 +35,13 @@ const CELLS: &str = r#"
 
 /// The forms `syntax-read` reads of each cell's text.
 const FORMS: &str = r#"
-    (select {:c ?c :at ?n :line ?l :character ?h :to-line ?tl :to-character ?th} (?c :cell/source ?s)
+    (query (deduce (my:row :my/row* {:c ?c :at ?n :line ?l :character ?h :to-line ?tl :to-character ?th})) (?c :cell/source ?s)
       ({:text ?s} syntax-read {:at ?n :start-line ?l :start-character ?h
                                :end-line ?tl :end-character ?th}))"#;
 
 /// The places of the forms of each cell's text, as a select asks them.
 const PLACES: &str = r#"
-    (select {:c ?c :n ?n} (?c :cell/source ?s)
+    (query (deduce (my:row :my/row* {:c ?c :n ?n})) (?c :cell/source ?s)
       ({:text ?s} syntax-read {:at ?n}))"#;
 
 /// A branch, the analyzer that read what was applied to it, and who
@@ -216,7 +216,7 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let document = "(concept :t/name :the xyz.t/name :as text)
-                    (select (?x :t/name ?n))
+                    (?x :t/name ?n)
                     (nothing-here ?x)";
     let forms = parse(document)?
         .iter()
@@ -428,12 +428,12 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         "(assert (x:3 :cell/source \"written\")) \
          (concept :cell/place :the xyz.cell/place :as any)
          (rule (deduce (?c :cell/place* ?n)) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
-         (select (?c :cell/place* ?n))",
+         (?c :cell/place* ?n)",
         "(assert (x:3 :cell/source \"written\")) \
          (concept :cell/shown :the xyz.cell/shown :as {:html any}) \
          (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax-read ?n) \
            (?v = [:p ?n])) \
-         (select (?c :cell/shown {:html ?v}))",
+         (?c :cell/shown {:html ?v})",
     ] {
         let refused = match notebook.apply(text).await {
             Err(ApplyError::Refused(refused)) => refused,
@@ -448,7 +448,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    let written = notebook.answers("(select (x:3 :cell/source ?s))").await?;
+    let written = notebook.answers("(x:3 :cell/source ?s)").await?;
     assert_eq!(
         written,
         Vec::<String>::new(),
@@ -468,7 +468,7 @@ async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let refused = match notebook
         .apply(
             "(concept :doc/forms :the xyz.doc/forms :as any)
-             (select {:d ?d :k ?k} (?d :doc/forms ?f) ({:forms ?f} syntax-analyze {:code ?k}))",
+             (query (deduce (my:row :my/row* {:d ?d :k ?k})) (?d :doc/forms ?f) ({:forms ?f} syntax-analyze {:code ?k}))",
         )
         .await
     {
@@ -551,7 +551,7 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
 async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
     let fact = "(assert (item:1 :grocery/done false))";
     let concept = "(rule (deduce (?t :todo/card {:title ?x})) (?t :todo/title ?x))";
-    let select = "(select (?t :todo/title ?x))";
+    let select = "(?t :todo/title ?x)";
     let text = format!("{fact}\n{concept}\n{select}");
     let mut rows = asked(
         vec![read_of(&text)?, expand_of(None)?],
@@ -686,12 +686,12 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
     notebook
         .write(
             "x:1",
-            "(assert (item:1 :grocery/done false)) (select (?t :todo/title ?x))",
+            "(assert (item:1 :grocery/done false)) (?t :todo/title ?x)",
         )
         .await?;
     let rows = notebook
         .answers(
-            r#"(select {:c ?c :n ?n :e ?e :r ?r} (?c :cell/source ?s)
+            r#"(query (deduce (my:row :my/row* {:c ?c :n ?n :e ?e :r ?r})) (?c :cell/source ?s)
                  ({:text ?s} syntax-read {:at ?n :tree ?t})
                  ({:tree ?t} syntax-expand {:expanded ?e :said ?r}))"#,
         )

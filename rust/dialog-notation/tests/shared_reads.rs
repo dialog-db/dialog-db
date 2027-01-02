@@ -86,7 +86,7 @@ async fn a_concept_every_link_of_a_deep_chain_reads_answers() -> Result<()> {
             assert_eq!(
                 answers(
                     &[BASE.to_string(), chain(depth, shared_first)],
-                    &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
+                    &format!("(?x :chain/c{}* {{:v ?v}})", depth - 1),
                 )
                 .await?,
                 [format!(r#"(node:a :chain/c{}* {{:v "one"}})"#, depth - 1)],
@@ -114,7 +114,7 @@ async fn a_wide_self_join_under_a_deep_chain_answers() -> Result<()> {
         assert_eq!(
             answers(
                 &[BASE.to_string(), text],
-                "(select (?x :chain/wide* {:v ?v}))"
+                "(?x :chain/wide* {:v ?v})"
             )
             .await?,
             [r#"(node:a :chain/wide* {:v "one"})"#],
@@ -145,7 +145,7 @@ async fn a_chain_reading_each_link_twice_answers() -> Result<()> {
     assert_eq!(
         answers(
             &[BASE.to_string(), text],
-            &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
+            &format!("(?x :chain/c{}* {{:v ?v}})", depth - 1),
         )
         .await?,
         [format!(r#"(node:a :chain/c{}* {{:v "one"}})"#, depth - 1)]
@@ -188,7 +188,7 @@ async fn a_wide_merge_of_reads_through_a_chain_answers() -> Result<()> {
         assert_eq!(
             answers(
                 &[BASE.to_string(), text],
-                "(select (?x :chain/big* {:f0 ?v}))"
+                "(?x :chain/big* {:f0 ?v})"
             )
             .await?
             .len(),
@@ -253,7 +253,7 @@ async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
                     graph.to_string(),
                     links(depth, "(?x :g/reach* {:to ?v})", "")
                 ],
-                &format!("(select (?x :chain/c{end}* {{:v ?v}}))"),
+                &format!("(?x :chain/c{end}* {{:v ?v}})"),
             )
             .await?,
             vec![
@@ -288,7 +288,7 @@ async fn a_chain_negating_one_concept_at_every_link_answers() -> Result<()> {
                     flag.to_string(),
                     links(depth, "(?x :chain/base ?v)", "(unless (?x :chain/flag* _))"),
                 ],
-                &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
+                &format!("(?x :chain/c{}* {{:v ?v}})", depth - 1),
             )
             .await?,
             one(depth, "\"one\""),
@@ -326,7 +326,7 @@ async fn diamonds_under_a_deep_chain_answer() -> Result<()> {
     assert_eq!(
         answers(
             &[BASE.to_string(), text],
-            "(select (?x :chain/c59* {:v ?v}))"
+            "(?x :chain/c59* {:v ?v})"
         )
         .await?,
         one(60, "\"one\"")
@@ -363,7 +363,7 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
     assert_eq!(
         answers(
             &[keyed.to_string(), text],
-            "(select (?x :chain/c59* {:v ?v}))"
+            "(?x :chain/c59* {:v ?v})"
         )
         .await?,
         vec!["(list:todos :chain/c59* {:v \"a\"})".to_string()]
@@ -427,7 +427,7 @@ async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
         ));
         let rows = answers(
             &[base.to_string(), text],
-            "(select (?x :chain/big* {:f0 ?v}))",
+            "(?x :chain/big* {:f0 ?v})",
         )
         .await?;
         let found = [
@@ -490,7 +490,7 @@ async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -
                 assert_eq!(
                     answers(
                         &[defs.to_string(), text],
-                        &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
+                        &format!("(?x :chain/c{}* {{:v ?v}})", depth - 1),
                     )
                     .await?,
                     one(depth, "\"one\""),

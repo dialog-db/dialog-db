@@ -37,13 +37,13 @@ async fn it_sends_and_hears_a_claim_through_its_bang_name() -> Result<()> {
     let (_, said) = notebook.submit(PING).await?;
     assert!(said.is_empty(), "{said:?}");
     notebook.submit(r#"(:demo/ping! {:n "a"})"#).await?;
-    let heard = rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?;
+    let heard = rows(&mut notebook, "(?task :demo/heard* ?n)").await?;
     assert!(
         matches!(heard.as_slice(), [one] if one.ends_with(r#":demo/heard* "a")"#)),
         "{heard:?}"
     );
     assert!(
-        rows(&mut notebook, "(select (?i :demo/ping {:n ?n}))")
+        rows(&mut notebook, "(?i :demo/ping {:n ?n})")
             .await?
             .is_empty(),
         "the send is kept in no layer a read of the claim sees"
@@ -65,7 +65,7 @@ async fn it_reads_bang_as_the_channel() -> Result<()> {
         )
         .await?;
     notebook.submit(r#"(assert (x:1 :demo/go "b"))"#).await?;
-    let heard = rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?;
+    let heard = rows(&mut notebook, "(?task :demo/heard* ?n)").await?;
     assert!(
         matches!(heard.as_slice(), [one] if one.ends_with(r#":demo/heard* "b")"#)),
         "{heard:?}"
@@ -107,7 +107,7 @@ async fn it_refuses_a_bang_fact_naming_a_layer() -> Result<()> {
             "{text}: {refused:?}"
         );
         assert!(
-            rows(&mut notebook, "(select (?t :demo/heard* ?n))")
+            rows(&mut notebook, "(?t :demo/heard* ?n)")
                 .await?
                 .is_empty(),
             "{text}: nothing is written"
@@ -199,9 +199,9 @@ async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> 
     const FORWARD: &str = "(rule (:demo/ping! {:n ?n}) @name :demo.ping/forward
           (assert (:demo/ping {:n ?n} :in channel:outbox)))";
     let reads = [
-        "(select (x:1 :demo/heard* ?i))",
-        "(select (x:2 :demo/said* ?n))",
-        "(select (x:3 :demo/heard* ?i))",
+        "(x:1 :demo/heard* ?i)",
+        "(x:2 :demo/said* ?n)",
+        "(x:3 :demo/heard* ?i)",
     ];
     let mut entities = Vec::new();
     for send in [
@@ -234,8 +234,8 @@ async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> 
     let kept = on_a_stack(
         &[CLAIMS, r#"(assert (:demo/note "kept" :in :session))"#],
         &[
-            "(select (?i :demo/note ?n :in :session))",
-            "(select (?i :demo/note ?n))",
+            "(?i :demo/note ?n :in :session)",
+            "(?i :demo/note ?n)",
         ],
     )
     .await?;
@@ -326,7 +326,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     assert!(
         rows(
             &mut notebook,
-            "(concept :demo/seen :the demo.seen/seen :as text) (select (?t :demo/seen* ?n :in _))"
+            "(concept :demo/seen :the demo.seen/seen :as text) (?t :demo/seen* ?n :in _)"
         )
         .await?
         .is_empty(),
@@ -377,7 +377,7 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     let mut page = notebook
         .page(
-            "(select (x:1 :demo/button {:html ?h}))",
+            "(x:1 :demo/button {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -392,7 +392,7 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
         .text()?;
     assert_eq!(sent, r#"(:demo/ping! {:n "a"})"#);
     notebook.submit(&sent).await?;
-    let heard = rows(&mut notebook, "(select (?task :demo/heard* \"a\"))").await?;
+    let heard = rows(&mut notebook, "(?task :demo/heard* \"a\")").await?;
     assert_eq!(heard.len(), 1, "{heard:?}");
     Ok(())
 }
@@ -446,10 +446,10 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
             matches!(refused, Err(Ok(Error::Concluded(_)))),
             "{definition}: {refused:?}"
         );
-        let written = rows(&mut notebook, "(select (?t :demo/m ?n))").await?;
+        let written = rows(&mut notebook, "(?t :demo/m ?n)").await?;
         assert!(written.is_empty(), "{definition}: {written:?}");
         notebook.submit(r#"(:demo/ping! {:n "a"})"#).await?;
-        let heard = rows(&mut notebook, r#"(select (?t :demo/heard* "a"))"#).await?;
+        let heard = rows(&mut notebook, r#"(?t :demo/heard* "a")"#).await?;
         assert_eq!(heard.len(), 1, "{definition}: {heard:?}");
     }
     Ok(())
@@ -469,7 +469,7 @@ async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
         ))
         .await?;
     notebook.submit(r#"(:demo/tag*! "a")"#).await?;
-    let seen = rows(&mut notebook, "(select (?t :demo/seen* ?n))").await?;
+    let seen = rows(&mut notebook, "(?t :demo/seen* ?n)").await?;
     assert!(
         matches!(seen.as_slice(), [one] if one.ends_with(r#":demo/seen* "a")"#)),
         "{seen:?}"
@@ -507,7 +507,7 @@ async fn it_refuses_a_bang_datum_naming_a_layer() -> Result<()> {
     assert!(
         rows(
             &mut notebook,
-            "(select (x:1 :demo/ping {:n ?n} :in :memory))"
+            "(x:1 :demo/ping {:n ?n} :in :memory)"
         )
         .await?
         .is_empty()

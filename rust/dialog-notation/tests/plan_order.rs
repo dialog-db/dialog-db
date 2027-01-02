@@ -286,7 +286,7 @@ async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result
            (?x :f/{first}* ?p) (?x :f/{second}* ?q) (?p :f/{third}* ?c) (?q :f/{fourth}* ?c))"
     ))
     .await?;
-    let query = book.select("(select (?x :k/n* ?v))")?;
+    let query = book.select("(?x :k/n* ?v)")?;
     let mut read = book.branch.subscribe(query.select.clone()).counting();
     read.poll(&book.operator).await?;
     assert_eq!(read.results().iter().count(), 3, "{names:?}");

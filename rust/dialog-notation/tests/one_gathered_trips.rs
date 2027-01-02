@@ -218,7 +218,7 @@ async fn costs(texts: &[String]) -> Result<Vec<(u128, Vec<String>)>> {
 async fn it_gathers_for_the_one_thing_asked_for() -> Result<()> {
     let _alone = simulation::counting().await;
     let texts: Vec<String> = (0..KINDS.len())
-        .flat_map(|at| ["?e", "s:0003"].map(|of| format!("(select ({of} :o/c{at} ?v))")))
+        .flat_map(|at| ["?e", "s:0003"].map(|of| format!("({of} :o/c{at} ?v)")))
         .collect();
     let costs = costs(&texts).await?;
     for (at, pair) in costs.chunks(2).enumerate() {

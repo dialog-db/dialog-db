@@ -178,7 +178,7 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
     }
     let (positive, _) = notebook
         .submit(
-            "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient 1.5))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient 1.5))",
         )
         .await?;
     assert_eq!(subjects(&positive), ["x:1"], "{positive:?}");
@@ -194,7 +194,7 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
 async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
         "(rule (deduce (?p :dst/any ?x)) (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
          (unless ({:of ?x :by ?y} math-quotient ?r)))",
     ] {
@@ -220,7 +220,7 @@ async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -236,12 +236,12 @@ async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> 
     let mut wrong = Vec::new();
     for (document, said, unsaid) in [
         (
-            "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
             &["no quotient exists", "is a zero", "`(?y = 0)`"][..],
             &["bind the quotient", "unsupported"][..],
         ),
         (
-            "(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
              (unless ({:of ?x :by ?y} math-quotient ?r)))",
             &["?r", "unsupported", "no form that asks the same"][..],
             &["bind the quotient", "= 0)"][..],
@@ -264,11 +264,11 @@ async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> 
     ])
     .await?;
     let (rows, _) = notebook
-        .submit("(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) (?y = 0))")
+        .submit("(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (?p :src/d ?y) (?y = 0))")
         .await?;
     assert_eq!(subjects(&rows), vec!["x:1".to_string()], "{rows:?}");
     let (rows, _) = notebook
-        .submit("(select [?p ?x] (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient _))")
+        .submit("(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient _))")
         .await?;
     assert_eq!(subjects(&rows), vec!["x:2".to_string()], "{rows:?}");
     Ok(())
@@ -302,10 +302,10 @@ async fn it_sums_a_float_read_under_unless_as_outside_it() -> Result<()> {
         "({:of ?v :with 1} math-sum 2)".to_string(),
     ] {
         let (positive, _) = notebook
-            .submit(&format!("(select [?p ?v] (?p :src/f2 ?v) {sum})"))
+            .submit(&format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) {sum})"))
             .await?;
         let (negated, _) = notebook
-            .submit(&format!("(select [?p ?v] (?p :src/f2 ?v) (unless {sum}))"))
+            .submit(&format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (unless {sum}))"))
             .await?;
         let mut together = subjects(&positive);
         together.extend(subjects(&negated));
@@ -342,7 +342,7 @@ async fn it_divides_by_no_zero() -> Result<()> {
         "(assert (x:2 :src/n 3)) (assert (x:2 :src/d 2))",
     ])
     .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert_eq!(subjects(&rows), ["x:2"], "{rows:?}");
     assert!(rows[0].contains("1.5"), "{rows:?}");
     // A float zero read from data divides nothing either (#1690).
@@ -351,7 +351,7 @@ async fn it_divides_by_no_zero() -> Result<()> {
         "(assert (x:1 :src/f 0.0))",
     ])
     .await?;
-    let (rows, _) = floats.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = floats.submit("(?p :dst/any ?v)").await?;
     assert_eq!(rows, Vec::<String>::new());
     Ok(())
 }
@@ -386,23 +386,23 @@ async fn it_reads_a_negative_zero_as_zero_in_every_comparison() -> Result<()> {
     .await?;
     for (read, expected) in [
         (
-            "(select [?p ?v] (?p :src/f2 ?v) (?q :src/f ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (?q :src/f ?v))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?v] (?p :src/f2 ?v) (?w = 0.0) (?v = ?w))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (?w = 0.0) (?v = ?w))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?v] (?p :src/f2 ?v) (?w = 0.0) (unless (?v = ?w)))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (?w = 0.0) (unless (?v = ?w)))",
             vec!["x:2"],
         ),
         (
-            "(select [?p ?v] (?p :src/f2 ?v) ({:of ?v :times 1} math-product 0.0))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) ({:of ?v :times 1} math-product 0.0))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?v] (?p :src/f2 ?v) (unless ({:of ?v :times 1} math-product 0.0)))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (unless ({:of ?v :times 1} math-product 0.0)))",
             vec!["x:2"],
         ),
     ] {
@@ -471,7 +471,7 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/n ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -530,7 +530,7 @@ async fn it_refuses_arithmetic_of_what_holds_no_number() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }

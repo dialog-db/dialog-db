@@ -93,7 +93,7 @@ const PAGE: &str = r#"
   (?shop :shop/list {:html ?list}))
 "#;
 
-const ASKED: &str = "(select (app:grocery :grocery/page {:html ?page}))";
+const ASKED: &str = "(app:grocery :grocery/page {:html ?page})";
 
 /// A shop's section of the page, as the first frame draws it.
 fn section(shop: &str, rows: &[(&str, bool)]) -> String {
@@ -152,14 +152,14 @@ async fn it_answers_a_row_as_markup_with_its_command_in_it() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, ROW).await?;
     assert_eq!(
-        run(&mut notebook, "(select (item:4 :grocery/row ?row))").await?,
+        run(&mut notebook, "(item:4 :grocery/row ?row)").await?,
         [
             "(item:4 :grocery/row {:html [:li [:input {:type \"checkbox\" :checked false \
              :onchange (:grocery/toggle! {:item item:4})}] \"Flour\"]})"
         ]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:4 :grocery/done ?done))").await?,
+        run(&mut notebook, "(item:4 :grocery/done ?done)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -209,7 +209,7 @@ async fn it_refuses_markup_and_handlers_a_page_must_not_get() -> Result<()> {
         assert!(format!("{refused}").contains(said), "{markup}: {refused:?}");
         assert!(
             notebook
-                .submit("(select (item:4 :grocery/bad ?row))")
+                .submit("(item:4 :grocery/bad ?row)")
                 .await
                 .is_err(),
             "{markup}: a view was kept"
@@ -417,7 +417,7 @@ async fn it_leaves_out_what_is_marked_where_a_quantity_is_missing() -> Result<()
     assert_eq!(
         run(
             &mut notebook,
-            "(select (?item :grocery/line {:html ?line}))"
+            "(?item :grocery/line {:html ?line})"
         )
         .await?,
         [
@@ -425,7 +425,7 @@ async fn it_leaves_out_what_is_marked_where_a_quantity_is_missing() -> Result<()
             r#"(item:2 :grocery/line {:html [:li "Eggs"]})"#
         ]
     );
-    let eggs = "(select (item:2 :grocery/line {:html ?line}))";
+    let eggs = "(item:2 :grocery/line {:html ?line})";
     let mut page = notebook.page(eggs, StringHost::default()).await?;
     notebook.frame(&mut page).await?;
     assert_eq!(page.html.host().html(), "<li>Eggs</li>");

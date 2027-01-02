@@ -49,11 +49,11 @@ fn deducing(attributes: &[&str]) -> Result<dialog_query::DeductiveRule> {
     }))?)
 }
 
-/// The left-out warnings `(select (?x :t/name ?a))` gives once a peer's
+/// The left-out warnings `(?x :t/name ?a)` gives once a peer's
 /// rule concluding `xyz.t/name` and `beside` arrived: each warning's
 /// `laid` and message, and whether the select answers as before.
 async fn left_out(beside: &str) -> Result<(Vec<(bool, String)>, bool)> {
-    let select = "(select (?x :t/name ?a))";
+    let select = "(?x :t/name ?a)";
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     let (before, _) = notebook.submitted(select).await?;
@@ -172,13 +172,13 @@ async fn every_further_spelling_of_a_rules_body_write_is_refused_at_the_check() 
             failures.push(format!("{text}: submitted"));
         }
         notebook.submitted(BODY_CLAIMS).await?;
-        let (rows, _) = notebook.submitted("(select (?t :t/n ?n))").await?;
+        let (rows, _) = notebook.submitted("(?t :t/n ?n)").await?;
         if !rows.is_empty() {
             failures.push(format!("{text}: wrote {rows:?}"));
         }
         for of in ["rule:1", "rule:2"] {
             let (rows, _) = notebook
-                .submitted(&format!("(select ({of} :rule/source ?s))"))
+                .submitted(&format!("({of} :rule/source ?s)"))
                 .await?;
             if !rows.is_empty() {
                 failures.push(format!("{text}: wrote a body under {of}: {rows:?}"));
@@ -199,7 +199,7 @@ async fn a_claim_and_a_read_of_a_rules_body_are_taken() -> Result<()> {
             "{BODY_CLAIMS} (rule (deduce (?t :t/copy ?n)) (?t :t/n ?n))"
         ))
         .await?;
-    let (rows, diagnostics) = notebook.submitted("(select (?r :rule/source ?s))").await?;
+    let (rows, diagnostics) = notebook.submitted("(?r :rule/source ?s)").await?;
     assert!(
         diagnostics
             .iter()

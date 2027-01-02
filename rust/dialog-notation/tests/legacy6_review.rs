@@ -221,7 +221,7 @@ fn it_refuses_a_mix_whatever_the_order_of_the_premises() {
         "(?p :a/n ?x) ({:of ?x :subtract 1} math-difference ?d) ({:of ?d :with 1} math-sum ?r) (?p :r/n ?r)",
     ] {
         for document in [
-            format!("(select [?p] (?p :dst/any ?p) {body})"),
+            format!("(query (deduce (my:row :my/row* [?p])) (?p :dst/any ?p) {body})"),
             format!("(rule (deduce (?p :dst/any ?p)) {body})"),
         ] {
             let refused = refusals(&document);
@@ -274,7 +274,7 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
         }
     }
     for document in [
-        "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)))",
         "(rule (deduce (?p :dst/any ?r)) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :times 1} math-product ?r)))",
     ] {
         let refused = refusals(document);
@@ -336,7 +336,7 @@ async fn it_answers_no_row_of_a_natural8_sum_past_its_range() -> Result<()> {
         ("xyz.r/n8", "x:2", Value::UnsignedInt(120)),
     ])
     .await?;
-    let read = "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))";
+    let read = "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))";
     assert!(refusals(read).is_empty(), "{:?}", refusals(read));
     assert_eq!(
         answer(&mut notebook, read).await,
@@ -360,7 +360,7 @@ async fn it_concludes_a_natural8_sum_into_a_natural8_relation() -> Result<()> {
     let rule = "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
-    let found = rows(&mut notebook, "(select (?p :c/n8 ?v))").await;
+    let found = rows(&mut notebook, "(?p :c/n8 ?v)").await;
     let found = found.map_err(|error| anyhow::anyhow!(error))?;
     assert!(
         found.iter().all(|row| !row.contains("300")),
@@ -498,8 +498,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
         .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select [?p ?v] (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
-        "(select [?p ?v] (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math-sum ?w))",
     ] {
         match answer(&mut notebook, read).await {
             Ok(found) if found == set(&["x:1"]) => {}
@@ -507,8 +507,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
         }
     }
     for read in [
-        "(select [?p ?v] (?p :c/s {:v ?v}) (?p :r/f2 ?w) ({:of ?v :with 1} math-sum ?w))",
-        "(select [?p ?v] (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :c/s {:v ?v}) (?p :r/f2 ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
     ] {
         if answer(&mut notebook, read).await.is_ok() {
             wrong.push(format!("{read}: accepted"));
@@ -540,7 +540,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     assert_eq!(
         answer(
             &mut notebook,
-            "(select [?p ?x] (?p :a/f ?x) (?p :b/f ?y) (?p :r/f ?r) ({:of ?x :by ?y} math-quotient ?r))"
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :b/f ?y) (?p :r/f ?r) ({:of ?x :by ?y} math-quotient ?r))"
         )
         .await,
         Ok(set(&["x:1"]))
@@ -551,7 +551,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
              (rule (deduce (?p :dst/any ?q)) (?p :a/f ?x) (?p :z/f ?y) ({:of ?x :by ?y} math-quotient ?q))",
         )
         .await?;
-    let found = rows(&mut notebook, "(select (?p :dst/any ?v))")
+    let found = rows(&mut notebook, "(?p :dst/any ?v)")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
     assert!(found.is_empty(), "{found:?}");
@@ -578,12 +578,12 @@ async fn it_concludes_a_sum_into_another_number_type_only_exactly() -> Result<()
     for (rule, read, expected) in [
         (
             "(rule (deduce (?p :c/i ?r)) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))",
-            "(select (?p :c/i ?v))",
+            "(?p :c/i ?v)",
             "x:2 4",
         ),
         (
             "(rule (deduce (?p :c/n ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
-            "(select (?p :c/n ?v))",
+            "(?p :c/n ?v)",
             "x:2 120",
         ),
     ] {
@@ -668,11 +668,11 @@ async fn it_reads_a_peers_rule_through_its_own_lenses() -> Result<()> {
 
     // Unrelated reads answer as before.
     assert_eq!(
-        answer(&mut notebook, "(select (?p :a/i ?x))").await,
+        answer(&mut notebook, "(?p :a/i ?x)").await,
         Ok(set(&["x:9"]))
     );
     // What the stored rule answers, and whether it is set aside.
-    let derived = rows(&mut notebook, "(select (?p :dst/any ?v))").await;
+    let derived = rows(&mut notebook, "(?p :dst/any ?v)").await;
     let predicate: dialog_query::ConceptDescriptor =
         serde_json::from_value(serde_json::json!({ "with": {
             "concept": { "the": "dialog.rule/quarantined", "as": "entity:" }
@@ -769,7 +769,7 @@ async fn it_sums_a_peers_any_read_through_its_natural_lens() -> Result<()> {
         .perform(&notebook.operator)
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let derived = rows(&mut notebook, "(select (?p :dst/any ?v))")
+    let derived = rows(&mut notebook, "(?p :dst/any ?v)")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
     let mut found = derived.clone();
@@ -803,39 +803,39 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) ({:of ?x :subtract 5} math-difference 4))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) ({:of ?x :subtract 5} math-difference 4))",
             set(&["x:2"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (unless ({:of ?x :subtract 5} math-difference 4)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (unless ({:of ?x :subtract 5} math-difference 4)))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?x] (?p :a/i ?x) ({:of ?x :subtract 5} math-difference 2))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/i ?x) ({:of ?x :subtract 5} math-difference 2))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?x] (?p :a/i ?x) ({:of ?x :subtract 5} math-difference -12))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/i ?x) ({:of ?x :subtract 5} math-difference -12))",
             set(&["x:2"]),
         ),
         (
-            "(select [?p ?x] (?p :a/f ?x) ({:of ?x :subtract 0.5} math-difference 2))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) ({:of ?x :subtract 0.5} math-difference 2))",
             set(&["x:1"]),
         ),
     ] {
@@ -851,8 +851,8 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
         )
         .await?;
     for (read, expected) in [
-        ("(select (?p :c/s {:v 4}))", set(&["x:1"])),
-        ("(select (?p :c/s {:v 10}))", set(&["x:2"])),
+        ("(?p :c/s {:v 4})", set(&["x:1"])),
+        ("(?p :c/s {:v 10})", set(&["x:2"])),
     ] {
         match answer(&mut notebook, read).await {
             Ok(found) if found == expected => {}

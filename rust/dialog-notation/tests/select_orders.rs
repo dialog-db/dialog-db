@@ -142,7 +142,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
         let expected: BTreeSet<String> = expected.iter().map(|of| of.to_string()).collect();
         for order in orders(premises) {
             let body = order.join(" ");
-            let ask = Some("(select (?p :o/v ?v))");
+            let ask = Some("(?p :o/v ?v)");
             let mut forms = vec![
                 (format!("(rule (deduce (?p :o/v true)) {body})"), ask),
                 (
@@ -182,10 +182,10 @@ async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
     ] {
         for (form, select) in [
             (
-                format!("(select {first} (?p :a/t ?t))"),
-                Some(format!("(select {{:p ?p :t ?t}} {first} (?p :a/t ?t))")),
+                format!("(query (deduce (my:row :my/row* {first})) (?p :a/t ?t))"),
+                Some(format!("(query (deduce (my:row :my/row* {{:p ?p :t ?t}})) {first} (?p :a/t ?t))")),
             ),
-            (format!("(select {first})"), None),
+            (format!("{first}"), None),
         ] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(FACTS).await?;
@@ -207,7 +207,7 @@ async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
     // What is no premise at all is no form, as before.
     let mut notebook = Notebook::open().await?;
     let error = notebook
-        .submit("(select (nothing ?t))")
+        .submit("(nothing ?t)")
         .await
         .expect_err("no form");
     let error = error.downcast::<Error>()?;

@@ -27,7 +27,7 @@ const TASK: &str =
     (?this :task/note (option ?note) :in _))";
 const LIST: &str = "(rule (deduce (?this :app/list {})) (?this :list/song _ :in _))";
 const STORE: &str = r#"(assert (task:1 :app/task {:title "Milk" :done false}))"#;
-const READ: &str = "(select (?task :app/task ?is))";
+const READ: &str = "(?task :app/task ?is)";
 
 /// The warnings `text` gets that speak of a record saved whole.
 fn told(said: &[dialog_notation::Diagnostic]) -> Vec<String> {
@@ -63,7 +63,7 @@ async fn it_shows_the_fields_to_save_instead() -> Result<()> {
     // It is stored all the same, and what is said of it is so.
     let whole = r#"(task:1 :app/task {:done false :title "Milk"})"#;
     assert_eq!(notebook.submit(READ).await?.0, [whole]);
-    let titles = "(select (?task :task/title ?title))";
+    let titles = "(?task :task/title ?title)";
     assert_eq!(notebook.submit(titles).await?.0, Vec::<String>::new());
     let done = "(assert (task:1 :task/done true))";
     let (_, said) = notebook.submit(done).await?;
@@ -213,7 +213,7 @@ async fn it_warns_of_a_rule_it_only_finds_stored() -> Result<()> {
 /// Whose record is stored whole beside the rule that puts it together, by the
 /// name of the relation the rule gives.
 const BYPASSED: &str = "(concept :rule/bypassed :the dialog.rule/bypassed :as entity)
-    (select (?rule :rule/bypassed* ?whose))";
+    (?rule :rule/bypassed* ?whose)";
 
 /// Those of whom `notebook` reports a record.
 async fn bypassed(notebook: &mut Notebook) -> Result<Vec<String>> {
@@ -263,7 +263,7 @@ async fn it_reports_a_record_that_a_peer_stored_whole() -> Result<()> {
         ]
     );
     let one = "(concept :rule/bypassed :the dialog.rule/bypassed :as entity)
-        (select (?rule :rule/bypassed* task:1))";
+        (?rule :rule/bypassed* task:1)";
     assert_eq!(here.submit(one).await?.0.len(), 1);
 
     here.submit("(retract (task:1 :app/task _))").await?;

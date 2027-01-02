@@ -54,7 +54,7 @@ const SAY: &str = "(deduce {:when #{(?f :syntax-form `(app/say ?t ?x))}
 const RULE_AND_EFFECT: &str = "(rule (deduce (?t :k400/loud ?x)) (?t :k7/v ?x))
      (concept :k400/loud :the app.k400/loud :as text)
      (induce {:on :k99/v :when #{(?t :k99/v ?x) (?t :k200/v ?y)} :assert #{(?t :k300/v ?x)}})
-     (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))";
+     (assert (id:99-3 :k99/v \"new\")) (id:7-3 :k400/loud ?x)";
 
 /// Where a document's names come from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,17 +98,17 @@ fn claim(at: usize) -> String {
 }
 
 fn uses(at: usize) -> String {
-    format!("(assert (new:{at} :k{at}/v \"new\")) (select (id:{at}-3 :k{at}/v ?x))\n")
+    format!("(assert (new:{at} :k{at}/v \"new\")) (id:{at}-3 :k{at}/v ?x)\n")
 }
 
 fn reads(at: usize) -> String {
-    format!("(select (id:{at}-3 :k{at}/v ?x))\n")
+    format!("(id:{at}-3 :k{at}/v ?x)\n")
 }
 
 /// A select of every fact of a relation, which is read by the relation's
 /// name in full.
 fn all_of(at: usize) -> String {
-    format!("(select (?t :k{at}/v ?x))\n")
+    format!("(?t :k{at}/v ?x)\n")
 }
 
 /// The documents that claim names the database holds claims of, each beside
@@ -197,7 +197,7 @@ fn primitives() -> Vec<(&'static str, String)> {
         format!("(assert (:memory claim-one {{:the :app.k{at}/v :of new:{at} :is \"new\"}}))\n")
     };
     let read = |at: usize| {
-        format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
+        format!("(:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}})\n")
     };
     vec![
         ("one relation written", write(7)),
@@ -567,7 +567,7 @@ async fn cost_of(
         let other: String = (0..16)
             .map(|at| at * 23)
             .chain([7, 99, 200, 300])
-            .map(|at| format!("(select (id:{at}-9 :{of}{at}/v ?x))\n"))
+            .map(|at| format!("(id:{at}-9 :{of}{at}/v ?x)\n"))
             .collect();
         let analyzer = Analyzer::new()?;
         let checked = match layers {
@@ -696,8 +696,8 @@ async fn it_waits_for_nothing_asked_ahead_of_what_a_rule_concludes() -> Result<(
     let _alone = simulation::counting().await;
     let mut wrong = Vec::new();
     for (text, waits) in [
-        ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 69]]),
-        ("(select (?t :g/size ?a))", [[5, 6], [4, 6]]),
+        ("(g:17 :g/anc* ?a)", [[68, 69], [67, 69]]),
+        ("(?t :g/size ?a)", [[5, 6], [4, 6]]),
     ] {
         for ahead in [false, true] {
             let [told, looked_up] = waits[usize::from(ahead)];
@@ -726,7 +726,7 @@ async fn it_pulls_a_space_in_one_trip_however_many_claims_it_stores() -> Result<
         for stored in [Claims::None, Claims::All] {
             let device = device_of(stored, Before::Nothing, "", layers, ahead).await?;
             // The claims are there, or are not, once the head is.
-            let text = "(select (id:7-1 :k7/v ?x))";
+            let text = "(id:7-1 :k7/v ?x)";
             let analyzer = Analyzer::new()?;
             let checked = check_on(&analyzer, &device.branch, text, &device.session).await?;
             let refused = checked.refusals().next().is_some();
@@ -822,7 +822,7 @@ async fn it_waits_no_longer_for_a_rule_with_no_trigger() -> Result<()> {
         branch.refresh(session).await?;
         // The rule ran, here and where the facts were written.
         for written in ["new:7", "g:7"] {
-            let read = format!("(select ({written} :g/up ?x))");
+            let read = format!("({written} :g/up ?x)");
             assert_eq!(answered_anew(&device, &read).await?, 1, "{written}: {rule}");
         }
     }
@@ -893,7 +893,7 @@ async fn it_waits_no_longer_for_a_rule_that_writes_for_many_facts() -> Result<()
         branch.refresh(session).await?;
         // The rule replaced what it wrote for each of them.
         let written = if text == up { 0 } else { many };
-        let read = format!("(select (?t :g/up g:{}))", NODES - 1);
+        let read = format!("(?t :g/up g:{})", NODES - 1);
         assert_eq!(answered_anew(&device, &read).await?, written, "{text}");
     }
     // With room for where the tree is cut, as above. #2471 counted 120 for such
@@ -1424,7 +1424,7 @@ async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() ->
     assert_eq!(branch.revision(), head);
 
     // Offline still: a text uses the claim, and another adds one.
-    let used = check_on(&analyzer, branch, "(select (id:7-9 :k500/v ?x))", session).await?;
+    let used = check_on(&analyzer, branch, "(id:7-9 :k500/v ?x)", session).await?;
     let applied = apply(&mut analyzer, branch, &used, session).await?;
     assert!(applied.saved.is_ok(), "it writes nothing");
     assert!(
@@ -1441,7 +1441,7 @@ async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() ->
 
     offline(false);
     // A text that writes nothing does not wait to save them.
-    let read = check_on(&analyzer, branch, "(select (id:7-9 :k500/v ?x))", session).await?;
+    let read = check_on(&analyzer, branch, "(id:7-9 :k500/v ?x)", session).await?;
     let applied = apply(&mut analyzer, branch, &read, session).await?;
     assert!(applied.report.saved.is_empty());
     assert_eq!(branch.revision(), head);
@@ -1458,11 +1458,11 @@ async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() ->
     let saved: Vec<_> = applied.report.saved.iter().map(|one| &*one.name).collect();
     assert_eq!(saved, ["k500/v", "k501/v"]);
     assert_eq!(
-        answered_anew(&device, "(select (new:7 :k500/v ?x))").await?,
+        answered_anew(&device, "(new:7 :k500/v ?x)").await?,
         1
     );
     assert_eq!(
-        answered_anew(&device, "(select (new:7 :k501/v ?x))").await?,
+        answered_anew(&device, "(new:7 :k501/v ?x)").await?,
         0
     );
 
@@ -1514,7 +1514,7 @@ async fn it_owes_plain_claims_through_a_stack() -> Result<()> {
     assert_eq!(report.saved.len(), 1);
     branch.refresh(session).await?;
     assert_eq!(
-        answered_anew(&device, "(select (new:7 :k500/v ?x))").await?,
+        answered_anew(&device, "(new:7 :k500/v ?x)").await?,
         1
     );
     let write = check_on(
@@ -1713,7 +1713,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
                 .context("a description")?;
             let read = format!(
                 "(concept :meta/description :the dialog.meta/description :as text)
-                 (select ({this} :meta/description ?said))"
+                 ({this} :meta/description ?said)"
             );
             let checked = check_on(&Analyzer::new()?, branch, &read, session).await?;
             assert_eq!(checked.refusals().next(), None);
@@ -1727,7 +1727,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
                 );
             }
             for at in 0..given.len() {
-                let read = format!("(select (new:7 :k50{at}/w ?x))");
+                let read = format!("(new:7 :k50{at}/w ?x)");
                 assert_eq!(answered_anew(&device, &read).await?, 0);
             }
         }
@@ -1894,7 +1894,7 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
     let claim = "(concept :k400/view :the app.k400/view :as {:html any})\n";
     let view = "(view/html (?t :k400/view [:p ?v ?x]) (?t :k7/v ?v) (?t :k8/v ?x))";
     let text = format!("{claim}{view}");
-    let shown = "(select (id:7-3 :k400/view {:html ?html}))";
+    let shown = "(id:7-3 :k400/view {:html ?html})";
     for known in [true, false] {
         let mut waited = Vec::new();
         for follow in [false, true] {
@@ -1983,7 +1983,7 @@ async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
                 let told = compiler::check(&analyzer, told);
                 analyzer.applied(&told);
             }
-            let select = "(select (id:7-3 :k400/loud ?x))";
+            let select = "(id:7-3 :k400/loud ?x)";
             simulation::lockstep(true);
             let started = tokio::time::Instant::now();
             let checked = check(&analyzer, &branch, select, &session).await?;

@@ -116,7 +116,7 @@ async fn read(
         ))
         .await?;
         let (_, _standing, mut live) =
-            book.counted(&format!("(select (?m :q/{name}-{at}* ?v))"))?;
+            book.counted(&format!("(?m :q/{name}-{at}* ?v)"))?;
         book.branch.refresh(&book.operator).await?;
         let delta = live.poll(&book.operator).await?.context("a first answer")?;
         ensure!(
@@ -339,7 +339,7 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 }
                 submitted.with_context(|| comparison.clone())?;
                 let (_, _standing, mut live) =
-                    book.counted(&format!("(select (log:0 {name} ?v))"))?;
+                    book.counted(&format!("(log:0 {name} ?v)"))?;
                 book.branch.refresh(&book.operator).await?;
                 let answers = live
                     .poll(&book.operator)

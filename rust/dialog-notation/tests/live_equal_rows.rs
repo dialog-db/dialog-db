@@ -58,12 +58,12 @@ const VIEWS: [&str; 8] = [
 
 /// Selects of the same read: its rows, and folds of them.
 const SELECTS: [&str; 5] = [
-    "(select {:p ?p :m ?m} (?p :z/on ?m) (?p :z/log {?k ?m}))",
-    "(select (?p :z/entries ?n))",
-    "(select (?p :z/top {:n ?n}))",
-    "(select {:p ?p :n ?n} (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
+    "(query (deduce (my:row :my/row* {:p ?p :m ?m})) (?p :z/on ?m) (?p :z/log {?k ?m}))",
+    "(?p :z/entries ?n)",
+    "(?p :z/top {:n ?n})",
+    "(query (deduce (my:row :my/row* {:p ?p :n ?n})) (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
     // Two numbers read as one integer are two equal rows (#1388).
-    "(select (?p :z/measure* (integer ?n)))",
+    "(?p :z/measure* (integer ?n))",
 ];
 
 fn subscription_of(view: &str) -> Result<Subscription> {
@@ -71,7 +71,7 @@ fn subscription_of(view: &str) -> Result<Subscription> {
     let checked = check(
         &analyzer,
         &format!(
-            "{CLAIMED} (view/html (?p :z/view ?v) {view}) (select (page:1 :z/view {{:html ?h}}))"
+            "{CLAIMED} (view/html (?p :z/view ?v) {view}) (page:1 :z/view {{:html ?h}})"
         ),
     );
     let refused: Vec<String> = checked

@@ -82,7 +82,7 @@ async fn concluded(notebook: &mut Notebook, out: &str, body: &str) -> Result<Vec
     notebook
         .submit(&format!("(rule (deduce (?p :c/out {out})) {body})"))
         .await?;
-    Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
+    Ok(notebook.submit("(?p :c/out ?v)").await?.0)
 }
 
 /// A member, one that may be missing, and a type written alone each read

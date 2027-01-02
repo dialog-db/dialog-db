@@ -23,7 +23,7 @@ Its value is a record that says which item was tapped. The page writes the fact 
 A fact written this way is a **command**, and writing it is **invoking** the command. Its relation is declared by a concept like any other, and the `!` is what makes the fact a command. The `!` says that this fact is not to be kept. It is there for one turn, long enough for whoever cares to see it, and then it is gone. It is never stored, so it is not among the facts a question finds:
 
 ```clj
-(select (?tap :grocery/toggle ?what))
+(?tap :grocery/toggle ?what)
 ```
 
 answers nothing. ([Channels](./channels.md) says where such a fact lives while it does.)
@@ -70,7 +70,7 @@ Bob taps again:
 ```
 
 ```clj
-(select (item:3 :grocery/item ?line))
+(item:3 :grocery/item ?line)
 ```
 
 ```clj
@@ -202,7 +202,7 @@ Written before there is any milk, the same rule is accepted, since only a fact i
 ```clj
 (concept :rule/set-aside :the dialog.rule/set-aside :as text)
 
-(select (?rule :rule/set-aside* ?why :in :session))
+(?rule :rule/set-aside* ?why :in :session)
 ```
 
 A command is not set aside in part for what it asks itself. Where it gives a place its collection cannot have, or a rule answers it in a layer nobody declared, the command is refused and nothing of it is stored. The error says what could not be written, and the `(uninstall …)` that takes the rule out, which is not refused. So a move to a place that the command gives does not take the value out and leave it nowhere, though two rules make it. A place that a stored fact or a deduction gives is still set aside, since it may be another person's. Write a move to such a place as one rule: it does both or neither.
@@ -299,7 +299,7 @@ The new part is the `?item` where the toggle had `_`. Every fact has an entity, 
 ```
 
 ```clj
-(select (?item :grocery/item {:name "Butter"}))
+(?item :grocery/item {:name "Butter"})
 ```
 
 ```clj
@@ -358,7 +358,7 @@ The command names a shop and no item. The condition is met by every item of that
 ```
 
 ```clj
-(select (?item :grocery/item ?line))
+(?item :grocery/item ?line)
 ```
 
 ```clj

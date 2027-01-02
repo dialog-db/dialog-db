@@ -56,7 +56,7 @@ async fn answered(
         _ => format!("(?v {operator} {literal})"),
     };
     let (rows, _) = match notebook
-        .submit(&format!("(select [?p ?v] (?p {attribute} ?v) {clause})"))
+        .submit(&format!("(query (deduce (my:row :my/row* [?p ?v])) (?p {attribute} ?v) {clause})"))
         .await
     {
         Ok(answered) => answered,

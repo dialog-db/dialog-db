@@ -24,9 +24,9 @@ const RULES: &str = "(rule (deduce (?p :o/most (max ?v))) (?p :c/tag* ?t) (?q :c
 (rule (deduce (?p :o/by (max ?v :by ?t))) (?q :c/tag* ?t) (?p :c/n* ?v))";
 
 const READS: [&str; 3] = [
-    "(select (?p :o/most ?v))",
-    "(select (?p :o/least ?v))",
-    "(select (?p :o/by ?v))",
+    "(?p :o/most ?v)",
+    "(?p :o/least ?v)",
+    "(?p :o/by ?v)",
 ];
 
 /// A number as it is written, and as a row shows it.

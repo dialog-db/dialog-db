@@ -103,8 +103,8 @@ macro_rules! answers {
             notebook.submit(SETUP).await?;
             let mut rows: Vec<String> = match notebook.submit(rule).await {
                 Ok(_) => {
-                    let mut rows = notebook.submit("(select (?e :o/r* ?r))").await?.0;
-                    rows.extend(notebook.submit("(select (?e :o/m ?r))").await?.0);
+                    let mut rows = notebook.submit("(?e :o/r* ?r)").await?.0;
+                    rows.extend(notebook.submit("(?e :o/m ?r)").await?.0);
                     rows.iter()
                         .map(|row| row.replace(":o/m", ":o/r*"))
                         .collect()

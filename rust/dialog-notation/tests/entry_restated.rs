@@ -24,25 +24,25 @@ const RELATIONS: [[&str; 4]; 4] = [
         "(concept :a/d :the app.a/d :as text)",
         "(rule (deduce (?p :a/d ?t)) (?p :r/from ?t))",
         "(assert (p:1 :a/d \"yes\"))",
-        "(select (p:1 :a/d ?v))",
+        "(p:1 :a/d ?v)",
     ],
     [
         "(concept :a/d :the app.ad :as {text text})",
         "(rule (deduce (?p :a/d {\"k\" ?t})) (?p :r/from ?t))",
         "(assert (p:1 :a/d {\"k\" \"yes\"}))",
-        "(select (p:1 :a/d {\"k\" ?v}))",
+        "(p:1 :a/d {\"k\" ?v})",
     ],
     [
         "(concept :a/d :the app.ad :as {text text}) (concept :r/key :the app.r/key :as text)",
         "(rule (deduce (?p :a/d {?k ?t})) (?p :r/from ?t) (?p :r/key ?k))",
         "(assert (p:1 :a/d {\"k\" \"yes\"}))",
-        "(select (p:1 :a/d {\"k\" ?v}))",
+        "(p:1 :a/d {\"k\" ?v})",
     ],
     [
         "(concept :a/d :the app.ad :as {text text}) (concept :a/k :the app.ad/k :as text)",
         "(rule (deduce (?p :a/d {\"k\" ?t})) (?p :r/from ?t))",
         "(assert (p:1 :a/k \"yes\"))",
-        "(select (p:1 :a/d {\"k\" ?v}))",
+        "(p:1 :a/d {\"k\" ?v})",
     ],
 ];
 
@@ -158,7 +158,7 @@ async fn answers_over_a_value_stored_and_derived<E: Writer + PullEnv + ResolveEn
         }
     }
     main.submit("(assert (n:0 :j/c 0))").await?;
-    let read = "(select (n:0 :j/a ?v))";
+    let read = "(n:0 :j/a ?v)";
     assert_eq!(main.submit(read).await?.0, ["(n:0 :j/a 0)"], "{context}");
     main.submit(write).await?;
     assert_eq!(main.submit(read).await?.0, ["(n:0 :j/a 1)"], "{context}");
@@ -217,7 +217,7 @@ async fn answers_nothing_once_the_save_is_retracted<E: Writer>(
         ("(retract (p:1 :n/e \"c\"))", None),
     ] {
         notebook.submit(document).await?;
-        let found = notebook.submit("(select (p:1 :n/e ?v))").await?.0;
+        let found = notebook.submit("(p:1 :n/e ?v)").await?.0;
         let expected: Vec<String> = expected
             .map(|value| format!("(p:1 :n/e \"{value}\")"))
             .into_iter()

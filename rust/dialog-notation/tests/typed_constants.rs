@@ -90,18 +90,18 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                 }
                 for (asked, answers) in [
                     (
-                        "(select (?t :out/v* ?v))".to_string(),
+                        "(?t :out/v* ?v)".to_string(),
                         vec![
                             format!("(t:1 :out/v* {constant})"),
                             format!("(t:3 :out/v* {constant})"),
                         ],
                     ),
                     (
-                        "(select (?t :k/v ?r))".to_string(),
+                        "(?t :k/v ?r)".to_string(),
                         vec![format!("(t:1 :k/v {{:v {constant}}})")],
                     ),
                     (
-                        "(select (?t :c/one ?v))".to_string(),
+                        "(?t :c/one ?v)".to_string(),
                         vec![format!("(t:1 :c/one {constant})")],
                     ),
                     (
@@ -158,11 +158,11 @@ async fn it_chooses_by_the_type_and_then_compares() -> Result<()> {
     }
     let mut written = 0;
     for value in [":draft", ":done"] {
-        let asked = format!("(select (?t :c/any {value}))");
+        let asked = format!("(?t :c/any {value})");
         written += main.submit(&asked).await?.0.len();
     }
     assert_eq!(written, 1, "a value written finds the elected one alone");
-    let derived = main.submit("(select (?t :out/v* ?v))").await?.0;
+    let derived = main.submit("(?t :out/v* ?v)").await?.0;
     assert_eq!(derived.len(), 2, "{derived:?}");
     Ok(())
 }
@@ -208,8 +208,8 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
         for form in [
             "(rule (deduce (?t :out/v* ?v)) ONE OTHER)",
             "(rule (deduce (?t :k/v {:v ?v})) ONE OTHER)",
-            "(select [?t ?v] (?t :c/one ?v) ONE OTHER)",
-            "(select [?t] (?t :c/one _) ONE OTHER)",
+            "(query (deduce (my:row :my/row* [?t ?v])) (?t :c/one ?v) ONE OTHER)",
+            "(query (deduce (my:row :my/row* [?t])) (?t :c/one _) ONE OTHER)",
             "(rule (?t :c/one ?v) @name :app/e ONE OTHER (assert (?t :c/one ?v)))",
         ] {
             let mut said = Vec::new();
@@ -269,7 +269,7 @@ async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Resul
             .pull(dialog_repository::Download::MinimalRanges)
             .perform(&main.operator)
             .await?;
-        let elected = main.submit("(select (?t :c/any ?v))").await?.0;
+        let elected = main.submit("(?t :c/any ?v)").await?.0;
         assert_eq!(elected.len(), 1, "one is elected: {elected:?}");
         for form in ["(?t :c/any VALUE)", "(?t :c/any ?v) (?v = VALUE)"] {
             let mut selected = 0;
@@ -279,7 +279,7 @@ async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Resul
             }
             assert_eq!(selected, found, "{form}: {ours} beside {theirs}");
         }
-        let ruled = main.submit("(select (?t :out/v* ?v))").await?.0;
+        let ruled = main.submit("(?t :out/v* ?v)").await?.0;
         assert_eq!(ruled.len(), found, "a rule, {ours} beside {theirs}");
     }
     Ok(())

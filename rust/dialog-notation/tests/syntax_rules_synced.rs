@@ -1291,7 +1291,7 @@ async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&sneaks(":app/fine*")?, &[])?]).await?;
     for said in [
         format!("(assert ({hail} :syntax-approved-with* {greet}))"),
-        format!("(select ({greet} :syntax-approved-with* ?other))"),
+        format!("({greet} :syntax-approved-with* ?other)"),
     ] {
         let before = branch.revision();
         let text = format!(
@@ -2173,7 +2173,7 @@ async fn it_stores_a_form_that_is_one_fact_of_several_relations() -> Result<()> 
          (deduce {{:when #{{(app/known ?who ?name)}} :assert #{{(?who :app/friend true)}}}})"
     );
     run(&mut user, &branch, &uses, &reader).await?;
-    let asks = "(select (?who :app/friend true))";
+    let asks = "(?who :app/friend true)";
     let (_, applied) = run(&mut user, &branch, asks, &reader).await?;
     let rows = applied.answers.forms.into_iter().map(|form| form.answered);
     let rows: Vec<_> = rows.collect::<Result<Vec<_>, _>>()?.concat();
@@ -2532,7 +2532,7 @@ async fn it_reads_a_relation_of_the_driver_in_a_text_that_defines_no_form() -> R
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let analyzer = Analyzer::new()?;
     let reads = "(concept :syntax.form/operator :the demo.form/operator :as text)
-(select (?f :syntax.form/operator ?name))";
+(?f :syntax.form/operator ?name)";
     let checked = check(&analyzer, &branch, reads, &reader).await?;
     let reserved =
         |said: &&dialog_notation::Diagnostic| matches!(said.refusal, Some(Error::Reserved(_)));
@@ -3175,7 +3175,7 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
     .perform(&origin.writer)
     .await?;
 
-    let ask = format!("{claims} (select (?p :out/r* ?r))");
+    let ask = format!("{claims} (?p :out/r* ?r)");
     let (reader, branch) = origin.replica().await?;
     for (branch, env, on) in [
         (&origin.branch, &origin.writer, "the one that holds it"),

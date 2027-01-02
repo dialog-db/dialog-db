@@ -33,13 +33,13 @@ A fact names its layer with `:in`, at the end:
 This is a fact like the others, about the entity the [page](./view.md#a-list-is-rows-spread) is about. It is written and it can be asked for. What `:in :session` changes is where. A question that names no layer does not find it:
 
 ```clj
-(select (app:grocery :grocery/here ?shop))
+(app:grocery :grocery/here ?shop)
 ```
 
 answers nothing, and a question that names the session does:
 
 ```clj
-(select (app:grocery :grocery/here ?shop :in :session))
+(app:grocery :grocery/here ?shop :in :session)
 ```
 
 ```clj
@@ -48,7 +48,7 @@ answers nothing, and a question that names the session does:
 
 A fact or a pattern that names no layer means `:memory`. That is why nothing before this chapter had to say `:in`, and why an app that never mentions a layer works with the shared list alone. Nothing from a session turns up in its answers by accident.
 
-The same holds in the other direction. `(select (item:3 :grocery/name ?name :in :session))` answers nothing, because the bread's name is in `:memory`.
+The same holds in the other direction. `(item:3 :grocery/name ?name :in :session)` answers nothing, because the bread's name is in `:memory`.
 
 ## A rule names the layer it writes
 
@@ -84,7 +84,7 @@ What Bob wants in front of him is what is still to get in the shop he is in. Tha
 Each condition says where it reads. The first names the session. The second names nothing, so it reads `:memory`, where it finds the items' shops and what the rule of the data model derives as left.
 
 ```clj
-(select (?item :grocery/nearby true))
+(?item :grocery/nearby true)
 ```
 
 ```clj
@@ -159,7 +159,7 @@ Bob entered the bakery and ticked the flour. Alice's laptop pulls.
 </svg>
 </figure>
 
-On her laptop the flour is done. Where Bob is, her laptop has never heard: `(select (app:grocery :grocery/here ?shop :in _))`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
+On her laptop the flour is done. Where Bob is, her laptop has never heard: `(app:grocery :grocery/here ?shop :in _)`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
 
 The two rules did travel, as rules do. So when Alice stops at the market on her way home and her phone, which pulled that morning, invokes `(:grocery/enter! {:shop shop:market})`, the rule Bob wrote for entering writes into *her* session, and his other rule answers her with the butter. Bob's phone still says the bakery.
 
@@ -170,8 +170,8 @@ One definition, shared, gives each device an answer of its own. The definition i
 Two spellings read across layers, and both say so:
 
 ```clj
-(select (app:grocery :grocery/here ?shop :in ?layer))   ; a value for each layer that holds one
-(select (app:grocery :grocery/here ?shop :in _))        ; one value, out of all layers
+(app:grocery :grocery/here ?shop :in ?layer)   ; a value for each layer that holds one
+(app:grocery :grocery/here ?shop :in _)        ; one value, out of all layers
 ```
 
 With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a plain read gives one value, picked between the layers as a read picks between two stored facts, and a starred read gives every layer's.

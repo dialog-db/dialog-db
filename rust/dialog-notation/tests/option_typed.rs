@@ -149,9 +149,9 @@ async fn it_keeps_nothing_of_a_document_whose_option_read_it_refuses() -> Result
         ),
         "{submitted:?}"
     );
-    let rows = answered(&mut notebook, "(select (x:9 :a/n ?v))").await?;
+    let rows = answered(&mut notebook, "(x:9 :a/n ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -169,7 +169,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
         "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(named(&rows), set(&["z:1", "z:2"]), "{rows:?}");
 
     let mut notebook = self::notebook().await?;
@@ -178,7 +178,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
         "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
     )
     .await?;
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(rows, [r#"(z:1 :dst/any "one")"#], "{rows:?}");
 
     answered(
@@ -186,7 +186,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
         "(concept :c/o :the app.c/o :as {:t any :n (option any)}) (rule (deduce (?p :c/o {:t ?t :n (option ?n)})) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
-    let mut rows = answered(&mut notebook, "(select (?p :c/o ?v))").await?;
+    let mut rows = answered(&mut notebook, "(?p :c/o ?v)").await?;
     rows.sort();
     assert_eq!(
         rows,
@@ -195,7 +195,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     );
     let rows = answered(
         &mut notebook,
-        "(select {:p ?p :n (option ?n)} (?p :c/o {:n (option ?n)}) (?q :b/n ?n))",
+        "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :c/o {:n (option ?n)}) (?q :b/n ?n))",
     )
     .await?;
     assert_eq!(named(&rows), set(&["z:1"]), "{rows:?}");
@@ -207,7 +207,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     .await?;
     let mut page = notebook
         .page(
-            "(select (?p :app/page {:html ?h}))",
+            "(?p :app/page {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -276,12 +276,12 @@ async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identi
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let stored = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let stored = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(stored, [r#"(z:1 :dst/any "one")"#], "{stored:?}");
 
     let mut notebook = self::notebook().await?;
     answered(&mut notebook, text).await?;
-    let local = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let local = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(local, stored);
     Ok(())
 }
@@ -305,12 +305,12 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
         assert!(refused.is_empty(), "{document}: {refused:?}");
         answered(&mut notebook, &document).await?;
     }
-    let rows = answered(&mut notebook, "(select (?p :c/x ?r))").await?;
+    let rows = answered(&mut notebook, "(?p :c/x ?r)").await?;
     assert_eq!(rows, [r#"(z:2 :c/x {:t "two"})"#], "{rows:?}");
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(rows, [r#"(z:2 :dst/any "two")"#], "{rows:?}");
     let tied =
-        "(select {:p ?p :t ?t} (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
+        "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
     let refused = refusals(tied);
     assert!(refused.is_empty(), "{tied}: {refused:?}");
     let rows = answered(&mut notebook, tied).await?;

@@ -303,7 +303,7 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
     let mut analyzer = analyzer.clone();
     // As a check does: a relation in no place refuses the forms unread.
     if diagnostics.is_empty() {
-        diagnostics.extend(analyzer.take(&trees).diagnostics);
+        diagnostics.extend(analyzer.analyze_kept(&trees).diagnostics);
     }
     if diagnostics.is_empty() && !relations.is_empty() {
         // Any entity stands for the definitions: only what is said of
@@ -612,7 +612,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
             "(concept :t/name :the xyz.t/name :as text)
-             (select (?x :t/name ?n))",
+             (?x :t/name ?n)",
         )?
         .iter()
         .map(Syntax::value)

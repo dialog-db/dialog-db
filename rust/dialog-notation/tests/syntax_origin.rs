@@ -536,7 +536,7 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let checked = check(
         &analyzer,
-        &format!("{claims}\n(select (?f :app/origin* ?origin))"),
+        &format!("{claims}\n(?f :app/origin* ?origin)"),
     );
     assert!(
         checked.refusals().next().is_none(),
@@ -553,7 +553,7 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
 fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     let claims = "(concept :grocery/label :the demo.grocery/label :as text)\n";
     let select = |by: &str| {
-        format!("(select (_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}}))")
+        format!("(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}})")
     };
     let deduce = |by: &str| {
         format!(
@@ -742,7 +742,7 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
         assert!(checked.origin().is_empty(), "{text}: no row is given");
         // The analyzer kept nothing of it: the form the rule would have
         // expanded is still one nothing says the meaning of.
-        let after = check(&analyzer, "(select (?t :todo/overdue ?o))");
+        let after = check(&analyzer, "(?t :todo/overdue ?o)");
         analyzer.applied(&after);
         assert!(after.refusals().next().is_some(), "{text}");
     }

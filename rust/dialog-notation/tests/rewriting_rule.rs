@@ -41,7 +41,7 @@ const OPENED: &str = r#"(rule (deduce (?p :n/e "yes")) (?p :n/e "open"))"#;
 /// How many rules are set aside, and the rows of `pattern`.
 async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<String>)> {
     let (aside, _) = notebook
-        .submit("(select (?r :rule/quarantined* ?c))")
+        .submit("(?r :rule/quarantined* ?c)")
         .await?;
     let (mut rows, _) = notebook.submit(&asking(pattern)).await?;
     rows.sort();
@@ -310,7 +310,7 @@ async fn it_follows_the_cell_in_a_subscription() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(OPENED).await?;
-    let query = notebook.select("(select (?p :n/e ?v))")?;
+    let query = notebook.select("(?p :n/e ?v)")?;
     let mut live = notebook.branch.subscribe(query.select.clone());
     live.poll(&notebook.operator).await?;
     let written = [

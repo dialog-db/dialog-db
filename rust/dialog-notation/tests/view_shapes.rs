@@ -81,7 +81,7 @@ fn subscribed(checked: &Checked) -> Option<&Subscription> {
 /// typed as the event it posts; a select of it is its subscription.
 #[dialog_common::test]
 fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
-    let checked = selected(NOTEBOOK, "(select (?list :app/list {:html ?html}))")?;
+    let checked = selected(NOTEBOOK, "(?list :app/list {:html ?html})")?;
     let subscription =
         subscribed(&checked).ok_or_else(|| anyhow::anyhow!("{:?}", checked.steps()))?;
     assert_eq!(subscription.shaped.parts.len(), 2, "{subscription:?}");
@@ -114,7 +114,7 @@ fn a_view_with_no_repeat_is_a_shape_of_its_root() -> Result<()> {
   (app:main :app/name ?name)
   (?html = [:h1 ?name]))
 "#;
-    let checked = selected(notebook, "(select (?app :app/title {:html ?html}))")?;
+    let checked = selected(notebook, "(?app :app/title {:html ?html})")?;
     let subscription =
         subscribed(&checked).ok_or_else(|| anyhow::anyhow!("{:?}", checked.steps()))?;
     assert_eq!(subscription.shaped.parts.len(), 1, "{subscription:?}");
@@ -126,7 +126,7 @@ fn a_view_with_no_repeat_is_a_shape_of_its_root() -> Result<()> {
 /// and both lists' rows, each called in.
 #[dialog_common::test]
 fn a_page_of_two_views_checks_to_one_shape() -> Result<()> {
-    let checked = selected(NOTEBOOK, "(select (?page :app/page {:html ?html}))")?;
+    let checked = selected(NOTEBOOK, "(?page :app/page {:html ?html})")?;
     let subscription =
         subscribed(&checked).ok_or_else(|| anyhow::anyhow!("{:?}", checked.steps()))?;
     assert_eq!(subscription.shaped.parts.len(), 3, "{subscription:?}");
@@ -204,7 +204,7 @@ fn an_event_read_its_field_cannot_hold_is_refused() -> Result<()> {
             "{send}: {refused:?}"
         );
         assert!(
-            check(&analyzer, "(select (app:main :app/list {:html ?html}))")
+            check(&analyzer, "(app:main :app/list {:html ?html})")
                 .refusals()
                 .next()
                 .is_some(),

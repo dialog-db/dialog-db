@@ -164,7 +164,7 @@ async fn it_refuses_a_value_the_claim_does_not_take_and_writes_nothing() -> Resu
         );
         // Read by any type, as no claim of the notebook hides it.
         for the in ["t", "n", "any", "r", "two", "e"] {
-            let select = format!("(select (_ claim-one {{:the :xyz.c/{the} :of ?e :is ?x}}))");
+            let select = format!("(_ claim-one {{:the :xyz.c/{the} :of ?e :is ?x}})");
             assert_eq!(
                 rows(&mut notebook, &select).await?,
                 Vec::<String>::new(),
@@ -259,33 +259,33 @@ async fn it_writes_what_a_claim_takes() -> Result<()> {
         (
             ":xyz.c/t",
             r#""x""#,
-            "(select (?e :c/t ?x))",
+            "(?e :c/t ?x)",
             r#"(c:1 :c/t "x")"#,
         ),
-        (":xyz.c/n", "7", "(select (?e :c/n ?x))", "(c:1 :c/n 7)"),
+        (":xyz.c/n", "7", "(?e :c/n ?x)", "(c:1 :c/n 7)"),
         (
             ":xyz.c/r",
             r#"{:x "x"}"#,
-            "(select (?e :c/r {:x ?x}))",
+            "(?e :c/r {:x ?x})",
             r#"(c:1 :c/r {:x "x"})"#,
         ),
-        (":xyz.c/e", ":hi", "(select (?e :c/e ?x))", "(c:1 :c/e :hi)"),
+        (":xyz.c/e", ":hi", "(?e :c/e ?x)", "(c:1 :c/e :hi)"),
         (
             ":xyz.c/two",
             r#""x""#,
-            "(select (?e :c/two ?x))",
+            "(?e :c/two ?x)",
             r#"(c:1 :c/two "x")"#,
         ),
         (
             ":xyz.c/two",
             "9",
-            "(select (?e :c/deux ?x))",
+            "(?e :c/deux ?x)",
             "(c:1 :c/deux 9)",
         ),
         (
             ":xyz.c/any",
             "true",
-            "(select (?e :c/any ?x))",
+            "(?e :c/any ?x)",
             "(c:1 :c/any true)",
         ),
     ] {
@@ -296,7 +296,7 @@ async fn it_writes_what_a_claim_takes() -> Result<()> {
     }
     // A relation no claim names takes any value.
     notebook.submit(&wrote(":xyz.c/none", "7")).await?;
-    let none = "(select (_ claim-one {:the :xyz.c/none :of ?e :is ?x}))";
+    let none = "(_ claim-one {:the :xyz.c/none :of ?e :is ?x})";
     assert_eq!(rows(&mut notebook, none).await?.len(), 1);
     // A variable read as the claim's type is concluded.
     let text = rule(
@@ -307,7 +307,7 @@ async fn it_writes_what_a_claim_takes() -> Result<()> {
     notebook.submit(&text).await?;
     notebook.submit(r#"(assert (c:3 :c/any "y"))"#).await?;
     assert_eq!(
-        rows(&mut notebook, "(select (c:3 :c/t ?x))").await?,
+        rows(&mut notebook, "(c:3 :c/t ?x)").await?,
         [r#"(c:3 :c/t "y")"#]
     );
     Ok(())
@@ -326,7 +326,7 @@ async fn it_retracts_a_value_the_claim_does_not_take() -> Result<()> {
         .from(&other.branch)
         .perform(&main.operator)
         .await?;
-    let raw = "(select (_ claim-one {:the :xyz.c/t :of ?e :is ?x}))";
+    let raw = "(_ claim-one {:the :xyz.c/t :of ?e :is ?x})";
     assert_eq!(rows(&mut main, raw).await?.len(), 1);
     main.submit("(retract (:memory claim-one {:the :xyz.c/t :of c:1 :is 7}))")
         .await?;
@@ -360,9 +360,9 @@ async fn it_runs_a_peers_rule_that_concludes_against_the_claim() -> Result<()> {
         .from(&other.branch)
         .perform(&main.operator)
         .await?;
-    let by_claim = "(select (?e :c/t ?x))";
+    let by_claim = "(?e :c/t ?x)";
     assert_eq!(rows(&mut main, by_claim).await?, [r#"(c:2 :c/t "x")"#]);
-    let raw = "(select (_ claim-one {:the :xyz.c/t :of ?e :is ?x}))";
+    let raw = "(_ claim-one {:the :xyz.c/t :of ?e :is ?x})";
     assert_eq!(rows(&mut main, raw).await?.len(), 2, "the peer's rule runs");
     main.submit(r#"(assert (c:3 :c/t "y"))"#).await?;
     assert_eq!(
@@ -417,10 +417,10 @@ async fn it_asks_the_claims_of_an_entry_and_of_its_collection() -> Result<()> {
             "{neither}: {found:?}"
         );
         for (is, select, row) in [
-            (r#""x""#, "(select (?e :k/a ?x))", r#"(c:1 :k/a "x")"#),
+            (r#""x""#, "(?e :k/a ?x)", r#"(c:1 :k/a "x")"#),
             (
                 "7",
-                r#"(select (?e :c/k {"a" ?x}))"#,
+                r#"(?e :c/k {"a" ?x})"#,
                 r#"(c:1 :c/k {"a" 7})"#,
             ),
         ] {

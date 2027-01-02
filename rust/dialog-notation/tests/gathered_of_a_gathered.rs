@@ -42,7 +42,7 @@ async fn answers(head: &str, premises: &str) -> Result<[Vec<String>; 2]> {
     for forms in [CLAIMED, HELD, &rule] {
         notebook.submit(forms).await.context(rule.clone())?;
     }
-    let select = "(select (?t :out/v ?v))";
+    let select = "(?t :out/v ?v)";
     let query = notebook.select(select)?;
     let live = Live::new(notebook.branch.clone());
     let mut standing = live.standing(query)?;

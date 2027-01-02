@@ -43,8 +43,8 @@ const CLAIMS: &str = r#"
 const MANY: &str = "(concept :k/w :the xyz.k/w :as any) (concept :k/r :the xyz.k/r :as {:a any})
     (concept :k/z :the xyz.k/z :as any)";
 
-const TITLES: &str = "(select (?t :a/title ?x))";
-const INTEGERS: &str = "(select (?t :out/integer* ?v))";
+const TITLES: &str = "(?t :a/title ?x)";
+const INTEGERS: &str = "(?t :out/integer* ?v)";
 
 /// The error `text` is refused with at the check, by a fresh analyzer
 /// that read `CLAIMS` and draws pages.
@@ -423,7 +423,7 @@ async fn it_takes_a_layer_inside_the_fact_and_a_description_of_a_write() -> Resu
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?t :a/title ?x :in :session))")
+            .submit("(?t :a/title ?x :in :session)")
             .await?
             .0
             .len(),
@@ -529,7 +529,7 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
             "{documents:?}"
         );
         assert_eq!(
-            notebook.submit("(select (?t :out/text* ?v))").await?.0,
+            notebook.submit("(?t :out/text* ?v)").await?.0,
             vec![r#"(c:1 :out/text* "t")"#],
             "{documents:?}"
         );
@@ -620,13 +620,13 @@ async fn writes_beside_a_peers_definition<E: Writer>(mut notebook: Notebook<E>) 
     .await?;
 
     assert_eq!(
-        notebook.submit("(select (?t :k/w* ?v))").await?.0,
+        notebook.submit("(?t :k/w* ?v)").await?.0,
         vec![r#"(c:1 :k/w* "t")"#, "(c:1 :k/w* 3)", "(c:1 :k/w* 5)"],
         "the peer's definition answers"
     );
     assert_eq!(notebook.submit(INTEGERS).await?.0, expected);
     assert_eq!(
-        notebook.submit("(select (?t :c/n ?v))").await?.0,
+        notebook.submit("(?t :c/n ?v)").await?.0,
         vec!["(c:1 :c/n 4)"]
     );
     Ok(())
@@ -690,8 +690,8 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
     let concept = "(rule (deduce (?x :k/w ?v)) (?x :c/s ?v))";
     let chain = "(rule (deduce (?x :k/c ?v)) (?x :k/w ?v))";
     let member = "(rule (deduce (?x :k/r {:a ?v})) (?x :k/w ?v))";
-    let record = "(select (?t :k/r ?v))";
-    let written = "(select (?t :out/s* ?v))";
+    let record = "(?t :k/r ?v)";
+    let written = "(?t :out/s* ?v)";
     let of_w = "(concept :k/w :the app.k/w :as #[:done :todo])";
     let of_r = "(concept :k/r :the app.k/r :as {:a any})";
     for (parts, read, expected) in [
@@ -811,9 +811,9 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
             notebook.submit(concepts).await?;
         }
         for read in [
-            "(select (?t :app-k/r {:a ?a}))",
-            "(select (?t :out/derived ?a))",
-            "(select (?t :out/written ?a))",
+            "(?t :app-k/r {:a ?a})",
+            "(?t :out/derived ?a)",
+            "(?t :out/written ?a)",
         ] {
             let rows = notebook.submit(read).await?.0;
             for found in ["(c:4 ", "(c:5 "] {
@@ -867,7 +867,7 @@ async fn it_installs_a_document_again_after_its_concept_gained_a_case() -> Resul
             .await?;
         notebook.submit(concepts).await?;
         assert_eq!(
-            notebook.submit("(select (?t :k/r* {:a ?a}))").await?.0,
+            notebook.submit("(?t :k/r* {:a ?a})").await?.0,
             expected.map(|record| format!("(c:1 :k/r* {record})")),
             "{gained}"
         );
@@ -912,17 +912,17 @@ async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
                         .submit(definition)
                         .await
                         .map_err(|error| error.context(at.clone()))?;
-                    let whole = notebook.submit("(select (?t :k/r* ?r))").await?.0;
+                    let whole = notebook.submit("(?t :k/r* ?r)").await?.0;
                     assert!(whole.len() > before, "{at}: {whole:?}");
                     before = whole.len();
                     assert_eq!(
-                        notebook.submit("(select (?t :k/r* {:a ?a}))").await?.0,
+                        notebook.submit("(?t :k/r* {:a ?a})").await?.0,
                         whole,
                         "{at}"
                     );
                     assert_eq!(
                         notebook
-                            .submit("(select (?t :out/derived* ?a))")
+                            .submit("(?t :out/derived* ?a)")
                             .await?
                             .0
                             .len(),
@@ -1282,7 +1282,7 @@ async fn stores_values_of_the_type_written<E: Writer>(
             .map(|(_, _, of_type)| of_type)
             .ok_or_else(|| anyhow::anyhow!("{raw}"))?;
         let mark = format!(" {raw} ");
-        for row in notebook.submit(&format!("(select (?t {raw} ?v))")).await?.0 {
+        for row in notebook.submit(&format!("(?t {raw} ?v)")).await?.0 {
             let value = row
                 .split_once(&mark)
                 .map(|(_, value)| value.trim_end_matches(')'))
@@ -1357,7 +1357,7 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
         notebook.submit(document).await?;
     }
     assert_eq!(
-        notebook.submit("(select (?t :raw/t ?v))").await?.0,
+        notebook.submit("(?t :raw/t ?v)").await?.0,
         vec![r#"(c:2 :raw/t "kept")"#]
     );
     Ok(())

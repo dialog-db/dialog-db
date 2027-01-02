@@ -60,13 +60,13 @@ impl Kind {
     fn document(self, relations: impl Iterator<Item = usize>) -> String {
         relations.fold(String::new(), |mut text, at| {
                 let _ = match self {
-                    Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
+                    Kind::Plain => writeln!(text, "(?t :k{at}/v* ?x)"),
                     Kind::View => writeln!(
                         text,
                         "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
                            (?line = [:li ... (distinct [:b ?x]) ... (distinct [:i ?x])]))
-                         (select (?t :v{at}/line {{:html ?line}}))"
+                         (?t :v{at}/line {{:html ?line}})"
                     ),
                     Kind::Page => writeln!(
                         text,
@@ -74,7 +74,7 @@ impl Kind {
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
                            (?line = [:li ... (distinct [:b {{:id ?a}} ?x]) ... (distinct [:i {{:id ?b}} ?y])]))
-                         (select (?t :v{at}/line {{:html ?line}}))",
+                         (?t :v{at}/line {{:html ?line}})",
                         other = (at + HELD / 2) % HELD,
                     ),
                     Kind::Folding => writeln!(
@@ -82,7 +82,7 @@ impl Kind {
                         "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?each) (?n = (count ?each))
                            (?line = [:li ?n]))
-                         (select (?t :v{at}/line {{:html ?line}}))"
+                         (?t :v{at}/line {{:html ?line}})"
                     ),
                 };
                 text
@@ -381,7 +381,7 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
         "{}{concept}(rule (deduce (z:1 :z/many (count ?x))) {premises})",
         claims()
     );
-    let select = |head: &str| format!("(select {head} {premises})");
+    let select = |head: &str| format!("(query (deduce (my:row :my/row* {head})) {premises})");
     for (more, texts) in [
         (
             1,
@@ -395,7 +395,7 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
         (
             0,
             [
-                format!("{concept} (select (z:1 :z/many ?n))"),
+                format!("{concept} (z:1 :z/many ?n)"),
                 select("{:most (max ?x)}"),
                 select("{:many (count ?x) :all (distinct ?y)}"),
                 select("[... {?y [?t ?x]}]"),
@@ -441,9 +441,9 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
             stored
         });
         let texts = [
-            "(select (?t :k7/v* ?x))",
-            "(select (?def :syntax ?form))",
-            "(select (?def :syntax `(rule (_ :k7/v _) ... _)))",
+            "(?t :k7/v* ?x)",
+            "(?def :syntax ?form)",
+            "(?def :syntax `(rule (_ :k7/v _) ... _))",
         ];
         let runs = texts.map(|text| (text, 0..0));
         let costs = costs_over(&runs, 1, &joined(&stored)).await?;
@@ -480,7 +480,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
         format!(
             "(concept :page/line :the app.page/line :as {{:html any}})
              (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
-             (select (?t :page/line {{:html ?line}}))"
+             (?t :page/line {{:html ?line}})"
         )
     };
     for layers in [1, 3] {
@@ -590,7 +590,7 @@ async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Resul
         "{HEAD} (rule (deduce (?p :d/v ?x)) (?p :a/v ?x)) \
          (rule (deduce (?p :s/v ?x)) (?p :d/v ?x) (?p :b/v ?f) (?x <= ?f))"
     );
-    let text = format!("{HEAD} (select (?p :s/v ?v))");
+    let text = format!("{HEAD} (?p :s/v ?v)");
     for layers in [1, 3] {
         let mut costs = Vec::new();
         for cards in [200, 2_000] {
@@ -639,10 +639,10 @@ async fn it_reads_what_is_derived_twice_of_one_relation_in_few_trips() -> Result
         ),
     };
     let texts = [
-        "(select (?p :b/v ?x))",
-        "(select (?p :r/one* ?z))",
-        "(select [?p ?z] (?p :r/one* ?z) (?p :a/v ?y))",
-        "(select [?p ?z] (?p :r/zero* ?z) (?p :a/v ?y))",
+        "(?p :b/v ?x)",
+        "(?p :r/one* ?z)",
+        "(query (deduce (my:row :my/row* [?p ?z])) (?p :r/one* ?z) (?p :a/v ?y))",
+        "(query (deduce (my:row :my/row* [?p ?z])) (?p :r/zero* ?z) (?p :a/v ?y))",
     ]
     .map(|select| format!("{HEAD} {select}"));
     let runs = texts.each_ref().map(|text| (text.as_str(), 0..0));
@@ -680,7 +680,7 @@ async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> 
             )
         });
     let texts: Vec<String> = (0..BESIDE.len())
-        .map(|at| format!("{HEAD} {} (select (?p :s{at}/v ?v))", claim(at)))
+        .map(|at| format!("{HEAD} {} (?p :s{at}/v ?v)", claim(at)))
         .collect();
     let runs: Vec<(&str, Range<u64>)> = texts.iter().map(|text| (text.as_str(), 0..0)).collect();
     let mut dearer = Vec::new();

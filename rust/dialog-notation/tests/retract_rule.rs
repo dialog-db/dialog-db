@@ -89,7 +89,7 @@ async fn rule_of<E: Writer>(
         analyzer,
         branch,
         operator,
-        &format!("{} (select (?r :rule/{index}* ?v))", index_claim(index)),
+        &format!("{} (?r :rule/{index}* ?v)", index_claim(index)),
     )
     .await?;
     let mut rules: Vec<String> = rows
@@ -126,7 +126,7 @@ async fn stored<E: Writer>(
             branch,
             operator,
             &format!(
-                "{} (select ({rule} :rule/{attribute}* ?v))",
+                "{} ({rule} :rule/{attribute}* ?v)",
                 index_claim(attribute)
             ),
         )
@@ -143,7 +143,7 @@ async fn loud<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<Vec<String>> {
-    Ok(submit(analyzer, branch, operator, "(select (?t :todo/loud ?x))").await?)
+    Ok(submit(analyzer, branch, operator, "(?t :todo/loud ?x)").await?)
 }
 
 async fn seen<E: Writer>(
@@ -151,7 +151,7 @@ async fn seen<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<Vec<String>> {
-    Ok(submit(analyzer, branch, operator, "(select (?t :todo/seen ?x))").await?)
+    Ok(submit(analyzer, branch, operator, "(?t :todo/seen ?x)").await?)
 }
 
 /// Nothing finds `rule`, and its body stays.
@@ -331,7 +331,7 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
     let asked = "(concept :todo/loud-title :the xyz.todo.loud/title :as text)\n\
          (concept :todo/shout :the xyz.todo/shout :as {:html any})\n\
          (view/html (?t :todo/shout ?h) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
-         (select (?t :todo/shout {:html ?h}))";
+         (?t :todo/shout {:html ?h})";
     let checked = check(
         &Analyzer::new()?.with_policies(dialog_html::policies()),
         asked,
@@ -382,7 +382,7 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
         r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
-    let checked = check(&analyzer, "(select (?t :todo/loud ?x))");
+    let checked = check(&analyzer, "(?t :todo/loud ?x)");
     let query = checked
         .steps()
         .iter()
@@ -728,7 +728,7 @@ async fn refuses_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E) -> R
             &mut analyzer,
             branch,
             operator,
-            "(select (?t :todo/title ?x))"
+            "(?t :todo/title ?x)"
         )
         .await?,
         vec![r#"(todo:1 :todo/title "milk")"#],
@@ -829,7 +829,7 @@ async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
     const BASE: &str = "(concept :c/k :the xyz.c/k :as natural) (assert (c:1 :c/k 1))
                         (concept :k/a :the demo.k/a :as {:x natural})";
     const CONCEPT: &str = "(rule (deduce (?t :k/a {:x ?x})) (?t :c/k ?x))";
-    let select = "(select (?t :k/a ?v))";
+    let select = "(?t :k/a ?v)";
     let claim = "(concept :k/a :the xyz.k/a :as {:x natural})";
     let mut analyzer = Analyzer::new()?;
     landed(&mut analyzer, BASE);
@@ -937,7 +937,7 @@ async fn it_refuses_a_claim_a_views_value_fits_too() -> Result<()> {
                 "{claim}: {error:?}"
             ),
         }
-        let select = "(select (x:1 :k/w {:html ?v}))";
+        let select = "(x:1 :k/w {:html ?v})";
         assert_eq!(notebook.submit(select).await?.0.len(), 1, "{claim}");
     }
     Ok(())
@@ -960,7 +960,7 @@ async fn it_refuses_a_view_and_a_claim_that_share_a_member_in_either_order() -> 
             assert!(notebook.submit(texts[1]).await.is_err(), "{texts:?}");
             if texts[0] == VIEW {
                 for read in ["?v", "{:html ?v}"] {
-                    let select = format!("(select (x:1 :k/w {read}))");
+                    let select = format!("(x:1 :k/w {read})");
                     assert_eq!(
                         notebook.submit(&select).await?.0,
                         [r#"(x:1 :k/w {:html [:p "a"]})"#],
@@ -980,7 +980,7 @@ async fn it_refuses_a_view_and_a_claim_that_share_a_member_in_either_order() -> 
 async fn it_keeps_a_rule_its_text_defines_and_retracts() -> Result<()> {
     const READER: &str = "(rule (deduce (?x :o/v* ?v)) (?x :k/w {:html ?v}))";
     const ROWS: [&str; 2] = ["(x:1 :o/v* [:p \"a\"])", "(x:2 :o/v* [:p \"b\"])"];
-    const READ: &str = "(select (?x :k/w {:html ?v}))";
+    const READ: &str = "(?x :k/w {:html ?v})";
     let retract = retraction(VIEW)?;
     let r = retract.as_str();
     for held in [false, true] {
@@ -1008,7 +1008,7 @@ async fn it_keeps_a_rule_its_text_defines_and_retracts() -> Result<()> {
                 &asking,
                 &format!(
                     "(concept :rule/derives :the dialog.rule/derives :as any) \
-                     (select ({rule} :rule/derives ?s))"
+                     ({rule} :rule/derives ?s)"
                 ),
             );
             let applied =
@@ -1035,7 +1035,7 @@ async fn it_keeps_a_rule_its_text_defines_and_retracts() -> Result<()> {
                 }
                 let mut notebook = open().await?;
                 notebook.submit(&text).await?;
-                let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+                let mut rows = notebook.submit("(?x :o/v* ?v)").await?.0;
                 rows.sort();
                 assert_eq!(rows, ROWS, "{text}, held before: {held}");
             }
@@ -1053,7 +1053,7 @@ async fn it_keeps_every_rule_of_a_form_its_text_writes() -> Result<()> {
                                  :assert #{(?form :syntax-expansion* `(rule (deduce (?t ?a {:m ?y})) (?t :c/k ?y)))
                                            (?form :syntax-expansion* `(rule (deduce (?t ?b {:m ?y})) (?t :c/k ?y)))}})";
     const FORM: &str = "(app/both :k/w :k/z)";
-    const READS: [&str; 2] = ["(select (?x :k/w {:m ?v}))", "(select (?x :k/z {:m ?v}))"];
+    const READS: [&str; 2] = ["(?x :k/w {:m ?v})", "(?x :k/z {:m ?v})"];
     const DECLARED: &str =
         "(concept :k/w :the demo.k/w :as {:m any}) (concept :k/z :the demo.k/z :as {:m any})";
     let analyzer = having(&[KEPT, DECLARED])?;
@@ -1122,7 +1122,7 @@ async fn it_keeps_a_fact_its_text_asserts_and_retracts() -> Result<()> {
                     .any(|said| said.message.contains("the same text asserts it")),
                 "{text}: {said:?}"
             );
-            let found = notebook.submit("(select (x:9 :c/k ?v))").await?.0;
+            let found = notebook.submit("(x:9 :c/k ?v)").await?.0;
             assert_eq!(found.len(), 1, "{text}, held before: {held}");
         }
     }
@@ -1143,7 +1143,7 @@ fn it_retracts_no_claim() -> Result<()> {
             matches!(&refusals[..], [Some(Error::Unknown(..))]),
             "{text}: {refusals:?}"
         );
-        let read = landed(&mut analyzer, "(select (?x :k/c ?v))");
+        let read = landed(&mut analyzer, "(?x :k/c ?v)");
         assert!(read.refusals().next().is_some());
     }
     Ok(())
@@ -1202,7 +1202,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
             .map(|rule| format!("(uninstall {rule})"))
             .collect();
         submit(&mut analyzer, &branch, &operator, &retract).await?;
-        let select = check(&analyzer, "(select (?t :k/w* ?x))");
+        let select = check(&analyzer, "(?t :k/w* ?x)");
         if select.refusals().next().is_none() {
             let applied = apply(&mut analyzer, &branch, &select, &operator).await?;
             for form in applied.answers.forms {
@@ -1224,7 +1224,7 @@ fn it_refuses_a_use_of_a_view_its_own_text_retracts() -> Result<()> {
         "(rule (deduce (?x :o/v* true)) (?x :c/n _) (unless (?x :k/w _)))",
         "(rule (deduce (?x :o/v* ?v)) (?x :k/w {:html ?v}))",
         "(view/html (?x :k/b [:p ?v]) (?x :k/w {:html ?v}))",
-        "(select (?x :k/w ?v))",
+        "(?x :k/w ?v)",
         r#"(assert (x:9 :k/w {:html "c"}))"#,
     ] {
         for text in [format!("{retract} {used}"), format!("{used} {retract}")] {
@@ -1238,14 +1238,14 @@ fn it_refuses_a_use_of_a_view_its_own_text_retracts() -> Result<()> {
                 );
             }
             // Refused whole, it retracted nothing.
-            let read = landed(&mut analyzer, "(select (?x :k/w {:html ?v}))");
+            let read = landed(&mut analyzer, "(?x :k/w {:html ?v})");
             assert!(read.refusals().next().is_none(), "{text}: {read:?}");
         }
     }
     for anew in [VIEW.to_string()] {
         for text in [
-            format!("{retract} {anew} (select (?x :k/w {{:html ?v}}))"),
-            format!("{retract} (select (?x :k/w {{:html ?v}})) {anew}"),
+            format!("{retract} {anew} (?x :k/w {{:html ?v}})"),
+            format!("{retract} (?x :k/w {{:html ?v}}) {anew}"),
         ] {
             let mut analyzer = having(&[KEPT, VIEW])?;
             let checked = landed(&mut analyzer, &text);

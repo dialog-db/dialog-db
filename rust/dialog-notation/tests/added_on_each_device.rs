@@ -37,7 +37,7 @@ const ON_A_NAME: &str = "(induce {:on :d.grocery/name
 const COUNTS: &str =
     "(rule (deduce (shop:corner :shop/size (count ?item))) (?item :grocery/name _))";
 
-const READ: &str = "(select (shop:corner :shop/size ?n))";
+const READ: &str = "(shop:corner :shop/size ?n)";
 
 /// The warnings among `said` that a device adds for itself.
 fn told(said: &[dialog_notation::Diagnostic]) -> Vec<String> {

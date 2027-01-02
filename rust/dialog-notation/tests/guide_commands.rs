@@ -111,7 +111,7 @@ async fn list() -> Result<Notebook> {
 }
 
 async fn bread(notebook: &mut Notebook) -> Result<Vec<String>> {
-    run(notebook, "(select (item:3 :grocery/item ?line))").await
+    run(notebook, "(item:3 :grocery/item ?line)").await
 }
 
 const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Bread" :shop "Bakery"})"#;
@@ -126,7 +126,7 @@ async fn it_changes_nothing_by_a_command_no_effect_receives() -> Result<()> {
     let said: Vec<&str> = said.iter().map(|said| said.message.as_str()).collect();
     assert_eq!(said, ["no rule reads this command"]);
     assert_eq!(
-        run(&mut notebook, "(select (?tap :grocery/toggle ?what))").await?,
+        run(&mut notebook, "(?tap :grocery/toggle ?what)").await?,
         Vec::<String>::new()
     );
     assert_eq!(bread(&mut notebook).await?, [BREAD]);
@@ -140,7 +140,7 @@ async fn it_changes_nothing_by_a_command_no_effect_receives() -> Result<()> {
 async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, FLIP).await?;
-    let left = "(select (?shop :shop/name ?name :shop/left ?left))";
+    let left = "(?shop :shop/name ?name :shop/left ?left)";
     assert_eq!(
         run(&mut notebook, left).await?,
         [
@@ -152,11 +152,11 @@ async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
     run(&mut notebook, TAP).await?;
     assert_eq!(bread(&mut notebook).await?, [BOUGHT]);
     assert_eq!(
-        run(&mut notebook, "(select (item:3 :grocery/done ?done))").await?,
+        run(&mut notebook, "(item:3 :grocery/done ?done)").await?,
         ["(item:3 :grocery/done true)"]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:3 :grocery/left ?left))").await?,
+        run(&mut notebook, "(item:3 :grocery/left ?left)").await?,
         Vec::<String>::new()
     );
     assert_eq!(
@@ -167,19 +167,19 @@ async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
         ]
     );
     assert_eq!(
-        run(&mut notebook, "(select (?tap :grocery/toggle ?what))").await?,
+        run(&mut notebook, "(?tap :grocery/toggle ?what)").await?,
         Vec::<String>::new()
     );
 
     run(&mut notebook, &format!("{TAP}\n{TAP}")).await?;
     assert_eq!(bread(&mut notebook).await?, [BREAD]);
 
-    let lines = "(select (?item :grocery/item ?line))";
+    let lines = "(?item :grocery/item ?line)";
     let before = run(&mut notebook, lines).await?;
     run(&mut notebook, "(:grocery/toggle! {:item item:99})").await?;
     assert_eq!(run(&mut notebook, lines).await?, before);
     assert_eq!(
-        run(&mut notebook, "(select (item:99 :grocery/done ?done))").await?,
+        run(&mut notebook, "(item:99 :grocery/done ?done)").await?,
         Vec::<String>::new()
     );
 
@@ -207,7 +207,7 @@ async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
     run(&mut notebook, FLIP).await?;
     run(&mut notebook, turned).await?;
     let effects = "(concept :rule/on :the dialog.rule/trigger :as any)
-        (select (?effect :rule/on* ?relation))";
+        (?effect :rule/on* ?relation)";
     let stored = run(&mut notebook, effects).await?;
     assert_eq!(stored.len(), 1, "{stored:?}");
     run(&mut notebook, TAP).await?;
@@ -235,7 +235,7 @@ async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<(
     );
 
     let mut notebook = list().await?;
-    let done = "(select (?item :grocery/done ?done))";
+    let done = "(?item :grocery/done ?done)";
     let before = run(&mut notebook, done).await?;
     let both = format!("{endless}\n(assert (item:3 :grocery/tag \"rye\"))");
     let failed = notebook.submit(&both).await.err().context("accepted")?;
@@ -250,14 +250,14 @@ async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<(
     );
     assert_eq!(run(&mut notebook, done).await?, before);
     assert_eq!(
-        run(&mut notebook, "(select (item:3 :grocery/tag ?tag))").await?,
+        run(&mut notebook, "(item:3 :grocery/tag ?tag)").await?,
         Vec::<String>::new()
     );
 
     // Where the items come later they are stored, and the effect is left out.
     run(&mut empty, "(assert (item:3 :grocery/done false))").await?;
     assert_eq!(
-        run(&mut empty, "(select (item:3 :grocery/done ?done))").await?,
+        run(&mut empty, "(item:3 :grocery/done ?done)").await?,
         ["(item:3 :grocery/done false)"]
     );
     Ok(())
@@ -281,7 +281,7 @@ async fn it_waits_for_all_it_reads() -> Result<()> {
         ("item:7", ["done true", "shop shop:market"]),
         ("item:8", ["shop shop:market", "done true"]),
     ] {
-        let last = format!("(select ({item} :grocery/last-shop ?shop))");
+        let last = format!("({item} :grocery/last-shop ?shop)");
         let mut kept = Vec::new();
         for write in writes {
             run(
@@ -305,7 +305,7 @@ async fn it_adds_one_item_for_each_thing_asked_for() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, ADD).await?;
     let add = r#"(:grocery/add! {:name "Butter" :shop shop:market})"#;
-    let butter = r#"(select (?item :grocery/item {:name "Butter"}))"#;
+    let butter = r#"(?item :grocery/item {:name "Butter"})"#;
     let line = format!(r#"({BUTTER} :grocery/item {{:done false :name "Butter" :shop "Market"}})"#);
     run(&mut notebook, add).await?;
     assert_eq!(run(&mut notebook, butter).await?, [line.as_str()]);
@@ -343,11 +343,11 @@ async fn it_renames_only_what_has_a_name() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        run(&mut notebook, "(select (item:3 :grocery/name ?name))").await?,
+        run(&mut notebook, "(item:3 :grocery/name ?name)").await?,
         [r#"(item:3 :grocery/name "Rye bread")"#]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:77 :grocery/name ?name))").await?,
+        run(&mut notebook, "(item:77 :grocery/name ?name)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -380,7 +380,7 @@ async fn it_clears_what_is_in_the_basket_from_one_shop_and_nothing_else() -> Res
     let butter =
         format!(r#"({BUTTER} :grocery/item {{:done false :name "Butter" :shop "Market"}})"#);
     assert_eq!(
-        run(&mut notebook, "(select (?item :grocery/item ?line))").await?,
+        run(&mut notebook, "(?item :grocery/item ?line)").await?,
         [
             butter.as_str(),
             r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#,
@@ -394,7 +394,7 @@ async fn it_clears_what_is_in_the_basket_from_one_shop_and_nothing_else() -> Res
             ":grocery/done",
             ":grocery/tag*",
         ] {
-            let asked = format!("(select ({gone} {relation} ?value))");
+            let asked = format!("({gone} {relation} ?value)");
             assert_eq!(
                 run(&mut notebook, &asked).await?,
                 Vec::<String>::new(),
@@ -403,7 +403,7 @@ async fn it_clears_what_is_in_the_basket_from_one_shop_and_nothing_else() -> Res
         }
     }
     assert_eq!(
-        run(&mut notebook, "(select (?shop :shop/name ?name))").await?,
+        run(&mut notebook, "(?shop :shop/name ?name)").await?,
         [
             r#"(shop:bakery :shop/name "Bakery")"#,
             r#"(shop:market :shop/name "Market")"#,
@@ -445,7 +445,7 @@ async fn aisles(guard: &str) -> Result<Vec<Vec<String>>> {
         "(retract (product:milk :product/aisle _))",
     ] {
         run(&mut notebook, step).await?;
-        seen.push(run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?);
+        seen.push(run(&mut notebook, "(item:5 :grocery/aisle ?aisle)").await?);
     }
     Ok(seen)
 }
@@ -480,7 +480,7 @@ async fn it_refuses_a_rule_that_would_write_for_good() -> Result<()> {
         "{said}"
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?,
+        run(&mut notebook, "(item:5 :grocery/aisle ?aisle)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -524,11 +524,11 @@ async fn it_moves_a_message_by_retracting_what_it_read() -> Result<()> {
     .await?;
     run(&mut notebook, r#"(assert (box:1 :inbox/message* "hello"))"#).await?;
     assert_eq!(
-        run(&mut notebook, "(select (box:1 :queue/message* ?message))").await?,
+        run(&mut notebook, "(box:1 :queue/message* ?message)").await?,
         [r#"(box:1 :queue/message* "hello")"#]
     );
     assert_eq!(
-        run(&mut notebook, "(select (box:1 :inbox/message* ?message))").await?,
+        run(&mut notebook, "(box:1 :inbox/message* ?message)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -555,7 +555,7 @@ async fn it_deduces_the_aisle_from_two_sources() -> Result<()> {
 "#,
     )
     .await?;
-    let found = "(select (item:5 :grocery/found ?aisle))";
+    let found = "(item:5 :grocery/found ?aisle)";
     let aisle = |aisle: u8| vec![format!("(item:5 :grocery/found {aisle})")];
     run(&mut notebook, MILK).await?;
     assert_eq!(run(&mut notebook, found).await?, aisle(4));
@@ -587,17 +587,17 @@ async fn it_sets_aside_what_a_stored_rule_would_never_end() -> Result<()> {
     .await?;
     run(&mut notebook, MILK).await?;
     assert_eq!(
-        run(&mut notebook, "(select (item:5 :grocery/name ?name))").await?,
+        run(&mut notebook, "(item:5 :grocery/name ?name)").await?,
         [r#"(item:5 :grocery/name "Milk")"#]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?,
+        run(&mut notebook, "(item:5 :grocery/aisle ?aisle)").await?,
         Vec::<String>::new()
     );
     let why = run(
         &mut notebook,
         "(concept :rule/set-aside :the dialog.rule/set-aside :as text)\n\
-         (select (?rule :rule/set-aside* ?why :in :session))",
+         (?rule :rule/set-aside* ?why :in :session)",
     )
     .await?;
     assert!(
@@ -639,11 +639,11 @@ async fn it_deduces_from_a_command_for_one_turn() -> Result<()> {
     run(&mut notebook, TAP).await?;
     run(&mut notebook, "(:grocery/toggle! {:item item:99})").await?;
     assert_eq!(
-        run(&mut notebook, "(select (?item :grocery/seen ?seen))").await?,
+        run(&mut notebook, "(?item :grocery/seen ?seen)").await?,
         ["(item:3 :grocery/seen true)"]
     );
     assert_eq!(
-        run(&mut notebook, "(select (?item :grocery/tapped ?tapped))").await?,
+        run(&mut notebook, "(?item :grocery/tapped ?tapped)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -675,7 +675,7 @@ async fn it_retracts_a_record_known_in_part() -> Result<()> {
     assert_eq!(
         run(
             &mut notebook,
-            "(select (?item :grocery/offer {:price ?price}))"
+            "(?item :grocery/offer {:price ?price})"
         )
         .await?,
         [r#"(item:3 :grocery/offer {:price "3" :shop shop:bakery})"#]

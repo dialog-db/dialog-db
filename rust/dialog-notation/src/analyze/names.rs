@@ -189,7 +189,7 @@ mod tests {
         (rule (deduce (?x :c/one ?v)) (?x :c/base ?v))
         (rule (deduce (?x :c/two* ?v)) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
-        (select (?x :other/one ?v))";
+        (?x :other/one ?v)";
 
     fn names() -> Names {
         Names::of(

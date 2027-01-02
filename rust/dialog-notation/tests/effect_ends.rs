@@ -94,7 +94,7 @@ async fn rows<E: Writer>(replica: &mut Notebook<E>, select: &str) -> Result<Vec<
 
 /// Why each effect set aside here was.
 async fn aside<E: Writer>(replica: &mut Notebook<E>) -> Result<Vec<String>> {
-    rows(replica, "(select (?r :rule/aside* ?why :in :session))").await
+    rows(replica, "(?r :rule/aside* ?why :in :session)").await
 }
 
 /// Two replicas that both hold `rules`, and have read one another.
@@ -144,17 +144,17 @@ where
     let mut desk = replica(&operator, &repository, &format!("{ALWAYS}\n{beside}")).await?;
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
     assert_eq!(
-        rows(&mut desk, "(select (i:milk :g/title ?t))")
+        rows(&mut desk, "(i:milk :g/title ?t)")
             .await?
             .len(),
         1
     );
     assert_eq!(
-        rows(&mut desk, "(select (i:milk :g/note ?t))").await?.len(),
+        rows(&mut desk, "(i:milk :g/note ?t)").await?.len(),
         1
     );
     assert!(
-        rows(&mut desk, "(select (i:milk :g/aisle ?a))")
+        rows(&mut desk, "(i:milk :g/aisle ?a)")
             .await?
             .is_empty()
     );
@@ -181,13 +181,13 @@ where
 {
     let rules = r#"(rule (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))
         (rule (deduce (?m :g/inbox ?text)) (?m :g/note ?text))"#;
-    let queued = "(select (?m :g/queue ?text))";
+    let queued = "(?m :g/queue ?text)";
     let mut desk = replica(&operator, &repository, rules).await?;
     desk.submit(r#"(assert (m:b :g/note "b")) (assert (m:a :g/inbox "a"))"#)
         .await?;
     assert_eq!(rows(&mut desk, queued).await?, [r#"(m:a :g/queue "a")"#]);
     assert_eq!(
-        rows(&mut desk, "(select (?m :g/inbox ?text))").await?,
+        rows(&mut desk, "(?m :g/inbox ?text)").await?,
         [r#"(m:b :g/inbox "b")"#]
     );
     let why = aside(&mut desk).await?;
@@ -226,9 +226,9 @@ where
             .map(|at| format!("(assert (i:{at} :g/next i:{}))", at + 1))
             .collect();
         desk.submit(&chain.join(" ")).await?;
-        let linked = rows(&mut desk, "(select (?i :g/next ?after))").await?;
+        let linked = rows(&mut desk, "(?i :g/next ?after)").await?;
         assert_eq!(linked.len(), length, "the commit lands");
-        let ready = rows(&mut desk, "(select (?i :g/ready ?ready))").await?;
+        let ready = rows(&mut desk, "(?i :g/ready ?ready)").await?;
         assert!(ready.is_empty(), "{length}: {ready:?}");
         let why = aside(&mut desk).await?;
         assert_eq!(why.len(), 1, "{length}: {why:?}");
@@ -250,7 +250,7 @@ where
           (assert (?i :g/card ?card)))"#;
     let mut desk = replica(&operator, &repository, rules).await?;
     desk.submit(r#"(assert (i:1 :g/title "milk"))"#).await?;
-    let cards = rows(&mut desk, "(select (?i :g/card ?card))").await?;
+    let cards = rows(&mut desk, "(?i :g/card ?card)").await?;
     assert_eq!(cards, [r#"(i:1 :g/card {:name "B"})"#]);
     assert!(aside(&mut desk).await?.is_empty());
     Ok(())
@@ -281,7 +281,7 @@ where
     ))
     .await?;
     assert_eq!(
-        rows(&mut desk, "(select (x:1 :g/note ?text))").await?.len(),
+        rows(&mut desk, "(x:1 :g/note ?text)").await?.len(),
         1
     );
     assert!(aside(&mut desk).await?.is_empty());
@@ -309,9 +309,9 @@ where
         for text in ["a", "b"] {
             desk.submit(&format!("(assert (m:{text} :g/inbox \"{text}\"))"))
                 .await?;
-            let queued = rows(&mut desk, &format!("(select (m:{text} :g/queue ?t))")).await?;
+            let queued = rows(&mut desk, &format!("(m:{text} :g/queue ?t)")).await?;
             assert_eq!(queued.len(), 1, "{rules}");
-            let inbox = rows(&mut desk, &format!("(select (m:{text} :g/inbox ?t))")).await?;
+            let inbox = rows(&mut desk, &format!("(m:{text} :g/inbox ?t)")).await?;
             assert_eq!(inbox.len(), left, "{rules}");
         }
         assert!(aside(&mut desk).await?.is_empty(), "{rules}");
@@ -320,7 +320,7 @@ where
         desk.submit(r#"(assert (m:a :g/inbox "a"))"#).await?;
         desk.submit(rules).await?;
         assert_eq!(
-            rows(&mut desk, "(select (m:a :g/queue ?t))").await?.len(),
+            rows(&mut desk, "(m:a :g/queue ?t)").await?.len(),
             1
         );
     }
@@ -348,7 +348,7 @@ where
     for count in 1..=2 {
         desk.submit(r#"(:g/add! {:item i:milk :title "Milk"})"#)
             .await?;
-        let counted = rows(&mut desk, "(select (i:milk :g/count ?n))").await?;
+        let counted = rows(&mut desk, "(i:milk :g/count ?n)").await?;
         assert_eq!(counted, [format!("(i:milk :g/count {count})")]);
     }
     assert!(aside(&mut desk).await?.is_empty());
@@ -365,7 +365,7 @@ async fn fires_when_its_guard_is_lifted<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    const AISLE: &str = "(select (i:milk :g/aisle ?a))";
+    const AISLE: &str = "(i:milk :g/aisle ?a)";
     let unsorted = ["(i:milk :g/aisle \"unsorted\")"];
     let mut desk = replica(&operator, &repository, FILES).await?;
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
@@ -398,12 +398,12 @@ where
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
     desk.submit(r#"(assert (i:milk :g/note "old"))"#).await?;
     assert_eq!(
-        rows(&mut desk, "(select (i:milk :g/ready ?t))").await?,
+        rows(&mut desk, "(i:milk :g/ready ?t)").await?,
         ["(i:milk :g/ready \"old\")"]
     );
     desk.submit(r#"(retract (i:milk :g/note "old"))"#).await?;
     assert_eq!(
-        rows(&mut desk, "(select (i:milk :g/ready ?t))").await?,
+        rows(&mut desk, "(i:milk :g/ready ?t)").await?,
         ["(i:milk :g/ready \"new\")"]
     );
 
@@ -412,13 +412,13 @@ where
     desk.submit(r#"(assert (m:1 :g/inbox "Milk")) (assert (i:milk :g/title "Milk"))"#)
         .await?;
     assert!(
-        rows(&mut desk, "(select (i:milk :g/bought ?b))")
+        rows(&mut desk, "(i:milk :g/bought ?b)")
             .await?
             .is_empty()
     );
     desk.submit(r#"(retract (m:1 :g/inbox "Milk"))"#).await?;
     assert_eq!(
-        rows(&mut desk, "(select (i:milk :g/bought ?b))")
+        rows(&mut desk, "(i:milk :g/bought ?b)")
             .await?
             .len(),
         1
@@ -439,7 +439,7 @@ async fn sets_aside_one_that_lifts_the_others_guard<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    const AISLE: &str = "(select (i:milk :g/aisle ?a))";
+    const AISLE: &str = "(i:milk :g/aisle ?a)";
     let puts = |aisle: &str| {
         format!(
             "(rule (?i :g/title _) (unless (?i :g/aisle \"{aisle}\")) \
@@ -505,7 +505,7 @@ where
     ];
     for (write, note) in steps {
         desk.submit(write).await?;
-        let read = rows(&mut desk, "(select (i:milk :g/note ?a))").await?;
+        let read = rows(&mut desk, "(i:milk :g/note ?a)").await?;
         assert_eq!(read, [format!("(i:milk :g/note \"{note}\")")], "{write}");
     }
     assert!(aside(&mut desk).await?.is_empty());
@@ -527,14 +527,14 @@ where
     let mut desk = replica(&operator, &repository, &format!("{rule} {ends}")).await?;
     desk.submit(facts).await?;
     assert_eq!(
-        rows(&mut desk, "(select (i:milk :g/note ?t))").await?.len(),
+        rows(&mut desk, "(i:milk :g/note ?t)").await?.len(),
         1
     );
     assert!(aside(&mut desk).await?.is_empty());
     let mut desk = replica(&operator, &repository, &format!("{rule} {holds}")).await?;
     desk.submit(facts).await?;
     assert!(
-        rows(&mut desk, "(select (i:milk :g/note ?t))")
+        rows(&mut desk, "(i:milk :g/note ?t)")
             .await?
             .is_empty()
     );
@@ -553,7 +553,7 @@ async fn ends_over_a_sync<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    const AISLE: &str = "(select (i:milk :g/aisle* ?a))";
+    const AISLE: &str = "(i:milk :g/aisle* ?a)";
     let both = r#"(rule (?i :g/title _) (?i :g/shelf _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let [mut theirs, mut ours] = two(&operator, &repository, both).await?;
     theirs
@@ -578,7 +578,7 @@ where
         .await?;
     pull(&mut ours, &theirs).await?;
     assert_eq!(
-        rows(&mut ours, "(select (i:milk :g/title ?t))")
+        rows(&mut ours, "(i:milk :g/title ?t)")
             .await?
             .len(),
         1
@@ -604,7 +604,7 @@ where
         "(rule (?i :g/title ?t) (unless (?i :g/note _)) (unless (?i :g/asked ?t :in :session))
         (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
     let [mut theirs, mut ours] = two(&operator, &repository, &format!("{hears} {asks}")).await?;
-    let count = "(select (i:milk :g/count ?n))";
+    let count = "(i:milk :g/count ?n)";
     theirs
         .submit(r#"(assert (i:milk :g/count 0)) (assert (i:milk :g/title "Milk"))"#)
         .await?;
@@ -647,7 +647,7 @@ where
     desk.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
     desk.submit(r#"(assert (i:milk :g/aisle "3"))"#).await?;
     desk.submit(r#"(retract (i:milk :g/aisle "3"))"#).await?;
-    let aisle = "(select (i:milk :g/aisle ?a))";
+    let aisle = "(i:milk :g/aisle ?a)";
     assert!(rows(&mut desk, aisle).await?.is_empty());
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
     assert_eq!(rows(&mut desk, aisle).await?.len(), 1);
@@ -666,7 +666,7 @@ where
 {
     let owns = "(rule (?i :g/title _) (x:here :g/me ?me :in :session) (unless (?i :g/owner _))
         (assert (?i :g/owner ?me)))";
-    let owner = "(select (i:milk :g/owner* ?me))";
+    let owner = "(i:milk :g/owner* ?me)";
     for apart in [true, false] {
         let mut both = two(&operator, &repository, owns).await?;
         for (desk, me) in both.iter_mut().zip(["one", "two"]) {
@@ -715,7 +715,7 @@ where
         (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
     let name = dialog_peer::helpers::unique_name("branch");
     let open = || repository.branch(name.clone()).open().perform(&operator);
-    let count = "(select (i:milk :g/count ?n))";
+    let count = "(i:milk :g/count ?n)";
     let mut desk = Notebook::on(operator.clone(), open().await?)?;
     desk.submit(&format!("{CLAIMS}\n{rules}")).await?;
     let title = r#"(assert (i:milk :g/title "Milk"))"#;
@@ -754,7 +754,7 @@ where
         let link = |at: usize| format!("(assert (p:{at} :p/link* p:{}))", at + 1);
         (0..links).map(link).collect::<String>()
     };
-    let reach = "(select (?a :p/reach* ?b))";
+    let reach = "(?a :p/reach* ?b)";
 
     let mut desk = replica(&operator, &repository, claims).await?;
     desk.submit(&format!("{direct} {along}")).await?;

@@ -108,7 +108,7 @@ async fn quarantined(notebook: &mut Notebook) -> Result<Vec<String>> {
     answers(
         notebook,
         "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-         (select (?r :rule/quarantined ?c))",
+         (?r :rule/quarantined ?c)",
     )
     .await
 }
@@ -148,22 +148,22 @@ async fn rules_on_different_text_keys_close_no_cycle() -> Result<()> {
             let mut notebook = installed(LIST, &rules).await?;
             if done_first {
                 assert_eq!(
-                    answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                    answers(&mut notebook, "(?t :todo/done ?v)").await?,
                     done
                 );
             }
             assert_eq!(
-                answers(&mut notebook, r#"(select (?l :list/item* {"c" ?t}))"#).await?,
+                answers(&mut notebook, r#"(?l :list/item* {"c" ?t})"#).await?,
                 c,
                 "{order:?}"
             );
             assert_eq!(
-                answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                answers(&mut notebook, "(?t :todo/done ?v)").await?,
                 done,
                 "{order:?}"
             );
             assert_eq!(
-                answers(&mut notebook, "(select (?l :list/item* {?k ?t}))").await?,
+                answers(&mut notebook, "(?l :list/item* {?k ?t})").await?,
                 [
                     r#"(list:todos :list/item* {"b" todo:x})"#,
                     r#"(list:todos :list/item* {"c" todo:y})"#,
@@ -195,17 +195,17 @@ async fn a_named_relation_and_an_entry_of_its_domain_close_no_cycle() -> Result<
             let mut notebook = installed(DOMAIN, &rules).await?;
             if done_first {
                 assert_eq!(
-                    answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                    answers(&mut notebook, "(?t :todo/done ?v)").await?,
                     done
                 );
             }
             assert_eq!(
-                answers(&mut notebook, r#"(select (?t :todo/meta* {"seen" ?v}))"#).await?,
+                answers(&mut notebook, r#"(?t :todo/meta* {"seen" ?v})"#).await?,
                 seen,
                 "{order:?}"
             );
             assert_eq!(
-                answers(&mut notebook, "(select (?t :todo/meta* {?k ?v}))").await?,
+                answers(&mut notebook, "(?t :todo/meta* {?k ?v})").await?,
                 [
                     r#"(todo:x :todo/meta* {"title" "b"})"#,
                     r#"(todo:y :todo/meta* {"seen" "x"})"#,
@@ -214,7 +214,7 @@ async fn a_named_relation_and_an_entry_of_its_domain_close_no_cycle() -> Result<
                 "{order:?}"
             );
             assert_eq!(
-                answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                answers(&mut notebook, "(?t :todo/done ?v)").await?,
                 done,
                 "{order:?}"
             );
@@ -235,9 +235,9 @@ async fn a_named_relation_and_an_entry_of_its_domain_close_no_cycle() -> Result<
 #[dialog_common::test]
 async fn a_negation_cycle_through_one_entry_is_set_aside_from_every_end() -> Result<()> {
     let ends = [
-        "(select (?t :todo/done ?v))",
-        r#"(select (?l :list/item* {"c" ?t}))"#,
-        "(select (?l :list/item* {?k ?t}))",
+        "(?t :todo/done ?v)",
+        r#"(?l :list/item* {"c" ?t})"#,
+        "(?l :list/item* {?k ?t})",
     ];
     // The rule set aside, by install order.
     let mut chosen: Vec<String> = Vec::new();
@@ -287,19 +287,19 @@ async fn a_negation_cycle_through_one_entry_is_set_aside_from_every_end() -> Res
 async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() -> Result<()> {
     let mut notebook = installed(LIST, &[READ_C, CONCLUDE_C]).await?;
     assert_eq!(
-        read(&mut notebook, r#"(select (?l :list/item* {"c" ?t}))"#)
+        read(&mut notebook, r#"(?l :list/item* {"c" ?t})"#)
             .await?
             .0,
         Vec::<String>::new()
     );
     assert_eq!(
-        read(&mut notebook, "(select (?t :todo/done ?v))").await?.0,
+        read(&mut notebook, "(?t :todo/done ?v)").await?.0,
         Vec::<String>::new()
     );
 
     let mut notebook = installed(LIST, &[CONCLUDE_C, READ_C]).await?;
     assert_eq!(
-        read(&mut notebook, r#"(select (?l :list/item* {"c" ?t}))"#)
+        read(&mut notebook, r#"(?l :list/item* {"c" ?t})"#)
             .await?
             .0,
         [
@@ -308,7 +308,7 @@ async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() ->
         ]
     );
     assert_eq!(
-        read(&mut notebook, "(select (?t :todo/done ?v))").await?.0,
+        read(&mut notebook, "(?t :todo/done ?v)").await?.0,
         Vec::<String>::new()
     );
     Ok(())
@@ -332,7 +332,7 @@ async fn a_recursion_through_one_entry_reaches_its_fixpoint() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        answers(&mut notebook, r#"(select (?l :list/item* {"a" ?r}))"#).await?,
+        answers(&mut notebook, r#"(?l :list/item* {"a" ?r})"#).await?,
         [
             r#"(list:todos :list/item* {"a" todo:one})"#,
             r#"(list:todos :list/item* {"a" todo:three})"#,
@@ -340,7 +340,7 @@ async fn a_recursion_through_one_entry_reaches_its_fixpoint() -> Result<()> {
         ]
     );
     assert_eq!(
-        answers(&mut notebook, r#"(select (?l :list/item* {"b" ?r}))"#).await?,
+        answers(&mut notebook, r#"(?l :list/item* {"b" ?r})"#).await?,
         [r#"(list:todos :list/item* {"b" todo:other})"#]
     );
     assert_eq!(quarantined(&mut notebook).await?, Vec::<String>::new());
@@ -370,7 +370,7 @@ async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        answers(&mut notebook, r#"(select (?l :list/item* {"k0" ?t}))"#).await?,
+        answers(&mut notebook, r#"(?l :list/item* {"k0" ?t})"#).await?,
         [r#"(list:todos :list/item* {"k0" todo:last})"#]
     );
     assert_eq!(quarantined(&mut notebook).await?, Vec::<String>::new());
@@ -412,15 +412,15 @@ const TAG_RULES: [&str; 5] = [
 async fn a_recursion_of_an_entry_relation_alone_sets_nothing_aside_from_any_end() -> Result<()> {
     let ends: [(&str, &[&str]); 5] = [
         (
-            "(select (?t :todo/done ?v))",
+            "(?t :todo/done ?v)",
             &[r#"(todo:x :todo/done "y")"#],
         ),
         (
-            r#"(select (?t :todo/meta* {"seen" ?v}))"#,
+            r#"(?t :todo/meta* {"seen" ?v})"#,
             &[r#"(todo:y :todo/meta* {"seen" "x"})"#],
         ),
         (
-            "(select (?t :todo/meta* {?k ?v}))",
+            "(?t :todo/meta* {?k ?v})",
             &[
                 r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
                 r#"(todo:x :todo/meta* {"title" "b"})"#,
@@ -429,9 +429,9 @@ async fn a_recursion_of_an_entry_relation_alone_sets_nothing_aside_from_any_end(
                 r#"(todo:y :todo/meta* {"title" "c"})"#,
             ],
         ),
-        ("(select (?t :todo/hot ?v))", &[r#"(todo:y :todo/hot "y")"#]),
+        ("(?t :todo/hot ?v)", &[r#"(todo:y :todo/hot "y")"#]),
         (
-            "(select (?t :todo/tag* ?v))",
+            "(?t :todo/tag* ?v)",
             &[
                 r#"(todo:p :todo/tag* "urgent")"#,
                 r#"(todo:y :todo/tag* "urgent")"#,
@@ -478,15 +478,15 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
     ];
     let ends: [(&str, &[&str]); 4] = [
         (
-            "(select (?t :todo/done ?v))",
+            "(?t :todo/done ?v)",
             &[r#"(todo:x :todo/done "y")"#],
         ),
         (
-            r#"(select (?t :todo/meta* {"seen" ?v}))"#,
+            r#"(?t :todo/meta* {"seen" ?v})"#,
             &[r#"(todo:y :todo/meta* {"seen" "x"})"#],
         ),
         (
-            "(select (?t :todo/meta* {?k ?v}))",
+            "(?t :todo/meta* {?k ?v})",
             &[
                 r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
                 r#"(todo:x :todo/meta* {"title" "b"})"#,
@@ -496,7 +496,7 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
             ],
         ),
         (
-            "(select (?t :todo/tag* ?v))",
+            "(?t :todo/tag* ?v)",
             &[
                 r#"(todo:p :todo/tag* "from-meta")"#,
                 r#"(todo:p :todo/tag* "urgent")"#,
@@ -544,11 +544,11 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
         // The second rule (concluding {"tag" "derived"}) is newest, so it
         // is set aside and never runs: only the stored facts answer.
         (
-            r#"(select (?t :todo/meta* {"tag" ?v}))"#,
+            r#"(?t :todo/meta* {"tag" ?v})"#,
             &[r#"(todo:p :todo/meta* {"tag" "urgent"})"#],
         ),
         (
-            "(select (?t :todo/meta* {?k ?v}))",
+            "(?t :todo/meta* {?k ?v})",
             &[
                 r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
                 r#"(todo:x :todo/meta* {"title" "b"})"#,
@@ -556,7 +556,7 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
             ],
         ),
         (
-            "(select (?t :todo/tag* ?v))",
+            "(?t :todo/tag* ?v)",
             &[
                 r#"(todo:p :todo/tag* "from-meta")"#,
                 r#"(todo:p :todo/tag* "urgent")"#,
@@ -616,9 +616,9 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
     const URGENT: &str = r#"(todo:p :todo/tag* "urgent")"#;
     const DERIVED: &str = r#"(todo:p :todo/tag* "a")"#;
     let ends = [
-        "(select (?t :todo/tag* ?v))",
-        r#"(select (?t :todo/meta* {"tag" ?v}))"#,
-        "(select (?t :todo/meta* {?k ?v}))",
+        "(?t :todo/tag* ?v)",
+        r#"(?t :todo/meta* {"tag" ?v})"#,
+        "(?t :todo/meta* {?k ?v})",
     ];
     // What `todo/tag` answers and how many rules are set aside, by order.
     let [reader_first, concluder_first, one_document] = orders(READER, CONCLUDER);
@@ -636,7 +636,7 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
             for select in std::iter::once(first).chain(ends) {
                 let (rows, left_out) = read(&mut notebook, select).await?;
                 match select {
-                    "(select (?t :todo/tag* ?v))" => {
+                    "(?t :todo/tag* ?v)" => {
                         assert_eq!(rows, tags, "{order:?}: {select}, {first} read first");
                     }
                     _ if select.contains(r#""tag""#) => assert_eq!(
@@ -701,22 +701,22 @@ async fn it_sets_aside_no_rule_on_other_keys_of_a_collection_on_a_cycle() -> Res
       (?x :todo/next ?r))"#;
     let ends: [(&str, &[&str]); 4] = [
         (
-            "(select (?t :todo/done ?v))",
+            "(?t :todo/done ?v)",
             &[r#"(todo:x :todo/done "y")"#],
         ),
         (
-            r#"(select (?l :list/item* {"c" ?t}))"#,
+            r#"(?l :list/item* {"c" ?t})"#,
             &[r#"(list:todos :list/item* {"c" todo:y})"#],
         ),
         (
-            r#"(select (?l :list/item* {"a" ?t}))"#,
+            r#"(?l :list/item* {"a" ?t})"#,
             &[
                 r#"(list:todos :list/item* {"a" todo:x})"#,
                 r#"(list:todos :list/item* {"a" todo:z})"#,
             ],
         ),
         (
-            "(select (?l :list/item* {?k ?t}))",
+            "(?l :list/item* {?k ?t})",
             &[
                 r#"(list:todos :list/item* {"a" todo:x})"#,
                 r#"(list:todos :list/item* {"a" todo:z})"#,
@@ -879,15 +879,15 @@ async fn it_reads_an_entry_that_rests_on_a_loop_of_another() -> Result<()> {
         ],
         &[
             (
-                "(select (?p :page/archived ?x))",
+                "(?p :page/archived ?x)",
                 &["(p:1 :page/archived true)", "(p:2 :page/archived true)"],
             ),
             (
-                r#"(select (?p :page/prop* {"status" ?x}))"#,
+                r#"(?p :page/prop* {"status" ?x})"#,
                 &[r#"(p:3 :page/prop* {"status" "live"})"#],
             ),
             (
-                "(select (?p :page/prop* {?k ?x}))",
+                "(?p :page/prop* {?k ?x})",
                 &[
                     r#"(p:1 :page/prop* {"theme" "retired"})"#,
                     r#"(p:2 :page/prop* {"theme" "retired"})"#,
@@ -895,7 +895,7 @@ async fn it_reads_an_entry_that_rests_on_a_loop_of_another() -> Result<()> {
                 ],
             ),
             (
-                r#"(select (?p :page/prop* {"theme" ?x}))"#,
+                r#"(?p :page/prop* {"theme" ?x})"#,
                 &[
                     r#"(p:1 :page/prop* {"theme" "retired"})"#,
                     r#"(p:2 :page/prop* {"theme" "retired"})"#,
@@ -927,9 +927,9 @@ async fn it_reads_an_entry_beside_a_loop_of_another() -> Result<()> {
             r#"(rule (deduce (?p :m/hot* "y")) (?p :m/tag* "a"))"#,
         ],
         &[
-            ("(select (?p :m/hot* ?x))", &[r#"(p:1 :m/hot* "y")"#]),
+            ("(?p :m/hot* ?x)", &[r#"(p:1 :m/hot* "y")"#]),
             (
-                "(select (?p :m/meta* {?k ?x}))",
+                "(?p :m/meta* {?k ?x})",
                 &[
                     r#"(p:1 :m/meta* {"seen" "s"})"#,
                     r#"(p:2 :m/meta* {"other" "x"})"#,
@@ -937,7 +937,7 @@ async fn it_reads_an_entry_beside_a_loop_of_another() -> Result<()> {
                     r#"(p:3 :m/meta* {"far" "z"})"#,
                 ],
             ),
-            ("(select (?p :m/tag* ?x))", &[r#"(p:1 :m/tag* "a")"#]),
+            ("(?p :m/tag* ?x)", &[r#"(p:1 :m/tag* "a")"#]),
         ],
     )
     .await
@@ -956,8 +956,8 @@ async fn it_finds_a_cycle_through_a_key_a_rule_binds() -> Result<()> {
     const ANY: &str =
         r#"(rule (deduce (?p :m/meta* {?k "x"})) (?p :m/key ?k) (unless (?p :m/hot* "y")))"#;
     const HOT: &str = r#"(rule (deduce (?p :m/hot* "y")) (?p :m/meta* {"seen" _}))"#;
-    let hot = "(select (?p :m/hot* ?x))";
-    let meta = "(select (?p :m/meta* {?k ?x}))";
+    let hot = "(?p :m/hot* ?x)";
+    let meta = "(?p :m/meta* {?k ?x})";
     let seen = vec![r#"(p:1 :m/meta* {"seen" "x"})"#.to_string()];
     for (rules, met) in [([ANY, HOT], seen), ([HOT, ANY], Vec::new())] {
         let mut aside = BTreeSet::new();

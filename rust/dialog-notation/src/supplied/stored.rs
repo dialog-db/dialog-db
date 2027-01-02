@@ -4,7 +4,7 @@
 //!
 //! ```clj
 //! (concept :meta/name :the dialog.meta/name :as any)
-//! (select {:def ?def :form ?form}
+//! (query (deduce (my:row :my/row* {:def ?def :form ?form}))
 //!   (?def :syntax ?form)
 //!   (?def :meta/name :todo/toggled))
 //! ```
@@ -40,7 +40,7 @@
 //! # Asking for some
 //!
 //! ```clj
-//! (select (?def :syntax `(rule (_ :todo/toggle! _) ... _)))
+//! (?def :syntax `(rule (_ :todo/toggle! _) ... _))
 //! ```
 //!
 //! What follows the backtick is a pattern ([`super::asked`]), read as one of

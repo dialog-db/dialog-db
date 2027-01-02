@@ -205,7 +205,7 @@ async fn it_concludes_a_case_of_a_listing_within_the_claims() -> Result<()> {
                     .await?;
                 notebook.submit(forms).await?;
                 assert_eq!(
-                    notebook.submit("(select (?t :out/v* ?v))").await?.0,
+                    notebook.submit("(?t :out/v* ?v)").await?.0,
                     ["(c:1 :out/v* :done)"],
                     "{from} {into} {forms}"
                 );
@@ -438,8 +438,8 @@ async fn it_answers_a_member_of_the_cases_every_read_lists() -> Result<()> {
                 )
                 .await?;
             for (read, expected) in [
-                ("(select (?t :k/r* {:a ?v}))", "(c:1 :k/r* {:a :done})"),
-                ("(select (?t :out/done* ?v))", "(c:1 :out/done* :done)"),
+                ("(?t :k/r* {:a ?v})", "(c:1 :k/r* {:a :done})"),
+                ("(?t :out/done* ?v)", "(c:1 :out/done* :done)"),
             ] {
                 assert_eq!(
                     notebook.submit(read).await?.0,
@@ -629,7 +629,7 @@ async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> 
                         .await?;
                     notebook.submit(&forms).await?;
                     assert_eq!(
-                        notebook.submit("(select (?x :o/v* ?v))").await?.0,
+                        notebook.submit("(?x :o/v* ?v)").await?.0,
                         ["(x:1 :o/v* :done)"],
                         "{wide} {into} {forms}"
                     );
@@ -891,7 +891,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
                 notebook.submit(document).await?;
             }
             assert_eq!(
-                notebook.submit("(select (?x :o/v* ?v))").await?.0,
+                notebook.submit("(?x :o/v* ?v)").await?.0,
                 left,
                 "{case} {claim_first} {effect}"
             );
@@ -953,7 +953,7 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
                     notebook.submit(document).await?;
                 }
                 let mut stored = Vec::new();
-                for select in ["(select (?t :raw/v* ?v))", "(select (?t :raw/k {?k ?v}))"] {
+                for select in ["(?t :raw/v* ?v)", "(?t :raw/k {?k ?v})"] {
                     stored.extend(notebook.submit(select).await?.0);
                 }
                 assert!(
@@ -969,7 +969,7 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
                 for document in [claims, &program, facts] {
                     notebook.submit(document).await?;
                 }
-                for select in ["(select (?t :raw/v* ?v))", "(select (?t :raw/k {?k ?v}))"] {
+                for select in ["(?t :raw/v* ?v)", "(?t :raw/k {?k ?v})"] {
                     let stored = notebook.submit(select).await?.0;
                     assert!(
                         stored.iter().all(|row| !row.contains(":huge")),

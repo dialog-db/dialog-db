@@ -92,7 +92,7 @@ async fn it_declares_one_concept_in_either_form() -> Result<()> {
         .submit("(concept :t/state :the xyz.t/state :as (variant :open :done :gone))")
         .await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?t :t/state :open))").await?,
+        answers(&mut notebook, "(?t :t/state :open)").await?,
         ["(t:1 :t/state :open)"]
     );
     Ok(())
@@ -105,9 +105,9 @@ async fn it_reads_by_a_choice() -> Result<()> {
     let mut notebook = open().await?;
     let found = ["(t:1 :t/state :open)", "(t:2 :t/state :done)"];
     for select in [
-        "(select (?t :t/state (#[:open :done] ?s)))",
-        "(select (?t :t/state (#[:done, :open] _)))",
-        "(select (?t :t/state ((variant :open :done) ?s)))",
+        "(?t :t/state (#[:open :done] ?s))",
+        "(?t :t/state (#[:done, :open] _))",
+        "(?t :t/state ((variant :open :done) ?s))",
     ] {
         assert_eq!(answers(&mut notebook, select).await?, found, "{select}");
     }
@@ -118,8 +118,8 @@ async fn it_reads_by_a_choice() -> Result<()> {
         )
         .await?;
     for select in [
-        "(select (?t :t/card {:state (#[:open] ?s)}))",
-        "(select (?t :t/card ({:state #[:open]} ?c)))",
+        "(?t :t/card {:state (#[:open] ?s)})",
+        "(?t :t/card ({:state #[:open]} ?c))",
     ] {
         let found = ["(t:1 :t/card {:state :open})"];
         assert_eq!(answers(&mut notebook, select).await?, found, "{select}");
@@ -136,7 +136,7 @@ fn it_prints_a_choice_as_it_was_written() -> Result<()> {
         "(concept :t/state :the xyz.t/state :as #[:open, :done])",
         "(concept :t/state :the xyz.t/state :as #[\n  ; not begun\n  :open\n  :done ; over\n  ; no more\n])",
         "(concept :t/state :the xyz.t/state :as (variant :open :done))",
-        "(select (?t :t/state (#[:open] ?s)))",
+        "(?t :t/state (#[:open] ?s))",
         "#[]",
     ] {
         let (trees, written) = parse_written(text)?;
@@ -162,9 +162,9 @@ async fn it_refuses_a_list_where_a_type_stands() -> Result<()> {
         "(concept :a/a :the t.a/a :as {:s [:open :done]})",
         "(concept :a/a :the t.a/a :as {:s (option [:open :done])})",
         "(concept :a/a :the t.a/a :as {text [:open :done]})",
-        "(select (?t :t/state ([:open :done] ?s)))",
-        "(select (?t :t/state ([:open :done] _)))",
-        "(select (?t :t/title _ :t/state (option ([:open :done] ?s))))",
+        "(?t :t/state ([:open :done] ?s))",
+        "(?t :t/state ([:open :done] _))",
+        "(?t :t/title _ :t/state (option ([:open :done] ?s)))",
         "(rule (deduce (?t :t/any 1)) (?t :t/state ([:open :done] ?s)))",
         "(rule (deduce (?t :t/any 1)) (?t :t/title _) (unless (?t :t/state ([:open :done] _))))",
         "(rule (?t :t/state ([:open :done] ?s)) (retract (?t :t/state ?s)))",
@@ -199,7 +199,7 @@ async fn it_refuses_a_choice_of_anything_but_keywords() -> Result<()> {
         for document in [
             format!("(concept :a/a :the t.a/a :as {choice})"),
             format!("(concept :a/a :the t.a/a :as {{:s {choice}}})"),
-            format!("(select (?t :t/state ({choice} ?s)))"),
+            format!("(?t :t/state ({choice} ?s))"),
         ] {
             let refused = refusal(&mut notebook, &document).await?;
             assert!(
@@ -216,7 +216,7 @@ async fn it_refuses_a_choice_of_anything_but_keywords() -> Result<()> {
 async fn it_refuses_a_choice_where_a_value_stands() -> Result<()> {
     let mut notebook = open().await?;
     for document in [
-        "(select (?t :t/state #[:open :done]))",
+        "(?t :t/state #[:open :done])",
         "(assert (t:1 :t/state #[:open]))",
         "(assert (t:1 :t/any #[:open]))",
     ] {
@@ -230,8 +230,8 @@ async fn it_refuses_a_choice_where_a_value_stands() -> Result<()> {
         .submit("(assert (t:1 :t/any '#[:open :done]))")
         .await?;
     for select in [
-        "(select (?t :t/any ?form))",
-        "(select (?t :t/any '(variant :open :done)))",
+        "(?t :t/any ?form)",
+        "(?t :t/any '(variant :open :done))",
     ] {
         assert_eq!(
             answers(&mut notebook, select).await?,

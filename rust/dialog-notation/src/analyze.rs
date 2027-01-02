@@ -1722,21 +1722,27 @@ impl Analyzer {
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&self, trees: &[Syntax]) -> Analysis {
+        self.clone().analyze_kept(trees)
+    }
+
+    /// [`analyze`](Self::analyze) `trees`, which keeps the definitions among
+    /// them where nothing is refused.
+    pub(crate) fn analyze_kept(&mut self, trees: &[Syntax]) -> Analysis {
         let mut parsed = crate::parse::Parsed {
             trees: trees.to_vec(),
             written: Written::default(),
             diagnostics: Vec::new(),
         };
         let taken = crate::rule::take(&mut parsed);
-        let mut analysis = self.clone().take(&parsed.trees);
+        let mut analysis = self.take(&parsed.trees);
         for said in &mut analysis.diagnostics {
             said.path = taken.way(&said.path);
         }
         analysis
     }
 
-    /// [`analyze`](Self::analyze) `trees` in a check's own copy, which
-    /// keeps the definitions among them where nothing is refused.
+    /// [`analyze_kept`](Self::analyze_kept) of `trees` whose rules and
+    /// questions are read already ([`crate::rule::take`]).
     pub(crate) fn take(&mut self, trees: &[Syntax]) -> Analysis {
         self.name_rules();
         let mut trial = self.state.clone();
@@ -2039,7 +2045,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
             "(concept :todo/text :the xyz.todo/text :as text)
-             (select (?t :todo/text ?x))",
+             (?t :todo/text ?x)",
         )?);
         assert!(
             analysis.diagnostics.is_empty(),
@@ -2056,7 +2062,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
             "(concept :a/n :the xyz.a/n :as natural)
-             (select {:x ?x :n ?n} (?x :a/n ?n) (nonesuch ?x))",
+             (query (deduce (my:row :my/row* {:x ?x :n ?n})) (?x :a/n ?n) (nonesuch ?x))",
         )?);
         let [refused] = analysis.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", analysis.diagnostics);
@@ -2081,7 +2087,7 @@ mod tests {
 (all (assert (?t :todo/text ?x))
      (retract (?t :draft/text ?x)))
 
-(select (?t :todo/text ?x))
+(?t :todo/text ?x)
 
 (deduce {:when #{(?t :todo/text ?x) (frobnicate ?t)}
          :assert #{(?t :seen/text ?x)}})
@@ -2136,7 +2142,7 @@ mod tests {
         assert!(analysis.origin.is_empty());
 
         // The claim the refused document defined was not kept.
-        let after = analyzer.analyze(&parse("(select (?t :todo/text ?x))")?);
+        let after = analyzer.analyze(&parse("(?t :todo/text ?x)")?);
         assert!(matches!(
             after
                 .refusals()
@@ -2154,7 +2160,7 @@ mod tests {
 (rule (?t :draft/text ?x)
   (assert (?t :todo/text ?x)))
 
-(select (?t :todo/text ?x))
+(?t :todo/text ?x)
 
 (rule (deduce (?t :seen/text ?x))
   (?t :todo/text ?x))
@@ -2168,7 +2174,7 @@ mod tests {
         );
         assert_eq!(analysis.origin, vec![3, 4, 5]);
         analyzer.applied(&checked);
-        let after = analyzer.analyze(&parse("(select (?t :todo/text ?x))")?);
+        let after = analyzer.analyze(&parse("(?t :todo/text ?x)")?);
         assert!(after.diagnostics.is_empty());
         assert_eq!(after.analyzed.len(), 1);
         Ok(())

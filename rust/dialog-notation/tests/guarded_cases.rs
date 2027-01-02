@@ -35,7 +35,7 @@ const PROGRAMS: [(&str, &str); 2] = [
     ),
 ];
 
-const READ: &str = "(select (?t :out/s* ?v))";
+const READ: &str = "(?t :out/s* ?v)";
 
 /// Whichever comes first, the listed case alone is concluded.
 #[dialog_common::test]
@@ -164,7 +164,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
     let rule = "(rule (deduce (?t :out/s* ?v)) (?t :c/s ?v))";
     // A listing answers its own cases, so what the rules conclude is read
     // through a concept that takes any value.
-    const EVERY: &str = "(select (?t :out/every* ?v))";
+    const EVERY: &str = "(?t :out/every* ?v)";
     let sources = "(concept :c/s :the xyz.c/s :as #[:done :todo]) (concept :c/other :the xyz.c/s :as #[:done :huge])";
     let both = ["(c:1 :out/every* :done)", "(c:2 :out/every* :huge)"];
     for upgrade in [false, true] {

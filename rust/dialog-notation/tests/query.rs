@@ -77,7 +77,7 @@ async fn it_answers_a_row_for_each_way_its_conditions_hold() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :todo/tagged* ?pair))").await?,
+        report(&mut notebook, "(?t :todo/tagged* ?pair)").await?,
         vec![
             r#"(todo:1 :todo/tagged* {:tag "errand" :title "Buy milk"})"#,
             r#"(todo:1 :todo/tagged* {:tag "home" :title "Buy milk"})"#,
@@ -93,7 +93,7 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
     let mut notebook = todos().await?;
     notebook.submit(CARD).await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :todo/card ?card))").await?,
+        report(&mut notebook, "(?t :todo/card ?card)").await?,
         vec![
             r#"(todo:1 :todo/card {:tags #{"errand" "home"} :title "Buy milk"})"#,
             r#"(todo:2 :todo/card {:tags #{} :title "Call mum"})"#,
@@ -101,7 +101,7 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
     );
     // The subject given narrows the read to it.
     assert_eq!(
-        report(&mut notebook, "(select (todo:2 :todo/card ?card))").await?,
+        report(&mut notebook, "(todo:2 :todo/card ?card)").await?,
         vec![r#"(todo:2 :todo/card {:tags #{} :title "Call mum"})"#]
     );
     Ok(())
@@ -126,12 +126,12 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?e :s/v #{1 5}))").await?,
+        report(&mut notebook, "(?e :s/v #{1 5})").await?,
         vec!["(s:1 :s/v #{1 5})"]
     );
     for text in [
-        "(select (?e :s/v #{... ?a 5}))",
-        "(select (?e :s/v #{5 ... ?a}))",
+        "(?e :s/v #{... ?a 5})",
+        "(?e :s/v #{5 ... ?a})",
     ] {
         assert_eq!(
             report(&mut notebook, text).await?,
@@ -140,7 +140,7 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         );
     }
     // No member of the set is 6, and a set of 5 alone is another set.
-    for text in ["(select (?e :s/v #{... ?a 6}))", "(select (?e :s/v #{5}))"] {
+    for text in ["(?e :s/v #{... ?a 6})", "(?e :s/v #{5})"] {
         assert_eq!(
             report(&mut notebook, text).await?,
             Vec::<String>::new(),
@@ -148,10 +148,10 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         );
     }
     for text in [
-        "(select (?e :s/v #{?a}))",
-        "(select (?e :s/v #{?a 5}))",
-        "(select (?e :s/v #{?a ... ?b}))",
-        "(select (?e :s/v #{... ?a ... ?b}))",
+        "(?e :s/v #{?a})",
+        "(?e :s/v #{?a 5})",
+        "(?e :s/v #{?a ... ?b})",
+        "(?e :s/v #{... ?a ... ?b})",
     ] {
         assert!(
             matches!(
@@ -167,7 +167,7 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
     // Nothing was written by the refusals, and nothing concludes
     // `:s/w` yet.
     assert_eq!(
-        report(&mut notebook, "(select (?e :s/w ?w))").await?,
+        report(&mut notebook, "(?e :s/w ?w)").await?,
         Vec::<String>::new()
     );
     // Where a set is written, one with a variable among its members is
@@ -179,7 +179,7 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?e :s/w ?w))").await?,
+        report(&mut notebook, "(?e :s/w ?w)").await?,
         vec!["(s:2 :s/w #{5 7})"]
     );
     Ok(())
@@ -276,7 +276,7 @@ async fn it_keeps_a_collected_read_folded_under_a_subscription() -> Result<()> {
     let mut watched = Watched::of(
         &notebook,
         &format!("{TODOS}{CARD}"),
-        "(select (?t :todo/card ?card))",
+        "(?t :todo/card ?card)",
     )?;
     for write in [
         None,
@@ -292,7 +292,7 @@ async fn it_keeps_a_collected_read_folded_under_a_subscription() -> Result<()> {
         assert!(!edits.is_empty(), "each write moves a card: {write:?}");
         assert_eq!(
             watched.values(),
-            values(&report(&mut notebook, "(select (?t :todo/card ?card))").await?),
+            values(&report(&mut notebook, "(?t :todo/card ?card)").await?),
             "after {write:?}"
         );
     }
@@ -308,7 +308,7 @@ async fn it_keeps_a_collected_read_folded_under_a_subscription() -> Result<()> {
 async fn it_keeps_a_selection_standing_through_the_driver() -> Result<()> {
     let mut notebook = todos().await?;
     notebook.submit(CARD).await?;
-    let asked = "(select (todo:2 :todo/card ?card))";
+    let asked = "(todo:2 :todo/card ?card)";
     let mut watched = Watched::of(&notebook, &format!("{TODOS}{CARD}"), asked)?;
     let first = watched.poll(&notebook, &notebook.operator).await?;
     assert!(!first.is_empty(), "the first poll answers");
@@ -355,7 +355,7 @@ async fn it_counts_what_was_collected() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :todo/counted ?card))").await?,
+        report(&mut notebook, "(?t :todo/counted ?card)").await?,
         vec![
             r#"(todo:1 :todo/counted {:tags 2 :title "Buy milk"})"#,
             r#"(todo:2 :todo/counted {:tags 0 :title "Call mum"})"#,
@@ -431,7 +431,7 @@ async fn it_folds_a_collected_read_through_several_definitions() -> Result<()> {
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
-        report(&mut notebook, "(select (?t :item/card ?card))").await?,
+        report(&mut notebook, "(?t :item/card ?card)").await?,
         vec![
             r#"(item:1 :item/card {:tags #{"a" "b"} :title "One"})"#,
             r#"(item:2 :item/card {:tags #{} :title "Two"})"#,
@@ -469,7 +469,7 @@ async fn it_collects_in_the_entity_position() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/open ?open))").await?,
+        report(&mut notebook, "(?l :list/open ?open)").await?,
         vec![
             "(list:home :list/open {:open #{task:1 task:3}})",
             "(list:work :list/open {:open #{}})",
@@ -515,7 +515,7 @@ async fn it_gathers_a_term_its_gathered_premise_binds_alone() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :todo/loose ?v))").await?,
+        report(&mut notebook, "(?t :todo/loose ?v)").await?,
         vec![
             r#"(todo:1 :todo/loose {:tags #{"errand" "home"} :title "Buy milk"})"#,
             r#"(todo:2 :todo/loose {:tags #{"errand" "home"} :title "Call mum"})"#,
@@ -552,7 +552,7 @@ async fn it_refuses_a_write_of_the_whole_of_a_field() -> Result<()> {
     );
     // Nothing of a refused document is written.
     assert_eq!(
-        report(&mut notebook, "(select (?t :todo/tag* ?g))").await?,
+        report(&mut notebook, "(?t :todo/tag* ?g)").await?,
         vec![
             r#"(todo:1 :todo/tag* "errand")"#,
             r#"(todo:1 :todo/tag* "home")"#,
@@ -586,7 +586,7 @@ async fn it_refuses_a_concept_that_gathers_from_itself() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     let mut notebook = notebooks().await?;
-    let blocks = "(select (notebook:1 :notebook/blocks* {?k ?b}))";
+    let blocks = "(notebook:1 :notebook/blocks* {?k ?b})";
     assert_eq!(
         report(&mut notebook, blocks).await?,
         vec![
@@ -598,7 +598,7 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert!(
         report(
             &mut notebook,
-            "(select (notebook:2 :notebook/blocks* {?k ?b}))"
+            "(notebook:2 :notebook/blocks* {?k ?b})"
         )
         .await?
         .is_empty()
@@ -607,7 +607,7 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (notebook:1 :notebook/blocks* {"N2" ?b}))"#
+            r#"(notebook:1 :notebook/blocks* {"N2" ?b})"#
         )
         .await?,
         vec![r#"(notebook:1 :notebook/blocks* {"N2" block:b})"#]
@@ -618,7 +618,7 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook:2 :notebook/blocks* {?k ?b}))"
+            "(notebook:2 :notebook/blocks* {?k ?b})"
         )
         .await?,
         vec![r#"(notebook:2 :notebook/blocks* {"N1" block:d})"#]
@@ -648,7 +648,7 @@ async fn it_stores_a_set_in_a_record_as_a_set() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/about ?about))").await?,
+        report(&mut notebook, "(?x :thing/about ?about)").await?,
         vec![r#"(thing:1 :thing/about {:tags #{"errand" "home"}})"#]
     );
     Ok(())
@@ -669,11 +669,11 @@ async fn it_stores_and_finds_the_empty_set() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/about ?about))").await?,
+        report(&mut notebook, "(?x :thing/about ?about)").await?,
         vec![r#"(thing:1 :thing/about {:tags #{}})"#]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?e :s/v #{}))").await?,
+        report(&mut notebook, "(?e :s/v #{})").await?,
         vec!["(s:1 :s/v #{})"]
     );
     Ok(())
@@ -698,11 +698,11 @@ async fn it_pins_that_a_collection_is_a_set() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?m :memo/texts ?all))").await?,
+        report(&mut notebook, "(?m :memo/texts ?all)").await?,
         vec![r#"(memo:all :memo/texts {:all #{"other" "same"}})"#]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?m :memo/size ?size))").await?,
+        report(&mut notebook, "(?m :memo/size ?size)").await?,
         vec!["(memo:all :memo/size {:texts 2})"]
     );
     Ok(())
@@ -768,7 +768,7 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?i :todo/titles ?all))").await?,
+        report(&mut notebook, "(?i :todo/titles ?all)").await?,
         vec![r#"(todo:all :todo/titles {:all #{"Buy milk" "Call mum"}})"#]
     );
     Ok(())
@@ -796,7 +796,7 @@ async fn it_draws_a_row_an_entry_through_a_views_spread() -> Result<()> {
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let page = report(&mut notebook, "(select (l:1 :list/page {:html ?h}))").await?;
+    let page = report(&mut notebook, "(l:1 :list/page {:html ?h})").await?;
     assert_eq!(
         page,
         [r#"(l:1 :list/page {:html [:ul [:li "A"] [:li "B"]]})"#]
@@ -813,11 +813,11 @@ async fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
     let mut notebook = todos().await?;
     for (select, answered) in [
         (
-            "(select {:t ?t :title ?title} (?t :todo/title ?title) (?t :todo/tag* ?each) (?g = (distinct ?each)) (?g = #{\"home\" \"errand\"}))",
+            "(query (deduce (my:row :my/row* {:t ?t :title ?title})) (?t :todo/title ?title) (?t :todo/tag* ?each) (?g = (distinct ?each)) (?g = #{\"home\" \"errand\"}))",
             vec![r#"{:t todo:1 :title "Buy milk"}"#],
         ),
         (
-            "(select {:title ?title} (todo:2 :todo/title ?title) (todo:2 :todo/tag* ?each) (?g = (distinct ?each)) (?g = #{}))",
+            "(query (deduce (my:row :my/row* {:title ?title})) (todo:2 :todo/title ?title) (todo:2 :todo/tag* ?each) (?g = (distinct ?each)) (?g = #{}))",
             vec![r#"{:title "Call mum"}"#],
         ),
     ] {

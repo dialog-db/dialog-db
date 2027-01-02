@@ -204,12 +204,12 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
                     .submit(r#"(assert (app:main :app/title "Home"))"#)
                     .await?;
                 let (rows, diagnostics) =
-                    notebook.submit("(select (app:main :app/page ?v))").await?;
+                    notebook.submit("(app:main :app/page ?v)").await?;
                 assert!(diagnostics.is_empty(), "{case}: {diagnostics:?}");
                 assert_eq!(rows, [answer], "{case}");
                 let mut page = notebook
                     .page(
-                        "(select (app:main :app/page {:html ?h}))",
+                        "(app:main :app/page {:html ?h})",
                         dialog_html::StringHost::default(),
                     )
                     .await?;
@@ -331,10 +331,10 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
     notebook
         .submit("(assert (m:1 :message/n 7))\n(assert (m:1 :message/k \"seven\"))")
         .await?;
-    let (rows, _) = notebook.submit("(select (?m :message/k ?k))").await?;
+    let (rows, _) = notebook.submit("(?m :message/k ?k)").await?;
     assert_eq!(rows, vec![r#"(m:1 :message/k "seven")"#], "nothing written");
     let (rows, _) = notebook
-        .submit("(select (?m :message/t ?t))\n(select (?m :message/at* {?key ?value}))")
+        .submit("(?m :message/t ?t)\n(?m :message/at* {?key ?value})")
         .await?;
     assert!(rows.is_empty(), "no rule installed: {rows:?}");
     notebook
@@ -366,7 +366,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         "{score}: {refused:?}"
     );
     let (rows, _) = notebook
-        .submit("(select (?m :message/any ?a))\n(select (?m :message/score ?s))")
+        .submit("(?m :message/any ?a)\n(?m :message/score ?s)")
         .await?;
     assert_eq!(
         rows,
@@ -437,7 +437,7 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
             ))
             .await?;
         let (rows, _) = notebook
-            .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
+            .submit("(?x :b/n ?n)\n(?x :c/t ?t)")
             .await?;
         let mut expected: Vec<String> = shown
             .ok()

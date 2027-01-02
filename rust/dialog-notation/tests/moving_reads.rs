@@ -132,7 +132,7 @@ async fn it_says_several_relations_read_as_one_as_a_rule_for_each() -> Result<()
             r#"(t:c :x/to* "c1")"#,
             r#"(t:late :x/to* "b1")"#,
         ];
-        let rows = space.read("(select (?x :x/to* ?v))").await?;
+        let rows = space.read("(?x :x/to* ?v)").await?;
         assert_eq!(rows, expected, "{layers:?}");
     }
     Ok(())
@@ -180,12 +180,12 @@ async fn it_says_each_meaning_of_a_pick_over_a_collection() -> Result<()> {
             space.submit(&facts).await?;
         }
         assert_eq!(
-            space.read("(select (?x :x/greatest ?v))").await?,
+            space.read("(?x :x/greatest ?v)").await?,
             [r#"(t:1 :x/greatest "c")"#, r#"(t:2 :x/greatest "d")"#],
             "{layers:?}"
         );
         assert_eq!(
-            space.read("(select (?x :x/each* {?k ?v}))").await?,
+            space.read("(?x :x/each* {?k ?v})").await?,
             [
                 r#"(t:1 :x/each* {"p" "c"})"#,
                 r#"(t:1 :x/each* {"q" "b"})"#,

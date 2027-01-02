@@ -246,7 +246,7 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
                 assert_eq!(taking_back.before, std::slice::from_ref(&back), "{case}");
                 assert!(taking_back.again.is_empty(), "{case}: {taking_back:?}");
                 // It is refused, and what stands does.
-                desk.quietly("(select (?x :k/a 1))").await?;
+                desk.quietly("(?x :k/a 1)").await?;
                 if anew {
                     desk.reopen()?;
                 }
@@ -446,7 +446,7 @@ async fn a_name_left_open<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     let checked = check_forms_on(
         &desk.analyzer,
         desk.branch,
-        &format!("{NATURAL} {INTEGER} (select (?x :k/a 1))"),
+        &format!("{NATURAL} {INTEGER} (?x :k/a 1)"),
         desk.operator,
     )
     .await?;
@@ -468,7 +468,7 @@ async fn a_name_left_open<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     let back = taking_back("(concept :k/a :the xyz.k/t :as text)")?;
     let refused = desk
         .submit(&format!(
-            "{back} (concept :k/a :the xyz.k/u :as any) (select (?x :k/none 1))"
+            "{back} (concept :k/a :the xyz.k/u :as any) (?x :k/none 1)"
         ))
         .await?;
     assert!(

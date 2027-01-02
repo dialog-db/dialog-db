@@ -144,15 +144,15 @@ struct Case {
     answers: [&'static [&'static str]; 3],
 }
 
-const LIST: &str = "(select (?l :list/all ?x))";
-const ANY: &str = "(select (?i :item/any ?x))";
+const LIST: &str = "(?l :list/all ?x)";
+const ANY: &str = "(?i :item/any ?x)";
 
 /// A rule that concludes one value alone, at `%`, and one whose record holds a
 /// record.
 const ALONE: &[Case] = &[
     Case {
         rule: "(rule (deduce (?i :item/copy %note)) ITEM)",
-        select: "(select {:i ?i :x (option ?x)} (?i :item/copy (option ?x)) (?i :item/name _))",
+        select: "(query (deduce (my:row :my/row* {:i ?i :x (option ?x)})) (?i :item/copy (option ?x)) (?i :item/name _))",
         answers: [
             &[r#"{:i i:1 :x "oat"}"#, "{:i i:2}"],
             &[r#"{:i i:1 :x "oat"}"#, r#"{:i i:2 :x "free range"}"#],
@@ -161,7 +161,7 @@ const ALONE: &[Case] = &[
     },
     Case {
         rule: "(rule (deduce (?i :item/tag* %note)) ITEM)",
-        select: "(select (?i :item/tag* ?x))",
+        select: "(?i :item/tag* ?x)",
         answers: [
             &[r#"(i:1 :item/tag* "oat")"#],
             &[
@@ -196,7 +196,7 @@ const INNER: &[Case] = &[
     },
     Case {
         rule: "(rule (deduce (?i :item/deep {:name ?name :in {:note %note}})) ITEM)",
-        select: "(select (?i :item/deep ?x))",
+        select: "(?i :item/deep ?x)",
         answers: [
             &[
                 r#"(i:1 :item/deep {:in {:note "oat"} :name "Milk"})"#,
@@ -267,7 +267,7 @@ const LISTS: &[Case] = &[
     // Read back with the mark, the shorter list is found too.
     Case {
         rule: "(rule (deduce (?i :item/any [?name %note])) ITEM)",
-        select: "(select (?i :item/any [?n (option ?x)]))",
+        select: "(?i :item/any [?n (option ?x)])",
         answers: [
             &[
                 r#"(i:1 :item/any ["Milk" "oat"])"#,
@@ -558,7 +558,7 @@ async fn it_leaves_out_what_is_missing_on_the_filesystem() -> Result<()> {
 async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
     const GO: &str = "(rule (_ :item/go! {:item ?i}) (?i :item/name ?name) \
                       (?i :item/note (option ?note)) (?i :item/size (option ?size))";
-    let asked = "(select {:i ?i :c (option ?c) :n (option ?n)} (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
+    let asked = "(query (deduce (my:row :my/row* {:i ?i :c (option ?c) :n (option ?n)})) (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
     for (writes, verb, milk) in [
         (
             "(assert (?i :item/copy %note))",
@@ -618,7 +618,7 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
 async fn it_runs_beside_the_rule_an_older_release_stored() -> Result<()> {
     let text = "(rule (_ :item/go! {:item ?i}) (?i :item/note (option ?note)) \
                 (assert (?i :item/copy (option ?note))) (retract (?i :item/note (option ?note))))";
-    let asked = "(select {:i ?i :c (option ?c) :n (option ?n)} (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
+    let asked = "(query (deduce (my:row :my/row* {:i ?i :c (option ?c) :n (option ?n)})) (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
     let done = [r#"{:i i:1 :c "oat"}"#, "{:i i:2}"];
     let old = compiled(text)?.into_iter().find_map(|step| match step {
         Step::Induce(rule) => Some(rule),
@@ -703,7 +703,7 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
             first,
         ),
         (
-            "(select (?i :item/any [(option ?note) ?name]))".into(),
+            "(?i :item/any [(option ?note) ?name])".into(),
             "[(option ?note) ?name]",
             first,
         ),
@@ -838,7 +838,7 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
         ("[?item [(option ?note)]]", "note"),
     ] {
         for (open, close) in [("[", "]"), ("[?first ", "]"), ("#{", "}")] {
-            let text = format!("(select (?l :list/all {open}... {each}{close}))");
+            let text = format!("(?l :list/all {open}... {each}{close})");
             let checked = check(&program.analyzer, program.branch, &text, program.env).await?;
             let found: Vec<_> = checked
                 .refusals()
@@ -872,7 +872,7 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
     );
     // What the error says to write.
     let read = |each: &str| {
-        format!("(select [?l ?all] (?l :list/all ?all) (?all collection-member {each}))")
+        format!("(query (deduce (my:row :my/row* [?l ?all])) (?l :list/all ?all) (?all collection-member {each}))")
     };
     assert_eq!(
         program.rows(&read("[?item (option ?note)]")).await?,
@@ -887,7 +887,7 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
         ("[... (option ?x)]", "[... ?x]"),
         ("[?first ... (option ?x)]", "[?first ... ?x]"),
     ] {
-        let read = |list: &str| format!("(select (?l :list/all {list}))");
+        let read = |list: &str| format!("(?l :list/all {list})");
         let rows = program.rows(&read(marked)).await?;
         assert_eq!(rows.len(), 3, "{marked}: {rows:?}");
         assert_eq!(rows, program.rows(&read(plain)).await?, "{marked}");
@@ -935,8 +935,8 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
         ("[:ul ... [:li (text ?x)]]", "(text ?x)", "[:li (text ?x)]"),
     ] {
         for text in [
-            format!("(select (?l :list/all {list}))"),
-            format!("(select [?l ?v] (?l :list/all ?v) (?v = {list}))"),
+            format!("(?l :list/all {list})"),
+            format!("(query (deduce (my:row :my/row* [?l ?v])) (?l :list/all ?v) (?v = {list}))"),
             format!("(rule (deduce (?l :item/tag \"yes\")) (?l :list/all {list}))"),
             format!(
                 "(rule (_ :item/go! {{:item ?l}}) (?l :list/all {list}) (assert (?l :item/tag \"yes\")))"
@@ -988,11 +988,11 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
                   (assert (l:7 :list/all '(f ~(text 4))))"#,
         )
         .await?;
-    let read = |rest: &str| format!("(select (?l :list/all {rest}))");
+    let read = |rest: &str| format!("(?l :list/all {rest})");
     for (text, found) in [
         // What the error says to write.
         (
-            "(select [?l] (?l :list/all ?all) (?all collection-member {:a (text ?x)}))".into(),
+            "(query (deduce (my:row :my/row* [?l])) (?l :list/all ?all) (?all collection-member {:a (text ?x)}))".into(),
             vec!["l:1", "l:3"],
         ),
         (read("[{:a (text _)}]"), vec!["l:1"]),
@@ -1032,7 +1032,7 @@ async fn it_writes_a_list_that_ends_before_what_is_missing() -> Result<()> {
     // Without the mark only a list with both parts is found.
     assert_eq!(
         notebook
-            .submit("(select (?i :item/any [?name ?note]))")
+            .submit("(?i :item/any [?name ?note])")
             .await?
             .0,
         [r#"(i:1 :item/any ["Milk" "oat"])"#]
@@ -1097,7 +1097,7 @@ async fn it_answers_a_peers_list_with_a_part_that_may_be_missing() -> Result<()>
         let (branch, env) = (&notebook.branch, &notebook.operator);
         let mut reader = Program::open(branch, env).await?;
         reader.write(FACTS).await?;
-        let names = "(select (?i :item/name ?name))";
+        let names = "(?i :item/name ?name)";
         let before = reader.rows(names).await?;
         let stored = unrefused(&rule)?;
         assert!(!stored.is_empty(), "{rule}");

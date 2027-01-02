@@ -142,7 +142,7 @@ const GREATEST: [&str; 3] = [
 /// What `t:1` is concluded to be in `relation`, by a read of it.
 async fn said(book: &mut Notebook, relation: &str) -> Result<String> {
     let (rows, _) = book
-        .submit(&format!("(select (t:1 {relation} ?x))"))
+        .submit(&format!("(t:1 {relation} ?x)"))
         .await?;
     let said = format!("(t:1 {relation} ");
     let rows: Vec<&str> = rows
@@ -307,7 +307,7 @@ async fn it_keeps_the_pick_live() -> Result<()> {
         book.submit(rule).await?;
     }
     for relation in [":o/case", ":o/row", ":o/note"] {
-        let query = book.select(&format!("(select (t:1 {relation} ?x))"))?;
+        let query = book.select(&format!("(t:1 {relation} ?x)"))?;
         let mut live = Live::new(book.branch.clone()).standing(&query)?;
         for (write, some) in [
             ("(assert (t:1 :t/rec* {:p :mid :r 2}))", true),
@@ -387,8 +387,8 @@ async fn it_refuses_a_pick_that_says_what_it_has_to_be() -> Result<()> {
         "(rule (deduce (?t :o/any (min ?p :by ?r :as ?q))) (?t :t/rec* {:p ?p :r ?r}))",
         "(rule (deduce (?t :o/case (max ?p :by ?r :as #[:low]))) (?t :t/rec* {:p ?p :r ?r}))",
         "(rule (deduce (?t :o/any {:v ?p :r (max ?r :as natural)})) (?t :t/rec* {:p ?p :r ?r}))",
-        "(select [?t (max ?p :as (text _))] (?t :t/any* ?p))",
-        "(select (max ?p :as (text _)) (?t :t/any* ?p))",
+        "(query (deduce (my:row :my/row* [?t (max ?p :as (text _))])) (?t :t/any* ?p))",
+        "(query (deduce (my:row :my/row* (max ?p :as (text _)))) (?t :t/any* ?p))",
     ] {
         match book.submit(form).await {
             Err(error) if format!("{error:#}").contains(":as") => {}
@@ -586,7 +586,7 @@ async fn it_looks_an_entry_up_by_a_keyword() -> Result<()> {
     book.submit(ENTRIES).await?;
     book.submit("(assert (t:1 :k/entry* {:q \"d\"}))").await?;
     for premises in ["(?k = :q)", "(:q = ?k)", "(?k = ?j) (?j = :q)"] {
-        let select = format!("(select [?k ?v] (t:1 :k/entry* {{?k ?v}}) {premises})");
+        let select = format!("(query (deduce (my:row :my/row* [?k ?v])) (t:1 :k/entry* {{?k ?v}}) {premises})");
         let (rows, _) = book.submit(&select).await.context(select.clone())?;
         assert_eq!(rows, ["[:q \"d\"]"], "{select}");
     }

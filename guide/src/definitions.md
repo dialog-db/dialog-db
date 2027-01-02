@@ -294,7 +294,7 @@ Nothing is stored for an item without a quantity (see [Facts](./facts.md#nothing
 A premise says it with the same mark:
 
 ```clj
-(select (?item :grocery/name _ :grocery/quantity (option ?n)))
+(?item :grocery/name _ :grocery/quantity (option ?n))
 ```
 
 ```clj
@@ -305,19 +305,19 @@ A premise says it with the same mark:
 An optional premise never leaves an item out. It gives a row with the quantity or a row with none. Two things follow.
 
 - **A plain `?n` is refused.** `(?item :grocery/quantity ?n)` would drop the eggs, and nothing on the page would say so. The message says what to write.
-- **It cannot stand alone.** If it holds whether or not there is a fact, it holds of every entity there is. Some other premise has to say which are meant. Here that is the name. `(select (?item :grocery/quantity (option ?n)))` is refused.
+- **It cannot stand alone.** If it holds whether or not there is a fact, it holds of every entity there is. Some other premise has to say which are meant. Here that is the name. `(?item :grocery/quantity (option ?n))` is refused.
 
 To ask only for items that have a quantity, say so with a premise that a missing value does not meet. The type is one:
 
 ```clj
-(select {:item ?item :n ?n} (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
+(query (deduce (my:row :my/row* {:item ?item :n ?n})) (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
 ```
 
 A rule needs the same premise before it can conclude `?n`, since it cannot conclude a value that is not there. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
 
 ```clj
-(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity _))
-(select {:item ?item} (?item :grocery/name _) (unless (?item :grocery/quantity _)))
+(query (deduce (my:row :my/row* {:item ?item})) (?item :grocery/name _) (?item :grocery/quantity _))
+(query (deduce (my:row :my/row* {:item ?item})) (?item :grocery/name _) (unless (?item :grocery/quantity _)))
 ```
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.

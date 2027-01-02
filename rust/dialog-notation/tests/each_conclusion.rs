@@ -112,7 +112,7 @@ fn stored(rule: &str) -> Result<Vec<String>> {
 
 /// The subjects `read` answers of the relation `name` of `domain`.
 async fn subjects(notebook: &mut Notebook, domain: &str, name: &str) -> Result<BTreeSet<String>> {
-    let select = format!("(select (?p :{domain}/{name}* ?v))");
+    let select = format!("(?p :{domain}/{name}* ?v)");
     let (rows, _) = notebook.submit(&select).await?;
     Ok(rows
         .iter()
@@ -162,7 +162,7 @@ async fn it_deduces_every_fact_or_none() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_value_as_every_fact_takes_it() -> Result<()> {
     let any = "(?p :n/any* ?n)";
-    let read = "(select (?p :w/a* ?v)) (select (?p :w/b* ?v))";
+    let read = "(?p :w/a* ?v) (?p :w/b* ?v)";
     let small = [
         "(p:1 :w/a* 4)",
         "(p:1 :w/b* 4)",
@@ -286,7 +286,7 @@ async fn it_gathers_each_fact_by_itself() -> Result<()> {
             for (name, ..) in [one, other] {
                 let mut rows = Vec::new();
                 for domain in ["w", "o"] {
-                    let select = format!("(select (?s :{domain}/{name} ?v))");
+                    let select = format!("(?s :{domain}/{name} ?v)");
                     let (mut found, _) = notebook.submit(&select).await?;
                     found.sort();
                     let plain = found.iter();

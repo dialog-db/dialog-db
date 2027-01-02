@@ -117,9 +117,9 @@ async fn answers(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 async fn set_aside(notebook: &mut Notebook) -> Result<String> {
     let mut left = Vec::new();
     for select in [
-        "(select (?t :todo/done ?x))",
-        "(select (?l :list/keyed* {:key ?k :member ?r}))",
-        "(select (?l :list/item* {?k ?r}))",
+        "(?t :todo/done ?x)",
+        "(?l :list/keyed* {:key ?k :member ?r})",
+        "(?l :list/item* {?k ?r})",
     ] {
         let (_, left_out) = read(notebook, select).await?;
         left.extend(left_out.into_iter().map(|rule| (select, rule)));
@@ -127,7 +127,7 @@ async fn set_aside(notebook: &mut Notebook) -> Result<String> {
     let quarantined = answers(
         notebook,
         "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-         (select (?r :rule/quarantined ?c))",
+         (?r :rule/quarantined ?c)",
     )
     .await?;
     let [quarantined] = <[String; 1]>::try_from(quarantined)
@@ -139,7 +139,7 @@ async fn set_aside(notebook: &mut Notebook) -> Result<String> {
         );
     }
     assert_eq!(
-        read(notebook, "(select (?n :note/body ?b))").await?,
+        read(notebook, "(?n :note/body ?b)").await?,
         (vec![r#"(note:a :note/body "kept")"#.to_string()], vec![]),
         "an unrelated read answers as before"
     );
@@ -166,7 +166,7 @@ async fn a_negation_cycle_closed_by_a_concluder_after_the_reader_is_set_aside() 
     submitted(&mut notebook, CONCLUDER).await?;
     set_aside(&mut notebook).await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?t :todo/done ?x))").await?,
+        answers(&mut notebook, "(?t :todo/done ?x)").await?,
         Vec::<String>::new(),
         "with the concluder set aside, the list holds nothing to read"
     );
@@ -190,7 +190,7 @@ async fn a_negation_cycle_closed_by_a_reader_after_the_concluder_is_set_aside() 
     submitted(&mut notebook, READER).await?;
     set_aside(&mut notebook).await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :list/item* {?k ?r}))").await?,
+        answers(&mut notebook, "(?l :list/item* {?k ?r})").await?,
         [r#"(list:todos :list/item* {"b" todo:b})"#],
         "with the reader set aside, nothing is done and the list holds the to-do"
     );
@@ -296,7 +296,7 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     )
     .await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :list/member* ?r))").await?,
+        answers(&mut notebook, "(?l :list/member* ?r)").await?,
         [
             "(list:a :list/member* todo:a)",
             "(list:b :list/member* todo:a)",
@@ -322,7 +322,7 @@ async fn identities(notebook: &mut Notebook) -> Result<[Vec<String>; 3]> {
             notebook,
             &format!(
                 "(concept :rule/{name} :the dialog.rule/{name} :as {kind})
-                 (select (?r :rule/{name} _))"
+                 (?r :rule/{name} _)"
             ),
         )
         .await?;
@@ -366,8 +366,8 @@ async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
         pull(&mut mine, &peer).await?;
         let mut left_out = Vec::new();
         for select in [
-            "(select (?d :doc/seen* ?s))",
-            "(select (?d :doc/tags* {?k ?l}))",
+            "(?d :doc/seen* ?s)",
+            "(?d :doc/tags* {?k ?l})",
         ] {
             let (_, left) = read(&mut mine, select).await?;
             left_out.push(left.iter().map(ToString::to_string).collect::<Vec<_>>());

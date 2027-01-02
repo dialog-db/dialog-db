@@ -1,8 +1,8 @@
-//! A select that says what an answer is: `(select HEAD premise…)`, where the
+//! A select that says what an answer is: `(query (deduce (my:row :my/row* HEAD)) premise…)`, where the
 //! head is a record or a list, filled in for each answer.
 //!
 //! ```clj
-//! (select {:item ?item :tags (count ?tag)}
+//! (query (deduce (my:row :my/row* {:item ?item :tags (count ?tag)}))
 //!   (?item :grocery/name _)
 //!   (?item :grocery/tag* ?tag))
 //! ; {:item item:2 :tags 1}
@@ -18,7 +18,7 @@
 //! does, for each combination of the variables it holds outside a gather
 //! ([`lift`]).
 //!
-//! A fact stands alone, `(select (?item :grocery/name ?name))`, and answers
+//! A fact stands alone, `(?item :grocery/name ?name)`, and answers
 //! facts. One with premises after it is refused, showing the record to write
 //! ([`headless`]).
 
@@ -136,7 +136,7 @@ pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
     };
     Some(Error::Conditioned(
         first.to_string(),
-        format!("(select {head} {})", premises.join(" ")),
+        format!("(query (deduce (my:row :my/row* {head})) {})", premises.join(" ")),
     ))
 }
 
@@ -203,7 +203,7 @@ fn resolves(item: &Syntax) -> bool {
 pub(crate) fn said(fact: &Syntax, premises: &[Syntax]) -> String {
     let head = shown(fact, premises);
     let premises: Vec<String> = premises.iter().map(Syntax::to_string).collect();
-    format!("(select {head} {})", premises.join(" "))
+    format!("(query (deduce (my:row :my/row* {head})) {})", premises.join(" "))
 }
 
 /// The head that shows what `first`, a fact, binds: a record with a member a
@@ -583,7 +583,7 @@ fn parted(
 /// ```clj
 /// (deduce {:when #{premise… ({:0 ?item} entity-from ?of)}
 ///          :assert #{(?of :count-0* (count ?tag))}})
-/// (select {:item ?item :tags ?gathered}
+/// (query (deduce (my:row :my/row* {:item ?item :tags ?gathered}))
 ///   premise… ({:0 ?item} entity-from ?of) (?of :count-0* ?gathered))
 /// ```
 ///
@@ -769,8 +769,8 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
 /// The refusal of a select of `head` and no premise.
 fn asks_nothing(head: &Syntax) -> Error {
     Error::Refused(format!(
-        "`(select {head})` says what an answer is and no condition: write the conditions after \
-         it, as in `(select {{:name ?name}} (?item :grocery/name ?name))`"
+        "`{head}` says what an answer is and no condition: write the conditions after \
+         it, as in `(query (deduce (my:row :my/row* {{:name ?name}})) (?item :grocery/name ?name))`"
     ))
 }
 

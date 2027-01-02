@@ -29,8 +29,8 @@ const CONCEPTS: &str = "(concept :grocery/item :the demo.grocery/item :as {:name
                         (rule (deduce (?i :grocery/item {:name ?n})) (?i :grocery/name ?n))
 (rule (deduce (?i :grocery/label* ?n)) (?i :grocery/name ?n))";
 
-const ITEM: &str = "(select (item:milk :grocery/item {:name ?n}))";
-const LABEL: &str = "(select (item:milk :grocery/label* ?n))";
+const ITEM: &str = "(item:milk :grocery/item {:name ?n})";
+const LABEL: &str = "(item:milk :grocery/label* ?n)";
 
 fn item(name: &str) -> String {
     format!("(item:milk :grocery/item {{:name \"{name}\"}})")
@@ -181,7 +181,7 @@ async fn it_writes_each_claim_of_a_name() -> Result<()> {
         notebook.submit(&format!("(assert {fact})")).await?;
     }
     let read = notebook
-        .submit("(select (i:5 :pair/card {:title ?t}))")
+        .submit("(i:5 :pair/card {:title ?t})")
         .await?;
     assert_eq!(read.0, [r#"(i:5 :pair/card {:title "written"})"#]);
     let refused = notebook
@@ -335,7 +335,7 @@ async fn an_earlier_rule_stands(mut notebook: Notebook) -> Result<()> {
 (concept :earlier/item :the concept.grocery/item :as {:name text})
 (rule (deduce (?i :earlier/item {:name ?n})) (?i :grocery/name ?n))
 (assert (item:milk :grocery/name \"Milk\"))";
-    const READ: &str = "(select (item:milk :earlier/item {:name ?n}))";
+    const READ: &str = "(item:milk :earlier/item {:name ?n})";
     let earlier = "(item:milk :earlier/item {:name \"Milk\"})";
     notebook.submit(EARLIER).await?;
     assert_eq!(notebook.submit(READ).await?.0, [earlier]);

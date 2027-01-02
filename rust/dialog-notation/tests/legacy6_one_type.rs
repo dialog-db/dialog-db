@@ -247,7 +247,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         submitted.map(|(rows, _)| rows)
     );
     assert!(
-        answered(&mut notebook, "(select (?p :dst/any ?v))")
+        answered(&mut notebook, "(?p :dst/any ?v)")
             .await?
             .is_empty()
     );
@@ -293,7 +293,7 @@ async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
     Ok(())
 }
 
-/// A select of a fact with `_` as its value, `(select (?p :a/f2 _))`,
+/// A select of a fact with `_` as its value, `(?p :a/f2 _)`,
 /// answers every subject that has one, and names no relation of the
 /// notation's own (#1049).
 #[dialog_common::test]
@@ -304,13 +304,13 @@ async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
     ])
     .await?;
     assert_eq!(
-        answered(&mut notebook, "(select (?p :a/f2 _))").await?,
+        answered(&mut notebook, "(?p :a/f2 _)").await?,
         set(&["x:1", "x:2"])
     );
     assert_eq!(
         answered(
             &mut notebook,
-            "(select [?p] (?p :a/f2 _) (unless (?p :a/f2 0)))"
+            "(query (deduce (my:row :my/row* [?p])) (?p :a/f2 _) (unless (?p :a/f2 0)))"
         )
         .await?,
         set(&["x:2"])
@@ -352,12 +352,12 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
             );
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
-                ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),
-                ("(select [?p ?x] (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
-                ("(select (?p :c/k {:x 0.1}))", &["x:2"]),
-                ("(select [?p ?x] (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
+                ("(?p :c/k {:x 0.5})", &["x:1"][..]),
+                ("(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
+                ("(?p :c/k {:x 0.1})", &["x:2"]),
+                ("(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
                 (
-                    "(select [?p ?x] (?p :c/k {:x (float ?x)}) (?x = 0.1))",
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x (float ?x)}) (?x = 0.1))",
                     &["x:2"],
                 ),
             ] {
@@ -443,7 +443,7 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
             (
                 "(rule (deduce (?p :up/v ?r)) (?p :s/v ?x) ({:of ?x :with 1} math-sum ?r))"
                     .to_string(),
-                "(select (?p :up/any ?v))",
+                "(?p :up/any ?v)",
                 // `most + 1` is past the range; `1 + 1` and `least + 1`
                 // are in it.
                 vec![("x:2", 2), ("x:3", least + 1)],
@@ -454,7 +454,7 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
                                     (unless (?p :wrote/v _))}
                           :assert #{(?p :wrote/v ?r)}})"
                     .to_string(),
-                "(select (?p :wrote/any ?v))",
+                "(?p :wrote/any ?v)",
                 vec![("x:2", 2), ("x:3", least + 1)],
             ),
         ];
@@ -462,7 +462,7 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
             rules.push((
                 "(rule (deduce (?p :down/v ?r)) (?p :s/v ?x) ({:of ?x :subtract 1} math-difference ?r))"
                     .to_string(),
-                "(select (?p :down/any ?v))",
+                "(?p :down/any ?v)",
                 // `least - 1` is past the range.
                 vec![("x:1", most - 1), ("x:2", 0)],
             ));
@@ -504,11 +504,11 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
 #[dialog_common::test]
 fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
     for read in [
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?a) ({:of ?x :with 1} math-sum ?a))",
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))",
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?a) ({:of ?x :with 1} math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math-sum ?a))",
     ] {
         let refused = refusals(read);
         assert!(
@@ -517,7 +517,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
         );
     }
     // Ties of one number type stay accepted.
-    let read = "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))";
+    let read = "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math-sum ?c))";
     assert!(refusals(read).is_empty(), "{read}: {:?}", refusals(read));
 }
 
@@ -614,8 +614,8 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
 
-    let (through_type, _) = notebook.submit("(select (?p :t/i8 ?v))").await?;
-    let (through_any, _) = notebook.submit("(select (?p :t/any ?v))").await?;
+    let (through_type, _) = notebook.submit("(?p :t/i8 ?v)").await?;
+    let (through_any, _) = notebook.submit("(?p :t/any ?v)").await?;
     assert_eq!(through_type, ["(x:2 :t/i8 4)"], "{through_type:?}");
     assert_eq!(
         through_any,
@@ -626,7 +626,7 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
     // This build's rule, stored beside it, concludes nothing past the
     // range; the earlier one still does.
     notebook.submit(document).await?;
-    let (through_any, _) = notebook.submit("(select (?p :t/any ?v))").await?;
+    let (through_any, _) = notebook.submit("(?p :t/any ?v)").await?;
     assert_eq!(
         through_any,
         ["(x:1 :t/any -129)", "(x:2 :t/any 4)"],

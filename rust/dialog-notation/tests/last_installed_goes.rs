@@ -28,9 +28,9 @@ const OLDER: [&str; 2] = [
 /// How many rules are set aside, and the entry `y`.
 async fn said(notebook: &mut Notebook) -> Result<(usize, Vec<String>)> {
     let (aside, _) = notebook
-        .submit("(select (?r :rule/quarantined* ?c))")
+        .submit("(?r :rule/quarantined* ?c)")
         .await?;
-    let (rows, _) = notebook.submit(r#"(select (?p :r/best {"y" ?v}))"#).await?;
+    let (rows, _) = notebook.submit(r#"(?p :r/best {"y" ?v})"#).await?;
     Ok((aside.len(), rows))
 }
 
@@ -106,7 +106,7 @@ async fn stands_beside_the_older(newer: &[&str]) -> Result<()> {
         // Tested for, 7 goes from `"y"`, and the newer rule concludes it.
         book.submit(r#"(assert (p:1 :r/best {"z" 7}))"#).await?;
         assert_eq!(said(book).await?, (0, vec![]), "{newer:?}, {at}");
-        let (rows, _) = book.submit(r#"(select (p:1 :r/best {"k" ?v}))"#).await?;
+        let (rows, _) = book.submit(r#"(p:1 :r/best {"k" ?v})"#).await?;
         assert_eq!(rows, [r#"(p:1 :r/best {"k" 7})"#], "{newer:?}, {at}");
     }
     Ok(())

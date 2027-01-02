@@ -69,7 +69,7 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
     assert_eq!(
         answers(
             &mut notebook,
-            &format!("(select (?l :k{last}/item* {{?k ?v}}))")
+            &format!("(?l :k{last}/item* {{?k ?v}})")
         )
         .await?,
         [format!(r#"(list:a :k{last}/item* {{"x" "one"}})"#)],
@@ -84,7 +84,7 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
     )
     .await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :probe/at* {:v ?v}))").await?,
+        answers(&mut notebook, "(?l :probe/at* {:v ?v})").await?,
         [r#"(list:a :probe/at* {:v "one"})"#],
         "the chain's last collection, by a text key"
     );
@@ -136,9 +136,9 @@ async fn a_mixed_chain_answers(depth: usize) -> Result<()> {
     submitted(&mut notebook, &mixed_chain(depth)).await?;
     let last = depth - 1;
     let select = match last % 3 {
-        0 => format!("(select (?x :m/c{last}* {{:v ?v}}))"),
-        1 => format!("(select (?x :m/a{last}* ?v))"),
-        _ => format!("(select (?x :m{last}/item* {{\"k\" ?v}}))"),
+        0 => format!("(?x :m/c{last}* {{:v ?v}})"),
+        1 => format!("(?x :m/a{last}* ?v)"),
+        _ => format!("(?x :m{last}/item* {{\"k\" ?v}})"),
     };
     let rows = answers(&mut notebook, &select).await?;
     assert_eq!(rows.len(), 1, "one row at the end of the chain: {rows:?}");
@@ -184,7 +184,7 @@ async fn a_wide_body_of_chains_answers() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     submitted(&mut notebook, &wide(depth(40), 20)).await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?x :w/top* {:v ?v}))").await?,
+        answers(&mut notebook, "(?x :w/top* {:v ?v})").await?,
         [r#"(node:a :w/top* {:v "one"})"#]
     );
     Ok(())
@@ -223,7 +223,7 @@ async fn a_deep_chain_reading_one_helper_at_every_link_answers() -> Result<()> {
     assert_eq!(
         answers(
             &mut notebook,
-            &format!("(select (?x :h/c{}* {{:v ?v}}))", depth - 1)
+            &format!("(?x :h/c{}* {{:v ?v}})", depth - 1)
         )
         .await?,
         [format!(r#"(node:a :h/c{}* {{:v "one"}})"#, depth - 1)]
@@ -270,7 +270,7 @@ async fn a_deep_chain_reading_a_deep_helper_at_every_link_answers() -> Result<()
     assert_eq!(
         answers(
             &mut notebook,
-            &format!("(select (?x :g/c{}* {{:v ?v}}))", depth - 1)
+            &format!("(?x :g/c{}* {{:v ?v}})", depth - 1)
         )
         .await?,
         [format!(r#"(node:a :g/c{}* {{:v "one"}})"#, depth - 1)]
@@ -308,7 +308,7 @@ async fn a_recursion_over_a_long_path_under_a_deep_chain_answers() -> Result<()>
     let edges = depth(60);
     let mut notebook = Notebook::open().await?;
     submitted(&mut notebook, &recursion_under_chain(edges, 60)).await?;
-    let rows = answers(&mut notebook, "(select (n:0 :r/c59* {:to ?y}))").await?;
+    let rows = answers(&mut notebook, "(n:0 :r/c59* {:to ?y})").await?;
     assert_eq!(rows.len(), edges, "n:0 reaches every node after it");
     Ok(())
 }
@@ -344,7 +344,7 @@ async fn a_recursion_of_keys_through_one_collection_answers() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :probe/last* {:v ?v}))").await?,
+        answers(&mut notebook, "(?l :probe/last* {:v ?v})").await?,
         [r#"(list:a :probe/last* {:v "one"})"#]
     );
     Ok(())
@@ -377,7 +377,7 @@ async fn a_chain_through_negation_answers() -> Result<()> {
         _ => vec![],
     };
     assert_eq!(
-        answers(&mut notebook, &format!("(select (?x :n/p{last} ?v))")).await?,
+        answers(&mut notebook, &format!("(?x :n/p{last} ?v)")).await?,
         expected
     );
     Ok(())
@@ -406,7 +406,7 @@ async fn a_chain_through_options_answers() -> Result<()> {
     submitted(&mut notebook, &option_chain(depth)).await?;
     let last = depth - 1;
     assert_eq!(
-        answers(&mut notebook, &format!("(select (?x :o/a{last} ?v))")).await?,
+        answers(&mut notebook, &format!("(?x :o/a{last} ?v)")).await?,
         [format!(r#"(node:a :o/a{last} "one")"#)]
     );
     Ok(())
@@ -454,7 +454,7 @@ async fn a_deep_chain_of_many_rows_reading_one_helper_twice_a_link_answers() -> 
     assert_eq!(
         answers(
             &mut notebook,
-            &format!("(select (?x :hr/c{last}* {{:v ?v}}))")
+            &format!("(?x :hr/c{last}* {{:v ?v}})")
         )
         .await?,
         expected
@@ -494,11 +494,11 @@ async fn two_deep_reads_polled_interleaved_answer_as_alone() -> Result<()> {
     submitted(&mut notebook, &keyed_chain(depth)).await?;
     submitted(&mut notebook, &mixed_chain(depth)).await?;
     let last = depth - 1;
-    let keyed = format!("(select (?l :k{last}/item* {{?k ?v}}))");
+    let keyed = format!("(?l :k{last}/item* {{?k ?v}})");
     let mixed = match last % 3 {
-        0 => format!("(select (?x :m/c{last}* {{:v ?v}}))"),
-        1 => format!("(select (?x :m/a{last}* ?v))"),
-        _ => format!("(select (?x :m{last}/item* {{\"k\" ?v}}))"),
+        0 => format!("(?x :m/c{last}* {{:v ?v}})"),
+        1 => format!("(?x :m/a{last}* ?v)"),
+        _ => format!("(?x :m{last}/item* {{\"k\" ?v}})"),
     };
     let alone_keyed = answers(&mut notebook, &keyed).await?;
     let alone_mixed = answers(&mut notebook, &mixed).await?;
@@ -544,7 +544,7 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
     submitted(&mut notebook, &keyed_chain(depth)).await?;
     submitted(&mut notebook, &mixed_chain(depth)).await?;
     let last = depth - 1;
-    let keyed = format!("(select (?l :k{last}/item* {{?k ?v}}))");
+    let keyed = format!("(?l :k{last}/item* {{?k ?v}})");
     let alone = answers(&mut notebook, &keyed).await?;
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     analyzer.applied(&dialog_notation::compiler::check(
@@ -592,7 +592,7 @@ async fn a_positive_recursion_through_a_variable_key_answers() -> Result<()> {
     let depth = depth(60);
     let mut notebook = Notebook::open().await?;
     submitted(&mut notebook, &keyed_successor_recursion(depth)).await?;
-    let rows = answers(&mut notebook, "(select (list:a :s/item* {?k ?v}))").await?;
+    let rows = answers(&mut notebook, "(list:a :s/item* {?k ?v})").await?;
     assert_eq!(rows.len(), depth, "{rows:?}");
     Ok(())
 }

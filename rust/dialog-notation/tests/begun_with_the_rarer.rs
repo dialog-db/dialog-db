@@ -251,24 +251,24 @@ async fn it_waits_for_a_few_trips_whichever_relation_has_the_rarer_value() -> Re
     let _alone = simulation::counting().await;
     let joins = [
         // 900 is of the entity at 800, which has 4 as well.
-        ("(select {:p ?p} (?p :a/v* 4) (?p :b/v* 900))", 3),
-        ("(select {:p ?p} (?p :a/v* 900) (?p :b/v* 4))", 3),
-        ("(select {:p ?p} (?p :b/v* 900) (?p :a/v* 4))", 3),
-        ("(select {:p ?p} (?p :b/v* 4) (?p :a/v* 900))", 3),
+        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :b/v* 900))", 3),
+        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 900) (?p :b/v* 4))", 3),
+        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 900) (?p :a/v* 4))", 3),
+        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 4) (?p :a/v* 900))", 3),
         (
-            "(select {:p ?p} (?p :a/v* \"most\") (?p :b/v* \"t900\"))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* \"most\") (?p :b/v* \"t900\"))",
             3,
         ),
         (
-            "(select {:p ?p} (?p :a/v* \"t900\") (?p :b/v* \"most\"))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* \"t900\") (?p :b/v* \"most\"))",
             3,
         ),
         (
-            "(select {:p ?p} (?p :a/v* 4) (?p :c/v* 5) (?p :b/v* 900))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :c/v* 5) (?p :b/v* 900))",
             4,
         ),
         (
-            "(select {:p ?p} (?p :b/v* 4) (?p :c/v* 5) (?p :a/v* 900))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 4) (?p :c/v* 5) (?p :a/v* 900))",
             3,
         ),
     ];
@@ -290,19 +290,19 @@ async fn it_looks_up_what_follows_the_two_values_beside_one_another() -> Result<
     let _alone = simulation::counting().await;
     let joins = [
         (
-            "(select {:p ?p} (?p :a/v* 4) (?p :b/v* 7) (?q :e/to ?p))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :b/v* 7) (?q :e/to ?p))",
             14,
         ),
         (
-            "(select {:p ?p} (?p :a/v* 4) (?p :b/v* 7) (?p :e/n ?n) (?q :e/n ?n))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :b/v* 7) (?p :e/n ?n) (?q :e/n ?n))",
             7,
         ),
         (
-            "(select {:p ?p} (?p :a/v* 4) (?p :e/to ?q) (?q :b/v* 7))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :e/to ?q) (?q :b/v* 7))",
             9,
         ),
         (
-            "(select {:p ?p} (?p :a/v* 7) (?q :b/v* 4) (?p :e/n ?n) (?q :e/n ?n))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 7) (?q :b/v* 4) (?p :e/n ?n) (?q :e/n ?n))",
             8,
         ),
     ];
@@ -323,9 +323,9 @@ async fn it_looks_up_what_follows_the_two_values_beside_one_another() -> Result<
 async fn it_begins_as_planned_where_another_beginning_saves_nothing() -> Result<()> {
     let _alone = simulation::counting().await;
     let joins = [
-        ("(select (?p :v/both* ?n))", 5),
+        ("(?p :v/both* ?n)", 5),
         (
-            "(select {:p ?p} (?p :v/c* 2) (?p :v/a* 3) (?p :v/up* ?q))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :v/c* 2) (?p :v/a* 3) (?p :v/up* ?q))",
             9,
         ),
     ];

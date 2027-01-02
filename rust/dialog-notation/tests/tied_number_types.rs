@@ -162,7 +162,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                                  [:button {{:onclick (:send/{into}! {{:x ?n}})}} ?l])
                                (?c :c/label ?l) {premises})"
                         ),
-                        format!("(select (?c :page/k{at} ?h))"),
+                        format!("(?c :page/k{at} ?h)"),
                         format!(
                             "(c:1 :page/k{at} {{:html [:button {{:onclick \
                              (:send/{into}! {{:x 3}})}} \"one\"]}})"
@@ -173,12 +173,12 @@ async fn written_scenario(form: usize) -> Result<()> {
                             "(concept :rule/k{at} :the mt.rule/k{at} :as {into})
                              (rule (deduce (?c :rule/k{at}* ?n)) {premises})"
                         ),
-                        format!("(select (?c :rule/k{at}* ?v))"),
+                        format!("(?c :rule/k{at}* ?v)"),
                         format!("(c:1 :rule/k{at}* {three})"),
                     ),
                     (
                         induce(&at.to_string(), into, premises),
-                        format!("(select (?c :ind/k{at} ?v))"),
+                        format!("(?c :ind/k{at} ?v)"),
                         format!("(c:1 :ind/k{at} {three})"),
                     ),
                 ];
@@ -282,7 +282,7 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
         .into_iter()
         .enumerate()
         {
-            let select = format!("(select [?c (max ?n)] {premises})");
+            let select = format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {premises})");
             let rows = answered(&mut notebook, "", &select).await?;
             assert_eq!(rows, Some(vec![format!("[c:1 {sent}]")]), "{select}");
             let page = format!(
@@ -290,17 +290,17 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
                  (view/html (?c :page/k{at} [:button {{:onclick (:send/x! {{:x ?n}})}} \"b\"])
                    {premises})"
             );
-            let select = format!("(select (?c :page/k{at} ?h))");
+            let select = format!("(?c :page/k{at} ?h)");
             let rows = answered(&mut notebook, &page, &select).await?;
             let row = format!(
                 "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {sent}}})}} \"b\"]}})"
             );
             assert_eq!(rows, Some(vec![row]), "{page}");
             let rule = format!("(rule (deduce (?c :r/x* ?n)) {premises})");
-            let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
+            let rows = answered(&mut notebook, &rule, "(?c :r/x* ?v)").await?;
             assert_eq!(rows, Some(vec![format!("(c:1 :r/x* {one})")]), "{rule}");
             let rule = induce(&at.to_string(), into, premises);
-            let select = format!("(select (?c :ind/k{at} ?v))");
+            let select = format!("(?c :ind/k{at} ?v)");
             let rows = answered(&mut notebook, &rule, &select).await?;
             assert_eq!(
                 rows,
@@ -323,7 +323,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
     for (definition, select, row) in [
         (
             String::new(),
-            format!("(select [?c (max ?n)] {premises})"),
+            format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {premises})"),
             "[c:1 3]",
         ),
         (
@@ -332,25 +332,25 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
                  (view/html (?c :page/k [:button {{:onclick (:send/float! {{:x ?n}})}} \"b\"])
                    {premises})"
             ),
-            "(select (?c :page/k ?h))".to_string(),
+            "(?c :page/k ?h)".to_string(),
             "(c:1 :page/k {:html [:button {:onclick (:send/float! {:x 3})} \"b\"]})",
         ),
         (
             format!(
                 "(concept :rule/k :the mt.rule/k :as float) (rule (deduce (?c :rule/k* ?n)) {premises})"
             ),
-            "(select (?c :rule/k* ?v))".to_string(),
+            "(?c :rule/k* ?v)".to_string(),
             "(c:1 :rule/k* 3.0)",
         ),
         (
             induce("0", "float", premises),
-            "(select (?c :ind/k0 ?v))".to_string(),
+            "(?c :ind/k0 ?v)".to_string(),
             "(c:1 :ind/k0 3.0)",
         ),
         // The way left to a rule where a tie to a `float` is refused.
         (
             induce("1", "natural", sized),
-            "(select (?c :ind/k1 ?v))".to_string(),
+            "(?c :ind/k1 ?v)".to_string(),
             "(c:1 :ind/k1 3)",
         ),
     ] {
@@ -392,12 +392,12 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
                         "(concept :rule/k{at} :the mt.rule/k{at} :as {into})
                          (rule (deduce (?c :rule/k{at}* ?n)) {premises})"
                     ),
-                    format!("(select (?c :rule/k{at}* ?v))"),
+                    format!("(?c :rule/k{at}* ?v)"),
                     format!("(c:1 :rule/k{at}* {one})"),
                 ),
                 (
                     induce(&at.to_string(), into, premises),
-                    format!("(select (?c :ind/k{at} ?v))"),
+                    format!("(?c :ind/k{at} ?v)"),
                     format!("(c:1 :ind/k{at} {one})"),
                 ),
             ] {

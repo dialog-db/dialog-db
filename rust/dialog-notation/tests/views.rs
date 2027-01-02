@@ -233,7 +233,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
 /// view's subscription.
 async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
     let found = notebook
-        .submit("(select (?i :grocery/row {:html ?h}))")
+        .submit("(?i :grocery/row {:html ?h})")
         .await?
         .0;
     found
@@ -277,7 +277,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     );
 
     let mut page = notebook
-        .page("(select (item:1 :grocery/row {:html ?h}))", WireHost::new())
+        .page("(item:1 :grocery/row {:html ?h})", WireHost::new())
         .await?;
     notebook.frame(&mut page).await?;
     let ops = page.html.host_mut().take();
@@ -365,7 +365,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     let (_, said) = notebook.submit(&sent).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        notebook.submit("(?i :grocery/done ?d)").await?.0,
         ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
     assert_eq!(
@@ -466,7 +466,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
         );
     }
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        notebook.submit("(?i :grocery/done ?d)").await?.0,
         ["(item:1 :grocery/done false)"]
     );
     Ok(())
@@ -659,7 +659,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?i :grocery/card {:html ?h}))")
+            .submit("(?i :grocery/card {:html ?h})")
             .await?
             .0,
         [
@@ -672,7 +672,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     // `design/macros/gaps.md` rows 8 and 63).
     let mut page = notebook
         .page(
-            "(select (item:2 :grocery/card {:html ?h}))",
+            "(item:2 :grocery/card {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -719,7 +719,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
         "{installed:?}"
     );
     let card = notebook
-        .submit("(select (?i :grocery/card {:html ?h}))")
+        .submit("(?i :grocery/card {:html ?h})")
         .await;
     assert!(
         matches!(
@@ -748,7 +748,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
     ] {
         let mut page = notebook
             .page(
-                &format!("(select ({item} :grocery/card {{:html ?h}}))"),
+                &format!("({item} :grocery/card {{:html ?h}})"),
                 dialog_html::StringHost::default(),
             )
             .await?;
@@ -791,7 +791,7 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?i :grocery/card {:html ?h}))")
+            .submit("(?i :grocery/card {:html ?h})")
             .await?
             .0
             .len(),
@@ -854,7 +854,7 @@ async fn it_draws_an_attribute_named_as_a_type_is() -> Result<()> {
         .await?;
     let mut page = notebook
         .page(
-            "(select (page:1 :page/head {:html ?head}))",
+            "(page:1 :page/head {:html ?head})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -962,7 +962,7 @@ async fn it_says_which_whole_record_markup_places() -> Result<()> {
         .await?;
     let mut page = notebook
         .page(
-            "(select (page:1 :page/whole {:html ?whole}))",
+            "(page:1 :page/whole {:html ?whole})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -1141,7 +1141,7 @@ async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
     for (read, value, shown) in taken {
         notebook.submit(&page(read, value)).await?;
         let (rows, _) = notebook
-            .submit("(select (a:1 :card/page {:html ?h}))")
+            .submit("(a:1 :card/page {:html ?h})")
             .await?;
         let said = rows.concat();
         anyhow::ensure!(
@@ -1173,7 +1173,7 @@ async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
         notebook.submit(document).await?;
     }
     let (rows, _) = notebook
-        .submit("(select (?page :page/bare {:html ?html}))")
+        .submit("(?page :page/bare {:html ?html})")
         .await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("Eggs"), "{rows:?}");
@@ -1265,11 +1265,11 @@ async fn it_draws_bytes_as_an_answer_writes_them() -> Result<()> {
             .perform(&notebook.operator)
             .await?;
         notebook.branch.refresh(&notebook.operator).await?;
-        let answered = notebook.submit("(select (s:1 :st/v ?v))").await?.0;
+        let answered = notebook.submit("(s:1 :st/v ?v)").await?.0;
         assert_eq!(answered, ["(s:1 :st/v [1 2])"], "{value:?}");
         let mut shown = notebook
             .page(
-                "(select (s:1 :st/card {:html ?h}))",
+                "(s:1 :st/card {:html ?h})",
                 dialog_html::StringHost::default(),
             )
             .await?;
@@ -1322,7 +1322,7 @@ async fn it_draws_each_kind_of_value_as_it_is_written() -> Result<()> {
             .await?;
         let mut shown = notebook
             .page(
-                "(select (s:1 :st/card {:html ?h}))",
+                "(s:1 :st/card {:html ?h})",
                 dialog_html::StringHost::default(),
             )
             .await?;

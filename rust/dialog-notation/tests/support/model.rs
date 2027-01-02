@@ -67,7 +67,7 @@ pub const DOC: &str = r#"
     (concept :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.
-const ASK: &str = "(select (page:1 :s/view {:html ?view}))";
+const ASK: &str = "(page:1 :s/view {:html ?view})";
 
 /// A generator of numbers, the same ones for a seed.
 pub struct Rng(u64);

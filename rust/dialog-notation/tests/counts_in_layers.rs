@@ -162,9 +162,9 @@ const ENDLESS: [(&str, &str); 6] = [
 ];
 
 const ASKED: [&str; 3] = [
-    "(select (t:2 :t/count* ?n))",
-    "(select (t:2 :t/count* ?n :in _))",
-    "(select (t:2 :t/count* ?n :in ?at))",
+    "(t:2 :t/count* ?n)",
+    "(t:2 :t/count* ?n :in _)",
+    "(t:2 :t/count* ?n :in ?at)",
 ];
 
 /// Asserts that `rows` hold what the facts say, which a recursion left short
@@ -190,7 +190,7 @@ async fn it_ends_a_recursion_that_counts_in_the_layer_it_binds() -> Result<()> {
         let [kept, anew] = [at, at + 1].map(|at| ASKED[at % ASKED.len()]);
         ended(rules, kept, replica.kept(kept, facts).await?);
         ended(rules, anew, replica.read(anew).await?);
-        let (unrelated, left) = replica.read("(select (?a :t/twice* ?n))").await?;
+        let (unrelated, left) = replica.read("(?a :t/twice* ?n)").await?;
         assert_eq!(unrelated, ["(n:1 :t/twice* 8)"], "{rules}");
         assert_eq!(left, [""; 0], "{rules}");
     }
@@ -206,7 +206,7 @@ async fn it_ends_a_recursion_a_peer_wrote() -> Result<()> {
         peer.submit(CLAIMS).await?;
         peer.submit("(assert (n:1 :t/note 4))").await?;
         replica.pull(&peer).await?;
-        let twice = "(select (?a :t/twice* ?n))";
+        let twice = "(?a :t/twice* ?n)";
         let before = replica.read(twice).await?;
         assert_eq!(before.0, ["(n:1 :t/twice* 8)"]);
         let select = ASKED[(at + 2) % ASKED.len()];
@@ -240,25 +240,25 @@ async fn it_answers_whole_a_recursion_through_layers_that_ends() -> Result<()> {
     let starts = "(assert (t:0 :t/start* 0)) (assert (t:0 :t/start* 200 :in :session))";
     for (rules, facts, select, count) in [
         // Round the ring of three in memory, and one way in the session.
-        (path, edges, "(select (?a :t/path* ?z :in :memory))", 9),
-        (path, edges, "(select (?a :t/path* ?z :in :session))", 3),
-        (path, edges, "(select (?a :t/path* ?z :in ?l))", 12),
-        (path, edges, "(select (?a :t/path* ?z :in _))", 12),
+        (path, edges, "(?a :t/path* ?z :in :memory)", 9),
+        (path, edges, "(?a :t/path* ?z :in :session)", 3),
+        (path, edges, "(?a :t/path* ?z :in ?l)", 12),
+        (path, edges, "(?a :t/path* ?z :in _)", 12),
         // Out of the ring into the session, wherever the way there lies.
-        (across, edges, "(select (?a :t/path* ?z :in :session))", 7),
-        (across, edges, "(select (?a :t/path* ?z :in ?l))", 16),
-        (across, edges, "(select (?a :t/path* ?z :in _))", 16),
+        (across, edges, "(?a :t/path* ?z :in :session)", 7),
+        (across, edges, "(?a :t/path* ?z :in ?l)", 16),
+        (across, edges, "(?a :t/path* ?z :in _)", 16),
         // In the layer an entity names.
-        (placed, edges, "(select (?a :t/path* ?z :in :session))", 5),
-        (placed, edges, "(select (?a :t/path* ?z :in ?l))", 5),
+        (placed, edges, "(?a :t/path* ?z :in :session)", 5),
+        (placed, edges, "(?a :t/path* ?z :in ?l)", 5),
         (
             bounded,
             starts,
-            "(select (?a :t/count* ?n :in :memory))",
+            "(?a :t/count* ?n :in :memory)",
             301,
         ),
-        (bounded, starts, "(select (?a :t/count* ?n :in ?l))", 402),
-        (bounded, starts, "(select (?a :t/count* ?n :in _))", 301),
+        (bounded, starts, "(?a :t/count* ?n :in ?l)", 402),
+        (bounded, starts, "(?a :t/count* ?n :in _)", 301),
     ] {
         let (mut replica, _) = Replica::two().await?;
         replica.submit(&format!("{CLAIMS} {rules}")).await?;

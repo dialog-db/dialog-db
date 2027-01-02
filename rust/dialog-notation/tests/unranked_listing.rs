@@ -55,9 +55,9 @@ fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
 fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
     for word in ["max", "min"] {
         for form in [
-            "(select (?t :t/level* (max ?p)))",
-            "(select {:t ?t :p ?p} (?t :o/any* ?p) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
-            "(select {:t ?t :any (max ?p)} (?t :t/level* ?p))",
+            "(?t :t/level* (max ?p))",
+            "(query (deduce (my:row :my/row* {:t ?t :p ?p})) (?t :o/any* ?p) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
+            "(query (deduce (my:row :my/row* {:t ?t :any (max ?p)})) (?t :t/level* ?p))",
             "(rule (deduce (?t :o/any* ?p)) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(rule (deduce (?t :o/pick {:v ?p})) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/level* ?p))",
@@ -87,7 +87,7 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
             assert!(!kept, "{form}");
         }
     }
-    let (refused, _) = checked("(select (?t :t/level* (max ?p)))")?;
+    let (refused, _) = checked("(?t :t/level* (max ?p))")?;
     let said = refused[0].to_string();
     assert!(said.contains("#[:low :mid :high]"), "{said}");
     assert!(said.contains("{:rank (max ?rank) :state ?p}"), "{said}");
@@ -101,8 +101,8 @@ async fn it_refuses_the_greatest_case_of_a_stored_claim() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     for (select, listed) in [
-        ("(select (?t :t/level* (max ?p)))", true),
-        ("(select (?t :t/size* (max ?n)))", false),
+        ("(?t :t/level* (max ?p))", true),
+        ("(?t :t/size* (max ?n))", false),
     ] {
         let fresh = Analyzer::new()?;
         let checked = check_on(&fresh, &notebook.branch, select, &notebook.operator).await?;
@@ -123,11 +123,11 @@ async fn it_refuses_the_greatest_case_of_a_stored_claim() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
     for form in [
-        "(select (?t :t/size* (max ?n)))",
-        "(select (?t :t/any* (max ?e)))",
-        "(select (?t :t/only* (max ?p)))",
-        "(select (?t :t/level* ?p))",
-        "(select {:t ?t :p ?p} (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
+        "(?t :t/size* (max ?n))",
+        "(?t :t/any* (max ?e))",
+        "(?t :t/only* (max ?p))",
+        "(?t :t/level* ?p)",
+        "(query (deduce (my:row :my/row* {:t ?t :p ?p})) (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",
         "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
         "(rule (deduce (?t :o/ranked {:rank (max ?n) :v ?p})) (?t :t/size* ?n) (?t :t/level* ?p))",
@@ -169,7 +169,7 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
         )
         .await?;
     assert!(told.is_empty(), "{told:?}");
-    let select = "(select (?s :s/state ?c))";
+    let select = "(?s :s/state ?c)";
     let query = notebook.select(select)?;
     let mut standing = Live::from(&notebook.branch).standing(query)?;
     for (write, shown) in [
@@ -218,11 +218,11 @@ async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
         .await?;
     here.reopen(&[&listing])?;
     assert_eq!(
-        here.submit("(select (?t :o/pick {:v ?p}))").await?.0,
+        here.submit("(?t :o/pick {:v ?p})").await?.0,
         ["(t:1 :o/pick {:v :mid})"]
     );
     assert_eq!(
-        here.submit("(select (?t :t/level* ?p))").await?.0.len(),
+        here.submit("(?t :t/level* ?p)").await?.0.len(),
         3,
         "the facts read as before"
     );

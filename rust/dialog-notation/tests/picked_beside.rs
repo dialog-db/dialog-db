@@ -163,7 +163,7 @@ async fn both(replica: &mut Replica, at: usize, premises: &str) -> Result<Vec<St
          (rule (deduce (?c {name} {{:beside ?k :picked ?v}})) {premises})"
     );
     replica.write(&concept).await?;
-    let select = format!("(select (?c {name} {{:beside ?k :picked ?v}}))");
+    let select = format!("(?c {name} {{:beside ?k :picked ?v}})");
     held_alone(replica, &select).await
 }
 
@@ -236,9 +236,9 @@ async fn it_picks_beside_another_read_what_it_picks_of_one_entity() -> Result<()
     // The other read binds what is picked too, or hides it, and a select
     // gathers its own rows.
     for select in [
-        "(select [?c ?v] (?c :o/n ?v) (?c :o/m* ?v-each) (?v = (max ?v-each)))",
-        "(select [?c ?v] (?c :o/n ?v) (unless (?c :o/most* ?v)))",
-        "(select [?c ?v] (?c :o/drawn* ?v-each) (?v = (max ?v-each)) (?c :o/other ?v))",
+        "(query (deduce (my:row :my/row* [?c ?v])) (?c :o/n ?v) (?c :o/m* ?v-each) (?v = (max ?v-each)))",
+        "(query (deduce (my:row :my/row* [?c ?v])) (?c :o/n ?v) (unless (?c :o/most* ?v)))",
+        "(query (deduce (my:row :my/row* [?c ?v])) (?c :o/drawn* ?v-each) (?v = (max ?v-each)) (?c :o/other ?v))",
     ] {
         let rows = held_alone(&replica, select).await?;
         assert!(!rows.is_empty(), "{select}");

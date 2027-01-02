@@ -167,7 +167,7 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
             continue;
         }
         text += &format!("(concept :out/{form}{at} :the xyz.out/{form}{at} :as any)");
-        selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
+        selects.push(format!("(?t :out/{form}{at}* ?v)"));
     }
     text += &format!(
         "(concept :c/v{at} :the xyz.c/v{at} :as {{:g any}})
@@ -183,7 +183,7 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
               (assert (?t :out/head{at}* true)))"
         );
     }
-    selects.push(format!("(select (?t :c/v{at} {{:g ?g}}))"));
+    selects.push(format!("(?t :c/v{at} {{:g ?g}})"));
     (text, selects)
 }
 
@@ -356,7 +356,7 @@ async fn it_elects_a_stored_value_after_one_of_a_ring_in_every_form() -> Result<
 async fn it_picks_among_the_values_of_a_shape() -> Result<()> {
     let mut wrong = Vec::new();
     let pick = |pick: &str, is: &str, layer: &str| {
-        format!("(select ({layer} claim-{pick} {{:the :xyz.k/m :of ?t :is {is}}}))")
+        format!("({layer} claim-{pick} {{:the :xyz.k/m :of ?t :is {is}}})")
     };
     for (values, reads) in [
         // Every number is before every tuple, and text after them.
@@ -457,10 +457,10 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
             here.branch.refresh(&here.operator).await?;
             // A select takes the shape written in the negated read itself.
             let within =
-                format!("(select [?t ?n] (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))");
+                format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))");
             for (select, holds) in [
-                ("(select (t:1 :o/r* ?v))", holds),
-                ("(select (t:1 :o/n* ?v))", !holds),
+                ("(t:1 :o/r* ?v)", holds),
+                ("(t:1 :o/n* ?v)", !holds),
                 (within.as_str(), !holds),
             ] {
                 let rows = here.submit(select).await?.0;
@@ -528,9 +528,9 @@ async fn it_answers_a_peers_rule_that_uses_each_shape_twice() -> Result<()> {
             nest("7")
         ))
         .await?;
-    let rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+    let rows = notebook.submit("(?x :o/v* ?v)").await?.0;
     assert_eq!(rows, ["(x:1 :o/v* 7)"], "{rows:?}");
-    let rows = notebook.submit("(select (?x :k/e ?v))").await?.0;
+    let rows = notebook.submit("(?x :k/e ?v)").await?.0;
     assert_eq!(rows, ["(x:3 :k/e 3)"], "{rows:?}");
     Ok(())
 }

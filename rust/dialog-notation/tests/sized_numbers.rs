@@ -46,7 +46,7 @@ async fn concluded(notebook: &mut Notebook, body: &str) -> Result<Vec<String>> {
     notebook
         .submit(&format!("(rule (deduce (?p :c/out ?out)) {body})"))
         .await?;
-    Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
+    Ok(notebook.submit("(?p :c/out ?v)").await?.0)
 }
 
 /// A quotient divides the number, whichever operand is sized, and whether it
@@ -81,7 +81,7 @@ async fn it_divides_a_number_of_any_width_as_the_number() -> Result<()> {
 /// is answered as the whole number it is, and a whole zero divides nothing.
 #[dialog_common::test]
 async fn it_reads_a_number_it_divides_as_it_is_stored() -> Result<()> {
-    const HALVED: &str = "(select {:p ?p :x ?x} (?p :c/n ?x) ({:of ?x :by 2} math-quotient ?r))";
+    const HALVED: &str = "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :c/n ?x) ({:of ?x :by 2} math-quotient ?r))";
     const INTO: &str = "(?p :c/n ?x) ({:of 3 :by ?x} math-quotient ?out)";
     for kind in WHOLE {
         let mut notebook = holding(kind, "3").await?;
@@ -108,7 +108,7 @@ async fn it_compares_a_number_of_any_width_with_a_float_by_value() -> Result<()>
                 .submit(&format!("(assert (t:1 :c/f {float}))"))
                 .await?;
             for equal in ["(?x = ?y)", "(?y = ?x)"] {
-                let ask = format!("(select [?p ?x] (?p :c/n ?x) (?p :c/f ?y) {equal})");
+                let ask = format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :c/n ?x) (?p :c/f ?y) {equal})");
                 assert_eq!(
                     notebook.submit(&ask).await?.0.is_empty(),
                     !holds,
@@ -156,7 +156,7 @@ async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
         notebook
             .submit(&format!("(rule (deduce (?p :c/out {out})) {body})"))
             .await?;
-        let mut rows = notebook.submit("(select (?p :c/out ?v))").await?.0;
+        let mut rows = notebook.submit("(?p :c/out ?v)").await?.0;
         rows.sort();
         assert_eq!(rows, expected, "{body}");
     }
@@ -186,7 +186,7 @@ async fn it_divides_nothing_by_a_zero() -> Result<()> {
                         "(rule (deduce (?p :c/out ?r)) (?p :c/n ?x) {quotient})"
                     ))
                     .await?;
-                let rows = notebook.submit("(select (?p :c/out ?v))").await?.0;
+                let rows = notebook.submit("(?p :c/out ?v)").await?.0;
                 assert_eq!(rows, Vec::<String>::new(), "{kind}: {quotient}");
             }
         }

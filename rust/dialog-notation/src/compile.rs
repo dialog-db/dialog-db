@@ -600,8 +600,8 @@ pub struct Query {
     /// variable the premises bind it as.
     variables: BTreeMap<String, String>,
     /// Each relation the select's fact was written with and the value
-    /// written for it, `todo/text` and `?x` of `(select (todo:9
-    /// :todo/text ?x))`: a row is said as the fact an author could write
+    /// written for it, `todo/text` and `?x` of `(todo:9
+    /// :todo/text ?x)`: a row is said as the fact an author could write
     /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
     /// no fact.
     pub(crate) said: Vec<(String, Syntax)>,

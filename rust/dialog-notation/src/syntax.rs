@@ -1538,9 +1538,6 @@ impl Syntax {
                 if let Some(rule) = crate::rule::written(self) {
                     return rule;
                 }
-                if let ([fact], Some(ASK)) = (operand.items.as_slice(), self.applies()) {
-                    return fact.form();
-                }
                 let field =
                     |(name, held): (&String, &Syntax)| Part::Field(name.clone(), held.form());
                 let mut parts: Vec<Part> = match operand.items.as_slice() {

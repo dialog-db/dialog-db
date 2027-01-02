@@ -49,7 +49,7 @@ const LIST: &str = r#"
 (assert (item:4 :grocery/name "Flour" :grocery/shop shop:bakery :grocery/done false))
 "#;
 
-const LINES: &str = "(select (?item :grocery/item ?line))";
+const LINES: &str = "(?item :grocery/item ?line)";
 const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#;
 const BOUGHT: &str = r#"(item:3 :grocery/item {:done true :name "Rye bread" :shop "Bakery"})"#;
 const FLOUR: &str = r#"(item:4 :grocery/item {:done false :name "Flour" :shop "Bakery"})"#;
@@ -151,7 +151,7 @@ async fn it_brings_the_views_and_their_names() -> Result<()> {
 (view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
   (?shop :shop/list {:html ?list}))
 "#;
-    let select = "(select (app:grocery :grocery/page {:html ?page}))";
+    let select = "(app:grocery :grocery/page {:html ?page})";
     for claimed in [false, true] {
         let (mut bob, mut alice) = Notebook::open_two().await?;
         for text in [CLAIMS, RULES, LIST] {

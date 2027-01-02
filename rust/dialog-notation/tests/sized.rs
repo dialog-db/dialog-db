@@ -131,11 +131,11 @@ async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
             "(concept :reading/both :the xyz.reading/both :as {:size SIZED :unit text})",
             "(concept :reading/both :the xyz.reading/both :as {:size (option SIZED)})",
             "(concept :reading/named :the xyz.reading.named :as {text SIZED})",
-            "(select (?r :reading/any (SIZED ?v)))",
-            "(select (?r :reading/any (:SIZED ?v)))",
-            "(select (?r :reading/any (SIZED 0.1)))",
-            "(select (?r :reading/any {:size (SIZED ?v)}))",
-            "(select {:r ?r :v ?v} (?r :reading/any ?v) (unless (?r :reading/any (SIZED _))))",
+            "(?r :reading/any (SIZED ?v))",
+            "(?r :reading/any (:SIZED ?v))",
+            "(?r :reading/any (SIZED 0.1))",
+            "(?r :reading/any {:size (SIZED ?v)})",
+            "(query (deduce (my:row :my/row* {:r ?r :v ?v})) (?r :reading/any ?v) (unless (?r :reading/any (SIZED _))))",
             "(rule (deduce (?r :reading/any ?v)) (?r :reading/any (SIZED ?v)))",
             "(rule (deduce (?r :reading/item {:size (SIZED ?v)})) (?r :reading/any ?v))",
             "(induce {:when #{(?r :reading/any (SIZED ?v))} :assert #{(?r :reading/any 1)}})",
@@ -165,7 +165,7 @@ async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
                 "{form}: {submitted:?}"
             );
             // The claim beside it is not kept either.
-            let read = notebook.submit("(select (?r :reading/any ?v))").await;
+            let read = notebook.submit("(?r :reading/any ?v)").await;
             assert!(
                 matches!(
                     read.as_ref()
@@ -198,15 +198,15 @@ async fn it_keeps_the_words_of_the_sized_floats_as_names() -> Result<()> {
         .await?;
     for (read, row) in [
         (
-            "(select (?f :format/kind ?k))",
+            "(?f :format/kind ?k)",
             "(format:a :format/kind :float32)",
         ),
         (
-            "(select (?f :format/widths {:float32 ?n}))",
+            "(?f :format/widths {:float32 ?n})",
             "(format:a :format/widths {:float32 4})",
         ),
         (
-            "(select (?f :format/label ?l))",
+            "(?f :format/label ?l)",
             r#"(format:a :format/label "float64")"#,
         ),
     ] {
@@ -231,7 +231,7 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?r :reading/item {:size ?size}))")
+            .submit("(?r :reading/item {:size ?size})")
             .await?
             .0,
         vec!["(reading:a :reading/item {:size 25})"]

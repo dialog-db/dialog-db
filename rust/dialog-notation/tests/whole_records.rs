@@ -296,7 +296,7 @@ fn it_stores_each_as_one_record() -> Result<()> {
 
 /// The form a program gives of the rule `entity` it holds.
 async fn printed(notebook: &mut Notebook, entity: &Entity) -> Result<String> {
-    let (forms, _) = notebook.submit("(select (?def :syntax ?form))").await?;
+    let (forms, _) = notebook.submit("(?def :syntax ?form)").await?;
     let prefix = format!("({entity} :syntax '");
     let mut found = forms
         .iter()
@@ -339,7 +339,7 @@ async fn it_gathers_nothing_of_a_list_whose_items_may_be_missing() -> Result<()>
             notebook.submit(text).await?;
         }
         notebook.reopen(&[CLAIMS])?;
-        let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+        let (rows, _) = notebook.submit("(?l :out/any ?v)").await?;
         let said = [("l:1", some), ("l:2", none)].map(|(l, v)| format!("({l} :out/any {v})"));
         assert_eq!(rows, said, "{rule}");
         let printed = printed(&mut notebook, &records[0].0).await?;
@@ -374,7 +374,7 @@ async fn it_keeps_a_rule_that_writes_what_it_counts_as_one() -> Result<()> {
         }
         notebook.reopen(&[CLAIMS])?;
         notebook.submit("(:out/size! {:list l:1})").await?;
-        let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+        let (rows, _) = notebook.submit("(?l :out/any ?v)").await?;
         assert_eq!(rows, [format!("(l:1 :out/any {answer})")]);
     }
     Ok(())
@@ -427,7 +427,7 @@ async fn it_refuses_a_rule_that_writes_what_it_counts_and_fires_on_nothing_it_co
         ("(retract (l:1 :list/item* i:2))", 1),
     ] {
         notebook.submit(save).await?;
-        let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+        let (rows, _) = notebook.submit("(?l :out/any ?v)").await?;
         assert_eq!(rows, [format!("(l:1 :out/any {held})")], "{save}");
     }
     Ok(())
@@ -464,12 +464,12 @@ async fn it_sets_aside_a_stored_rule_that_writes_what_it_counts() -> Result<()> 
     notebook.branch.refresh(&notebook.operator).await?;
     notebook.reopen(&[CLAIMS])?;
     notebook.submit(FACTS).await?;
-    let (rows, _) = notebook.submit("(select (?l :out/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?l :out/any ?v)").await?;
     assert_eq!(rows, [""; 0]);
-    let (rows, _) = notebook.submit("(select (?l :list/name ?v))").await?;
+    let (rows, _) = notebook.submit("(?l :list/name ?v)").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (said, _) = notebook
-        .submit("(concept :rule/invalid :the dialog.rule/invalid :as text) (select (?r :rule/invalid* ?why))")
+        .submit("(concept :rule/invalid :the dialog.rule/invalid :as text) (?r :rule/invalid* ?why)")
         .await?;
     assert!(
         matches!(&said[..], [why] if why.contains(named.entity().as_str())
@@ -499,7 +499,7 @@ async fn it_answers_prints_and_uninstalls_each() -> Result<()> {
             // Another program: it is told the concepts alone.
             other.reopen(&[CLAIMS])?;
             let relation = relation(&rule)?;
-            let select = format!("(select (l:1 {relation} ?v))");
+            let select = format!("(l:1 {relation} ?v)");
             let (rows, _) = other.submit(&select).await?;
             let expected = format!("(l:1 {relation} {answer})");
             if rows != [expected.clone()] {
@@ -518,7 +518,7 @@ async fn it_answers_prints_and_uninstalls_each() -> Result<()> {
             }
             other.submit(&format!("(uninstall {entity})")).await?;
             let (rows, _) = other.submit(&select).await?;
-            let (forms, _) = other.submit("(select (?def :syntax ?form))").await?;
+            let (forms, _) = other.submit("(?def :syntax ?form)").await?;
             let left = forms.iter().filter(|form| form.contains("deduce:1:"));
             let left: Vec<&String> = left.collect();
             if !rows.is_empty() || !left.is_empty() {

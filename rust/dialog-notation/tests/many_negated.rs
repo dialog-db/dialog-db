@@ -110,7 +110,7 @@ async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
         "{MARKED} (concept :k/row :the demo.k/row :as {{:v natural}})
                   (rule (deduce (?x :k/row* {{:v ?v}})) (?x :g/a ?v) (unless (?x :d/marked* _)))"
     );
-    answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
+    answers(&rules, "(?x :k/row* ?r)", shown, |at| at % 3 == 2).await
 }
 
 /// Below a second `unless`, a row that is not dropped where it should be
@@ -122,7 +122,7 @@ async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
            (concept :k/row :the demo.k/row :as {{:v natural}})
            (rule (deduce (?x :k/row* {{:v ?v}})) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
     );
-    answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
+    answers(&rules, "(?x :k/row* ?r)", shown, |at| at % 3 != 2).await
 }
 
 /// What a rule that reads itself reaches through every layer.
@@ -132,7 +132,7 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
                  (rule (deduce (?x :d/reach* ?z)) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
                  (concept :k/row :the demo.k/row :as {:v natural})
                  (rule (deduce (?x :k/row* {:v ?v})) (?x :g/a ?v) (unless (?x :d/reach* _)))";
-    answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
+    answers(rules, "(?x :k/row* ?r)", shown, |at| at % 3 == 2).await
 }
 
 /// An `unless` that reads in the layer each row was read in drops a row
@@ -142,9 +142,9 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
 /// its rows is kept.
 #[dialog_common::test]
 async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
-    let stored = "(select [?x ?v] (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
+    let stored = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
     answers("", stored, numbered, |at| at % 3 != 1).await?;
-    let deduced = "(select [?x ?v] (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
+    let deduced = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
     answers(MARKED, deduced, numbered, |_| true).await
 }
 
@@ -152,10 +152,10 @@ async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
 /// in every row: the `unless` drops no row for it.
 #[dialog_common::test]
 async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
-    let absent = "(select [?x ?v] (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
+    let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
     answers("", absent, numbered, |_| true).await?;
     let absent =
-        "(select [?x ?v] (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
+        "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
     answers("", absent, numbered, |_| true).await
 }
 
@@ -165,7 +165,7 @@ async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
 async fn it_drops_a_number_read_as_another_type() -> Result<()> {
     let row = |at: usize| format!("[e:{at} {at}]");
     for kind in ["?v", "(natural ?v)", "(integer ?v)", "(float ?v)"] {
-        let read = format!("(select [?x ?v] (?x :g/one ?v) (unless (?x :g/two {kind})))");
+        let read = format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :g/one ?v) (unless (?x :g/two {kind})))");
         answers("", &read, row, |at| at % 3 == 2).await?;
     }
     Ok(())
@@ -230,7 +230,7 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
                     let mut answered = Vec::new();
                     for read in &reads {
                         let select =
-                            format!("(select [?x ?v] (?x :u/n{many} ?v) (unless (?x {read})))");
+                            format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :u/n{many} ?v) (unless (?x {read})))");
                         // A type that reads none of what is held is refused.
                         let Ok((rows, ..)) = notebook.submit(&select).await else {
                             answered.push(BTreeSet::new());
@@ -484,7 +484,7 @@ async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Resu
     let mut wrong = Vec::new();
     for (relation, kept) in &asked {
         for negated in [":b/stored", ":b/ruled", ":b/twice"] {
-            let select = format!("(select [?p ?v] (?p {relation} ?v) (unless (?v {negated} _)))");
+            let select = format!("(query (deduce (my:row :my/row* [?p ?v])) (?p {relation} ?v) (unless (?v {negated} _)))");
             let found: BTreeSet<String> = notebook.submit(&select).await?.0.into_iter().collect();
             if found != *kept {
                 wrong.push(format!("{select}: {found:?}, not {kept:?}"));

@@ -63,52 +63,52 @@ fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         // Depth three and four in an open map.
         (
-            r#"(select (?x :t/name ?a :t/deep {:a {:b {:c _}}}))"#,
+            r#"(?x :t/name ?a :t/deep {:a {:b {:c _}}})"#,
             vec![DEEP],
         ),
         (
-            r#"(select (?x :t/name ?a :t/deep {:a {:b {:c {:d _}}}}))"#,
+            r#"(?x :t/name ?a :t/deep {:a {:b {:c {:d _}}}})"#,
             vec![DEEP],
         ),
         (
-            r#"(select (?x :t/name ?a :t/deep {:a {:b {:c {:e 5 ... ?more}}}}))"#,
+            r#"(?x :t/name ?a :t/deep {:a {:b {:c {:e 5 ... ?more}}}})"#,
             vec![DEEP],
         ),
         (
-            r#"(select (?x :t/name ?a :t/deep {:a {:b _ ... ?rest}}))"#,
+            r#"(?x :t/name ?a :t/deep {:a {:b _ ... ?rest}})"#,
             vec![DEEP],
         ),
         // An entry inside a record inside an entry: a map's keys are
         // said as keywords, as any answer says them (`answer_shapes.rs`).
         (
-            r#"(select (?x :t/name ?a :t/erm* {"k" {:m {"p" _}}}))"#,
+            r#"(?x :t/name ?a :t/erm* {"k" {:m {"p" _}}})"#,
             vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/erm* {_ {:m {"q" ?q}}}))"#,
+            r#"(?x :t/name ?a :t/erm* {_ {:m {"q" ?q}}})"#,
             vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/erm* {"k" {:n _}}))"#,
+            r#"(?x :t/name ?a :t/erm* {"k" {:n _}})"#,
             vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#],
         ),
         // A list of records.
         (
-            r#"(select (?x :t/name ?a :t/lr [{:n _} ...]))"#,
+            r#"(?x :t/name ?a :t/lr [{:n _} ...])"#,
             vec![r#"(x:1 :t/name "A" :t/lr [{:n "a" :v 1} {:n "b" :v 2}])"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/lr [_ {:v 2}]))"#,
+            r#"(?x :t/name ?a :t/lr [_ {:v 2}])"#,
             vec![r#"(x:1 :t/name "A" :t/lr [{:n "a" :v 1} {:n "b" :v 2}])"#],
         ),
         // An optional member: `_` matches it where it is held.
         (
-            r#"(select (?x :t/name ?a :t/rec {:c _}))"#,
+            r#"(?x :t/name ?a :t/rec {:c _})"#,
             vec![r#"(x:2 :t/name "C" :t/rec {:a 2 :c "cc" :name "S"})"#],
         ),
         // A rest variable beside a blank.
         (
-            r#"(select (?x :t/num ?n :t/rec {:name _ ... ?r}))"#,
+            r#"(?x :t/num ?n :t/rec {:name _ ... ?r})"#,
             vec![
                 r#"(x:1 :t/num 7 :t/rec {:a 1 :name "R"})"#,
                 r#"(x:2 :t/num 8 :t/rec {:a 2 :c "cc" :name "S"})"#,
@@ -116,23 +116,23 @@ fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
         ),
         // A starred relation of records, and a starred blank.
         (
-            r#"(select (?x :t/name ?a :t/recs* {:n _}))"#,
+            r#"(?x :t/name ?a :t/recs* {:n _})"#,
             vec![
                 r#"(x:1 :t/name "A" :t/recs* {:n "r1" :v 1})"#,
                 r#"(x:1 :t/name "A" :t/recs* {:n "r2" :v 2})"#,
             ],
         ),
         (
-            r#"(select (?x :t/name ?a :t/recs* {:v 2 ... _}))"#,
+            r#"(?x :t/name ?a :t/recs* {:v 2 ... _})"#,
             vec![r#"(x:1 :t/name "A" :t/recs* {:n "r2" :v 2})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/tag* _))"#,
+            r#"(?x :t/name ?a :t/tag* _)"#,
             vec![r#"(x:1 :t/name "A" :t/tag* "p")"#],
         ),
         // Three relations, each with a deep blank.
         (
-            r#"(select (?x :t/name _ :t/deep {:a {:b {:c {:d _}}}} :t/erm* {"k" {:m {"p" _}}}))"#,
+            r#"(?x :t/name _ :t/deep {:a {:b {:c {:d _}}}} :t/erm* {"k" {:m {"p" _}}})"#,
             vec![
                 r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D" :e 5}} :f 1}} :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#,
             ],
@@ -198,7 +198,7 @@ async fn each_printed_answer_reads_back_as_the_same_rows() -> Result<()> {
 #[dialog_common::test]
 async fn a_peers_fact_under_a_selects_report_does_not_change_its_answer() -> Result<()> {
     let mut notebook = holding(HELD).await?;
-    let select = "(select (?x :t/name ?a :t/num ?n))";
+    let select = "(?x :t/name ?a :t/num ?n)";
     let expected = vec![
         r#"(x:1 :t/name "A" :t/num 7)"#,
         r#"(x:2 :t/name "C" :t/num 8)"#,

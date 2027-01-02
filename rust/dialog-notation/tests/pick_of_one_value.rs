@@ -43,7 +43,7 @@ fn forms(premise: &str) -> Vec<String> {
         format!("(rule (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
         format!("(rule (deduce (?x :o/m* ?v)) {premise} (unless (?x :k/r ?v)))"),
-        format!("(select [?x ?v] (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"),
+        format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"),
     ]
 }
 
@@ -73,7 +73,7 @@ fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
 fn it_refuses_a_pick_of_a_relation_of_one_value() -> Result<()> {
     for word in ["max", "min"] {
         for layer in ["", " :in ?layer", " :in :session", " :in _"] {
-            let document = format!("(select (?x :k/r ({word} ?v){layer}))");
+            let document = format!("(?x :k/r ({word} ?v){layer})");
             let (errors, kept) = checked(&document)?;
             assert!(
                 matches!(
@@ -159,9 +159,9 @@ async fn it_runs_a_peers_rule_that_picks_of_a_relation_of_one_value() -> Result<
         .await?;
     ours.submit("(assert (p:1 :k/r 5))").await?;
     pulled(&mut ours, &theirs).await?;
-    let (rows, _) = ours.submit("(select (?x :o/m* ?v))").await?;
+    let (rows, _) = ours.submit("(?x :o/m* ?v)").await?;
     assert_eq!(rows, ["(p:1 :o/m* 5)"]);
-    let (rows, _) = ours.submit("(select (?x :k/r ?v))").await?;
+    let (rows, _) = ours.submit("(?x :k/r ?v)").await?;
     assert_eq!(rows, ["(p:1 :k/r 5)"]);
     Ok(())
 }
@@ -189,7 +189,7 @@ async fn it_elects_over_layers_in_a_head() -> Result<()> {
         ("(assert (p:1 :k/r 8 :in :session))", 8),
     ] {
         ours.submit(written).await?;
-        let (rows, _) = ours.submit("(select (?x :k/top {:v ?v}))").await?;
+        let (rows, _) = ours.submit("(?x :k/top {:v ?v})").await?;
         assert_eq!(rows, [format!("(p:1 :k/top {{:v {top}}})")], "{written}");
     }
     Ok(())
@@ -203,7 +203,7 @@ async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result
     ours.submit(CLAIMS).await?;
     ours.submit("(assert (p:1 :k/r 9))").await?;
     ours.submit("(assert (p:1 :k/r 2 :in :session))").await?;
-    let (rows, _) = ours.submit("(select (?x :k/r ?v :in :session))").await?;
+    let (rows, _) = ours.submit("(?x :k/r ?v :in :session)").await?;
     assert_eq!(rows, ["(p:1 :k/r 2)"]);
     Ok(())
 }
@@ -239,14 +239,14 @@ fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result
 /// is written where a relation is read and never where it is claimed.
 #[dialog_common::test]
 fn it_names_a_claim_that_can_be_written_for_a_pick_in_the_channel() -> Result<()> {
-    let (errors, _) = checked("(select (?x :k/r! (max ?v)))")?;
+    let (errors, _) = checked("(?x :k/r! (max ?v))")?;
     let [error @ Error::ElectsOne(..)] = errors.as_slice() else {
         panic!("{errors:?}");
     };
     let said = error.to_string();
     assert!(said.contains("read every value, `:k/r*`"), "{said}");
     assert!(!said.contains("!*"), "{said}");
-    let (errors, kept) = checked("(select (?x :k/s*! (max ?v)))")?;
+    let (errors, kept) = checked("(?x :k/s*! (max ?v))")?;
     assert!(errors.is_empty() && kept, "{errors:?}");
     Ok(())
 }

@@ -107,9 +107,9 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
                     let got = answers(
                         &texts,
                         &[
-                            "(select (?p :c/o ?r))",
-                            "(select (?p :r/t ?t))",
-                            "(select (?p :pg/x ?h))",
+                            "(?p :c/o ?r)",
+                            "(?p :r/t ?t)",
+                            "(?p :pg/x ?h)",
                         ],
                     )
                     .await?;
@@ -140,7 +140,7 @@ async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
         ];
         let read = |name: &str| {
             (
-                format!("(select (?p :{name}/v{star} ?y))"),
+                format!("(?p :{name}/v{star} ?y)"),
                 format!("(p:1 :{name}/v{star} \"q\")"),
             )
         };

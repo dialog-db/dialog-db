@@ -93,7 +93,7 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 async fn it_holds_a_command_in_the_channel_for_one_turn() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     run(&mut notebook, LIST).await?;
-    let done = "(select (item:3 :grocery/done ?done))";
+    let done = "(item:3 :grocery/done ?done)";
     run(&mut notebook, "(:grocery/toggle! {:item item:3})").await?;
     assert_eq!(
         run(&mut notebook, done).await?,
@@ -120,9 +120,9 @@ async fn it_holds_a_command_in_the_channel_for_one_turn() -> Result<()> {
         ["(item:3 :grocery/done true)"]
     );
     for gone in [
-        "(select (?tap :grocery/toggle ?what :in :channel))",
-        "(select (?tap :grocery/toggle ?what :in _))",
-        "(select (?tap :grocery/toggle ?what))",
+        "(?tap :grocery/toggle ?what :in :channel)",
+        "(?tap :grocery/toggle ?what :in _)",
+        "(?tap :grocery/toggle ?what)",
     ] {
         assert_eq!(
             run(&mut notebook, gone).await?,
@@ -132,9 +132,9 @@ async fn it_holds_a_command_in_the_channel_for_one_turn() -> Result<()> {
     }
     // A stored relation asked for in the channel is not there either.
     for stored in [
-        "(select (?item :grocery/name ?name :in :channel))",
-        "(select (?item :grocery/name! ?name))",
-        "(select (?item :grocery/item ?what :in :channel))",
+        "(?item :grocery/name ?name :in :channel)",
+        "(?item :grocery/name! ?name)",
+        "(?item :grocery/item ?what :in :channel)",
     ] {
         assert_eq!(
             run(&mut notebook, stored).await?,
@@ -171,7 +171,7 @@ async fn it_refuses_a_layer_named_twice_and_a_rule_that_sends() -> Result<()> {
         "{refused}"
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:3 :grocery/done ?done))").await?,
+        run(&mut notebook, "(item:3 :grocery/done ?done)").await?,
         ["(item:3 :grocery/done false)"]
     );
     Ok(())
@@ -259,7 +259,7 @@ async fn it_asks_a_host_for_a_price_and_keeps_the_answer() -> Result<()> {
     // Both effects of the one command ran: the item is on the list, and
     // its price was asked for.
     assert_eq!(
-        host.apply(r#"(select (?item :grocery/item {:name "Butter"}))"#)
+        host.apply(r#"(?item :grocery/item {:name "Butter"})"#)
             .await?
             .len(),
         1
@@ -276,13 +276,13 @@ async fn it_asks_a_host_for_a_price_and_keeps_the_answer() -> Result<()> {
     );
     assert!(asked.rows().is_empty(), "a quote is read once");
     assert_eq!(
-        host.apply("(select (?ask :shop/quote ?what :in _))")
+        host.apply("(?ask :shop/quote ?what :in _)")
             .await?,
         Vec::<String>::new()
     );
 
     // The host looked the price up, and says so with a command.
-    let price = "(select (?item :grocery/price ?cents))";
+    let price = "(?item :grocery/price ?cents)";
     assert_eq!(host.apply(price).await?, Vec::<String>::new());
     host.apply(&format!("(:grocery/priced! {{:item {item} :cents 249}})"))
         .await?;
@@ -372,10 +372,10 @@ async fn it_looks_into_the_tree_the_list_is_stored_in() -> Result<()> {
     }
 
     let index = format!("({root} :node/kind \"index\")");
-    let kinds = host.apply("(select (?node :node/kind ?kind))").await?;
+    let kinds = host.apply("(?node :node/kind ?kind)").await?;
     assert_eq!(kinds, [index]);
     let here = host
-        .apply("(select (?node :node/here ?here :in :session))")
+        .apply("(?node :node/here ?here :in :session)")
         .await?;
     assert_eq!(here.len(), 3, "{here:?}");
     assert!(here.contains(&format!("({root} :node/here true)")));
@@ -388,11 +388,11 @@ async fn it_looks_into_the_tree_the_list_is_stored_in() -> Result<()> {
         .find(|node| *node != root.to_string() && *node != nowhere.to_string())
         .context("a leaf")?;
     host.apply(&format!("(:look/open! {leaf})")).await?;
-    let kinds = host.apply("(select (?node :node/kind ?kind))").await?;
+    let kinds = host.apply("(?node :node/kind ?kind)").await?;
     assert!(kinds.contains(&format!("({leaf} :node/kind \"segment\")")));
     // A small list's facts are among the changes the root holds yet.
     let attributes = host
-        .apply("(select (?node :node/attribute* ?attribute))")
+        .apply("(?node :node/attribute* ?attribute)")
         .await?;
     assert!(
         attributes.contains(&format!("({root} :node/attribute* \"demo.grocery/name\")")),

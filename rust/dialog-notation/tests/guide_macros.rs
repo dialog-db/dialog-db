@@ -197,13 +197,13 @@ async fn it_keeps_a_form_and_makes_another_of_its_parts() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     run(&mut notebook, NOTES).await?;
     let kept = "(note:1 :note/form '(app/toggle :grocery/toggle-weekly! :grocery/weekly))";
-    let read = "(select (?note :note/form `(app/toggle ?command ?flag)))";
+    let read = "(?note :note/form `(app/toggle ?command ?flag))";
     assert_eq!(run(&mut notebook, read).await?.0, [kept]);
     // A pattern accounts for every part.
-    let short = "(select (?note :note/form `(app/toggle ?command)))";
+    let short = "(?note :note/form `(app/toggle ?command))";
     assert_eq!(run(&mut notebook, short).await?.0, Vec::<String>::new());
     assert_eq!(
-        run(&mut notebook, "(select (?note :note/meaning ?meaning))")
+        run(&mut notebook, "(?note :note/meaning ?meaning)")
             .await?
             .0,
         ["(note:1 :note/meaning '(flip :grocery/weekly on :grocery/toggle-weekly!))"]
@@ -278,7 +278,7 @@ async fn it_expands_a_line_by_a_rule_that_was_pulled() -> Result<()> {
     run(&mut alice, "(assert (item:2 :grocery/low false))").await?;
     run(&mut alice, "(:grocery/toggle-low! {:item item:2})").await?;
     assert_eq!(
-        run(&mut alice, "(select (?item :grocery/low ?low))")
+        run(&mut alice, "(?item :grocery/low ?low)")
             .await?
             .0,
         ["(item:2 :grocery/low true)"]
@@ -343,7 +343,7 @@ async fn weekly(notebook: &mut Notebook, taps: &[&str]) -> Result<Vec<String>> {
         let tap = format!("(:grocery/toggle-weekly! {{:item {item}}})");
         run(notebook, &tap).await?;
     }
-    let select = format!("{LIST} (select (?item :grocery/weekly ?weekly))");
+    let select = format!("{LIST} (?item :grocery/weekly ?weekly)");
     Ok(run(notebook, &select).await?.0)
 }
 
@@ -469,12 +469,12 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     .await?;
     run(&mut bob, "(:grocery/toggle! {:item item:2})").await?;
     let by =
-        "(concept :grocery/by :the demo.grocery/by :as entity) (select (?item :grocery/by ?who))";
+        "(concept :grocery/by :the demo.grocery/by :as entity) (?item :grocery/by ?who)";
     assert_eq!(
         run(&mut bob, by).await?.0,
         ["(item:2 :grocery/by person:bob)"]
     );
-    let done = format!("{LIST} (select (?item :grocery/done ?done))");
+    let done = format!("{LIST} (?item :grocery/done ?done)");
     assert_eq!(
         run(&mut bob, &done).await?.0,
         ["(item:2 :grocery/done true)"]

@@ -44,10 +44,10 @@ async fn it_refuses_unquoted_parentheses_as_data() -> Result<()> {
         "(assert (x:1 :t/pair {:at (1 2)}))",
         "(assert (x:1 :t/pair (a:one b:two)))",
         "(assert (x:1 :t/pair (frob 1)))",
-        "(select (?x :t/pair (?a ?b ?c)))",
-        "(select (?x :t/pair (?a ... ?more)))",
-        "(select (?x :t/pair (... ?all)))",
-        "(select (?x :t/pair [(?a ?b) ?c]))",
+        "(?x :t/pair (?a ?b ?c))",
+        "(?x :t/pair (?a ... ?more))",
+        "(?x :t/pair (... ?all))",
+        "(?x :t/pair [(?a ?b) ?c])",
         "(rule (deduce (?x :t/first ?more)) (?x :t/pair (_ ... ?more)))",
         "(rule (deduce (?x :t/first (?a ?b))) (?x :t/pair [?a ?b _]))",
     ] {
@@ -60,9 +60,9 @@ async fn it_refuses_unquoted_parentheses_as_data() -> Result<()> {
             "{document}: {refusal:?}"
         );
     }
-    let (rows, _) = notebook.submit("(select (?x :t/pair _))").await?;
+    let (rows, _) = notebook.submit("(?x :t/pair _)").await?;
     assert_eq!(rows, vec!["(x:tuple :t/pair [1 2 3])"]);
-    let (rows, _) = notebook.submit("(select (?x :t/first _))").await?;
+    let (rows, _) = notebook.submit("(?x :t/first _)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -91,12 +91,12 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     let tuple = "(x:tuple :t/pair [1 2 3])";
     for (select, expected) in [
         (
-            "(select (?x :t/pair _))",
+            "(?x :t/pair _)",
             vec!["(x:list :t/pair '(1 2 3))", tuple],
         ),
-        ("(select (?x :t/pair [?a ?b ?c]))", vec![tuple]),
-        ("(select (?x :t/pair [?a ... ?more]))", vec![tuple]),
-        ("(select (?x :t/pair [1 2 3]))", vec![tuple]),
+        ("(?x :t/pair [?a ?b ?c])", vec![tuple]),
+        ("(?x :t/pair [?a ... ?more])", vec![tuple]),
+        ("(?x :t/pair [1 2 3])", vec![tuple]),
     ] {
         let (rows, said) = notebook.submit(select).await?;
         assert_eq!(rows, expected, "{select}: {said:?}");
@@ -130,17 +130,17 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
                 ))
                 .await?;
         }
-        let (rows, said) = notebook.submit("(select (?g :o/u _))").await?;
+        let (rows, said) = notebook.submit("(?g :o/u _)").await?;
         assert_eq!(rows, vec![format!("(g:1 :o/u {folded})")], "{said:?}");
         let (rows, said) = notebook
-            .submit(&format!("(select (?g :o/u {folded}))"))
+            .submit(&format!("(?g :o/u {folded})"))
             .await?;
         assert_eq!(rows, vec![format!("(g:1 :o/u {folded})")], "{said:?}");
         notebook
             .submit(&format!("(assert (x:back :t/p {folded}))"))
             .await?;
         let (rows, said) = notebook
-            .submit(&format!("(select (?x :t/p {folded}))"))
+            .submit(&format!("(?x :t/p {folded})"))
             .await?;
         assert_eq!(rows, vec![format!("(x:back :t/p {folded})")], "{said:?}");
     }
@@ -204,7 +204,7 @@ async fn it_spreads_an_item_for_each_entry() -> Result<()> {
             notebook.submit(&format!("{ENTRIES} {rule}")).await?;
             notebook.submit(HELD).await?;
             notebook.submit(r#"(assert (l:2 :l/name "none"))"#).await?;
-            let (rows, said) = notebook.submit("(select (?l :l/titles _))").await?;
+            let (rows, said) = notebook.submit("(?l :l/titles _)").await?;
             assert_eq!(
                 rows.first().map(String::as_str),
                 Some(format!("(l:1 :l/titles {listed})").as_str()),
@@ -230,7 +230,7 @@ async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
              (assert (l:1 :l/slot* {:a :A})) (assert (l:1 :l/slot* {:a :B})) (assert (l:1 :l/slot* {:b :B}))",
         )
         .await?;
-    let (rows, said) = notebook.submit("(select (?l :l/all ?all))").await?;
+    let (rows, said) = notebook.submit("(?l :l/all ?all)").await?;
     assert_eq!(
         rows,
         ["(l:1 :l/all {:list [:A :B :B] :set [:A :B]})"],

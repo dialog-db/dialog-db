@@ -187,8 +187,8 @@ async fn operands() -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// Whether `(select premises (unless formula))` is exactly the complement
-/// of `(select premises formula)` among `(select premises)`; a mistake
+/// Whether `(query (deduce (my:row :my/row* premises)) (unless formula))` is exactly the complement
+/// of `(query (deduce (my:row :my/row* premises)) formula)` among `(select premises)`; a mistake
 /// is pushed to `wrong`.
 async fn complement(
     notebook: &mut Notebook,
@@ -458,43 +458,43 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
     let mut wrong = Vec::new();
     for (document, unsupported) in [
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) \
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) \
              (unless ({:of ?x :by ?y} math-quotient ?r)))",
             true,
         ),
         (
-            "(select [?p ?x] (?p :a/f ?x) (?p :b/f ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :b/f ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
             true,
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (unless ({:of 6 :by ?y} math-quotient ?x)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :b/n ?y) (unless ({:of 6 :by ?y} math-quotient ?x)))",
             true,
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) (unless ({:of ?x :by ?y} math-quotient ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) (unless ({:of ?x :by ?y} math-quotient ?r)))",
             true,
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math-quotient 1.5)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math-quotient 1.5)))",
             false,
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math-quotient -0.0)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math-quotient -0.0)))",
             false,
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (unless ({:of ?x :by 2} math-quotient _)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (unless ({:of ?x :by 2} math-quotient _)))",
             false,
         ),
         // A quotient is a float, so one into a natural is a mix of number
         // types, refused at the check (the maintainer, 2026-12-16,
         // "Approve narrowing").
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 2} math-quotient ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 2} math-quotient ?r)))",
             true,
         ),
         (
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 0.0} math-quotient ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 0.0} math-quotient ?r)))",
             true,
         ),
     ] {
@@ -516,7 +516,7 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
                       :assert #{(?p :dst/any ?x)}})",
         )
         .await;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     if !rows.is_empty() {
         wrong.push(format!("installed through `!=`: {submitted:?} {rows:?}"));
     }
@@ -557,18 +557,18 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     let zero = |read: &str| (read.to_string(), vec!["x:1".to_string()]);
     let other = |read: &str| (read.to_string(), vec!["x:2".to_string()]);
     let mut cases = vec![
-        zero("(select (?p :a/f2 0.0))"),
-        zero("(select (?p :a/f2 0))"),
-        zero("(select (?p :a/f2 -0.0))"),
-        zero("(select [?p ?v] (?p :a/f2 ?v) (z:1 :a/n ?v))"),
-        other("(select [?p] (?p :a/f2 _) (unless (?p :a/f2 0)))"),
+        zero("(?p :a/f2 0.0)"),
+        zero("(?p :a/f2 0)"),
+        zero("(?p :a/f2 -0.0)"),
+        zero("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/f2 ?v) (z:1 :a/n ?v))"),
+        other("(query (deduce (my:row :my/row* [?p])) (?p :a/f2 _) (unless (?p :a/f2 0)))"),
         // A natural constant reads `0.5` through its lens as `0`, so the
         // `any` field is compared with `0.0` alone.
-        zero("(select (?p :dst/any 0.0))"),
-        zero("(select [?p ?v] (?p :dst/any ?v) (?v = 0.0))"),
-        other("(select [?p ?v] (?p :dst/any ?v) (unless (?v = 0.0)))"),
-        zero("(select [?p ?v] (?p :dst/any ?v) (z:2 :r/f ?v))"),
-        other("(select [?p ?v] (?p :dst/any ?v) (unless (z:2 :r/f ?v)))"),
+        zero("(?p :dst/any 0.0)"),
+        zero("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (?v = 0.0))"),
+        other("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (unless (?v = 0.0)))"),
+        zero("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (z:2 :r/f ?v))"),
+        other("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (unless (z:2 :r/f ?v)))"),
     ];
     // Reads the narrowing of 2026-12-16 refuses at the check (the
     // maintainer, "Approve narrowing"): arithmetic of an `any` read, and a
@@ -694,8 +694,8 @@ async fn it_answers_nothing_of_a_nan_and_keeps_the_row_under_unless() -> Result<
              ({:of ?x :by ?y} math-quotient ?q))",
         )
         .await;
-    let read = notebook.submit("(select (?p :dst/any ?v))").await;
-    let unrelated = notebook.submit("(select (?p :a/f ?v))").await;
+    let read = notebook.submit("(?p :dst/any ?v)").await;
+    let unrelated = notebook.submit("(?p :a/f ?v)").await;
     if concluded.is_err()
         || read
             .as_ref()
@@ -794,18 +794,18 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     )
     .await?;
     for (read, expected) in [
-        ("(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
-        ("(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
+        ("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
+        ("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
             vec![],
         ),
-        ("(select (?p :a/any 0.1))", vec!["x:1"]),
-        ("(select (?p :a/f2 0.1))", vec!["x:1", "x:2"]),
+        ("(?p :a/any 0.1)", vec!["x:1"]),
+        ("(?p :a/f2 0.1)", vec!["x:1", "x:2"]),
     ] {
         let (rows, said) = notebook.submit(read).await?;
         let found: Vec<String> = subjects(&rows).into_iter().collect();
@@ -818,8 +818,8 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     // A number written out tied to a variable read as `any` and as `float`
     // finds the row that holds it in both (#1211).
     for read in [
-        "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
-        "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
     ] {
         let (rows, said) = notebook.submit(read).await?;
         let found: Vec<String> = subjects(&rows).into_iter().collect();
@@ -838,16 +838,16 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
                 .collect::<Vec<_>>()
         })
         .map_err(|error| format!("{error:#}"));
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     if !matches!(concluded.as_deref(), Ok([])) || rows != ["(x:1 :dst/any 0.1)"] {
         wrong.push(format!(
             "any and float concluded into any: {concluded:?} {rows:?}"
         ));
     }
     for (read, expected) in [
-        ("(select [?p ?v] (?p :dst/any ?v) (?v = 0.1))", vec!["x:1"]),
+        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (?v = 0.1))", vec!["x:1"]),
         (
-            "(select [?p ?v] (?p :dst/any ?v) (?v = 0.10000000149011612))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (?v = 0.10000000149011612))",
             vec![],
         ),
     ] {

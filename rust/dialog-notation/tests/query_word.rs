@@ -73,7 +73,7 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
          (concept :card/heading :the xyz.card/heading :as {{:title text}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
-         (select (?c :card/heading {{:title ?t}}))"
+         (?c :card/heading {{:title ?t}})"
     );
     let (report, diagnostics) = notebook.submit(&document).await?;
     assert!(
@@ -138,7 +138,7 @@ async fn a_rule_for_a_word_of_dialogs_is_refused_as_the_cores() -> Result<()> {
 /// The titles `notebook` holds of the card.
 async fn titles(notebook: &mut Notebook) -> Result<Vec<String>> {
     Ok(notebook
-        .submit("(select (card:a :card/title* ?t))")
+        .submit("(card:a :card/title* ?t)")
         .await?
         .0)
 }
@@ -275,7 +275,7 @@ async fn two_clauses_of_a_word_each_take_the_forms_they_match() -> Result<()> {
         let (mut report, diagnostics) = notebook
             .submit(&format!(
                 "{CARDS}{first}{second}(app/title)\n(app/title card:b)\n\
-                 (select (?c :card/title ?t))"
+                 (?c :card/title ?t)"
             ))
             .await?;
         assert!(
@@ -390,7 +390,7 @@ async fn the_definition_in_force_written_again_is_taken() -> Result<()> {
     notebook.submit(&format!("{CARDS}{definition}")).await?;
     let (report, diagnostics) = notebook
         .submit(&format!(
-            "{definition}(app/title)\n(select (card:a :card/title ?t))"
+            "{definition}(app/title)\n(card:a :card/title ?t)"
         ))
         .await?;
     assert!(
@@ -415,7 +415,7 @@ async fn a_starred_word_keeps_every_candidate() -> Result<()> {
     };
     let (report, diagnostics) = notebook
         .submit(&format!(
-            "{CARDS}{}{}(app/title*)\n(select (?c :card/title ?t))",
+            "{CARDS}{}{}(app/title*)\n(?c :card/title ?t)",
             titled("one", "card:a"),
             titled("two", "card:b"),
         ))

@@ -195,8 +195,8 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
             asked.push((at, body));
         }
         let things: BTreeSet<String> = {
-            let (rows, _) = notebook.submit("(select (?p :a/f _))").await?;
-            let (members, _) = notebook.submit("(select (?p :m/any _))").await?;
+            let (rows, _) = notebook.submit("(?p :a/f _)").await?;
+            let (members, _) = notebook.submit("(?p :m/any _)").await?;
             subjects(&rows)
                 .union(&subjects(&members))
                 .cloned()
@@ -209,12 +209,12 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
         notebook.submit(&going).await?;
         for (at, body) in &asked {
             for (form, read) in [
-                ("deduce", format!("(select (?p :o/rule{at}* ?v))")),
+                ("deduce", format!("(?p :o/rule{at}* ?v)")),
                 (
                     "concept",
-                    format!("(select (?p :o/concept{at}* {{:v ?v}}))"),
+                    format!("(?p :o/concept{at}* {{:v ?v}})"),
                 ),
-                ("effect", format!("(select (?p :o/effect{at}* ?v))")),
+                ("effect", format!("(?p :o/effect{at}* ?v)")),
             ] {
                 let rows = notebook.submit(&read).await?.0;
                 all.push((format!("{form} {body}"), subjects(&rows)));
@@ -231,7 +231,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
                 values.sort();
                 concluded.push((format!("{form} {body}"), values));
             }
-            let left = format!("(select [?p] (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))");
+            let left = format!("(query (deduce (my:row :my/row* [?p])) (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))");
             let left = subjects(&notebook.submit(&left).await?.0);
             all.push((
                 format!("unless {body}"),
@@ -333,7 +333,7 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             ] {
                 notebook.submit(&line).await?;
             }
-            let ruled = notebook.submit("(select (?c :o/v* ?n))").await?.0;
+            let ruled = notebook.submit("(?c :o/v* ?n)").await?.0;
             // A select starts with a fact that has to be there.
             let first = &order[0];
             let selected = match first.starts_with("(?c ") && !first.contains("option") {
@@ -344,13 +344,13 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             let folded = match body.contains("option") {
                 true => Vec::new(),
                 false => {
-                    let fold = format!("(select [?c (max ?n)] {body})");
+                    let fold = format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {body})");
                     notebook.submit(&fold).await?.0
                 }
             };
             let mut sent = Vec::new();
             for thing in ["c:1", "c:2", "c:3", "c:4"] {
-                let view = format!("(select ({thing} :o/view {{:html ?h}}))");
+                let view = format!("({thing} :o/view {{:html ?h}})");
                 let mut page = notebook.page(&view, StringHost::default()).await?;
                 notebook.frame(&mut page).await?;
                 let fired = page.html.fired(&Fired {

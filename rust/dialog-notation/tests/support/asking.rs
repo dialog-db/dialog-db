@@ -27,9 +27,9 @@ pub fn asking(premises: &str) -> String {
                     None => {}
                 }
             }
-            format!("(select [{}] {premises})", said.join(" "))
+            format!("(query (deduce (my:row :my/row* [{}])) {premises})", said.join(" "))
         }
-        _ => format!("(select {premises})"),
+        _ => format!("{premises}"),
     }
 }
 

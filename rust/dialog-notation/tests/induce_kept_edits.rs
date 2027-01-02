@@ -76,7 +76,7 @@ where
 }
 
 async fn label<E: Writer>(notebook: &mut Notebook<E>, id: &str) -> Result<Vec<String>> {
-    let select = format!("(select ({id} :g/label* ?label))");
+    let select = format!("({id} :g/label* ?label)");
     Ok(notebook.submit(&select).await?.0)
 }
 
@@ -251,7 +251,7 @@ where
         :assert #{(?i :g/count ?m)}})"#;
     desk.submit(counts).await?;
     desk.submit("(assert (i:milk :g/count 0))").await?;
-    let count = "(select (i:milk :g/count* ?n))";
+    let count = "(i:milk :g/count* ?n)";
     assert_eq!(desk.submit(count).await?.0, ["(i:milk :g/count* 4)"]);
     Ok(())
 }

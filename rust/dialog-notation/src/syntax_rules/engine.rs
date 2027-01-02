@@ -1263,7 +1263,7 @@ impl Rules {
         // copies that say which rule concluded. What they conclude is in
         // no layer, and a read that names none finds it.
         let asking = |relation: &str| -> Result<Option<PremiseQuery>, Error> {
-            let select = format!("(select (?form :{relation} ?concluded))");
+            let select = format!("(?form :{relation} ?concluded)");
             let checked = check(&analyzer, &select);
             if let Some(refusal) = checked.refusals().next() {
                 return Err(Error::Refused(format!(

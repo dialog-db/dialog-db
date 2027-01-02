@@ -375,7 +375,7 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
             ("(big:0 :c/many* ?n)", 1, 2),
         ] {
             let [both, again] =
-                cost_of(&site, 1, &format!("(select {select})"), rows, ahead).await?;
+                cost_of(&site, 1, &format!("{select}"), rows, ahead).await?;
             assert!(
                 both.trips <= alone.trips.max(other.trips) + more,
                 "{select}: {both:?}, alone {alone:?} and {other:?}"
@@ -541,7 +541,7 @@ async fn left(
         _ => None,
     });
     let query = query.context("a select")?;
-    let after = "(select (few:0 :m/b* ?b))";
+    let after = "(few:0 :m/b* ?b)";
     let after = check(&analyzer, StoredRules::None, after, &session).await?;
     let mut costs = Vec::new();
     for leaves in [true, false] {

@@ -121,7 +121,7 @@ async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
                (assert (b:1 :board/score* 2))"#,
         )
         .await?;
-    let (rows, diagnostics) = notebook.submit("(select (b:1 :board/view ?v))").await?;
+    let (rows, diagnostics) = notebook.submit("(b:1 :board/view ?v)").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         rows,
@@ -251,7 +251,7 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
             .submit(r#"(assert (doc:1 :doc/edited-title "B"))"#)
             .await?;
         let (rows, _) = notebook
-            .submit("(select (doc:1 :doc/card {:title ?t}))")
+            .submit("(doc:1 :doc/card {:title ?t})")
             .await?;
         assert_eq!(rows.len(), 1, "one card: {rows:?}");
         assert!(rows[0].contains("\"B\""), "the newer: {rows:?}");
@@ -259,7 +259,7 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
             .submit(r#"(retract (doc:1 :doc/edited-title "B"))"#)
             .await?;
         let (rows, _) = notebook
-            .submit("(select (doc:1 :doc/card {:title ?t}))")
+            .submit("(doc:1 :doc/card {:title ?t})")
             .await?;
         assert_eq!(rows.len(), 1, "one card: {rows:?}");
         assert!(rows[0].contains("\"A\""), "the other, revealed: {rows:?}");
@@ -284,7 +284,7 @@ async fn folded(notebook: &Notebook) -> Result<String> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
         &analyzer,
-        &format!("{LISTED}\n(select (list:1 :list/view ?v))"),
+        &format!("{LISTED}\n(list:1 :list/view ?v)"),
     );
     let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
         .into_iter()
@@ -376,7 +376,7 @@ impl Keyed {
             &format!(
                 "{LISTED} (concept :list/keys :the app.list/keys :as any)
                  (rule (deduce (?l :list/keys {{:rows [{view}) (?l :list/name _))
-                 (select (list:1 :list/keys ?v))"
+                 (list:1 :list/keys ?v)"
             ),
         );
         let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
@@ -587,7 +587,7 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
         .await?;
     assert!(said.is_empty(), "{said:?}");
     let (rows, _) = notebook
-        .submit("(select (site:1 :site/page {:html ?h}))")
+        .submit("(site:1 :site/page {:html ?h})")
         .await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("\"One\""), "{rows:?}");
@@ -595,7 +595,7 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
         .submit("(assert (site:1 :site/param {:list item:2}))")
         .await?;
     let (rows, _) = notebook
-        .submit("(select (site:1 :site/page {:html ?h}))")
+        .submit("(site:1 :site/page {:html ?h})")
         .await?;
     assert_eq!(rows.len(), 1, "one page a site: {rows:?}");
     assert!(rows[0].contains("\"Two\""), "the member now: {rows:?}");
@@ -631,7 +631,7 @@ async fn it_takes_a_rule_that_copies_every_entry_of_an_unstarred_collection() ->
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    let read = "(select (n:3 :k/s {?k ?t}))";
+    let read = "(n:3 :k/s {?k ?t})";
     let (mut rows, _) = notebook.submit(read).await?;
     rows.sort();
     assert_eq!(rows.len(), 2, "one value a key: {rows:?}");
@@ -685,7 +685,7 @@ async fn it_takes_one_value_of_an_entry_whose_key_the_subject_determines() -> Re
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    let (rows, _) = notebook.submit("(select (n:1 :k/one ?t))").await?;
+    let (rows, _) = notebook.submit("(n:1 :k/one ?t)").await?;
     assert_eq!(rows, ["(n:1 :k/one 2)"]);
     Ok(())
 }
@@ -775,8 +775,8 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
         assert!(said.is_empty(), "{instead}: {said:?}");
         notebook.submit("(assert (n:1 :k/n* 7))").await?;
         let read = match first == GATHERED {
-            true => "(select (n:1 :k/sets {?k ?t}))",
-            false => "(select (n:1 :k/s {?k ?t}))",
+            true => "(n:1 :k/sets {?k ?t})",
+            false => "(n:1 :k/s {?k ?t})",
         };
         let (rows, _) = notebook.submit(read).await?;
         assert_eq!(rows, [row], "{instead}");

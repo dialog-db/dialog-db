@@ -499,4 +499,4 @@
              [:header [:h1 "Layered todos"]]
              [:main ?list ?sidebar]]))
 
-(select (?page :todo/page {:html ?html}))
+(?page :todo/page {:html ?html})

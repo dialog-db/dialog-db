@@ -341,13 +341,13 @@ async fn outcome(
             .iter()
             .any(|text| text.starts_with(&format!("(rule (deduce (?x {relation} {{")));
         let value = if member { "{:m ?v}" } else { "?v" };
-        let select = format!("(select (?t {relation} {value}))");
+        let select = format!("(?t {relation} {value})");
         answers.extend(notebook.submit(&select).await?.0);
     }
     // Dialog-DB sets aside a rule that decides on a value of the cycle it is
     // on, and reports it: the same rule in every arrival. Two concepts that
     // only pass a value to each other keep both rules (#1448).
-    let aside = "(select (?r :rule/quarantined* ?v))";
+    let aside = "(?r :rule/quarantined* ?v)";
     let aside = notebook.submit(aside).await?.0;
     let mutual = set
         .iter()
@@ -529,7 +529,7 @@ async fn it_answers_a_stored_number_as_it_is_beside_a_definition_of_integers() -
         notebook.submit(&definition).await?;
     }
     assert_eq!(
-        notebook.submit("(select (?t :app-k/r* {:m ?v}))").await?.0,
+        notebook.submit("(?t :app-k/r* {:m ?v})").await?.0,
         [
             "(c:1 :app-k/r* {:m 1})",
             "(c:1 :app-k/r* {:m 7.5})",
@@ -660,7 +660,7 @@ async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E
     notebook.submit(DEFINED).await?;
     notebook.submit(NEW).await?;
     let rows = [r#"(c:1 :app-k/r* {:m 1})"#, r#"(c:6 :app-k/r* {:m "tt"})"#];
-    let select = "(select (?t :app-k/r* {:m ?v}))";
+    let select = "(?t :app-k/r* {:m ?v})";
     assert_eq!(notebook.submit(select).await?.0, rows);
 
     let mut theirs = Analyzer::new()?;
@@ -684,7 +684,7 @@ async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E
     notebook.submit("(assert (c:8 :c/i 8))").await?;
     assert_eq!(notebook.submit(select).await?.0.len(), 3);
     assert_eq!(
-        notebook.submit("(select (?t :c/n ?v))").await?.0,
+        notebook.submit("(?t :c/n ?v)").await?.0,
         ["(c:5 :c/n 5)"]
     );
     Ok(())
@@ -729,7 +729,7 @@ async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
             ))
             .await?;
         assert_eq!(
-            notebook.submit("(select (?x :raw/w* ?v))").await?.0,
+            notebook.submit("(?x :raw/w* ?v)").await?.0,
             [r#"(c:4 :raw/w* "text")"#],
             "{read}"
         );

@@ -260,7 +260,7 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
     notebook
         .submit(&post("hello", "1", "person:ada", "b"))
         .await?;
-    let [page] = rows(&mut notebook, "(select (page:1 :chat/ui {:html ?h}))")
+    let [page] = rows(&mut notebook, "(page:1 :chat/ui {:html ?h})")
         .await?
         .try_into()
         .map_err(|found| anyhow!("one page: {found:?}"))?;
@@ -308,7 +308,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?c :chat/channel ?r))").await?,
+        rows(&mut notebook, "(?c :chat/channel ?r)").await?,
         [r#"(channel:general :chat/channel {:head 3 :last "c" :name "general"})"#]
     );
     let line = |key: &str, author: &str, text: &str| {
@@ -323,11 +323,11 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         )]
     };
     assert_eq!(
-        rows(&mut notebook, "(select (?p :chat/transcript {:html ?v}))").await?,
+        rows(&mut notebook, "(?p :chat/transcript {:html ?v})").await?,
         transcript(&[line("b", "ada", "zebra"), line("c", "cy", "mango")])
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?p :chat/visible* ?v))").await?,
+        rows(&mut notebook, "(?p :chat/visible* ?v)").await?,
         [
             r#"(page:1 :chat/visible* {:author "ada" :key "b" :text "zebra"})"#,
             r#"(page:1 :chat/visible* {:author "cy" :key "c" :text "mango"})"#,
@@ -337,7 +337,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         .submit(r#"(:chat/scroll! {:page page:1 :from "a" :to "z"})"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?p :chat/transcript {:html ?v}))").await?,
+        rows(&mut notebook, "(?p :chat/transcript {:html ?v})").await?,
         transcript(&[
             line("b", "ada", "zebra"),
             line("c", "cy", "mango"),
@@ -354,8 +354,8 @@ async fn it_creates_a_channel_once() -> Result<()> {
     let mut notebook = chat().await?;
     notebook.submit(PEOPLE).await?;
     let before = (
-        rows(&mut notebook, "(select (?c :chat/channel ?r))").await?,
-        rows(&mut notebook, "(select (?m :chat/message ?r))").await?,
+        rows(&mut notebook, "(?c :chat/channel ?r)").await?,
+        rows(&mut notebook, "(?m :chat/message ?r)").await?,
     );
     assert_eq!(
         before.0,
@@ -371,8 +371,8 @@ async fn it_creates_a_channel_once() -> Result<()> {
         .await?;
     assert_eq!(
         (
-            rows(&mut notebook, "(select (?c :chat/channel ?r))").await?,
-            rows(&mut notebook, "(select (?m :chat/message ?r))").await?,
+            rows(&mut notebook, "(?c :chat/channel ?r)").await?,
+            rows(&mut notebook, "(?m :chat/message ?r)").await?,
         ),
         before
     );
@@ -468,7 +468,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
         "{written}"
     );
 
-    let primary = |name: &str| format!("(select (?e :{name} ?v))");
+    let primary = |name: &str| format!("(?e :{name} ?v)");
     staged(
         &mut analyzer,
         branch,
@@ -519,7 +519,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
             &mut analyzer,
             branch,
             operator,
-            "(select (?i :chat/post! {:text ?b}))"
+            "(?i :chat/post! {:text ?b})"
         )
         .await?
         .is_empty(),
@@ -590,7 +590,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
         .await?;
 
     let mut lines = notebook
-        .page("(select (?m :chat/line {:html ?h}))", WireHost::new())
+        .page("(?m :chat/line {:html ?h})", WireHost::new())
         .await?;
     notebook.frame(&mut lines).await?;
     let (events, texts) = bound(&lines.html.host_mut().take());
@@ -599,7 +599,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
 
     let mut list = notebook
         .page(
-            "(select (page:1 :chat/channels {:html ?h}))",
+            "(page:1 :chat/channels {:html ?h})",
             WireHost::new(),
         )
         .await?;
@@ -625,7 +625,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
-        rows(&mut notebook, "(select (?p :page/channel ?c :in :session))").await?,
+        rows(&mut notebook, "(?p :page/channel ?c :in :session)").await?,
         ["(page:1 :page/channel channel:random)"]
     );
     Ok(())
@@ -639,8 +639,8 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
     let mut notebook = chat().await?;
     notebook.submit(PEOPLE).await?;
     let before = (
-        rows(&mut notebook, "(select (?m :message/text ?x))").await?,
-        rows(&mut notebook, "(select (?c :channel/log {?k ?m}))").await?,
+        rows(&mut notebook, "(?m :message/text ?x)").await?,
+        rows(&mut notebook, "(?c :channel/log {?k ?m})").await?,
     );
     for (text, refused) in [
         (
@@ -676,8 +676,8 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
         );
         assert_eq!(
             (
-                rows(&mut notebook, "(select (?m :message/text ?x))").await?,
-                rows(&mut notebook, "(select (?c :channel/log {?k ?m}))").await?,
+                rows(&mut notebook, "(?m :message/text ?x)").await?,
+                rows(&mut notebook, "(?c :channel/log {?k ?m})").await?,
             ),
             before,
             "{text} wrote nothing"
@@ -700,7 +700,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
         .await?;
     notebook.submit(r#"(:chat/say! {:text "ada"})"#).await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?p :person/name ?n))").await?,
+        rows(&mut notebook, "(?p :person/name ?n)").await?,
         [r#"(person:ada :person/name "ada")"#]
     );
     Ok(())
@@ -799,15 +799,15 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         assert!(said.is_empty(), "{word}: {said:?}");
         let [meta] = rows(
             &mut notebook,
-            &format!("(select (?d :doc/meta {{:{word} ?t}}))"),
+            &format!("(?d :doc/meta {{:{word} ?t}})"),
         )
         .await?
         .try_into()
         .map_err(|found| anyhow!("{word}: one record: {found:?}"))?;
         assert!(meta.contains(&format!(r#":{word} "hi""#)), "{word}: {meta}");
         for read in [
-            format!("(select (?d :doc/card {{:{word} ?t}}))"),
-            format!("(select (?d :doc/seen {{:{word} ?t}}))"),
+            format!("(?d :doc/card {{:{word} ?t}})"),
+            format!("(?d :doc/seen {{:{word} ?t}})"),
         ] {
             let answered = rows(&mut notebook, &read).await?;
             assert!(
@@ -817,7 +817,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         }
         // The concept whose head holds markup beside the member answers
         // both, the member as written.
-        let read = format!("(select (?d :doc/panel {{:{word} ?t :html ?h}}))");
+        let read = format!("(?d :doc/panel {{:{word} ?t :html ?h}})");
         let answered = rows(&mut notebook, &read).await?;
         assert!(
             matches!(answered.as_slice(), [one]
@@ -826,7 +826,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         );
         let mut page = notebook
             .page(
-                "(select (?d :doc/row {:html ?h}))",
+                "(?d :doc/row {:html ?h})",
                 dialog_html::wire::WireHost::new(),
             )
             .await?;
@@ -849,7 +849,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         assert_eq!(
             rows(
                 &mut notebook,
-                &format!("(select (?d :doc/meta {{:{word} ?t}}))")
+                &format!("(?d :doc/meta {{:{word} ?t}})")
             )
             .await?,
             [meta],
@@ -881,13 +881,13 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?c :chat/entry* ?e))")
+        rows(&mut notebook, "(?c :chat/entry* ?e)")
             .await?
             .len(),
         2
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?c :chat/after* ?e))").await?,
+        rows(&mut notebook, "(?c :chat/after* ?e)").await?,
         [r#"(channel:general :chat/after* {:key "b" :text "hello"})"#]
     );
     Ok(())
@@ -972,7 +972,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
             keys(
                 rows(
                     &mut notebook,
-                    &format!("(select (?s :chat/bounded-{at}* ?r))")
+                    &format!("(?s :chat/bounded-{at}* ?r)")
                 )
                 .await?
             ),
@@ -987,7 +987,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
                (?t > 5))",
         )
         .await?;
-    let late = rows(&mut notebook, "(select (?m :chat/late ?r))").await?;
+    let late = rows(&mut notebook, "(?m :chat/late ?r)").await?;
     assert_eq!(
         late.len(),
         2,
@@ -1060,7 +1060,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
             keys(
                 rows(
                     &mut notebook,
-                    &format!("(select (?s :chat/unequal-{at}* ?r))")
+                    &format!("(?s :chat/unequal-{at}* ?r)")
                 )
                 .await?
             ),
@@ -1094,7 +1094,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
         .await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
-        rows(&mut notebook, "(select (?s :seat/next ?r))").await?,
+        rows(&mut notebook, "(?s :seat/next ?r)").await?,
         ["(seat:1 :seat/next {:n 2})", "(seat:2 :seat/next {:n 42})"]
     );
     Ok(())

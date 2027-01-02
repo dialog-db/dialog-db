@@ -194,7 +194,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
             }
         }
         for key in ["k1", "k2"] {
-            let one = format!("(select (?x :m/f {{:{key} ?v}}))");
+            let one = format!("(?x :m/f {{:{key} ?v}})");
             let one = rows(&stacks[1], &author, &one, &operator).await?;
             concluded += one.iter().filter(|row| row.contains("x:said")).count();
         }
@@ -208,7 +208,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 };
                 let mut held: Vec<BTreeMap<String, usize>> = Vec::new();
                 for key in keys {
-                    let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
+                    let one = format!("(?x :m/{claim} {{{key} ?v}}{within})");
                     let mut each = BTreeMap::new();
                     for row in rows(&stacks[1], &author, &one, &operator).await? {
                         let of = row.split(' ').next().unwrap_or_default().to_string();
@@ -222,7 +222,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 let both: usize = both.sum();
                 let [one, other] = keys;
                 let join = format!(
-                    "(select [?x ?v] (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
+                    "(query (deduce (my:row :my/row* [?x ?v])) (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
                 );
                 let found = rows(&stacks[1], &author, &join, &operator).await?.len();
                 joined += found;
@@ -233,7 +233,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
         }
         for within in ["", " :in _", " :in memory:kept", " :in session:", " :in ?l"] {
             for claim in ["f", "n", "t", "w"] {
-                let whole = format!("(select (?x :m/{claim} {{?k ?v}}{within}))");
+                let whole = format!("(?x :m/{claim} {{?k ?v}}{within})");
                 let whole = rows(&stacks[1], &author, &whole, &operator).await?;
                 for key in ["k0", "k1", "k2", "none"] {
                     // A text names an entry of its own, no keyword does.
@@ -241,14 +241,14 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                         "w" => format!("\"{key}\""),
                         _ => format!(":{key}"),
                     };
-                    let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
+                    let one = format!("(?x :m/{claim} {{{key} ?v}}{within})");
                     let one = rows(&stacks[1], &author, &one, &operator).await?;
                     let name = key.trim_matches([':', '"']);
                     let of = if claim == "n" {
                         if ruled {
                             continue;
                         }
-                        let named = format!("(select (?x :m/{name} ?v{within}))");
+                        let named = format!("(?x :m/{name} ?v{within})");
                         let named = rows(&stacks[1], &author, &named, &operator).await?;
                         let (from, to) = (format!(":m/{name} "), format!(":m/n {{\"{name}\" "));
                         let entries = named.iter().map(|row| {

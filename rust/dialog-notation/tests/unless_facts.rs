@@ -58,7 +58,7 @@ const GO: &str = r#"
 /// what asks for the subjects it finds. What writes ends the match it acts on.
 fn forms(unless: &str) -> [(&'static str, String, String); 5] {
     let body = format!(r#"(?x :m/go "k") (unless {unless})"#);
-    let asked = |name: &str| format!("(select (?x :out/{name}* true))");
+    let asked = |name: &str| format!("(?x :out/{name}* true)");
     [
         ("select", String::new(), asking(&body)),
         (
@@ -69,7 +69,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         (
             "concept",
             format!("(rule (deduce (?x :out/found {{:go ?g}})) (?x :m/go ?g) {body})"),
-            "(select (?x :out/found {:go _}))".into(),
+            "(?x :out/found {:go _})".into(),
         ),
         (
             "effect",
@@ -194,9 +194,9 @@ async fn it_reads_a_pattern_and_an_entry_beside_another_relation() -> Result<()>
 async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()> {
     for others in [0, 40] {
         for ask in [
-            "(select (?x :out/found {:go ?g}))",
-            "(select [?x ?g] (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
-            "(select [?x ?g] (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
+            "(?x :out/found {:go ?g})",
+            "(query (deduce (my:row :my/row* [?x ?g])) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
+            "(query (deduce (my:row :my/row* [?x ?g])) (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
         ] {
             keeps_current(others, ask).await?;
         }
@@ -300,7 +300,7 @@ async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
         for unless in ["(?x :m/a* 5 :m/c* 3)", "(?x :d/c* 3 :d/a* 5)"] {
             let (report, _) = notebook
                 .submitted(&format!(
-                    r#"(select [?x] (?x :m/go "k") (unless {unless}))"#
+                    r#"(query (deduce (my:row :my/row* [?x])) (?x :m/go "k") (unless {unless}))"#
                 ))
                 .await?;
             assert_eq!(subjects(&report), expected, "{count}: {unless}");
@@ -364,7 +364,7 @@ async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
         ] {
             let mut answers = Vec::new();
             for body in ["", fact, &format!("(unless {fact})")] {
-                let select = format!(r#"(select [?x] (?x :m/go "k") (?x :m/n ?n) {body})"#);
+                let select = format!(r#"(query (deduce (my:row :my/row* [?x])) (?x :m/go "k") (?x :m/n ?n) {body})"#);
                 answers.push(subjects(&notebook.submitted(&select).await?.0));
             }
             let [all, found, kept] = &answers[..] else {
@@ -510,7 +510,7 @@ async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
 async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Result<()> {
     let rule = |unless: &str| {
         format!(
-            "{CLAIMS} (rule (deduce (?f :syntax-expansion* `(select (_ :m/n ?n))))
+            "{CLAIMS} (rule (deduce (?f :syntax-expansion* `(_ :m/n ?n)))
                       (?f :syntax-form `(my/reads ?n)) {unless})"
         )
     };
@@ -593,7 +593,7 @@ async fn it_keeps_a_view_for_the_facts_of_its_own_unless() -> Result<()> {
         notebook.submit(text).await?;
         let mut page = notebook
             .page(
-                "(select (l:1 :l/view {:html ?html}))",
+                "(l:1 :l/view {:html ?html})",
                 dialog_html::StringHost::default(),
             )
             .await?;

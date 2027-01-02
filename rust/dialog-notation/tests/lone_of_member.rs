@@ -14,7 +14,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The values the rows of `select` hold under `relation`, sorted.
 async fn values(notebook: &mut Notebook, relation: &str) -> Result<Vec<String>> {
     let (rows, _) = notebook
-        .submit(&format!("(select (?e {relation} ?v))"))
+        .submit(&format!("(?e {relation} ?v)"))
         .await?;
     let mut held: Vec<String> = rows
         .iter()
@@ -50,7 +50,7 @@ async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
         values(&mut notebook, ":app/sum").await?,
         ["{:of 3}", "{:of 4}"]
     );
-    let (rows, _) = notebook.submit("(select (?e :app/sum {:of ?v}))").await?;
+    let (rows, _) = notebook.submit("(?e :app/sum {:of ?v})").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     for bare in [
         "(assert (:app/sum 3 :in :memory))",

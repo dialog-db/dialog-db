@@ -69,7 +69,7 @@ async fn concluded(
                 "(concept :o/x{at} :the fm.o/x{at} :as {head}) (rule (deduce (?b :o/x{at} ?n)) {body})"
             );
             notebook.submitted(&rule).await?;
-            let asked = format!("(select (?b :o/x{at} ?n))");
+            let asked = format!("(?b :o/x{at} ?n)");
             notebook.submitted(&asked).await?.0
         }
     };
@@ -212,7 +212,7 @@ async fn it_sees_the_number_two_reads_meet_in_through_the_claim() -> Result<()> 
                  (rule (deduce (?b :r/{relation} {made})) {body})"
             );
             notebook.submit(&rule).await?;
-            let every = format!("(select (?b :raw/{relation} ?v))");
+            let every = format!("(?b :raw/{relation} ?v)");
             let rows = notebook.submit(&every).await?.0;
             let stored = stored.replace('%', number);
             assert_eq!(rows, [format!("(b:0 :raw/{relation} {stored})")], "{head}");
@@ -250,7 +250,7 @@ async fn it_meets_by_value_in_every_round_of_a_loop() -> Result<()> {
                  (rule (deduce (?b :o/n{at}* ?n)) {order})"
             ))
             .await?;
-        let asked = format!("(select (?b :o/n{at}* ?n))");
+        let asked = format!("(?b :o/n{at}* ?n)");
         let mut rows = notebook.submit(&asked).await?.0;
         rows.sort();
         assert_eq!(
@@ -311,7 +311,7 @@ async fn it_writes_no_text_into_a_claim_of_a_number() -> Result<()> {
             (format!(":raw/r{at}"), "{:a 3 :b \"x\"}"),
             (format!(":raw/e{at}"), "3"),
         ] {
-            let rows = notebook.submit(&format!("(select (?b {raw} ?v))")).await?.0;
+            let rows = notebook.submit(&format!("(?b {raw} ?v)")).await?.0;
             assert_eq!(rows, [format!("(b:1 {raw} {stored})")], "{body}");
         }
     }
@@ -346,7 +346,7 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
                  (assert (q:0 :q/at b:0)) (assert (q:1 :q/at b:1))"
             ))
             .await?;
-        let every = "(select (?q :o/by ?n))";
+        let every = "(?q :o/by ?n)";
         let query = notebook.select(every)?;
         let mut standing = Live::new(notebook.branch.clone()).standing(&query)?;
         standing.poll(&notebook.operator).await?;
@@ -374,16 +374,16 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
         }
         for (asked, expected) in [
             (
-                format!("(select (?b :o/out {number}))"),
+                format!("(?b :o/out {number})"),
                 vec![row("b:1", ":o/out")],
             ),
             (
-                format!("(select (b:1 :o/out {number}))"),
+                format!("(b:1 :o/out {number})"),
                 vec![row("b:1", ":o/out")],
             ),
-            ("(select (?b :o/out 4))".to_string(), vec![]),
+            ("(?b :o/out 4)".to_string(), vec![]),
             (
-                format!("(select (?q :o/by {number}))"),
+                format!("(?q :o/by {number})"),
                 vec![row("q:1", ":o/by")],
             ),
         ] {
@@ -393,7 +393,7 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
                 "{head}: {body}, {asked}"
             );
         }
-        let mut written = notebook.submitted("(select (?b :e/out ?n))").await?.0;
+        let mut written = notebook.submitted("(?b :e/out ?n)").await?.0;
         written.sort();
         let effects = [row("b:0", ":e/out"), row("b:1", ":e/out")];
         assert_eq!(written, effects, "effect, {head}");

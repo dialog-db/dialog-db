@@ -70,11 +70,11 @@ async fn held(notebook: &mut Notebook, attribute: &str) -> Result<(Vec<String>, 
         format!("(concept :t/n :the xyz.t/n :as text) (concept :kept/v :the {attribute} :as text)");
     Ok((
         notebook
-            .submit(&format!("{claims} (select (?t :t/n ?n))"))
+            .submit(&format!("{claims} (?t :t/n ?n)"))
             .await?
             .0,
         notebook
-            .submit(&format!("{claims} (select (?t :kept/v ?n))"))
+            .submit(&format!("{claims} (?t :kept/v ?n)"))
             .await?
             .0,
     ))
@@ -124,7 +124,7 @@ fn it_reads_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
         let read = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &format!("(concept :kept/v :the {attribute} :as text) (select (?r :kept/v ?v))"),
+            &format!("(concept :kept/v :the {attribute} :as text) (?r :kept/v ?v)"),
         );
         assert!(
             read.refusals().next().is_none(),
@@ -151,7 +151,7 @@ async fn it_takes_the_declarations_an_application_still_writes() -> Result<()> {
             .await?;
         assert_eq!(
             notebook
-                .submit(&format!("{claim} (select (?t :kept/v ?n))"))
+                .submit(&format!("{claim} (?t :kept/v ?n)"))
                 .await?
                 .0
                 .len(),

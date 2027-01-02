@@ -51,7 +51,7 @@ async fn answered(text: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     assert_eq!(
-        answered("(select (?t :todo/title ?x :in ?layer))").await?,
+        answered("(?t :todo/title ?x :in ?layer)").await?,
         [
             r#"(todo:1 :todo/title "memory")"#,
             r#"(todo:1 :todo/title "session")"#
@@ -61,7 +61,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
         answered(
             "(concept :todo/titles :the app.todo/titles :as {:title text})
              (rule (deduce (?t :todo/titles* {:title ?x})) (?t :todo/title ?x :in ?layer))
-             (select (?t :todo/titles* {:title ?x}))"
+             (?t :todo/titles* {:title ?x})"
         )
         .await?,
         [
@@ -73,7 +73,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
         answered(
             "(concept :todo/titled :the app.todo/titled :as {:layer any :title text})
              (rule (deduce (?t :todo/titled* {:title ?x :layer ?layer})) (?t :todo/title ?x :in ?layer))
-             (select (?t :todo/titled* {:title ?x :layer ?l}))"
+             (?t :todo/titled* {:title ?x :layer ?l})"
         )
         .await?,
         [
@@ -82,12 +82,12 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
         ]
     );
     let joined = answered(
-        "(select {:t ?t :x ?x :layer ?layer} (?t :todo/title ?x :in ?layer) (?t :todo/title _))",
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x :layer ?layer})) (?t :todo/title ?x :in ?layer) (?t :todo/title _))",
     )
     .await?;
     assert_eq!(joined.len(), 2, "a row a layer beside a join: {joined:?}");
     let elected =
-        answered("(select {:t ?t :x ?x} (?t :todo/title ?x :in _) (?t :todo/title _))").await?;
+        answered("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x :in _) (?t :todo/title _))").await?;
     assert_eq!(
         elected.len(),
         1,
@@ -104,7 +104,7 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
         answered(
             "(concept :todo/session-title :the app.todo/session-title :as {:title text})
              (rule (deduce (?t :todo/session-title {:title ?x})) (?t :todo/title ?x :in :session))
-             (select (?t :todo/session-title {:title ?x}))"
+             (?t :todo/session-title {:title ?x})"
         )
         .await?,
         [r#"(todo:1 :todo/session-title {:title "session"})"#]
@@ -119,21 +119,21 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_one_value_across_every_layer() -> Result<()> {
     assert_eq!(
-        answered("(select (?t :todo/title ?x :in _))").await?,
+        answered("(?t :todo/title ?x :in _)").await?,
         [r#"(todo:1 :todo/title "session")"#]
     );
     let any = "(concept :todo/any-title :the app.todo/any-title :as {:title text})
                (rule (deduce (?t :todo/any-title {:title ?x})) (?t :todo/title ?x :in _))";
     assert_eq!(
         answered(&format!(
-            "{any} (select (?t :todo/any-title {{:title ?x}} :in _))"
+            "{any} (?t :todo/any-title {{:title ?x}} :in _)"
         ))
         .await?,
         [r#"(todo:1 :todo/any-title {:title "session"})"#]
     );
     assert_eq!(
         answered(&format!(
-            "{any} (select (?t :todo/any-title {{:title ?x}}))"
+            "{any} (?t :todo/any-title {{:title ?x}})"
         ))
         .await?,
         [r#"(todo:1 :todo/any-title {:title "session"})"#]
@@ -174,7 +174,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
             "{write}: {refused:?}"
         );
         let mut rows = notebook
-            .submit("(concept :todo/title :the app.todo/title :as text) (select (?t :todo/title ?x :in ?layer))")
+            .submit("(concept :todo/title :the app.todo/title :as text) (?t :todo/title ?x :in ?layer)")
             .await?
             .0;
         rows.sort();
@@ -207,7 +207,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
         .submit(&format!(
             "{claims} (concept :todo/top :the app.todo/top :as {{:label text}})
                       (rule (deduce (?t :todo/top* {{:label ?l}})) (?t :todo/label* ?l-each :in ?layer) (?l = (max ?l-each)))
-             (select (?t :todo/top* {{:label ?l}}))"
+             (?t :todo/top* {{:label ?l}})"
         ))
         .await?
         .0;
@@ -215,7 +215,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     assert_eq!(rows, [r#"(todo:1 :todo/top* {:label "c"})"#]);
     let mut rows = notebook
         .submit(&format!(
-            "{claims} (select (?t :todo/label* (max ?l) :in ?layer))"
+            "{claims} (?t :todo/label* (max ?l) :in ?layer)"
         ))
         .await?
         .0;
@@ -235,7 +235,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
 /// select cannot answer it differently.
 #[dialog_common::test]
 fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
-    let text = "(select {:t ?t} (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
+    let text = "(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
     let checked = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
         &format!(
@@ -271,7 +271,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
         .submit(&format!(
             "{claims} (rule (deduce (?b :board/view {{:titles [... (distinct {{:title ?x}})]}}))
                (?b :board/name _) (?b :board/todo* ?t) (?t :todo/title ?x :in ?layer))
-             (select (?b :board/view ?v))"
+             (?b :board/view ?v)"
         ))
         .await?
         .0;
@@ -368,7 +368,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
         );
         let rows = notebook
             .submit(
-                r#"(concept :todo/title :the app.todo/title :as text) (select (todo:3 :todo/title ?x))"#,
+                r#"(concept :todo/title :the app.todo/title :as text) (todo:3 :todo/title ?x)"#,
             )
             .await?
             .0;
@@ -400,7 +400,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
     ] {
         let rows = answered(&format!(
             "(concept :todo/top :the app.todo/top :as {{:title text}})
-             (rule (deduce (?t :todo/top {{:title ?x}})) {body}) (select (?t :todo/top {{:title ?x}}))"
+             (rule (deduce (?t :todo/top {{:title ?x}})) {body}) (?t :todo/top {{:title ?x}})"
         ))
         .await?;
         assert_eq!(rows.len(), 1, "{body}: {rows:?}");

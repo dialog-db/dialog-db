@@ -377,7 +377,7 @@ impl<E: Writer> Grid<E> {
                 subject,
                 pairs,
             } = question;
-            let rows = self.rows(&format!("(select (?p :j{at}/v* ?q))")).await?;
+            let rows = self.rows(&format!("(?p :j{at}/v* ?q)")).await?;
             let found = rows
                 .iter()
                 .map(|(p, q)| self.pair(*subject, *p, *q))
@@ -389,7 +389,7 @@ impl<E: Writer> Grid<E> {
                 } else {
                     *subject
                 },
-                &format!("(select (?p :c{at}/p {{:x ?x}}))"),
+                &format!("(?p :c{at}/p {{:x ?x}})"),
                 format!("concept of ?p {body}"),
                 pairs,
             )
@@ -397,7 +397,7 @@ impl<E: Writer> Grid<E> {
             if subject.other() == "?q" {
                 self.subjects(
                     Subject::Right,
-                    &format!("(select (?q :c{at}/q {{:x ?x}}))"),
+                    &format!("(?q :c{at}/q {{:x ?x}})"),
                     format!("concept of ?q {body}"),
                     pairs,
                 )
@@ -612,7 +612,7 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
         let mut found = Vec::new();
         for asked in ["?n", "1"] {
             let (rows, said) = notebook
-                .submit(&format!("(select (?p :{word}/v {asked}))"))
+                .submit(&format!("(?p :{word}/v {asked})"))
                 .await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
             found.push(["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of))));
@@ -622,7 +622,7 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
         assert_eq!(found[1], [true, true], "{word}/v 1");
         // Read as any number, the cell says which of the two it holds.
         let (rows, said) = notebook
-            .submit(&format!("(select (?p :{word}/a 1.5))"))
+            .submit(&format!("(?p :{word}/a 1.5)"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let held = ["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of)));
@@ -635,7 +635,7 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
     }
     // And for two numbers that no type reads as one: the stored 2 of `a:4`
     // is read, and the stored 3 of `a:3`.
-    let (rows, _) = notebook.submit("(select (?p :w/v 2))").await?;
+    let (rows, _) = notebook.submit("(?p :w/v 2)").await?;
     let [one, other] = ["a:3", "a:4"].map(|of| rows.iter().any(|row| row.contains(of)));
     assert_eq!(
         (one, other),

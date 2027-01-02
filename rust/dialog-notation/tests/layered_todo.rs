@@ -460,10 +460,10 @@ impl<'a, E: Writer> Session<'a, E> {
     /// under the pointer.
     async fn drag_state(&mut self) -> Result<Vec<String>> {
         let mut held = self
-            .rows("(select (cfg:sidebar :sidebar/dragging ?layer :in :session))")
+            .rows("(cfg:sidebar :sidebar/dragging ?layer :in :session)")
             .await?;
         held.extend(
-            self.rows("(select (cfg:sidebar :sidebar/over ?layer :in :session))")
+            self.rows("(cfg:sidebar :sidebar/over ?layer :in :session)")
                 .await?,
         );
         Ok(held)
@@ -553,7 +553,7 @@ impl<'a, E: Writer> Session<'a, E> {
     /// The position each todo holds, by todo: read from the data, not the
     /// page. A todo's position is one value a todo.
     async fn places(&mut self) -> Result<Vec<String>> {
-        let mut held = self.rows("(select (?todo :todo/position ?at))").await?;
+        let mut held = self.rows("(?todo :todo/position ?at)").await?;
         held.sort();
         Ok(held)
     }
@@ -651,7 +651,7 @@ impl<'a, E: Writer> Session<'a, E> {
     /// the order of their positions: read from the data, not the page.
     /// A layer's position is one value a layer, so each stands once.
     async fn ranks(&mut self) -> Result<Vec<(String, String)>> {
-        let held = self.rows("(select (?layer :layer/position ?at))").await?;
+        let held = self.rows("(?layer :layer/position ?at)").await?;
         let mut ranked = Vec::new();
         for row in held {
             // `(memory:review :layer/position "N1")`
@@ -669,7 +669,7 @@ impl<'a, E: Writer> Session<'a, E> {
     /// The rank each layer is elected, `:layer/rank`, the position it
     /// holds: what the sidebar and title precedence order by.
     async fn rank(&mut self) -> Result<Vec<String>> {
-        let mut held = self.rows("(select (?layer :layer/rank {:at ?at}))").await?;
+        let mut held = self.rows("(?layer :layer/rank {:at ?at})").await?;
         held.sort();
         Ok(held)
     }
@@ -682,7 +682,7 @@ impl<'a, E: Writer> Session<'a, E> {
     /// The title of `item` one layer holds, read from that layer alone.
     async fn title_in(&mut self, layer: &str, item: &str) -> Result<Vec<String>> {
         self.rows(&format!(
-            "(select ({layer} claim-one {{:the :app.todo/title :of {item} :is ?title}}))"
+            "({layer} claim-one {{:the :app.todo/title :of {item} :is ?title}})"
         ))
         .await
     }
@@ -699,10 +699,10 @@ impl<'a, E: Writer> Session<'a, E> {
     /// What `session:` holds: which layers are hidden, and where edits go.
     async fn session(&mut self) -> Result<Vec<String>> {
         let mut held = self
-            .rows("(select (?layer :layer/hidden ?hidden :in :session))")
+            .rows("(?layer :layer/hidden ?hidden :in :session)")
             .await?;
         held.extend(
-            self.rows("(select (cfg:sidebar :sidebar/destination ?layer :in :session))")
+            self.rows("(cfg:sidebar :sidebar/destination ?layer :in :session)")
                 .await?,
         );
         Ok(held)
@@ -767,7 +767,7 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     at.on_todo(&t, "done", &Typed::default()).await?;
     assert_eq!(
         at.rows(&format!(
-            "(select (:memory claim-one {{:the :app.todo/done :of {t} :is ?done}}))"
+            "(:memory claim-one {{:the :app.todo/done :of {t} :is ?done}})"
         ))
         .await?,
         [format!("(app.todo {{:of {t} :done false}})")],
@@ -1088,7 +1088,7 @@ const SECOND_DISPLAY: &str = r#"
   (cfg:sidebar :todo/item* ?todo)
   (?todo :todo/position ?at)
   (?todo :todo/visible-title {:layer ?layer :title ?title}))
-(select (?screen :tui/list {:tui ?tui}))"#;
+(?screen :tui/list {:tui ?tui})"#;
 
 /// The host draws the select of its own display's view, the one whose
 /// value holds `{:html …}`, and leaves a second display's select to
@@ -1116,7 +1116,7 @@ async fn it_draws_its_displays_view_and_leaves_another_displays() -> Result<()> 
         );
     }
     let branch = repo.branch("two").open().perform(&env).await?;
-    let two = format!("{NOTEBOOK}\n(select (?list :todo/list {{:html ?html}}))");
+    let two = format!("{NOTEBOOK}\n(?list :todo/list {{:html ?html}})");
     let refused = Host::open(branch, &two, true, &env).await.err();
     ensure!(
         matches!(
@@ -1723,7 +1723,7 @@ async fn it_moves_a_todo_dropped_on_another_in_one_place() -> Result<()> {
     assert_eq!(at.todo_nodes(&c)?, nodes, "the row it was");
     assert_eq!(at.places().await?.len(), 3, "each todo at one position");
     assert!(
-        at.rows("(select (cfg:sidebar :list/dragging ?todo :in :session))")
+        at.rows("(cfg:sidebar :list/dragging ?todo :in :session)")
             .await?
             .is_empty(),
         "session: holds no drag"
@@ -2110,7 +2110,7 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
     at.create("draft", 2.0).await?;
     at.on_layer("memory:draft", "edit").await?;
     let bread = at.add("Bread", 3.0).await?;
-    let listed = |layer: &str| format!("(select (cfg:sidebar :todo/item* ?todo :in {layer}))");
+    let listed = |layer: &str| format!("(cfg:sidebar :todo/item* ?todo :in {layer})");
     let base = at.rows(&listed(":memory")).await?;
     ensure!(
         base.len() == 1 && base[0].contains(&milk),
@@ -2126,7 +2126,7 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
         titles.sort();
         Ok(titles)
     };
-    let placed = |layer: &str| format!("(select (?todo :todo/position ?at :in {layer}))");
+    let placed = |layer: &str| format!("(?todo :todo/position ?at :in {layer})");
     let base = at.rows(&placed(":memory")).await?;
     ensure!(
         base.len() == 1 && base[0].contains(&milk),
@@ -2548,9 +2548,9 @@ async fn it_refuses_a_fired_event_whose_reads_do_not_fit_the_claim_and_writes_no
     // What an add writes, read from the data in every layer, `session:`
     // and memory layers included, not from the page.
     let written = [
-        "(select (?todo :todo/title ?title :in ?layer))",
-        "(select (cfg:sidebar :todo/item* ?todo :in ?layer))",
-        "(select (?todo :todo/position ?at :in ?layer))",
+        "(?todo :todo/title ?title :in ?layer)",
+        "(cfg:sidebar :todo/item* ?todo :in ?layer)",
+        "(?todo :todo/position ?at :in ?layer)",
     ];
     let mut held = Vec::new();
     for read in written {
@@ -2668,7 +2668,7 @@ async fn it_never_refuses_a_landed_write_and_stops_a_stream_it_cannot_start() ->
     ensure!(at.host.stopped().is_some(), "the stream is stopped");
     ensure!(at.host.nonce() != held.nonce, "its nonce moved on");
     ensure!(
-        at.rows("(select (?t :todo/title \"Bread\"))").await?.len() == 1,
+        at.rows("(?t :todo/title \"Bread\")").await?.len() == 1,
         "Bread was written"
     );
     // A start fails again: the next event is refused as stopped.
@@ -3167,7 +3167,7 @@ const NO_LAYER: [&str; 6] = ["", "my draft", "../x", "a/b", "..", "a:b"];
 /// it was.
 async fn creates_no_layer<E: Writer>(at: &mut Session<'_, E>) -> Result<()> {
     let revision = at.host.branch().revision();
-    let declared = at.rows("(select (?layer :layer/type ?type))").await?;
+    let declared = at.rows("(?layer :layer/type ?type)").await?;
     for (time, name) in NO_LAYER.iter().enumerate() {
         let ops = at.create(name, time as f64).await?;
         ensure!(ops.is_empty(), "{name:?} changes nothing shown: {ops:?}");
@@ -3178,7 +3178,7 @@ async fn creates_no_layer<E: Writer>(at: &mut Session<'_, E>) -> Result<()> {
         [("N".to_string(), ":memory".to_string())]
     );
     assert_eq!(
-        at.rows("(select (?layer :layer/type ?type))").await?,
+        at.rows("(?layer :layer/type ?type)").await?,
         declared,
         "no layer declared"
     );
@@ -3244,7 +3244,7 @@ async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Re
     let mut at = Session::open(branch, true, &env).await?;
     let table = interaction_table(&mut at).await?;
     report(&at);
-    let catalog = at.rows("(select (?layer :layer/label ?label))").await?;
+    let catalog = at.rows("(?layer :layer/label ?label)").await?;
     let held = at.titles_in_each(&table.milk).await?;
     at.on_layer("memory:draft", "visible").await?;
     at.on_layer("memory:review", "edit").await?;
@@ -3269,7 +3269,7 @@ async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Re
     let mut at = Session::open(branch.clone(), false, &env).await?;
     assert_eq!(branch.revision(), revision, "opening wrote nothing");
     assert_eq!(
-        at.rows("(select (?layer :layer/label ?label))").await?,
+        at.rows("(?layer :layer/label ?label)").await?,
         catalog
     );
     assert_eq!(at.titles_in_each(&table.milk).await?, held);
@@ -3406,7 +3406,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         "row b: T once, its title from draft; U appears"
     );
     let done_in = |layer: &str| {
-        format!("(select ({layer} claim-one {{:the :app.todo/done :of {t} :is ?done}}))")
+        format!("({layer} claim-one {{:the :app.todo/done :of {t} :is ?done}})")
     };
     assert_eq!(
         (
@@ -3445,7 +3445,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     // Read with its layer left open, a title is one value a layer: T has
     // one in each of the three layers, U one in draft.
     let mut held = at
-        .rows("(select (?todo :todo/title ?title :in ?layer))")
+        .rows("(?todo :todo/title ?title :in ?layer)")
         .await?;
     held.retain(|row| row.contains(&t));
     ensure!(
@@ -3567,7 +3567,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     // Remove T, then U, with draft selected. Base lists T and draft does
     // not, so T stays shown; draft alone lists U, so U goes. No other
     // layer's list changes.
-    let listed = |layer: &str| format!("(select (cfg:sidebar :todo/item* ?todo :in {layer}))");
+    let listed = |layer: &str| format!("(cfg:sidebar :todo/item* ?todo :in {layer})");
     let lists = async |at: &mut Session<'_, _>| -> Result<Vec<Vec<String>>> {
         let mut held = Vec::new();
         for layer in [":memory", "memory:draft", "memory:review"] {
@@ -3619,7 +3619,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     );
 
     // Step 4. Stop and start again, without a fresh notebook: row f.
-    let labels = at.rows("(select (?layer :layer/label ?label))").await?;
+    let labels = at.rows("(?layer :layer/label ?label)").await?;
     let ranks = at.ranks().await?;
     let titles = at.titles_in_each(&t).await?;
     let lists_held = lists(&mut at).await?;
@@ -3642,7 +3642,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     );
     assert_eq!(
         (
-            at.rows("(select (?layer :layer/label ?label))").await?,
+            at.rows("(?layer :layer/label ?label)").await?,
             at.ranks().await?
         ),
         (labels, ranks),

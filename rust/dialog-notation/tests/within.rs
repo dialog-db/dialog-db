@@ -64,7 +64,7 @@ async fn outline(definitions: &str) -> Result<Vec<String>> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(NOTEBOOKS).await?;
     notebook.submit(definitions).await?;
-    report(&mut notebook, "(select (?n :nb/outline ?o))").await
+    report(&mut notebook, "(?n :nb/outline ?o)").await
 }
 
 /// The entries gathered as the records of a concept answering each: two
@@ -158,7 +158,7 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     );
     let select = dialog_notation::compiler::check(
         &analyzer,
-        "(select {:n ?n :t ?t} (?n :nb/title ?t) (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each)))",
+        "(query (deduce (my:row :my/row* {:n ?n :t ?t})) (?n :nb/title ?t) (?n :nb/blocks* {_ ?each}) (?b = (distinct ?each)))",
     );
     let laid = select.steps().iter().find_map(|step| match step {
         dialog_notation::Step::Query(query) => Some(query.laid.len()),
@@ -238,7 +238,7 @@ async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
         (assert (t:2 :c/y* "p"))"#;
     notebook.submit(defined).await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :c/r ?r))").await?,
+        report(&mut notebook, "(?t :c/r ?r)").await?,
         vec![
             r#"(t:1 :c/r {:all 2 :x "a"})"#,
             r#"(t:2 :c/r {:all 1 :x "b"})"#,

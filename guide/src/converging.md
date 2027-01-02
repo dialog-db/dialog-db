@@ -11,7 +11,7 @@ Alice has put "Bread" on next week's list. On the tram Bob makes it "Rye bread".
 Then they sync. A merge never throws a fact away because another disagrees with it, so both replicas now store both names. But the list reads the name plainly, and a plain read gives one:
 
 ```clj
-(select (item:3 :grocery/name ?name))
+(item:3 :grocery/name ?name)
 ```
 
 It answers with one name, and with the same one on Bob's phone and on Alice's laptop. Which of the two is decided by an **election** over the stored facts: the write whose commit had seen more history wins, and a hash breaks a tie. No clock is consulted, and no device has to hear from the other to agree with it.
@@ -52,7 +52,7 @@ So both are kept. Each ask is written with a star, which adds a value beside the
 After the sync both replicas hold both:
 
 ```clj
-(select (item:3 :grocery/want* ?n))
+(item:3 :grocery/want* ?n)
 ```
 
 ```clj
@@ -63,7 +63,7 @@ After the sync both replicas hold both:
 A `select` can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
 
 ```clj
-(select (item:3 :grocery/want* (max ?n)))
+(item:3 :grocery/want* (max ?n))
 ```
 
 ```clj

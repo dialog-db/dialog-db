@@ -40,7 +40,7 @@ const FLAGS: &str = "(concept :t/base :the app.t/base :as boolean)\n\
                      (concept :t/p :the app.t/p :as boolean)\n\
                      (concept :t/q :the app.t/q :as boolean)\n\
                      (assert (t:1 :t/base true))";
-const ASKED: &str = "(select (?t :t/p ?v))";
+const ASKED: &str = "(?t :t/p ?v)";
 
 /// Two rules, the one unless the other, in both orders and in one document.
 #[dialog_common::test]
@@ -72,14 +72,14 @@ async fn it_refuses_a_loop_through_one_value_read_at_a_constant() -> Result<()> 
              (rule (deduce (?t {done} true)) (?t :t/over* true))"
         )
     };
-    let asked = "(select (?t :t/done ?v))";
+    let asked = "(?t :t/done ?v)";
     let on = ["demo.t/done", "demo.t/over"];
     refused(&[&claims(":t/done"), &rules(":t/done")], asked, &on).await?;
 
     let mut book = Notebook::open().await?;
     book.submit(&claims(":t/done*")).await?;
     book.submit(&rules(":t/done*")).await?;
-    let (rows, said) = book.submit("(select (?t :t/done* true))").await?;
+    let (rows, said) = book.submit("(?t :t/done* true)").await?;
     assert!(said.is_empty(), "{said:?}");
     for document in ["t:1", "t:2"] {
         assert!(format!("{rows:?}").contains(document), "{rows:?}");
@@ -185,10 +185,10 @@ async fn it_answers_a_depth_counted_on_from_one_value_or_from_several() -> Resul
              (rule (deduce (?t {depth} ?d)) (?t :t/up ?u) (?u {depth} ?p) \
              ({{:of ?p :with 1}} math-sum ?d))"
         );
-        let all = answering(claim, &rules, &format!("(select (?t {depth} ?d))")).await?;
+        let all = answering(claim, &rules, &format!("(?t {depth} ?d)")).await?;
         assert_eq!(all, 4, "{depth}");
         for at in 0..4 {
-            let asked = format!("(select [?v] (t:{} {depth} {at}) (t:1 :t/top ?v))", at + 1);
+            let asked = format!("(query (deduce (my:row :my/row* [?v])) (t:{} {depth} {at}) (t:1 :t/top ?v))", at + 1);
             assert_eq!(answering(claim, &rules, &asked).await?, 1, "{asked}");
         }
     }
@@ -210,7 +210,7 @@ async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
 
     let handing =
         format!("{base}\n(rule (deduce (?t :t/hidden ?v)) (?t :t/up ?u) (?u :t/hidden ?v))");
-    let asked = "(select (?t :t/hidden true))";
+    let asked = "(?t :t/hidden true)";
     assert_eq!(answering(claim, &handing, asked).await?, 4);
 
     let several = |text: &str| text.replace(":t/hidden", ":t/hidden*");
@@ -234,7 +234,7 @@ async fn it_answers_an_unless_over_what_the_loop_does_not_conclude_as_the_error_
     let refused = told(claims, &rules(":t/q")).await?;
     let cure = "Test there for a relation that no rule of the cycle concludes";
     assert!(refused.contains(cure), "{refused}");
-    let asked = "(select (?t :t/q true))";
+    let asked = "(?t :t/q true)";
     assert_eq!(answering(claims, &rules(":t/top"), asked).await?, 3);
     Ok(())
 }

@@ -1363,10 +1363,10 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
 
     let asked = one(
         rules,
-        "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/open ?t))",
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/open ?t))",
     )
     .await?;
-    let expected = tree("(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/done false))")?;
+    let expected = tree("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done false))")?;
     assert_eq!(asked, expected);
 
     let left = "(uninstall (rule :todo/toggle! :name :app.todo/flip))";
@@ -2274,7 +2274,7 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
 
     // The analyzer keeps what the text defines, as it does after
     // `check`: a later text reads its relations.
-    let later = check(&analyzer, "(select (?i :item/name ?n))");
+    let later = check(&analyzer, "(?i :item/name ?n)");
     analyzer.applied(&later);
     assert!(
         later.refusals().next().is_none(),

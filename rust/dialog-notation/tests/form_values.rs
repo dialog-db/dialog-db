@@ -116,10 +116,10 @@ async fn it_writes_a_form_and_answers_it_as_it_reads_back() -> Result<()> {
         if !form.contains('?') {
             let mut notebook = open(&[&format!("(assert (x:1 :t/form `{form}))")]).await?;
             let said = format!("(x:1 :t/form '{})", answered.unwrap_or(form));
-            let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+            let rows = answers(&mut notebook, "(?x :t/form _)").await?;
             assert_eq!(rows, std::slice::from_ref(&said));
             for mark in ["`", "'"] {
-                let select = format!("(select (?x :t/form {mark}{form}))");
+                let select = format!("(?x :t/form {mark}{form})");
                 assert_eq!(
                     answers(&mut notebook, &select).await?,
                     std::slice::from_ref(&said)
@@ -127,7 +127,7 @@ async fn it_writes_a_form_and_answers_it_as_it_reads_back() -> Result<()> {
             }
         }
         let mut notebook = open(&[&format!("(assert (x:1 :t/form '{form}))")]).await?;
-        let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+        let rows = answers(&mut notebook, "(?x :t/form _)").await?;
         assert_eq!(
             rows,
             [format!("(x:1 :t/form '{})", answered.unwrap_or(form))]
@@ -136,7 +136,7 @@ async fn it_writes_a_form_and_answers_it_as_it_reads_back() -> Result<()> {
         notebook
             .submit(&format!("(assert {})", rows[0].replace("x:1", "x:2")))
             .await?;
-        let rows = answers(&mut notebook, &format!("(select (?x :t/form '{form}))")).await?;
+        let rows = answers(&mut notebook, &format!("(?x :t/form '{form})")).await?;
         assert_eq!(rows.len(), 2, "{form}: {rows:?}");
     }
     Ok(())
@@ -167,7 +167,7 @@ async fn it_tells_a_list_from_a_tuple() -> Result<()> {
         ("`(?a ?b)", vec![]),
         ("`(2 ... _)", vec![]),
     ] {
-        let rows = answers(&mut notebook, &format!("(select (?x :t/form {pattern}))")).await?;
+        let rows = answers(&mut notebook, &format!("(?x :t/form {pattern})")).await?;
         assert_eq!(rows, found, "{pattern}");
     }
     Ok(())
@@ -186,17 +186,17 @@ async fn it_takes_a_form_apart() -> Result<()> {
     ])
     .await?;
     for (select, found) in [
-        ("(select (?x :t/who _))", vec!["(x:1 :t/who person:ada)"]),
+        ("(?x :t/who _)", vec!["(x:1 :t/who person:ada)"]),
         (
-            "(select (?x :t/word _))",
+            "(?x :t/word _)",
             vec!["(x:1 :t/word 'app/greet)", "(x:2 :t/word 'app/leave)"],
         ),
         (
-            "(select (?x :t/word 'app/leave))",
+            "(?x :t/word 'app/leave)",
             vec!["(x:2 :t/word 'app/leave)"],
         ),
         (
-            "(select (?x :t/rest _))",
+            "(?x :t/rest _)",
             vec![
                 r#"(x:1 :t/rest '(person:ada "Hello" [1 2]))"#,
                 "(x:2 :t/rest '(person:bob))",
@@ -228,9 +228,9 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
             r#"(assert (person:ada :t/name "Ada"))"#,
         ])
         .await?;
-        let rows = answers(&mut notebook, "(select (?p :t/form _))").await?;
+        let rows = answers(&mut notebook, "(?p :t/form _)").await?;
         assert_eq!(rows, [greeting], "{document}");
-        let rows = answers(&mut notebook, "(select (?p :t/form `(app/greet ?p ... _)))").await?;
+        let rows = answers(&mut notebook, "(?p :t/form `(app/greet ?p ... _))").await?;
         assert_eq!(rows, [greeting], "{document}");
     }
     Ok(())
@@ -249,12 +249,12 @@ async fn it_fills_in_nothing_after_a_quote() -> Result<()> {
     .await?;
     let kept = "(person:ada :t/form '(app/greet ?p ?name _))";
     for (select, found) in [
-        ("(select (?x :t/form _))", vec![kept]),
-        ("(select (?x :t/form '(app/greet ?p ?name _)))", vec![kept]),
-        ("(select (?x :t/form '(app/greet ?p ?other _)))", vec![]),
-        ("(select (?x :t/form `(app/greet ?p ?other _)))", vec![kept]),
+        ("(?x :t/form _)", vec![kept]),
+        ("(?x :t/form '(app/greet ?p ?name _))", vec![kept]),
+        ("(?x :t/form '(app/greet ?p ?other _))", vec![]),
+        ("(?x :t/form `(app/greet ?p ?other _))", vec![kept]),
         (
-            "(select (?x :t/rest _))",
+            "(?x :t/rest _)",
             vec![r#"(person:ada :t/rest '(app/then "Ada" '(app/greet ?p ?name)))"#],
         ),
     ] {
@@ -289,14 +289,14 @@ async fn it_matches_a_map_in_a_form_whole() -> Result<()> {
         ("`(f {:a ?a ... ?rest})", vec![one, two]),
         ("`(f {:a ?a :b ?b})", vec![two]),
     ] {
-        let rows = answers(&mut notebook, &format!("(select (?x :t/form {pattern}))")).await?;
+        let rows = answers(&mut notebook, &format!("(?x :t/form {pattern})")).await?;
         assert_eq!(rows, found, "{pattern}");
     }
     // A form inside a record is a value of it, and is read inside one.
     notebook
         .submit("(assert (x:3 :t/word {:form `(f 7) :n 1}))")
         .await?;
-    let rows = answers(&mut notebook, "(select (?x :t/word {:form `(f ?n)}))").await?;
+    let rows = answers(&mut notebook, "(?x :t/word {:form `(f ?n)})").await?;
     assert_eq!(rows, ["(x:3 :t/word {:form '(f 7) :n 1})"]);
     Ok(())
 }
@@ -307,7 +307,7 @@ async fn it_matches_a_map_in_a_form_whole() -> Result<()> {
 async fn it_refuses_a_form_that_is_no_value() -> Result<()> {
     let mut notebook = open(&[]).await?;
     for document in [
-        "(select (?x :t/form (quasiquote (a) (b))))",
+        "(?x :t/form (quasiquote (a) (b)))",
         "(assert (x:1 :t/form (quasiquote)))",
         "(assert (x:1 :t/form `(f {:a 1 :a 2})))",
         "(assert (x:1 :t/form '(f #{1 1})))",
@@ -318,8 +318,8 @@ async fn it_refuses_a_form_that_is_no_value() -> Result<()> {
         assert!(matches!(&error, Error::Refused(_)), "{document}: {error:?}");
     }
     for document in [
-        "(select (?x :t/form `(f {?k 1})))",
-        "(select (?x :t/form `(f `(g ?x))))",
+        "(?x :t/form `(f {?k 1}))",
+        "(?x :t/form `(f `(g ?x)))",
     ] {
         let error = refusal(&mut notebook, document).await?;
         assert!(
@@ -345,7 +345,7 @@ async fn it_refuses_a_form_that_is_no_value() -> Result<()> {
             "{document}: {error:?}, {other:?}"
         );
     }
-    let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/form _)").await?;
     assert_eq!(rows, Vec::<String>::new());
     Ok(())
 }
@@ -378,7 +378,7 @@ async fn it_reads_a_list_no_form_is() -> Result<()> {
             .await?;
     }
     notebook.branch.refresh(&notebook.operator).await?;
-    let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/form _)").await?;
     assert_eq!(
         rows,
         [
@@ -388,7 +388,7 @@ async fn it_reads_a_list_no_form_is() -> Result<()> {
             "(x:3 :t/form …)"
         ]
     );
-    let rows = answers(&mut notebook, "(select (?x :t/form `(f ?n)))").await?;
+    let rows = answers(&mut notebook, "(?x :t/form `(f ?n))").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
@@ -404,9 +404,9 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
         "(rule (deduce (?note :shop/wanted ?item)) (?note :shop/request `(shop/buy ?item ... _)))",
     ])
     .await?;
-    let rows = answers(&mut notebook, "(select (?n :shop/wanted _))").await?;
+    let rows = answers(&mut notebook, "(?n :shop/wanted _)").await?;
     assert_eq!(rows, ["(note:1 :shop/wanted item:2)"]);
-    let rows = answers(&mut notebook, "(select (?n :shop/request _))").await?;
+    let rows = answers(&mut notebook, "(?n :shop/request _)").await?;
     assert_eq!(rows, ["(note:1 :shop/request '(shop/buy item:2 2))"]);
     Ok(())
 }
@@ -440,7 +440,7 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
         "(assert (x:2 :t/form `(f [2 2] {:a 1})))",
     ])
     .await?;
-    let rows = answers(&mut notebook, "(select (?x :t/named _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/named _)").await?;
     assert_eq!(rows, [r#"(x:1 :t/named "one")"#]);
     Ok(())
 }
@@ -459,9 +459,9 @@ async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()
         "(app/keep note:1 3)",
     ])
     .await?;
-    let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/form _)").await?;
     assert_eq!(rows, ["(note:1 :t/form '(todo 3))"]);
-    let rows = answers(&mut notebook, "(select (?x :t/rest _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/rest _)").await?;
     assert_eq!(rows, ["(x:1 :t/rest {:as '(f ?tag) :n 2})"]);
     Ok(())
 }
@@ -485,11 +485,11 @@ async fn it_says_one_value_beside_a_variable_and_beside_a_constant() -> Result<(
         ])
         .await?;
         let said = format!("'(f {{:a {held} :b 7}})");
-        let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+        let rows = answers(&mut notebook, "(?x :t/form _)").await?;
         assert_eq!(rows, [format!("(x:2 :t/form {said})")]);
-        let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+        let rows = answers(&mut notebook, "(?x :t/word _)").await?;
         assert_eq!(rows, [format!("(x:1 :t/word {said})")]);
-        let select = format!("(select (?x :t/form `(f {{:a {held} :b ?b}})))");
+        let select = format!("(?x :t/form `(f {{:a {held} :b ?b}}))");
         let rows = answers(&mut notebook, &select).await?;
         assert_eq!(rows, [format!("(x:2 :t/form {said})")], "{select}");
     }
@@ -511,7 +511,7 @@ async fn it_takes_a_quoted_struct_through_a_macro() -> Result<()> {
         "(assert (n:4 :t/form '(f '{:a 1})))",
     ])
     .await?;
-    let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/form _)").await?;
     assert_eq!(
         rows,
         [
@@ -543,11 +543,11 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
         .await?;
         let row = format!("(x:1 :t/form {{:n 2 :f '{said}}})");
         for select in [
-            "(select (?x :t/form _))",
-            "(select (?x :t/form {:n ?n :f ?f}))",
-            "(select (?x :t/form {:n ?n :f `(f ?q)}))",
-            "(select (?x :t/form {:n ?n :f `(f ... ?rest)}))",
-            &format!("(select (?x :t/form {{:n ?n :f '{said}}}))"),
+            "(?x :t/form _)",
+            "(?x :t/form {:n ?n :f ?f})",
+            "(?x :t/form {:n ?n :f `(f ?q)})",
+            "(?x :t/form {:n ?n :f `(f ... ?rest)})",
+            &format!("(?x :t/form {{:n ?n :f '{said}}})"),
         ] {
             let rows = answers(&mut notebook, select).await?;
             let sorted = |row: &str| {
@@ -559,9 +559,9 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
             assert_eq!(sorted(&rows[0]), sorted(&row), "{select}: {}", rows[0]);
         }
         for select in [
-            "(select (?x :t/form {:n ?n :f `(g ?q)}))",
-            "(select (?x :t/form {:n ?n :f `[f ?q]}))",
-            "(select (?x :t/form {:n ?n :f `(f ?n)}))",
+            "(?x :t/form {:n ?n :f `(g ?q)})",
+            "(?x :t/form {:n ?n :f `[f ?q]})",
+            "(?x :t/form {:n ?n :f `(f ?n)})",
         ] {
             let rows = answers(&mut notebook, select).await?;
             assert!(rows.is_empty(), "{select}: {rows:?}");
@@ -584,9 +584,9 @@ async fn it_expands_a_struct_with_a_key_of_several_parts() -> Result<()> {
         "(app/two {(f 1) 5})",
     ])
     .await?;
-    let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/word _)").await?;
     assert_eq!(rows, ["(z:1 :t/word 5)"]);
-    let rows = answers(&mut notebook, "(select (?x :t/rest _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/rest _)").await?;
     assert_eq!(rows, ["(z:1 :t/rest 5)"]);
     Ok(())
 }
@@ -602,7 +602,7 @@ async fn it_shows_a_form_in_a_page() -> Result<()> {
     .await?;
     let mut page = notebook
         .page(
-            "(select (z:1 :t/page {:html ?h}))",
+            "(z:1 :t/page {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -618,9 +618,9 @@ async fn it_shows_a_form_in_a_page() -> Result<()> {
 async fn it_reads_a_symbol_of_no_domain_as_one() -> Result<()> {
     let mut notebook = open(&["(assert (x:1 :t/form [1 '/todo]))"]).await?;
     for select in [
-        "(select (?x :t/form [1 '/todo]))",
-        "(select (?x :t/form `[1 /todo]))",
-        "(select (?x :t/form '[1 todo]))",
+        "(?x :t/form [1 '/todo])",
+        "(?x :t/form `[1 /todo])",
+        "(?x :t/form '[1 todo])",
     ] {
         let rows = answers(&mut notebook, select).await?;
         assert_eq!(rows, ["(x:1 :t/form [1 'todo])"], "{select}");
@@ -649,24 +649,24 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
         .perform(&here.operator)
         .await?;
     for notebook in [&mut here, &mut peer] {
-        let rows = answers(notebook, "(select (?x :t/form `(greet ?who)))").await?;
+        let rows = answers(notebook, "(?x :t/form `(greet ?who))").await?;
         assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
-        let rows = answers(notebook, "(select (?x :t/form '(greet ?who)))").await?;
+        let rows = answers(notebook, "(?x :t/form '(greet ?who))").await?;
         assert!(rows.is_empty(), "{rows:?}");
-        let rows = answers(notebook, "(select (?x :t/form {:type :application ... _}))").await?;
+        let rows = answers(notebook, "(?x :t/form {:type :application ... _})").await?;
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].starts_with("(x:2 :t/form {"), "{rows:?}");
     }
-    let rows = answers(&mut here, "(select (?x :t/word _))").await?;
+    let rows = answers(&mut here, "(?x :t/word _)").await?;
     assert_eq!(rows, ["(x:1 :t/word 1)"]);
     // The fact as it is answered names what is retracted.
     let kept = answers(
         &mut peer,
-        "(select (?x :t/form {:type :application ... _}))",
+        "(?x :t/form {:type :application ... _})",
     )
     .await?;
     peer.submit(&format!("(retract {})", kept[0])).await?;
-    let rows = answers(&mut peer, "(select (?x :t/form _))").await?;
+    let rows = answers(&mut peer, "(?x :t/form _)").await?;
     assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
     Ok(())
 }

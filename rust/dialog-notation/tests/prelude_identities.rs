@@ -373,12 +373,12 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        notebook.submit("(select (?t :n/out ?x))").await?.0,
+        notebook.submit("(?t :n/out ?x)").await?.0,
         [r#"(n:1 :n/out "one")"#]
     );
     assert_eq!(
         notebook
-            .submit("(select (?t :n/note {:x ?x}))")
+            .submit("(?t :n/note {:x ?x})")
             .await?
             .0
             .len(),
@@ -386,16 +386,16 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
     );
     notebook.submit(r#"(assert (:n/go! {:x "one"}))"#).await?;
     assert_eq!(
-        notebook.submit("(select (?t :n/more ?x))").await?.0,
+        notebook.submit("(?t :n/more ?x)").await?.0,
         [r#"(n:1 :n/more "one")"#]
     );
     assert_eq!(
-        notebook.submit("(select (?t :n/heard ?x))").await?.0,
+        notebook.submit("(?t :n/heard ?x)").await?.0,
         [r#"(heard:it :n/heard "one")"#]
     );
 
     // Written again by this build, each is the rule that is stored.
-    let stored = "(select (?rule :rule/source* ?body))";
+    let stored = "(?rule :rule/source* ?body)";
     notebook
         .submit("(concept :rule/source :the dialog.rule/source :as any)")
         .await?;

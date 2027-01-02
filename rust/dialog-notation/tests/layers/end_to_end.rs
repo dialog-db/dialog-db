@@ -170,7 +170,7 @@ fn said(answers: Option<Vec<Syntax>>) -> Option<Vec<String>> {
 
 /// A select of `xyz.note/text` in `layer`.
 fn texts_in(layer: &str) -> String {
-    format!("(select ({layer} claim-one {{:the :xyz.note/text :of ?n :is ?t}}))")
+    format!("({layer} claim-one {{:the :xyz.note/text :of ?n :is ?t}})")
 }
 
 /// A write of `xyz.note/text` of `of` into `layer`.
@@ -316,13 +316,13 @@ async fn runs_rules_that_name_layers<E: Writer>(branch: &Branch, operator: &E) -
     layered.write(&text_into(":memory", "n:3", "three")).await?;
     assert_eq!(
         layered
-            .rows("(select (_ claim-many {:the :xyz.note/shown :of ?n :is ?t}))")
+            .rows("(_ claim-many {:the :xyz.note/shown :of ?n :is ?t})")
             .await?,
         [r#"(xyz.note {:of n:1 :shown "one"})"#],
         "the deduction reads session:a alone"
     );
     let copies =
-        |layer: &str| format!("(select ({layer} claim-one {{:the :xyz.note/copy :of ?n :is ?t}}))");
+        |layer: &str| format!("({layer} claim-one {{:the :xyz.note/copy :of ?n :is ?t}})");
     assert_eq!(
         layered.rows(&copies("session:b")).await?,
         [r#"(xyz.note {:of n:1 :copy "one"})"#],
@@ -347,14 +347,14 @@ const PICKED: &str = r#"
          :assert #{(_ claim-many {:the :xyz.note/picked :of ?n :is ?t})}})"#;
 
 /// A select of what [`PICKED`] derives.
-const PICKS: &str = "(select (_ claim-many {:the :xyz.note/picked :of ?n :is ?t}))";
+const PICKS: &str = "(_ claim-many {:the :xyz.note/picked :of ?n :is ?t})";
 
 /// A concept of what [`PICKED`] derives.
 const PICKED_CONCEPT: &str = "(concept :note/picks :the xyz.note/picks :as text)
                               (rule (deduce (?n :note/picks* ?t)) (?n :note/picked* ?t))";
 
 /// A select of [`PICKED_CONCEPT`]: what is kept standing.
-const PICKED_SELECT: &str = "(select (?n :note/picks* ?t))";
+const PICKED_SELECT: &str = "(?n :note/picks* ?t)";
 
 /// `cfg:1` pointed at `layer`.
 fn pick(layer: &str) -> String {
@@ -412,7 +412,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         operator,
         analyzer,
     };
-    let titles = "(select (?todo :todo/visible-title {:title ?title}))";
+    let titles = "(?todo :todo/visible-title {:title ?title})";
     let query = checked(&app.analyzer, titles)?
         .steps()
         .iter()
@@ -441,7 +441,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     app.write(r#"(:todo/create-layer! {:name "draft"})"#)
         .await?;
     assert_eq!(
-        app.rows("(select (?layer :layer/label ?label))")
+        app.rows("(?layer :layer/label ?label)")
             .await?
             .len(),
         2
@@ -455,7 +455,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     assert!(renamed[0].contains("Oat milk"), "{renamed:?}");
     for (layer, title) in [("memory:draft", "Oat milk"), (":memory", "Milk")] {
         let query =
-            format!("(select ({layer} claim-one {{:the :app.todo/title :of ?todo :is ?title}}))");
+            format!("({layer} claim-one {{:the :app.todo/title :of ?todo :is ?title}})");
         let rows = app.rows(&query).await?;
         assert_eq!(
             rows,
@@ -493,7 +493,7 @@ const IN_A: &str = "(concept :note/in-a :the xyz.note/in-a :as text)
                     (rule (deduce (?n :note/in-a ?t)) (?n :note/text ?t :in session:a))";
 
 /// A select of [`IN_A`].
-const IN_A_SELECT: &str = "(select (?n :note/in-a ?t))";
+const IN_A_SELECT: &str = "(?n :note/in-a ?t)";
 
 /// The answer [`IN_A`] gives of a note.
 fn in_a_row(of: &str, text: &str) -> String {
@@ -569,7 +569,7 @@ fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
 /// other session layer draws nothing.
 async fn watches_a_view_of_a_layer<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut layered = Layered::open(branch, operator, NOTE_VIEW).await?;
-    let subscription = layered.subscription("(select (?n :memo/line {:html ?line}))")?;
+    let subscription = layered.subscription("(?n :memo/line {:html ?line})")?;
     let mut watched = layered.live().watch(&subscription)?;
     let mut mount = Mount::new(watched.chains().to_vec())?;
     let mut page = HtmlMount::new(
@@ -688,7 +688,7 @@ async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
     layered
         .write(&text_into("session:a", "n:1", "draft"))
         .await?;
-    let subscription = layered.subscription("(select (?n :note/row {:html ?h}))")?;
+    let subscription = layered.subscription("(?n :note/row {:html ?h})")?;
     let mut watched = layered.live().watch(&subscription)?;
     let mut mount = Mount::new(watched.chains().to_vec())?;
     let mut page = HtmlMount::new(

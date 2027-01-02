@@ -194,8 +194,8 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
                     .map(|thing| format!("({thing} {field}* 0)"))
                     .collect();
                 for read in [
-                    format!("(select (?p {field}* ?v))"),
-                    format!("(select (?p {field}* 0))"),
+                    format!("(?p {field}* ?v)"),
+                    format!("(?p {field}* 0)"),
                 ] {
                     let found = rows(&mut notebook, &read).await?;
                     if found != expected {
@@ -203,7 +203,7 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
                     }
                 }
                 // The value is bound before the rule is asked.
-                let read = format!("(select [?p ?v] (?p :a/zero ?v) (?p {field}* ?v))");
+                let read = format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/zero ?v) (?p {field}* ?v))");
                 let found = rows(&mut notebook, &read).await?;
                 if found.len() != concluded.len() {
                     wrong.push(format!("{form} {body:?} {read}: {found:?}"));
@@ -250,7 +250,7 @@ async fn it_reads_each_number_of_a_recursion_through_its_type() -> Result<()> {
             rows(&mut notebook, &format!("(assert (n:{at} :t/by 1.5))")).await?;
         }
         rows(&mut notebook, "(assert (n:0 :t/start 3))").await?;
-        let select = "(select (?a :t/grown* ?v))";
+        let select = "(?a :t/grown* ?v)";
         let query = notebook.select(select)?;
         let mut standing = Live::new(notebook.branch.clone()).standing(&query)?;
         standing.poll(&notebook.operator).await?;

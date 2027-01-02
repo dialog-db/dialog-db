@@ -72,7 +72,7 @@ async fn grow(notebook: &mut Notebook) -> Result<Entity> {
         notebook.submit(&facts.join("\n")).await?;
         let root = root(notebook)?;
         let index =
-            format!("(select [?v] (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
+            format!("(query (deduce (my:row :my/row* [?v])) (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
         if !rows(notebook, &index).await?.is_empty() {
             return Ok(root);
         }
@@ -112,7 +112,7 @@ async fn open_below(notebook: &mut Notebook, root: &Entity) -> Result<BTreeSet<S
         .await?;
     let mut open = BTreeSet::from([root.to_string()]);
     loop {
-        let children = values(&rows(notebook, "(select (?n :node/below* ?c))").await?);
+        let children = values(&rows(notebook, "(?n :node/below* ?c)").await?);
         let below: Vec<String> = children.difference(&open).cloned().collect();
         if below.is_empty() {
             return Ok(open);
@@ -145,7 +145,7 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
     let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     assert!(
-        rows(&mut notebook, "(select (?n :node/kind ?k))")
+        rows(&mut notebook, "(?n :node/kind ?k)")
             .await?
             .is_empty()
     );
@@ -154,27 +154,27 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?n :node/kind ?k))").await?,
+        rows(&mut notebook, "(?n :node/kind ?k)").await?,
         [format!("({root} :node/kind \"index\")")]
     );
-    let children = rows(&mut notebook, "(select (?n :node/child* ?c))").await?;
-    let count = rows(&mut notebook, "(select (?n :node/count ?c))").await?;
+    let children = rows(&mut notebook, "(?n :node/child* ?c)").await?;
+    let count = rows(&mut notebook, "(?n :node/count ?c)").await?;
     assert_eq!(count, [format!("({root} :node/count {})", children.len())]);
     assert!(children.len() > 1, "{children:?}");
-    let parts = rows(&mut notebook, "(select (?s :span/part* ?p))").await?;
+    let parts = rows(&mut notebook, "(?s :span/part* ?p)").await?;
     assert!(values(&parts).contains("\"min\""), "{parts:?}");
 
     let open = open_below(&mut notebook, &root).await?;
-    let kinds = rows(&mut notebook, "(select (?n :node/kind ?k))").await?;
+    let kinds = rows(&mut notebook, "(?n :node/kind ?k)").await?;
     assert_eq!(kinds.len(), open.len());
     assert_eq!(
         values(&kinds),
         BTreeSet::from(["\"index\"".into(), "\"segment\"".into()])
     );
-    let entries = rows(&mut notebook, "(select (?e :entry/state ?s))").await?;
+    let entries = rows(&mut notebook, "(?e :entry/state ?s)").await?;
     assert!(!entries.is_empty());
     assert_eq!(values(&entries), BTreeSet::from(["\"asserted\"".into()]));
-    let named = rows(&mut notebook, "(select (?e :entry/part* ?t))").await?;
+    let named = rows(&mut notebook, "(?e :entry/part* ?t)").await?;
     assert!(!named.is_empty());
 
     for open in open {
@@ -183,8 +183,8 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
             .await?;
     }
     for select in [
-        "(select (?n :node/kind ?k))",
-        "(select (?e :entry/state ?s))",
+        "(?n :node/kind ?k)",
+        "(?e :entry/state ?s)",
     ] {
         assert!(rows(&mut notebook, select).await?.is_empty(), "{select}");
     }
@@ -201,7 +201,7 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
         .await?;
     let read = rows(
         &mut notebook,
-        "(select {:l ?l :n ?n} (?l :look/open* ?n) (?n tree-node {:kind \"index\" :count ?c}))",
+        "(query (deduce (my:row :my/row* {:l ?l :n ?n})) (?l :look/open* ?n) (?n tree-node {:kind \"index\" :count ?c}))",
     )
     .await?;
     assert!(!read.is_empty());
@@ -210,14 +210,14 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
         let written = format!("(?n tree-span {{:at {at} :node ?c}})");
         let tied = format!("(?n tree-span {{:at ?at :node ?c}}) (?at = {at})");
         for read in [written, tied] {
-            let select = format!("(select [?l ?n] (?l :look/open* ?n) {read})");
+            let select = format!("(query (deduce (my:row :my/row* [?l ?n])) (?l :look/open* ?n) {read})");
             let answered = rows(&mut notebook, &select).await?;
             assert_eq!(answered.len(), found, "{select}");
         }
     }
     let none = rows(
         &mut notebook,
-        "(select {:l ?l :n ?n} (?l :look/open* ?n) (?n tree-node {:kind \"segment\"}))",
+        "(query (deduce (my:row :my/row* {:l ?l :n ?n})) (?l :look/open* ?n) (?n tree-node {:kind \"segment\"}))",
     )
     .await?;
     assert_eq!(none, Vec::<String>::new());
@@ -229,7 +229,7 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
 async fn it_keeps_a_read_of_the_open_nodes_current() -> Result<()> {
     let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
-    let (_query, _standing, mut live) = notebook.counted("(select (?n :node/kind ?k))")?;
+    let (_query, _standing, mut live) = notebook.counted("(?n :node/kind ?k)")?;
     let mut held = 0;
     for (write, expected) in [
         (None, 0),
@@ -280,7 +280,7 @@ async fn it_reads_the_same_whatever_order_the_premises_are_in() -> Result<()> {
         };
         stored.insert(deduced.this().to_string());
         notebook.submit(&rule).await?;
-        answered.insert(rows(&mut notebook, "(select (?e :entry/part* ?t))").await?);
+        answered.insert(rows(&mut notebook, "(?e :entry/part* ?t)").await?);
     }
     assert_eq!(stored.len(), 1, "{stored:?}");
     assert_eq!(answered.len(), 1, "{answered:?}");
@@ -309,7 +309,7 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
             "?key",
         ),
         (
-            "(select {:l ?l :m ?m} (?l :look/open* ?m) (?n tree-node {:kind ?k}))",
+            "(query (deduce (my:row :my/row* {:l ?l :m ?m})) (?l :look/open* ?m) (?n tree-node {:kind ?k}))",
             "?n",
         ),
     ] {
@@ -319,7 +319,7 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
             "{text}: {found:?}"
         );
     }
-    let alone = refused("(select (?n tree-node {:kind ?k}))")?;
+    let alone = refused("(?n tree-node {:kind ?k})")?;
     assert!(
         matches!(alone.as_slice(), [Error::Unshown(_, None)]),
         "{alone:?}"
@@ -405,14 +405,14 @@ async fn it_reads_around_a_node_nobody_holds() -> Result<()> {
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?n :node/kind ?k))").await?,
+        rows(&mut notebook, "(?n :node/kind ?k)").await?,
         [format!("({root} :node/kind \"index\")")]
     );
     notebook
         .submit("(assert (fill:1 :fill/v \"other\"))")
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (fill:1 :fill/v ?v))").await?,
+        rows(&mut notebook, "(fill:1 :fill/v ?v)").await?,
         ["(fill:1 :fill/v \"other\")"]
     );
     Ok(())
@@ -437,11 +437,11 @@ async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
         notebook.submit(&open).await?;
     }
     for select in [
-        "(select (?n :node/kind ?k))",
-        "(select (?n :node/count ?c))",
-        "(select (?n :node/child* ?c))",
-        "(select (?s :span/part* ?p))",
-        "(select {:l ?l :n ?n} (?l :look/open* ?n) (?n tree-node {:kind ?k :scale ?s}))",
+        "(?n :node/kind ?k)",
+        "(?n :node/count ?c)",
+        "(?n :node/child* ?c)",
+        "(?s :span/part* ?p)",
+        "(query (deduce (my:row :my/row* {:l ?l :n ?n})) (?l :look/open* ?n) (?n tree-node {:kind ?k :scale ?s}))",
     ] {
         let expected = rows(&mut author, select).await?;
         assert!(!expected.is_empty(), "{select}");
@@ -449,7 +449,7 @@ async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
     }
     let open = open_below(&mut other, &root).await?;
     assert_eq!(open_below(&mut author, &root).await?, open);
-    let select = "(select (?e :entry/part* ?t))";
+    let select = "(?e :entry/part* ?t)";
     let expected = rows(&mut author, select).await?;
     assert!(!expected.is_empty());
     assert_eq!(rows(&mut other, select).await?, expected);
@@ -535,10 +535,10 @@ async fn it_reads_a_spilled_value_by_its_entry() -> Result<()> {
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
     open_below(&mut notebook, &root).await?;
-    let spilled = rows(&mut notebook, "(select (?e :entry/spill ?s))").await?;
+    let spilled = rows(&mut notebook, "(?e :entry/spill ?s)").await?;
     let assets = values(&spilled);
     assert_eq!(assets.len(), 1, "{spilled:?}");
-    let read = rows(&mut notebook, "(select (?a :node/child* ?a))").await?;
+    let read = rows(&mut notebook, "(?a :node/child* ?a)").await?;
     assert_eq!(values(&read), assets);
     Ok(())
 }

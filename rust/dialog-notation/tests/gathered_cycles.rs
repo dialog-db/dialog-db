@@ -72,7 +72,7 @@ async fn it_sets_aside_a_rule_of_a_gathering_cycle_two_replicas_close() -> Resul
             pull.perform(&other.operator).await?;
 
             let (aside, _) = other
-                .submitted("(select (?r :rule/quarantined* ?c))")
+                .submitted("(?r :rule/quarantined* ?c)")
                 .await?;
             let [aside] = &aside[..] else {
                 anyhow::bail!("{theirs} {ours}: {aside:?}");
@@ -83,7 +83,7 @@ async fn it_sets_aside_a_rule_of_a_gathering_cycle_two_replicas_close() -> Resul
                 false => "on:app.c/size",
             };
             assert!(aside.ends_with(&format!(" {concluded})")), "{aside}");
-            let (tags, said) = other.submitted("(select (?a :c/tag* ?t))").await?;
+            let (tags, said) = other.submitted("(?a :c/tag* ?t)").await?;
             assert_eq!(tags, [r#"(id:1 :c/tag* "a")"#], "{theirs} {ours}");
             let [said] = &said[..] else {
                 anyhow::bail!("{theirs} {ours}: {said:?}");
@@ -93,7 +93,7 @@ async fn it_sets_aside_a_rule_of_a_gathering_cycle_two_replicas_close() -> Resul
                 "{}",
                 said.message
             );
-            let named = other.submitted("(select (?a :c/name ?n))").await?.0;
+            let named = other.submitted("(?a :c/name ?n)").await?.0;
             assert_eq!(named.len(), 2, "{theirs} {ours}");
         }
     }

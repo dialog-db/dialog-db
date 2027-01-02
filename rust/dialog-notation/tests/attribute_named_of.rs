@@ -23,38 +23,38 @@ const SAID: [&[&str]; 9] = [
     &[
         r#"(concept :a/kind :the xyz.a/on :as text)
            (assert (t:1 :a/kind "x")) (assert (t:2 :a/kind "y"))"#,
-        "(select (?t :a/kind ?v))",
+        "(?t :a/kind ?v)",
         r#"(assert (t:1 :a/kind "z")) (retract (t:2 :a/kind "y"))"#,
-        "(select (?t :a/kind ?v))",
-        r#"(select (?t :a/kind "z"))"#,
-        "(select (t:1 :a/kind ?v))",
+        "(?t :a/kind ?v)",
+        r#"(?t :a/kind "z")"#,
+        "(t:1 :a/kind ?v)",
     ],
     // Called by its own name.
     &[
         r#"(concept :a/on :the xyz.a/on :as text) (assert (t:1 :a/on "x"))"#,
-        "(select (?t :a/on ?v))",
+        "(?t :a/on ?v)",
     ],
     // Several of one entity.
     &[
         r#"(concept :a/kind :the xyz.a/on :as text)
            (assert (t:1 :a/kind* "x")) (assert (t:1 :a/kind* "y"))"#,
-        "(select (?t :a/kind* ?v))",
+        "(?t :a/kind* ?v)",
         r#"(retract (t:1 :a/kind* "x"))"#,
-        "(select (?t :a/kind* ?v))",
+        "(?t :a/kind* ?v)",
     ],
     // A record, with a member of that name and with none.
     &[
         r#"(concept :a/kind :the xyz.a/on :as {:x text})
            (concept :a/pair :the xyz.b/on :as {:of text :x text})
            (assert (t:1 :a/kind {:x "x"})) (assert (t:1 :a/pair {:of "o" :x "x"}))"#,
-        "(select (?t :a/kind {:x ?x}))",
-        "(select (?t :a/pair {:of ?o :x ?x}))",
+        "(?t :a/kind {:x ?x})",
+        "(?t :a/pair {:of ?o :x ?x})",
     ],
     // Beside another attribute of the domain, and joined through an entity.
     &[
         r#"(concept :a/kind :the xyz.a/on :as entity) (concept :a/name :the xyz.a/name :as text)
            (assert (t:1 :a/kind t:2)) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
-        "(select {:t ?t :n ?n} (?t :a/name ?n) (?s :a/kind ?t) (?t :a/name ?n))",
+        "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :a/name ?n) (?s :a/kind ?t) (?t :a/name ?n))",
     ],
     // The primitive form.
     &[
@@ -63,7 +63,7 @@ const SAID: [&[&str]; 9] = [
            (induce {:when #{(_ :a/go! {:item ?t :to ?v})}
                     :assert #{(:memory claim-one {:the :xyz.a/on :of ?t :is ?v})}})"#,
         r#"(:a/go! {:item t:1 :to "x"})"#,
-        "(select (?t :a/kind ?v))",
+        "(?t :a/kind ?v)",
     ],
     // Rules that read it, conclude it, and ask that there is none.
     &[
@@ -74,9 +74,9 @@ const SAID: [&[&str]; 9] = [
            (rule (deduce (?t :a/none ?n)) (?t :a/name ?n) (unless (?t :a/kind _)))
            (rule (deduce (?t :a/of-all (count ?v))) (?t :a/kind _) (?t :a/kind ?v))
            (assert (t:1 :a/kind "x")) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
-        "(select (?t :a/said ?v))",
-        "(select (?t :a/none ?v))",
-        "(select (?t :a/of-all ?v))",
+        "(?t :a/said ?v)",
+        "(?t :a/none ?v)",
+        "(?t :a/of-all ?v)",
     ],
     // An effect that it fires, and that writes it.
     &[
@@ -84,7 +84,7 @@ const SAID: [&[&str]; 9] = [
            (rule (?t :a/kind ?v) @name :xyz.e/copy (unless (?t :b/kind ?v))
              (assert (?t :b/kind ?v)))"#,
         r#"(assert (t:1 :a/kind "x"))"#,
-        "(select (?t :b/kind ?v))",
+        "(?t :b/kind ?v)",
     ],
     // In a layer, and as a command.
     &[
@@ -92,7 +92,7 @@ const SAID: [&[&str]; 9] = [
            (concept :b/kind :the xyz.b/on :as text)
            (rule (?t :a/kind! ?v) @name :xyz.e/go (assert (?t :b/kind ?v :in :session)))"#,
         r#"(assert (t:1 :a/kind! "x"))"#,
-        "(select (?t :b/kind ?v :in :session))",
+        "(?t :b/kind ?v :in :session)",
     ],
 ];
 
@@ -153,8 +153,8 @@ async fn it_reads_what_a_peer_wrote_and_follows_it() -> Result<()> {
     )
     .await?;
     let live = Live::new(ours.branch.clone());
-    let mut fact = live.standing(&ours.select("(select (?t :a/of ?v))")?)?;
-    let mut said = live.standing(&ours.select("(select (?t :a/said ?v))")?)?;
+    let mut fact = live.standing(&ours.select("(?t :a/of ?v)")?)?;
+    let mut said = live.standing(&ours.select("(?t :a/said ?v)")?)?;
     assert_eq!(answers(&mut fact, &ours).await?, [""; 0]);
     assert_eq!(answers(&mut said, &ours).await?, [""; 0]);
 
@@ -175,7 +175,7 @@ async fn it_reads_what_a_peer_wrote_and_follows_it() -> Result<()> {
         .perform(&ours.operator)
         .await?;
     let held = r#"(t:1 :a/of "x")"#;
-    assert_eq!(ours.submit("(select (?t :a/of ?v))").await?.0, [held]);
+    assert_eq!(ours.submit("(?t :a/of ?v)").await?.0, [held]);
     assert_eq!(answers(&mut fact, &ours).await?, [held]);
     assert_eq!(answers(&mut said, &ours).await?, [r#"(t:1 :a/said "x")"#]);
 

@@ -46,7 +46,7 @@ const ORDERS: [[usize; 3]; 6] = [
     [2, 1, 0],
 ];
 
-const SELECT: &str = "(select (?x :out/any* ?v))";
+const SELECT: &str = "(?x :out/any* ?v)";
 
 #[dialog_common::test]
 async fn it_picks_of_a_concept_that_reads_itself_in_any_order() -> Result<()> {
@@ -108,7 +108,7 @@ async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
                     ("out/head", "{:at ?v}", format!("{{:at {expected}}}")),
                 ] {
                     let rows = notebook
-                        .submit(&format!("(select (?x :{relation} {value}))"))
+                        .submit(&format!("(?x :{relation} {value})"))
                         .await?
                         .0;
                     let parent = format!("(p:1 :{relation} {row})");

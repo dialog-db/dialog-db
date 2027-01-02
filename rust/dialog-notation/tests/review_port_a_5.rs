@@ -118,7 +118,7 @@ fn unwritten(select: &str, message: &str) -> Vec<String> {
 /// warns once that it left it out, in the author's terms.
 #[dialog_common::test]
 async fn a_peers_rule_concluding_a_selects_report_is_said_in_the_authors_terms() -> Result<()> {
-    let select = "(select (?x :t/name ?a :t/num ?n))";
+    let select = "(?x :t/name ?a :t/num ?n)";
     let (_, warnings) = warned(select, &[]).await?;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let leaked = unwritten(select, &warnings[0]);
@@ -132,7 +132,7 @@ async fn a_peers_rule_concluding_a_selects_report_is_said_in_the_authors_terms()
 #[dialog_common::test]
 async fn a_peers_rule_concluding_a_report_beside_a_read_relation_is_said_in_the_authors_terms()
 -> Result<()> {
-    let select = "(select (?x :t/name ?a))";
+    let select = "(?x :t/name ?a)";
     let (_, warnings) = warned(select, &["xyz.t/name", "dialog.n.report.qabc123/c0"]).await?;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let leaked = unwritten(select, &warnings[0]);

@@ -89,12 +89,12 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         notebook.submit(&line).await?;
                     }
                     for (form, select) in [
-                        ("rule", "(select (?t :out/rule* ?v))".to_string()),
-                        ("concept", "(select (?t :k/v {:v ?v}))".to_string()),
-                        ("select", format!("(select [?t ?v] (?t :c/v ?v) {tie})")),
-                        ("written", format!("(select [?t] (?t :c/v {constant}))")),
-                        ("effect", "(select (?t :out/effect* ?v))".to_string()),
-                        ("induce", "(select (?t :out/induce* ?v))".to_string()),
+                        ("rule", "(?t :out/rule* ?v)".to_string()),
+                        ("concept", "(?t :k/v {:v ?v})".to_string()),
+                        ("select", format!("(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) {tie})")),
+                        ("written", format!("(query (deduce (my:row :my/row* [?t])) (?t :c/v {constant}))")),
+                        ("effect", "(?t :out/effect* ?v)".to_string()),
+                        ("induce", "(?t :out/induce* ?v)".to_string()),
                     ] {
                         if holds(&mut notebook, &select).await? != expected {
                             wrong.push(format!("{form}: {first} then {second}, {tie}"));
@@ -137,7 +137,7 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
                 ] {
                     notebook.submit(&line).await?;
                 }
-                fired.push(holds(&mut notebook, "(select (?t :out/head* ?v))").await?);
+                fired.push(holds(&mut notebook, "(?t :out/head* ?v)").await?);
             }
             if fired[0] != fired[1] {
                 wrong.push(format!("{constant} beside {beside}: {fired:?}"));
@@ -171,11 +171,11 @@ fn rules(body: &str) -> [String; 4] {
 /// an `induce` say, in that order.
 fn selects(body: &str) -> [String; 5] {
     [
-        "(select (?t :out/rule* ?v))".to_string(),
-        "(select (?t :k/held {:g ?g}))".to_string(),
-        format!("(select [?t ?g] (?t :c/go ?g) {body})"),
-        "(select (?t :out/effect* ?v))".to_string(),
-        "(select (?t :out/induce* ?v))".to_string(),
+        "(?t :out/rule* ?v)".to_string(),
+        "(?t :k/held {:g ?g})".to_string(),
+        format!("(query (deduce (my:row :my/row* [?t ?g])) (?t :c/go ?g) {body})"),
+        "(?t :out/effect* ?v)".to_string(),
+        "(?t :out/induce* ?v)".to_string(),
     ]
 }
 
@@ -377,7 +377,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
         notebook
             .submit(&format!("(rule (deduce (?t :out/rule* true)) {body})"))
             .await?;
-        for text in ["(select (?t :out/rule* ?v))".to_string(), asking(&body)] {
+        for text in ["(?t :out/rule* ?v)".to_string(), asking(&body)] {
             assert_eq!(
                 holds(&mut notebook, &text).await?,
                 expected,
@@ -459,20 +459,20 @@ async fn it_finds_a_number_written_or_tied_as_its_claim_reads_it() -> Result<()>
             notebook.submit(&line).await?;
         }
         for (form, select) in [
-            ("deduce, tied", "(select (?p :p/tied* ?is))".to_string()),
+            ("deduce, tied", "(?p :p/tied* ?is)".to_string()),
             (
                 "concept, tied",
-                "(select (?p :p/lifted {:n ?n}))".to_string(),
+                "(?p :p/lifted {:n ?n})".to_string(),
             ),
             (
                 "concept, written",
-                "(select (?p :p/written {:is ?is}))".to_string(),
+                "(?p :p/written {:is ?is})".to_string(),
             ),
             (
                 "select, tied",
-                format!("(select [?p ?n] (?p :p/score ?n) (?n = {asked}))"),
+                format!("(query (deduce (my:row :my/row* [?p ?n])) (?p :p/score ?n) (?n = {asked}))"),
             ),
-            ("select, written", format!("(select (?p :p/score {asked}))")),
+            ("select, written", format!("(?p :p/score {asked})")),
         ] {
             if holds(&mut notebook, &select).await? != expected {
                 wrong.push(format!(
@@ -551,8 +551,8 @@ async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by
         (concept :p/found :the demo.p/found :as boolean)
         (concept :p/touch :the demo.p/touch :as {:item entity})";
     const OURS: &str = "(concept :p/score :the demo.p/score :as integer)";
-    const FOUND: &str = "(select (?p :p/found* ?is))";
-    const STORED: &str = "(select (?p :other/score ?n))";
+    const FOUND: &str = "(?p :p/found* ?is)";
+    const STORED: &str = "(?p :other/score ?n)";
     let found = vec!["(p:1 :p/found* true)"];
     let touch = |premises: &str, value: &str| {
         format!(
@@ -620,8 +620,8 @@ async fn it_leaves_out_what_holds_the_constant_among_its_kind() -> Result<()> {
                     notebook.submit(&line).await?;
                 }
                 for select in [
-                    format!("(select [?t] (?t :c/w _) (unless (?t :c/v {constant})))"),
-                    "(select (?t :out/rule _))".to_string(),
+                    format!("(query (deduce (my:row :my/row* [?t])) (?t :c/w _) (unless (?t :c/v {constant})))"),
+                    "(?t :out/rule _)".to_string(),
                 ] {
                     if holds(&mut notebook, &select).await? == holding {
                         wrong.push(format!("{first} then {second}: {select}, {constant}"));

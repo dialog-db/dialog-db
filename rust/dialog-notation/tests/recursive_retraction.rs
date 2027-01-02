@@ -109,7 +109,7 @@ impl Replica {
     }
 }
 
-const READ: &str = "(select (?t :h/r* ?x))";
+const READ: &str = "(?t :h/r* ?x)";
 
 /// A small deterministic generator (xorshift64).
 struct Random(u64);

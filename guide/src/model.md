@@ -56,7 +56,7 @@ A concept also says what the value is, and Dialog holds a writer to it. `(assert
 `(select …)` around a fact asks for the facts like it. A name that starts with `?` is a blank to fill:
 
 ```clj
-(select (?item :grocery/name ?name))
+(?item :grocery/name ?name)
 ```
 
 ```clj
@@ -64,7 +64,7 @@ A concept also says what the value is, and Dialog holds a writer to it. `(assert
 (item:2 :grocery/name "Eggs")
 ```
 
-The answer is every fact that fits, with its blanks filled. Writing a part out narrows the question. `(select (item:1 :grocery/name ?name))` asks what item 1 is called, and `(select (?item :grocery/name "Eggs"))` asks which item is the eggs.
+The answer is every fact that fits, with its blanks filled. Writing a part out narrows the question. `(item:1 :grocery/name ?name)` asks what item 1 is called, and `(?item :grocery/name "Eggs")` asks which item is the eggs.
 
 ## A second relation
 
@@ -81,7 +81,7 @@ Nothing about the names had to change. An item is whatever facts share its entit
 A fact can name several relations of one entity, one after another. Bob asks for each item with its name and whether it is done:
 
 ```clj
-(select (?item :grocery/name ?name :grocery/done ?done))
+(?item :grocery/name ?name :grocery/done ?done)
 ```
 
 ```clj
@@ -93,7 +93,7 @@ The eggs are not in the answer. Both relations have to hold of the same `?item`,
 So the question has to say what it means about a value that may be missing. `(option …)` around the blank keeps the item either way:
 
 ```clj
-(select (?item :grocery/name ?name :grocery/done (option ?done)))
+(?item :grocery/name ?name :grocery/done (option ?done))
 ```
 
 ```clj
@@ -104,7 +104,7 @@ So the question has to say what it means about a value that may be missing. `(op
 A question can also ask for something *not* to be there. A question with more than one condition says first what an answer is, here a record of the item and its name, and then the conditions. `(unless …)` around a condition holds when nothing matches it. This asks for what is not in the basket yet:
 
 ```clj
-(select {:item ?item :name ?name}
+(query (deduce (my:row :my/row* {:item ?item :name ?name}))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
@@ -121,7 +121,7 @@ The oat milk should be the one litre carton. Bob asserts the name again:
 (assert (item:1 :grocery/name "Oat milk, 1 L"))
 ```
 
-`(select (item:1 :grocery/name ?name))` now answers `"Oat milk, 1 L"`. A relation named plainly means its last value: the assert wrote over the name, and a read gives the newest. The older fact is still in the history (see [Commits and History](./history.md)).
+`(item:1 :grocery/name ?name)` now answers `"Oat milk, 1 L"`. A relation named plainly means its last value: the assert wrote over the name, and a read gives the newest. The older fact is still in the history (see [Commits and History](./history.md)).
 
 Of some things an item has several at once. Eggs are for breakfast and for baking. The concept says nothing about how many. That is said at each use, with a star after the name: a starred assert adds a value beside the others, and a starred read gives every value.
 
@@ -133,7 +133,7 @@ Of some things an item has several at once. Eggs are for breakfast and for bakin
 ```
 
 ```clj
-(select (item:2 :grocery/tag* ?tag))
+(item:2 :grocery/tag* ?tag)
 ```
 
 ```clj
@@ -141,7 +141,7 @@ Of some things an item has several at once. Eggs are for breakfast and for bakin
 (item:2 :grocery/tag* "breakfast")
 ```
 
-Here the second assert added a value and replaced none. Without the star the same relation is read and written as one value: `(select (item:2 :grocery/tag ?tag))` gives one tag, the last, and a plain `(assert (item:2 :grocery/tag "dinner"))` would write dinner over that one and leave the others. To take one of several away, retract it:
+Here the second assert added a value and replaced none. Without the star the same relation is read and written as one value: `(item:2 :grocery/tag ?tag)` gives one tag, the last, and a plain `(assert (item:2 :grocery/tag "dinner"))` would write dinner over that one and leave the others. To take one of several away, retract it:
 
 ```clj
 (retract (item:2 :grocery/tag* "baking"))
@@ -171,7 +171,7 @@ A shop is a thing of its own, so it gets an entity of its own, and an item point
 The value of `:grocery/shop` is an entity. A question follows it by using one blank in two places, once as a value and once as an entity:
 
 ```clj
-(select {:name ?name :shop ?where}
+(query (deduce (my:row :my/row* {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))
 ```
@@ -207,7 +207,7 @@ Read it as: *an item has this line while it has a name and a shop, and the shop 
 The rule's relation is asked for like any other:
 
 ```clj
-(select (?item :grocery/item ?line))
+(?item :grocery/item ?line)
 ```
 
 ```clj
@@ -216,7 +216,7 @@ The rule's relation is asked for like any other:
 (item:3 :grocery/item {:done false :name "Bread" :shop "Bakery"})
 ```
 
-A question can name the members it cares about and leave the rest. `(select (?item :grocery/item {:shop "Market" :done false}))` answers with the eggs. Only a read is open like this. `(retract …)` takes the record it writes out, member for member, and `(?line = {…})` holds for that record alone.
+A question can name the members it cares about and leave the rest. `(?item :grocery/item {:shop "Market" :done false})` answers with the eggs. Only a read is open like this. `(retract …)` takes the record it writes out, member for member, and `(?line = {…})` holds for that record alone.
 
 An asserted fact is stored, and holds until it is retracted. A deduced fact holds *while its conditions are met*, and is stored nowhere. It is worked out from the stored facts when someone asks. Bob puts the eggs in the basket:
 
@@ -298,7 +298,7 @@ Then a count of those, shop by shop. `(count ?item)` in the fact a rule deduces 
 ```
 
 ```clj
-(select (?shop :shop/name ?name :shop/left ?left))
+(?shop :shop/name ?name :shop/left ?left)
 ```
 
 ```clj
@@ -382,7 +382,7 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |
 | `(select FACT)` | Asks for the facts that fit |
-| `(select {:name ?name} condition…)` | Asks for a record, or a list `[?name]`, for each way the conditions hold |
+| `(query (deduce (my:row :my/row* {:name ?name})) condition…)` | Asks for a record, or a list `[?name]`, for each way the conditions hold |
 
 | In a fact or a condition | Means |
 |---|---|

@@ -269,7 +269,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
+                "{tree} asks nothing: write `(query (deduce (my:row :my/row* [?t ?v])) (?t :rel ?v) …)`"
             )),
         )
             .into());
@@ -342,8 +342,8 @@ fn lowered(
         }
     }
     // A select reports its first part, and a report holds a value in each
-    // field: a `_` in the value of a fact reported, `(select (?p :a/f
-    // _))`, is a variable of its own, which the report keeps and the
+    // field: a `_` in the value of a fact reported, `(?p :a/f
+    // _)`, is a variable of its own, which the report keeps and the
     // author asked nothing of. A `_` subject is left as it is: a read of
     // no one subject, which an election in it elects across.
     if projected.is_none()
@@ -497,7 +497,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
+                "{tree} asks nothing: write `(query (deduce (my:row :my/row* [?t ?v])) (?t :rel ?v) …)`"
             )),
         )
             .into());

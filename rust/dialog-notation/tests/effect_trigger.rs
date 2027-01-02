@@ -84,7 +84,7 @@ async fn rows<E: Writer>(notebook: &mut Notebook<E>, select: &str) -> Result<Vec
 
 /// The `:o/out` rows.
 async fn out<E: Writer>(notebook: &mut Notebook<E>) -> Result<Vec<String>> {
-    rows(notebook, "(select (?x :o/out* ?v))").await
+    rows(notebook, "(?x :o/out* ?v)").await
 }
 
 /// The inductive rules `text` compiles to beside `CLAIMS`.
@@ -166,7 +166,7 @@ async fn fires_on_its_head<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let held = "(select (?x :o/v* ?v))";
+    let held = "(?x :o/v* ?v)";
     for installed in INSTALLED {
         for (rule, premise_fires) in [(TAKES, false), (TAKES_ON_EITHER, true)] {
             let mut n = holding(&operator, &repository, rule, installed).await?;
@@ -298,7 +298,7 @@ where
         let mut n = holding(&operator, &repository, written, installed).await?;
         n.submit(r#"(assert (x:1 :c/done "d"))"#).await?;
         assert_eq!(
-            rows(&mut n, "(select (?x :o/v* ?v))").await?,
+            rows(&mut n, "(?x :o/v* ?v)").await?,
             [r#"(x:1 :o/v* "d")"#],
             "{installed:?}"
         );
@@ -431,7 +431,7 @@ where
             "{installed:?}"
         );
         assert_eq!(
-            rows(&mut n, r#"(select (?x :c/done ?d))"#).await?,
+            rows(&mut n, r#"(?x :c/done ?d)"#).await?,
             [r#"(x:1 :c/done "all")"#, r#"(x:3 :c/done "all")"#],
             "{installed:?}"
         );
@@ -455,7 +455,7 @@ where
     let ring = r#"(rule (?x :o/count ?n) @name :app/ring
         ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
-    let count = "(select (?x :o/count ?n))";
+    let count = "(?x :o/count ?n)";
 
     let mut n = holding(&operator, &repository, "", Installed::Live).await?;
     n.submit(&format!("{counts}\n{facts}")).await?;
@@ -516,7 +516,7 @@ where
             .await?;
         n.submit(&address("x:1")).await?;
         n.submit(&paid("x:2")).await?;
-        let shipping = "(select (?x :order/shipping ?a))";
+        let shipping = "(?x :order/shipping ?a)";
         assert_eq!(rows(&mut n, shipping).await?, Vec::<String>::new());
         n.submit(&paid("x:1")).await?;
         n.submit(&address("x:2")).await?;
@@ -533,7 +533,7 @@ where
         if both {
             n.submit("(assert (x:3 :order/shipped 0))").await?;
             assert_eq!(
-                rows(&mut n, "(select (?x :order/shipped ?n))").await?,
+                rows(&mut n, "(?x :order/shipped ?n)").await?,
                 [
                     "(x:1 :order/shipped 1)",
                     "(x:2 :order/shipped 1)",
@@ -1114,7 +1114,7 @@ where
             .await?;
         commits(&mut n, swap(claims, noted, into)?).await?;
         assert_eq!(
-            rows(&mut n, "(select (?x :o/free* ?v))").await?,
+            rows(&mut n, "(?x :o/free* ?v)").await?,
             [r#"(x:1 :o/free* "1")"#]
         );
         n.submit("(assert (x:9 :o/hold true))").await?;
@@ -1129,7 +1129,7 @@ where
         changes.merge(text(None, "app.c/note", "x:1", "c")?);
         commits(&mut n, changes).await?;
         assert_eq!(
-            rows(&mut n, "(select (?x :o/blocked ?v))").await?,
+            rows(&mut n, "(?x :o/blocked ?v)").await?,
             Vec::<String>::new()
         );
         let expected: &[&str] = if fired {

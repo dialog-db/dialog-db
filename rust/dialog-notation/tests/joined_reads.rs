@@ -91,20 +91,20 @@ fn refusals(document: &str) -> Result<Vec<Error>> {
 #[dialog_common::test]
 fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
     for document in [
-        "(select {:p ?p :x ?x} (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
-        "(select {:q ?q :y ?y} (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))",
-        "(select {:p ?p :x ?x} (?p :a/n ?x) (?q :a/i ?x))",
-        "(select {:p ?p :x ?x} (?p :a/i ?x) (?q :a/f ?x))",
-        "(select {:p ?p :x ?x} (?p :a/n ?x) (?q :a/f ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(query (deduce (my:row :my/row* {:q ?q :y ?y})) (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?q :a/i ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/i ?x) (?q :a/f ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?q :a/f ?x))",
         "(rule (deduce (?p :c/w {:v ?x})) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
-        "(select {:p ?p :x ?x :y ?y} (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
-        "(select {:p ?p :y ?y :x ?x} (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
-        "(select {:p ?p :k ?k :c ?c} (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
-        "(select {:p ?p :k ?k :c ?c} (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) (?c = ?y))",
-        "(select {:p ?p :x ?x} (?p :a/any (natural ?x)) (?q :a/i ?x))",
-        "(select {:p ?p :x ?x} (?p :a/n ?x) (?q :a/any (integer ?x)))",
-        "(select {:p ?p :x ?x} (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))",
-        "(select {:p ?p :x ?x} (?p :a/n ?x :a/i ?x) (?q :a/t ?t))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x :y ?y})) (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :y ?y :x ?x})) (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
+        "(query (deduce (my:row :my/row* {:p ?p :k ?k :c ?c})) (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
+        "(query (deduce (my:row :my/row* {:p ?p :k ?k :c ?c})) (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) (?c = ?y))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/any (natural ?x)) (?q :a/i ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?q :a/any (integer ?x)))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x :a/i ?x) (?q :a/t ?t))",
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -118,7 +118,7 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
 /// go by what the subjects are called (#1585).
 #[dialog_common::test]
 fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
-    let refused = refusals("(select {:p ?p :x ?x} (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))")?;
+    let refused = refusals("(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))")?;
     assert!(
         matches!(
             refused.as_slice(),
@@ -136,14 +136,14 @@ fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<()> {
     for document in [
-        "(select {:p ?p :x ?x} (?p :a/n ?x) (?q :a/t ?x))",
-        "(select {:p ?p :x ?x} (?p :a/t ?x) (?q :a/b ?y) (?x = ?y))",
-        "(select {:p ?p :x ?x} (?p :a/f2 ?x) (?q :a/s ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?q :a/t ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/t ?x) (?q :a/b ?y) (?x = ?y))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/f2 ?x) (?q :a/s ?x))",
         // A value wrapped in its type, a keyword, which is the entity it
         // names, and a fact's subject, which is an entity.
-        "(select {:p ?p :x ?x} (?p :a/any (text ?x)) (?q :a/n ?x))",
-        "(select {:p ?p :x ?x} (?p :a/k ?x) (?q :a/t ?x))",
-        "(select {:p ?p :x ?x} (?p :a/n ?x) (?x :a/t ?t))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/any (text ?x)) (?q :a/n ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/k ?x) (?q :a/t ?x))",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?x :a/t ?t))",
     ] {
         let refused = refusals(document)?;
         assert!(
@@ -159,7 +159,7 @@ fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<(
 /// is checked, so there each relation is named as its own premise.)
 #[dialog_common::test]
 fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
-    let refused = refusals("(select {:p ?p :x ?x} (?p :a/n ?x :a/t ?x) (?q :a/b ?b))")?;
+    let refused = refusals("(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x :a/t ?x) (?q :a/b ?b))")?;
     assert!(
         matches!(
             refused.as_slice(),
@@ -189,16 +189,16 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
         .await?;
     for (document, expected) in [
         (
-            "(select {:p ?p :k ?k :c ?c} (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/n ?c))",
+            "(query (deduce (my:row :my/row* {:p ?p :k ?k :c ?c})) (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/n ?c))",
             "z:1",
         ),
-        ("(select {:p ?p :x ?x} (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
+        ("(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
         (
-            "(select {:p ?p :x ?x} (?p :a/any (natural ?x)) (?q :a/n8 ?x))",
+            "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/any (natural ?x)) (?q :a/n8 ?x))",
             "z:6",
         ),
         (
-            "(select {:p ?p :x ?x :y ?y} (?p :a/n ?x :a/n64 (option ?y)) (?x = ?y))",
+            "(query (deduce (my:row :my/row* {:p ?p :x ?x :y ?y})) (?p :a/n ?x :a/n64 (option ?y)) (?x = ?y))",
             "z:7",
         ),
     ] {
@@ -213,7 +213,7 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
     // A fact whose value may be missing, read as another number type than
     // the value it is tied to, is refused: Dialog-DB would read it through
     // the natural's type (#1078).
-    let document = "(select {:p ?p :x ?x :y ?y} (?p :a/n ?x :a/i (option ?y)) (?x = ?y))";
+    let document = "(query (deduce (my:row :my/row* {:p ?p :x ?x :y ?y})) (?p :a/n ?x :a/i (option ?y)) (?x = ?y))";
     let refused = refusals(document)?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("may be missing")),
@@ -229,7 +229,7 @@ async fn it_keeps_nothing_of_a_document_whose_join_it_refuses() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     let submitted = notebook
-        .submit("(assert (x:9 :a/n 9))\n(select {:p ?p :x ?x} (?p :a/n ?x) (?q :a/t ?y) (?x = ?y))")
+        .submit("(assert (x:9 :a/n 9))\n(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x) (?q :a/t ?y) (?x = ?y))")
         .await;
     assert!(
         matches!(
@@ -240,7 +240,7 @@ async fn it_keeps_nothing_of_a_document_whose_join_it_refuses() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (x:9 :a/n ?v))").await?;
+    let (rows, _) = notebook.submit("(x:9 :a/n ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -262,8 +262,8 @@ async fn it_answers_or_refuses_at_the_check_every_pair_read_through_one_value() 
                 .all(|reads| reads.iter().all(|kind| numbers.contains(kind)));
             let disjoint = !both_numbers && !reads_a.iter().any(|kind| reads_b.contains(kind));
             for document in [
-                format!("(select [?p ?x] (?p {a} ?x) (?q {b} ?x))"),
-                format!("(select [?p ?x] (?p {a} ?x) (?q {b} ?y) (?x = ?y))"),
+                format!("(query (deduce (my:row :my/row* [?p ?x])) (?p {a} ?x) (?q {b} ?x))"),
+                format!("(query (deduce (my:row :my/row* [?p ?x])) (?p {a} ?x) (?q {b} ?y) (?x = ?y))"),
             ] {
                 let refused = refusals(&document)?;
                 let fits = match (disjoint, refused.as_slice()) {
@@ -367,39 +367,39 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
     };
     for (read, expected) in [
         (
-            "(select {:p ?p :v ?v} (?p :c/u {:v ?v}) (?q :a/f2 ?v))",
+            "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :c/u {:v ?v}) (?q :a/f2 ?v))",
             x(&["x:2", "x:4"]),
         ),
         (
-            "(select {:p ?p :v ?v} (?p :c/u {:v ?v}) (?p :a/any ?v))",
+            "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :c/u {:v ?v}) (?p :a/any ?v))",
             x(&["x:1", "x:2", "x:3", "x:4"]),
         ),
         (
-            "(select {:p ?p} (?p :c/u {:v 0.1}) (?q :a/f2 ?w))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :c/u {:v 0.1}) (?q :a/f2 ?w))",
             vec!["{:p x:2}".to_string()],
         ),
         (
-            "(select {:p ?p} (?p :c/u {:v _}) (?p :a/any 0.5))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :c/u {:v _}) (?p :a/any 0.5))",
             vec!["{:p x:4}".to_string()],
         ),
         (
-            "(select {:p ?p :v ?v} (?p :c/u {:v ?v}) (?q :c/u {:v ?v}))",
+            "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :c/u {:v ?v}) (?q :c/u {:v ?v}))",
             x(&["x:1", "x:2", "x:3", "x:4"]),
         ),
         (
-            "(select {:p ?p :v ?v} (?p :c/d {:v ?v}) (?q :a/f2 ?v))",
+            "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :c/d {:v ?v}) (?q :a/f2 ?v))",
             vec!["{:p y:1 :v 0.1}".to_string(), "{:p y:2 :v 0.5}".to_string()],
         ),
         // Each row is its own subject's record, the member the pattern
         // does not name included, though the joined value is another
         // subject's too.
         (
-            "(select {:p ?p :k ?k} (?p :a/rec {:k ?k}) (?q :a/rec {:k ?k}))",
+            "(query (deduce (my:row :my/row* {:p ?p :k ?k})) (?p :a/rec {:k ?k}) (?q :a/rec {:k ?k}))",
             vec!["{:p z:1 :k 1}".to_string(), "{:p z:2 :k 1}".to_string()],
         ),
         // The other order, which answered before.
         (
-            "(select {:q ?q :v ?v} (?q :a/f2 ?v) (?p :c/u {:v ?v}))",
+            "(query (deduce (my:row :my/row* {:q ?q :v ?v})) (?q :a/f2 ?v) (?p :c/u {:v ?v}))",
             vec!["{:q y:1 :v 0.1}".to_string(), "{:q y:2 :v 0.5}".to_string()],
         ),
     ] {

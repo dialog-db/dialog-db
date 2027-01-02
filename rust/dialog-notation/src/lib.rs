@@ -23,7 +23,7 @@
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
-//! (select (?t :todo/item {:title ?x :done false}))
+//! (?t :todo/item {:title ?x :done false})
 //! ```
 //!
 //! ## Checking and applying one
@@ -56,7 +56,7 @@
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
 //!        (assert (todo:2 :todo/title "Call mom" :todo/done true))
-//!        (select (?t :todo/item {:title ?x :done false}))"#,
+//!        (?t :todo/item {:title ?x :done false})"#,
 //!     &operator,
 //! )
 //! .await?;
@@ -132,7 +132,7 @@
 //!
 //! let trees = parse(
 //!     "(concept :todo/text :the xyz.todo/text :as text)
-//!      (select (?t :todo/text ?x))",
+//!      (?t :todo/text ?x)",
 //! )?;
 //! let analyzer = Analyzer::new()?;
 //! let analysis = analyzer.analyze(&trees);
@@ -181,8 +181,8 @@
 //!   (rule (deduce (?l :list/size {:items (count ?t)}))
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
-//!   (select (?l :list/titles ?v))
-//!   (select (?l :list/size ?v))"#;
+//!   (?l :list/titles ?v)
+//!   (?l :list/size ?v)"#;
 //! # let mut analyzer = Analyzer::new()?;
 //! # let checked = check(&analyzer, &branch, document, &operator).await?;
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
@@ -1102,7 +1102,7 @@ pub enum Error {
         first = match .1 {
             Some(select) => format!("write `{select}`"),
             None => "write a record or a list, and a fact among the conditions, \
-                     `(select {:value ?v} (?t :rel ?v) …)`".to_string(),
+                     `(query (deduce (my:row :my/row* {:value ?v})) (?t :rel ?v) …)`".to_string(),
         }
     )]
     Unshown(String, Option<String>),
@@ -1116,7 +1116,7 @@ pub enum Error {
     /// A `select` of a fact with conditions after it, the fact as written,
     /// and the select that says what each answer is in its place.
     #[error(
-        "a fact stands alone in a select, `(select {0})`, and shows the facts it matches. With \
+        "a fact stands alone in a select, `{0}`, and shows the facts it matches. With \
          conditions after it, say first what each answer is: `{1}`"
     )]
     Conditioned(String, String),

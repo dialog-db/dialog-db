@@ -372,7 +372,7 @@ async fn cost(
         &analyzer,
         StoredRules::None,
         &format!(
-            "(select (?m :q/{}* ?v :in _))",
+            "(?m :q/{}* ?v :in _)",
             window(name, reversed, &site.content)
         ),
         &session,

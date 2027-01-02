@@ -33,14 +33,14 @@ const FACTS: &str = r#"
 /// with the select that reads what it comes to.
 fn ways(absent: &str) -> [(String, String); 5] {
     let body = format!("(?x :m/b* ?v) (unless {absent})");
-    let read = || "(select (?x :o/x* ?v))".to_string();
+    let read = || "(?x :o/x* ?v)".to_string();
     [
         (String::new(), asking(&body)),
         (
             format!(
                 "(concept :k/c :the xyz.k/c :as {{:v any}}) (rule (deduce (?x :k/c* {{:v ?v}})) {body})"
             ),
-            "(select (?x :k/c* {:v ?v}))".into(),
+            "(?x :k/c* {:v ?v})".into(),
         ),
         (format!("(rule (deduce (?x :o/x* ?v)) {body})"), read()),
         (
@@ -99,11 +99,11 @@ async fn it_reads_each_entry_at_a_key_of_its_own() -> Result<()> {
     for (select, left) in [
         // `c:1` holds a 4 beside its 3, under another key.
         (
-            "(select [?x] (?x :m/e* {_ 4}) (unless (?x :m/e* {_ 3})))",
+            "(query (deduce (my:row :my/row* [?x])) (?x :m/e* {_ 4}) (unless (?x :m/e* {_ 3})))",
             &["c:2"][..],
         ),
         (
-            "(select [?x] (?x :m/b* _) (unless (?x :m/e* {_ 3})) (unless (?x :m/e* {_ 1})))",
+            "(query (deduce (my:row :my/row* [?x])) (?x :m/b* _) (unless (?x :m/e* {_ 3})) (unless (?x :m/e* {_ 1})))",
             &["c:3", "c:4"],
         ),
     ] {
@@ -136,7 +136,7 @@ async fn it_answers_by_the_entries_there_are() -> Result<()> {
         ("(retract (c:2 :m/from* 3))", &["c:1", "c:2"]),
     ] {
         notebook.submit(write).await?;
-        let found = subjects(&mut notebook, "(select (?x :o/x* ?v))").await?;
+        let found = subjects(&mut notebook, "(?x :o/x* ?v)").await?;
         assert_eq!(found, left, "after {write}");
     }
     Ok(())
@@ -161,7 +161,7 @@ async fn it_answers_a_rule_a_peer_stored() -> Result<()> {
         .perform(&main.operator)
         .await?;
     main.submit(CLAIMS).await?;
-    let found = subjects(&mut main, "(select (?x :o/x* ?v))").await?;
+    let found = subjects(&mut main, "(?x :o/x* ?v)").await?;
     assert_eq!(found, ["c:2", "c:3", "c:4"]);
     Ok(())
 }
@@ -223,7 +223,7 @@ async fn it_refuses_a_rule_that_denies_what_it_concludes() -> Result<()> {
         notebook
             .submit("(assert (c:1 :m/b* 1)) (assert (c:2 :m/b* 2)) (assert (c:2 :m/e* {:q 3}))")
             .await?;
-        let (rows, said) = notebook.submit("(select (?x :m/e* {?k ?v}))").await?;
+        let (rows, said) = notebook.submit("(?x :m/e* {?k ?v})").await?;
         let written = "(c:2 :m/e* {\"q\" 3})".to_string();
         let derived = "(c:1 :m/e* {\"d\" 1})".to_string();
         match refused {

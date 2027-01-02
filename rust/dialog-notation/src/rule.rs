@@ -225,42 +225,33 @@ pub(crate) fn lenient(form: &Syntax) -> Cow<'_, Syntax> {
 /// nothing: a fact, `(?t :todo/title ?title)`, or a `(query …)`. It is told by
 /// how it is written, so a use of a macro that comes to one is not.
 pub fn is_question(form: &Syntax) -> bool {
-    matches!(form.applies(), Some(ASKED | "select")) || crate::phase::ask::stands_alone(form)
+    form.applies() == Some(ASKED) || crate::phase::ask::stands_alone(form)
 }
 
 /// What `form`, which stands by itself, asks, as the later phases read it: a
 /// fact, [`ASK`], or a rule that is not kept, [`QUERY`]. `None` where it asks
 /// nothing.
 fn asks(form: &Syntax) -> Result<Option<Read>, Error> {
-    match form.applies() {
-        Some(ASKED) => {
-            let read = concluding(form, form.operand())?;
-            return Ok(read.map(|read| Read {
-                form: match read.form {
-                    Syntax::Application(_, operand) => {
-                        Syntax::Application(Box::new(Syntax::Reference(QUERY.into())), operand)
-                    }
-                    form => form,
-                },
-                from: read.from,
-            }));
-        }
-        Some("select") => {
-            let Some(operand) = form.operand() else {
-                return Ok(None);
-            };
-            let items = (0..operand.items.len()).map(|at| vec![Segment::Item(at)]);
-            let terms = operand.terms.keys().cloned().map(Segment::Term);
-            let same = |way: Path| (way.clone(), way);
-            return Ok(Some(Read {
-                form: Syntax::Application(Box::new(Syntax::Reference(ASK.into())), operand.clone()),
-                from: items
-                    .chain(terms.map(|term| vec![term]))
-                    .map(same)
-                    .collect(),
-            }));
-        }
-        _ => {}
+    // What is said of a question is refused, as of any form that defines
+    // nothing.
+    if let Syntax::Said(inner, said) = form {
+        let said = |read: Read| Read {
+            form: Syntax::Said(Box::new(read.form), said.clone()),
+            from: read.from,
+        };
+        return Ok(asks(inner)?.map(said));
+    }
+    if form.applies() == Some(ASKED) {
+        let read = concluding(form, form.operand())?;
+        return Ok(read.map(|read| Read {
+            form: match read.form {
+                Syntax::Application(_, operand) => {
+                    Syntax::Application(Box::new(Syntax::Reference(QUERY.into())), operand)
+                }
+                form => form,
+            },
+            from: read.from,
+        }));
     }
     Ok(crate::phase::ask::stands_alone(form).then(|| Read {
         form: crate::phase::apply(ASK, vec![form.clone()]),
@@ -543,12 +534,58 @@ pub(crate) fn premised(operand: &Parameters) -> Error {
     )
 }
 
+/// The word a question was asked with before a fact asked by itself.
+pub(crate) const SELECT: &str = "select";
+
+/// The refusal of `(select …)` of the parts `operand`, with what asks the same.
+pub(crate) fn selected(operand: &Parameters) -> Error {
+    let instead = match operand.items.as_slice() {
+        [] => "a fact asks by itself, `(?item :grocery/name ?name)`".to_string(),
+        [fact] => format!("a fact asks by itself, `{fact}`"),
+        items => format!(
+            "conclude a fact of what it is about, which is not kept, and give it a name that says \
+             what it is: `{}`",
+            crate::phase::apply(crate::syntax::ASK, items.to_vec())
+        ),
+    };
+    Error::Retired("`(select …)`".to_string(), instead)
+}
+
+/// The question that says `items`, the parts of an [`ASK`]: the one fact, or
+/// what the head is of each row of the conditions after it. That row is said of
+/// the first thing a condition is about, in a relation of a made up name.
+fn question(items: &[Syntax]) -> Option<Form> {
+    let (head, conditions) = items.split_first()?;
+    if conditions.is_empty() {
+        return Some(head.form());
+    }
+    let about = conditions.iter().find_map(|condition| {
+        let (subject, ..) = crate::phase::fact_parts(condition)?;
+        subject.filter(|subject| matches!(subject, Syntax::Variable(_)))
+    });
+    let about = about.map_or(Form::symbol("my:row"), Syntax::form);
+    let apply = |operator: Form, parts: Vec<Form>| {
+        Form::Application(
+            Box::new(operator),
+            parts.into_iter().map(Part::Bare).collect(),
+        )
+    };
+    let row = crate::phase::keyword("my/row*").form();
+    let concluded = apply(
+        Form::symbol(DEDUCE),
+        vec![apply(about, vec![row, head.form()])],
+    );
+    let parts = std::iter::once(concluded).chain(conditions.iter().map(Syntax::form));
+    Some(apply(Form::symbol(ASKED), parts.collect()))
+}
+
 /// The `(rule (deduce FACT)… condition…)` or `(query …)` that says `form`, one
 /// [`take`] gave or a word of Dialog's own made. `None` where `form` is none.
 pub(crate) fn written(form: &Syntax) -> Option<Form> {
     let word = match form.applies()? {
         WHILE => RULE,
         QUERY => ASKED,
+        ASK => return question(&form.operand()?.items),
         _ => return None,
     };
     let operand = form.operand()?;

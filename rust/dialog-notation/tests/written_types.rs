@@ -153,23 +153,23 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
                 .await?;
             for (read, answer) in [
                 (
-                    format!("(select (?t :c/v* ({one} ?v)))"),
+                    format!("(?t :c/v* ({one} ?v))"),
                     format!("(c:1 :c/v* {value})"),
                 ),
                 (
-                    format!("(select (?t :c/r* {{:m ({one} ?v)}}))"),
+                    format!("(?t :c/r* {{:m ({one} ?v)}})"),
                     format!("(c:1 :c/r* {{:m {value}}})"),
                 ),
                 (
-                    "(select (?t :k/v* ?v))".into(),
+                    "(?t :k/v* ?v)".into(),
                     format!("(c:1 :k/v* {{:a {value}}})"),
                 ),
                 (
-                    "(select (?t :out/v* ?v))".into(),
+                    "(?t :out/v* ?v)".into(),
                     format!("(c:1 :out/v* {value})"),
                 ),
                 (
-                    "(select (?t :out/w* ?v))".into(),
+                    "(?t :out/w* ?v)".into(),
                     format!("(c:1 :out/w* {value})"),
                 ),
             ] {
@@ -203,10 +203,10 @@ fn said(claims: &str, text: &str) -> Result<(Option<Error>, String)> {
 fn it_says_the_type_as_written() -> Result<()> {
     let claims = "(concept :s/v :the xyz.s/v :as text)
         (concept :s/r :the xyz.s/r :as {:n text :v (option any)})";
-    let (refused, message) = said(claims, "(select (?t :s/v* (keyword ?v)))")?;
+    let (refused, message) = said(claims, "(?t :s/v* (keyword ?v))")?;
     assert!(matches!(refused, Some(Error::Refused(_))), "{refused:?}");
     assert!(message.contains("is typed keyword, and"), "{message}");
-    let read = "(select (?t :s/r* {:n ?n :v (option (any ?v))}))";
+    let read = "(?t :s/r* {:n ?n :v (option (any ?v))})";
     let (refused, message) = said(claims, read)?;
     assert!(
         matches!(refused, Some(Error::Unsupported(_))),
@@ -247,7 +247,7 @@ fn it_says_the_type_as_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
     let rule = "(rule (deduce (?t :out/v* ?v)) (?t :s/v* (text ?v)))";
-    let read = "(select (?t :out/v* ?v))";
+    let read = "(?t :out/v* ?v)";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit("(concept :s/v :the xyz.s/any :as any) (concept :out/v :the xyz.out/v :as any)")
@@ -360,12 +360,12 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
         for (write, select, row) in [
             (
                 "(rule (deduce (?x :out/k* ?v)) READ)",
-                "(select (?x :out/k* ?v))",
+                "(?x :out/k* ?v)",
                 "(c:1 :out/k* :done)",
             ),
             (
                 "(rule (deduce (?x :k/z* {:m ?v})) READ)",
-                "(select (?x :k/z* ?v))",
+                "(?x :k/z* ?v)",
                 "(c:1 :k/z* {:m :done})",
             ),
         ] {
@@ -455,7 +455,7 @@ async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
                 "each with the attribute it is claimed for"
             );
         }
-        let (_, advice) = refused(format!("(select (?t :k/a {read}))"))?;
+        let (_, advice) = refused(format!("(?t :k/a {read})"))?;
         assert!(
             advice.starts_with("type a variable of its value")
                 && advice.contains("name of its own"),
@@ -469,11 +469,11 @@ async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
             .submit(&format!("(assert (c:1 :mine/a {written}))"))
             .await?;
         let own = notebook
-            .submit(&format!("(select (?t :mine/a {read}))"))
+            .submit(&format!("(?t :mine/a {read})"))
             .await?
             .0;
         assert_eq!(own, [format!("(c:1 :mine/a {written})")]);
-        let typed = format!("(select (?t :k/a {typed}))");
+        let typed = format!("(?t :k/a {typed})");
         assert_eq!(check(&analyzer, &typed).refusals().next(), None, "{typed}");
         let read = notebook.submit(&typed).await?.0;
         assert_eq!(read, [format!("(c:1 :k/a {written})")]);

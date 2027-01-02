@@ -1017,7 +1017,7 @@ async fn a_claim_of_an_optional_type_is_typed_as_one_of_the_type() -> Result<()>
         format!(
             "(concept :app/name :the demo.app/name :as text)\n\
              (concept :app/nick :the demo.app/nick :as {kind})\n\
-             (select (?p :app/name ?m :app/nick {term}))"
+             (?p :app/name ?m :app/nick {term})"
         )
     };
     for term in ["(option ?n)", "\"A\""] {

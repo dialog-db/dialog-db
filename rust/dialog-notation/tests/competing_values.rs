@@ -19,7 +19,7 @@ const CONCEPTS: &str = "(concept :grocery/shop :the d.grocery/shop :as entity)
 
 const COUNT: &str = "(rule (deduce (?shop :shop/size (count ?item))) (_ :grocery/shop ?shop) (?item :grocery/shop ?shop))";
 const STORE: &str = "(assert (shop:corner :shop/size 7))";
-const READ: &str = "(select (?shop :shop/size ?n))";
+const READ: &str = "(?shop :shop/size ?n)";
 
 /// The warnings `text` gets that speak of what competes.
 fn told(said: &[dialog_notation::Diagnostic]) -> Vec<String> {

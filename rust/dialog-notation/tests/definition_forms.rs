@@ -179,7 +179,7 @@ impl<E: Writer> Desk<'_, E> {
 
     /// The definitions `asked` finds, each as its entity and its form.
     async fn found(&self, asked: &str) -> Result<Vec<(String, String)>> {
-        let rows = (self.submit(&format!("(select (?def :syntax {asked}))"))).await?;
+        let rows = (self.submit(&format!("(?def :syntax {asked})"))).await?;
         (rows.iter())
             .map(|row| {
                 let row = row.trim_start_matches('(').strip_suffix(')');
@@ -217,7 +217,7 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
         };
         desk.submit(written).await?;
         let one = desk
-            .submit(&format!("(select ({def} :syntax ?form))"))
+            .submit(&format!("({def} :syntax ?form)"))
             .await?;
         let all = desk.found("?form").await?;
         assert_eq!(all.len(), claims + 1, "{written}");
@@ -392,7 +392,7 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
     rule.rule.clone().assert(&mut changes);
     helpers::arrive(desk.branch, desk.operator, changes).await?;
 
-    let select = "(select {:def ?def :x ?x :y ?y} 
+    let select = "(query (deduce (my:row :my/row* {:def ?def :x ?x :y ?y})) 
         (?def :syntax `(rule (deduce _) (_ :task/groups* #{?x ?y ... _}))))";
     let mut analyzer = Analyzer::new()?;
     let checked = check_on(&analyzer, desk.branch, select, desk.operator).await?;

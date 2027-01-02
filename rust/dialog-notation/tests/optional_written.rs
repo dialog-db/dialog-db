@@ -59,7 +59,7 @@ const TAKES: &[&str] = &[
     "(rule (_ :item/go! {:item ?i}) READ (assert (:item/share! {:item ?i :note %})))",
     "(rule (deduce (?i :item/any ?card)) READ (?card = {:name ?name :note %}))",
     "(rule (deduce (?i :item/any ?card)) READ ({:name ?name :note %} = ?card))",
-    "(select {:i ?i :name ?name} READ (?card = {:name ?name :note %}))",
+    "(query (deduce (my:row :my/row* {:i ?i :name ?name})) READ (?card = {:name ?name :note %}))",
     // One that is built, and then used in another, tied or given to a formula,
     // is built all the same.
     "(rule (deduce (?i :item/any ?card)) READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
@@ -67,7 +67,7 @@ const TAKES: &[&str] = &[
     "(rule (deduce (?i :item/any ?card)) READ (?in = {:name ?name :note %}) (?card = ?in))",
     "(rule (_ :item/go! {:item ?i}) READ (?in = {:name ?name :note %}) (?card = {:in ?in})
        (assert (?i :item/any ?card)))",
-    "(select {:i ?i :name ?name} READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
+    "(query (deduce (my:row :my/row* {:i ?i :name ?name})) READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
     "(rule (deduce (?i :item/any ?card)) READ (?i :item/label (option ?label))
        (?in = {:note %}) ({:source ?label :fallback ?in} coalesce ?card))",
 ];
@@ -191,7 +191,7 @@ fn it_refuses_a_plain_member_of_a_record_taken_apart() -> Result<()> {
     for form in [
         "(rule (deduce (?i :item/label ?note)) (?i :item/card ?card) %)",
         "(rule (_ :item/go! {:item ?i}) (?i :item/card ?card) % (assert (?i :item/told ?note)))",
-        "(select {:i ?i :card ?card} (?i :item/card ?card) %)",
+        "(query (deduce (my:row :my/row* {:i ?i :card ?card})) (?i :item/card ?card) %)",
     ] {
         for record in ["{:note % ... _}", "{:name _ :note %}"] {
             for equality in ["(?card = RECORD)", "(RECORD = ?card)"] {
@@ -238,7 +238,7 @@ async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
         .await?;
     notebook.submit("(:item/go! {:item i:1})").await?;
     notebook.submit("(:item/go! {:item i:2})").await?;
-    let mut kept = notebook.submit("(select (?i :item/kept ?kept))").await?.0;
+    let mut kept = notebook.submit("(?i :item/kept ?kept)").await?.0;
     kept.sort();
     assert_eq!(
         kept,
@@ -247,7 +247,7 @@ async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
             r#"(i:2 :item/kept {:name "Eggs"})"#
         ]
     );
-    let mut told = notebook.submit("(select (?i :item/told ?name))").await?.0;
+    let mut told = notebook.submit("(?i :item/told ?name)").await?.0;
     told.sort();
     assert_eq!(
         told,
@@ -288,7 +288,7 @@ async fn a_stored_rule_that_writes_plainly_still_answers() -> Result<()> {
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let mut kept = notebook.submit("(select (?i :item/kept ?kept))").await?.0;
+    let mut kept = notebook.submit("(?i :item/kept ?kept)").await?.0;
     kept.sort();
     assert_eq!(
         kept,

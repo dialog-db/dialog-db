@@ -838,9 +838,9 @@ async fn it_keeps_a_made_value_that_says_something_else_in_its_place() -> Result
     ] {
         notebook.submit(text).await?;
     }
-    let (tied, _) = notebook.submit("(select (?t :out/v ?v))").await?;
+    let (tied, _) = notebook.submit("(?t :out/v ?v)").await?;
     assert_eq!(tied, ["(t:1 :out/v \"tied\")"]);
-    let (placed, _) = notebook.submit("(select (?t :c/other ?v))").await?;
+    let (placed, _) = notebook.submit("(?t :c/other ?v)").await?;
     assert_eq!(placed.len(), 2, "{placed:?}");
     Ok(())
 }
@@ -1065,24 +1065,24 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let cases: Vec<(String, &str, &[&str])> = vec![
         (
             keyed.replace("TIE", r#"(?at = "one")"#),
-            "(select (?t :o/page ?r))",
+            "(?t :o/page ?r)",
             listed,
         ),
         (
             nested.into(),
-            "(select (?t :o/page ?r))",
+            "(?t :o/page ?r)",
             &[
                 r#"(t:1 :o/page {:items [{:kind "x" :of [{:text "x"} {:text "y"}]}] :title "x"})"#,
                 r#"(t:2 :o/page {:items [] :title "x"})"#,
                 r#"(t:3 :o/page {:items [] :title "q"})"#,
             ],
         ),
-        (alone.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
-        (row.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
-        (rows.into(), "(select (?t :o/page ?r))", listed),
+        (alone.into(), "(?t :o/n ?n)", &["(t:1 :o/n 2)"]),
+        (row.into(), "(?t :o/n ?n)", &["(t:1 :o/n 2)"]),
+        (rows.into(), "(?t :o/page ?r)", listed),
         (
             gathered.replace("FOLD", "distinct"),
-            "(select (?t :k/all ?r))",
+            "(?t :k/all ?r)",
             &[
                 r#"(t:1 :k/all {:all #{"x"} :k "x"})"#,
                 r#"(t:2 :k/all {:all #{} :k "x"})"#,
@@ -1091,18 +1091,18 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
         ),
         (
             gathered.replace("FOLD", "count"),
-            "(select (?t :k/all ?r))",
+            "(?t :k/all ?r)",
             &[
                 r#"(t:1 :k/all {:all 1 :k "x"})"#,
                 r#"(t:2 :k/all {:all 0 :k "x"})"#,
                 r#"(t:3 :k/all {:all 0 :k "q"})"#,
             ],
         ),
-        (tied.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
-        (tied.into(), "(select (?t :o/b ?b))", &[r#"(t:1 :o/b "x")"#]),
+        (tied.into(), "(?t :o/n ?n)", &["(t:1 :o/n 2)"]),
+        (tied.into(), "(?t :o/b ?b)", &[r#"(t:1 :o/b "x")"#]),
         (
             fixed.into(),
-            "(select (?t :o/n ?n))",
+            "(?t :o/n ?n)",
             &["(t:1 :o/n 2)", "(t:2 :o/n 1)"],
         ),
     ];
@@ -1159,7 +1159,7 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
                 for text in [CLAIMS, page, facts, &rule] {
                     notebook.submit(text).await?;
                 }
-                let rows = notebook.submitted("(select (?t :o/page ?r))").await?.0;
+                let rows = notebook.submitted("(?t :o/page ?r)").await?.0;
                 assert_eq!(rows.len(), 1, "{rule}: {rows:?}");
                 assert!(rows[0].starts_with("(t:1 "), "{rule}: {rows:?}");
                 answers.insert(rows);

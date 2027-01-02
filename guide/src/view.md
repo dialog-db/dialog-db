@@ -28,7 +28,7 @@ A value can be what a rule deduces. `view/html` writes such a rule:
 It has the shape of the rules in the data model: a fact, and the conditions under which it holds. The condition reads an item's line, and the fact is the item's row, with the name and the `done` of that line set into the markup. A view is what a rule with markup in it is called. Asking for it shows there is nothing more to it:
 
 ```clj
-(select (item:4 :grocery/row ?row))
+(item:4 :grocery/row ?row)
 ```
 
 ```clj
@@ -106,7 +106,7 @@ Bob does not always say how many he needs, so an item's `quantity` [may be missi
 ```
 
 ```clj
-(select (?item :grocery/line {:html ?line}))
+(?item :grocery/line {:html ?line})
 ```
 
 ```clj
@@ -135,7 +135,7 @@ A plain `?n` is refused here as it is in a condition, with a message that says w
 Three views are defined, and still nothing is on a screen. The part of an app that draws is the **view layer**. It is given one question, a select of a view, and a place to draw:
 
 ```clj
-(select (app:grocery :grocery/page {:html ?page}))
+(app:grocery :grocery/page {:html ?page})
 ```
 
 The view layer asks the question and draws the answer. This is the first frame, indented here to be read:

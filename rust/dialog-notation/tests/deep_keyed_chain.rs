@@ -52,7 +52,7 @@ fn chain() -> String {
 
 /// The select of the chain's last collection.
 fn last() -> String {
-    format!("(select (?l :k{}/item* {{?k ?v}}))", DEPTH - 1)
+    format!("(?l :k{}/item* {{?k ?v}})", DEPTH - 1)
 }
 
 /// The row the chain's last collection answers for `value`.
@@ -113,7 +113,7 @@ async fn answers_however_deep<E: Writer>(
         ),
     )
     .await?;
-    let checked = check(&analyzer, "(select (node:a :chain/shown {:html ?p}))");
+    let checked = check(&analyzer, "(node:a :chain/shown {:html ?p})");
     analyzer.applied(&checked);
     let subscription = checked
         .steps()
@@ -160,7 +160,7 @@ async fn answers_however_deep<E: Writer>(
             &mut analyzer,
             &branch,
             operator,
-            "(select (?n :note/body ?b))"
+            "(?n :note/body ?b)"
         )
         .await?,
         [r#"(note:a :note/body "kept")"#],
@@ -191,7 +191,7 @@ async fn answers_from_a_peer<E: Writer + dialog_repository::PullEnv>(
         "the chain a peer wrote answers"
     );
     assert_eq!(
-        answers(&mut analyzer, main, operator, "(select (?n :note/body ?b))").await?,
+        answers(&mut analyzer, main, operator, "(?n :note/body ?b)").await?,
         [r#"(note:a :note/body "kept")"#],
         "an unrelated read answers as before"
     );

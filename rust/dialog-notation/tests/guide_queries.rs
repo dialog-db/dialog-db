@@ -87,18 +87,18 @@ async fn list() -> Result<Notebook> {
 async fn it_joins_two_patterns_on_the_blank_they_share() -> Result<()> {
     let mut notebook = list().await?;
     assert_eq!(
-        run(&mut notebook, "(select (?item :grocery/name ?name))").await?,
+        run(&mut notebook, "(?item :grocery/name ?name)").await?,
         [OAT_MILK, EGGS, BREAD, FLOUR]
     );
     assert_eq!(
-        run(&mut notebook, r#"(select (_ :grocery/tag* "baking"))"#).await?,
+        run(&mut notebook, r#"(_ :grocery/tag* "baking")"#).await?,
         [r#"(item:2 :grocery/tag* "baking")"#]
     );
-    let bakery = "(select {:item ?item :name ?name}
+    let bakery = "(query (deduce (my:row :my/row* {:item ?item :name ?name}))
   (?item :grocery/name ?name)
   (?item :grocery/shop shop:bakery))";
     assert_eq!(run(&mut notebook, bakery).await?, [BREAD_LINE, FLOUR_LINE]);
-    let followed = "(select [?name ?where]
+    let followed = "(query (deduce (my:row :my/row* [?name ?where]))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))";
     assert_eq!(
@@ -120,7 +120,7 @@ async fn it_fills_in_what_a_question_says_an_answer_is() -> Result<()> {
     let mut notebook = list().await?;
     for (select, answers) in [
         (
-            "(select {:list :bakery :name ?name}
+            "(query (deduce (my:row :my/row* {:list :bakery :name ?name}))
   (?item :grocery/name ?name :grocery/shop shop:bakery))",
             vec![
                 r#"{:list :bakery :name "Bread"}"#,
@@ -128,11 +128,11 @@ async fn it_fills_in_what_a_question_says_an_answer_is() -> Result<()> {
             ],
         ),
         (
-            "(select [?shop] (_ :grocery/shop ?shop))",
+            "(query (deduce (my:row :my/row* [?shop])) (_ :grocery/shop ?shop))",
             vec!["[shop:bakery]", "[shop:market]"],
         ),
         (
-            "(select {:shop ?shop :name ?where :items (count ?item)}
+            "(query (deduce (my:row :my/row* {:shop ?shop :name ?where :items (count ?item)}))
   (?shop :shop/name ?where)
   (?item :grocery/shop ?shop))",
             vec![
@@ -141,7 +141,7 @@ async fn it_fills_in_what_a_question_says_an_answer_is() -> Result<()> {
             ],
         ),
         (
-            "(select {:items (count ?item)} (?item :grocery/name _))",
+            "(query (deduce (my:row :my/row* {:items (count ?item)})) (?item :grocery/name _))",
             vec!["{:items 4}"],
         ),
     ] {
@@ -156,18 +156,18 @@ async fn it_fills_in_what_a_question_says_an_answer_is() -> Result<()> {
 async fn it_reads_one_value_every_value_or_the_greatest() -> Result<()> {
     let mut notebook = list().await?;
     assert_eq!(
-        run(&mut notebook, "(select (item:2 :grocery/tag* ?tag))").await?,
+        run(&mut notebook, "(item:2 :grocery/tag* ?tag)").await?,
         [
             r#"(item:2 :grocery/tag* "baking")"#,
             r#"(item:2 :grocery/tag* "breakfast")"#,
         ]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:2 :grocery/tag ?tag))").await?,
+        run(&mut notebook, "(item:2 :grocery/tag ?tag)").await?,
         [r#"(item:2 :grocery/tag "baking")"#]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:2 :grocery/tag* (max ?tag)))").await?,
+        run(&mut notebook, "(item:2 :grocery/tag* (max ?tag))").await?,
         [r#"(item:2 :grocery/tag* "breakfast")"#]
     );
     Ok(())
@@ -185,7 +185,7 @@ async fn it_says_what_a_missing_value_means() -> Result<()> {
     assert_eq!(
         run(
             &mut notebook,
-            "(select (?item :grocery/name ?name :grocery/done ?done))"
+            "(?item :grocery/name ?name :grocery/done ?done)"
         )
         .await?,
         done
@@ -193,12 +193,12 @@ async fn it_says_what_a_missing_value_means() -> Result<()> {
     assert_eq!(
         run(
             &mut notebook,
-            "(select (?item :grocery/name ?name :grocery/done (option ?done)))"
+            "(?item :grocery/name ?name :grocery/done (option ?done))"
         )
         .await?,
         [done[0], done[1], BREAD, FLOUR]
     );
-    let not_done = "(select {:item ?item :name ?name}
+    let not_done = "(query (deduce (my:row :my/row* {:item ?item :name ?name}))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))";
     assert_eq!(
@@ -213,7 +213,7 @@ async fn it_says_what_a_missing_value_means() -> Result<()> {
 async fn it_answers_what_a_rule_derives() -> Result<()> {
     let mut notebook = list().await?;
     assert_eq!(
-        run(&mut notebook, "(select (?item :grocery/left true))").await?,
+        run(&mut notebook, "(?item :grocery/left true)").await?,
         ["(item:3 :grocery/left true)", "(item:4 :grocery/left true)"]
     );
     Ok(())

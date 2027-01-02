@@ -179,7 +179,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
         };
         let mut replica = Replica::open(&program).await?;
         let mut model = Model::default();
-        let reached = "(select (?x :h/r* ?v))";
+        let reached = "(?x :h/r* ?v)";
         // Plain selects over the derived relation, in either order, kept.
         let paired = orders(&[&format!("(?x :h/i{many} ?i)"), "(?x :n/w* ?w)"])
             .into_iter()

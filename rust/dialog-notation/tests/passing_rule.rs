@@ -47,9 +47,9 @@ const FACTS: &str = "(assert (a:1 :p/w a:2)) (assert (a:2 :p/w a:3)) (assert (a:
 /// What is set aside, and what `relation` answers.
 async fn said(notebook: &mut Notebook, relation: &str) -> Result<(Vec<String>, Vec<String>)> {
     let (aside, _) = notebook
-        .submit("(select (?r :rule/quarantined* ?c))")
+        .submit("(?r :rule/quarantined* ?c)")
         .await?;
-    let select = format!("(select (?p {relation} ?v))");
+    let select = format!("(?p {relation} ?v)");
     let (rows, _) = notebook.submit(&select).await?;
     Ok((aside, rows))
 }
