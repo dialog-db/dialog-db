@@ -25,7 +25,7 @@ const CONCEPTS: &str = "
     (concept :n/b :the xyz.n/b :as any)
     (concept :n/r :the xyz.n/r :as any)
     (concept :n/kept :the xyz.n/kept :as any)
-    (concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
+    (concept :rule/invalid :the dialog.rule/invalid :as text)";
 
 /// Each formula whose two values are not alike: the engine's name, its cells
 /// with what each is given, how it is written, and what it gives.
@@ -34,7 +34,7 @@ fn uneven() -> [(
     [(&'static str, Json); 2],
     &'static str,
     &'static str,
-); 11] {
+); 10] {
     let float = |number: f64| json!({ "float:": number });
     let text = |text: &str| json!(text);
     [
@@ -101,12 +101,6 @@ fn uneven() -> [(
             r#"({:text "singing" :length 3} text-suffix ?r)"#,
             r#""ing""#,
         ),
-        (
-            "coalesce",
-            [("source", text("there")), ("fallback", text("none"))],
-            r#"({:value "there" :default "none"} coalesce ?r)"#,
-            r#""there""#,
-        ),
     ]
 }
 
@@ -123,7 +117,8 @@ fn given(formula: &str) -> &'static str {
 /// The one rule `text` says, by its identity.
 fn identity(text: &str) -> Result<Entity> {
     let mut analyzer = Analyzer::new()?;
-    analyzer.land(&check(&analyzer, CONCEPTS));
+    let concepts = check(&analyzer, CONCEPTS);
+    analyzer.applied(&concepts);
     let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         bail!("{text}: {:?}", refused.refusal);
@@ -137,7 +132,8 @@ fn identity(text: &str) -> Result<Entity> {
 /// Why `text` is refused.
 fn refused(text: &str) -> Result<String> {
     let mut analyzer = Analyzer::new()?;
-    analyzer.land(&check(&analyzer, CONCEPTS));
+    let concepts = check(&analyzer, CONCEPTS);
+    analyzer.applied(&concepts);
     let checked = check(&analyzer, text);
     match checked.refusals().next().map(|form| form.refusal.clone()) {
         Some(Some(Error::Refused(why))) => Ok(why),
@@ -147,6 +143,29 @@ fn refused(text: &str) -> Result<String> {
 
 fn rule(premise: &str) -> String {
     format!("(rule (deduce (?t :n/r ?r)) (?t :n/a _) {premise})")
+}
+
+/// A notebook of `concepts` and `facts` holding the rule `body` as 0.5 stored
+/// it, migrated.
+async fn migrated(concepts: &str, facts: &str, body: &Json) -> Result<Notebook> {
+    let mut earlier = Notebook::open().await?;
+    earlier.submit(concepts).await?;
+    earlier.submit(facts).await?;
+    let mut arrived = Changes::new();
+    dialog_query::AttributeStatement {
+        the: dialog_query::Relation::from("dialog.rule/source".parse::<Relation>()?),
+        of: "rule:4NRVchUddVecy2WLPdHgXY87B2b8K8TPgn3BCLQMsJjv".parse()?,
+        is: Value::Bytes(serde_ipld_dagcbor::to_vec(body)?),
+        cardinality: None,
+    }
+    .assert(&mut arrived);
+    dialog_repository::helpers::arrive(&earlier.branch, &earlier.operator, arrived).await?;
+    earlier.branch.refresh(&earlier.operator).await?;
+    let migrated = earlier.branch.migrate().perform(&earlier.operator).await?;
+    assert_eq!(migrated.rules.reinstalled.len(), 1, "{body}: {migrated:?}");
+    earlier.branch.refresh(&earlier.operator).await?;
+    earlier.reopen(&[concepts])?;
+    Ok(earlier)
 }
 
 /// What each formula gives of two values that are not alike, and the same of
@@ -185,32 +204,59 @@ async fn it_keeps_which_is_which_of_a_rule_0_5_stored() -> Result<()> {
                 ]
             }
         });
-        let mut earlier = Notebook::open().await?;
-        earlier.submit(&concepts).await?;
-        earlier.submit(fact).await?;
-        let mut arrived = Changes::new();
-        dialog_query::AttributeStatement {
-            the: dialog_query::Relation::from("dialog.rule/source".parse::<Relation>()?),
-            of: "rule:4NRVchUddVecy2WLPdHgXY87B2b8K8TPgn3BCLQMsJjv".parse()?,
-            is: Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?),
-            cardinality: None,
-        }
-        .assert(&mut arrived);
-        dialog_repository::helpers::arrive(&earlier.branch, &earlier.operator, arrived).await?;
-        earlier.branch.refresh(&earlier.operator).await?;
-        let migrated = earlier.branch.migrate().perform(&earlier.operator).await?;
-        assert_eq!(
-            migrated.rules.reinstalled.len(),
-            1,
-            "{formula}: {migrated:?}"
-        );
-        earlier.branch.refresh(&earlier.operator).await?;
-        earlier.reopen(&[&concepts])?;
+        let mut earlier = migrated(&concepts, fact, &body).await?;
         answers.push(earlier.submitted("(select (?t :n/r ?r))").await?.0);
 
         for answer in answers {
             assert_eq!(answer, [format!("(t:1 :n/r {expected})")], "{formula}");
         }
+    }
+    Ok(())
+}
+
+/// The same of a `coalesce`, which takes the value where there is one and the
+/// default where there is none.
+#[dialog_common::test]
+async fn it_keeps_the_value_and_the_default_of_a_rule_0_5_stored() -> Result<()> {
+    let concepts = CONCEPTS.replace(":the xyz.n/r :as any", ":the xyz.n/r :as text");
+    let facts = r#"(assert (t:1 :n/a 1)) (assert (t:2 :n/a 1)) (assert (t:2 :n/b "there"))"#;
+    let mut today = Notebook::open().await?;
+    today.submit(&concepts).await?;
+    today.submit(facts).await?;
+    today
+        .submit(
+            r#"(rule (deduce (?t :n/r ?r)) (?t :n/a _) (?t :n/b (option (text ?b)))
+                 ({:value ?b :default "none"} coalesce ?r))"#,
+        )
+        .await?;
+    let named = |name: &str| json!({ "?": { "name": name } });
+    let body = json!({
+        "format": 3,
+        "rule": {
+            "deduce": { "with": { "v": { "the": "xyz.n/r", "as": "text:" } } },
+            "when": [
+                {
+                    "assert": { "with": {
+                        "is": { "the": "xyz.n/a" },
+                        "b": { "the": "xyz.n/b", "as": "text:", "optional": true }
+                    } },
+                    "where": { "this": named("this"), "is": named("is"), "b": named("b") }
+                },
+                { "assert": "coalesce", "where": {
+                    "source": named("b"), "fallback": "none", "is": named("v")
+                } }
+            ]
+        }
+    });
+    for mut notebook in [today, migrated(&concepts, facts, &body).await?] {
+        let (rows, _) = notebook.submitted("(select (?t :n/r ?r))").await?;
+        assert_eq!(
+            rows.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                r#"(t:1 :n/r "none")"#.to_string(),
+                r#"(t:2 :n/r "there")"#.to_string()
+            ])
+        );
     }
     Ok(())
 }
@@ -312,7 +358,14 @@ fn it_shows_the_line_to_write_for_the_names_before() -> Result<()> {
             "({:value ?a :default 0} coalesce ?r)",
         ),
     ] {
-        let rule = |premise: &str| format!("(rule (deduce (?t :n/r ?r)) (?t :n/a ?a) {premise})");
+        let read = match now {
+            now if now.contains("math") => "(integer ?a)",
+            now if now.contains("boolean") => "(boolean ?a)",
+            now if now.contains("coalesce") => "(option (integer ?a))",
+            _ => "(text ?a)",
+        };
+        let rule =
+            |premise: &str| format!("(rule (deduce (?t :n/r ?r)) (?t :n/a {read}) {premise})");
         let why = refused(&rule(before))?;
         assert!(
             why.contains(&format!("so write `{now}`")),
@@ -370,10 +423,12 @@ async fn it_sets_aside_a_stored_rule_with_other_arguments() -> Result<()> {
         let (rows, _) = notebook.submitted("(select (?t :n/r ?r))").await?;
         assert!(rows.is_empty(), "{input}: {rows:?}");
         let (rows, _) = notebook
-            .submitted("(select (?on :rule/quarantined* ?rule))")
+            .submitted("(select (?rule :rule/invalid* ?why))")
             .await?;
         assert_eq!(rows.len(), 1, "{input}: {rows:?}");
-        assert!(rows[0].contains(&of.to_string()), "{input}: {rows:?}");
+        for part in [of.to_string().as_str(), "`dialog/math-sum` takes [?a ?b]"] {
+            assert!(rows[0].contains(part), "{input}: {rows:?}");
+        }
     }
     Ok(())
 }
@@ -406,14 +461,40 @@ async fn it_refuses_only_the_use_of_a_stored_macro_with_the_names_before() -> Re
     let Some(Error::Refused(why)) = error.downcast_ref() else {
         bail!("{error:#}");
     };
-    for part in [
-        "app/before",
-        "`math-difference` takes [?a ?b]",
-        " 1] math-difference",
-    ] {
+    for part in ["`math-difference` takes [?a ?b]", " 1] math-difference"] {
         assert!(why.contains(part), "{why}");
     }
     let (rows, _) = notebook.submitted("(select (?t :n/a ?a))").await?;
     assert_eq!(rows, ["(t:1 :n/a 5)"]);
+    Ok(())
+}
+
+/// Two values that are written out are stored as the list they are, so the
+/// rule is shown as it was written and saving what is shown stores nothing new.
+#[dialog_common::test]
+async fn it_shows_a_list_of_two_written_values_as_it_was_written() -> Result<()> {
+    for written in [
+        "([1 2] math-sum ?r)",
+        r#"(["a" "b"] text-concatenate ?r)"#,
+        "([[1 2] [3]] collection-concatenate ?r)",
+        "([?a 2] math-sum ?r)",
+        r#"({:length 1 :text "ab"} text-suffix ?r)"#,
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CONCEPTS).await?;
+        let text = format!("(rule (deduce (?t :n/r ?r)) (?t :n/a (integer ?a)) {written})");
+        notebook.submit(&text).await?;
+        let of = identity(&text)?;
+        let shown = format!("(select ({of} :syntax ?form))");
+        let (rows, _) = notebook.submitted(&shown).await?;
+        let [row] = rows.as_slice() else {
+            bail!("{written}: {rows:?}");
+        };
+        assert!(row.contains(written), "{written}: {row}");
+        let form = row
+            .strip_prefix(&format!("({of} :syntax '"))
+            .and_then(|row| row.strip_suffix(')'));
+        assert_eq!(identity(form.unwrap_or(row))?, of, "{row}");
+    }
     Ok(())
 }

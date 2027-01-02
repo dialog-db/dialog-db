@@ -27962,7 +27962,7 @@ and names the rule.
   `([?0 ?1] dialog/math-sum ?2)`. No release has stored a rule by the names
   before. A rule 0.5 stored is moved to the new spelling with the others and
   answers the same. A rule that a build of 0.6 before its release stored by the
-  names before is set aside and reported under `dialog.rule/quarantined`, and
+  names before is set aside and reported under `dialog.rule/invalid`, and
   everything else goes on; apply the library it came from again. Such a build
   sets aside a rule this release stored in the same way. A stored macro that
   writes the names before is refused at each use until it is defined again.

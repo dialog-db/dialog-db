@@ -2251,7 +2251,9 @@ fn shape_with<'a>(
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
-    if !is_arithmetic(name) {
+    // What is no two values is refused as that, where it is compiled.
+    let unlisted = super::arguments::listed(name) && super::arguments::items(name, input).is_none();
+    if !is_arithmetic(name) || unlisted {
         return Ok(None);
     }
     let read = |term: &Syntax| match term {

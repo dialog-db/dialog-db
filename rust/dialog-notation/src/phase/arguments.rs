@@ -12,7 +12,7 @@ use dialog_query::formula::arguments::{Arguments, arguments};
 use crate::Error;
 use crate::syntax::Syntax;
 
-use super::{apply_parts, member};
+use super::{apply_parts, member, member_key};
 
 /// What `input` gives the formula `name`, each by its cell. `None` where the
 /// arguments of the formula have the names of their cells, or it takes one.
@@ -29,6 +29,13 @@ pub(crate) fn in_cells(
     given(&written, input)
         .map(|[first, second]| Some([(one, first), (two, second)]))
         .ok_or_else(|| refused(&written, tree, input, name))
+}
+
+/// The items of the list `input` that the formula `name` takes its arguments
+/// in.
+pub(crate) fn items(name: &str, input: &Syntax) -> Option<[Syntax; 2]> {
+    let written = arguments(name).filter(|written| matches!(written, Arguments::Listed(_)))?;
+    given(&written, input)
 }
 
 /// The two that `input` is, where it is written as `written` says.
@@ -93,7 +100,7 @@ fn as_written(written: &Arguments, parts: [Syntax; 2]) -> Syntax {
             names
                 .iter()
                 .zip(parts)
-                .map(|((name, _), part)| (Syntax::Reference((*name).into()), part))
+                .map(|((name, _), part)| (member_key(name), part))
                 .collect(),
         ),
     }
@@ -106,6 +113,12 @@ pub(crate) fn of_cells(name: &str, mut cell: impl FnMut(&str) -> Option<Syntax>)
     let written = arguments(name)?;
     let [one, two] = written.cells();
     Some(as_written(&written, [cell(one)?, cell(two)?]))
+}
+
+/// Whether `name` is a formula of two arguments. A list before one is what it
+/// is given, also where it takes them by name and is refused the list.
+pub(crate) fn two(name: &str) -> bool {
+    arguments(name).is_some()
 }
 
 /// Whether the formula `name` takes its arguments in a list.
