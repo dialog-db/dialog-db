@@ -308,6 +308,26 @@ What this changes for you:
 Why: the refusal showed a declaration of the wrong type for a name that was only
 misremembered, and quoted a whole view for one wrong word.
 
+### A view that reads a record a rule concludes says nothing of that rule
+
+([#2919](https://github.com/dialog-db/dialog-db/pull/2919))
+
+A view may read a record that a plain rule concludes, `{:name ?name :age ?age}`
+of two facts say. In a space that was opened again, a read of such a view said
+"the view the branch holds of … is read whole, not drawn: no form of a view is
+the rule deduce:1:…". The rule is no view: it builds nothing in parts, and it is
+read as any rule is.
+
+What this changes for you:
+
+- That warning is gone for a rule whose stored text compiles to the rule
+  itself. The answers were right before and are the same.
+- It is still said of a stored view whose text comes to another rule than the
+  one it is stored beside.
+
+Why: the warning named a rule by its id and asked for nothing a person could
+do.
+
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
 [#2892](https://github.com/dialog-db/dialog-db/pull/2892)

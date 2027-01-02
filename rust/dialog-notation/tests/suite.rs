@@ -484,6 +484,8 @@ mod picked_trips;
 mod places;
 #[path = "plain_is_one.rs"]
 mod plain_is_one;
+#[path = "plain_rule_under_a_view.rs"]
+mod plain_rule_under_a_view;
 #[path = "plan_order.rs"]
 mod plan_order;
 #[path = "policy.rs"]
