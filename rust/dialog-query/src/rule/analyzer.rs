@@ -45,7 +45,7 @@ use crate::resolver::ResolverQuery;
 use crate::rule::DeductiveRule;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
-use crate::rule::canonical::{CanonicalSpelling, Label, Trigger};
+use crate::rule::canonical::{CanonicalSpelling, Label, Trigger, unread_layers};
 use crate::rule::deductive::rename::{Rename, rename_term};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
@@ -1235,6 +1235,7 @@ fn analyze_operands(
             bound_by,
         });
     }
+    types.leave_unread(unread_layers(&conclusion, &premises, writes, &entries));
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.
