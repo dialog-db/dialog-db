@@ -224,12 +224,12 @@ What this changes for you:
 - A page composed of views shows sooner after a start. With Tonk's pages composed
   so, the list of 13 spaces shows after 1,848 ms for 2,130, and the settings
   after 1,871 for 2,188. Made of nested displays instead, the list shows after
-  1,611 and the settings are whole no sooner. Pages of nested displays take as
-  long as before.
+  1,611 and the settings are whole no sooner. For pages of nested
+  displays no gain was measured.
 - `Branch::rule_of(entity, body)` is new: the rule that a stored definition is,
   compiled once for its caller and for the reads of the branch.
-- Nothing else: the same answers and refusals, the same fetches, and no stored
-  form changes.
+- Nothing else: the same answers and refusals, no more waves of fetches, and no
+  stored form changes.
 
 Why: a page composed of views should not cost more than the same page made of
 nested displays, or nobody can compose one.
