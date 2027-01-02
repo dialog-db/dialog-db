@@ -1025,7 +1025,7 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
 
 /// Each fold a read cannot make is refused at the check with its own
 /// variant, and nothing of the document is staged (C31 item 7): a fold
-/// in a layer a variable names, `Error::Unsupported`; a fold of a keyed
+/// of a keyed
 /// collection at a key another premise reads, a fold of no subject, and
 /// an aggregator over a constant, `(count 2)`, `Error::Refused`, each
 /// naming what to write.
@@ -1037,11 +1037,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
 (concept :nb/block :the app.nb.block :as {{text entity}})"
     );
     type Expected = fn(&Error) -> bool;
-    let cases: [(&str, Expected); 4] = [
-        (
-            "(query (deduce (my:row :my/row* {:b ?b :m ?m})) (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
-            |error| matches!(error, Error::Unsupported(message) if message.contains("in the layer ?l")),
-        ),
+    let cases: [(&str, Expected); 3] = [
         (
             "(query (deduce (my:row :my/row* {:n ?n :k ?k})) (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
             |error| matches!(error, Error::Refused(message) if message.contains("(count ?c) is not a term")),

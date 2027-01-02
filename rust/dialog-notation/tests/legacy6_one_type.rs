@@ -482,7 +482,7 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
             let (rows, _) = notebook.submit(read).await?;
             let claim = read
                 .split_whitespace()
-                .nth(2)
+                .nth(1)
                 .unwrap_or_default()
                 .trim_start_matches(':');
             let mut expected: Vec<String> = expected

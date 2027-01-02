@@ -223,6 +223,15 @@ fn gathers(tree: &Syntax) -> Option<&Syntax> {
     parts(tree).into_iter().find_map(self::gathers)
 }
 
+/// The variables `head` shows by themselves, and not within what gathers them.
+pub(crate) fn shown(head: &Syntax) -> Vec<String> {
+    let whole = |part: &Syntax| match gathers(part) {
+        Some(gathered) if gathered == part => Some(Syntax::Blank),
+        _ => None,
+    };
+    named(&changed(head, &mut { whole }))
+}
+
 /// Whether `tree`, a head, holds a `_` where a value stands.
 fn blank(tree: &Syntax) -> bool {
     *tree == Syntax::Blank

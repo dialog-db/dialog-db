@@ -553,15 +553,17 @@ pub(crate) fn selected(operand: &Parameters) -> Error {
 
 /// The question that says `items`, the parts of an [`ASK`]: the one fact, or
 /// what the head is of each row of the conditions after it. That row is said of
-/// the first thing a condition is about, in a relation of a made up name.
+/// the first thing a condition is about that the head shows, and where it shows
+/// none, of nothing, in a relation of a made up name.
 fn question(items: &[Syntax]) -> Option<Form> {
     let (head, conditions) = items.split_first()?;
     if conditions.is_empty() {
         return Some(head.form());
     }
+    let shown = crate::phase::answer::shown(head);
     let about = conditions.iter().find_map(|condition| {
         let (subject, ..) = crate::phase::fact_parts(condition)?;
-        subject.filter(|subject| matches!(subject, Syntax::Variable(_)))
+        subject.filter(|subject| matches!(subject, Syntax::Variable(name) if shown.contains(name)))
     });
     let about = about.map_or(Form::symbol("my:row"), Syntax::form);
     let apply = |operator: Form, parts: Vec<Form>| {

@@ -395,7 +395,7 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
     let live = Live::new(notebook.branch.clone());
     let mut standing = live.standing(notebook.query(PLACES)?)?;
     let first = standing.poll(&notebook.operator).await?.unwrap_or_default();
-    let first: Vec<String> = first.iter().map(ToString::to_string).collect();
+    let first: Vec<String> = first.iter().map(row::value).collect();
     assert_eq!(first, vec!["{:c x:1 :n 0}"]);
 
     notebook.write("x:1", "(a ?x) (b ?y)").await?;
@@ -403,7 +403,7 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
         .poll(&notebook.operator)
         .await?
         .expect("the edit moved what is read");
-    let mut edited: Vec<String> = edited.iter().map(ToString::to_string).collect();
+    let mut edited: Vec<String> = edited.iter().map(row::value).collect();
     edited.sort();
     assert_eq!(edited, vec!["{:c x:1 :n 0}", "{:c x:1 :n 1}"]);
     Ok(())

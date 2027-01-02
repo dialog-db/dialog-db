@@ -15,6 +15,8 @@ use dialog_query::DeductiveRule;
 use dialog_repository::Branch;
 use dialog_repository::helpers::arrive;
 
+#[path = "support/row.rs"]
+mod row;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -1005,6 +1007,7 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
         (read("`(f ... ~(text ?x))"), vec!["l:7"]),
     ] {
         let rows = program.rows(&text).await?;
+        let rows: Vec<String> = rows.iter().map(row::value).collect();
         let of: Vec<_> = rows.iter().map(|row| &row[1..4]).collect();
         assert_eq!(of, found, "{text}");
     }

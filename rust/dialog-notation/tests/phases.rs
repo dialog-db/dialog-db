@@ -1757,7 +1757,7 @@ async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let (refused, steps) =
         refusals("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(frobnicate ?x)"),
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.starts_with("(frobnicate ?x) is no fact")),
         "{refused:?}"
     );
     assert_eq!(steps, 0);

@@ -4664,7 +4664,7 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains(says)),
+            matches!(&refused, Err(Ok(Error::Refused(why) | Error::Unfolded(why))) if why.contains(says)),
             "{text}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{text}");

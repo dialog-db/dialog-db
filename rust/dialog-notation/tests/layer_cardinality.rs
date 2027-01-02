@@ -224,26 +224,53 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     Ok(())
 }
 
-/// An optional read in a free layer is not built: refused at the check with
-/// `Error::Unsupported`, so no accepted document reads one, and a rule and a
-/// select cannot answer it differently.
+/// An optional read in a free layer answers a row for each value a layer holds,
+/// and one where none does, by a query as by the rule it would be stored as. So
+/// does a count of them, which counts every layer's.
 #[dialog_common::test]
-fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
-    let text = "(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
-    let checked = dialog_notation::compiler::check(
-        &dialog_notation::Analyzer::new()?,
-        &format!(
-            "(concept :todo/title :the app.todo/title :as text) \
-             (concept :todo/done :the app.todo/done :as boolean) {text}"
+async fn it_answers_an_optional_read_in_a_free_layer() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let claims = "(concept :todo/title :the app.todo/title :as text)
+                  (concept :todo/done :the app.todo/done :as boolean)
+                  (concept :todo/seen :the app.todo/seen :as any)";
+    notebook
+        .submit(&format!(
+            r#"{claims} (assert (todo:1 :todo/done true)) (assert (todo:2 :todo/done true))
+               (assert (todo:1 :todo/title "memory")) (assert (todo:1 :todo/title "session" :in :session))"#
+        ))
+        .await?;
+    for (head, more, expected) in [
+        (
+            "{:x (option ?x)}",
+            "(?t :todo/title* (option ?x) :in ?layer)",
+            vec![
+                r#"(todo:1 :todo/seen* {:x "memory"})"#,
+                r#"(todo:1 :todo/seen* {:x "session"})"#,
+                "(todo:2 :todo/seen* {})",
+            ],
         ),
-    );
-    assert!(
-        checked
-            .refusals()
-            .any(|refused| matches!(&refused.refusal, Some(Error::Unsupported(_)))),
-        "{text}: {:?}",
-        checked.diagnostics()
-    );
+        (
+            "{:n ?n}",
+            "(?t :todo/title* ?x :in ?layer) (?n = (count ?x))",
+            vec!["(todo:1 :todo/seen* {:n 2})", "(todo:2 :todo/seen* {:n 0})"],
+        ),
+    ] {
+        let premises = format!("(deduce (?t :todo/seen* {head})) (?t :todo/done _) {more}");
+        let (mut asked, _) = notebook.submit(&format!("(query {premises})")).await?;
+        asked.sort();
+        assert_eq!(asked, expected, "{premises}");
+        let rule = format!("(rule {premises})");
+        let mut kept = Notebook::open().await?;
+        kept.submit(&format!(
+            r#"{claims} (assert (todo:1 :todo/done true)) (assert (todo:2 :todo/done true))
+               (assert (todo:1 :todo/title "memory")) (assert (todo:1 :todo/title "session" :in :session))
+               {rule}"#
+        ))
+        .await?;
+        let (mut read, _) = kept.submit("(?t :todo/seen* ?v)").await?;
+        read.sort();
+        assert_eq!(read, expected, "{rule}");
+    }
     Ok(())
 }
 

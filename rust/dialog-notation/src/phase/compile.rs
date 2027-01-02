@@ -902,6 +902,7 @@ fn shaped(
         let (shown, reads, needed) =
             crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
         beside.needed.extend(needed);
+        beside.many = fact.selector != Selector::One;
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &beside)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
     };

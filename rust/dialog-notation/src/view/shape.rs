@@ -126,6 +126,9 @@ pub(crate) struct Beside {
     /// the value of each stands where it was read, so it names its subject
     /// though the subject is not shown.
     pub placed: BTreeSet<String>,
+    /// Whether the relation holds several values a subject, `:my/row*`: what
+    /// the value shows then tells one from another.
+    pub many: bool,
 }
 
 /// A rule's value whose shape is structured, laid out as levels.
@@ -4565,7 +4568,8 @@ fn assign(
 /// A part's identity is what tells its rows apart that nothing above it and
 /// no read of one value determines ([`determined`]); the root's is its
 /// subject, and a value it shows that the subject does not determine is
-/// refused ([`ShapeError::Undetermined`]). A keyed spread's order is the key
+/// refused ([`ShapeError::Undetermined`]), or where the relation holds several
+/// ([`Beside::many`]) tells them apart. A keyed spread's order is the key
 /// of the entry that introduces its rows, left out of its identity but
 /// where the part gathers that key; two such entries are refused
 /// ([`ShapeError::Ordered`]).
@@ -4694,10 +4698,18 @@ fn told(
         let fixed = determined(&fixed, &line_reads);
         let own = |name: &String| given[at].tells.contains(name);
         if at == 0 {
-            if let Some(hole) = parts[0].holes.iter().find(|hole| !fixed.contains(*hole)) {
-                return Err(ShapeError::Undetermined(hole.clone()));
+            let free = parts[0].holes.iter().filter(|hole| !fixed.contains(*hole));
+            let free: Vec<&String> = free.collect();
+            if let Some(hole) = free.first().filter(|_| !beside.many) {
+                return Err(ShapeError::Undetermined(hole.to_string()));
             }
-            parts[0].identity = subject_names.clone();
+            let mut told = subject_names.clone();
+            for hole in free {
+                if !told.contains(hole) {
+                    told.push(hole.clone());
+                }
+            }
+            parts[0].identity = told;
             continue;
         }
         let key = spread::parts(&written[at])

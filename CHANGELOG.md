@@ -251,8 +251,8 @@ What this changes for you:
   `Error::Unshown`.
 - `(assert …)` and `(retract …)` in a query are refused for now.
 - Under `unless` a query takes what a rule takes. A select took a value apart
-  there, `(unless (?p :x/r {:a 1}))`; a query is refused showing the line,
-  `(?r = {:a 1}) (unless (?p :x/r ?r))`.
+  there, `(unless (?p :x/r {:a 1}))`; a query is refused, and says what to
+  write.
 - `_` as the entity of a fact asks for any, and each answer shows the one it is
   of: `(_ :g/tag* "a")` answers the facts `(retract (_ :g/tag* "a"))` takes.
 - In Rust, `dialog_notation::is_question` says whether a form asks.

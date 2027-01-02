@@ -220,7 +220,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
             };
             let selects: Vec<String> = reads
                 .iter()
-                .map(|at| format!("(query (deduce (my:row :my/row* {read})){at}))"))
+                .map(|at| format!("{}{at})", read.trim_end_matches(')')))
                 .collect();
             let mut kept = Vec::new();
             for select in &selects {

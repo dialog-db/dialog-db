@@ -755,7 +755,9 @@ impl Query {
             concluded.any(|field| is_queried(&field.the().to_string()))
         };
         let rules = self.laid.iter().filter(concludes);
-        rules.flat_map(|rule| rule.descriptor().when).collect()
+        // What a gather reads stands in a step of the rule that gathers.
+        let all = rules.flat_map(|rule| std::iter::once(rule).chain(rule.steps()));
+        all.flat_map(|rule| rule.descriptor().when).collect()
     }
 
     /// The facts the rules it [knows](Self::known) ask the store for, of the
