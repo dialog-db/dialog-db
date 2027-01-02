@@ -646,15 +646,18 @@ fn it_knows_no_formula_that_parts_a_collection() -> Result<()> {
     };
     let unknown = format!("{:?}", told("no-such-formula")?);
     assert_ne!(unknown, "[]");
-    for name in [
-        "collection-partition",
-        "dialog/collection-partition",
-        "collection/partition",
-    ] {
+    for name in ["collection-partition", "dialog/collection-partition"] {
         let found = format!("{:?}", told(name)?);
         // A refusal says a name of the language as an author writes it.
         let said = name.strip_prefix("dialog/").unwrap_or(name);
         assert_eq!(found, unknown.replace("no-such-formula", said), "{name}");
     }
+    // One with a slash may be a relation without its colon.
+    let slashed = told("collection/partition")?;
+    assert!(
+        matches!(slashed.as_slice(), [Error::UnknownFormula(_, name, instead)]
+            if name == "collection/partition" && instead.contains("`:collection/partition`")),
+        "{slashed:?}"
+    );
     Ok(())
 }
