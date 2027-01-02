@@ -55,6 +55,6 @@
              [:section {:class "chat-channel-view"}
                [:h2 "#" ?name]
                [:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"}
-                 ... {?k ?line}]
+                 ... (list ?line :by ?k)]
                [:form {:class "chat-post"}
                  [:input {:name "text"}]]]]))

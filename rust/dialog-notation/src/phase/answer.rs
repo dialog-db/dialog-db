@@ -61,7 +61,9 @@ pub(crate) fn head(tree: &Syntax) -> Option<(&Syntax, &[Syntax])> {
 /// premises, `(count ?t)` or a spread of rows.
 #[cfg(feature = "repository")]
 pub(crate) fn gathers(tree: &Syntax) -> bool {
-    head(tree).is_some_and(|(head, _)| !gathered(head).1.is_empty())
+    let read = crate::view::shape::spread::written(tree).ok().flatten();
+    let gathers = |(head, _): (&Syntax, &[Syntax])| !gathered(head).1.is_empty();
+    head(read.as_ref().unwrap_or(tree)).is_some_and(gathers)
 }
 
 /// The refusal of the select `tree` whose first part is no head and has
@@ -164,7 +166,7 @@ pub(crate) fn written_headless(form: &Syntax) -> Option<Error> {
 /// apart, `?due-1f0c55a2b9e4`. A stored rule numbers its variables, and one is
 /// said as `?x3`.
 #[cfg(feature = "repository")]
-fn untagged(name: &str) -> String {
+pub(super) fn untagged(name: &str) -> String {
     let own = match name.rsplit_once('-') {
         Some((own, tag)) if tag.len() == 12 && tag.chars().all(|c| c.is_ascii_hexdigit()) => own,
         _ => return name.to_string(),
@@ -320,7 +322,7 @@ fn holds(at: usize) -> Syntax {
 }
 
 /// The word `part` gathers by, where it does: `count` of `(count ?t)`, and
-/// `spread` of a spread of rows, `... {?at ROW}`.
+/// `spread` of a spread of rows, `... (list ROW :by ?at)`.
 pub(crate) fn gathers_by(part: &Syntax) -> Option<&'static str> {
     if crate::pattern::rest_of(part).is_some() {
         return Some(SPREAD);
@@ -720,7 +722,7 @@ pub(crate) fn check(tree: &Syntax, relations: &Relations) -> Option<Refusal> {
     if let Some(part) = computed(&read) {
         return refused(format!(
             "{head} holds {part}, which is no value: a head gathers by `count`, `distinct`, \
-             `max`, `min` and `[... {{?at ?x}}]`, and what a formula gives is bound to a \
+             `max`, `min` and `(list ?x :by ?at)`, and what a formula gives is bound to a \
              variable in a condition, which the head then says"
         ));
     }
@@ -872,10 +874,11 @@ fn shows(head: &Syntax, premises: &[Syntax], missing: &BTreeSet<String>) -> Opti
 /// The member of a row that says it holds, whatever else may be missing.
 const HOLDS: &str = "holds";
 
-/// The head of the select `tree`, each gather the variable its value is held
+/// The head of the select `tree`, as its author wrote it, each gather the variable its value is held
 /// in, to be filled from a row of it ([`filled`]).
 pub(crate) fn template(tree: &Syntax) -> Option<Syntax> {
-    head(tree).map(|(head, _)| gathered(head).0)
+    let read = crate::view::shape::spread::written(tree).ok().flatten();
+    head(read.as_ref().unwrap_or(tree)).map(|(head, _)| gathered(head).0)
 }
 
 /// `head`, a [`template`], filled from a row of its select, `value` giving
