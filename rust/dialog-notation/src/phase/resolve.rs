@@ -396,18 +396,29 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         Kind::Deduce => Role::Conclude,
         Kind::Induce | Kind::Assert | Kind::Retract => Role::Write,
     };
+    let mut warnings = unmet(core, relations);
     let judged = match refused.is_empty() && judge == Judged::Whole {
-        true => match together(core, &mut primitive, relations) {
-            Ok(()) => {
-                let guards = Guards {
-                    cases: &guards,
-                    bound: &demanded.bound,
-                    read_as: &read_as,
-                };
-                written_misfits(core, &mut primitive.when, &guards, relations)
+        true => {
+            let found = together(core, &mut primitive, relations).err();
+            // What is said of types is the last of them, so nothing else is
+            // left unsaid where a rule that ran already has only that.
+            let told =
+                |refusal: &Refusal| relations.moving() && matches!(refusal.1, Error::Unordered(..));
+            let (told, refusals): (Vec<Refusal>, Vec<Refusal>) =
+                found.into_iter().flatten().partition(told);
+            warnings.extend(told.into_iter().map(|(_, error)| error.to_string()));
+            match refusals.is_empty() {
+                true => {
+                    let guards = Guards {
+                        cases: &guards,
+                        bound: &demanded.bound,
+                        read_as: &read_as,
+                    };
+                    written_misfits(core, &mut primitive.when, &guards, relations)
+                }
+                false => refusals,
             }
-            Err(refusals) => refusals,
-        },
+        }
         false => Vec::new(),
     };
     // Of a rule that writes, each fact says the type itself.
@@ -443,7 +454,6 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         }
     }
     refused.extend(judged);
-    let mut warnings = unmet(core, relations);
     if refused.is_empty() && judge == Judged::Whole {
         for refusal in several(core, &primitive) {
             match &refusal.1 {
