@@ -146,6 +146,12 @@ pub(super) fn told(
         let alone = || !one.elects() || elects_alone(heads, &one.name, written);
         !writes && !read(&one.name) && heads.iter().all(shown) && alone()
     });
+    let over = hanging(heads, written, &all, &asked);
+    if !over.is_empty() {
+        return after(
+            heads, written, &over, &all, whole, writes, relations, lifted,
+        );
+    }
     let mut heads = heads.to_vec();
     for (_, one) in &shown {
         let gather = applied(one.word, Syntax::Variable(one.of.clone()));
@@ -212,6 +218,92 @@ pub(super) fn told(
     }
     premises.sort_by_key(|(at, _)| *at);
     Ok(Some(Told { heads, premises }))
+}
+
+/// The places of those of `asked` that gather only what goes with what another
+/// of `all` gives: the names of who is as old as `?top`, `(?who :person/age
+/// ?top) (?who :person/name ?n)`, where `?top` is the greatest age.
+fn hanging(
+    heads: &[Syntax],
+    written: &[&Syntax],
+    all: &[(usize, Named)],
+    asked: &[&(usize, Named)],
+) -> Premises {
+    let mut root = Names::new();
+    for head in heads {
+        plain(head, false, written, &mut root, &mut Vec::new());
+    }
+    let given = |name: &String| all.iter().any(|(_, one)| one.name == *name);
+    let premises: Vec<Vec<String>> = (written.iter())
+        .filter(|premise| names_a_gather(premise).is_none())
+        .map(|premise| super::names(premise))
+        .collect();
+    let hangs = |one: &Named| {
+        let mut reached = Names::from([one.of.clone()]);
+        loop {
+            let before = reached.len();
+            for names in &premises {
+                let led = |name: &String| reached.contains(name) && !root.contains(name);
+                if names.iter().any(|name| led(name) && !given(name)) {
+                    reached.extend(names.iter().cloned());
+                }
+            }
+            if reached.len() == before {
+                return reached.iter().any(|name| *name != one.name && given(name));
+            }
+        }
+    };
+    let over = asked.iter().filter(|(_, one)| hangs(one));
+    over.map(|(at, _)| *at).collect()
+}
+
+/// [`told`] where those at `over` gather only what goes with what the others
+/// of `all` give: the others are lifted first, and what they give is then read
+/// as any value is, so it is part of what those gather.
+#[allow(clippy::too_many_arguments)]
+fn after(
+    heads: &[Syntax],
+    written: &[&Syntax],
+    over: &Premises,
+    all: &[(usize, Named)],
+    whole: bool,
+    writes: bool,
+    relations: &Relations,
+    lifted: &mut Lifted,
+) -> Result<Option<Told>, (usize, Error)> {
+    let first: Vec<usize> = (0..written.len()).filter(|at| !over.contains(at)).collect();
+    if let Some(at) = over.first()
+        && all.iter().all(|(at, _)| over.contains(at))
+    {
+        return Err((
+            *at,
+            Error::Unsupported(format!(
+                "{} gathers only what goes with what another gathers, and that only what goes with \
+                 this: conclude one of them by a rule of its own, and read what that concludes",
+                written[*at]
+            )),
+        ));
+    }
+    let premises: Vec<&Syntax> = first.iter().map(|at| written[*at]).collect();
+    let Some(mut told) = self::told(heads, &premises, writes, whole, relations, lifted)
+        .map_err(|(at, error)| (first[at], error))?
+    else {
+        return Ok(None);
+    };
+    for (at, _) in &mut told.premises {
+        *at = first[*at];
+    }
+    let held = over.iter().map(|at| (*at, written[*at].clone()));
+    told.premises.extend(held);
+    told.premises.sort_by_key(|(at, _)| *at);
+    let places: Vec<usize> = told.premises.iter().map(|(at, _)| *at).collect();
+    let premises: Vec<&Syntax> = told.premises.iter().map(|(_, premise)| premise).collect();
+    let mut rest = self::told(&told.heads, &premises, writes, whole, relations, lifted)
+        .map_err(|(at, error)| (places[at], error))?;
+    for (at, _) in rest.iter_mut().flat_map(|told| &mut told.premises) {
+        *at = places[*at];
+    }
+    Ok(rest)
 }
 
 /// The refusal of `gather`, which gathers `of`, a name of all that others find.

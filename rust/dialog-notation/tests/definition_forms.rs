@@ -78,6 +78,11 @@ const DEFINITIONS: &[&str] = &[
      (?t :task/note (option ?n)))",
     "(rule (deduce (?t :task/total (count ?g))) (?t :task/tag* _) (?t :task/tag* ?g))",
     "(rule (deduce (?t :task/groups* (distinct ?g))) (?t :task/tag* _) (?t :task/tag* ?g))",
+    // What is gathered of those that go with what another gathers.
+    "(rule (deduce (?t :task/total ?n)) (?t :task/title _) (?t :task/next* ?o) (?o :task/rank ?r) \
+     (?top = (max ?r)) (?t :task/next* ?w) (?w :task/rank ?top) (?n = (count ?w)))",
+    "(rule (deduce (?t :task/total ?n)) (?t :task/title _) (?t :task/next* ?o) (?o :task/rank ?r) \
+     (?top = (max ?r)) (?t :task/next* ?w) (?w :task/rank ?top) (?n = (count ?w)) (?n > 1))",
     "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next ?o) (?o :task/rank ?r) \
      (?o :task/title ?x))",
     "(rule (deduce (cfg:list :list/first {:rank (min ?r)})) (_ :task/rank ?r))",
