@@ -233,6 +233,8 @@ What this changes for you:
 - The same is said of a value written out, `(?due < 20270110)`, which was
   refused in the words of the type inference, and accepted under `unless`.
 - A side of type `any` may be anything, so nothing is said of it.
+- `Analyzer::for_migration` takes a rule an older release ran with such a
+  comparison, and says so as a warning.
 
 Nothing stored changes. A rule stored with such a comparison runs as it did.
 
@@ -1406,8 +1408,7 @@ What this changes for you:
   `InductiveRule::several_written` tells it in Rust.
 - New: `Analyzer::for_migration`, for a program that says an older release's rules
   again as texts. Under it such a rule is taken with a warning. A program that
-  checks such texts has to ask for it, or the rules are refused. It relaxes this
-  refusal and no other. Such a rule shown as text later is a text the check refuses;
+  checks such texts has to ask for it, or the rules are refused. Such a rule shown as text later is a text the check refuses;
   the warning says the line it takes, with the star.
 - A stored macro keeps the rule it writes as it was typed. One that writes such a
   rule is refused where it is used, with the same message, until it is written
