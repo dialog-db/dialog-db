@@ -39,11 +39,11 @@ const TODOS: &str = r#"
     (assert (t:1 :todo/title "with")) (assert (t:1 :todo/flag "f"))
     (assert (t:2 :todo/title "without"))"#;
 
-/// The selects each concept is read by: a field it always has, the whole
-/// record, its optional field as one that may be missing, and as one that
+/// The selects each concept is read by: a field it always has with the
+/// others, the whole record, its optional field as one that may be missing, and as one that
 /// may not.
 const SELECTS: [&str; 4] = [
-    "(?t :c/read {:x ?x})",
+    "(?t :c/read {:x ?x ... ?rest})",
     "(?t :c/read ?v)",
     "(?t :c/read {:x ?x :y (option ?y)})",
     "(query (deduce (my:row :my/row* {:t ?t :y ?y})) (?t :c/read {:y (option ?y)}) (text ?y))",
@@ -455,7 +455,7 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
         assert!(diagnostics.is_empty(), "none set aside: {diagnostics:?}");
         assert_eq!(rows.len(), 1, "{name}: {rows:?}");
         assert!(rows[0].starts_with("(t:1 "), "{name}: {rows:?}");
-        let unrelated = main.submit("(?t :c/opt {:x ?x})").await?.0;
+        let unrelated = main.submit("(?t :c/opt {:x ?x ... ?rest})").await?.0;
         assert_eq!(unrelated.len(), 2, "{unrelated:?}");
     }
     Ok(())

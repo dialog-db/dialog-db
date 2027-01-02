@@ -305,7 +305,7 @@ async fn it_adds_one_item_for_each_thing_asked_for() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, ADD).await?;
     let add = r#"(:grocery/add! {:name "Butter" :shop shop:market})"#;
-    let butter = r#"(?item :grocery/item {:name "Butter"})"#;
+    let butter = r#"(?item :grocery/item {:name "Butter" ... ?rest})"#;
     let line = format!(r#"({BUTTER} :grocery/item {{:done false :name "Butter" :shop "Market"}})"#);
     run(&mut notebook, add).await?;
     assert_eq!(run(&mut notebook, butter).await?, [line.as_str()]);
@@ -673,7 +673,11 @@ async fn it_retracts_a_record_known_in_part() -> Result<()> {
         run(&mut notebook, offer).await?;
     }
     assert_eq!(
-        run(&mut notebook, "(?item :grocery/offer {:price ?price})").await?,
+        run(
+            &mut notebook,
+            "(?item :grocery/offer {:price ?price ... ?rest})"
+        )
+        .await?,
         [r#"(item:3 :grocery/offer {:price "3" :shop shop:bakery})"#]
     );
     Ok(())

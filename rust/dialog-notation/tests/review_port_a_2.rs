@@ -191,10 +191,7 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
     for (select, expected) in [
         ("(x:1 :t/name ?a)", vec![r#"(x:1 :t/name "A")"#]),
         ("(?x :t/name \"A\")", vec![r#"(x:1 :t/name "A")"#]),
-        (
-            "(?x :t/rec {:a 1 ...})",
-            vec![r#"(x:1 :t/rec {:a 1 :name "R"})"#],
-        ),
+        ("(?x :t/rec {:a 1 ...})", vec![r#"(x:1 :t/rec {:a 1})"#]),
         (
             "(?x :t/tag* ?v)",
             vec![r#"(x:1 :t/tag* "p")"#, r#"(x:1 :t/tag* "q")"#],

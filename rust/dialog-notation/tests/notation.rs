@@ -79,7 +79,11 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
         .await?;
 
     assert_eq!(
-        report(&mut notebook, "(?t :todo/item {:text ?x :state ?s})").await?,
+        report(
+            &mut notebook,
+            "(?t :todo/item {:text ?x :state ?s ... ?rest})"
+        )
+        .await?,
         vec![
             r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#,
             r#"(todo:2 :todo/item {:list list:home :state :open :text "Call mum"})"#,
@@ -138,7 +142,11 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
         .submit(r#"(:todo/add! {:todo todo:2 :list list:home :text "Call mum"})"#)
         .await?;
     assert_eq!(
-        report(&mut notebook, "(?t :todo/item {:text ?x :state :open})").await?,
+        report(
+            &mut notebook,
+            "(?t :todo/item {:text ?x :state :open ... ?rest})"
+        )
+        .await?,
         vec![
             r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#,
             r#"(todo:2 :todo/item {:list list:home :state :open :text "Call mum"})"#,
@@ -400,7 +408,7 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(?t :todo/item {:text ?x})").await?,
+        report(&mut notebook, "(?t :todo/item {:text ?x ... ?rest})").await?,
         vec![
             r#"(todo:1 :todo/item {:state :open :text "Call mom"})"#,
             r#"(todo:2 :todo/item {:state :done :text "Buy milk"})"#,
@@ -1426,7 +1434,11 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(?i :todo/item {:title ?t :state ?s})").await?,
+        report(
+            &mut notebook,
+            "(?i :todo/item {:title ?t :state ?s ... ?rest})"
+        )
+        .await?,
         vec![
             r#"(todo:1 :todo/item {:list list:home :state :open :title "Buy milk"})"#,
             r#"(todo:2 :todo/item {:list list:home :state :open :title "Call mum"})"#,
@@ -1441,7 +1453,11 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
         vec!["(todo:1 :todo/state :open)", "(todo:2 :todo/state :done)",]
     );
     assert_eq!(
-        report(&mut notebook, "(?i :todo/item {:title ?t :state :open})").await?,
+        report(
+            &mut notebook,
+            "(?i :todo/item {:title ?t :state :open ... ?rest})"
+        )
+        .await?,
         vec![r#"(todo:1 :todo/item {:list list:home :state :open :title "Buy milk"})"#]
     );
 
@@ -2184,7 +2200,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
         .await?;
 
     assert_eq!(
-        report(&mut notebook, "(?p :person/author* {:name ?n})").await?,
+        report(&mut notebook, "(?p :person/author* {:name ?n ... ?rest})").await?,
         vec![r#"(person:ada :person/author* {:email "ada@example.com" :name "Ada"})"#],
         "the record is read whole"
     );
@@ -2243,7 +2259,7 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
         .await?;
 
     assert_eq!(
-        report(&mut notebook, "(?i :shop/offer {:name ?n})").await?,
+        report(&mut notebook, "(?i :shop/offer {:name ?n ... ?rest})").await?,
         vec![
             r#"(item:cup :shop/offer {:name "Cup" :price 9})"#,
             r#"(item:tea :shop/offer {:name "Tea" :price 4})"#,
@@ -2531,7 +2547,11 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
         .submit("(:list/archive! {:list list:home})")
         .await?;
     assert_eq!(
-        report(&mut notebook, "(?t :todo/item {:text ?x :state :open})").await?,
+        report(
+            &mut notebook,
+            "(?t :todo/item {:text ?x :state :open ... ?rest})"
+        )
+        .await?,
         vec![r#"(todo:3 :todo/item {:list list:work :state :open :text "Ship it"})"#]
     );
     // Neither command is on the branch.
@@ -2635,24 +2655,31 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
         ]
     );
     // Taken apart. A struct that is read is open: it is any record that
-    // holds what it says, so both notes have an author, and the row
-    // says the whole record that was there.
+    // holds what it says, so both notes have an author, and with a rest
+    // the row says the whole record that was there.
     let both = vec![
         r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
         r#"(note:2 :note/about {:author "Grace"})"#,
     ];
     assert_eq!(
         report(&mut notebook, "(?n :note/about {:author ?who})").await?,
-        both
+        vec![
+            r#"(note:1 :note/about {:author "Ada"})"#,
+            r#"(note:2 :note/about {:author "Grace"})"#,
+        ]
     );
-    // A trailing `...` says the same, and so does a struct with no
+    // `... ?rest` asks for the whole, and so it does of a struct with no
     // variable in it: read, it is not the value but what a record holds.
     assert_eq!(
-        report(&mut notebook, "(?n :note/about {:author ?who ...})").await?,
+        report(&mut notebook, "(?n :note/about {:author ?who ... ?rest})").await?,
         both
     );
     assert_eq!(
-        report(&mut notebook, r#"(?n :note/about {:author "Ada"})"#).await?,
+        report(
+            &mut notebook,
+            r#"(?n :note/about {:author "Ada" ... ?rest})"#
+        )
+        .await?,
         both[..1]
     );
     assert_eq!(

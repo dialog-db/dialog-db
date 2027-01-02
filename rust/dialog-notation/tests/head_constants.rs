@@ -172,7 +172,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
     );
     assert_eq!(
         report(&mut notebook, "(?x :thing/label* {:label ?l})").await?,
-        vec![small]
+        vec!["(thing:a :thing/label* {:label :small})"]
     );
     Ok(())
 }
