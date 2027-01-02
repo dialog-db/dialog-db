@@ -243,6 +243,35 @@ What this changes for you:
 Why: a condition on the line of `(rule` looks like something other than a condition,
 and a record of long values on one line can't be read.
 
+### A newcomer's mistake is refused with the line to write
+
+[#2926](https://github.com/dialog-db/dialog-db/pull/2926), [#2930](https://github.com/dialog-db/dialog-db/pull/2930)
+
+About fifty texts with a mistake a newcomer may make were checked. Where a
+refusal said only what is wrong, it now says what to write too.
+
+What this changes for you:
+
+- Words of an older release or of another language are told the notation's own:
+  `claim`, `effect`, `view`, `not`, `and`, `or`, and a comparison written in
+  front, `(> ?n 18)`, in a select and in a rule. `:as string` and other types
+  are asked whether `text` is meant.
+- A relation without its colon, `(person:1 person/name "Ann")`, and a plain word
+  where an entity stands, `(alice :person/name "Ann")`, are named, with the
+  spelling they need.
+- A word misspelled in a rule, `(deduc …)`, is named. The rule was said to
+  conclude nothing.
+- A variable a rule concludes that none of its conditions gives a value is
+  refused as bound by nothing. It was said to have several values, with advice
+  to write a star, which was refused in turn: it is an `Error::Refused` now, and
+  was a `ShapeError::Undetermined`.
+- A concept without `:the` is shown one to write, and a `:the` that is no
+  attribute is shown one without a colon, since a colon there is refused.
+- No text is accepted that was refused, and none is refused that was accepted.
+
+Why: a message that names the mistake and not its cure leaves who is new to the
+notation with a guess.
+
 ### A name nothing defines is refused with the name that may be meant
 
 [#2916](https://github.com/dialog-db/dialog-db/pull/2916)
@@ -278,6 +307,26 @@ What this changes for you:
 
 Why: the refusal showed a declaration of the wrong type for a name that was only
 misremembered, and quoted a whole view for one wrong word.
+
+### A view that reads a record a rule concludes says nothing of that rule
+
+([#2919](https://github.com/dialog-db/dialog-db/pull/2919))
+
+A view may read a record that a plain rule concludes, `{:name ?name :age ?age}`
+of two facts say. In a space that was opened again, a read of such a view said
+"the view the branch holds of … is read whole, not drawn: no form of a view is
+the rule deduce:1:…". The rule is no view: it builds nothing in parts, and it is
+read as any rule is.
+
+What this changes for you:
+
+- That warning is gone for a rule whose stored text compiles to the rule
+  itself. The answers were right before and are the same.
+- It is still said of a stored view whose text comes to another rule than the
+  one it is stored beside.
+
+Why: the warning named a rule by its id and asked for nothing a person could
+do.
 
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 

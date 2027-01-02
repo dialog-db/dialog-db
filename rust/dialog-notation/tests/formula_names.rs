@@ -193,12 +193,17 @@ fn it_refuses_the_spelling_of_before_and_says_the_new_one() {
 
 #[dialog_common::test]
 fn it_refuses_a_formula_there_is_none_of() {
-    for name in ["math-add", "dialog/math-add", "app/slug"] {
+    for (name, says) in [
+        ("math-add", "`math-sum`"),
+        ("dialog/math-add", "`math-sum`"),
+        // One with a slash may be a relation without its colon.
+        ("app/slug", "`:app/slug`"),
+    ] {
         let error = refused(&checked("?a", name, "integer", "integer"));
         let short = name.trim_start_matches("dialog/");
         assert!(
             matches!(&error, Error::UnknownFormula(_, named, instead)
-                if named == short && instead.contains("`math-sum`")),
+                if named == short && instead.contains(says)),
             "{name}: {error:?}"
         );
     }
