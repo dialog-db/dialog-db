@@ -242,13 +242,61 @@ async fn it_says_nothing_where_no_read_has_to_choose() -> Result<()> {
     Ok(())
 }
 
+/// A rule that reads the name it concludes has the rule it starts from beside
+/// it, in whichever order the two are written. A second one to start from is
+/// told of, beside that one alone, and so is a second that reads the name.
+#[dialog_common::test]
+async fn it_says_nothing_of_a_rule_and_the_one_it_starts_from() -> Result<()> {
+    const START: &str =
+        "(rule (deduce (?p :person/lead ?l)) (?p :person/team ?t) (?t :team/lead ?l))";
+    const STEP: &str =
+        "(rule (deduce (?p :person/lead ?l)) (?p :person/under ?q) (?q :person/lead ?l))";
+    let concepts = format!(
+        "{CONCEPTS} (concept :person/lead :the app.person/lead :as entity)
+            (concept :person/under :the app.person/under :as entity)
+            (concept :team/lead :the app.team/lead :as entity)"
+    );
+    let another = START.replace(
+        "(?p :person/team ?t)",
+        "(?p :person/team ?t) (?p :person/age _)",
+    );
+    let further = STEP.replace(
+        "(?p :person/under ?q)",
+        "(?p :person/under ?q) (?p :person/age _)",
+    );
+    for (first, second) in [(START, STEP), (STEP, START)] {
+        let mut notebook = Notebook::open().await?;
+        let said = notebook
+            .submit(&format!("{concepts} {first} {second}"))
+            .await?
+            .1;
+        assert!(told(&said).is_empty(), "{first} {second}: {said:?}");
+        for again in [false, true] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&concepts).await?;
+            notebook.submit(first).await?;
+            if again {
+                notebook.reopen(&[&concepts])?;
+            }
+            let said = notebook.submit(second).await?.1;
+            assert!(told(&said).is_empty(), "{second}, again {again}: {said:?}");
+            for third in [&another, &further] {
+                let said = told(&notebook.submit(third).await?.1);
+                assert_eq!(said.len(), 1, "{third}, again {again}: {said:?}");
+                assert_eq!(lines(&said[0]).len(), 1, "{third}: {said:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A value stored under the name of a list is stored beside it and told of, as
 /// one beside a count is, by the session that wrote the rule and by another.
 #[dialog_common::test]
 async fn it_stores_a_value_beside_a_list() -> Result<()> {
-    let keyed = "(rule (deduce (?team :team/people [... {?n ?n}]))
+    let record = "(rule (deduce (?team :team/people {:all [... (distinct ?n)]}))
         (?team :team/name _) (?p :person/team ?team) (?p :person/name ?n))";
-    for rule in [NAMES, keyed] {
+    for rule in [NAMES, record] {
         for again in [false, true] {
             let mut notebook = holding(&[rule]).await?;
             if again {

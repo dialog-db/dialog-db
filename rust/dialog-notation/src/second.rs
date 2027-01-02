@@ -13,7 +13,8 @@
 //! either side, of rules for two subjects written out, and of rules that give
 //! the same written value. Nor of two views, of which a page draws the latest
 //! and says so itself (`crate::view::synced`), nor of a rule that is written
-//! again as it stands.
+//! again as it stands. Nor of a rule that reads the name it concludes beside
+//! one that doesn't: it has nothing to start from without the other.
 
 use std::collections::BTreeMap;
 #[cfg(feature = "repository")]
@@ -26,7 +27,7 @@ use crate::check::Checked;
 use crate::competing::{attribute, meet, name, settled, shown_by};
 use crate::diagnostic::Diagnostic;
 use crate::phase::core::Kind;
-use crate::phase::primitive::{Definition, Fact};
+use crate::phase::primitive::{Definition, Fact, Premise};
 use crate::syntax::Syntax;
 use crate::view::shape::{is_passed, is_view};
 use crate::written::Segment;
@@ -45,6 +46,8 @@ pub(crate) struct Ruled {
     /// The attribute it concludes.
     pub(crate) the: String,
     fact: Fact,
+    /// Whether the rule reads the attribute it concludes.
+    recurs: bool,
     /// The name the attribute is read by.
     name: String,
     /// The fact, by that name.
@@ -56,6 +59,14 @@ fn chosen(rule: &Definition) -> impl Iterator<Item = &Fact> {
     let deduces = rule.kind == Kind::Deduce;
     let facts = rule.assert.iter();
     facts.filter(move |fact| deduces && attribute(fact).is_some())
+}
+
+/// Whether `rule` reads the attribute that `fact`, one of its own, is of.
+fn recurs(rule: &Definition, fact: &Fact) -> bool {
+    rule.when.iter().any(|premise| match premise {
+        Premise::Fact(read) => read.the == fact.the,
+        _ => false,
+    })
 }
 
 /// Whether a read may have to choose between what two rules conclude.
@@ -147,12 +158,16 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
                 rules: rules.to_vec(),
                 the: the.to_string(),
                 fact: fact.clone(),
+                recurs: recurs(rule, fact),
                 shown: shown_by(analyzer, fact, &name).to_string(),
                 name,
             };
             let others = ruled.entry(this.the.clone()).or_default();
             let earlier = others.iter().find(|other| {
-                !one_form(other.at, *at) && other.rules != this.rules && apart(&other.fact, fact)
+                !one_form(other.at, *at)
+                    && other.rules != this.rules
+                    && other.recurs == this.recurs
+                    && apart(&other.fact, fact)
             });
             if let Some(earlier) = earlier {
                 said.push((*at, this.with(&earlier.shown)));
@@ -184,7 +199,9 @@ pub(crate) fn beside(
     let others: BTreeSet<&Entity> = stored
         .iter()
         .filter(|(rule, _)| !own.contains(rule))
-        .filter(|(_, rule)| chosen(rule).any(|fact| apart(fact, &ruled.fact)))
+        .filter(|(_, rule)| {
+            chosen(rule).any(|fact| recurs(rule, fact) == ruled.recurs && apart(fact, &ruled.fact))
+        })
         .map(|(rule, _)| rule)
         .collect();
     if others.is_empty() {

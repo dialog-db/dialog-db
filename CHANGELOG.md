@@ -239,8 +239,11 @@ What this changes for you:
 - A view that reads a name with two such rules shows what a read of the name
   answers. After the space was opened again it showed what the rule stored last
   says, for every subject. Where the device holds nothing of the space yet,
-  such a page opens in one wave of fetches more than it did, as any page over a
-  name with two rules does.
+  such a page of every subject may wait for one wave of fetches more than it
+  did: what the rules count says which of them gives a subject its value, also
+  where the page doesn't show it.
+- The rules of one name are read side by side, where one was read after the
+  other, so a read of a name with several rules waits for fewer waves of fetches.
 - A rule that is no view is taken beside a view of the same name, with the
   warning. The page draws the view, and a select that asks for no `:html` finds
   what both say. Such a rule took the view's place, or was refused, by what it
@@ -248,8 +251,9 @@ What this changes for you:
 - A list or a page that a second rule would have built of its own value is refused
   where it is written, `ShapeError::Recursive`, as before.
 - Nothing is said of the same rule written again, of a name with a star, of two
-  rules that give one and the same constant, or of two that each speak of another
-  subject by name. Two rules that exclude each other by their conditions are
+  rules that give one and the same constant, of two that each speak of another
+  subject by name, or of a rule that reads the name it concludes beside the one
+  it starts from. Two rules that exclude each other by their conditions are
   warned of: Dialog does not work out that they never meet.
 - The warning is asked for beside what a save waits for, so a save waits for no
   wave of fetches more. Saving a second rule may fetch one block more.
