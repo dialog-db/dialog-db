@@ -3,7 +3,7 @@
 
 use dialog_corpus::{CompositeKind, Entity, Value};
 
-use super::{Aside, StoredClaim};
+use super::{Aside, StoredClaim, cases_of};
 use crate::Syntax;
 use crate::phase::claim::{Field, Type};
 use crate::phase::{Claim, apply, keyword};
@@ -24,7 +24,10 @@ pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, As
         return Err(Aside::Unread);
     };
     match Claim::read(line).map(|claim| StoredClaim::of(&claim)) {
-        Ok(Ok(stored)) if stored.this == *this => Ok(claim),
+        Ok(Ok(stored)) if stored.this == *this => Ok(match super::unranked(value) == *value {
+            true => claim.of_no_rank(),
+            false => claim,
+        }),
         _ => Err(Aside::Unread),
     }
 }
@@ -71,12 +74,8 @@ fn kind_of(value: &Value) -> Option<Type> {
     let Value::Composite(composite) = value else {
         return None;
     };
-    if composite.kind() == CompositeKind::Set {
-        let cases = composite.items().map(|case| match case {
-            Value::Entity(case) => case.as_str().strip_suffix(':').map(str::to_string),
-            _ => None,
-        });
-        return cases.collect::<Option<Vec<_>>>().map(Type::Enum);
+    if matches!(composite.kind(), CompositeKind::Set | CompositeKind::Tuple) {
+        return cases_of(composite).map(Type::Enum);
     }
     if let Some(Value::Composite(members)) = member(value, "record") {
         let mut fields = Vec::new();
@@ -90,8 +89,10 @@ fn kind_of(value: &Value) -> Option<Type> {
             // or a set, and what nests deeper is none.
             let kind = match option.unwrap_or(held) {
                 kind @ Value::String(_) => kind_of(&kind)?,
-                Value::Composite(cases) if cases.kind() == CompositeKind::Set => {
-                    kind_of(&Value::Composite(cases))?
+                Value::Composite(cases)
+                    if matches!(cases.kind(), CompositeKind::Set | CompositeKind::Tuple) =>
+                {
+                    Type::Enum(cases_of(&cases)?)
                 }
                 _ => return None,
             };

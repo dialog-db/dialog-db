@@ -42,6 +42,7 @@ use dialog_query::definition::{Claimed, Names};
 
 use super::lower::Read;
 use crate::Error;
+use crate::claimed::{cases_held, cases_of, unranked};
 use crate::pattern::optional::of_syntax;
 use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_shape};
 use crate::phase::view::HTML;
@@ -476,15 +477,24 @@ pub(super) fn read(names: &Names) -> Result<Vec<Claim>, Error> {
             };
             // It is held for one of the names it gives, with a star or without.
             let again = Claim::marked(line).is_ok_and(|(line, _)| {
-                (line.names().iter()).any(|name| claimed(name).is_ok_and(|name| name == *held))
+                (line.names().iter()).any(|name| claimed(name).is_ok_and(|name| says(&name, held)))
             });
             if !again {
                 return Err(unread());
             }
-            claims.push(claim);
+            claims.push(match unranked(&held.kind) == held.kind {
+                true => claim.of_no_rank(),
+                false => claim,
+            });
         }
     }
     Ok(claims)
+}
+
+/// Whether `one` and `other` are one claim, in whatever order each lists the
+/// cases of a choice.
+fn says(one: &Claimed, other: &Claimed) -> bool {
+    one.the == other.the && one.many == other.many && unranked(&one.kind) == unranked(&other.kind)
 }
 
 /// `claim` as it is stored: the relation, whether it is of many values, and
@@ -538,11 +548,12 @@ fn data(kind: &Type) -> Result<Value, Error> {
         Type::Keyword => text("keyword"),
         Type::Word(word) => text(word),
         Type::Enum(cases) => {
+            let ranked = cases.is_ranked();
             let cases = cases.iter().map(|case| match phase::keyword(case) {
                 Syntax::Constant(case) => Ok(case),
                 _ => Err(Error::Refused(format!("`:{case}` is no keyword"))),
             });
-            composite(Composite::set(cases.collect::<Result<Vec<_>, _>>()?))?
+            composite(cases_held(ranked, cases.collect::<Result<Vec<_>, _>>()?))?
         }
         Type::Record(members) => {
             let mut held = Vec::with_capacity(members.len());
@@ -573,12 +584,8 @@ fn kind_of(value: &Value) -> Option<Type> {
     let Value::Composite(composite) = value else {
         return None;
     };
-    if composite.kind() == CompositeKind::Set {
-        let cases = composite.items().map(|case| match case {
-            Value::Entity(case) => case.as_str().strip_suffix(':').map(str::to_string),
-            _ => None,
-        });
-        return cases.collect::<Option<Vec<_>>>().map(Type::Enum);
+    if matches!(composite.kind(), CompositeKind::Set | CompositeKind::Tuple) {
+        return cases_of(composite).map(Type::Enum);
     }
     if let Some(Value::Composite(members)) = member(value, "record") {
         let mut fields = Vec::new();
@@ -606,7 +613,9 @@ fn kind_of(value: &Value) -> Option<Type> {
 /// no record and no collection within one, and what nests deeper is none.
 fn flat(value: &Value) -> Option<Type> {
     let is_flat = match value {
-        Value::Composite(cases) => cases.kind() == CompositeKind::Set,
+        Value::Composite(cases) => {
+            matches!(cases.kind(), CompositeKind::Set | CompositeKind::Tuple)
+        }
         value => matches!(value, Value::String(_)),
     };
     is_flat.then(|| kind_of(value)).flatten()

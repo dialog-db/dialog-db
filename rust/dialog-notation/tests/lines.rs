@@ -124,10 +124,8 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
     Ok(())
 }
 
-/// Waits for A2 (ranked order): electing by the listing order of a listed
-/// type `#[:open :done]`. Until then it is refused (`unranked_listing.rs`).
+/// The greatest case of a choice is the one it lists last.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order)"]
 async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook

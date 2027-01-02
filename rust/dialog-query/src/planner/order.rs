@@ -63,14 +63,14 @@ const RIVALS: usize = 7;
 pub(super) struct Costs<'a> {
     pub planner: &'a Planner,
     pub premises: &'a [Premise],
-    /// The layer each premise waits for, or empty where none does
-    /// ([`awaited_layers`](super::awaited_layers)).
+    /// The variable each premise waits for, or empty where none does
+    /// ([`awaited`](super::awaited)).
     pub awaited: Vec<Option<&'a str>>,
     pub proved: Option<&'a Environment>,
     pub relative: Option<&'a [RelativeBound]>,
 }
 
-/// What a premise costs. One that waits for its layer is taken after every
+/// What a premise costs. One that waits for a variable is taken after every
 /// other that can run, whatever either costs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Price {
@@ -143,7 +143,7 @@ impl Costs<'_> {
             .unwrap_or(usize::MAX);
         let cost = waits.map_or(cost, |waits| waits.cost(index, cost));
         let awaited = self.awaited.get(index).copied().flatten();
-        let waits = awaited.is_some_and(|layer| !bound.contains(layer));
+        let waits = awaited.is_some_and(|name| !bound.contains(name));
         Offer::Costs(Price { waits, cost }, binds)
     }
 }
@@ -1032,7 +1032,7 @@ impl<'a> Order<'a> {
         let finds_layer = read
             .layer()
             .name()
-            .is_some_and(|layer| !bound.contains(layer));
+            .is_some_and(|name| !bound.contains(name));
         finds_layer || (read.cardinality() == Cardinality::Many && !read.is().is_bound(bound))
     }
 
