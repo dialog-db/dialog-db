@@ -208,7 +208,6 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
-<<<<<<< HEAD
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
 [#PR](https://github.com/dialog-db/dialog-db/pull/PR)
@@ -231,7 +230,7 @@ What this changes for you:
 Nothing stored changes, and a stored rule runs as it did.
 
 Why: a fact says a value, and what is gathered is a value of no fact.
-=======
+
 ### A view shows a `max` or a `min` of what several conditions find
 
 [#2877](https://github.com/dialog-db/dialog-db/pull/2877), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
@@ -260,7 +259,6 @@ What this changes for you:
 - No stored form changes: a view stored before is drawn as it is.
 
 Why: what the check accepts has to run.
->>>>>>> 626f88c711867afd67694b727e9a074a46cd165f
 
 ### A large rule is prepared in time that grows with its size
 
