@@ -1082,7 +1082,7 @@ Why: the value says nothing of the row, so what has it is the same for each.
 
 ### Breaking: a backtick before a record says nothing of its other keys
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+[#2871](https://github.com/dialog-db/dialog-db/pull/2871)
 
 A record a condition reads by takes every stored record that holds what it says,
 and `...` alone says anything of the other keys. With a backtick before it, it
