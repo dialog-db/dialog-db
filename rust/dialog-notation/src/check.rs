@@ -2649,7 +2649,7 @@ mod tests {
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
         let shape =
-            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n ?n))";
+            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n* ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);

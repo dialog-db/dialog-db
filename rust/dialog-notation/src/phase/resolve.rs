@@ -535,39 +535,35 @@ fn read_starred(premise: &Syntax, names: &[String]) -> Option<String> {
 /// gathers `?v`, whatever its author names it in `(?n = (count ?t))` or in
 /// `(select (?p :post/tag (count ?n)))`.
 pub(super) fn gathers_as_written(error: Error, written: &Syntax) -> Error {
-    let Error::GathersOne(word, of, _) = &error else {
+    let Error::GathersOne(word, of, line) = &error else {
         return error;
     };
     let Some(operand) = written.operand() else {
         return error;
     };
-    let gathers = |value: &Syntax| {
-        let mut gathers = crate::view::shape::gathers_of(value).into_iter();
-        gathers.find(|gathered| gathered.word == *word)
-    };
-    // What a select's head gathers is named as its author does.
-    let head = operand.items.first().filter(|head| !super::is_fact(head));
-    let in_head = head.and_then(gathers);
-    if of != "?v" || in_head.is_some_and(|gathered| gathered.of.to_string() == *of) {
+    let starred = |name: &str| starred_of(operand.items.iter(), &[name.to_string()]);
+    // An author may say `?v` too: a line that stands in what they wrote is theirs.
+    if of != "?v" || starred(of).is_some_and(|own| own == *line) {
         return error;
     }
-    let gathered = operand.items.iter().find_map(|part| {
-        if let Some(named) = super::fold::names_a_gather(part) {
-            let read = [named.of.clone()];
-            let read = || starred_of(operand.items.iter(), &read);
-            return (named.word == word).then(|| {
-                (
-                    Syntax::Variable(named.of.clone()),
-                    read().unwrap_or_default(),
-                )
-            });
-        }
-        let (_, relation, value) = fact_parts(part)?;
-        let starred = starred_fact(part, &crate::with_star(&relation.to_string()))?;
-        Some((gathers(&value)?.of, starred.to_string()))
+    let named = operand.items.iter().find_map(|part| {
+        let named = super::fold::names_a_gather(part).filter(|named| named.word == word)?;
+        let starred = starred(&named.of).unwrap_or_default();
+        let of = Syntax::Variable(named.of.clone()).to_string();
+        (starred.is_empty() == line.is_empty()).then_some((of, starred))
     });
-    match gathered {
-        Some((of, starred)) => Error::GathersOne(word.clone(), of.to_string(), starred),
+    // What a select says of one fact is no head, the fact is read.
+    let asked = || {
+        let fact = operand.items.first()?;
+        let (_, relation, value) =
+            fact_parts(fact).filter(|_| written.applies() == Some("select"))?;
+        let starred = starred_fact(fact, &crate::with_star(&relation.to_string()))?;
+        let mut gathers = crate::view::shape::gathers_of(&value).into_iter();
+        let gathered = gathers.find(|gathered| gathered.word == *word)?;
+        Some((gathered.of.to_string(), starred.to_string()))
+    };
+    match named.or_else(asked) {
+        Some((of, starred)) => Error::GathersOne(word.clone(), of, starred),
         None => error,
     }
 }

@@ -258,6 +258,57 @@ async fn it_shows_one_line_in_any_order() -> Result<()> {
     Ok(())
 }
 
+/// What its author calls `?v`, as a gather lifted out of the conditions is called
+/// inside, is shown as they wrote it, beside another gather too.
+#[dialog_common::test]
+async fn it_shows_the_line_of_a_variable_called_v() -> Result<()> {
+    for (text, of, line) in [
+        (
+            "(rule (deduce (?p :post/tags (count ?v))) (?p :post/title _) (?p :post/tag ?v))",
+            "?v",
+            "(?p :post/tag* ?v)",
+        ),
+        (
+            "(rule (deduce (?p :post/all (distinct ?v))) (?p :post/title _) (?p :post/tag ?v))",
+            "?v",
+            "(?p :post/tag* ?v)",
+        ),
+        (
+            "(rule (deduce (?p :post/all [... (distinct ?v)])) (?p :post/title _) (?p :post/tag ?v))",
+            "?v",
+            "(?p :post/tag* ?v)",
+        ),
+        (
+            "(rule (deduce (?p :post/all {:k (count ?v)})) (?p :post/title _) (?p :post/tag ?v))",
+            "?v",
+            "(?p :post/tag* ?v)",
+        ),
+        (
+            "(select [?p (count ?v)] (?p :post/title _) (?p :post/tag ?v))",
+            "?v",
+            "(?p :post/tag* ?v)",
+        ),
+        (
+            "(rule (deduce (?p :post/tags ?n)) (?p :post/title _) (?p :post/tag ?v) (?n = (count ?v)))",
+            "?v",
+            "(?p :post/tag* ?v)",
+        ),
+        // Another is called so, and is not what is gathered.
+        (
+            "(rule (deduce (?p :post/all {:n ?n :v ?v})) (?p :post/title ?v) (?p :post/tag ?t) (?n = (count ?t)))",
+            "?t",
+            "(?p :post/tag* ?t)",
+        ),
+    ] {
+        let refused = refusal(text)?;
+        assert!(
+            matches!(&refused, Some(Error::GathersOne(_, a, b)) if a == of && b == line),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Each line a refusal shows is taken, and gathers all.
 #[dialog_common::test]
 async fn it_gathers_all_with_the_star() -> Result<()> {
