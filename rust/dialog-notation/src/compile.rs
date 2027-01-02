@@ -6041,7 +6041,7 @@ mod tests {
             assert!(
                 matches!(
                     steps(written),
-                    Err(Error::Refused(said)) if said.contains("stands in a field of a head that derives, or as the term of a read")
+                    Err(Error::Refused(said)) if said.contains("gathers in what a rule concludes or a select answers, and after `=`")
                 ),
                 "{written}"
             );

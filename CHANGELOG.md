@@ -226,6 +226,7 @@ What this changes for you:
   `(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))`, or among the
   conditions of a rule `(?p :post/tag* ?each) (?last = (max ?each))`.
 - The answer of such a `select` is a record, and no longer a fact.
+- In Rust, `Error::ElectsOne` is gone: nothing reaches it.
 
 Nothing stored changes, and a stored rule runs as it did.
 
@@ -1451,7 +1452,6 @@ What this changes for you:
 Why: a variable after `...` was one collection in one place and each of several
 values in another, and a record with one entry was a list after `...` and a
 record elsewhere. The word says which it is.
-
 
 ### A macro used with a key it does not take says which key, and how to take it
 

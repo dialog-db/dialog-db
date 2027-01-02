@@ -2048,7 +2048,6 @@ mod tests {
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::SeveralWritten(..) => "several-written",
             Error::TwoWritten(..) => "two-written",
-            Error::ElectsOne(..) => "elects-one",
             Error::Unranked(..) => "unranked",
             Error::ClaimLayer(..) => "concept-layer",
             Error::FormLayer(..) => "form-layer",
