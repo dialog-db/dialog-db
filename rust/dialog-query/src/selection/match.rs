@@ -20,7 +20,7 @@ pub mod hydration;
 mod run;
 #[cfg(feature = "count-rows")]
 pub use run::rows_built;
-pub(crate) use run::{Run, one_each};
+pub(crate) use run::{Run, Unread, one_each};
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;

@@ -249,10 +249,8 @@ async fn it_compares_what_coalesce_gives_with_any_constant() -> Result<()> {
         ("0", "'foo/bar", "t:2"),
     ] {
         for body in [
-            format!("({{:source ?a :fallback {fallback}}} coalesce ?w) (?w = {constant})"),
-            format!(
-                "({{:source ?a :fallback ?f}} coalesce ?w) (?f = {fallback}) ({constant} = ?w)"
-            ),
+            format!("({{:value ?a :default {fallback}}} coalesce ?w) (?w = {constant})"),
+            format!("({{:value ?a :default ?f}} coalesce ?w) (?f = {fallback}) ({constant} = ?w)"),
         ] {
             let body = format!("(?t :c/b ?b) (?t :c/opt (option ?a)) {body}");
             for (rule, ask) in [
@@ -546,7 +544,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
 /// binds whichever premise runs first. The reversed body answered nothing.
 #[dialog_common::test]
 async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
-    let coalesce = "({:source ?o :fallback 0} coalesce ?x)";
+    let coalesce = "({:value ?o :default 0} coalesce ?x)";
     for (chosen, met) in [(Value::Float(1.0), true), (Value::Float(1.5), false)] {
         let mut notebook = notebook(&[
             ("xyz.a/t", "a:1", Value::String("q".into())),
@@ -721,7 +719,7 @@ async fn it_concludes_the_float_a_concept_reads_and_a_fallback_as_written() -> R
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let fallback =
-        format!("(?p :a/t ?t) (?p :a/f (option ?o)) ({{:source ?o :fallback {k}}} coalesce ?x)");
+        format!("(?p :a/t ?t) (?p :a/f (option ?o)) ({{:value ?o :default {k}}} coalesce ?x)");
     let mut wrong = Vec::new();
     for (body, expected) in [
         ("(?p :h/v* 9007199254740992)".to_string(), set(&["y:1"])),

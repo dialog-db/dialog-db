@@ -297,7 +297,7 @@ async fn a_rule_concludes_the_set_of_what_its_members_are() -> Result<()> {
 /// A set pattern whose parts do not say which of them holds a member is
 /// refused where the rule is checked, with the engine's own reason, and
 /// nothing of the rule is kept: a part without `...` that holds a
-/// variable or a blank, two runs that take any member, and two open
+/// variable or a blank beside one with it, two runs that take any member, and two open
 /// records written alike, in either order.
 #[dialog_common::test]
 fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> {
@@ -305,10 +305,8 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
     let equal: Told = |why| matches!(why, SetPatternError::EqualSpecificity { .. });
     let variable: Told = |why| matches!(why, SetPatternError::VariablePart { .. });
     for (pattern, told) in [
-        ("#{?x}", variable),
         ("#{?x ...}", variable),
         (r#"#{["assert" ?a] ...}"#, variable),
-        ("#{?p ?q}", variable),
         ("#{?first ... ?rest}", variable),
         ("#{... ?rest ?first}", variable),
         (r#"#{["assert" ?a] ... ["retract" ?r]}"#, variable),

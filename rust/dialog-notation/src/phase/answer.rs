@@ -388,9 +388,9 @@ fn deduce(premises: Vec<Syntax>, fact: Syntax) -> Syntax {
     apply("deduce", vec![Syntax::Map(sides)])
 }
 
-/// `({:source ?source :fallback fallback} coalesce into)`.
+/// `({:value ?source :default fallback} coalesce into)`.
 fn coalesced(source: Syntax, fallback: Syntax, into: Syntax) -> Syntax {
-    let given = vec![(keyword("source"), source), (keyword("fallback"), fallback)];
+    let given = vec![(keyword("value"), source), (keyword("default"), fallback)];
     apply_parts(Syntax::Map(given), "coalesce", into)
 }
 
@@ -929,6 +929,16 @@ fn fill(head: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Opt
         Syntax::Map(entries) => {
             let mut filled: Vec<(Syntax, Syntax)> = Vec::with_capacity(entries.len());
             for (key, value) in entries {
+                // What a set takes after `...`, each member once.
+                if let Some(run) = crate::pattern::rest_of(value) {
+                    for member in run_of(run, held) {
+                        let entry = (key.clone(), member);
+                        if !filled.contains(&entry) {
+                            filled.push(entry);
+                        }
+                    }
+                    continue;
+                }
                 let Some(entry) = fill_key(key, held).zip(fill(value, held)) else {
                     continue;
                 };
@@ -937,23 +947,43 @@ fn fill(head: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Opt
                     filled.push(entry);
                 }
             }
-            Some(Syntax::Map(filled))
+            if !crate::select::is_set(head) {
+                return Some(Syntax::Map(filled));
+            }
+            // A set says its members in the order it keeps them.
+            let set = match filled.is_empty() {
+                true => crate::select::empty_set(),
+                false => Syntax::Map(filled),
+            };
+            Some(match set.value() {
+                Ok(value) => crate::compile::written(&value),
+                Err(_) => set,
+            })
         }
         Syntax::Tuple(items) => {
             let mut filled = Vec::with_capacity(items.len());
             for item in items {
                 match crate::pattern::rest_of(item) {
-                    Some(run) => {
-                        if let Some(Syntax::Tuple(run)) = fill(run, held) {
-                            filled.extend(run);
-                        }
-                    }
+                    Some(run) => filled.extend(run_of(run, held)),
                     None => filled.extend(fill(item, held)),
                 }
             }
             Some(Syntax::Tuple(filled))
         }
         other => Some(other.clone()),
+    }
+}
+
+/// What stands in place of `... run` in a head: the items of the tuple, or the
+/// members of the set, that `run` is.
+fn run_of(run: &Syntax, held: &std::collections::BTreeMap<String, Syntax>) -> Vec<Syntax> {
+    match fill(run, held) {
+        Some(Syntax::Tuple(items)) => items,
+        Some(set) => {
+            let members = super::members(&set).unwrap_or_default();
+            members.into_iter().cloned().collect()
+        }
+        None => Vec::new(),
     }
 }
 

@@ -192,13 +192,14 @@ async fn it_answers_a_fact_several_layers_hold_once() -> Result<()> {
     Ok(())
 }
 
-/// Read through a head of one value and through an entry: the value kept is
-/// the one elected across every layer.
+/// Read through a head of one value and through an entry, by a premise that
+/// elects one value across every layer, which the primitive form alone writes:
+/// the value kept is the one elected.
 #[dialog_common::test]
 async fn it_answers_the_value_elected_across_every_layer() -> Result<()> {
     for head in [":h/one ?x", ":h/key {\"m\" ?x}"] {
         let rules = format!(
-            "(rule (deduce (?t {head})) (?t :n/one ?x :in _))
+            "(rule (deduce (?t {head})) (_ claim-one {{:the :app.n/one :of ?t :is (natural ?x)}}))
 (rule (deduce (?t :h/j* ?x)) (?t {head}))"
         );
         let writes = [
@@ -470,16 +471,18 @@ async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
 }
 
 /// A number another read bound is found by a range of stored numbers, and a
-/// cell found so is elected across every layer: it answers once where the
-/// number it elects is the one bound, as a read of the entity does.
+/// cell found so is elected across every layer by a premise that elects, which
+/// the primitive form writes: it answers once where the number it elects is the
+/// one bound, as a read of the entity does.
 #[dialog_common::test]
 async fn it_reads_a_bound_number_across_every_layer() -> Result<()> {
+    const ELECTED: &str = "(_ claim-one {:the :app.n/one :of ?t :is (natural ?v)})";
     let text = format!(
         "{CLAIMS}
 (concept :n/raw :the app.n/one :as float)
-(rule (deduce (?t :h/i* ?v)) (w:1 :n/w* ?v :in _) (?t :n/one ?v :in _))
-(rule (deduce (?t :h/j* ?v)) (?t :n/one ?v :in _) (w:1 :n/w* ?v :in _))
-(rule (deduce (?t :h/k* ?v)) (?t :n/one ?v :in _))
+(rule (deduce (?t :h/i* ?v)) (w:1 :n/w* ?v :in _) {ELECTED})
+(rule (deduce (?t :h/j* ?v)) {ELECTED} (w:1 :n/w* ?v :in _))
+(rule (deduce (?t :h/k* ?v)) {ELECTED})
 (assert (w:1 :n/w* 1 :in memory:a))
 (assert (w:1 :n/w* 1 :in memory:b))"
     );
@@ -512,7 +515,9 @@ async fn it_reads_a_bound_number_across_every_layer() -> Result<()> {
         for (entity, _) in cells {
             // The number the cell elects across the layers, as it is stored.
             let elected = replica
-                .rows(&format!("(select ({entity} :n/raw ?v :in _))"))
+                .rows(&format!(
+                    "(select (_ claim-one {{:the :app.n/one :of {entity} :is ?v}}))"
+                ))
                 .await?;
             assert_eq!(elected.len(), 1, "{entity}: {elected:?}");
             // `2.5` is read as the integer 2, which only `:h/k*` asks for.

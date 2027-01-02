@@ -230,8 +230,8 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
             ),
             ("(?x :in/any* {:a ?q}) (?v = {:a ?q})", ""),
             (
-                "(?x :in/t _) (?x :in/w* (option ?u)) (?f = FALLBACK) ({:source ?u :fallback ?f} coalesce ?v)",
-                "(?x :in/t _) (?x :in/w* (option (TYPE ?u))) (?f = FALLBACK) ({:source ?u :fallback ?f} coalesce ?v)",
+                "(?x :in/t _) (?x :in/w* (option ?u)) (?f = FALLBACK) ({:value ?u :default ?f} coalesce ?v)",
+                "(?x :in/t _) (?x :in/w* (option (TYPE ?u))) (?f = FALLBACK) ({:value ?u :default ?f} coalesce ?v)",
             ),
         ] {
             let read = read.replace("FALLBACK", expected[0]);
@@ -300,7 +300,7 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
     // rows whose source is there.
     let fallback = "(concept :in/w :the xyz.in/w :as any)
         (rule (deduce (?x :out/r* ?v))
-          (?x :in/w* ?f) (?x :in/same* (option ?u)) ({:source ?u :fallback ?f} coalesce ?v))";
+          (?x :in/w* ?f) (?x :in/same* (option ?u)) ({:value ?u :default ?f} coalesce ?v))";
     assert!(misfit(fallback).await?.given.is_some());
     // What is retracted is read through the concept it is retracted from.
     let retracted = "(concept :in/w :the xyz.in/w :as any)
@@ -472,27 +472,27 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     for fallback in ["\"none\"", "?f", "?s"] {
         // The source may lack the member, whatever the fallback is.
         refused(&format!(
-            "{record} ({{:source ?u :fallback {fallback}}} coalesce ?v))"
+            "{record} ({{:value ?u :default {fallback}}} coalesce ?v))"
         ))
         .await?;
     }
     let same = "(rule (deduce (?t :out/r* ?v)) (?t :in/same* (option ?u)) (?t :in/more* ?m)";
     for rest in [
-        "({:source ?u :fallback \"none\"} coalesce ?v)",
-        "({:source ?u :fallback ?m} coalesce ?v)",
-        "({:source ?u :fallback ?m} coalesce ?w) (?v = ?w)",
-        "({:source ?u :fallback ?m} coalesce ?w) ({:source ?w :fallback ?u} coalesce ?v)",
+        "({:value ?u :default \"none\"} coalesce ?v)",
+        "({:value ?u :default ?m} coalesce ?v)",
+        "({:value ?u :default ?m} coalesce ?w) (?v = ?w)",
+        "({:value ?u :default ?m} coalesce ?w) ({:value ?w :default ?u} coalesce ?v)",
     ] {
         refused(&format!("{same} {rest})")).await?;
     }
     for (rest, expected) in [
         (
-            "(?t :in/more* {:b ?b ... ?s}) ({:source ?u :fallback ?s} coalesce ?v)",
+            "(?t :in/more* {:b ?b ... ?s}) ({:value ?u :default ?s} coalesce ?v)",
             "(c:1 :out/r* {:a \"m\"})",
         ),
         (
             "(?t :in/more* {:b ?b ... ?s}) (?t :in/more* {:b ?b ... ?v})
-             ({:source ?s :fallback ?m} coalesce ?v)",
+             ({:value ?s :default ?m} coalesce ?v)",
             "(c:1 :out/r* {:a \"m\"})",
         ),
     ] {
@@ -505,7 +505,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     let listed = |fallback: &str| {
         format!(
             "(rule (deduce (?t :out/l* ?w)) (?t :in/any* {{:a (option (#[:x :y] ?u))}})
-               ({{:source ?u :fallback {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
+               ({{:value ?u :default {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
         )
     };
     let mut notebook = Notebook::open().await?;
@@ -526,7 +526,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     // The source of one may be missing still.
     let whole = misfit(
         "(rule (deduce (?t :out/both* {:a ?a :b (option ?b)})) (?t :in/t ?a) (?t :in/n (option ?b))
-           ({:source ?b :fallback 0} coalesce ?c))",
+           ({:value ?b :default 0} coalesce ?c))",
     )
     .await?
     .whole

@@ -294,16 +294,17 @@ fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
 }
 
 /// A retraction by pattern, `(retract (s :a _))`: a retraction with no
-/// premise whose fact holds `_`, as its entity or a value, retracts every
+/// premise whose fact holds `_`, as its entity, a value or its layer, retracts every
 /// stored fact it matches. Each field is the write at the top level whose
 /// premise reads that field alone, each `_` a variable of its own that no
 /// document can name: a read of every field would be a join, matching
 /// nothing on an entity that holds one field and not another. The read
 /// takes every claim of the field, not the one a read of one value elects,
 /// so two claims two replicas made are both retracted. `Ok(None)` for a
-/// rule that is no retraction by pattern. A `_` as a layer is no pattern:
-/// a write names one layer. Nor is a `_` in an entry of a collection,
-/// whose retraction with its key or value left out is not decided.
+/// rule that is no retraction by pattern. A layer that is a variable is a
+/// pattern too, `:in _` or `:in ?layer`: the fact is taken back from each
+/// layer that holds it. A `_` in an entry of a collection is none: its
+/// retraction with its key or value left out is not decided.
 ///
 /// Refused, each until it is decided, since taking it later is additive
 /// and refusing it later would break documents: a `_` inside a value, a
@@ -328,7 +329,7 @@ fn by_pattern(rule: &Rule) -> Result<Option<Vec<Rule>>, Error> {
         .iter()
         .filter(|field| field.term == Term::Blank)
         .count();
-    if !entity && values == 0 {
+    if !entity && values == 0 && !read.fields.iter().any(in_any_layer) {
         return Ok(None);
     }
     if read.written.is_some()
@@ -395,10 +396,20 @@ fn by_pattern(rule: &Rule) -> Result<Option<Vec<Rule>>, Error> {
     ))
 }
 
-/// Whether `read` is a retract's pattern: `_` as its entity or as the
-/// whole of a value, outside an entry of a collection.
+/// Whether the layer of `field`, in a write with no premise, is any: nothing
+/// binds a variable there.
+fn in_any_layer(field: &Field) -> bool {
+    matches!(field.layer, Some(Term::Variable(_)))
+}
+
+/// Whether `read` is a retract's pattern: `_` as its entity, as the
+/// whole of a value or as its layer, outside an entry of a collection.
 fn patterned(read: &Read) -> bool {
     read.entity == Term::Blank
+        || read
+            .fields
+            .iter()
+            .any(|field| field.key.is_none() && in_any_layer(field))
         || read
             .fields
             .iter()
@@ -3111,7 +3122,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 25] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3135,6 +3146,7 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 25] = [
     ("layer-memory", &["name"]),
     ("position", &["member", "after", "before"]),
     ("collection-member", &["of"]),
+    ("collection-length", &["of"]),
     ("collection-concatenate", &["first", "second"]),
     ("collection-whole", &["of", "with"]),
 ];
@@ -3397,9 +3409,13 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
     whole(read, &BTreeSet::new())?;
     for field in &read.fields {
         if let Some(Term::Variable(layer)) = &field.layer {
+            let layer = match syntax::unwritten(layer) {
+                true => "_".to_string(),
+                false => format!("?{layer}"),
+            };
             return Err(Error::Refused(format!(
-                "{} is written `:in ?{layer}`, and a write with no premise binds nothing: name \
-                 its layer, `:in :session`, or read ?{layer} in the write's premises",
+                "{} is written `:in {layer}`, and a write with no premise binds nothing: name \
+                 its layer, `:in :session`, or read a variable for it in the write's premises",
                 field.attribute
             )));
         }
@@ -3639,7 +3655,7 @@ impl Scope {
     }
 
     /// The one place arithmetic is compiled, written infix, `(+ ?x : 1)`,
-    /// or by the engine's name, `({:of ?x :with 1} math-sum ?r)`, where it
+    /// or by the engine's name, `([?x 1] math-sum ?r)`, where it
     /// must hold and where it must not: the engine's formula `selector` of
     /// `cells`, its operands by cell, that is `is`. Each operand of a
     /// quotient is read as a float ([`Self::operand`]), and what it makes
@@ -3672,7 +3688,7 @@ impl Scope {
     /// arithmetic must hold and `is` is a variable an author wrote, a
     /// variable of its own that an `==` sets equal to it. Written infix,
     /// `(?r = (+ ?x : 1))`, arithmetic makes a variable of its own that an
-    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math-sum ?r)`,
+    /// `==` sets equal to `?r`; by name, `([?x 1] math-sum ?r)`,
     /// it is given the same shape, so a stored rule of either, which
     /// reads back by name, compiles to the rule it was. A number written
     /// out, a blank, a variable of the compile's own and what must not
@@ -4236,6 +4252,11 @@ impl Scope {
             // Every layer, said: the engine tells it from no layer said.
             Some(Term::Blank) => {
                 terms.insert("in".into(), json!({ "?": {} }));
+            }
+            // Each layer, or none: a layer no other premise names, as the
+            // notation names it, which this read alone binds.
+            Some(layer @ Term::Variable(name)) if syntax::unwritten(name) => {
+                terms.insert("in".into(), self.term(layer, None)?);
             }
             Some(_) => return unsupported("is read on a layer a variable or a command names"),
         }

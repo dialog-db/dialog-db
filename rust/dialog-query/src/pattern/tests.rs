@@ -440,6 +440,28 @@ fn it_is_the_value_once_its_variables_are_bound() {
     );
 }
 
+/// A tuple is built with the members of a set in its run, in the order the set
+/// keeps them. A run that is a map is no value of it.
+#[dialog_common::test]
+fn it_builds_a_tuple_of_the_members_of_a_set() {
+    let run = ListPattern::tuple([var("first")]).with_run(Term::var("others"));
+    let built = |others: Composite| {
+        let mut row = Match::new();
+        row.bind(&Term::var("first"), text("z")).expect("binds");
+        row.bind(&Term::var("others"), others.into())
+            .expect("binds");
+        Pattern::List(run.clone()).build(&row)
+    };
+    assert_eq!(
+        built(Composite::set([text("b"), text("a")]).expect("a set")),
+        Some(tuple([text("z"), text("a"), text("b")]))
+    );
+    let none = Composite::set(Vec::<Value>::new()).expect("a set");
+    assert_eq!(built(none), Some(tuple([text("z")])));
+    let map = Composite::map([(text("k"), text("v"))]).expect("a map");
+    assert_eq!(built(map), None);
+}
+
 /// A list pattern with items after its run takes a list apart from both
 /// ends: its first items, its last, and the run what stands between,
 /// which may be nothing. A list shorter than the first and the last

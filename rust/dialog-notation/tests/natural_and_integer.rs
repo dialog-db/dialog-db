@@ -84,66 +84,50 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
     let mut at = 0;
     let mut wrong = Vec::new();
     for (premises, made) in [
-        (vec![n, i, "({:of ?n :with ?i} math-sum ?r)"], 4),
-        (vec![n, i, "({:of ?i :with ?n} math-sum ?r)"], 4),
-        (vec![n, i, "({:of ?n :subtract ?i} math-difference ?r)"], 10),
-        (
-            vec![n, i, "({:of ?i :subtract ?n} math-difference ?r)"],
-            -10,
-        ),
-        (vec![n, i, "({:of ?n :times ?i} math-product ?r)"], -21),
+        (vec![n, i, "([?n ?i] math-sum ?r)"], 4),
+        (vec![n, i, "([?i ?n] math-sum ?r)"], 4),
+        (vec![n, i, "([?n ?i] math-difference ?r)"], 10),
+        (vec![n, i, "([?i ?n] math-difference ?r)"], -10),
+        (vec![n, i, "([?n ?i] math-product ?r)"], -21),
         // The remainder takes the sign of the number divided.
-        (vec![n, i, "({:of ?n :by ?i} math-modulo ?r)"], 1),
-        (vec![n, i, "({:of ?i :by ?n} math-modulo ?r)"], -3),
-        (vec![n, "({:of ?n :times -1} math-product ?r)"], -7),
-        (vec![n, "({:of -1 :times ?n} math-product ?r)"], -7),
-        (vec![n, "({:of ?n :with -9} math-sum ?r)"], -2),
-        (vec![n, "({:of -9 :by ?n} math-modulo ?r)"], -2),
-        (vec![n, "(?m = -9)", "({:of ?n :with ?m} math-sum ?r)"], -2),
+        (vec![n, i, "([?n ?i] math-modulo ?r)"], 1),
+        (vec![n, i, "([?i ?n] math-modulo ?r)"], -3),
+        (vec![n, "([?n -1] math-product ?r)"], -7),
+        (vec![n, "([-1 ?n] math-product ?r)"], -7),
+        (vec![n, "([?n -9] math-sum ?r)"], -2),
+        (vec![n, "([-9 ?n] math-modulo ?r)"], -2),
+        (vec![n, "(?m = -9)", "([?n ?m] math-sum ?r)"], -2),
         // What a natural computes with is made an integer elsewhere.
         (
-            vec![
-                n,
-                r,
-                "({:of ?n :subtract 9} math-difference ?d)",
-                "({:of ?m :with ?d} math-sum ?r)",
-            ],
+            vec![n, r, "([?n 9] math-difference ?d)", "([?m ?d] math-sum ?r)"],
             2,
         ),
         (
             vec![
                 n,
-                "({:of ?n :with 1} math-sum ?s)",
-                "({:of ?s :times -1} math-product ?t)",
-                "({:of ?t :with ?n} math-sum ?r)",
+                "([?n 1] math-sum ?s)",
+                "([?s -1] math-product ?t)",
+                "([?t ?n] math-sum ?r)",
             ],
             -1,
         ),
         (
             vec![
                 r,
-                "({:of ?n :subtract 9} math-difference ?e)",
+                "([?n 9] math-difference ?e)",
                 "(?d = ?e)",
                 n,
-                "({:of ?m :with ?d} math-sum ?r)",
+                "([?m ?d] math-sum ?r)",
             ],
             2,
         ),
         // Numbers written out alone make a number, of the type of its value.
         (
-            vec![
-                n,
-                "({:of 1 :subtract 10} math-difference ?m)",
-                "({:of ?n :with ?m} math-sum ?r)",
-            ],
+            vec![n, "([1 10] math-difference ?m)", "([?n ?m] math-sum ?r)"],
             -2,
         ),
         (
-            vec![
-                n,
-                "({:of 3 :subtract 1} math-difference ?m)",
-                "({:of ?n :with ?m} math-sum ?r)",
-            ],
+            vec![n, "([3 1] math-difference ?m)", "([?n ?m] math-sum ?r)"],
             9,
         ),
         (
@@ -151,7 +135,7 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
                 n,
                 "(?p :a/f ?f)",
                 "({:of ?f} math-floor ?w)",
-                "({:of ?n :with ?w} math-sum ?r)",
+                "([?n ?w] math-sum ?r)",
             ],
             9,
         ),
@@ -165,7 +149,7 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
                 wrong.push(format!("select {body}: {refusal:?} {rows:?}"));
             }
             // Of naturals alone it is a natural.
-            let whole = match body.contains("{:of 3 :subtract 1}") {
+            let whole = match body.contains("[3 1]") {
                 true => "natural",
                 false => "integer",
             };
@@ -201,27 +185,10 @@ async fn it_computes_with_what_is_equal_to_an_integer() -> Result<()> {
     let mut at = 0;
     let mut wrong = Vec::new();
     for (premises, made) in [
+        (vec![n, i, "(?d = ?i)", "([?n ?d] math-sum ?r)"], 4),
+        (vec![n, i, "(?i = ?d)", "([?d ?n] math-difference ?r)"], -10),
         (
-            vec![n, i, "(?d = ?i)", "({:of ?n :with ?d} math-sum ?r)"],
-            4,
-        ),
-        (
-            vec![
-                n,
-                i,
-                "(?i = ?d)",
-                "({:of ?d :subtract ?n} math-difference ?r)",
-            ],
-            -10,
-        ),
-        (
-            vec![
-                n,
-                i,
-                "(?d = ?i)",
-                "(?e = ?d)",
-                "({:of ?n :times ?e} math-product ?r)",
-            ],
+            vec![n, i, "(?d = ?i)", "(?e = ?d)", "([?n ?e] math-product ?r)"],
             -21,
         ),
     ] {
@@ -265,31 +232,15 @@ async fn it_refuses_a_whole_number_with_a_float() -> Result<()> {
     let floor = "float";
     let mut wrong = Vec::new();
     for (field, premises, says) in [
-        ("any", vec![n, f, "({:of ?n :with ?f} math-sum ?r)"], floor),
+        ("any", vec![n, f, "([?n ?f] math-sum ?r)"], floor),
+        ("any", vec![i, f, "([?f ?i] math-product ?r)"], floor),
+        ("any", vec![n, f, "([?n ?f] math-difference ?r)"], floor),
+        ("any", vec![n, "([?n 1.5] math-sum ?r)"], "1.5"),
+        ("n", vec![n, i, "([?n ?i] math-sum ?r)"], "integer"),
+        ("n", vec![n, "([?n -1] math-product ?r)"], "integer"),
         (
             "any",
-            vec![i, f, "({:of ?f :times ?i} math-product ?r)"],
-            floor,
-        ),
-        (
-            "any",
-            vec![n, f, "({:of ?n :subtract ?f} math-difference ?r)"],
-            floor,
-        ),
-        ("any", vec![n, "({:of ?n :with 1.5} math-sum ?r)"], "1.5"),
-        (
-            "n",
-            vec![n, i, "({:of ?n :with ?i} math-sum ?r)"],
-            "integer",
-        ),
-        (
-            "n",
-            vec![n, "({:of ?n :times -1} math-product ?r)"],
-            "integer",
-        ),
-        (
-            "any",
-            vec!["(?p :a/n8 ?n)", i, "({:of ?n :with ?i} math-sum ?r)"],
+            vec!["(?p :a/n8 ?n)", i, "([?n ?i] math-sum ?r)"],
             "natural8",
         ),
     ] {
@@ -342,9 +293,9 @@ async fn it_makes_nothing_past_the_integers() -> Result<()> {
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
     for (formula, held) in [
-        ("({:of ?n :with -1} math-sum ?r)", vec!["x:1", "x:2"]),
-        ("({:of ?n :times -1} math-product ?r)", vec!["x:1", "x:2"]),
-        ("({:of ?n :subtract -1} math-difference ?r)", vec!["x:1"]),
+        ("([?n -1] math-sum ?r)", vec!["x:1", "x:2"]),
+        ("([?n -1] math-product ?r)", vec!["x:1", "x:2"]),
+        ("([?n -1] math-difference ?r)", vec!["x:1"]),
     ] {
         let read = format!("(select [?p ?n] (?p :a/n ?n) {formula})");
         let (rows, refusal) = submitted(&mut notebook, &read).await?;

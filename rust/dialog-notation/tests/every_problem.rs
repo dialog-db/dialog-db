@@ -136,11 +136,7 @@ fn it_says_problems_of_several_kinds() -> Result<()> {
 fn it_says_the_cause_alone() -> Result<()> {
     assert_refused(
         "(rule (deduce (?c :out/n ?x)) %)",
-        &[
-            "(?c :no/a ?x)",
-            "(?c :c/t ?t)",
-            "({:of ?x :with 1} math-sum ?r)",
-        ],
+        &["(?c :no/a ?x)", "(?c :c/t ?t)", "([?x 1] math-sum ?r)"],
         &[":no/a"],
     )?;
     // Two writes of a value of another type are two problems.
@@ -299,8 +295,8 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
                 );
             }
         }
-        let first = format!("({{:of ?n :with ?f}} math-sum {p})");
-        let second = format!("({{:of ?f :times ?n}} math-product {q})");
+        let first = format!("([?n ?f] math-sum {p})");
+        let second = format!("([?f ?n] math-product {q})");
         assert_refused(
             "(select {:c ?c :g ?g} (?c :c/tag ?g) %)",
             &["(?c :c/n ?n)", "(?c :c/f ?f)", &first, &second],
@@ -363,8 +359,8 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
     let premises = [
         "(?c :c/n ?n)",
         "(?c :c/f ?f)",
-        "({:of ?n :with 1} math-sum ?r)",
-        "({:of ?f :with 1} math-sum ?r)",
+        "([?n 1] math-sum ?r)",
+        "([?f 1] math-sum ?r)",
     ];
     let mut first = None;
     for order in orders(&premises) {

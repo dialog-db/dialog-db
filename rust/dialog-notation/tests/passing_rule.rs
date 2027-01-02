@@ -110,8 +110,7 @@ async fn it_keeps_a_rule_that_passes_a_value_along() -> Result<()> {
 /// the facts: one that does is left out (`inherited`).
 #[dialog_common::test]
 async fn it_counts_up_from_a_value_passed_along() -> Result<()> {
-    let counts =
-        "(rule (deduce (?p :k/a ?u)) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math-sum ?u))";
+    let counts = "(rule (deduce (?p :k/a ?u)) (?p :p/w ?q) (?q :m/b ?v) ([?v 1] math-sum ?u))";
     let rules = [counts, PASSING[1], PASSING[2]];
     for order in ORDERS {
         for whole in [true, false] {

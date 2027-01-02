@@ -165,7 +165,7 @@ async fn it_names_a_count_in_a_premise() -> Result<()> {
         ),
         (
             "(?p :out/one ?m)",
-            format!("{counted} ({{:of ?n :with 1}} math-sum ?m)"),
+            format!("{counted} ([?n 1] math-sum ?m)"),
             ["3", "1"],
         ),
         (
@@ -533,17 +533,14 @@ fn it_refuses_several_values_found_through_a_count() -> Result<()> {
     for (value, more) in [
         ("?q", ""),
         ("{:q ?q :n ?n}", ""),
-        (
-            "?sum",
-            "({:of ?n :with ?m} math-sum ?sum) (?p :post/mark* ?m)",
-        ),
+        ("?sum", "([?n ?m] math-sum ?sum) (?p :post/mark* ?m)"),
     ] {
         for body in [
             format!(
                 "(rule (deduce (?p :out/one {value})) {TITLE} {TAG} (?n = (count ?t)) {found} {more})"
             ),
             format!(
-                "(rule (deduce (?p :out/one {value})) {TITLE} {TAG} (?n = (max ?t)) (?q :post/tag* ?n) (?p :post/mark* ?m) ({{:of ?m :with 1}} math-sum ?sum))"
+                "(rule (deduce (?p :out/one {value})) {TITLE} {TAG} (?n = (max ?t)) (?q :post/tag* ?n) (?p :post/mark* ?m) ([?m 1] math-sum ?sum))"
             ),
         ] {
             let checked = check(&Analyzer::new()?, &format!("{CLAIMED}\n{body}"));

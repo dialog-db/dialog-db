@@ -1,8 +1,8 @@
 //! Where a read that names no layer reads: `:in :memory`, the primary (the
 //! maintainer's rule), a `select`'s, a premise of an `induce` or a `rule`,
 //! and a member of a definition, a concept's, a view's or a `deduce`'s,
-//! alike, for a stored relation and a deduced one. `:in _` elects one value
-//! across every layer, and a `!` name reads the channel. A claim says no
+//! alike, for a stored relation and a deduced one. `:in _` reads in any
+//! layer, a value in each, and a `!` name reads the channel. A claim says no
 //! layer: `(concept :x/y … :in :session)` is refused at the check,
 //! `Error::ClaimLayer`, and nothing of the document is written. What a
 //! concept's members read is `concept_layer`'s.
@@ -71,14 +71,14 @@ async fn it_reads_the_primary_where_a_select_names_no_layer() -> Result<()> {
     Ok(())
 }
 
-/// `:in _` still elects one value across every layer, the newest write:
-/// the session's title of `todo:1`, and the title the session alone
-/// holds of `todo:2`.
+/// `:in _` reads in any layer: both titles of `todo:1`, and the title the
+/// session alone holds of `todo:2`.
 #[dialog_common::test]
-async fn it_elects_across_every_layer_where_a_select_says_so() -> Result<()> {
+async fn it_reads_any_layer_where_a_select_says_so() -> Result<()> {
     assert_eq!(
         answered("(select (?t :todo/title ?x :in _))").await?,
         [
+            r#"(todo:1 :todo/title "memory")"#,
             r#"(todo:1 :todo/title "session")"#,
             r#"(todo:2 :todo/title "only-session")"#
         ]
@@ -288,7 +288,8 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
         (concept :grocery/item :the demo.grocery/item
           :as {:name text :done boolean})
         (rule (deduce (?item :grocery/item {:name ?name :done ?done}))
-          (?item :grocery/name ?name :in _) (?item :grocery/done ?done :in _))"#;
+          (_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+          (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)}))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(
             &Analyzer::new()?,
@@ -309,7 +310,9 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
             })
             .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))
     };
-    let stored = rule("(?item :grocery/item {:done ?done} :in _)")?;
+    let stored = rule(
+        "(_ claim-one {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})",
+    )?;
     assert_eq!(stored.this().to_string(), STORED);
     assert_ne!(
         rule("(?item :grocery/item {:done ?done})")?
@@ -447,11 +450,11 @@ async fn it_counts_in_the_premises_of_a_rule_that_writes() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
     for read in [
-        "(select (todo:1 :todo/item {:html ?h} :in ?l))",
+        "(select {:h ?h :l ?l} (todo:1 :todo/item {:html ?h} :in ?l))",
         "(concept :todo/card :the app.todo/card :as {:html any})
          (view/html (?t :todo/card ?html)
            (?t :todo/item {:html ?item} :in ?l)
-           (?html = [:div ?item]))",
+           (?html = [:div ?l ?item]))",
     ] {
         let document = format!(
             r#"{DECLARED} (concept :todo/note :the app.todo/note :as text)
