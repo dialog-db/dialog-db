@@ -2144,7 +2144,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                             .collect(),
                         None => record(&format!("`{engine}`"))?.into_iter().collect(),
                     };
-                    parts.insert("is".into(), output.clone());
+                    parts.insert("is".into(), super::defined::given(engine, output));
                     let items = match input {
                         _ if named => Vec::new(),
                         Syntax::Map(_) => Vec::new(),
