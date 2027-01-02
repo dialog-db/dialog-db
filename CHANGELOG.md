@@ -1904,8 +1904,9 @@ Why: a retraction must never be lost, whatever rules conclude.
 
 ### Breaking: a rule writes a name with no star with one value
 
-[#2744](https://github.com/dialog-db/dialog-db/pull/2744) and
-[#2880](https://github.com/dialog-db/dialog-db/pull/2880).
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744),
+[#2880](https://github.com/dialog-db/dialog-db/pull/2880) and
+[#2904](https://github.com/dialog-db/dialog-db/pull/2904).
 
 A name with no star says one value and a name with one says every value. A
 `deduce` was held to that and a rule that writes was not:
@@ -1938,6 +1939,9 @@ What this changes for you:
     (?person :person/name ?name)
     (assert (?team :team/member ?name)))
   ```
+
+  Read from one record or tuple of several parts, `(?person :team/person
+  {:team ?team :name ?name})`, it is refused the same.
 
   Write `:team/member*`, or let a rule that deduces pick one, `(max ?name)`, and
   read that. A rule that finds a neighbour backwards,
