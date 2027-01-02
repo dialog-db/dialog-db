@@ -465,6 +465,17 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
         assert!(said.contains("`... ?first`"), "{said}");
         assert!(said.contains("collection-member"), "{said}");
     }
+    // A name that holds the `?` an author writes is not shown with two.
+    let named = closed_map(&[("a", var("?x"))]);
+    for refused in made(&[
+        SetPart::one(named),
+        SetPart::one(constant(Value::UnsignedInt(9))),
+    ]) {
+        assert!(
+            matches!(&refused, Err(SetPatternError::VariablePart { part }) if &**part == "{:a ?x}"),
+            "{refused:?}"
+        );
+    }
     for open in [
         vec![SetPart::one(var("m"))],
         vec![SetPart::one(blank())],
