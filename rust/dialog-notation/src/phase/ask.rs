@@ -836,6 +836,9 @@ impl Asking<'_> {
     /// `item`, a premise of `unless` written at `at`, as the one read the
     /// analyzer negates.
     fn absent(&self, item: &Syntax, at: Path) -> Result<Syntax, Refusals> {
+        if let Some(error) = super::resolve::unless_within(item) {
+            return Err((at, error).into());
+        }
         let reads = self.premise(item, at.clone(), Side::Unless)?;
         if is_fact(item) {
             let members = super::read::split(item, &at)?;

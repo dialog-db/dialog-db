@@ -1478,10 +1478,14 @@ pub(crate) fn asked_absent(fact: &Fact) -> Result<Syntax, Error> {
 /// That the value of `fact`, which stands under `unless`, may not be missing.
 fn never_missing(fact: &Fact) -> Result<(), Error> {
     if option(&fact.is).is_some() {
+        let mut names = Vec::new();
+        fact.is.variables(&mut names);
+        let held = names
+            .first()
+            .map_or("_".to_string(), |name| format!("?{name}"));
         return Err(Error::Unsupported(format!(
-            "{} stands under `unless` and may be missing: name there only what has a value, or \
-             conclude the fact by a rule of its own, and write that under `unless`",
-            fact.form()
+            "`(option {held})` under `unless`: what stands there has to be missing, so nothing in \
+             it may be. Write `{held}` for it, or `_` for any value"
         )));
     }
     Ok(())
@@ -1982,8 +1986,12 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     terms,
                 ))
             }
+            "starts-with" => Err(Error::Unsupported(format!(
+                "{tree} asks how a text begins: write `({{:text {left} :pattern \"A*\"}} text-like \
+                 _)`, with your text before the `*`"
+            ))),
             other => Err(Error::Unsupported(format!(
-                "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
+                "{tree}: `{other}` can't be asked in a rule yet"
             ))),
         },
         Premise::Resolver {

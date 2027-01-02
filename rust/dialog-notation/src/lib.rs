@@ -351,7 +351,7 @@ impl Error {
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
                     .into_iter()
-                    .filter(|name| *name != compile::PARTITION)
+                    .filter(|name| ![compile::PARTITION, "starts-with"].contains(name))
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
                     .chain(compile::KEY_FORMULAS)
@@ -1117,7 +1117,13 @@ pub enum Error {
     Lacking(String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]
+    #[error("{0} is a relation no concept declares: {instead}", instead = match .0.as_str() {
+        ":syntax-form" => "it is what a rule about syntax reads while a text is expanded, \
+                           `(rule … (?form :syntax-form `(app/greet ?who)))`, and nothing of it is \
+                           stored"
+            .to_string(),
+        name => format!("declare it, `{}`", declaration(name)),
+    })]
     Undeclared(String),
     /// `:in` or `:deduced`, the one given, where a relation is read: it
     /// stands after the one relation of a fact, and a fact of several

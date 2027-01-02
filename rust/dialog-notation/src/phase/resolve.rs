@@ -4118,6 +4118,9 @@ pub(crate) fn premise(
         formula(&premise).map_err(|error| (member.written(&[]), error))?;
         return derivation(premise, member, relations);
     }
+    if let Some(error) = unless_within(&member.form) {
+        return Err((member.written(&[]), error));
+    }
     Err((
         member.written(&[]),
         Error::Refused(format!(
@@ -4126,6 +4129,20 @@ pub(crate) fn premise(
             member.form
         )),
     ))
+}
+
+/// The refusal of `form`, which stands under `unless`, where it is an `unless`
+/// itself.
+pub(crate) fn unless_within(form: &Syntax) -> Option<Error> {
+    let held = form
+        .operand()
+        .filter(|_| form.applies() == Some("unless"))?;
+    let held: Vec<String> = held.items.iter().map(ToString::to_string).collect();
+    Some(Error::Refused(format!(
+        "{form} stands under another `unless`: what is not missing is there, so write `{}` as a \
+         condition in place of both",
+        held.join(" ")
+    )))
 }
 
 /// `premise` with the relation the derivation of an invocation names,
@@ -4388,9 +4405,13 @@ fn resolved(
         {
             return Err((
                 at_layer(),
-                Error::Refused(format!(
-                    "{form} needs a layer compatible with its declaration"
-                )),
+                Error::Refused(match at {
+                    Syntax::Reference(word) => format!(
+                        "{form} names its layer {word}, and a layer is a keyword: write \
+                         `:in :{word}`"
+                    ),
+                    _ => format!("{form} needs a layer compatible with its declaration"),
+                }),
             ));
         }
         // What a view concludes is in the primary, and nothing else is held
@@ -4473,7 +4494,8 @@ fn resolved(
                     at_value(),
                     Error::Unsupported(format!(
                         "{form} gives `:{name}` {value}: an entry of a keyed collection is \
-                         written `{{key value}}`; the collection bound whole is a later step"
+                         written `{{key value}}`, and `{{_ _}}` is any. All of them at once can't \
+                         be read into one variable yet"
                     )),
                 ));
             };

@@ -202,7 +202,7 @@ impl Write {
                 *key = bound(key, &values)?;
             }
         }
-        statement(&head)
+        statement(&head, false)
     }
 }
 
@@ -1982,25 +1982,28 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
         _ => None,
     });
     if let (Some(description), Some(entity)) = (&rule.description, kept) {
-        steps.push(Step::Assert(statement(&Read {
-            domain: DESCRIBED.into(),
-            written: None,
-            entity: Term::Entity(entity.as_str().to_string()),
-            fields: vec![Field {
-                label: "description".into(),
-                attribute: format!("{DESCRIBED}/description"),
-                term: Term::Text(description.clone()),
-                kind: Some("text".into()),
-                pick: None,
-                cardinality: Some("one".into()),
-                listed: Vec::new(),
-                only: None,
-                deduced: None,
-                layer: None,
-                key: None,
-                optional: false,
-            }],
-        })?));
+        steps.push(Step::Assert(statement(
+            &Read {
+                domain: DESCRIBED.into(),
+                written: None,
+                entity: Term::Entity(entity.as_str().to_string()),
+                fields: vec![Field {
+                    label: "description".into(),
+                    attribute: format!("{DESCRIBED}/description"),
+                    term: Term::Text(description.clone()),
+                    kind: Some("text".into()),
+                    pick: None,
+                    cardinality: Some("one".into()),
+                    listed: Vec::new(),
+                    only: None,
+                    deduced: None,
+                    layer: None,
+                    key: None,
+                    optional: false,
+                }],
+            },
+            false,
+        )?));
     }
     Ok(steps)
 }
@@ -2337,25 +2340,28 @@ pub(crate) fn rule_of(
         _ => unreachable!("a rule is made above"),
     };
     if let Some(description) = description {
-        steps.push(Step::Assert(statement(&Read {
-            domain: DESCRIBED.into(),
-            written: None,
-            entity: Term::Entity(entity.as_str().to_string()),
-            fields: vec![Field {
-                label: "description".into(),
-                attribute: format!("{DESCRIBED}/description"),
-                term: Term::Text(description.to_string()),
-                kind: Some("text".into()),
-                pick: None,
-                cardinality: Some("one".into()),
-                listed: Vec::new(),
-                only: None,
-                deduced: None,
-                layer: None,
-                key: None,
-                optional: false,
-            }],
-        })?));
+        steps.push(Step::Assert(statement(
+            &Read {
+                domain: DESCRIBED.into(),
+                written: None,
+                entity: Term::Entity(entity.as_str().to_string()),
+                fields: vec![Field {
+                    label: "description".into(),
+                    attribute: format!("{DESCRIBED}/description"),
+                    term: Term::Text(description.to_string()),
+                    kind: Some("text".into()),
+                    pick: None,
+                    cardinality: Some("one".into()),
+                    listed: Vec::new(),
+                    only: None,
+                    deduced: None,
+                    layer: None,
+                    key: None,
+                    optional: false,
+                }],
+            },
+            false,
+        )?));
     }
     Ok(steps)
 }
@@ -2565,7 +2571,8 @@ fn shape_as(
                 Ok(other.as_label().unwrap_or_default().to_string())
             }
             other => Err(Error::Refused(format!(
-                "{other} is not a key: a key is a field name or text"
+                "{other} is not a key: a key is a field name or text. To keep two values \
+                 together write a list, `[?a ?b]`, or name each, `{{:a ?a :b ?b}}`"
             ))),
         }
     }
@@ -3378,8 +3385,48 @@ fn layer_operand(read: &Read) -> Result<(), Error> {
     Ok(())
 }
 
+/// The refusal of `field`, of a fact written or taken away with no condition,
+/// whose value is none: what in it is none.
+fn valueless(field: &Field, retract: bool) -> Error {
+    let hole = match &field.term {
+        Term::Variable(name) => Some(format!("?{name}")),
+        Term::Blank => Some("_".to_string()),
+        Term::Struct(written) => {
+            let mut names = Vec::new();
+            written.variables(&mut names);
+            Some(
+                names
+                    .first()
+                    .map_or("_".to_string(), |name| format!("?{name}")),
+            )
+        }
+        _ => None,
+    };
+    let whole = matches!(&field.term, Term::Struct(_));
+    Error::Refused(match hole {
+        None => format!(
+            "a write with no premise needs a value for {}",
+            field.attribute
+        ),
+        Some(hole) if retract && whole => format!(
+            "{hole} in the value says nothing, and what is taken away is named in full: write \
+             each part as it is stored, or `_` in place of the whole value"
+        ),
+        Some(hole) if retract => {
+            format!("nothing says what {hole} is: write the value, or `_` for whatever is there")
+        }
+        Some(hole) if hole == "_" => "`_` is no value to store: write the value, or leave its \
+                                      part out of a record that may go without"
+            .to_string(),
+        Some(hole) => format!(
+            "nothing says what {hole} is: write the value, or find it by a condition in a rule, \
+             `(rule (?it :name/of {hole}) (assert …))`"
+        ),
+    })
+}
+
 /// Facts with nothing left to bind: what a head with no premise says.
-fn statement(read: &Read) -> Result<ConceptStatement, Error> {
+fn statement(read: &Read, retract: bool) -> Result<ConceptStatement, Error> {
     let entity = match constant(&read.entity, None)? {
         Some(Json::Object(tagged)) if tagged.contains_key("entity:") => tagged["entity:"]
             .as_str()
@@ -3408,10 +3455,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
             // An optional field the write leaves out is not written.
             None if field.optional => continue,
             None => {
-                return Err(Error::Refused(format!(
-                    "a write with no premise needs a value for {}",
-                    field.attribute
-                )));
+                return Err(valueless(field, retract));
             }
         };
         let mut written = attribute(field, Role::Attribute)?;
@@ -3455,9 +3499,9 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
 
 fn ground(head: &Head) -> Result<Step, Error> {
     match head {
-        Head::Assert(read) => statement(read).map(Step::Assert),
-        Head::Retract(read) => statement(read).map(Step::Retract),
-        Head::Hold(read) => statement(read).map(Step::Issue),
+        Head::Assert(read) => statement(read, false).map(Step::Assert),
+        Head::Retract(read) => statement(read, true).map(Step::Retract),
+        Head::Hold(read) => statement(read, false).map(Step::Issue),
         Head::Derive(read) => Err(Error::Unsupported(format!(
             "{} derived from no premise: Dialog-DB derives from at least one",
             read.domain
@@ -5344,7 +5388,8 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
         (_, Some(form)) => Slot::Is(form),
         _ => {
             return Err(Error::Refused(format!(
-                "{} is reported of no entity",
+                "a fact is of something, and this one of {} says of nothing what it is of: write \
+                 who or what it is, or a variable, before the relation, `(?it :name/of …)`",
                 read.domain
             )));
         }

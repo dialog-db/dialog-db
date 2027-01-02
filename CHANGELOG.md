@@ -208,6 +208,26 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A refusal is said in the words of the text it refuses
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR)
+
+Some refusals quoted a form of the engine nobody had written, named a step of
+our plan, or said that something was missing and not what.
+
+What this changes for you:
+
+- `(unless (?p :person/nick (option ?k)))`, an `unless` in an `unless`, a count
+  in a view's markup, a count of a constant, `(concept … :the :app.todo/x)`,
+  `:in session`, `(?p :person/phone _)` of a keyed collection, `:syntax-form`
+  read as a fact, a fact with `_` or a variable nothing gives a value, and a
+  `select` of a fact that names no subject are each told with what to write.
+- `starts-with` is no longer listed among the formulas, as no rule can say it.
+  The refusal shows `text-like`.
+- What is refused stays the same.
+
+Why: a message is read by who wrote the text, and has to help them.
+
 ### A large rule is prepared in time that grows with its size
 
 [#2862](https://github.com/dialog-db/dialog-db/pull/2862)

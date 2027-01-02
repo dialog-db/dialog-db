@@ -448,9 +448,8 @@ fn node(
             ) =>
         {
             return Err(Error::Unsupported(format!(
-                "{tree} in a template: a view's markup shows the values its rows hold, and an \
-                 aggregate of them is no level of the engine's nested fold; count it in a query \
-                 of its own and select that beside the view"
+                "{tree} stands in a view's markup, which shows values: give it a name among the \
+                 conditions, `(?all = {tree})`, and show `?all`"
             )));
         }
         Syntax::Variable(name) => Node::Variable(name.clone()),
