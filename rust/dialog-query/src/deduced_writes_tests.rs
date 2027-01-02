@@ -466,3 +466,71 @@ async fn it_answers_a_fold_asked_again_as_it_did() -> anyhow::Result<()> {
     assert_eq!(one[2], one[0]);
     Ok(())
 }
+
+/// A rule that derives the name `at` of a chain from the one before it, the
+/// first from what is stored: with `second`, of people with a name alone. The
+/// value is what it reads, or the greatest of it where `greatest`.
+fn link(at: usize, second: bool, greatest: bool) -> anyhow::Result<DeductiveRule> {
+    let before = match at {
+        0 => "org/title".to_string(),
+        at => format!("org/level-{}", at - 1),
+    };
+    let read = |the: &str, value: &str| {
+        json!({
+            "assert": { "with": { "value": { "the": the, "as": "text:" } } },
+            "where": { "this": variable("who"), "value": variable(value) }
+        })
+    };
+    let mut when = vec![read(&before, "value")];
+    if second {
+        when.push(read("org/name", "name"));
+    }
+    let mut write = json!({
+        "attribute": { "the": format!("org/level-{at}"), "cardinality": "one" },
+        "of": variable("who"),
+        "is": variable("value")
+    });
+    if greatest {
+        write["fold"] = json!({ "apply": "max" });
+    }
+    let descriptor: DeduceDescriptor =
+        serde_json::from_value(json!({ "when": when, "deduce": [write] }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// Names that build on one another, with two rules for each, take work that
+/// grows with their number. The rules of a name are read side by side near the
+/// outermost read alone: were they everywhere, each would derive anew what
+/// both read, which doubles the work at every name.
+#[dialog_common::test]
+async fn it_derives_a_chain_of_names_with_two_rules_each_in_work_that_grows_with_it()
+-> anyhow::Result<()> {
+    // Past the depth at which reads are handed to a driver, and wait for one
+    // another though all is held here: below it, what the first rule derived is
+    // remembered before the second asks.
+    const NAMES: usize = 17;
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    people(&branch, &operator).await?;
+    for greatest in [true, false] {
+        let mut registry = RuleRegistry::new();
+        for at in 0..NAMES {
+            registry.register(link(at, false, greatest)?)?;
+            registry.register(link(at, true, greatest)?)?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry);
+        let last = format!("org/level-{}", NAMES - 1);
+        evaluations::take_folds();
+        let (rows, evaluated) =
+            evaluated(&source, vec![read(&last, "text:", "who", "level")?]).await?;
+        assert_eq!(rows.len(), 3);
+        let derived = evaluated + evaluations::take_folds();
+        assert!(
+            derived <= 8 * NAMES,
+            "greatest {greatest}: {derived} bodies evaluated for {} rules",
+            2 * NAMES
+        );
+    }
+    Ok(())
+}

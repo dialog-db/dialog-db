@@ -569,6 +569,8 @@ mod said_of_definitions;
 mod said_of_forms;
 #[path = "saved_again.rs"]
 mod saved_again;
+#[path = "second_rule.rs"]
+mod second_rule;
 #[path = "select_heads.rs"]
 mod select_heads;
 #[path = "select_orders.rs"]

@@ -8,7 +8,8 @@
 //! old order of which only the total is known, so it is stored, and said.
 //!
 //! A rule is held to count where what it concludes comes of several rows: an
-//! aggregator in its head or a premise, or what a formula makes of one. A rule
+//! aggregator in its head or a premise, or what a formula makes of one. So is one
+//! that builds a list, `[... ?items]` or `[?x ?y]`. A rule
 //! that only hands on a fact, `(rule (deduce (?x :a/name ?n)) (?x :b/name
 //! ?n))`, is no such rule: a stored value beside it is one more source. A name
 //! written with a `*` on either side holds several values, and none hides
@@ -228,7 +229,7 @@ struct Part {
 
 /// The attribute `fact` is of, where it holds one value a subject that a read
 /// naming no layer finds.
-fn attribute(fact: &Fact) -> Option<&str> {
+pub(crate) fn attribute(fact: &Fact) -> Option<&str> {
     let read = matches!(fact.layer, Syntax::Blank) || fact.layer.as_label() == Some("memory");
     match &fact.the {
         The::Attribute(the) if read && fact.selector == Selector::One => Some(the),
@@ -274,7 +275,7 @@ pub(crate) fn settled(mut form: Definition) -> Definition {
 
 /// Whether a fact of `left` and one of `right` may be of one subject: two
 /// that are written out are where they are the same.
-fn meet(left: &Syntax, right: &Syntax) -> bool {
+pub(crate) fn meet(left: &Syntax, right: &Syntax) -> bool {
     !matches!((left, right), (Syntax::Constant(left), Syntax::Constant(right)) if left != right)
 }
 
@@ -386,7 +387,10 @@ fn counted(rule: &Definition) -> Vec<&Fact> {
     }
     rule.assert
         .iter()
-        .filter(|fact| aggregates(&fact.is) || !variables(&fact.is).is_disjoint(&gathered))
+        .filter(|fact| {
+            let list = matches!(fact.is, Syntax::Tuple(_));
+            list || aggregates(&fact.is) || !variables(&fact.is).is_disjoint(&gathered)
+        })
         .filter(|fact| attribute(fact).is_some())
         .collect()
 }
@@ -468,7 +472,7 @@ fn said(fact: &Fact, name: &str, is: Syntax) -> Syntax {
 }
 
 /// The shortest name `analyzer` knows `the` by, or its own.
-fn name(analyzer: &Analyzer, the: &str) -> String {
+pub(crate) fn name(analyzer: &Analyzer, the: &str) -> String {
     let claims = analyzer.relations().kept_under(the);
     let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
     names.min().unwrap_or(the).to_string()
@@ -482,6 +486,16 @@ fn value(analyzer: &Analyzer, the: &str, is: &Syntax) -> Syntax {
         Some(claim) => crate::phase::claim::untyped(is, &claim.value),
         None => is.clone(),
     }
+}
+
+/// `fact`, which a rule concludes, by `name`, the one `analyzer` knows its
+/// relation by.
+pub(crate) fn shown_by(analyzer: &Analyzer, fact: &Fact, name: &str) -> Syntax {
+    let is = match attribute(fact) {
+        Some(the) => value(analyzer, the, &fact.is),
+        None => fact.is.clone(),
+    };
+    said(fact, name, is)
 }
 
 /// The facts `form` stores, once or each time it runs.
