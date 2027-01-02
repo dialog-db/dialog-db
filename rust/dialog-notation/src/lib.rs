@@ -379,6 +379,7 @@ impl Error {
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
             Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
+            Error::TestsItself(a) => Error::TestsItself(a),
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
@@ -1104,6 +1105,13 @@ pub enum Error {
         }
     )]
     Unshown(String, Option<String>),
+    /// A query that tests, under `unless`, for a fact that it concludes: it
+    /// would take away what it gives, so it answers nothing.
+    #[error(
+        "`{0}` concludes what its own `unless` tests for, and so takes away what it just gave: \
+         conclude it under another name, or test there for a relation the query does not conclude"
+    )]
+    TestsItself(String),
     /// A `select` of a fact with conditions after it, the fact as written,
     /// and the select that says what each answer is in its place.
     #[error(

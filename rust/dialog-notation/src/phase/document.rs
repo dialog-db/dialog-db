@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{Named, Syntax, WHILE};
+use crate::syntax::{ASK, Named, QUERY, Syntax, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::is_marked;
 use crate::written::{Path, Segment};
@@ -1159,7 +1159,7 @@ fn concludes(head: &Syntax) -> bool {
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
     let operand = tree.operand()?;
     let premises: Vec<Syntax> = match tree.applies() {
-        Some("select") => operand.items.clone(),
+        Some(ASK) => operand.items.clone(),
         Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(concludes) => {
             operand.items.get(1..).unwrap_or_default().to_vec()
         }
@@ -1232,6 +1232,17 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             refused.push((at, refusal));
         }
     }
+    // A rule asked once is read below, by itself, as what it reads is declared
+    // by then.
+    let queries: BTreeSet<usize> = (written.iter().enumerate())
+        .filter(|(at, tree)| {
+            tree.applies() == Some(QUERY) && !refused.iter().any(|(held, _)| held == at)
+        })
+        .map(|(at, _)| at)
+        .collect();
+    for at in &queries {
+        trees[*at] = Syntax::Blank;
+    }
     for tree in &mut trees {
         if let Some(named) = super::answer::of_any(tree) {
             *tree = named;
@@ -1253,7 +1264,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     let folding = trees.iter().any(|tree| {
         super::fold::reads_a_fold(tree, &display)
             || super::unranked::elects(tree)
-            || tree.applies() == Some("select")
+            || tree.applies() == Some(ASK)
     });
     let mut declared = match folding {
         true => relations.clone(),
@@ -1382,7 +1393,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             .and_then(|operand| operand.items.first())
             .is_some_and(concludes);
         let closed = match tree.applies() {
-            Some("select" | "deduce" | EFFECT) => true,
+            Some(ASK | "deduce" | EFFECT) => true,
             Some(WHILE) => of_a_fact,
             Some("induce") => !of_a_fact,
             _ => false,
@@ -1616,7 +1627,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     for (at, tree) in trees.iter().enumerate() {
         // A form whose handlers are refused, or whose equalities cannot
         // hold together, is read on for what is wrong with its premises.
-        if phased.claims.contains(&at) || (phased.refused.contains_key(&at) && !apart.contains(&at))
+        if phased.claims.contains(&at)
+            || queries.contains(&at)
+            || (phased.refused.contains_key(&at) && !apart.contains(&at))
         {
             continue;
         }
@@ -1731,7 +1744,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             }
         }
         // What a select reads is read above, whether it is refused or not.
-        if refused && tree.applies() == Some("select") {
+        if refused && tree.applies() == Some(ASK) {
             continue;
         }
         if let Some(lowered) = asked {
@@ -1767,6 +1780,19 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 );
             }
             Err(refusals) => phased.refuse_each(at, &written[at], tree, refusals),
+        }
+    }
+    for at in queries {
+        match super::query::lay(at, &written[at], relations, words) {
+            Ok(laid) => {
+                phased.primitive.insert(at, laid.asked);
+                phased.folds.insert(at, laid.rules);
+                phased.laid.insert(at);
+                phased.warned.insert(at, laid.warned);
+            }
+            Err(refused) => {
+                phased.refused.insert(at, refused);
+            }
         }
     }
     phased

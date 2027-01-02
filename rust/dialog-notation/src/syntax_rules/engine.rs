@@ -38,7 +38,7 @@ use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, QUASIQUOTE, QUOTE, listed};
 use crate::store::LeftOut;
-use crate::syntax::{Parameters, Syntax, numbered, tagged};
+use crate::syntax::{ASK, Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data, select};
 
 /// How many characters of what tells a rule from another are said beside
@@ -55,7 +55,7 @@ const ADVICE: &str = "uninstall one of the rules, rename the operator one of the
 const EITHER: usize = 64;
 
 /// The form that asks.
-const SELECT: &str = "select";
+const SELECT: &str = ASK;
 
 /// What a form is given as its one part to find where it comes to stand
 /// ([`Rules::premise`]).
@@ -2842,7 +2842,7 @@ impl Rules {
         named_apart(&mut made, || walk.tag(written, &place, count))?;
         // A select is compiled as it is written, a fact of several relations
         // whole, and no set stands in one for its facts.
-        if walk.forms[within].applies() == Some("select")
+        if walk.forms[within].applies() == Some(ASK)
             && let Some(fact) = phase::read::one_fact(&made)
         {
             made = fact;

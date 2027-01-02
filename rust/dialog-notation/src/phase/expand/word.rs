@@ -23,7 +23,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
-use crate::rule::RULE;
+use crate::rule::{ASKED, RULE};
 use crate::syntax::{Parameters, Syntax, WHILE, numbered};
 
 use super::super::member_key;
@@ -63,12 +63,20 @@ type Expand = fn(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused>;
 
 /// Dialog's own words and what expands each. `view/html` is a
 /// [`Macro`](super::Macro) and not among them.
-const WORDS: [(&str, Expand); 4] = [
+const WORDS: [(&str, Expand); 5] = [
     (WHILE, conclude::expand),
     ("deduce", deduce::expand),
     ("deduce*", deduce::expand),
     (RULE, rule),
+    (ASKED, query),
 ];
+
+/// `(query …)`, which is read where a text is taken: one that is there still is
+/// refused.
+fn query(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
+    let read = crate::rule::asked(form).map_err(|error| refused(form, error))?;
+    Ok(read.and_then(|read| Made::one(ASKED, read)))
+}
 
 /// `(rule …)`: one that deduces, which a rule about syntax gave, as the
 /// later phases read it, and one that writes as the `induce` it is.

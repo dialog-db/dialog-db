@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 
 use crate::Error;
 use crate::data;
-use crate::syntax::{Syntax, WHILE};
+use crate::syntax::{ASK, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::Relations;
@@ -437,7 +437,7 @@ fn before_writes(items: &[Syntax]) -> Parted<'_> {
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
     match tree.applies()? {
-        "select" => Some(Premises::Items(usize::from(
+        ASK => Some(Premises::Items(usize::from(
             super::answer::head(tree).is_some(),
         ))),
         // A rule that writes, whichever of its parts is written first.
@@ -729,7 +729,7 @@ pub(crate) fn lift(
         rules: Vec::new(),
         answers: Vec::new(),
     };
-    let of_a_head = tree.applies() == Some("select") && matches!(held, Premises::Items(1));
+    let of_a_head = tree.applies() == Some(ASK) && matches!(held, Premises::Items(1));
     let is_select = matches!(held, Premises::Items(0));
     for (index, premise) in written.iter().enumerate() {
         let refused = match (premise.applies(), premise.operand()) {
