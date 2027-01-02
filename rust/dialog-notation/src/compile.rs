@@ -3085,7 +3085,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 25] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3109,6 +3109,7 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 25] = [
     ("layer-memory", &["name"]),
     ("position", &["member", "after", "before"]),
     ("collection-member", &["of"]),
+    ("collection-length", &["of"]),
     ("collection-concatenate", &["first", "second"]),
     ("collection-whole", &["of", "with"]),
 ];

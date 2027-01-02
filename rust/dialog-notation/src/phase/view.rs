@@ -982,7 +982,7 @@ fn formula_result(
 pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
     match name {
         "math-floor" | "math-round" | "math-truncate" => Some("integer"),
-        "text-length" | "text-common-suffix-length" => Some("natural"),
+        "text-length" | "text-common-suffix-length" | "collection-length" => Some("natural"),
         "float-parse" => Some("float"),
         _ => None,
     }

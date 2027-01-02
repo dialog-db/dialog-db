@@ -126,6 +126,21 @@ The relation keeps every fact, and the read says which one it wants. [When Both 
 
 A number is compared the way the relation's type reads it (see [Facts](./facts.md#numbers)). A question for a quantity of `2` through a relation whose concept says `natural` also finds a stored `2.5`, because that is what a reader of the relation sees there.
 
+A value can be a set itself, and a pattern takes it apart by its members. `#{?a ?b}` is met by a set of two, whatever they are, and by no other:
+
+```clj
+(concept :grocery/pair :the demo.grocery/pair :as any)
+(assert (item:2 :grocery/pair #{"flour" "yeast"}))
+(select [?a ?b] (item:2 :grocery/pair #{?a ?b}))
+```
+
+```clj
+["flour" "yeast"]
+["yeast" "flour"]
+```
+
+A set has no order, so each of the two is `?a` once. With one written out, `#{"flour" ?b}`, there is one answer. `#{"flour" ... ?rest}` is met by a set of any size that has `"flour"` in it, and `?rest` is the set of the others.
+
 ## What may be missing
 
 A pattern asks for a fact, so an item without that fact is not in the answer. Bread and flour have no `:grocery/done`:

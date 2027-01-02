@@ -1054,7 +1054,8 @@ fn form(
                     return Err((
                         Error::Read(
                             "a blank member of a set: a set's members are values, and the \
-                             empty set is written `#{}`"
+                             empty set is written `#{}`. A condition names a member by a \
+                             variable, `#{?any}`"
                                 .into(),
                         ),
                         start,
