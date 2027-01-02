@@ -320,13 +320,19 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // A retract of one entry, its entity, key and value written,
     // retracts that entry, and its neighbours stay. One that leaves out
     // the key or the value is refused.
-    for undecided in [
-        "(retract (notebook:1 :notebook/entry* {_ block:b}))",
-        r#"(retract (notebook:1 :notebook/entry* {"N1" _}))"#,
+    for (undecided, says) in [
+        (
+            "(retract (notebook:1 :notebook/entry* {_ block:b}))",
+            "a write with no premise needs the key",
+        ),
+        (
+            r#"(retract (notebook:1 :notebook/entry* {"N1" _}))"#,
+            "write the value as it is stored",
+        ),
     ] {
         let refused = notebook.submit(undecided).await;
         assert!(
-            matches!(why(refused), Err(Ok(Error::Refused(said))) if said.starts_with("a write with no premise needs")),
+            matches!(why(refused), Err(Ok(Error::Refused(said))) if said.contains(says)),
             "{undecided}"
         );
     }

@@ -3412,6 +3412,10 @@ fn valueless(field: &Field, retract: bool) -> Error {
             "{hole} in the value says nothing, and what is taken away is named in full: write \
              each part as it is stored, or `_` in place of the whole value"
         ),
+        Some(hole) if retract && hole == "_" => "`_` stands for the value of one entry, and what \
+                                                 is taken away is named in full: write the value \
+                                                 as it is stored"
+            .to_string(),
         Some(hole) if retract => {
             format!("nothing says what {hole} is: write the value, or `_` for whatever is there")
         }

@@ -545,7 +545,7 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
             ] {
                 let refused = refused(&text)?.with_context(|| text.clone())?;
                 assert!(
-                    refused.to_string().contains(" in a template: "),
+                    refused.to_string().contains("stands in a view's markup"),
                     "{refused}"
                 );
             }
