@@ -387,6 +387,8 @@ mod negated_patterns;
 mod never_holds;
 #[path = "new_entry.rs"]
 mod new_entry;
+#[path = "newcomer.rs"]
+mod newcomer;
 #[path = "no_order.rs"]
 mod no_order;
 #[path = "node_chain.rs"]
@@ -671,6 +673,8 @@ mod typed_constants;
 mod typed_listings;
 #[path = "typed_numbers.rs"]
 mod typed_numbers;
+#[path = "undeclared_names.rs"]
+mod undeclared_names;
 #[path = "uninstall.rs"]
 mod uninstall;
 #[path = "unless_any_key.rs"]
