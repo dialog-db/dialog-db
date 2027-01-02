@@ -74,15 +74,15 @@ async fn it_gathers_each_field_for_itself() -> Result<()> {
     assert_eq!(
         each("{:name ?title :size (count ?p) :oldest (max ?age)}").await?,
         [
-            r#"(team:blue :team/about {:name "Blue" :size 1 :oldest 7})"#,
-            r#"(team:red :team/about {:name "Red" :size 2 :oldest 40})"#,
+            r#"(team:blue :team/about {:name "Blue" :oldest 7 :size 1})"#,
+            r#"(team:red :team/about {:name "Red" :oldest 40 :size 2})"#,
         ]
     );
     assert_eq!(
         each("{:youngest (min ?age) :oldest (max ?age) :names (distinct ?name)}").await?,
         [
-            r#"(team:blue :team/about {:youngest 7 :oldest 7 :names #{"Cy"}})"#,
-            r#"(team:red :team/about {:youngest 12 :oldest 40 :names #{"Ann" "Bob"}})"#,
+            r#"(team:blue :team/about {:names #{"Cy"} :oldest 7 :youngest 7})"#,
+            r#"(team:red :team/about {:names #{"Ann" "Bob"} :oldest 40 :youngest 12})"#,
         ]
     );
     assert_eq!(
@@ -90,6 +90,26 @@ async fn it_gathers_each_field_for_itself() -> Result<()> {
         [
             r#"(team:blue :team/about {:name "Blue" :oldest 7})"#,
             r#"(team:red :team/about {:name "Red" :oldest 40})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// So does an item of a list, and a field of a record inside another.
+#[dialog_common::test]
+async fn it_gathers_however_deep_it_stands() -> Result<()> {
+    assert_eq!(
+        each("[?title (min ?age) (max ?age) (count ?p)]").await?,
+        [
+            r#"(team:blue :team/about ["Blue" 7 7 1])"#,
+            r#"(team:red :team/about ["Red" 12 40 2])"#,
+        ]
+    );
+    assert_eq!(
+        each("{:name ?title :ages {:from (min ?age) :to (max ?age)}}").await?,
+        [
+            r#"(team:blue :team/about {:ages {:from 7 :to 7} :name "Blue"})"#,
+            r#"(team:red :team/about {:ages {:from 12 :to 40} :name "Red"})"#,
         ]
     );
     Ok(())

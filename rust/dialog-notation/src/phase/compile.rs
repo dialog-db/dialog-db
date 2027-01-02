@@ -375,16 +375,18 @@ fn ungathered(value: &Syntax) -> Syntax {
     {
         return ungathered(set);
     }
+    // The greatest and the least gather as a part of a value alone.
+    let part = |held: &Syntax| match spread::Gather::elected(held) {
+        Some(gather) => ungathered(&gather),
+        None => ungathered(held),
+    };
     match value {
         Syntax::Map(entries) => Syntax::Map(
             (entries.iter())
-                .map(|(key, held)| {
-                    let gather = spread::Gather::elected(held);
-                    (key.clone(), ungathered(gather.as_ref().unwrap_or(held)))
-                })
+                .map(|(key, held)| (key.clone(), part(held)))
                 .collect(),
         ),
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ungathered).collect()),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(part).collect()),
         other => other.clone(),
     }
 }
@@ -422,16 +424,19 @@ impl Heads {
     fn apart(&mut self, value: &Syntax) -> Syntax {
         match value {
             Syntax::Map(entries) => {
-                let held = entries.iter().map(|(key, held)| {
-                    let held = match spread::Gather::elected(held) {
-                        Some(gather) => self.gathered(gather),
-                        None => self.apart(held),
-                    };
-                    (key.clone(), held)
-                });
-                Syntax::Map(held.collect())
+                let held = entries.iter();
+                Syntax::Map(held.map(|(key, held)| (key.clone(), self.part(held))).collect())
             }
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(|item| self.part(item)).collect()),
             other => self.apart_whole(other),
+        }
+    }
+
+    /// [`Self::apart`] of a field of a record or an item of a list.
+    fn part(&mut self, held: &Syntax) -> Syntax {
+        match spread::Gather::elected(held) {
+            Some(gather) => self.gathered(gather),
+            None => self.apart(held),
         }
     }
 
@@ -459,9 +464,6 @@ impl Heads {
                             .collect(),
                     },
                 )
-            }
-            Syntax::Tuple(items) => {
-                Syntax::Tuple(items.iter().map(|item| self.apart(item)).collect())
             }
             other => {
                 other.variables(&mut self.group);
@@ -710,6 +712,18 @@ fn singular(definition: &Definition) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether a part of `value` is the greatest or the least of something: a field
+/// of a record or an item of a list, however deep. `(max ?age)` by itself is
+/// none, which the engine picks by.
+fn elects_within(value: &Syntax) -> bool {
+    let part = |held: &Syntax| spread::Gather::elected(held).is_some() || elects_within(held);
+    match value {
+        Syntax::Map(entries) => entries.iter().any(|(_, held)| part(held)),
+        Syntax::Tuple(items) => items.iter().any(part),
+        _ => false,
+    }
+}
+
 /// The one field of the record `value` that is the greatest or the least of
 /// something, and the record picked whole by it, `(max {:age ?age :name ?name}
 /// :by ?age)`. `None` where there is no such field, or where another gathers too
@@ -912,10 +926,7 @@ fn shaped(
     }
     // One with the greatest or the least of something in a field is gathered by
     // its rule too, and no page draws it.
-    if let Syntax::Map(entries) = &value
-        && (entries.iter()).any(|(_, held)| spread::Gather::elected(held).is_some())
-        && !lists(&value)
-    {
+    if elects_within(&value) && !lists(&value) {
         return Ok(None);
     }
     // A form after a backtick is built and taken apart by the engine: a
