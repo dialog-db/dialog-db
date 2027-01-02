@@ -251,10 +251,12 @@ These rules deduce, and what they deduce is worked out when a question is asked.
 
 A rule can ask for something to be absent with `unless`. An optional read, and a pick like `max`, ask the same kind of question, since "the greatest one" means "this one, and nothing greater". So does reading an attribute that holds one value at a fixed value, such as "done is true": it asks which value won, and so that no other did.
 
-What one `unless` tests is one fact, and it may say several things of its entity. The two spellings below ask different questions of the same words:
+An `unless` takes one fact, and that fact may say several things of its entity. The two spellings below ask different questions of the same words:
 
 - `(unless (?t :item/tag "breakfast" :item/done true))` is one fact. It leaves out an item that is tagged breakfast *and* done, and keeps one that is only one of them.
 - `(unless (?t :item/tag "breakfast")) (unless (?t :item/done true))` are two. An item that is *either* is left out.
+
+Two facts in one `unless` are refused, and the error shows both spellings to choose from.
 
 Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on what the rule itself deduces. No single author has to write that loop. Alice and Bob can each write rules that are fine alone and close a loop when their replicas merge.
 

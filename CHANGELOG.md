@@ -286,6 +286,37 @@ What this changes for you:
 Why: a page composed of views should not cost more than the same page made of
 nested displays, or nobody can compose one.
 
+### Breaking: an `unless` takes one fact
+
+[#2870](https://github.com/dialog-db/dialog-db/pull/2870).
+
+`(unless A B)` read as "not both" and meant "neither". It is refused, and the
+error shows both ways to say it:
+
+```clj
+(unless (?item :item/sold true))
+(unless (?item :item/hidden true))
+```
+
+leaves out an item that is sold and one that is hidden. To leave out only an
+item that is both, say the two in one fact:
+
+```clj
+(unless (?item :item/sold true :item/hidden true))
+```
+
+What this changes for you:
+
+- An `unless` of several facts is refused in a rule, in a `select`, in what a
+  macro writes and in a pattern over stored rules. Write an `unless` for each,
+  which is what it meant.
+- A macro that stands for "any of these" is written with an expansion for each,
+  and used in an `unless`: `(unless (app/any ?x))`.
+- A stored rule is shown with an `unless` for each.
+
+Why: two readers of `(unless A B)` took it for two different rules, and neither
+was told.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
@@ -27992,6 +28023,11 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
+- **An `unless` of several facts** (#2870) changes no stored rule: one was always
+  stored with an `unless` for each, so a rule that is stored, came from a peer
+  or was moved from 0.5 answers as it did. The exception is a macro stored by a
+  build of 0.6 before its release that writes one: its use is refused, with the
+  line to write in the macro, and nothing else is.
 - **A select with conditions** (#2746) has another spelling. No select is stored and no
   rule changes its form or its name, so nothing is rewritten. A stored macro that
   writes the old spelling is refused at each use until it is defined again.
