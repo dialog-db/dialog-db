@@ -166,8 +166,8 @@ pub struct Shaped {
     /// written, a read of another shape a read, and the rule itself, without
     /// what is said about it.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Definition)>>,
-    /// The rule of the shape this one supersedes, taken back where this one
-    /// is stored: one program keeps one shape of a relation.
+    /// The rule of the view this one supersedes, taken back where this one
+    /// is stored: a page draws one view of a relation.
     pub replaced: Option<Box<DeductiveRule>>,
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
@@ -181,6 +181,12 @@ impl Shaped {
     /// The rule its author wrote, of the rules it is stored as.
     pub fn rule(&self) -> Option<&DeductiveRule> {
         self.stored.last().map(|stored| &stored.rule)
+    }
+
+    /// Whether it is a view's, [`is_view`]: of several rules of one relation
+    /// the page draws the latest. Of a list or a record all of them answer.
+    pub(crate) fn is_view(&self) -> bool {
+        is_view(&self.value)
     }
 
     /// The premises it was written with, a read of another shape a read.
@@ -2885,8 +2891,9 @@ pub(crate) fn calls(
         .collect()
 }
 
-/// The first relation of `shapes` that `tree` writes: that it asserts,
-/// retracts or concludes. What it reads it reads of the rules a shape is
+/// The first view of `shapes` that `tree` writes: that it asserts,
+/// retracts or concludes. A list or a record a rule builds is written as any
+/// relation is, and is read beside what its rule concludes. What it reads it reads of the rules a shape is
 /// stored as.
 pub(crate) fn written_by<'a>(
     tree: &Syntax,
@@ -2896,16 +2903,21 @@ pub(crate) fn written_by<'a>(
     if shapes.is_empty() {
         return None;
     }
+    let view = |relation: &str| {
+        let (relation, _) = shapes
+            .get_key_value(relation)
+            .filter(|(_, shaped)| shaped.is_view())?;
+        Some(relation.as_str())
+    };
     if let Ok(definition) = Definition::read(tree) {
         return definition
             .assert
             .iter()
             .chain(&definition.retract)
             .find_map(|fact| match &fact.the {
-                The::Attribute(relation) => shapes.get_key_value(relation),
+                The::Attribute(relation) => view(relation),
                 _ => None,
-            })
-            .map(|(relation, _)| relation.as_str());
+            });
     }
     match tree.applies() {
         // The head of a rule as the engine's compiler reads one; a select's
@@ -2914,10 +2926,10 @@ pub(crate) fn written_by<'a>(
             let head = tree.operand()?.items.first()?;
             match head.applies() {
                 Some("report") => None,
-                _ => reads(head, shapes),
+                _ => relation_in(head, &view),
             }
         }
-        _ => reads(tree, shapes),
+        _ => relation_in(tree, &view),
     }
 }
 

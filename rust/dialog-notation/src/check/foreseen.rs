@@ -9,6 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_corpus::Entity;
+
+use crate::analyze::deduced;
 use crate::view::shape::{Shaped, reaches};
 use crate::{Analyzer, Error, Step, Syntax};
 
@@ -20,12 +23,16 @@ struct Compiled {
 
 /// What is found of the forms of one document before they are taken in order.
 pub(super) struct Foreseen {
-    /// The shapes kept before, which a rule of the document supersedes where
-    /// it differs.
+    /// The shapes kept before. A view of the document supersedes the one of its
+    /// relation where it differs.
     prior: BTreeMap<String, Shaped>,
     /// Each shape kept in place of another or of none, by its relation, with
     /// the form that defines it, in the order they were kept.
     changed: Vec<(usize, String)>,
+    /// The relations that several rules conclude, those kept before among
+    /// them, and a list or a record one of them builds: no shape stands for
+    /// what all of them conclude.
+    shared: BTreeSet<String>,
     /// By the form's place among the trees.
     compiled: BTreeMap<usize, Compiled>,
 }
@@ -43,13 +50,14 @@ impl Foreseen {
         let mut foreseen = Self {
             prior: analyzer.shapes().clone(),
             changed: Vec::new(),
+            shared: BTreeSet::new(),
             compiled: BTreeMap::new(),
         };
         // A shape that calls another is laid out once that one is kept, so
         // the forms are passed over until no pass keeps another.
         let mut defined: BTreeSet<String> = BTreeSet::new();
         loop {
-            let before = defined.len();
+            let before = (defined.len(), foreseen.shared.len());
             for (at, tree) in trees.clone().enumerate() {
                 let steps = foreseen.steps(at, tree, analyzer);
                 for step in steps.iter().flatten() {
@@ -62,10 +70,64 @@ impl Foreseen {
                 let after = foreseen.changed.len();
                 foreseen.compiled.insert(at, Compiled { steps, after });
             }
-            if defined.len() == before {
+            foreseen.share(trees.clone(), analyzer);
+            // One laid out with a shape put in that stands no more is laid out
+            // and kept again.
+            let shapes = analyzer.shapes();
+            defined.retain(|name| shapes.contains_key(name) || foreseen.shared.contains(name));
+            if (defined.len(), foreseen.shared.len()) == before {
                 return foreseen;
             }
         }
+    }
+
+    /// Keep no shape of a list or a record that another rule concludes too, of
+    /// the document `trees` or of those `analyzer` keeps.
+    fn share<'t>(&mut self, trees: impl Iterator<Item = &'t Syntax>, analyzer: &mut Analyzer) {
+        let built = analyzer
+            .shapes()
+            .values()
+            .filter(|shaped| !shaped.is_view());
+        let built: BTreeSet<String> = built.map(|shaped| shaped.name.clone()).collect();
+        if built.is_empty() {
+            return;
+        }
+        let mut concluded: BTreeMap<String, BTreeSet<Vec<Entity>>> = BTreeMap::new();
+        for (at, tree) in trees.enumerate() {
+            let steps = self.compiled.get(&at).map(|compiled| &compiled.steps);
+            let rules = steps.into_iter().flatten().flatten();
+            let rules: Vec<Entity> = rules
+                .filter_map(|step| match step {
+                    Step::Deduce(rule) => Some(rule.this()),
+                    Step::Shaped(shaped) => Some(shaped.rule()?.this()),
+                    _ => None,
+                })
+                .collect();
+            if rules.is_empty() {
+                continue;
+            }
+            for relation in deduced(tree) {
+                if built.contains(&relation) {
+                    concluded.entry(relation).or_default().insert(rules.clone());
+                }
+            }
+        }
+        for (relation, rules) in concluded {
+            let mut all = analyzer.rules_of(&relation);
+            all.extend(rules.iter().map(Vec::as_slice));
+            if all.len() > 1 {
+                let gone = analyzer.unshape(&relation);
+                self.changed
+                    .extend(gone.into_iter().map(|name| (usize::MAX, name)));
+                self.shared.insert(relation);
+            }
+        }
+    }
+
+    /// Whether `shaped` is one of several rules of its relation, all of which
+    /// answer.
+    pub fn is_shared(&self, shaped: &Shaped) -> bool {
+        !shaped.is_view() && self.shared.contains(&shaped.name)
     }
 
     /// The shape of `relation` kept before the document.
@@ -97,6 +159,9 @@ impl Foreseen {
 
     /// Keep `shaped`, which the form at `at` defines, under `analyzer`.
     pub fn keep(&mut self, at: usize, shaped: &Shaped, analyzer: &mut Analyzer) {
+        if self.is_shared(shaped) {
+            return;
+        }
         let kept = analyzer.shapes().get(&shaped.name);
         if !kept.is_some_and(|kept| kept.reads_as(shaped)) {
             self.changed.push((at, shaped.name.clone()));

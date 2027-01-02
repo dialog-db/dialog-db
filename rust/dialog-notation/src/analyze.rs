@@ -646,6 +646,8 @@ pub(crate) struct Landing {
     pub(crate) declared: crate::phase::claim::Declared,
     /// The shapes it keeps.
     shapes: Vec<crate::view::shape::Shaped>,
+    /// The relations it leaves with no shape: each has a second rule.
+    unshaped: Vec<String>,
     /// The commands a view of it handles.
     handled: Vec<String>,
     /// The definitions of concepts it gives that no rule kept on the
@@ -664,6 +666,7 @@ impl Landing {
             retracted,
             declared,
             shapes,
+            unshaped,
             handled,
             definitions,
             rules,
@@ -671,6 +674,7 @@ impl Landing {
         retracted.is_empty()
             && declared.is_generated()
             && shapes.is_empty()
+            && unshaped.is_empty()
             && handled.is_empty()
             && definitions.is_empty()
             && rules.is_empty()
@@ -1086,6 +1090,10 @@ impl Analyzer {
                 .filter(|(name, shaped)| before.shapes.get(*name) != Some(shaped))
                 .map(|(_, shaped)| shaped.clone())
                 .collect(),
+            unshaped: (before.shapes.keys())
+                .filter(|name| !self.shapes.contains_key(*name))
+                .cloned()
+                .collect(),
             handled: self
                 .state
                 .handled
@@ -1132,8 +1140,9 @@ impl Analyzer {
     /// definitions stand, as both rules do on the branch, and it is read as
     /// one defined twice in one document is. Where each claims one name for
     /// another attribute, a use both claims fit is refused as ambiguous. Of
-    /// a word of the notation, or a relation's shape, the one landed last
-    /// stands, as a document checked after another replaces them.
+    /// a word of the notation, or a view, the one landed last stands, as a
+    /// document checked after another replaces them. Two rules that build a
+    /// list or a record for one relation both answer, as on the branch.
     ///
     /// ```no_run
     /// # use dialog_notation::{Analyzer, check, stage};
@@ -1167,6 +1176,9 @@ impl Analyzer {
         }
         self.settle_derived();
         self.state.relations.admit(&landing.declared);
+        for relation in &landing.unshaped {
+            self.forget_shape(relation);
+        }
         for shaped in &landing.shapes {
             self.keep_shape(shaped);
         }
@@ -1176,6 +1188,12 @@ impl Analyzer {
         }
         for ruled in &landing.rules {
             self.rule(ruled);
+        }
+        // Where documents checked apart each have a rule of one relation.
+        for shaped in landing.shapes.iter().filter(|shaped| !shaped.is_view()) {
+            if self.rules_of(&shaped.name).len() > 1 {
+                self.unshape(&shaped.name);
+            }
         }
         // The shape a concept had as the document was checked says nothing
         // of a definition that came or went since.
@@ -1673,6 +1691,38 @@ impl Analyzer {
         self.shapes.remove(relation);
     }
 
+    /// Keep no shape of `relation`, which several rules conclude, nor of what
+    /// was laid out with one of them put in: it is read as what all of them
+    /// conclude. Answers the relations of those.
+    pub(crate) fn unshape(&mut self, relation: &str) -> Vec<String> {
+        let mut gone = vec![relation.to_string()];
+        let mut at = 0;
+        while let Some(relation) = gone.get(at).cloned() {
+            self.shapes.remove(&relation);
+            let reading = self.shapes.iter();
+            let reading = reading
+                .filter(|(name, shaped)| shaped.reads.contains(&relation) && !gone.contains(name));
+            let reading: Vec<String> = reading.map(|(name, _)| name.clone()).collect();
+            gone.extend(reading);
+            at += 1;
+        }
+        gone
+    }
+
+    /// The rules kept that conclude `relation`, each by the entities it is
+    /// installed as.
+    pub(crate) fn rules_of(&self, relation: &str) -> BTreeSet<&[Entity]> {
+        let concludes = |tree: &Syntax| deduced(tree).iter().any(|the| the == relation);
+        let kept = self.stored.iter().filter(|(_, tree)| concludes(tree));
+        kept.map(|(rules, _)| rules.as_slice()).collect()
+    }
+
+    /// Each rule kept, by the entities it is installed as, with its analyzed
+    /// tree.
+    pub(crate) fn kept_rules(&self) -> impl Iterator<Item = (&[Entity], &Syntax)> {
+        (self.stored.iter()).map(|(rules, tree)| (rules.as_slice(), tree))
+    }
+
     /// Have the relations know the rules held by the name each defines, a
     /// concept's or an effect's.
     fn name_rules(&mut self) {
@@ -1971,7 +2021,7 @@ fn needed(value: &crate::syntax::Syntax) -> Vec<String> {
 
 /// The attributes `tree`, a rule kept on a branch, derives into where it
 /// is a deduction: what a concept's rule derives.
-fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
+pub(crate) fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
     use crate::phase::core::Kind;
     use crate::phase::primitive::{Definition, The};
     let Ok(definition) = Definition::read(tree) else {
