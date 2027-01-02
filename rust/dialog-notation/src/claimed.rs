@@ -320,6 +320,7 @@ pub(crate) fn cases_held(
 
 /// The cases `held` lists, each the entity its keyword is: ranked where they
 /// are a list, and of no rank where they are a set.
+#[cfg(feature = "repository")]
 pub(crate) fn cases_of(held: &Composite) -> Option<Cases> {
     let names = held.items().map(|case| match case {
         Value::Entity(case) => case.as_str().strip_suffix(':').map(str::to_string),
