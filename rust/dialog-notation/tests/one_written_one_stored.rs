@@ -24,10 +24,6 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
 use futures_util::TryStreamExt as _;
 
-#[path = "support/elects.rs"]
-mod elects;
-use elects::elects;
-
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
