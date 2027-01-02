@@ -1148,10 +1148,15 @@ impl Pattern {
                     let Value::Composite(others) = Self::leaf_within(term, row, room)? else {
                         return Err(Unmade::NoValue);
                     };
-                    if others.kind() != list.kind() {
+                    // A tuple takes the members of a set in the order the
+                    // set keeps them.
+                    if others.is_set() && list.is_tuple() {
+                        items.extend(others.items().map(CompositePart::Value));
+                    } else if others.kind() != list.kind() {
                         return Err(Unmade::NoValue);
+                    } else {
+                        run = Some(drafted(take(&mut items))?.followed_by(&others)?);
                     }
-                    run = Some(drafted(take(&mut items))?.followed_by(&others)?);
                 }
                 for pattern in list.after() {
                     items.push(pattern.draft(row, room)?);

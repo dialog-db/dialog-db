@@ -1,0 +1,94 @@
+//! A set after `...`: a tuple takes its members, and so does another set, where
+//! the set was read, `?tags`, and where it is gathered, `(distinct ?t)`.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const STORED: &str = r#"
+    (concept :s/tag :the demo.s/tag :as text)
+    (concept :s/set :the demo.s/set :as any)
+    (concept :s/name :the demo.s/name :as text)
+    (concept :o/a :the demo.o/a :as any)
+    (assert (s:1 :s/name "one" :s/set #{2 1 "b"})) (assert (s:2 :s/name "two" :s/set #{}))
+    (assert (s:1 :s/tag* "b")) (assert (s:1 :s/tag* "a"))"#;
+
+async fn open() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submitted(STORED).await?;
+    Ok(notebook)
+}
+
+async fn answers(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    let (mut rows, _) = notebook.submitted(text).await.context(text.to_string())?;
+    rows.sort();
+    Ok(rows)
+}
+
+/// A set that was read, and one that is gathered, in a tuple and in a set: what
+/// a rule concludes and what a select shows is the same, in the same order.
+#[dialog_common::test]
+async fn it_takes_the_members_of_a_set_wherever_dots_stand() -> Result<()> {
+    for (value, premise, one, two) in [
+        ("[9 ... ?set]", "(?s :s/set ?set)", r#"[9 "b" 1 2]"#, "[9]"),
+        (
+            "[9 ... ?set 8]",
+            "(?s :s/set ?set)",
+            r#"[9 "b" 1 2 8]"#,
+            "[9 8]",
+        ),
+        (
+            "[9 ... (distinct ?t)]",
+            "(?s :s/tag* ?t)",
+            r#"[9 "a" "b"]"#,
+            "[9]",
+        ),
+        ("#{1 ... ?set}", "(?s :s/set ?set)", r#"#{"b" 1 2}"#, "#{1}"),
+        (
+            r#"#{"a" 9 ... (distinct ?t)}"#,
+            "(?s :s/tag* ?t)",
+            r#"#{"a" "b" 9}"#,
+            r#"#{"a" 9}"#,
+        ),
+        (
+            "{:in #{9 ... (distinct ?t)}}",
+            "(?s :s/tag* ?t)",
+            r#"{:in #{"a" "b" 9}}"#,
+            "{:in #{9}}",
+        ),
+    ] {
+        let mut notebook = open().await?;
+        let rule = format!("(rule (deduce (?s :o/a {value})) (?s :s/name _) {premise})");
+        answers(&mut notebook, &rule).await?;
+        assert_eq!(
+            answers(&mut notebook, "(select (?s :o/a ?v))").await?,
+            [format!("(s:1 :o/a {one})"), format!("(s:2 :o/a {two})")],
+            "{rule}"
+        );
+        // What is stored is shown as a rule that is the same one.
+        let stored = "(select (?rule :syntax `(rule ... _)))";
+        let shown = answers(&mut notebook, stored).await?;
+        let [rule] = shown.as_slice() else {
+            anyhow::bail!("{shown:?}");
+        };
+        let form = (rule.split_once('\'')).context("no form")?.1;
+        answers(&mut notebook, &form[..form.len() - 1]).await?;
+        assert_eq!(answers(&mut notebook, stored).await?, shown, "{form}");
+
+        let select = format!(
+            "(select {{:v {value}}} (s:1 :s/name _) {})",
+            premise.replace("?s ", "s:1 ")
+        );
+        assert_eq!(
+            answers(&mut notebook, &select).await?,
+            [format!("{{:v {one}}}")],
+            "{select}"
+        );
+    }
+    Ok(())
+}
