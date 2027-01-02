@@ -234,6 +234,41 @@ What this changes for you:
 
 Why: adding a condition that is true should never take a row away.
 
+### A form can be laid out on lines
+
+[#2912](https://github.com/dialog-db/dialog-db/pull/2912) and
+[#2914](https://github.com/dialog-db/dialog-db/pull/2914)
+
+`Syntax::laid_out` gives the text of a form as a person would write it, over lines
+of 80 columns, and `Syntax::laid_out_within(width)` over lines of another width. A
+form that fits stays on one line. In one that doesn't, each part of a fact and each
+entry of a record has a line of its own:
+
+```clj
+(db:session
+ :db/session
+ {:branch did:key:z6Mk72kaUnFfR7dh1JnEQeeZVLwk6RCUZwm6sKRmhtokdrW9
+  :operator did:key:z6MkfYn1SqVpapsNaBmkgCoqhxxvKw5GaP3xkc2goWz1XNi7})
+```
+
+A rule always has each condition and each conclusion on a line of its own, and
+`(rule` stands alone above them:
+
+```clj
+(rule
+  (deduce (?person :person/label ?name))
+  (?person :person/name ?name))
+```
+
+What this changes for you:
+
+- Use it where a person reads or edits an answer or a stored rule. The text reads
+  back as the same form.
+- `Syntax::printed` and `Display` still give one line, and errors show forms in one.
+
+Why: a condition on the line of `(rule` looks like something other than a condition,
+and a record of long values on one line can't be read.
+
 ### A view that reads a record a rule concludes says nothing of that rule
 
 ([#2919](https://github.com/dialog-db/dialog-db/pull/2919))
