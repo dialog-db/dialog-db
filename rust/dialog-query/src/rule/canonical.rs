@@ -1059,10 +1059,10 @@ fn valued(premise: &Premise) -> Option<Premise> {
     if this.is_none() && is.is_none() {
         return None;
     }
-    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
-        this: this.unwrap_or_else(|| equality.this.clone()),
-        is: is.unwrap_or_else(|| equality.is.clone()),
-    }));
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality::between(
+        this.unwrap_or_else(|| equality.this.clone()),
+        is.unwrap_or_else(|| equality.is.clone()),
+    )));
     Some(match premise {
         Premise::Assert(_) => Premise::Assert(proposition),
         Premise::Unless(_) => Premise::Unless(Negation(proposition)),
@@ -1087,10 +1087,10 @@ fn exchanged(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeEr
     if first != Ordering::Greater {
         return Ok(None);
     }
-    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
-        this: is.clone().into(),
-        is: this.clone().into(),
-    }));
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality::new(
+        is.clone(),
+        this.clone(),
+    )));
     Ok(Some(match premise {
         Premise::Assert(_) => Premise::Assert(proposition),
         Premise::Unless(_) => Premise::Unless(Negation(proposition)),

@@ -257,10 +257,10 @@ fn keyed_query(
             return Err(ShapeError::Unbound(name.clone()).into());
         };
         premises.push(Premise::Assert(Proposition::Constraint(
-            Constraint::Equality(Equality {
-                this: Pattern::Term(Term::var(column(name))),
-                is: Pattern::Term(Term::var(bound.clone())),
-            }),
+            Constraint::Equality(Equality::new(
+                Term::var(column(name)),
+                Term::var(bound.clone()),
+            )),
         )));
         selected.push(column(name));
     }
@@ -275,10 +275,10 @@ fn keyed_query(
             .any(|name| name == plan.entity)
     {
         premises.push(Premise::Assert(Proposition::Constraint(
-            Constraint::Equality(Equality {
-                this: Pattern::Term(Term::var(column(plan.entity))),
-                is: Pattern::Term(Term::Constant(value.clone())),
-            }),
+            Constraint::Equality(Equality::new(
+                Term::var(column(plan.entity)),
+                Term::Constant(value.clone()),
+            )),
         )));
         selected.push(column(plan.entity));
         if matches!(value, Value::Entity(_)) {

@@ -293,12 +293,6 @@ pub enum ShapeError {
          {0} has items and no keys: write it under a key, `{{:items {0}}}`"
     )]
     ListInRecord(String),
-    /// A set of rows beside other members of a set, `#{9 ... (distinct ?t)}`.
-    #[error(
-        "{0} beside other members: a set is either gathered or written out. Conclude {1} in a \
-         rule of its own, and add to what that holds, `#{{… ... ?held}}`"
-    )]
-    SetAmong(String, String),
     /// A fold where nothing works it out: as a row, `[... (distinct
     /// (count ?t))]`, or where a member holds a fold it does not gather
     /// ([`spread::Gather`]).
@@ -651,7 +645,6 @@ impl ShapeError {
                 row: say(&row),
             },
             ShapeError::ListInRecord(list) => ShapeError::ListInRecord(say(&list)),
-            ShapeError::SetAmong(said, set) => ShapeError::SetAmong(say(&said), say(&set)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Listed(why) => ShapeError::Listed(say(&why)),
             ShapeError::Folded {

@@ -5033,10 +5033,10 @@ mod tests {
 
         let var = Term::<Any>::var;
         let equal = |this: &str, is: Pattern| {
-            Premise::from(Constraint::Equality(Equality {
-                this: Pattern::Term(Term::var(this)),
+            Premise::from(Constraint::Equality(Equality::between(
+                Pattern::Term(Term::var(this)),
                 is,
-            }))
+            )))
         };
         let text = |text: &str| Value::String(text.to_string());
         let premises = || {
@@ -5091,10 +5091,10 @@ mod tests {
         let plan = Planner::from(vec![
             required(Term::from(the!("person/name")), "n", "c1"),
             required(Term::from(the!("person/role")), "r", "c2"),
-            Premise::from(Constraint::Equality(Equality {
-                this: Pattern::Term(var("kind")),
-                is: Pattern::Term(Term::Constant(text("person"))),
-            })),
+            Premise::from(Constraint::Equality(Equality::between(
+                Pattern::Term(var("kind")),
+                Pattern::Term(Term::Constant(text("person"))),
+            ))),
         ])
         .plan(&scope)?;
         assert_eq!(plan.screens(), 1, "asked before anything is read");
@@ -5130,10 +5130,10 @@ mod tests {
             Planner::from(vec![
                 required(Term::from(the!("person/name")), "n", "c1"),
                 required(Term::from(the!("person/role")), "r", "c2"),
-                Premise::from(Constraint::Equality(Equality {
-                    this: Pattern::Term(Term::var(made)),
-                    is: Pattern::Term(Term::Constant(Value::String("lead".into()))),
-                })),
+                Premise::from(Constraint::Equality(Equality::between(
+                    Pattern::Term(Term::var(made)),
+                    Pattern::Term(Term::Constant(Value::String("lead".into()))),
+                ))),
             ])
             .plan(&Environment::new())
         };
