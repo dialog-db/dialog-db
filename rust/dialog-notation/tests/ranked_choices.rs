@@ -145,6 +145,11 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
             "(select [... {?s ?n}] (?t :t/name ?n) (?t :t/level ?s))",
             "[\"c\" \"b\" \"a\"]",
         ),
+        // One for each thing, as in the order of a number, two of one case too.
+        (
+            "(select [... {?g ?g}] (?t :t/goal ?g))",
+            "[:low :high :high]",
+        ),
         // One that may have no value is none of the cases refused.
         (
             "(select [?n] (?t :t/name ?n) (?t :t/few (option ?s)) (unless (?s > :mid)))",
@@ -294,6 +299,32 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
         assert!(
             matches!(&refused, Error::Refused(said) if said.contains("may have no value")),
             "{refused:?}"
+        );
+    }
+    // The place of a case gives no variable a value: one that nothing else
+    // binds is refused, as a number is.
+    for (unbound, why) in [
+        (
+            "(select [?n] (?t :t/name ?n) (unless (?t :t/level ?s) (?s > :low)))",
+            "?s is in `unless` and no premise binds it",
+        ),
+        (
+            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (unless (?t :t/goal ?g) (?s < ?g)))",
+            "?g is in `unless` and no premise binds it",
+        ),
+        (
+            "(rule (deduce (?t :t/goal (max ?slip))) (?t :t/level ?s))",
+            "?slip is bound by nothing",
+        ),
+        (
+            "(rule (deduce (?t :t/goal (min ?slip))) (?t :t/level ?s))",
+            "?slip is bound by nothing",
+        ),
+    ] {
+        let refused = refusal(&mut notebook, unbound).await;
+        assert!(
+            matches!(&refused, Error::Refused(said) if said.contains(why)),
+            "{unbound}: {refused:?}"
         );
     }
     let two = "(select [?t] (?t :t/level ?s) (?t :t/few (option ?g)) (unless (?s > ?g)))";

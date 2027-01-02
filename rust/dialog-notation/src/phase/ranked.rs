@@ -18,13 +18,13 @@
 //! gets later ranks in it once it is applied again. It is shown as it was
 //! written ([`written`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
 use super::claim::{Cases, Relations, Type};
 use super::closure::equated;
 use super::fold::{self, HEAD_FOLDS, Premises, names_a_gather};
-use super::optional::missing;
+use super::optional::{self, missing};
 use super::view::{Bound, types_written};
 use super::{
     Refusal, apply, apply_parts, concluded, fact_parts, formula_parts, is_data, is_fact, keyword,
@@ -124,6 +124,7 @@ pub(crate) fn ranked(
         ranks: Vec::new(),
         more: Vec::new(),
         listed: false,
+        given: None,
     };
     let reported = ranking.reported(tree, held)?;
     let tree = reported.as_ref().unwrap_or(tree);
@@ -198,6 +199,8 @@ struct Ranking<'a> {
     more: Vec<Syntax>,
     /// Whether a comparison was read as the list of the cases it holds for.
     listed: bool,
+    /// The variables the premises give a value ([`given`]).
+    given: Option<BTreeSet<String>>,
 }
 
 impl<'a> Ranking<'a> {
@@ -254,17 +257,30 @@ impl<'a> Ranking<'a> {
         }
         let types = types_written(&operand.items, self.relations);
         self.types = Some(types);
+        self.given = Some(given(&operand.items));
         Ok(Some(Syntax::Application(operator.clone(), operand)))
     }
 
-    /// The choice of several cases that `name` is one of, where it stands in the
-    /// `unless` of `absent` or in `fact`.
+    /// Whether a premise gives `name` a value. The condition that says the
+    /// place of a case would give one that none gives each case in turn, so
+    /// such a name is not ranked, and is refused as it is where it is a number.
+    fn is_given(&mut self, name: &str) -> bool {
+        let premises = self.premises;
+        let given = self.given.get_or_insert_with(|| given(premises));
+        given.contains(name)
+    }
+
+    /// The choice of several cases that `name`, which a premise gives a value,
+    /// is one of, where it stands in the `unless` of `absent` or in `fact`.
     fn choice(
         &mut self,
         name: &str,
         absent: Option<&Parameters>,
         fact: Option<&Syntax>,
     ) -> Option<Cases> {
+        if !self.is_given(name) {
+            return None;
+        }
         let (premises, relations) = (self.premises, self.relations);
         let all = self
             .types
@@ -492,6 +508,13 @@ impl<'a> Ranking<'a> {
         let Some((one, word, other)) = compared(tree) else {
             return Ok(tree.clone());
         };
+        let mut given = |side: &Syntax| match side {
+            Syntax::Variable(name) => self.is_given(name),
+            _ => true,
+        };
+        if !given(one) || !given(other) {
+            return Ok(tree.clone());
+        }
         let mut choice = |side: &Syntax| match side {
             Syntax::Variable(name) => self.choice(name, absent, None),
             _ => None,
@@ -566,6 +589,31 @@ impl<'a> Ranking<'a> {
         let (one, other) = (place(one)?, place(other)?);
         Ok(apply_parts(one, word, other))
     }
+}
+
+/// The variables `premises` give a value: those a fact, a formula or an equality
+/// does ([`optional::given`]), what is gathered, and those of a form that is none
+/// of these.
+fn given(premises: &[Syntax]) -> BTreeSet<String> {
+    let gathered = |premise: &Syntax| {
+        names_a_gather(premise).map(|gather| {
+            let name = Syntax::Variable(gather.name.to_string());
+            apply_parts(name, "=", number(0))
+        })
+    };
+    let premises: Vec<Syntax> = (premises.iter())
+        .map(|premise| gathered(premise).unwrap_or_else(|| premise.clone()))
+        .collect();
+    let mut given = optional::given(&premises.iter().collect::<Vec<_>>());
+    for premise in &premises {
+        let known = premise.applies() == Some("unless")
+            || formula_parts(premise).is_some()
+            || fact_parts(premise).is_some();
+        if !known {
+            given.extend(fold::names(premise));
+        }
+    }
+    given
 }
 
 /// The cases of `cases` a comparison of a variable with one of them holds for,

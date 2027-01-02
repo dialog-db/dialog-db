@@ -1523,6 +1523,7 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
              (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
              (concept :account/latest :the xyz.account/latest :as {:status any})
              (rule (deduce (?a :account/latest {:status (max ?s)})) (?a :account/status* ?s))
+             (concept :account/statuses :the xyz.account/statuses :as {:status any})
              (rule (deduce (?a :account/statuses* {:status ?s})) (?a :account/status* ?s))",
         )
         .await?;

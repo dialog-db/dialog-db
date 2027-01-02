@@ -485,6 +485,9 @@ async fn it_reads_a_list_of_a_derived_field_in_few_trips() -> Result<()> {
 
 /// One relation read as a choice, whose cases have the order written, and as
 /// any entity, which has the alphabet's.
+/// The cases of `:s/state` and their places, written out.
+const PLACES: &str = "{:of [[0 :open] [1 :doing] [2 :done]]}";
+
 const RANKED_CLAIMS: &str = "
 (concept :s/state :the eg.s/state :as #[:open :doing :done])
 (concept :s/word :the eg.s/state :as entity)
@@ -554,6 +557,19 @@ async fn it_ranks_a_choice_in_as_many_trips_as_any_entity() -> Result<()> {
         (
             format!("(select [?x] ({team} :s/goal ?g) (?x :s/state ?s) (?s < ?g))"),
             format!("(select [?x] ({team} :s/aim ?g) (?x :s/word ?s) (?s < ?g))"),
+        ),
+        // A table asked for one of its rows says which facts are asked for.
+        (
+            format!(
+                "(select [?x ?n] ({PLACES} collection-member [2 ?s]) (?x :s/state ?s) (?x :s/title ?n))"
+            ),
+            "(select [?x ?n] (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+        ),
+        (
+            format!(
+                "(select [?x ?n] ({PLACES} collection-member [?r ?s]) (?r = 2) (?x :s/state ?s) (?x :s/title ?n))"
+            ),
+            "(select [?x ?n] (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
         ),
         (
             "(select [... {?s ?n}] (?x :s/state ?s) (?x :s/title ?n))".to_string(),

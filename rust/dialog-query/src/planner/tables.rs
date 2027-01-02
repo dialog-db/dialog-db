@@ -39,8 +39,11 @@ pub(super) fn looked_up<'a>(premise: &Premise, premises: &'a [Premise]) -> Optio
         return None;
     };
     let cells = premises.iter().find_map(|other| cells(other, row))?;
-    let mut names = cells.iter().filter_map(|cell| cell.name());
-    if names.any(|name| premises.iter().any(|other| narrows(other, name))) {
+    let said = |cell: &&Term<Any>| match cell.name() {
+        Some(name) => premises.iter().any(|other| narrows(other, name)),
+        None => cell.is_constant(),
+    };
+    if cells.iter().any(said) {
         return None;
     }
     cells.iter().enumerate().find_map(|(at, cell)| {

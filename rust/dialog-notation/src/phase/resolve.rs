@@ -2801,7 +2801,7 @@ fn narrowed_premise(
 fn listings(value: &Syntax) -> Vec<(String, Type)> {
     let value = option(value).unwrap_or(value);
     if let Some((cases, Syntax::Variable(name))) = listing(value) {
-        let cases = cases.into_iter().map(str::to_string).collect();
+        let cases = super::claim::Cases::ranked(cases.into_iter().map(str::to_string));
         return vec![(name.clone(), Type::Enum(cases))];
     }
     match value {

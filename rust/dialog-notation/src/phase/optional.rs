@@ -256,7 +256,7 @@ fn tied<'a>(name: &'a str, ties: &[(&'a str, &'a str)]) -> BTreeSet<&'a str> {
 /// holds, what a formula makes, what is tied to one of these, and what is taken
 /// out of one. A record or a list that an equality builds is given by none of these, nor
 /// by a use of it, in another record or as what a formula is of.
-fn given(premises: &[&Syntax]) -> BTreeSet<String> {
+pub(crate) fn given(premises: &[&Syntax]) -> BTreeSet<String> {
     let mut given = BTreeSet::new();
     let mut ties = Vec::new();
     let mut records: Vec<(&str, &Syntax)> = Vec::new();

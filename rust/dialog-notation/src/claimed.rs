@@ -64,7 +64,9 @@ use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Cardinality as Kept, Composite, CompositeKind, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
-use crate::phase::claim::{Cases, Type, bare};
+#[cfg(feature = "repository")]
+use crate::phase::claim::Cases;
+use crate::phase::claim::{Type, bare};
 use crate::phase::{Claim, keyword};
 use crate::{Error, Syntax};
 
