@@ -45,7 +45,7 @@ async fn holding(definitions: &str) -> Result<Notebook> {
 
 /// The plain select of [`FACT`]: the subjects and names it answers.
 async fn plain(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
-    let (rows, _) = notebook.submit(&format!("(select {FACT})")).await?;
+    let (rows, _) = notebook.submit(FACT).await?;
     assert_eq!(
         rows,
         vec![
@@ -79,7 +79,7 @@ async fn a_view_reading_several_relations_with_a_pattern_answers_as_the_select()
         .into_iter()
         .map(|(subject, name)| format!(r#"({subject} :t/card {{:html [:p "{name}"]}})"#))
         .collect();
-    let (rows, _) = notebook.submit("(select (?x :t/card ?h))").await?;
+    let (rows, _) = notebook.submit("(?x :t/card ?h)").await?;
     assert_eq!(rows, expected);
     Ok(())
 }
@@ -101,7 +101,7 @@ async fn a_subscription_over_several_relations_with_a_pattern_answers_as_the_sel
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::compiler::check(
         &analyzer,
-        &format!("{CLAIMS} {definitions} (select (?x :t/card ?c))"),
+        &format!("{CLAIMS} {definitions} (?x :t/card ?c)"),
     );
     let subscription = dialog_notation::view::shape::Subscription::edits(&analyzer, &checked)?
         .into_iter()
@@ -132,7 +132,7 @@ async fn a_subscription_over_several_relations_with_a_pattern_answers_as_the_sel
     assert_eq!(held, expected);
 
     // A select of the concept answers the same subjects.
-    let (rows, _) = notebook.submit("(select (?x :t/card ?c))").await?;
+    let (rows, _) = notebook.submit("(?x :t/card ?c)").await?;
     let subjects: Vec<String> = rows
         .iter()
         .filter_map(|row| row.trim_start_matches('(').split_whitespace().next())

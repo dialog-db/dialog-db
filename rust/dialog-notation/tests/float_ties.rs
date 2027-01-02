@@ -120,7 +120,7 @@ fn reads() -> Vec<(&'static str, &'static [&'static str])> {
 
 /// A number written in a read, or tied to the variable a read reads,
 /// answers the entities that hold that number, in every form: a stored
-/// `1.5` is no `1`. Before, `(select (?p :a/f 1))` answered `x:3` too, and
+/// `1.5` is no `1`. Before, `(?p :a/f 1)` answered `x:3` too, and
 /// reported its `1.5` as `1` (#1145).
 #[dialog_common::test]
 async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> {
@@ -131,21 +131,21 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
         let (rows, _) = notebook.submit(&asking(body)).await?;
         let selected = subjects(&rows);
         if selected != expected {
-            wrong.push(format!("(select {body}): {selected:?}"));
+            wrong.push(format!("{body}: {selected:?}"));
         }
         for (install, read) in [
             (
                 format!(
                     "(concept :d{at}/v :the xyz.d{at}/v :as any)\n(rule (deduce (?p :d{at}/v ?p)) {body})"
                 ),
-                format!("(select (?p :d{at}/v ?q))"),
+                format!("(?p :d{at}/v ?q)"),
             ),
             (
                 format!(
                     "(concept :c{at}/k :the demo.c{at}/k :as {{:x entity}})
                          (rule (deduce (?p :c{at}/k {{:x ?p}})) {body})"
                 ),
-                format!("(select (?p :c{at}/k {{:x ?q}}))"),
+                format!("(?p :c{at}/k {{:x ?q}})"),
             ),
         ] {
             match notebook.submit(&install).await {
@@ -181,7 +181,7 @@ async fn it_answers_one_rule_alike_in_each_spelling_of_its_number() -> Result<()
         for number in order {
             let (_, said) = notebook.submit(&rule(number)).await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-            let (rows, _) = notebook.submit("(select (?p :h/v ?q))").await?;
+            let (rows, _) = notebook.submit("(?p :h/v ?q)").await?;
             assert_eq!(
                 subjects(&rows),
                 set(&["x:1", "x:2", "x:5"]),
@@ -218,7 +218,7 @@ async fn it_compares_a_number_taken_out_of_a_value_by_its_value() -> Result<()> 
                         notebook.submit(&held(number)).await?;
                     }
                     notebook.submit(&rule).await?;
-                    let (rows, _) = notebook.submit("(select (?p :d/f ?v))").await?;
+                    let (rows, _) = notebook.submit("(?p :d/f ?v)").await?;
                     let expected = [format!("{of}:1"), format!("{of}:1-0")];
                     let expected = expected.iter().map(String::as_str).collect::<Vec<_>>();
                     assert_eq!(subjects(&rows), set(&expected), "{rule}");
@@ -256,23 +256,26 @@ async fn it_compares_what_coalesce_gives_with_any_constant() -> Result<()> {
             for (rule, ask) in [
                 (
                     format!("(rule (deduce (?t :c/got* true)) {body})"),
-                    "(select (?t :c/got* _))",
+                    "(?t :c/got* _)",
                 ),
                 (
                     format!("(deduce {{:when #{{{body}}} :assert #{{(?t :c/got* true)}}}})"),
-                    "(select (?t :c/got* _))",
+                    "(?t :c/got* _)",
                 ),
                 (
                     format!(
                         "(induce {{:when #{{{body} (unless (?t :c/got* _))}} :assert #{{(?t :c/got* true)}}}})"
                     ),
-                    "(select (?t :c/got* _))",
+                    "(?t :c/got* _)",
                 ),
                 (
                     format!("(rule (_ :c/go! _) {body} (assert (?t :c/got* true)))"),
-                    "(select (?t :c/got* _))",
+                    "(?t :c/got* _)",
                 ),
-                (String::new(), &*format!("(select [?t ?b] {body})")),
+                (
+                    String::new(),
+                    &*format!("(query (deduce (my:row :my/row* [?t ?b])) {body})"),
+                ),
             ] {
                 let mut notebook = notebook(&[]).await?;
                 notebook.submit(claims).await?;
@@ -301,9 +304,9 @@ async fn it_asserts_a_number_over_another_and_not_over_itself() -> Result<()> {
         .submit("(assert (x:1 :a/f 1))\n(assert (x:3 :a/f 1))")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let (held, _) = notebook.submit("(select (x:1 :a/f ?v))").await?;
+    let (held, _) = notebook.submit("(x:1 :a/f ?v)").await?;
     assert_eq!(held, vec!["(x:1 :a/f 1.0)".to_string()]);
-    let (replaced, _) = notebook.submit("(select (x:3 :a/f ?v))").await?;
+    let (replaced, _) = notebook.submit("(x:3 :a/f ?v)").await?;
     // The float claim reads the written `1` as `1.0`; before #1145 the
     // cell kept its `1.5`.
     assert_eq!(replaced, vec!["(x:3 :a/f 1.0)".to_string()]);
@@ -342,18 +345,22 @@ async fn it_reads_the_number_written_last_and_no_other() -> Result<()> {
                     true => format!("{last}.0"),
                     false => last.to_string(),
                 };
-                let (rows, _) = notebook.submit("(select (?t :c/v ?v))").await?;
+                let (rows, _) = notebook.submit("(?t :c/v ?v)").await?;
                 assert_eq!(rows, vec![format!("(t:1 :c/v {read})")], "{context}");
                 for number in [first, last] {
                     let found = number == last;
                     for (select, holds) in [
-                        (format!("(select (?t :c/v {number}))"), found),
+                        (format!("(?t :c/v {number})"), found),
                         (
-                            format!("(select [?t ?v] (?t :c/v ?v) (?v = {number}))"),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) (?v = {number}))"
+                            ),
                             found,
                         ),
                         (
-                            format!("(select [?t ?v] (?t :c/v ?v) (unless (?v = {number})))"),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) (unless (?v = {number})))"
+                            ),
                             !found,
                         ),
                     ] {
@@ -394,7 +401,7 @@ async fn it_joins_no_whole_number_with_a_fraction_above_it() -> Result<()> {
                 let (_, said) = notebook.submit(&line).await?;
                 assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
             }
-            let (rows, _) = notebook.submit("(select (?t :out/v ?v))").await?;
+            let (rows, _) = notebook.submit("(?t :out/v ?v)").await?;
             let expected = if joins { set(&["t:1"]) } else { set(&[]) };
             assert_eq!(subjects(&rows), expected, "{one}, {other}: {body}");
         }
@@ -487,7 +494,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
                 "{install}: {said:?}"
             );
             let (rows, _) = notebook
-                .submit(&format!("(select (?p :j{at}{order}/v* ?q))"))
+                .submit(&format!("(?p :j{at}{order}/v* ?q)"))
                 .await?;
             let mut rows: Vec<String> = rows
                 .iter()
@@ -562,7 +569,7 @@ async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
             let rule = format!("{claims}\n(rule (deduce (?p {head} ?p)) {body})");
             let (_, said) = notebook.submit(&rule).await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-            let (rows, _) = notebook.submit(&format!("(select (?p {head} ?p))")).await?;
+            let (rows, _) = notebook.submit(&format!("(?p {head} ?p)")).await?;
             let expected = match met {
                 true => set(&["a:1"]),
                 false => BTreeSet::new(),
@@ -629,8 +636,8 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for (read, expected) in [
             (asking(&body), expected),
-            (format!("(select (?p :d{at}/v* ?q))"), expected),
-            (format!("(select (?p :c{at}/k {{:x ?q}}))"), expected),
+            (format!("(?p :d{at}/v* ?q)"), expected),
+            (format!("(?p :c{at}/k {{:x ?q}})"), expected),
         ] {
             let found = subjects(&notebook.submit(&read).await?.0);
             if found != *expected {
@@ -686,8 +693,8 @@ async fn it_reads_a_decimal_as_the_float_nearest_it_in_every_premise_order() -> 
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
             for read in [
                 asking(&body),
-                format!("(select (?p :{name}/v* ?q))"),
-                format!("(select (?p :{name}/k {{:x ?q}}))"),
+                format!("(?p :{name}/v* ?q)"),
+                format!("(?p :{name}/k {{:x ?q}})"),
             ] {
                 let found = subjects(&notebook.submit(&read).await?.0);
                 assert_eq!(found, both, "{body} by {read}");
@@ -760,7 +767,7 @@ async fn it_finds_the_float_written_and_none_beside_it() -> Result<()> {
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for relation in [":a/f", ":d/f"] {
         for (number, found) in [(0.1, "x:1"), (beside, "x:2")] {
-            let read = format!("(select (?p {relation} {number:?}))");
+            let read = format!("(?p {relation} {number:?})");
             let (rows, _) = notebook.submit(&read).await?;
             assert_eq!(subjects(&rows), set(&[found]), "{read}");
         }
@@ -802,7 +809,7 @@ async fn it_joins_no_natural_with_the_float_nearest_it_through_an_entity() -> Re
                 let (_, said) = notebook.submit(&line).await?;
                 assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
             }
-            let (found, _) = notebook.submit("(select (?c :r/k* ?v))").await?;
+            let (found, _) = notebook.submit("(?c :r/k* ?v)").await?;
             assert_eq!(found, rows, "{natural}: {body}");
         }
     }
@@ -854,7 +861,7 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                         let (_, said) = notebook.submit(&line).await.context(line)?;
                         assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
                     }
-                    let greatest = notebook.select("(select (?x :o/max* ?v))")?;
+                    let greatest = notebook.select("(?x :o/max* ?v)")?;
                     let mut live = notebook.branch.subscribe(greatest.select.clone());
                     if let Err(error) = live.poll(&notebook.operator).await {
                         wrong.push(format!("cycle: {cycle}: first poll: {error}"));
@@ -865,22 +872,16 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                         .context("the second")?;
                     let at = format!("{first} and {second}, {typed}, cycle: {cycle}");
                     for (select, row) in [
-                        ("(select (?x :o/e* ?v))", None),
+                        ("(?x :o/e* ?v)", None),
+                        ("(?x :o/max* ?v)", Some(format!("(p:1 :o/max* {high})"))),
+                        ("(?x :o/min* ?v)", Some(format!("(p:1 :o/min* {low})"))),
                         (
-                            "(select (?x :o/max* ?v))",
-                            Some(format!("(p:1 :o/max* {high})")),
+                            "(query (deduce (my:row :my/row* {:x ?x :v (max ?v)})) (?x :k/r* ?v))",
+                            Some(format!("{{:v {high} :x p:1}}")),
                         ),
                         (
-                            "(select (?x :o/min* ?v))",
-                            Some(format!("(p:1 :o/min* {low})")),
-                        ),
-                        (
-                            "(select {:x ?x :v (max ?v)} (?x :k/r* ?v))",
-                            Some(format!("{{:x p:1 :v {high}}}")),
-                        ),
-                        (
-                            "(select {:x ?x :v (min ?v)} (?x :k/r* ?v))",
-                            Some(format!("{{:x p:1 :v {low}}}")),
+                            "(query (deduce (my:row :my/row* {:x ?x :v (min ?v)})) (?x :k/r* ?v))",
+                            Some(format!("{{:v {low} :x p:1}}")),
                         ),
                     ] {
                         if cycle && select.contains(":k/r* ?v") {

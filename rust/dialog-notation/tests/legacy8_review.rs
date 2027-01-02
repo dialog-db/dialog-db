@@ -258,7 +258,7 @@ fn it_accepts_a_result_tied_into_its_own_number_type() {
         "(rule (deduce (?p :c/n ?r)) (?p :a/n ?x) (?r = ?t) ([?x 1] math-sum ?t))",
         "(rule (deduce (?p :c/f2 ?r)) (?p :a/n ?x) ([?x 2] math-quotient ?s) (?r = ?s))",
         "(rule (deduce (?p :dst/any ?r)) (?p :a/n8 ?x) ([?x 1] math-sum ?s) (?r = ?s))",
-        "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ([?x 1] math-sum ?b))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ([?x 1] math-sum ?b))",
         "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ([?x 1] math-sum ?s) (?n = ?s))",
     ] {
         let refused = refusals(document);
@@ -374,10 +374,7 @@ async fn it_concludes_nothing_past_any_sized_width() -> Result<()> {
             continue;
         }
         notebook.submit(&rule).await?;
-        for read in [
-            format!("(select (?p :{to} ?v))"),
-            format!("(select (?p :{any} ?v))"),
-        ] {
+        for read in [format!("(?p :{to} ?v)"), format!("(?p :{any} ?v)")] {
             match rows(&mut notebook, &read).await {
                 Ok(found)
                     if found.len() == 1
@@ -404,7 +401,7 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
                                 ([?x 10000] math-sum ?r)
                                 (unless (?p :c/i16 _))}
                       :assert #{(?p :c/i16 ?r)}})",
-            vec!["(select (?p :c/i16 ?v))", "(select (?p :any/i16 ?v))"],
+            vec!["(?p :c/i16 ?v)", "(?p :any/i16 ?v)"],
             "10006",
         ),
         (
@@ -412,12 +409,12 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
                                 ([?x 2] math-product ?r)
                                 (unless (?p :c/rec _))}
                       :assert #{(?p :c/rec {:v ?r})}})",
-            vec!["(select (?p :c/rec ?v))"],
+            vec!["(?p :c/rec ?v)"],
             "12",
         ),
         (
             "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ([?x 100] math-sum ?s) (?r = ?s))",
-            vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
+            vec!["(?p :c/n8 ?v)", "(?p :c/n8-any ?v)"],
             "106",
         ),
         (
@@ -426,7 +423,7 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
                                 (?s = ?r)
                                 (unless (?p :c/n8 _))}
                       :assert #{(?p :c/n8 ?r)}})",
-            vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
+            vec!["(?p :c/n8 ?v)", "(?p :c/n8-any ?v)"],
             "106",
         ),
     ] {
@@ -480,7 +477,7 @@ async fn it_concludes_a_sized_operands_sum_whole_in_a_field_of_any() -> Result<(
         .await?;
         let concept = "(rule (deduce (?p :c/z {:v ?r})) (?p :a/n8 ?x) ([?x 100] math-sum ?r))";
         notebook.submit(&format!("{claim} {concept}")).await?;
-        let mut found = rows(&mut notebook, "(select (?p :c/z ?v))")
+        let mut found = rows(&mut notebook, "(?p :c/z ?v)")
             .await
             .map_err(|error| anyhow::anyhow!(error))?;
         found.sort();
@@ -505,23 +502,23 @@ async fn it_answers_sized_arithmetic_in_range_as_before() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) ([?x 100] math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n8 ?x) (?p :r/n8 ?r) ([?x 100] math-sum ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) ([?x 100] math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n8 ?x) (?p :r/n8 ?r) ([?x 100] math-sum ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?r] (?p :r/n8 ?r) ([?x 100] math-sum ?r) (?p :a/n8 ?x))",
+            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/n8 ?r) ([?x 100] math-sum ?r) (?p :a/n8 ?x))",
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ([?x 100] math-sum ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ([?x 100] math-sum ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select [?p ?x] (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ([?x 100] math-sum ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n8 ?x) (?p :r/n8 ?r) (unless ([?x 100] math-sum ?r)))",
             set(&["x:2"]),
         ),
     ] {

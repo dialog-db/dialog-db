@@ -87,7 +87,7 @@ fn ways(claim: &str, number: &str, layer: &str) -> [(&'static str, Vec<String>);
 
 /// The numbers `p:1` holds, as they are stored.
 async fn stored(notebook: &mut Notebook) -> Result<Vec<String>> {
-    Ok(notebook.submit("(select (p:1 :a/score ?n))").await?.0)
+    Ok(notebook.submit("(p:1 :a/score ?n)").await?.0)
 }
 
 #[dialog_common::test]
@@ -107,8 +107,8 @@ async fn it_writes_a_number_through_its_claims_type_in_every_form() -> Result<()
                     }
                 }
                 let select = match layer {
-                    "" => "(select (p:1 :a/score ?n))",
-                    _ => "(select (p:1 :a/score ?n :in :session))",
+                    "" => "(p:1 :a/score ?n)",
+                    _ => "(p:1 :a/score ?n :in :session)",
                 };
                 let found = notebook.submit(select).await?.0;
                 if found.len() != 1 || !found[0].contains(&format!(" :a/score {after}")) {
@@ -169,7 +169,7 @@ async fn it_writes_the_number_where_its_round_retracts_what_it_reads() -> Result
             notebook.submit(&rules).await?;
             notebook.submit("(:p/touch! {:item p:1 :to 4})").await?;
             let found = notebook
-                .submit(&format!("(select (p:1 :a/score ?n{layer}))"))
+                .submit(&format!("(p:1 :a/score ?n{layer})"))
                 .await?
                 .0;
             if found != [format!("(p:1 :a/score {after}{layer})")]
@@ -690,7 +690,7 @@ async fn it_concludes_a_number_of_its_claims_type() -> Result<()> {
                 notebook.submit(&claims).await?;
                 notebook.submit("(assert (p:1 :p/kind k:1))").await?;
                 notebook.submit(&form).await?;
-                let found = notebook.submit("(select (p:1 :o/is ?n))").await?.0;
+                let found = notebook.submit("(p:1 :o/is ?n)").await?.0;
                 if found != [format!("(p:1 :o/is {answered})")] {
                     wrong.push(format!("{way}: {form} under {kind} answers {found:?}"));
                 }
@@ -804,10 +804,7 @@ async fn it_finds_the_concept_of_a_number_a_rule_concludes() -> Result<()> {
         notebook.submit("(assert (p:1 :p/kind k:1))").await?;
         let form = format!("(rule (deduce (?p :o/is {{:a {is} :k ?k}})) (?p :p/kind ?k))");
         notebook.submit(&form).await?;
-        let found = notebook
-            .submit("(select (p:1 :o/is {:a ?a :k ?k}))")
-            .await?
-            .0;
+        let found = notebook.submit("(p:1 :o/is {:a ?a :k ?k})").await?.0;
         assert_eq!(found, ["(p:1 :o/is {:a 1 :k k:1})"], "{form}");
     }
     // A document is refused two claims that share a number, so each is of a
@@ -854,7 +851,7 @@ async fn it_answers_beside_a_rule_stored_with_the_spelled_type() -> Result<()> {
         ours.submit(&form).await?;
         pull(&mut theirs, &ours).await?;
         theirs.submit(&claims(kind)).await?;
-        let select = format!("(select (p:1 :o/is{star} ?n))");
+        let select = format!("(p:1 :o/is{star} ?n)");
         let one = [format!("(p:1 :o/is{star} {answered})")];
         assert_eq!(theirs.submit(&select).await?.0, one, "the stored rule");
         theirs.submit(&form).await?;
@@ -897,8 +894,8 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
             notebook.submit(&claimed(kind)).await?;
             notebook.submit("(assert (p:1 :p/kind k:1))").await?;
             notebook.submit(&form).await?;
-            found.push(notebook.submit("(select (p:1 :o/is ?n))").await?.0);
-            let pinned = format!("(select (?p :o/is {is}))");
+            found.push(notebook.submit("(p:1 :o/is ?n)").await?.0);
+            let pinned = format!("(?p :o/is {is})");
             assert_eq!(
                 notebook.submit(&pinned).await?.0.len(),
                 1,
@@ -920,7 +917,7 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
                 .submit(&format!("(assert (p:1 :o/is {is}))"))
                 .await?;
             notebook.submit(&retract).await?;
-            let left = notebook.submit("(select (p:1 :o/is ?n))").await?.0;
+            let left = notebook.submit("(p:1 :o/is ?n)").await?.0;
             assert!(left.is_empty(), "{retract} under {kind} leaves {left:?}");
         }
         assert_eq!(found[0].len(), 1, "{is} under {kind}");
@@ -948,7 +945,7 @@ async fn it_fires_on_the_value_a_retraction_uncovers() -> Result<()> {
         )
         .await?;
     beside(&mut notebook, &[4.3, 4.7]).await?;
-    let seen = "(select (?p :t/seen ?n))";
+    let seen = "(?p :t/seen ?n)";
     let (rows, _) = notebook.submit(seen).await?;
     assert_eq!(rows, ["(p:1 :t/seen 4.7)", "(p:2 :t/seen 8.5)"]);
     notebook.submit("(retract (p:1 :a/score 4.7))").await?;

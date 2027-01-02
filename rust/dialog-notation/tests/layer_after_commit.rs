@@ -65,7 +65,7 @@ async fn it_stages_into_a_layer_after_a_document_applied_to_the_branch() -> Resu
 
     let read = check(
         &Analyzer::new()?,
-        &format!("{DECLARED} (select (x:1 :doc/note* ?n :in memory:notes))"),
+        &format!("{DECLARED} (x:1 :doc/note* ?n :in memory:notes)"),
     );
     let mut rows = Vec::new();
     for form in answer(&stack, &read, &notebook.operator).await.forms {

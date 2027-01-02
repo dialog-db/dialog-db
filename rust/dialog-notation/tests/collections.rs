@@ -119,7 +119,7 @@ async fn a_keyed_read_over_a_shared_domain_reads_the_attributes_that_fit() -> Re
         .submit(r#"(assert (todo:a :todo/title "Milk")) (assert (todo:a :todo/done true))"#)
         .await?;
     let (rows, _) = notebook
-        .submit("(select (todo:a :todo/field {?key ?value}))")
+        .submit("(todo:a :todo/field {?key ?value})")
         .await?;
     assert_eq!(rows.len(), 1, "the title alone, a text: {rows:?}");
     assert!(rows[0].contains("{\"title\" \"Milk\"}"), "{rows:?}");
@@ -137,7 +137,7 @@ async fn a_text_key_equal_to_an_attributes_name_writes_that_attribute() -> Resul
     notebook
         .submit(r#"(assert (todo:a :todo/field {"title" "Tea"}))"#)
         .await?;
-    let (rows, _) = notebook.submit("(select (todo:a :todo/title ?t))").await?;
+    let (rows, _) = notebook.submit("(todo:a :todo/title ?t)").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("\"Tea\""), "{rows:?}");
     Ok(())
@@ -180,12 +180,10 @@ async fn a_positional_read_over_a_shared_domain_reads_positions_only() -> Result
         dialog_query::Value::String("no entity".into()),
     )
     .await?;
-    let (rows, _) = notebook
-        .submit("(select (list:1 :list/item* {?at ?t}))")
-        .await?;
+    let (rows, _) = notebook.submit("(list:1 :list/item* {?at ?t})").await?;
     assert_eq!(rows.len(), 1, "the appended member alone: {rows:?}");
     assert!(rows[0].contains("todo:a"), "{rows:?}");
-    let (notes, _) = notebook.submit("(select (list:1 :list/note ?n))").await?;
+    let (notes, _) = notebook.submit("(list:1 :list/note ?n)").await?;
     assert_eq!(notes.len(), 1, "the note reads as before: {notes:?}");
     Ok(())
 }

@@ -167,7 +167,7 @@ async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
         notebook.submit(CONCEPTS).await?;
         notebook.submit(rules).await?;
         notebook.submit(facts).await?;
-        let mut found = notebook.submit("(select (?i :n/new ?new))").await?.0;
+        let mut found = notebook.submit("(?i :n/new ?new)").await?.0;
         found.sort();
         assert_eq!(found, new, "{rules}");
     }

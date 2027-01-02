@@ -96,90 +96,102 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
     notebook.submit(FACTS).await?;
     for (select, expected) in [
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?s > :mid))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (?s > :mid))",
             "[\"a\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?s >= :mid))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (?s >= :mid))",
             "[\"a\"] [\"b\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?s < :mid))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (?s < :mid))",
             "[\"c\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?s <= :mid))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (?s <= :mid))",
             "[\"b\"] [\"c\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (:mid < ?s))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (:mid < ?s))",
             "[\"a\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (unless (?s >= :mid)))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (unless (?s >= :mid)))",
             "[\"c\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?t :t/goal ?g) (?s < ?g))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (?t :t/goal ?g) (?s < ?g))",
             "[\"b\"]",
         ),
         // So where one fact reads several relations.
         (
-            "(select [?n] (?t :t/name ?n :t/level ?s) (?s > :mid))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n :t/level ?s) (?s > :mid))",
             "[\"a\"]",
         ),
         // Cases written where the value is read, whose concept lists them or
         // none.
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level (#[:mid :high] ?s)) (?s > :mid))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level (#[:mid :high] ?s)) (?s > :mid))",
             "[\"a\"]",
         ),
         (
-            "(select {:m (max ?s)} (?t :t/level (#[:low :mid] ?s)))",
+            "(query (deduce (my:row :my/row* {:m (max ?s)})) (?t :t/level (#[:low :mid] ?s)))",
             "{:m :mid}",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/any (#[:low :high] ?s)) (?s > :low))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/any (#[:low :high] ?s)) (?s > :low))",
             "[\"a\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/any (#[:high :low] ?s)) (?s > :high))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/any (#[:high :low] ?s)) (?s > :high))",
             "[\"c\"]",
         ),
         // A choice of some of the cases ranks as the whole one does.
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?t :t/few ?g) (?s >= ?g))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (?t :t/few ?g) (?s >= ?g))",
             "[\"a\"] [\"b\"]",
         ),
         // What is no case is not above one.
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/any ?e) (?t :t/level ?s) (?e >= ?s))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/any ?e) (?t :t/level ?s) (?e >= ?s))",
             "[\"a\"] [\"c\"]",
         ),
-        ("(select {:m (max ?s)} (?t :t/level ?s))", "{:m :high}"),
-        ("(select {:m (min ?s)} (?t :t/level ?s))", "{:m :low}"),
-        ("(select [?m] (?t :t/level ?s) (?m = (max ?s)))", "[:high]"),
         (
-            "(select [?m] (?t :t/level ?s) (?t :t/name ?n) (?m = (min ?n :by ?s)))",
+            "(query (deduce (my:row :my/row* {:m (max ?s)})) (?t :t/level ?s))",
+            "{:m :high}",
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:m (min ?s)})) (?t :t/level ?s))",
+            "{:m :low}",
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?m])) (?t :t/level ?s) (?m = (max ?s)))",
+            "[:high]",
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?m])) (?t :t/level ?s) (?t :t/name ?n) (?m = (min ?n :by ?s)))",
             "[\"c\"]",
         ),
-        ("(select {:l (max ?s)} (t:a :t/level* ?s))", "{:l :high}"),
         (
-            "(select [... (list ?n :by ?s)] (?t :t/name ?n) (?t :t/level ?s))",
+            "(query (deduce (my:row :my/row* {:l (max ?s)})) (t:a :t/level* ?s))",
+            "{:l :high}",
+        ),
+        (
+            "(query (deduce (my:row :my/row* [... (list ?n :by ?s)])) (?t :t/name ?n) (?t :t/level ?s))",
             "[\"c\" \"b\" \"a\"]",
         ),
         // One for each thing, as in the order of a number, two of one case too.
         (
-            "(select [... (list ?g :by ?g)] (?t :t/goal ?g))",
+            "(query (deduce (my:row :my/row* [... (list ?g :by ?g)])) (?t :t/goal ?g))",
             "[:low :high :high]",
         ),
         // One that may have no value is none of the cases refused.
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/few (option ?s)) (unless (?s > :mid)))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/few (option ?s)) (unless (?s > :mid)))",
             "[\"b\"] [\"c\"]",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/few (option ?s)) (unless (:high <= ?s)))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/few (option ?s)) (unless (:high <= ?s)))",
             "[\"b\"] [\"c\"]",
         ),
     ] {
@@ -193,57 +205,57 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
 const RULES: [(&str, &str, &str); 11] = [
     (
         "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n) (?t :t/level ?s) (?s > :mid))",
-        "(select [?n] (?t :o/name ?n))",
+        "(query (deduce (my:row :my/row* [?n])) (?t :o/name ?n))",
         "[\"a\"]",
     ),
     (
         "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n) (?t :t/level ?s) (unless (?s > :low)))",
-        "(select [?n] (?t :o/name ?n))",
+        "(query (deduce (my:row :my/row* [?n])) (?t :o/name ?n))",
         "[\"c\"]",
     ),
     (
         "(rule (deduce (?g :o/any (max ?s))) (?t :t/of ?g) (?t :t/few ?s))",
-        "(select (?g :o/any ?s))",
+        "(?g :o/any ?s)",
         "(g:1 :o/any :high)",
     ),
     (
         "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n :t/level ?s) (?s > :mid))",
-        "(select [?n] (?t :o/name ?n))",
+        "(query (deduce (my:row :my/row* [?n])) (?t :o/name ?n))",
         "[\"a\"]",
     ),
     (
         "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n) (?t :t/any (#[:low :high] ?s)) (?s > :low))",
-        "(select [?n] (?t :o/name ?n))",
+        "(query (deduce (my:row :my/row* [?n])) (?t :o/name ?n))",
         "[\"a\"]",
     ),
     (
         "(rule (deduce (?g :o/any ?m)) (?t :t/of ?g) (?t :t/level ?s) (?m = (min ?s)))",
-        "(select (?g :o/any ?s))",
+        "(?g :o/any ?s)",
         "(g:1 :o/any :low)",
     ),
     (
         "(rule (deduce (?g :o/any ?m)) (?g :g/name _) (?t :t/of ?g) (?t :t/level ?s) (?m = (max ?s)) (?m > :mid))",
-        "(select (?g :o/any ?s))",
+        "(?g :o/any ?s)",
         "(g:1 :o/any :high)",
     ),
     (
-        "(rule (deduce (?g :o/best {:level (min ?s) :name ?n})) (?t :t/of ?g) (?t :t/level ?s) (?t :t/name ?n))",
-        "(select (?g :o/best ?b))",
+        "(rule (deduce (?g :o/best (min {:level ?s :name ?n} :by ?s))) (?t :t/of ?g) (?t :t/level ?s) (?t :t/name ?n))",
+        "(?g :o/best ?b)",
         "(g:1 :o/best {:level :low :name \"c\"})",
     ),
     (
         "(rule (deduce (?g :o/best (max {:level :low :name ?n} :by ?s))) (?t :t/of ?g) (?t :t/level ?s) (?t :t/name ?n))",
-        "(select (?g :o/best ?b))",
+        "(?g :o/best ?b)",
         "(g:1 :o/best {:level :low :name \"a\"})",
     ),
     (
         "(rule (deduce (?g :o/list (list ?n :by ?s))) (?g :g/name _) (?t :t/of ?g) (?t :t/level ?s) (?t :t/name ?n))",
-        "(select [?l] (?g :o/list ?l))",
+        "(query (deduce (my:row :my/row* [?l])) (?g :o/list ?l))",
         "[[\"c\" \"b\" \"a\"]]",
     ),
     (
         "(rule (?t :t/name ?n) (?t :t/level ?s) (?s > :mid) (unless (?t :o/name ?n)) (assert (?t :o/name ?n)))",
-        "(select [?n] (?t :o/name ?n))",
+        "(query (deduce (my:row :my/row* [?n])) (?t :o/name ?n))",
         "[\"a\"]",
     ),
 ];
@@ -267,7 +279,11 @@ async fn it_ranks_in_a_rule_and_shows_the_rule_as_written() -> Result<()> {
                 expected,
                 "{rule}"
             );
-            let forms = rows(&mut notebook, "(select [?f] (?r :syntax ?f))").await?;
+            let forms = rows(
+                &mut notebook,
+                "(query (deduce (my:row :my/row* [?f])) (?r :syntax ?f))",
+            )
+            .await?;
             let form = forms.iter().find(|form| form.starts_with("['(rule"));
             let form = form.ok_or_else(|| anyhow!("{rule} is not shown: {forms:?}"))?;
             shown.push(form["['".len()..form.len() - 1].to_string());
@@ -314,19 +330,20 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook.submit(FACTS).await?;
     for premises in ["(?s > :hgih)", "(:hgih <= ?s)", "(unless (?s > :hgih))"] {
-        let select = format!("(select [?t] (?t :t/level ?s) {premises})");
+        let select = format!("(query (deduce (my:row :my/row* [?t])) (?t :t/level ?s) {premises})");
         let refused = refusal(&mut notebook, &select).await;
         assert!(
             matches!(&refused, Error::NoCase(_, case, _) if case == ":hgih"),
             "{refused:?}"
         );
     }
-    let apart = "(select [?t] (?t :t/level ?s) (?t :t/back ?b) (?s > ?b))";
+    let apart =
+        "(query (deduce (my:row :my/row* [?t])) (?t :t/level ?s) (?t :t/back ?b) (?s > ?b))";
     let refused = refusal(&mut notebook, apart).await;
     assert!(matches!(refused, Error::RankedApart(..)), "{refused:?}");
     for select in [
-        "(select {:n (count ?t) :m (max ?s)} (?t :t/few (option ?s)))",
-        "(select [... (list ?t :by ?s)] (?t :t/name _) (?t :t/few (option ?s)))",
+        "(query (deduce (my:row :my/row* {:n (count ?t) :m (max ?s)})) (?t :t/few (option ?s)))",
+        "(query (deduce (my:row :my/row* [... (list ?t :by ?s)])) (?t :t/name _) (?t :t/few (option ?s)))",
     ] {
         let refused = refusal(&mut notebook, select).await;
         assert!(
@@ -338,12 +355,12 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
     // concept's or than beside another read: what ranks nothing takes them.
     let apart = "(?t :t/level (#[:high :mid] ?s))";
     for ranks in [
-        format!("(select [?t] {apart} (?s > :mid))"),
-        "(select [?t] (?t :t/name _ :t/level (#[:high :mid] ?s)) (?s > :mid))".to_string(),
-        format!("(select {{:m (max ?s)}} {apart})"),
-        format!("(select [... (list ?t :by ?s)] {apart})"),
+        format!("(query (deduce (my:row :my/row* [?t])) {apart} (?s > :mid))"),
+        "(query (deduce (my:row :my/row* [?t])) (?t :t/name _ :t/level (#[:high :mid] ?s)) (?s > :mid))".to_string(),
+        format!("(query (deduce (my:row :my/row* {{:m (max ?s)}})) {apart})"),
+        format!("(query (deduce (my:row :my/row* [... (list ?t :by ?s)])) {apart})"),
         format!("(rule (deduce (?t :o/any ?s)) {apart} (?s > :mid))"),
-        "(select [?t] (?t :t/any (#[:high :mid] ?s)) (?t :t/any (#[:mid :high] ?s)) (?s > :mid))"
+        "(query (deduce (my:row :my/row* [?t])) (?t :t/any (#[:high :mid] ?s)) (?t :t/any (#[:mid :high] ?s)) (?s > :mid))"
             .into(),
     ] {
         let refused = refusal(&mut notebook, &ranks).await;
@@ -352,17 +369,21 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
             "{ranks}: {refused:?}"
         );
     }
-    let read = rows(&mut notebook, &format!("(select [?t] {apart})")).await?;
+    let read = rows(
+        &mut notebook,
+        &format!("(query (deduce (my:row :my/row* [?t])) {apart})"),
+    )
+    .await?;
     assert_eq!(read, ["[t:a]", "[t:b]"]);
     // The place of a case gives no variable a value: one that nothing else
     // binds is refused, as a number is.
     for (unbound, why) in [
         (
-            "(select [?n] (?t :t/name ?n) (unless (?s > :low)))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (unless (?s > :low)))",
             "?s is in `unless` and no premise binds it",
         ),
         (
-            "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (unless (?s < ?g)))",
+            "(query (deduce (my:row :my/row* [?n])) (?t :t/name ?n) (?t :t/level ?s) (unless (?s < ?g)))",
             "?g is in `unless` and no premise binds it",
         ),
         (
@@ -380,7 +401,7 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
             "{unbound}: {refused:?}"
         );
     }
-    let two = "(select [?t] (?t :t/level ?s) (?t :t/few (option ?g)) (unless (?s > ?g)))";
+    let two = "(query (deduce (my:row :my/row* [?t])) (?t :t/level ?s) (?t :t/few (option ?g)) (unless (?s > ?g)))";
     let refused = refusal(&mut notebook, two).await;
     assert!(matches!(refused, Error::Unsupported(_)), "{refused:?}");
     // A text has no order of its lines, so it can't say one concept twice in
@@ -392,14 +413,14 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
         let refused = refusal(&mut notebook, &text).await;
         assert!(matches!(refused, Error::RankedApart(..)), "{refused:?}");
     }
-    let held = rows(&mut notebook, "(select (?c :syntax ?f))").await?;
+    let held = rows(&mut notebook, "(?c :syntax ?f)").await?;
     assert!(!held.iter().any(|form| form.contains("n/one")), "{held:?}");
     Ok(())
 }
 
 const ONE: &str = "(concept :t/state :the mx.t/state :as #[:open :doing :done])";
 const OTHER: &str = "(concept :t/state :the mx.t/state :as #[:done :doing :open])";
-const GREATEST: &str = "(select {:m (max ?s)} (?t :t/state ?s))";
+const GREATEST: &str = "(query (deduce (my:row :my/row* {:m (max ?s)})) (?t :t/state ?s))";
 
 /// What the claim `text` is stored as.
 fn stored(text: &str) -> Result<StoredClaim> {
@@ -469,7 +490,10 @@ async fn it_stores_the_order_with_the_concept() -> Result<()> {
     let (one, other) = (stored(ONE)?, stored(OTHER)?);
     assert_eq!(one.this, other.this);
     assert_ne!(one.value, other.value);
-    for (claim, greatest) in [(ONE, "{:m :done}"), (OTHER, "{:m :open}")] {
+    for (claim, greatest) in [
+        (ONE, "(my:row :my/row* {:m :done})"),
+        (OTHER, "(my:row :my/row* {:m :open})"),
+    ] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submitted(&format!(
@@ -477,8 +501,12 @@ async fn it_stores_the_order_with_the_concept() -> Result<()> {
             ))
             .await?;
         assert_eq!(asked(&notebook, GREATEST).await?, [greatest]);
-        let form = asked(&notebook, "(select [?f] (?c :syntax ?f))").await?;
-        assert_eq!(form, [format!("['{claim}]")]);
+        let form = asked(
+            &notebook,
+            "(query (deduce (my:row :my/row* [?f])) (?c :syntax ?f))",
+        )
+        .await?;
+        assert_eq!(form, [format!("(my:row :my/row* ['{claim}])")]);
     }
     Ok(())
 }
@@ -490,7 +518,7 @@ async fn it_stores_the_order_with_the_concept() -> Result<()> {
 async fn it_keeps_the_order_written_last() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let rule = "(rule (deduce (?t :o/name \"late\")) (?t :t/state ?s) (?s > :doing))";
-    let late = "(select (?t :o/name \"late\"))";
+    let late = "(?t :o/name \"late\")";
     notebook
         .submitted(&format!(
             "{ONE} (concept :o/name :the mx.o/name :as text) {rule}
@@ -505,7 +533,10 @@ async fn it_keeps_the_order_written_last() -> Result<()> {
             && warned.message.contains("#[:done :doing :open] where it had #[:open :doing :done]")),
         "{told:?}"
     );
-    assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :open}"]);
+    assert_eq!(
+        asked(&notebook, GREATEST).await?,
+        ["(my:row :my/row* {:m :open})"]
+    );
     assert_eq!(asked(&notebook, late).await?, ["(t:2 :o/name \"late\")"]);
 
     let revision = notebook.branch.revision();
@@ -544,13 +575,13 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
             "(assert (t:1 :t/state :open)) (assert (t:2 :t/state :done))",
         )
         .await?;
-        let mut read = asked(&notebook, "(select (?t :t/state ?s))").await?;
+        let mut read = asked(&notebook, "(?t :t/state ?s)").await?;
         read.sort();
         assert_eq!(read, ["(t:1 :t/state :open)", "(t:2 :t/state :done)"]);
         for select in [
             GREATEST,
-            "(select [?t] (?t :t/state ?s) (?s > :doing))",
-            "(select [... (list ?t :by ?s)] (?t :t/state ?s))",
+            "(query (deduce (my:row :my/row* [?t])) (?t :t/state ?s) (?s > :doing))",
+            "(query (deduce (my:row :my/row* [... (list ?t :by ?s)])) (?t :t/state ?s))",
         ] {
             let fresh = Analyzer::new()?;
             let checked = check_on(&fresh, &notebook.branch, select, &notebook.operator).await?;
@@ -562,7 +593,10 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
             assert!(checked.steps().is_empty());
         }
         asked(&notebook, ONE).await?;
-        assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :done}"]);
+        assert_eq!(
+            asked(&notebook, GREATEST).await?,
+            ["(my:row :my/row* {:m :done})"]
+        );
     }
     // A set beside an order says nothing against it.
     let notebook = Notebook::open().await?;
@@ -570,7 +604,10 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
     arrives(&notebook, &one, &one.value).await?;
     asked(&notebook, "(assert (t:1 :t/state :open))").await?;
     asked(&notebook, "(assert (t:2 :t/state :done))").await?;
-    assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :done}"]);
+    assert_eq!(
+        asked(&notebook, GREATEST).await?,
+        ["(my:row :my/row* {:m :done})"]
+    );
     Ok(())
 }
 
@@ -583,7 +620,7 @@ async fn it_keeps_a_ranked_select_current() -> Result<()> {
     notebook
         .submit("(rule (deduce (?g :o/case (max ?s))) (?t :t/of ?g) (?t :t/level ?s) (?s < :high))")
         .await?;
-    let select = "(select (?g :o/case ?s))";
+    let select = "(?g :o/case ?s)";
     let query = notebook.select(select)?;
     let mut standing = Live::from(&notebook.branch).standing(query)?;
     for (write, shown) in [
@@ -607,17 +644,17 @@ async fn it_keeps_a_ranked_select_current() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
     for form in [
-        "(select {:t ?t :n (max ?n)} (?t :t/size* ?n))",
-        "(select {:t ?t :e (max ?e)} (?t :t/any* ?e))",
-        "(select {:t ?t :p (max ?p)} (?t :t/only* ?p))",
-        "(select (?t :t/level* ?p))",
-        "(select {:t ?t :p ?p} (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
+        "(query (deduce (my:row :my/row* {:t ?t :n (max ?n)})) (?t :t/size* ?n))",
+        "(query (deduce (my:row :my/row* {:t ?t :e (max ?e)})) (?t :t/any* ?e))",
+        "(query (deduce (my:row :my/row* {:t ?t :p (max ?p)})) (?t :t/only* ?p))",
+        "(?t :t/level* ?p)",
+        "(query (deduce (my:row :my/row* {:t ?t :p ?p})) (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",
         "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
-        "(rule (deduce (?t :o/ranked {:rank (max ?n) :v ?p})) (?t :t/size* ?n) (?t :t/level* ?p))",
+        "(rule (deduce (?t :o/ranked (max {:rank ?n :v ?p} :by ?n))) (?t :t/size* ?n) (?t :t/level* ?p))",
         // By a number, into a claim that lists its cases.
         "(rule (deduce (?t :o/case (max ?p :by ?n))) (?t :t/any* ?p) (?t :t/size* ?n))",
-        "(rule (deduce (?t :o/cased {:n (max ?n) :v ?p})) (?t :t/any* ?p) (?t :t/size* ?n))",
+        "(rule (deduce (?t :o/cased (max {:n ?n :v ?p} :by ?n))) (?t :t/any* ?p) (?t :t/size* ?n))",
         "(rule (deduce (?t :o/any* 1)) (?t :t/size* ?n) (?m = (max ?n)) (unless (?t :t/any* ?m)))",
         // A case is only what the `unless` reads, and what is elected is any
         // entity.
@@ -648,12 +685,12 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
              (rule (deduce (?s :s/case* {:rank 0 :state :seeding})) (?s :s/seeding true :in _))
              (rule (deduce (?s :s/case* {:rank 1 :state :held})) (?s :s/held true))
              (rule (deduce (?s :s/case* {:rank 2 :state :remote})) (?s :s/known true))
-             (rule (deduce (?s :s/picked {:rank (min ?r) :state ?c})) (?s :s/case* {:rank ?r :state ?c}))
+             (rule (deduce (?s :s/picked (min {:rank ?r :state ?c} :by ?r))) (?s :s/case* {:rank ?r :state ?c}))
              (rule (deduce (?s :s/state ?c)) (?s :s/picked {:state (#[:seeding :held :remote] ?c)}))",
         )
         .await?;
     assert!(told.is_empty(), "{told:?}");
-    let select = "(select (?s :s/state ?c))";
+    let select = "(?s :s/state ?c)";
     let query = notebook.select(select)?;
     let mut standing = Live::from(&notebook.branch).standing(query)?;
     for (write, shown) in [
@@ -702,11 +739,11 @@ async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
         .await?;
     here.reopen(&[&listing])?;
     assert_eq!(
-        here.submit("(select (?t :o/pick {:v ?p}))").await?.0,
+        here.submit("(?t :o/pick {:v ?p})").await?.0,
         ["(t:1 :o/pick {:v :mid})"]
     );
     assert_eq!(
-        here.submit("(select (?t :t/level* ?p))").await?.0.len(),
+        here.submit("(?t :t/level* ?p)").await?.0.len(),
         3,
         "the facts read as before"
     );
@@ -716,7 +753,7 @@ async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        here.submit("(select (?t :o/case ?p))").await?.0,
+        here.submit("(?t :o/case ?p)").await?.0,
         ["(t:1 :o/case :high)"]
     );
     Ok(())

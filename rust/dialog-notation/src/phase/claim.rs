@@ -746,9 +746,19 @@ pub(super) fn unquoted(kind: Option<&Type>, value: &Syntax) -> Option<Error> {
             };
             unquoted(kind, value)
         }),
+        // What a word gathers is of a type no claim says.
+        Syntax::Application(_, operand)
+            if value.applies().is_some_and(|word| GATHERS.contains(&word)) =>
+        {
+            (operand.items.iter().chain(operand.terms.values()))
+                .find_map(|held| unquoted(None, held))
+        }
         _ => None,
     }
 }
+
+/// The words that gather what a head concludes.
+const GATHERS: [&str; 5] = ["list", "count", "distinct", "max", "min"];
 
 /// The key type of a positional relation, `{position entity}`.
 pub const POSITION: &str = "position";
@@ -1658,6 +1668,12 @@ impl Claim {
             true => vec![every],
             false => vec![last, every],
         }
+    }
+
+    /// The claim under the short name `name`, and its star where it has one.
+    pub(super) fn called_short(&self, name: &str) -> Claim {
+        let star = if self.starred() { "*" } else { "" };
+        self.named(&format!("{name}{star}"), self.cardinality)
     }
 
     /// The claim under the name `name`, a use of which reads `cardinality`.
@@ -3260,6 +3276,16 @@ impl Relations {
     pub(crate) fn declare_transient(&mut self, claim: Claim) {
         self.transient.push(claim.name.clone());
         self.declare_name(claim);
+    }
+
+    /// Forget what the relation `name` is, for a query that concludes one of
+    /// its own under it ([`super::query`]).
+    pub(super) fn set_aside(&mut self, name: &str) {
+        let bare = name.trim_end_matches(['*', '!']);
+        for name in [bare.to_string(), format!("{bare}*")] {
+            self.claims.remove(&name);
+            self.rechannel_name(&name);
+        }
     }
 
     /// Forget the claims [`declare_transient`]

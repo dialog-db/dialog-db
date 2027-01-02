@@ -119,7 +119,7 @@ struct Page {
 
 impl Page {
     async fn open<E: Writer>(program: &Program<'_, E>, at: usize) -> Result<Page> {
-        let text = format!("(select (l:1 :list/view-{at} {{:html ?page}}))");
+        let text = format!("(l:1 :list/view-{at} {{:html ?page}})");
         let live = Live::from(program.branch);
         let mut page = Page {
             followed: live.follow(&program.analyzer, &text, program.env).await?,
@@ -283,7 +283,7 @@ async fn drawn(cases: &[(&str, String, [&str; 2], &str)]) -> Result<()> {
             for (_, page) in pages.iter().filter(|(of, _)| *of == at) {
                 assert_eq!(page.html(), html, "{markup} after {step:?}");
             }
-            let asked = format!("(select (l:1 :list/view-{at} {{:html ?page}}))");
+            let asked = format!("(l:1 :list/view-{at} {{:html ?page}})");
             let told = author.ask(&asked).await?;
             assert_eq!(told.len(), 1, "{markup}: {told:?}");
             assert_eq!(told, reader.ask(&asked).await?, "{markup} after {step:?}");
@@ -459,9 +459,7 @@ async fn it_keeps_an_element_around_marks_in_every_order_of_the_conditions() -> 
     author.write(FACTS).await?;
     let markup = r#"[:li {:title (option "x") :class (option ["a" "b"])} ?name]"#;
     author.write(&listed(0, markup, READ)).await?;
-    let told = author
-        .ask("(select (l:1 :list/view-0 {:html ?page}))")
-        .await?;
+    let told = author.ask("(l:1 :list/view-0 {:html ?page})").await?;
     assert_eq!(told.len(), 1);
     assert!(!told[0].contains("option"), "{told:?}");
     Ok(())

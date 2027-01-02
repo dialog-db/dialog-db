@@ -27,7 +27,7 @@ use super::{apply, is_fact, set, wrapped};
 use crate::pattern::{REST, dots, rest, rest_of};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::select::{is_empty_set, is_set};
-use crate::syntax::{Parameters, Syntax, WHILE, tagged};
+use crate::syntax::{ASK, Parameters, Syntax, WHILE, tagged};
 
 /// What the premises of one form need beside them.
 struct Parted<'a> {
@@ -246,7 +246,7 @@ pub(crate) fn of(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
     let of_a_fact =
         (operand.items.first()).is_some_and(|head| super::expand::is_shaped("fact", head));
     let from = match word.as_deref() {
-        Some("select") => 0,
+        Some(ASK) => 0,
         Some(EFFECT) if operand.items.first().is_some_and(is_fact) => 0,
         Some(WHILE | "deduce" | "induce") if of_a_fact => 1,
         Some(WHILE | "deduce" | "induce") => {

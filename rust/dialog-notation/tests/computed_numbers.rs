@@ -61,27 +61,31 @@ const TIED: [(&str, &str, &str, &[&str]); 4] = [
 /// Where the premises stand, `%`, and what reads the answer there, `#` the
 /// number of the case.
 const PLACES: [(&str, &str, &str); 5] = [
-    ("select", "", "(select {:c ?c :l ?l} (?c :c/l ?l) %)"),
+    (
+        "select",
+        "",
+        "(query (deduce (my:row :my/row* {:c ?c :l ?l})) (?c :c/l ?l) %)",
+    ),
     (
         "deduce",
         "(concept :out/d# :the fm.out/d# :as text) (rule (deduce (?c :out/d# ?l)) (?c :c/l ?l) %)",
-        "(select (?c :out/d# ?l))",
+        "(?c :out/d# ?l)",
     ),
     (
         "concept",
         "(concept :out/c# :the fm.out/c# :as {:l text}) (rule (deduce (?c :out/c# {:l ?l})) (?c :c/l ?l) %)",
-        "(select (?c :out/c# {:l ?l}))",
+        "(?c :out/c# {:l ?l})",
     ),
     (
         "page",
         "(view/html (?c :out/p# [:p ?l]) (?c :c/l ?l) %)",
-        "(select (?c :out/p# ?h))",
+        "(?c :out/p# ?h)",
     ),
     (
         "effect",
         "(concept :out/e# :the fm.out/e# :as text) (concept :go/x# :the fm.go/x# :as {:c entity})
          (rule (?g :go/x#! {:c ?c}) @name :app.go/x# (?c :c/l ?l) % (assert (?c :out/e# ?l)))",
-        "(select (?c :out/e# ?l))",
+        "(?c :out/e# ?l)",
     ),
 ];
 
@@ -219,7 +223,7 @@ async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
                     found.push(match notebook.submitted(&rule).await {
                         Err(error) => format!("refused: {error:#}"),
                         Ok(_) => {
-                            let (rows, _) = notebook.submitted("(select (?c :out/w ?n))").await?;
+                            let (rows, _) = notebook.submitted("(?c :out/w ?n)").await?;
                             assert_eq!(rows.len(), 1, "{rule}");
                             rows.join(" ")
                         }
@@ -261,7 +265,7 @@ async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
             .await?;
         let live = Live::new(notebook.branch.clone());
         let env = notebook.operator.clone();
-        for select in [asking(&premises), "(select (?c :out/d ?l))".into()] {
+        for select in [asking(&premises), "(?c :out/d ?l)".into()] {
             let mut standing = live.standing(notebook.select(&select)?)?;
             let mut rows = Vec::new();
             let first = standing.poll(&env).await?;
@@ -310,7 +314,7 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
                 for order in orders(&premises) {
                     let premises = order.join(" ");
                     for form in [
-                        "(select {:c ?c :l ?l} (?c :c/l ?l) %)",
+                        "(query (deduce (my:row :my/row* {:c ?c :l ?l})) (?c :c/l ?l) %)",
                         "(rule (deduce (?c :c/l \"x\")) %)",
                     ] {
                         let checked = check(&analyzer, &form.replace('%', &premises));
@@ -367,7 +371,7 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
     rule.clone().assert(&mut changes);
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let (rows, _) = notebook.submit("(select (?c :o/float ?n))").await?;
+    let (rows, _) = notebook.submit("(?c :o/float ?n)").await?;
     assert_eq!(rows, ["(c:1 :o/float 6.0)"]);
     notebook
         .submit(
@@ -376,7 +380,7 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
         )
         .await?;
     let (aside, _) = notebook
-        .submit("(select (?r :aside/cycle* ?w)) (select (?r :aside/why* ?w))")
+        .submit("(?r :aside/cycle* ?w) (?r :aside/why* ?w)")
         .await?;
     assert!(aside.is_empty(), "{aside:?}");
 
@@ -440,9 +444,13 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                             "(concept :out/r{at} :the fm.out/r{at} :as text)
                              (rule (deduce (?c :out/r{at} ?l)) (?c :c/l ?l) {body})"
                         );
-                        let mut asked =
-                            vec![(format!("(select [?c ?l] (?c :c/l ?l) {body})"), None)];
-                        asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));
+                        let mut asked = vec![(
+                            format!(
+                                "(query (deduce (my:row :my/row* [?c ?l])) (?c :c/l ?l) {body})"
+                            ),
+                            None,
+                        )];
+                        asked.push((format!("(?c :out/r{at} ?l)"), Some(rule)));
                         // An optional read first is no select yet (#1124).
                         // A greatest read first is that of the select's rows, and one
                         // that is counted is no row of it.

@@ -6,7 +6,7 @@
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `deduce` | any other | its `deduce`. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
+//! | `deduce` | any other | its `deduce`. Where a field of the head is `(max ?rank)` or `(min ?rank)` beside what the subject has one value of, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,8 @@ use crate::syntax::{Parameters, Syntax, WHILE};
 use super::super::super::{
     apply, apply_parts, fact_parts, formula_parts, keyword, member, members, wrapped,
 };
+use crate::phase::fold::picks_whole;
+
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
 /// What the step that concludes a relation is called, by which a form that
@@ -61,7 +63,16 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
         }
         if relation.as_label().is_some() {
             let election = Election::of(value).map_err(|error| refused(form, error))?;
-            let concluded = match election {
+            // Beside what the subject has one value of, the record picked whole
+            // is the record of the greatest. Beside anything else it is not.
+            let whole = |election: &Election| {
+                let Syntax::Variable(rank) = &election.rank else {
+                    return false;
+                };
+                let head = fact(subject, relation, election.record.clone(), layer);
+                picks_whole(&head, rank, body)
+            };
+            let concluded = match election.filter(whole) {
                 Some(election) => apply(
                     election.by.word(),
                     vec![election.record, keyword("by"), election.rank],
@@ -432,8 +443,9 @@ impl Elector {
     }
 }
 
-/// A concept whose head's record has a field written `(max ?rank)` or
-/// `(min ?rank)`: it elects one whole record a subject
+/// A head whose record has one field written `(max ?rank)` or `(min ?rank)`, as
+/// the record picked whole by it. It says the same where the rest of the record
+/// is one value of the subject, and is what is stored there
 /// (`design/notation-integration.md`, A3).
 struct Election {
     by: Elector,
@@ -444,15 +456,15 @@ struct Election {
 }
 
 impl Election {
-    /// The election the head's record `value` of the relation `name` says,
-    /// `None` where no field elects. Two electing fields are refused, since
-    /// which of them orders the records is not said, and so is an elector of
-    /// anything but one variable.
+    /// The election the head's record `value` says, `None` where no field
+    /// elects, or several do, each of which is gathered for itself. An elector
+    /// of anything but one variable is refused.
     fn of(value: &Syntax) -> Result<Option<Election>, Error> {
         let Syntax::Map(fields) = value else {
             return Ok(None);
         };
-        let mut found: Option<(Elector, Syntax, &Syntax)> = None;
+        let mut found: Option<(Elector, Syntax)> = None;
+        let mut several = false;
         let mut record = fields.clone();
         for ((key, value), (_, held)) in fields.iter().zip(&mut record) {
             let Some(by) = Elector::of(value) else {
@@ -466,18 +478,11 @@ impl Election {
                     by = by.word()
                 )));
             };
-            if let Some((_, _, first)) = found {
-                return Err(Error::Refused(format!(
-                    ":{} and :{} both elect: a record is elected by one field, `(max ?rank)` or \
-                     `(min ?rank)`, and which of the two orders the records is not said",
-                    member(first).unwrap_or_default(),
-                    member(key).unwrap_or_default()
-                )));
-            }
+            several |= found.is_some();
             *held = variable.clone();
-            found = Some((by, variable.clone(), key));
+            found = Some((by, variable.clone()));
         }
-        let Some((by, rank, _)) = found else {
+        let Some((by, rank)) = found.filter(|_| !several) else {
             return Ok(None);
         };
         Ok(Some(Election {

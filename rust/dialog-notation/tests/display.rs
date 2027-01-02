@@ -51,7 +51,7 @@ async fn it_draws_the_list_under_the_page_policy() -> Result<()> {
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     let (ui, diagnostics) = notebook
-        .submit("(select (list:1 :todo/list-page {:html ?page}))")
+        .submit("(list:1 :todo/list-page {:html ?page})")
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(

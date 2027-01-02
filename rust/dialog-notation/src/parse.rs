@@ -103,9 +103,7 @@ mod tests {
     #[dialog_common::test]
     fn it_prints_a_text_that_spans_lines_as_it_was_written() -> Result<(), Error> {
         back("(assert (xyz.el el:1 source: \"one\n  \\\"two\\\" \\\\ three\n\"\n  name: \"x\"))")?;
-        back(
-            "(assert (xyz.el {:of el:1 :source \"one\ntwo\"})) ; after\n(select (xyz.el ?e source: ?s))",
-        )
+        back("(assert (xyz.el {:of el:1 :source \"one\ntwo\"})) ; after\n(xyz.el ?e source: ?s)")
     }
 
     #[dialog_common::test]
@@ -190,16 +188,18 @@ mod tests {
     /// comment above it.
     #[dialog_common::test]
     fn it_prints_the_rest_of_a_struct_where_it_was_written() -> Result<(), Error> {
-        back("(select (xyz.note {:of ?n :about {:author ?who   ... ?others}}))")?;
+        back("(xyz.note {:of ?n :about {:author ?who   ... ?others}})")?;
         back("{... ?all}")?;
         // A key the struct ends on is printed as it was written, with
         // no value.
-        back("(select (xyz.note {:of ?n :about {:author ?who ...}}))")?;
+        back("(xyz.note {:of ?n :about {:author ?who ...}})")?;
         back("{:author ?who\n  ... }")?;
         back("{:pinned}")?;
         // `...` is a part like any other, wherever it stands, and a
         // quote is printed as it was written.
-        back("(rule (syntax (all ?first   ... ?more))\n  (expand (select ?head ...)))")?;
+        back(
+            "(rule (syntax (all ?first   ... ?more))\n  (expand (query (deduce (my:row :my/row* ?head)) ...)))",
+        )?;
         back("(assert (xyz.note {:of note:1 :tags '(1 2   (3 4))}))")?;
         back("(assert (xyz.note {:of note:1 :tags (quote (1 2))}))")?;
         back("{:author ?who\n ; and whatever else\n ... ?others }")?;

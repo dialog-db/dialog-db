@@ -44,9 +44,9 @@ const WORDS: [&str; 8] = [
     "assert",
     "concept",
     "deduce",
+    "query",
     "retract",
     "rule",
-    "select",
     "uninstall",
     "unless",
 ];

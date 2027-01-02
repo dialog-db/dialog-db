@@ -104,7 +104,7 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
         .submit(r#"(assert (todo:2 :todo/title "eggs" :todo/done true))"#)
         .await?;
     assert_eq!(
-        notebook.submit("(select (?t :todo/open ?open))").await?.0,
+        notebook.submit("(?t :todo/open ?open)").await?.0,
         [r#"(todo:1 :todo/open {:title "milk"})"#]
     );
     Ok(())

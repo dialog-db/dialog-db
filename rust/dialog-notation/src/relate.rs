@@ -148,10 +148,17 @@ fn way(at: usize, tree: &Syntax, said: Option<&Vec<Said>>, part: &Syntax) -> Pat
 }
 
 /// The rules of the document's own that `steps` install, by the form of
-/// each: none a fold is derived by, which the notation adds.
-pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
+/// each: none a fold is derived by, which the notation adds, and none of a
+/// question, which keeps nothing.
+pub(crate) fn rules<'s>(
+    steps: &'s [Step],
+    written: Option<&Syntax>,
+) -> impl Iterator<Item = Entity> + 's {
     let folded = format!("{}.", crate::phase::fold::FOLDED);
-    steps.iter().filter_map(move |step| match step {
+    let asks = (written.and_then(Syntax::applies))
+        .is_some_and(|word| [crate::syntax::ASK, crate::syntax::QUERY].contains(&word));
+    let installed = if asks { &[] } else { steps };
+    installed.iter().filter_map(move |step| match step {
         Step::Deduce(rule) => {
             let derived = rule
                 .conclusion()

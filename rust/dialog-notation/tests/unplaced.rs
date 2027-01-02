@@ -24,7 +24,7 @@ const CLAIMS: &str = r#"
 (rule (_ :todo/add! {:title ?t}) (assert (todo:heard :todo/heard* ?t)))
 "#;
 
-const STORED: &str = "(select (?e :todo/add ?v :in _))";
+const STORED: &str = "(?e :todo/add ?v :in _)";
 
 async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(select).await?.0)
@@ -56,7 +56,7 @@ async fn it_refuses_an_assert_that_says_no_place() -> Result<()> {
             "{text}: {refused:#}"
         );
         assert!(rows(&mut notebook, STORED).await?.is_empty(), "{text}");
-        let beside = rows(&mut notebook, "(select (?e :todo/title ?t))").await?;
+        let beside = rows(&mut notebook, "(?e :todo/title ?t)").await?;
         assert!(beside.is_empty(), "{text}: {beside:?}");
     }
     Ok(())
@@ -70,11 +70,11 @@ async fn it_takes_an_assert_that_says_its_place() -> Result<()> {
     for (text, read) in [
         (
             r#"(assert (:todo/add! {:title "a"}))"#.to_string(),
-            "(select (todo:heard :todo/heard* ?t))",
+            "(todo:heard :todo/heard* ?t)",
         ),
         (
             r#"(assert (:todo/add {:title "a"} :in :channel))"#.to_string(),
-            "(select (todo:heard :todo/heard* ?t))",
+            "(todo:heard :todo/heard* ?t)",
         ),
         (
             r#"(assert (:todo/add {:title "a"} :in :session))"#.to_string(),
@@ -92,7 +92,7 @@ async fn it_takes_an_assert_that_says_its_place() -> Result<()> {
             format!(
                 "(deduce {{:when #{{(?t :todo/old ?title)}} :assert #{{(:todo/title ?title)}}}}) {old}"
             ),
-            "(select (?e :todo/title ?t))",
+            "(?e :todo/title ?t)",
         ),
     ] {
         let mut notebook = Notebook::open().await?;

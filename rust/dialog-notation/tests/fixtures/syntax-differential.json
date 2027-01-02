@@ -597,7 +597,7 @@
   "name": "only_a_core_form_is_looked_into#2",
   "rules": "(rule (deduce (?f :syntax-expansion* `(?t :todo/done false))) @name :app/open (?f :syntax-form `(app/open ?t)))",
   "forms": [
-   "(select (?t :todo/title ?x) (app/open ?t))"
+   "(query (deduce (my:row :my/row* [?t ?x])) (?t :todo/title ?x) (app/open ?t))"
   ]
  },
  {

@@ -13,6 +13,9 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -182,7 +185,7 @@ async fn it_writes_nothing_of_a_refused_wider_number_chain() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/n8 ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/n8 ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -226,11 +229,13 @@ async fn it_accepts_an_inferred_float_into_a_float_field() -> Result<()> {
 async fn it_divides_under_unless_as_outside_it() -> Result<()> {
     let mut notebook = notebook(&["(assert (x:1 :src/n 3))"]).await?;
     let (positive, _) = notebook
-        .submit("(select [?p ?x] (?p :src/n ?x) ([?x 2] math-quotient 1))")
+        .submit(
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) ([?x 2] math-quotient 1))",
+        )
         .await?;
     assert!(positive.is_empty(), "3 / 2 is no 1: {positive:?}");
     let (negated, _) = notebook
-        .submit("(select [?p ?x] (?p :src/n ?x) (unless ([?x 2] math-quotient 1)))")
+        .submit("(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) (unless ([?x 2] math-quotient 1)))")
         .await?;
     assert_eq!(subjects(&negated), ["x:1"], "unless 3 / 2 = 1: {negated:?}");
     Ok(())
@@ -247,7 +252,7 @@ async fn it_divides_nothing_by_a_float_zero() -> Result<()> {
         "(assert (x:3 :src/f 3.5)) (assert (x:3 :src/g -0.0))",
     ])
     .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert_eq!(subjects(&rows), ["x:1"], "{rows:?}");
     Ok(())
 }
@@ -359,42 +364,54 @@ async fn it_compares_a_peers_edge_values_as_they_are_stored() -> Result<()> {
             all.iter().filter(|s| !these.contains(s)).cloned().collect()
         };
         let forms: Vec<(String, Vec<String>)> = vec![
-            (format!("(select (?p :p/a {literal}))"), answer(&|v| v == c)),
+            (format!("(?p :p/a {literal})"), answer(&|v| v == c)),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (?v = {literal}))"),
+                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v = {literal}))"),
                 answer(&|v| v == c),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (unless (?v = {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v = {literal})))"
+                ),
                 answer(&|v| v != c),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (?v < {literal}))"),
+                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v < {literal}))"),
                 answer(&|v| v < c),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (?v <= {literal}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v <= {literal}))"
+                ),
                 answer(&|v| v <= c),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (?v > {literal}))"),
+                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v > {literal}))"),
                 answer(&|v| v > c),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (?v >= {literal}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v >= {literal}))"
+                ),
                 answer(&|v| v >= c),
             ),
-            ("(select (?p :hit/a ?n))".to_string(), answer(&|v| v < c)),
+            ("(?p :hit/a ?n)".to_string(), answer(&|v| v < c)),
             (
-                format!("(select [?p ?t] (?p :app/title ?t) (unless (?p :p/a {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :p/a {literal})))"
+                ),
                 without(answer(&|v| v == c)),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (unless (?v = {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v = {literal})))"
+                ),
                 answer(&|v| v != c),
             ),
             (
-                format!("(select [?p ?v] (?p :p/a ?v) (unless (?v < {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v < {literal})))"
+                ),
                 answer(&|v| v >= c),
             ),
         ];
@@ -474,12 +491,21 @@ async fn it_reads_unsized_claims_as_stored() -> Result<()> {
     )
     .await?;
     for (read, expected) in [
-        ("(select (?p :src/f 0.1))", vec!["x:1"]),
-        ("(select [?p ?v] (?p :src/f ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select [?p ?v] (?p :src/f ?v) (?v > 0.1))", vec!["x:2"]),
-        ("(select (?p :src/any 0.1))", vec!["x:1"]),
-        ("(select (?p :src/n 3))", vec!["x:1"]),
-        ("(select [?p ?v] (?p :src/n ?v) (?v < 4))", vec!["x:1"]),
+        ("(?p :src/f 0.1)", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f ?v) (?v = 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f ?v) (?v > 0.1))",
+            vec!["x:2"],
+        ),
+        ("(?p :src/any 0.1)", vec!["x:1"]),
+        ("(?p :src/n 3)", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/n ?v) (?v < 4))",
+            vec!["x:1"],
+        ),
     ] {
         let (rows, _) = notebook.submit(read).await?;
         assert_eq!(subjects(&rows), expected, "{read}: {rows:?}");
@@ -533,27 +559,36 @@ async fn it_answers_unless_over_a_record_with_no_float_as_before() -> Result<()>
     .await?;
     for (read, expected) in [
         (
-            "(select [?p ?t] (?p :app/title ?t) (unless (?p :x/r {:a 1})))",
+            "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :x/r {:a 1})))",
             vec!["x:2", "x:3"],
         ),
         (
-            "(select [?p ?t] (?p :app/title ?t) (unless (?p :x/r {:a 1 :b _})))",
+            "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :x/r {:a 1 :b _})))",
             vec!["x:2", "x:3"],
         ),
         (
-            r#"(select [?p ?t] (?p :app/title ?t) (unless (?p :x/r {:a 1 :b "u"})))"#,
+            r#"(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :x/r {:a 1 :b "u"})))"#,
             vec!["x:1", "x:2", "x:3"],
         ),
         (
-            "(select [?p ?n] (?p :src/n ?n) (unless (?p :x/r {:a ?n})))",
+            "(query (deduce (my:row :my/row* [?p ?n])) (?p :src/n ?n) (unless (?p :x/r {:a ?n})))",
             vec!["x:2", "x:3"],
         ),
         (
-            r#"(select [?p ?n] (?p :src/n ?n) (unless (?p :x/r {:b "t"})))"#,
+            r#"(query (deduce (my:row :my/row* [?p ?n])) (?p :src/n ?n) (unless (?p :x/r {:b "t"})))"#,
             vec!["x:3"],
         ),
     ] {
-        let (rows, _) = notebook.submit(read).await?;
+        // A rule reads the record, and the `unless` what it concludes.
+        let (before, held) = read.split_once("(unless ").unwrap_or((read, ""));
+        let held = held.strip_suffix("))").unwrap_or(held);
+        let said: &[&str] = match held.contains("?n") {
+            true => &["?p", "?n"],
+            false => &["?p"],
+        };
+        let (rule, unless) = asking::unless(held, said);
+        notebook.submit(&rule).await?;
+        let (rows, _) = notebook.submit(&format!("{before}{unless})")).await?;
         assert_eq!(subjects(&rows), expected, "{read}: {rows:?}");
     }
     Ok(())
@@ -577,7 +612,7 @@ async fn it_answers_nothing_of_a_division_by_a_zero_written_out() -> Result<()> 
             "(assert (x:1 :src/n 3))",
         ])
         .await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
         assert_eq!(subjects(&rows), expected, "/ {divisor}: {rows:?}");
     }
     Ok(())
@@ -596,7 +631,7 @@ async fn it_shows_what_a_quotient_of_a_subject_answers() -> Result<()> {
         .submit("(rule (deduce (?p :dst/f ?r)) (?p :src/n _) ([?p 2] math-quotient ?r))")
         .await;
     notebook.submit("(assert (x:1 :src/n 3))").await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/f ?v)").await?;
     assert!(
         matches!(
             submitted
@@ -627,22 +662,28 @@ async fn it_compares_a_float_read_with_a_literal_through_a_variable() -> Result<
     planted(&notebook, "xyz.p/a", "x:3", dialog_query::Value::Float(0.5)).await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        ("(select [?p ?v] (?p :p/a ?v) (?v = 0.1))", vec!["x:1"]),
         (
-            "(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (?v = ?w))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v = 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?v] (?p :p/a ?v) (?v = ?w) (?w = 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v = ?w))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v = ?w) (?w = 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
             vec!["x:2", "x:3"],
         ),
-        ("(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (?v < ?w))", vec![]),
         (
-            "(select [?p ?v] (?p :p/a ?v) (?w = 0.1) (?v > ?w))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v < ?w))",
+            vec![],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v > ?w))",
             vec!["x:2", "x:3"],
         ),
     ] {

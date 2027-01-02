@@ -363,6 +363,8 @@ mod made_numbers;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "max_fields.rs"]
+mod max_fields;
 #[path = "member_election.rs"]
 mod member_election;
 #[path = "merge_order.rs"]
@@ -505,6 +507,8 @@ mod premised;
 mod primitive_writes;
 #[path = "query.rs"]
 mod query;
+#[path = "query_rules.rs"]
+mod query_rules;
 #[path = "query_word.rs"]
 mod query_word;
 #[path = "quoted_symbols.rs"]

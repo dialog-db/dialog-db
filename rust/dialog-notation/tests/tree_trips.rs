@@ -66,7 +66,7 @@ async fn it_asks_for_the_node_opened_and_none_of_its_children() -> Result<()> {
         let (reader, branch) = origin.replica().await?;
         let mut notebook = Notebook::on(reader, branch)?;
         notebook.reopen(&[CLAIMS])?;
-        let select = "(select (?s :node/child* {:of ?c :kind ?k}))";
+        let select = "(?s :node/child* {:of ?c :kind ?k})";
         // What the replica reads of its own branch it reads before.
         assert!(notebook.submit(select).await?.0.is_empty());
         notebook

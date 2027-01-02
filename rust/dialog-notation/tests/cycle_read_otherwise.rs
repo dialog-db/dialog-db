@@ -57,10 +57,10 @@ async fn it_reads_a_cycle_as_another_type_than_it_concludes() -> Result<()> {
                 other.submit(CLAIMS).await?;
                 for (name, notebook) in [("here", &mut one), ("the peer", &mut other)] {
                     for (query, rows) in [
-                        ("(select (?r :rule/quarantined* ?c))", &[][..]),
-                        ("(select (?p :n/w* ?v))", &every),
-                        ("(select (?p :n/i* ?v))", &integers),
-                        ("(select (?p :n/e* ?v))", &texts),
+                        ("(?r :rule/quarantined* ?c)", &[][..]),
+                        ("(?p :n/w* ?v)", &every),
+                        ("(?p :n/i* ?v)", &integers),
+                        ("(?p :n/e* ?v)", &texts),
                     ] {
                         let mut found = notebook.submitted(query).await?.0;
                         found.sort();

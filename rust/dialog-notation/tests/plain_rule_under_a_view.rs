@@ -45,19 +45,19 @@ async fn it_says_nothing_of_a_plain_rule_a_view_reads() -> Result<()> {
             assert!(said.is_empty(), "{text}: {said:?}");
         }
         notebook.reopen(&CONCEPTS)?;
-        for (select, row) in [
+        for (asked, row) in [
             (
-                "(select (?p :show/person ?v))",
+                "(?p :show/person ?v)",
                 "(:gozala :show/person {:html [:div [:p \"Irakli\"] [:p 41]]})",
             ),
             (
-                "(select (?p :gozala/person ?v))",
+                "(?p :gozala/person ?v)",
                 "(:gozala :gozala/person {:age 41 :name \"Irakli\"})",
             ),
         ] {
-            let (rows, said) = notebook.submit(select).await?;
+            let (rows, said) = notebook.submit(asked).await?;
             assert_eq!(rows, [row], "{view}");
-            assert!(said.is_empty(), "{select} after {view}: {said:?}");
+            assert!(said.is_empty(), "{asked} after {view}: {said:?}");
         }
     }
     Ok(())
@@ -90,7 +90,7 @@ async fn it_draws_a_view_stored_beside_a_plain_rule() -> Result<()> {
             notebook.submitted(text).await?;
         }
         notebook.reopen(&concepts)?;
-        let (rows, said) = notebook.submitted("(select (?p :p/page ?v))").await?;
+        let (rows, said) = notebook.submitted("(?p :p/page ?v)").await?;
         for drawn in [
             "(p:1 :p/page {:html [:div [:b \"Ann\"]]})",
             "(p:2 :p/page {:html [:div [:b \"Bob\"]]})",

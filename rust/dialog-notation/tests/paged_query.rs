@@ -69,7 +69,7 @@ async fn opened() -> Result<Notebook> {
 
 async fn page(notebook: &mut Notebook, window: &str) -> Result<String> {
     let (answers, _) = notebook
-        .submit(&format!("(select ({window} :list/page {{:html ?p}}))"))
+        .submit(&format!("({window} :list/page {{:html ?p}})"))
         .await?;
     match answers.as_slice() {
         [one] => Ok(one.clone()),
@@ -145,7 +145,7 @@ async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
             .collect::<Vec<_>>();
         for (subject, view) in subjects.iter().zip(attribute(&page, "data-view")) {
             let (row, _) = notebook
-                .submit(&format!("(select ({subject} :{view} {{:html ?row}}))"))
+                .submit(&format!("({subject} :{view} {{:html ?row}})"))
                 .await?;
             drawn.extend(row);
         }
@@ -170,10 +170,7 @@ async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
 async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     let mut notebook = opened().await?;
     let mut page = notebook
-        .page(
-            "(select (window:1 :list/page {:html ?p}))",
-            StringHost::default(),
-        )
+        .page("(window:1 :list/page {:html ?p})", StringHost::default())
         .await?;
     notebook.frame(&mut page).await?;
     let keys = |page: &session::Page<StringHost>| {
@@ -204,7 +201,7 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     let other = notebook.frame(&mut page).await?;
     assert!(other.is_empty(), "{other:?}");
     let (members, _) = notebook
-        .submit(r#"(select (list:messages :list/item* {"bc" ?m}))"#)
+        .submit(r#"(list:messages :list/item* {"bc" ?m})"#)
         .await?;
     assert_eq!(
         members.len(),
@@ -241,9 +238,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
              (?k < ?hi))"#,
     )
     .await?;
-    let (span, diagnostics) = notebook
-        .submit("(select (?w :list/span* {:key ?k}))")
-        .await?;
+    let (span, diagnostics) = notebook.submit("(?w :list/span* {:key ?k})").await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         span,
@@ -260,9 +255,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
         r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "c" :in :session)) (assert (window:1 :window/to "e" :in :session))"#,
     )
     .await?;
-    let (span, diagnostics) = notebook
-        .submit("(select (window:1 :list/span* {:key ?k}))")
-        .await?;
+    let (span, diagnostics) = notebook.submit("(window:1 :list/span* {:key ?k})").await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         span,
@@ -291,7 +284,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
         .join("\n");
     write(&mut notebook, &rows).await?;
 
-    let subscription = subscription_of("(select (window:1 :list/page {:html ?p}))")?;
+    let subscription = subscription_of("(window:1 :list/page {:html ?p})")?;
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     // What the documents define, known to the analyzer that stages.
@@ -346,7 +339,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
         before,
         "nothing of the window reaches the primary"
     );
-    let (primary, _) = notebook.submit("(select (?w :window/list ?l))").await?;
+    let (primary, _) = notebook.submit("(?w :window/list ?l)").await?;
     assert!(
         primary.is_empty(),
         "the primary holds no window: {primary:?}"

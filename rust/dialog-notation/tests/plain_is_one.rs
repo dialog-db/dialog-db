@@ -101,7 +101,7 @@ async fn it_moves(when: &str, several: usize) -> Result<()> {
         "{said:?}"
     );
     notebook.submit("(:c/go! {:p p:1})").await?;
-    let held = values(&mut notebook, "(select (p:1 :o/t* ?t))").await?;
+    let held = values(&mut notebook, "(p:1 :o/t* ?t)").await?;
     assert_eq!(held.len(), several, "{held:?}");
     // What can't be stored at all is refused as before.
     let two = "(rule (_ :c/go! {:p ?p}) (assert (?p :o/t \"a\" :o/t \"b\")))";
@@ -437,11 +437,11 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
         notebook.submit(sent).await?;
         let mut held = Vec::new();
         for name in ["t", "n", "by"] {
-            held.extend(values(&mut notebook, &format!("(select (?p :o/{name}* ?v))")).await?);
+            held.extend(values(&mut notebook, &format!("(?p :o/{name}* ?v)")).await?);
         }
         assert_eq!(held, [left], "{rule}");
         let told = "(concept :rule/warning :the dialog.rule/warning :as text)
-                    (select (?r :rule/warning* ?why))";
+                    (?r :rule/warning* ?why)";
         let told = values(&mut notebook, told).await?;
         assert_eq!(told, Vec::<String>::new(), "{rule}");
     }
@@ -456,16 +456,16 @@ async fn it_takes_one_value_each_of_several_entities() -> Result<()> {
     for (rule, read) in [
         (
             "(rule (_ :c/go! {:p ?p}) (?p :p/tag* ?t) ({:of ?t} entity-from ?one) (assert (?one :o/t ?t)))",
-            "(select (?one :o/t ?t))",
+            "(?one :o/t ?t)",
         ),
         (
             "(rule (_ :c/go! {:p ?p}) (?p :p/tag* ?t) (assert (:c/told! {:t ?t})))
              (rule (?told :c/told! {:t ?t}) (assert (?told :o/t ?t)))",
-            "(select (?one :o/t ?t))",
+            "(?one :o/t ?t)",
         ),
         (
             "(rule (_ :c/go! _) (?p :p/tag* _) (?p :p/name ?n) (assert (?p :o/t ?n)))",
-            "(select (?p :o/t ?n))",
+            "(?p :o/t ?n)",
         ),
     ] {
         let mut notebook = Notebook::open().await?;
@@ -535,19 +535,19 @@ async fn it_runs_a_stored_rule_that_writes_several() -> Result<()> {
         notebook.reopen(&[CLAIMS])?;
         let (_, said) = notebook.submit("(:c/go! {:p p:1})").await?;
         assert!(said.is_empty(), "{said:?}");
-        let shown = values(&mut notebook, "(select (p:1 :o/t ?t))").await?;
+        let shown = values(&mut notebook, "(p:1 :o/t ?t)").await?;
         assert_eq!(shown.len(), 1, "a plain read shows one: {shown:?}");
-        let held = values(&mut notebook, "(select (p:1 :o/t* ?t))").await?;
+        let held = values(&mut notebook, "(p:1 :o/t* ?t)").await?;
         assert_eq!(held.len(), several, "it writes what it did: {held:?}");
         assert_eq!(
-            values(&mut notebook, "(select (p:1 :p/name ?n))").await?,
+            values(&mut notebook, "(p:1 :p/name ?n)").await?,
             ["(p:1 :p/name \"Ada\")"]
         );
         let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-                     (select (?r :rule/quarantined* ?v))";
+                     (?r :rule/quarantined* ?v)";
         assert_eq!(values(&mut notebook, aside).await?, Vec::<String>::new());
         let told = "(concept :rule/warning :the dialog.rule/warning :as text)
-                    (select (?r :rule/warning* ?why))";
+                    (?r :rule/warning* ?why)";
         let told = values(&mut notebook, told).await?;
         assert!(
             matches!(told.as_slice(), [why] if why.contains("several-written: demo.o/t is written as one value")),

@@ -209,24 +209,12 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
 #[dialog_common::test]
 async fn it_refuses_writing_a_number_its_relation_holds_none_of() -> Result<()> {
     for (write, read) in [
-        (
-            "(assert (x:1 :board/num* -3))",
-            "(select (x:1 :board/num* ?v))",
-        ),
-        (
-            "(assert (x:1 :board/num* 2.5))",
-            "(select (x:1 :board/num* ?v))",
-        ),
-        (
-            "(assert (x:1 :board/int 2.5))",
-            "(select (x:1 :board/int ?v))",
-        ),
-        (
-            "(assert (x:1 :board/n8 300))",
-            "(select (x:1 :board/n8 ?v))",
-        ),
-        ("(:app/n! {:n -3})", "(select (?i :app/n! ?v))"),
-        ("(:app/i! {:n 2.5})", "(select (?i :app/i! ?v))"),
+        ("(assert (x:1 :board/num* -3))", "(x:1 :board/num* ?v)"),
+        ("(assert (x:1 :board/num* 2.5))", "(x:1 :board/num* ?v)"),
+        ("(assert (x:1 :board/int 2.5))", "(x:1 :board/int ?v)"),
+        ("(assert (x:1 :board/n8 300))", "(x:1 :board/n8 ?v)"),
+        ("(:app/n! {:n -3})", "(?i :app/n! ?v)"),
+        ("(:app/i! {:n 2.5})", "(?i :app/i! ?v)"),
     ] {
         let refused = refusals(write);
         assert!(
@@ -263,27 +251,27 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
     for (write, read, expected) in [
         (
             "(assert (x:1 :board/flt 4))",
-            "(select (x:1 :board/flt ?v))",
+            "(x:1 :board/flt ?v)",
             "(x:1 :board/flt 4.0)",
         ),
         (
             "(assert (x:1 :board/int 5))",
-            "(select (x:1 :board/int ?v))",
+            "(x:1 :board/int ?v)",
             "(x:1 :board/int 5)",
         ),
         (
             "(assert (x:1 :board/int 5.0))",
-            "(select (x:1 :board/int ?v))",
+            "(x:1 :board/int ?v)",
             "(x:1 :board/int 5)",
         ),
         (
             "(assert (x:1 :board/num* 5.0))",
-            "(select (x:1 :board/num* ?v))",
+            "(x:1 :board/num* ?v)",
             "(x:1 :board/num* 5)",
         ),
         (
             "(assert (x:1 :board/n8 5.0))",
-            "(select (x:1 :board/n8 ?v))",
+            "(x:1 :board/n8 ?v)",
             "(x:1 :board/n8 5)",
         ),
     ] {
@@ -310,7 +298,7 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
         assert!(said.is_empty(), "{received}: {said:?}");
         let (_, said) = notebook.submit(send).await?;
         assert!(said.is_empty(), "{send}: {said:?}");
-        let (rows, _) = notebook.submit("(select (?i :got/v* ?v))").await?;
+        let (rows, _) = notebook.submit("(?i :got/v* ?v)").await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(":got/v* 5)")),
             "{send}: {rows:?}"
@@ -459,20 +447,20 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
             "(concept :board/less :the demo.board/less :as integer)
 (rule (deduce (?p :board/less ?r)) (?p :board/int ?x) ([?x -2.0] math-sum ?r))",
             "(assert (x:1 :board/int 3))",
-            "(select (?p :board/less ?v))",
+            "(?p :board/less ?v)",
             "(x:1 :board/less 1)",
         ),
         (
             "(rule (deduce (?p :board/flt ?r)) (?p :board/n8 ?x) ([2 1] math-sum ?r))",
             "(assert (x:1 :board/n8 3))",
-            "(select (?p :board/flt ?v))",
+            "(?p :board/flt ?v)",
             "(x:1 :board/flt 3.0)",
         ),
         (
             "(concept :board/more :the demo.board/more :as float)
 (rule (deduce (?p :board/more ?r)) (?p :board/flt ?x) ([?x 9007199254740993] math-sum ?r))",
             "(assert (x:1 :board/flt 0.0))",
-            "(select (?p :board/more ?v))",
+            "(?p :board/more ?v)",
             "(x:1 :board/more 9007199254740992.0)",
         ),
     ] {
@@ -537,7 +525,7 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
             "float",
         ),
         (
-            "(select {:p ?p :x ?x} (?p :board/n8 ?x) (?p :board/int ?y) ([?x ?y] math-sum ?r))",
+            "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :board/n8 ?x) (?p :board/int ?y) ([?x ?y] math-sum ?r))",
             "?y",
             "natural8",
             "integer",

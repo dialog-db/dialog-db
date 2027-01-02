@@ -130,11 +130,14 @@ async fn it_compares_a_constant_with_the_value_of_its_type() -> Result<()> {
             let expected: Vec<usize> = (0..holds.len())
                 .filter(|at| holds[*at] == (*place != "denied"))
                 .collect();
-            let select = format!("(select [?t] {})", premises.replace('C', constant));
+            let select = format!(
+                "(query (deduce (my:row :my/row* [?t])) {})",
+                premises.replace('C', constant)
+            );
             for (form, asked) in [
                 ("select", select),
-                ("deduce", format!("(select (?t :o/r{at}* ?v))")),
-                ("write", format!("(select (?t :o/w{at} ?v))")),
+                ("deduce", format!("(?t :o/r{at}* ?v)")),
+                ("write", format!("(?t :o/w{at} ?v)")),
             ] {
                 if form == "select" && *place == "alone" {
                     continue;

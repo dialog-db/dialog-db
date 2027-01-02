@@ -25,12 +25,12 @@ const FACTS: &str = "(assert (n:3 :n/z* 7)) (assert (n:3 :n/v* 4))";
 
 /// What each head concludes of a written number, and how a row shows it.
 const HEADS: [(&str, &str, &str); 4] = [
-    ("(?t :h/i* N)", "(select (?t :h/i* ?x))", "(n:3 :h/i* N)"),
-    ("(?t :h/f* N)", "(select (?t :h/f* ?x))", "(n:3 :h/f* N.0)"),
-    ("(?t :h/a* N)", "(select (?t :h/a* ?x))", "(n:3 :h/a* N)"),
+    ("(?t :h/i* N)", "(?t :h/i* ?x)", "(n:3 :h/i* N)"),
+    ("(?t :h/f* N)", "(?t :h/f* ?x)", "(n:3 :h/f* N.0)"),
+    ("(?t :h/a* N)", "(?t :h/a* ?x)", "(n:3 :h/a* N)"),
     (
         "(?t :h/r* {:n N})",
-        "(select (?t :h/r* {:n ?x}))",
+        "(?t :h/r* {:n ?x})",
         "(n:3 :h/r* {:n N})",
     ),
 ];
@@ -86,12 +86,12 @@ async fn it_answers_a_whole_number_beside_a_fraction() -> Result<()> {
     for (head, select, answers) in [
         (
             "(?t :h/f* N)",
-            "(select (?t :h/f* ?x))",
+            "(?t :h/f* ?x)",
             ["(n:3 :h/f* 1.0)", "(n:3 :h/f* 2.5)"],
         ),
         (
             "(?t :h/a* N)",
-            "(select (?t :h/a* ?x))",
+            "(?t :h/a* ?x)",
             ["(n:3 :h/a* 1)", "(n:3 :h/a* 2.5)"],
         ),
     ] {
@@ -134,7 +134,7 @@ async fn it_refuses_a_fraction_in_a_head_of_whole_numbers() -> Result<()> {
             notebook.submit(&whole).await?;
         }
         assert_eq!(
-            rows(&mut notebook, "(select (?t :h/i* ?x))").await?,
+            rows(&mut notebook, "(?t :h/i* ?x)").await?,
             ["(n:3 :h/i* 1)"]
         );
     }
@@ -163,11 +163,11 @@ async fn it_elects_among_numbers_of_either_sign() -> Result<()> {
             notebook.submit(document).await?;
         }
         assert_eq!(
-            rows(&mut notebook, "(select (?t :h/least {:n ?x}))").await?,
+            rows(&mut notebook, "(?t :h/least {:n ?x})").await?,
             ["(n:3 :h/least {:n -1})"]
         );
         assert_eq!(
-            rows(&mut notebook, "(select (?t :h/most {:n ?x}))").await?,
+            rows(&mut notebook, "(?t :h/most {:n ?x})").await?,
             ["(n:3 :h/most {:n 2})"]
         );
     }

@@ -819,7 +819,7 @@ fn a_mark_with_no_key_to_leave_out_is_refused() -> Result<()> {
     for template in [
         "(app/greet ?p (option ?nick))",
         "(app/greet {:who (?p :app/nick (option ?nick))})",
-        "(select {:who ?p :nick (option ?nick)})",
+        "(query (deduce (?p :app/shown {:nick (option ?nick)})) (?p :app/name _))",
         "(assert (?p :app/name ?name :app/nicks [(option ?nick)]))",
         "(rule (deduce (?p :app/name ?name)) (option ?nick))",
         "(retract (?p :app/name ?name :app/nick (option ?nick)))",
@@ -1017,7 +1017,7 @@ async fn a_claim_of_an_optional_type_is_typed_as_one_of_the_type() -> Result<()>
         format!(
             "(concept :app/name :the demo.app/name :as text)\n\
              (concept :app/nick :the demo.app/nick :as {kind})\n\
-             (select (?p :app/name ?m :app/nick {term}))"
+             (?p :app/name ?m :app/nick {term})"
         )
     };
     for term in ["(option ?n)", "\"A\""] {

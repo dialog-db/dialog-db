@@ -129,13 +129,13 @@ async fn it_compares_a_number_written_as_the_result_by_value_in_every_form() -> 
                     (asking(&format!("{read} {tie} {bound}")), &holds),
                     (asking(&format!("{read} (unless {cell})")), &fails),
                     (asking(&format!("{read} {bound} (unless {tie})")), &fails),
-                    ("(select (?p :k/cell {:x ?x}))".to_string(), &holds),
-                    ("(select (?p :k/tie {:x ?x}))".to_string(), &holds),
-                    ("(select (?p :o/one* ?r))".to_string(), &holds),
-                    ("(select (?p :o/any* ?r))".to_string(), &holds),
-                    ("(select (?p :o/int* ?r))".to_string(), &holds),
-                    ("(select (?p :o/fired* :cell))".to_string(), &holds),
-                    ("(select (?p :o/fired* :tie))".to_string(), &holds),
+                    ("(?p :k/cell {:x ?x})".to_string(), &holds),
+                    ("(?p :k/tie {:x ?x})".to_string(), &holds),
+                    ("(?p :o/one* ?r)".to_string(), &holds),
+                    ("(?p :o/any* ?r)".to_string(), &holds),
+                    ("(?p :o/int* ?r)".to_string(), &holds),
+                    ("(?p :o/fired* :cell)".to_string(), &holds),
+                    ("(?p :o/fired* :tie)".to_string(), &holds),
                 ] {
                     let answered = notebook.submit(&select).await;
                     let agrees = matches!(&answered, Ok((rows, _)) if subjects(rows) == *expected);
@@ -180,7 +180,7 @@ async fn it_answers_the_same_in_every_order_of_the_premises() -> Result<()> {
             ],
         )
         .await?;
-        for select in ["(select (?p :k/v {:x ?x}))", "(select (?p :o/int* ?r))"] {
+        for select in ["(?p :k/v {:x ?x})", "(?p :o/int* ?r)"] {
             let (rows, _) = notebook.submit(select).await?;
             assert_eq!(subjects(&rows), ["t:0"], "{body}: {select}");
         }
@@ -194,10 +194,10 @@ async fn it_answers_the_same_in_every_order_of_the_premises() -> Result<()> {
 async fn it_refuses_a_fraction_as_the_result_in_words() -> Result<()> {
     let mut notebook = stored("f", &[]).await?;
     for select in [
-        "(select [?p ?x] (?p :a/f ?x) ({:of ?x} math-floor 2.5))",
-        "(select [?p ?x] (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = 2.5))",
-        "(select [?p ?x] (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = \"3\"))",
-        "(select [?p ?x] (?p :a/f ?x) (?x text-length ?r))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) ({:of ?x} math-floor 2.5))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = 2.5))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) ({:of ?x} math-floor ?r) (?r = \"3\"))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?x text-length ?r))",
     ] {
         let Err(refused) = notebook.submit(select).await else {
             anyhow::bail!("{select} is accepted");

@@ -61,12 +61,12 @@ async fn answered(text: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_reads_the_primary_where_a_select_names_no_layer() -> Result<()> {
     assert_eq!(
-        answered("(select (?t :todo/title ?x))").await?,
+        answered("(?t :todo/title ?x)").await?,
         [r#"(todo:1 :todo/title "memory")"#]
     );
     assert_eq!(
-        answered("(select (?t :todo/title ?x))").await?,
-        answered("(select (?t :todo/title ?x :in :memory))").await?
+        answered("(?t :todo/title ?x)").await?,
+        answered("(?t :todo/title ?x :in :memory)").await?
     );
     Ok(())
 }
@@ -76,7 +76,7 @@ async fn it_reads_the_primary_where_a_select_names_no_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_any_layer_where_a_select_says_so() -> Result<()> {
     assert_eq!(
-        answered("(select (?t :todo/title ?x :in _))").await?,
+        answered("(?t :todo/title ?x :in _)").await?,
         [
             r#"(todo:1 :todo/title "memory")"#,
             r#"(todo:1 :todo/title "session")"#,
@@ -105,18 +105,13 @@ async fn it_reads_a_view_in_the_layer_its_premises_name() -> Result<()> {
         ("there", false, true),
         ("both", true, true),
     ] {
-        let rows = answered(&format!(
-            "{views} (select (todo:1 :todo/{view} {{:html ?h}}))"
-        ))
-        .await?;
+        let rows = answered(&format!("{views} (todo:1 :todo/{view} {{:html ?h}})")).await?;
         assert_eq!(rows.len(), 1, "{view}: {rows:?}");
         assert_eq!(rows[0].contains("\"memory\""), memory, "{view}: {rows:?}");
         assert_eq!(rows[0].contains("\"session\""), session, "{view}: {rows:?}");
     }
     assert!(
-        answered("(select (todo:2 :todo/item {:html ?h}))")
-            .await?
-            .is_empty(),
+        answered("(todo:2 :todo/item {:html ?h})").await?.is_empty(),
         "the title the session alone holds is not in the primary"
     );
     Ok(())
@@ -146,9 +141,7 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
         )
         .await?;
     let mut rows = notebook
-        .submit(
-            "(concept :todo/copied :the app.todo/copied :as text) (select (?t :todo/copied ?x))",
-        )
+        .submit("(concept :todo/copied :the app.todo/copied :as text) (?t :todo/copied ?x)")
         .await?
         .0;
     rows.sort();
@@ -179,7 +172,7 @@ async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()>
         ))
         .await?;
     let mut reached = notebook
-        .submit(&format!("{graph} (select (node:a :g/reach* ?y))"))
+        .submit(&format!("{graph} (node:a :g/reach* ?y)"))
         .await?
         .0;
     reached.sort();
@@ -188,7 +181,7 @@ async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()>
         .submit(&format!("{graph} (:g/poke! {{:node node:a}})"))
         .await?;
     let mut seen = notebook
-        .submit(&format!("{graph} (select (node:a :g/seen* ?y))"))
+        .submit(&format!("{graph} (node:a :g/seen* ?y)"))
         .await?
         .0;
     seen.sort();
@@ -231,9 +224,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
             "{claim}: {refused:?}"
         );
         let held = notebook
-            .submit(
-                "(concept :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
-            )
+            .submit("(concept :todo/note :the app.todo/note :as text) (?t :todo/note ?x :in _)")
             .await?
             .0;
         assert!(held.is_empty(), "{claim}: nothing is written: {held:?}");
@@ -256,12 +247,12 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
         .submit(&format!("{ping} (:todo/poke! {{:item todo:1}})"))
         .await?;
     let heard = notebook
-        .submit(&format!("{ping} (select (cfg:main :todo/poked* ?t))"))
+        .submit(&format!("{ping} (cfg:main :todo/poked* ?t)"))
         .await?
         .0;
     assert_eq!(heard, ["(cfg:main :todo/poked* todo:1)"]);
     let bare = notebook
-        .submit(&format!("{ping} (select (?i :todo/poke {{:item ?t}}))"))
+        .submit(&format!("{ping} (?i :todo/poke {{:item ?t}})"))
         .await?
         .0;
     assert!(bare.is_empty(), "the primary holds no send: {bare:?}");
@@ -349,9 +340,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
         .submit(&format!("{CLAIMS} (:grocery/toggle! {{:item item:1}})"))
         .await?;
     let rows = local
-        .submit(&format!(
-            "{CLAIMS} (select (item:1 :grocery/done ?d :in :memory))"
-        ))
+        .submit(&format!("{CLAIMS} (item:1 :grocery/done ?d :in :memory)"))
         .await?
         .0;
     assert_eq!(
@@ -385,12 +374,12 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         .await?;
     for (select, expected) in [
         (
-            "(select {:t ?t :g (distinct ?g)} (?t :todo/tag* _) (?t :todo/tag* ?g))",
-            r#"{:t todo:1 :g #{"mtag"}}"#,
+            "(query (deduce (my:row :my/row* {:t ?t :g (distinct ?g)})) (?t :todo/tag* _) (?t :todo/tag* ?g))",
+            r#"{:g #{"mtag"} :t todo:1}"#,
         ),
         (
-            "(select {:t ?t :n (count ?g)} (?t :todo/tag* _) (?t :todo/tag* ?g))",
-            "{:t todo:1 :n 1}",
+            "(query (deduce (my:row :my/row* {:t ?t :n (count ?g)})) (?t :todo/tag* _) (?t :todo/tag* ?g))",
+            "{:n 1 :t todo:1}",
         ),
     ] {
         let rows = notebook.submit(&format!("{tags} {select}")).await?.0;
@@ -400,12 +389,9 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         .submit(&format!("{tags} (:todo/poke! {{:item todo:1}})"))
         .await?;
     for (select, expected) in [
+        ("(todo:1 :todo/counted ?n)", "(todo:1 :todo/counted 1)"),
         (
-            "(select (todo:1 :todo/counted ?n))",
-            "(todo:1 :todo/counted 1)",
-        ),
-        (
-            "(select (todo:1 :todo/tagged ?s))",
+            "(todo:1 :todo/tagged ?s)",
             r#"(todo:1 :todo/tagged #{"mtag"})"#,
         ),
     ] {
@@ -433,10 +419,7 @@ async fn it_counts_in_the_premises_of_a_rule_that_writes() -> Result<()> {
     ] {
         notebook.submit(text).await?;
     }
-    let held = notebook
-        .submit("(select (?t :todo/counted ?n :in _))")
-        .await?
-        .0;
+    let held = notebook.submit("(?t :todo/counted ?n :in _)").await?.0;
     assert_eq!(held.len(), 2, "{held:?}");
     assert!(held[0].contains("(todo:8 :todo/counted 2"), "{held:?}");
     assert!(held[1].contains("(todo:9 :todo/counted 0"), "{held:?}");
@@ -450,7 +433,7 @@ async fn it_counts_in_the_premises_of_a_rule_that_writes() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
     for read in [
-        "(select {:h ?h :l ?l} (todo:1 :todo/item {:html ?h} :in ?l))",
+        "(query (deduce (my:row :my/row* {:h ?h :l ?l})) (todo:1 :todo/item {:html ?h} :in ?l))",
         "(concept :todo/card :the app.todo/card :as {:html any})
          (view/html (?t :todo/card ?html)
            (?t :todo/item {:html ?item} :in ?l)
@@ -483,9 +466,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
             "{read}: {refused:?}"
         );
         let held = notebook
-            .submit(
-                "(concept :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
-            )
+            .submit("(concept :todo/note :the app.todo/note :as text) (?t :todo/note ?x :in _)")
             .await?
             .0;
         assert!(held.is_empty(), "{read}: nothing is written: {held:?}");

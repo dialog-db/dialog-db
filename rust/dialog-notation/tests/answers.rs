@@ -94,7 +94,7 @@ async fn each_of_three_relations_named_alike_is_answered_with_its_own_value() ->
                 .iter()
                 .map(|(relation, _, value)| format!("{relation} {value}"))
                 .collect();
-            let select = format!("(select (?x {}))", asked.join(" "));
+            let select = format!("(?x {})", asked.join(" "));
             let (rows, _) = notebook.submit(&select).await?;
             assert_eq!(
                 rows,
@@ -105,9 +105,7 @@ async fn each_of_three_relations_named_alike_is_answered_with_its_own_value() ->
     }
     // A record's member named as a relation is the record's: the record
     // is said whole, the relation with its own value.
-    let (rows, _) = notebook
-        .submit("(select (x:1 :t/rec ?r :t/name ?n))")
-        .await?;
+    let (rows, _) = notebook.submit("(x:1 :t/rec ?r :t/name ?n)").await?;
     assert_eq!(rows, vec![r#"(x:1 :t/rec {:a 1 :name "R"} :t/name "T")"#]);
     Ok(())
 }
@@ -123,40 +121,40 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
     let mut notebook = holding(&HELD).await?;
     for (select, expected) in [
         (
-            "(select (?x :t/name ?n :t/rec {:a 1}))",
+            "(?x :t/name ?n :t/rec {:a 1})",
             vec![r#"(x:1 :t/name "T" :t/rec {:a 1 :name "R"})"#],
         ),
         (
-            "(select (?x :t/name ?n :t/rec {:a ?a ... ?more}))",
+            "(?x :t/name ?n :t/rec {:a ?a ... ?more})",
             vec![r#"(x:1 :t/name "T" :t/rec {:a 1 :name "R"})"#],
         ),
         (
-            "(select (?x :t/name _ :t/num _))",
+            "(?x :t/name _ :t/num _)",
             vec![r#"(x:1 :t/name "T" :t/num 7)"#],
         ),
         (
-            "(select (?x :t/num 7 :t/tags [_ ...]))",
+            "(?x :t/num 7 :t/tags [_ ...])",
             vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
         ),
         (
-            "(select (?x :t/num ?n :t/tags [\"a\" ?second ... ?rest]))",
+            "(?x :t/num ?n :t/tags [\"a\" ?second ... ?rest])",
             vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
         ),
         // Items written after the run are the last of the list.
         (
-            "(select (?x :t/num 7 :t/tags [\"a\" ... ?between \"c\"]))",
+            "(?x :t/num 7 :t/tags [\"a\" ... ?between \"c\"])",
             vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
         ),
-        ("(select (?x :t/num 7 :t/tags [... _ \"a\"]))", vec![]),
+        ("(?x :t/num 7 :t/tags [... _ \"a\"])", vec![]),
         (
-            "(select (?x :t/rec {:name ?n :c (option ?c)} :t/rec _))",
+            "(?x :t/rec {:name ?n :c (option ?c)} :t/rec _)",
             vec![
                 r#"(x:1 :t/rec {:a 1 :name "R"} :t/rec {:a 1 :name "R"})"#,
                 r#"(x:2 :t/rec {:a 2 :c "c" :name "S"} :t/rec {:a 2 :c "c" :name "S"})"#,
             ],
         ),
         (
-            "(select (?x :t/rec ?r :t/name (option ?n)))",
+            "(?x :t/rec ?r :t/name (option ?n))",
             vec![
                 r#"(x:1 :t/rec {:a 1 :name "R"} :t/name "T")"#,
                 r#"(x:2 :t/rec {:a 2 :c "c" :name "S"})"#,
@@ -187,24 +185,24 @@ async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
         .await?;
     for (select, expected) in [
         (
-            "(select (?x :t/lines [... {:sku ?skus :n ?ns}]))",
+            "(?x :t/lines [... {:sku ?skus :n ?ns}])",
             vec![r#"(x:1 :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
         ),
         // Read beside another relation the value is said as it was
         // read, so a pattern that names no variable can stand for each.
         (
-            r#"(select (?x :t/skus _ :t/lines [{:sku "nut"} ... {:n 2}]))"#,
+            r#"(?x :t/skus _ :t/lines [{:sku "nut"} ... {:n 2}])"#,
             vec![r#"(x:1 :t/skus ["nut" "bolt"] :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
         ),
         // A pattern that names no variable stands for each item, and
         // one item it does not match leaves the list unread.
         (
-            r#"(select (?x :t/lines [?first ... "a note"]))"#,
+            r#"(?x :t/lines [?first ... "a note"])"#,
             vec![r#"(x:2 :t/lines [{:n 4 :sku "nut"} "a note"])"#],
         ),
-        ("(select (?x :t/lines [... {:sku ?s :n 4}]))", vec![]),
+        ("(?x :t/lines [... {:sku ?s :n 4}])", vec![]),
         (
-            "(select (?x :t/skus ?skus))",
+            "(?x :t/skus ?skus)",
             vec![r#"(x:1 :t/skus ["nut" "bolt"])"#],
         ),
     ] {
@@ -224,15 +222,15 @@ async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
 async fn every_answer_written_back_answers_the_same() -> Result<()> {
     let mut notebook = holding(&HELD).await?;
     for select in [
-        "(select (?x :t/name ?a :u/name ?b))",
-        "(select (?x :u/name ?b :t/name ?a))",
-        "(select (?x :t/name ?a :u/name ?b :v/name ?c))",
-        "(select (?x :t/name ?a :t/rec {:a 1 ...}))",
-        "(select (?x :t/name ?a :t/num _))",
-        "(select (?x :t/num 7 :t/tags [_ ...]))",
-        "(select (?x :t/rec ?r :t/name ?n))",
-        "(select (?x :t/rec {:name ?n :c (option ?c)} :t/num _))",
-        "(select (?x :t/rec ?r :t/name (option ?n)))",
+        "(?x :t/name ?a :u/name ?b)",
+        "(?x :u/name ?b :t/name ?a)",
+        "(?x :t/name ?a :u/name ?b :v/name ?c)",
+        "(?x :t/name ?a :t/rec {:a 1 ...})",
+        "(?x :t/name ?a :t/num _)",
+        "(?x :t/num 7 :t/tags [_ ...])",
+        "(?x :t/rec ?r :t/name ?n)",
+        "(?x :t/rec {:name ?n :c (option ?c)} :t/num _)",
+        "(?x :t/rec ?r :t/name (option ?n))",
     ] {
         let (answered, _) = notebook.submit(select).await?;
         assert!(!answered.is_empty(), "{select}: answers");

@@ -126,6 +126,9 @@ pub(crate) struct Beside {
     /// the value of each stands where it was read, so it names its subject
     /// though the subject is not shown.
     pub placed: BTreeSet<String>,
+    /// Whether the relation holds several values a subject, `:my/row*`: what
+    /// the value shows then tells one from another.
+    pub many: bool,
 }
 
 /// A rule's value whose shape is structured, laid out as levels.
@@ -340,6 +343,17 @@ pub enum ShapeError {
          layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     Undetermined(String),
+    /// What a record shows beside the greatest or the least of something, `{:age
+    /// (max ?age) :name ?name}`, where its subject has several: the variable, the
+    /// field that is gathered, and the record picked whole by it, which the
+    /// author may have meant.
+    #[error(
+        "one subject has one value here, and ?{0} can take several for one subject: an aggregate \
+         only affects what is inside its own parentheses, so {1} says nothing of which ?{0}. For \
+         the one that goes with it write the record inside it, `{2}`; for an answer for each \
+         ?{0}, star the relation"
+    )]
+    Unpicked(String, String, String),
     /// An entry of a keyed collection holding one value a key whose value,
     /// the variable, the premises do not determine from its subject and its
     /// key together. An entry takes no `(max ?x)`, `(count ?x)` or
@@ -667,6 +681,9 @@ impl ShapeError {
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
             ShapeError::Beside(gather, of) => ShapeError::Beside(say(&gather), of),
+            ShapeError::Unpicked(of, gather, pick) => {
+                ShapeError::Unpicked(of, say(&gather), say(&pick))
+            }
             ShapeError::Nameless {
                 row,
                 shown,
@@ -2719,7 +2736,7 @@ impl Shaped {
     }
 }
 
-/// A select of a shaped rule's value, `(select (b:1 :board/view ?v))`:
+/// A select of a shaped rule's value, `(b:1 :board/view ?v)`:
 /// the edits that keep what the rule alone concludes, a row at a time. The
 /// answers to a select of a view are the fold of its first frame; one of a list
 /// or a record is asked as any relation is ([`Self::edits`]).
@@ -2734,7 +2751,7 @@ pub struct Subscription {
     /// a pattern its fields are matched by.
     pub value: Syntax,
     /// The relation the select was written with, `board/card` of
-    /// `(select (?b :board/card ?v))`: a row is said as the fact an
+    /// `(?b :board/card ?v)`: a row is said as the fact an
     /// author could write back. `None` for a select of the older
     /// spelling.
     pub said: Option<String>,
@@ -4178,9 +4195,10 @@ pub(crate) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTree
 /// determine from what is `given` of a fact the head concludes: its subject,
 /// its layer and, of an entry of a keyed collection, its key. One definition
 /// would give one subject, or one entry of it, several candidates there. A
-/// head that elects, `(max ?rank)` or `(min ?rank)`, picks one whole
-/// candidate itself, and has none; an aggregate gathers what it holds into
-/// one value.
+/// head that elects, `(max ?rank)` or `(max {…} :by ?rank)`, picks one whole
+/// candidate itself, and has none; an aggregate, `(max ?rank)` in a field of a
+/// record among them, gathers what it holds into one value, and says nothing
+/// of what stands beside it.
 pub(crate) fn undetermined(
     given: &[&Syntax],
     value: &Syntax,
@@ -4229,8 +4247,7 @@ pub(crate) struct Gathered {
     /// The variables of all that is gathered.
     pub names: Vec<String>,
     /// The variables that stand beside it, for each of which it is gathered: in
-    /// what the head says, and in each row of a spread it is in. None of a
-    /// greatest or a least, which chooses the whole it stands in.
+    /// what the head says, and in each row of a spread it is in.
     pub beside: BTreeSet<String>,
 }
 
@@ -4253,10 +4270,7 @@ fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>)
                 _ => of.clone(),
             },
             names: names(of),
-            beside: match word {
-                "max" | "min" => BTreeSet::new(),
-                _ => shown.clone(),
-            },
+            beside: shown.clone(),
         });
         return;
     }
@@ -4338,19 +4352,9 @@ fn beside(tree: &Syntax) -> Vec<String> {
     }
 }
 
-/// Whether `tree` holds an election, `(max ?x)` or `(min ?x)`.
+/// Whether `tree` is an election, `(max ?x)` or `(min ?x)`.
 fn elects(tree: &Syntax) -> bool {
-    match tree {
-        form if crate::phase::is_data(form) => false,
-        Syntax::Application(operator, operand) => {
-            matches!(&**operator, Syntax::Reference(word) if word == "max" || word == "min")
-                || operand.items.iter().any(elects)
-                || operand.terms.values().any(elects)
-        }
-        Syntax::Map(entries) => entries.iter().any(|(_, value)| elects(value)),
-        Syntax::Tuple(items) => items.iter().any(elects),
-        _ => false,
-    }
+    matches!(tree.applies(), Some("max" | "min"))
 }
 
 /// The layer variables of the reads among `premises` read `:in ?layer`
@@ -4647,7 +4651,8 @@ fn assign(
 /// A part's identity is what tells its rows apart that nothing above it and
 /// no read of one value determines ([`determined`]); the root's is its
 /// subject, and a value it shows that the subject does not determine is
-/// refused ([`ShapeError::Undetermined`]). A keyed spread's order is the key
+/// refused ([`ShapeError::Undetermined`]), or where the relation holds several
+/// ([`Beside::many`]) tells them apart. A keyed spread's order is the key
 /// of the entry that introduces its rows, left out of its identity but
 /// where the part gathers that key; two such entries are refused
 /// ([`ShapeError::Ordered`]).
@@ -4776,10 +4781,18 @@ fn told(
         let fixed = determined(&fixed, &line_reads);
         let own = |name: &String| given[at].tells.contains(name);
         if at == 0 {
-            if let Some(hole) = parts[0].holes.iter().find(|hole| !fixed.contains(*hole)) {
-                return Err(ShapeError::Undetermined(hole.clone()));
+            let free = parts[0].holes.iter().filter(|hole| !fixed.contains(*hole));
+            let free: Vec<&String> = free.collect();
+            if let Some(hole) = free.first().filter(|_| !beside.many) {
+                return Err(ShapeError::Undetermined(hole.to_string()));
             }
-            parts[0].identity = subject_names.clone();
+            let mut told = subject_names.clone();
+            for hole in free {
+                if !told.contains(hole) {
+                    told.push(hole.clone());
+                }
+            }
+            parts[0].identity = told;
             continue;
         }
         let key = spread::parts(&written[at])
@@ -5057,6 +5070,24 @@ fn rooted(
         reads.premises = premises;
     }
     Ok(())
+}
+
+/// The condition that says which `free` there are by one of `premises`, which
+/// each give a greatest or a least value only of those it reads too. Which one
+/// is no matter of the order they are written in, or of what `free` is called:
+/// a rule is named by it.
+pub(crate) fn root(premises: &[Syntax], free: &str) -> Option<Syntax> {
+    let binds =
+        |premise: &&Syntax| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="));
+    let reads = premises.iter().filter(binds);
+    let reads = reads.filter(|premise| names(premise).iter().any(|name| name == free));
+    let unnamed = BTreeMap::from([(free.to_string(), Syntax::Blank)]);
+    let roots = reads.map(|premise| branches::rooting(premise, free));
+    roots.min_by_key(|root| {
+        // Two relations that read `free` at other places are told apart too.
+        let named = crate::pattern::replaced(root, &unnamed).to_string();
+        (named, root.to_string())
+    })
 }
 
 /// Whether some read among `premises` types `name` as an entity or is of
@@ -5557,6 +5588,10 @@ pub(crate) fn as_gathered(gather: spread::Gather, held: Option<&Value>) -> Synta
         (spread::Gather::Distinct, _) => set_of(std::iter::empty()),
         (spread::Gather::Count, None) => Syntax::Constant(Value::UnsignedInt(0)),
         (spread::Gather::Count, Some(count)) => Syntax::Constant(count.clone()),
+        // A view gathers by neither.
+        (spread::Gather::Max | spread::Gather::Min, held) => {
+            held.map_or(Syntax::Blank, |held| Syntax::Constant(held.clone()))
+        }
     }
 }
 

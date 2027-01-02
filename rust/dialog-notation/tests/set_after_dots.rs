@@ -66,12 +66,12 @@ async fn it_takes_the_members_of_a_set_wherever_dots_stand() -> Result<()> {
         let rule = format!("(rule (deduce (?s :o/a {value})) (?s :s/name _) {premise})");
         answers(&mut notebook, &rule).await?;
         assert_eq!(
-            answers(&mut notebook, "(select (?s :o/a ?v))").await?,
+            answers(&mut notebook, "(?s :o/a ?v)").await?,
             [format!("(s:1 :o/a {one})"), format!("(s:2 :o/a {two})")],
             "{rule}"
         );
         // What is stored is shown as a rule that is the same one.
-        let stored = "(select (?rule :syntax `(rule ... _)))";
+        let stored = "(?rule :syntax `(rule ... _))";
         let shown = answers(&mut notebook, stored).await?;
         let [rule] = shown.as_slice() else {
             anyhow::bail!("{shown:?}");
@@ -81,7 +81,7 @@ async fn it_takes_the_members_of_a_set_wherever_dots_stand() -> Result<()> {
         assert_eq!(answers(&mut notebook, stored).await?, shown, "{form}");
 
         let select = format!(
-            "(select {{:v {value}}} (s:1 :s/name _) {})",
+            "(query (deduce (my:row :my/row* {{:v {value}}})) (s:1 :s/name _) {})",
             premise.replace("?s ", "s:1 ")
         );
         assert_eq!(
@@ -121,7 +121,7 @@ async fn it_compares_a_tuple_with_the_collection_read_beside_it() -> Result<()> 
         "(?l :l/all [9 ... ?rest]) (?r :l/rest ?rest)",
         "(?r :l/rest ?same) (?l :l/all ?all) (?all = [9 ... ?rest]) (?rest = ?same)",
     ] {
-        let select = format!("(select [?l ?r] {premises})");
+        let select = format!("(query (deduce (my:row :my/row* [?l ?r])) {premises})");
         assert_eq!(answers(&mut notebook, &select).await?, pairs, "{select}");
     }
     // Read of the same entity, and of one that is named.
@@ -130,7 +130,7 @@ async fn it_compares_a_tuple_with_the_collection_read_beside_it() -> Result<()> 
         "(?l :l/rest ?rest) (?l :l/all ?all) (?all = [9 ... ?rest])",
         "(l:1 :l/rest ?rest) (?l :l/all ?all) (?all = [9 ... ?rest])",
     ] {
-        let select = format!("(select [?l] {premises})");
+        let select = format!("(query (deduce (my:row :my/row* [?l])) {premises})");
         assert_eq!(
             answers(&mut notebook, &select).await?,
             ["[l:1]"],
@@ -143,7 +143,7 @@ async fn it_compares_a_tuple_with_the_collection_read_beside_it() -> Result<()> 
         "(?l :l/all ?all) (?all = [9 ... ?rest]) (?all = [?n ... ?other])",
         "(?l :l/all ?all) (?all = [9 ... ?rest]) (?rest = ?same)",
     ] {
-        let select = format!("(select [?l ?rest] {premises})");
+        let select = format!("(query (deduce (my:row :my/row* [?l ?rest])) {premises})");
         assert_eq!(
             answers(&mut notebook, &select).await?,
             [r#"[l:1 ["a" "b"]]"#, r#"[l:2 ["b" "a"]]"#, "[l:3 []]"],
@@ -168,19 +168,20 @@ async fn it_makes_a_set_of_a_tuple_in_a_condition_as_in_a_head() -> Result<()> {
     answers(&mut notebook, facts).await?;
     let made = [r#"[l:1 #{"a" "b" 9}]"#, r#"[l:2 #{"b" 9}]"#, "[l:3 #{9}]"];
     for select in [
-        "(select [?l ?u] (?l :l/part ?part) (?u = #{9 ... ?part}))",
-        "(select [?l ?u] (#{9 ... ?part} = ?u) (?l :l/part ?part))",
-        "(select [?l ?u] (?u = ?v) (?l :l/part ?part) (?v = #{9 ... ?part}))",
+        "(query (deduce (my:row :my/row* [?l ?u])) (?l :l/part ?part) (?u = #{9 ... ?part}))",
+        "(query (deduce (my:row :my/row* [?l ?u])) (#{9 ... ?part} = ?u) (?l :l/part ?part))",
+        "(query (deduce (my:row :my/row* [?l ?u])) (?u = ?v) (?l :l/part ?part) (?v = #{9 ... ?part}))",
     ] {
         assert_eq!(answers(&mut notebook, select).await?, made, "{select}");
     }
     // Inside another value too.
-    let inside = "(select [?u] (l:1 :l/part ?part) (?u = {:in [1 #{9 ... ?part}]}))";
+    let inside = "(query (deduce (my:row :my/row* [?u])) (l:1 :l/part ?part) (?u = {:in [1 #{9 ... ?part}]}))";
     assert_eq!(
         answers(&mut notebook, inside).await?,
         [r#"[{:in [1 #{"a" "b" 9}]}]"#]
     );
-    let taken = "(select [?u ?part] (?u :l/all ?all) (?all = #{9 ... ?part}))";
+    let taken =
+        "(query (deduce (my:row :my/row* [?u ?part])) (?u :l/all ?all) (?all = #{9 ... ?part}))";
     assert_eq!(
         answers(&mut notebook, taken).await?,
         [r#"[u:1 #{"a" "b"}]"#, "[u:2 #{}]"]
@@ -195,7 +196,7 @@ async fn it_makes_a_set_of_a_tuple_in_a_condition_as_in_a_head() -> Result<()> {
         answers(&mut notebook, facts).await?;
         answers(&mut notebook, rule).await?;
         assert_eq!(
-            answers(&mut notebook, "(select (?l :o/a ?u))").await?,
+            answers(&mut notebook, "(?l :o/a ?u)").await?,
             [
                 r#"(l:1 :o/a #{"a" "b" 9})"#,
                 r#"(l:2 :o/a #{"b" 9})"#,
@@ -203,7 +204,7 @@ async fn it_makes_a_set_of_a_tuple_in_a_condition_as_in_a_head() -> Result<()> {
             ]
         );
         assert_eq!(
-            answers(&mut notebook, r#"(select (?l :o/a #{"a" "b" 9}))"#).await?,
+            answers(&mut notebook, r#"(?l :o/a #{"a" "b" 9})"#).await?,
             [r#"(l:1 :o/a #{"a" "b" 9})"#]
         );
     }

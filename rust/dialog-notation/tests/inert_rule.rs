@@ -131,7 +131,7 @@ async fn it_changes_no_answer() -> Result<()> {
         let mut kept = Vec::new();
         for book in &mut books {
             for relation in READ {
-                let query = book.select(&format!("(select (?i {relation} ?n))"))?;
+                let query = book.select(&format!("(?i {relation} ?n)"))?;
                 let standing = Live::new(book.branch.clone()).standing(query)?;
                 kept.push((standing, Vec::new()));
             }
@@ -145,7 +145,7 @@ async fn it_changes_no_answer() -> Result<()> {
                 book.submit(&write).await?;
                 let env = book.operator.clone();
                 for (relation, name) in READ.iter().enumerate() {
-                    let rows = book.submit(&format!("(select (?i {name} ?n))")).await?.0;
+                    let rows = book.submit(&format!("(?i {name} ?n)")).await?.0;
                     let (standing, last) = &mut kept[at * READ.len() + relation];
                     if let Some(answers) = standing.poll(&env).await? {
                         *last = answers.iter().map(ToString::to_string).collect();

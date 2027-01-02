@@ -342,7 +342,6 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
         "(deduce {:when #{(?i :a.b/y ?n)} :assert #{(?i :b/x ?n)}})",
         "(assert (item:1 :a.b/done true))",
         "(retract (item:1 :a.b/done true))",
-        "(unless (?i :a.b/done true))",
         "(app/toggle :a.b/done)",
     ] {
         assert_eq!(chain(&words, &one(written))?, [], "{written}");
@@ -476,7 +475,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
         format!("(NAME (assert {fact}))"),
         format!("(assert (NAME {fact} {other}))"),
         format!("(rule {fact} @name :grocery/x (NAME {other}) (assert {fact}))"),
-        format!("(select (NAME {read} {read}))"),
+        format!("(NAME {read} {read})"),
         asking(&format!("{read} (NAME {read})")),
     ] {
         let all = diagnosed(&written.replace("NAME", "all"))?;
@@ -537,8 +536,8 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
             "(?f :syntax-expansion* `42)",
         ),
         (
-            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `(select ?a))",
-            "(?f :syntax-expansion* `(select ?a))",
+            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `?a)",
+            "(?f :syntax-expansion* `?a)",
         ),
     ] {
         let both = driven_refusals(&format!("{}\n{use_}", rule(several))).await?;
@@ -549,8 +548,8 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
             .submit(&format!("{}\n{use_}", rule(several)))
             .await
             .map_err(|error| error.downcast::<Error>());
-        // A form may stand for a select beside a write, and both are done.
-        if single.contains("(select") {
+        // A form may stand for a question beside a write, and both are done.
+        if single.ends_with("`?a)") {
             assert_eq!((&both, &one), (&Vec::new(), &Vec::new()));
             let row = "(item:1 :grocery/done true)".to_string();
             assert!(
@@ -583,7 +582,7 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
             "{several}: {given:?}"
         );
         assert_eq!(
-            notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+            notebook.submit("(?i :grocery/done ?d)").await?.0,
             Vec::<String>::new(),
             "{several}: nothing is written"
         );
@@ -648,7 +647,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
         .await?;
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        notebook.submit("(?i :grocery/done ?d)").await?.0,
         ["(item:1 :grocery/done true)"]
     );
     Ok(())
@@ -865,19 +864,16 @@ async fn it_runs_the_toggle() -> Result<()> {
         .await?;
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        notebook.submit("(?i :grocery/done ?d)").await?.0,
         ["(item:1 :grocery/done true)"]
     );
     assert_eq!(
-        notebook
-            .submit("(select (?i :grocery/item {:name ?n}))")
-            .await?
-            .0,
+        notebook.submit("(?i :grocery/item {:name ?n})").await?.0,
         [r#"(item:1 :grocery/item {:done true :name "milk"})"#]
     );
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        notebook.submit("(?i :grocery/done ?d)").await?.0,
         ["(item:1 :grocery/done false)"]
     );
     Ok(())
@@ -1152,13 +1148,13 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
                (:todo/create! {:title "Call mom"})"#,
         )
         .await?;
-    let titles = notebook.submit("(select (?t :todo/title ?x))").await?.0;
+    let titles = notebook.submit("(?t :todo/title ?x)").await?.0;
     assert_eq!(titles.len(), 2, "{titles:?}");
-    let dues = notebook.submit("(select (?t :todo/due _))").await?.0;
+    let dues = notebook.submit("(?t :todo/due _)").await?.0;
     assert_eq!(dues.len(), 1, "{dues:?}");
     assert!(dues[0].ends_with(r#":todo/due "today")"#), "{dues:?}");
     let mut cards: Vec<String> = notebook
-        .submit("(select (?t :todo/card {:title ?x :due (option ?d)}))")
+        .submit("(?t :todo/card {:title ?x :due (option ?d)})")
         .await?
         .0
         .into_iter()
@@ -1215,14 +1211,11 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
         .submit(r#"(assert (doc:1 :doc/meta {:text "hello"})) (assert (doc:1 :doc/index {"intro" doc:2}))"#)
         .await?;
     assert_eq!(
-        notebook
-            .submit("(select (?d :doc/meta {:text ?t}))")
-            .await?
-            .0,
+        notebook.submit("(?d :doc/meta {:text ?t})").await?.0,
         [r#"(doc:1 :doc/meta {:text "hello"})"#]
     );
     assert_eq!(
-        notebook.submit("(select (?d :doc/index {?k ?v}))").await?.0,
+        notebook.submit("(?d :doc/index {?k ?v})").await?.0,
         ["(doc:1 :doc/index {\"intro\" doc:2})"]
     );
     Ok(())
@@ -1328,7 +1321,7 @@ async fn it_takes_a_rules_relation_from_the_concept_declared() -> Result<()> {
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?i :demo-grocery/entry {:name ?n}))")
+            .submit("(?i :demo-grocery/entry {:name ?n})")
             .await?
             .0,
         [r#"(item:1 :demo-grocery/entry {:name "milk"})"#]
@@ -1400,9 +1393,9 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
 #[dialog_common::test]
 fn it_takes_a_concept_edited_so_that_a_member_is_of_another_type() -> Result<()> {
     let name = "(concept :b/entry :the demo.b/entry :as {:v any}) (rule (deduce (?e :b/entry {:v ?v})) (?e :grocery/name ?v))
-         (select (?e :b/entry {:v ?v}))";
+         (?e :b/entry {:v ?v})";
     let done = "(concept :b/entry :the demo.b/entry :as {:v any}) (rule (deduce (?e :b/entry {:v ?v})) (?e :grocery/done ?v))
-         (select (?e :b/entry {:v ?v}))";
+         (?e :b/entry {:v ?v})";
     for turns in [[name, done, name], [done, name, done]] {
         let refused = refusals_in_turn(&turns)?;
         assert!(refused.iter().all(Vec::is_empty), "{turns:?}: {refused:?}");
@@ -1461,7 +1454,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
             "{:?}",
             each.diagnostics()
         );
-        let read = check(&analyzer, &format!("(select (?e :{short} ?v))"));
+        let read = check(&analyzer, &format!("(?e :{short} ?v)"));
         assert!(
             read.refusals()
                 .any(|refused| matches!(&refused.refusal, Some(Error::Undeclared(_)))),
@@ -1500,7 +1493,7 @@ const LISTS: &str = r#"
 #[dialog_common::test]
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
-        "(select {:l ?l :t ?t} (?l :list/item {_ ?t}) (?n count ?t))",
+        "(query (deduce (my:row :my/row* {:l ?l :t ?t})) (?l :list/item {_ ?t}) (?n count ?t))",
         "(concept :list/none :the app.list/none :as any) (rule (deduce (?l :list/none ?n))
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done)) (unless (?n count ?t)))",
@@ -1570,7 +1563,7 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
         )
         .await?;
     // One read alone answers its entry.
-    let (one, _) = notebook.submit("(select (?a :list/item {_ ?x}))").await?;
+    let (one, _) = notebook.submit("(?a :list/item {_ ?x})").await?;
     assert_eq!(one.len(), 2, "{one:?}");
     notebook
         .submit(
@@ -1581,9 +1574,7 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
                (?b = list:2))",
         )
         .await?;
-    let (rows, _) = notebook
-        .submit("(select (?a :list/pair* {:x ?x :y ?y}))")
-        .await?;
+    let (rows, _) = notebook.submit("(?a :list/pair* {:x ?x :y ?y})").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
@@ -1605,7 +1596,7 @@ async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result
         )
         .await?;
     let (rows, _) = notebook
-        .submit("(select (?i :grocery/card {:name ?n :other ?o}))")
+        .submit("(?i :grocery/card {:name ?n :other ?o})")
         .await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     Ok(())
@@ -1652,7 +1643,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         "{:?}",
         checked.diagnostics()
     );
-    let read = check(&analyzer, "(select (?x :my/q ?y))");
+    let read = check(&analyzer, "(?x :my/q ?y)");
     let refused: Vec<Error> = read
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1763,9 +1754,9 @@ async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
         ))
     };
     let (refused, steps) =
-        refusals("(select {:t ?t :x ?x} (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
+        refusals("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(frobnicate ?x)"),
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.starts_with("(frobnicate ?x) is no fact")),
         "{refused:?}"
     );
     assert_eq!(steps, 0);

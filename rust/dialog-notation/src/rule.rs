@@ -44,11 +44,14 @@ use crate::Error;
 use crate::form::{Form, Part};
 use crate::parse::Parsed;
 use crate::phase::{members, set};
-use crate::syntax::{Parameters, Syntax, WHILE};
+use crate::syntax::{ASK, Parameters, QUERY, Syntax, WHILE};
 use crate::written::{Note, Path, Segment, Slot, Written};
 
 /// The word a rule is written with.
 pub(crate) const RULE: &str = "rule";
+
+/// The word a rule that is asked once and not kept is written with.
+pub(crate) const ASKED: &str = "query";
 
 /// What a rule concludes by, while its conditions hold.
 pub(crate) const DEDUCE: &str = "deduce";
@@ -67,7 +70,7 @@ type Placed<'a> = (Path, &'a Syntax);
 /// to it in the fact and in the rule as written.
 type Concluded = (Syntax, Vec<(Path, Path)>);
 
-/// The parts of `(rule …)`, by what each is.
+/// The parts of `(rule …)` or `(query …)`, by what each is.
 #[derive(Default)]
 struct Parts<'a> {
     /// The head of each `(deduce HEAD)`, a fact of one relation or of several.
@@ -111,6 +114,17 @@ impl<'a> Parts<'a> {
                 _ => parts.conditions.push(placed),
             }
         }
+        if form.applies() == Some(ASKED) {
+            return match (parts.writes.first(), parts.deduced.is_empty()) {
+                (Some((_, write)), _) => Err(Error::Refused(format!(
+                    "{form} writes: a query shows what its `(deduce …)` concludes and keeps \
+                     nothing, and what {write} would write it can't show yet. Say what it would \
+                     write as what it concludes, `(deduce (?item :my/change …))`"
+                ))),
+                (None, true) => Err(unconcluded(form, &parts.conditions)),
+                (None, false) => Ok(parts),
+            };
+        }
         match (parts.deduced.is_empty(), parts.writes.is_empty()) {
             (false, false) => Err(Error::Refused(format!(
                 "{form} both deduces and writes: what `(deduce …)` concludes holds only while the \
@@ -135,12 +149,34 @@ impl<'a> Parts<'a> {
 
 /// The word among `conditions` that may be a slip for one that concludes or
 /// writes, and that one.
-fn misspelled<'a>(conditions: &[(Path, &'a Syntax)]) -> Option<(&'a str, &'static str)> {
+fn misspelled<'a>(conditions: &[Placed<'a>]) -> Option<(&'a str, &'static str)> {
     conditions.iter().find_map(|(_, part)| {
         let word = part.applies()?;
         let near = crate::meant::near(word, [DEDUCE, "assert", "retract"].into_iter())?;
         Some((word, near))
     })
+}
+
+/// The refusal of `form`, a query of `conditions` that does not say what it
+/// shows.
+fn unconcluded(form: &Syntax, conditions: &[Placed<'_>]) -> Error {
+    if let Some((word, near)) = misspelled(conditions) {
+        return Error::Refused(format!(
+            "a query shows what it concludes, and nothing defines `{word}`: did you mean `{near}`?"
+        ));
+    }
+    let asked = |(_, one): &Placed<'_>| crate::phase::is_fact(one);
+    match conditions {
+        [fact] if asked(fact) => Error::Refused(format!(
+            "{form} says only what it reads: one relation is asked for by itself, `{}`",
+            fact.1
+        )),
+        _ => Error::Refused(format!(
+            "{form} does not say what it shows: beside its conditions a query has what it \
+             concludes of them, `(query (deduce (?item :my/answer ?name)) (?item :grocery/name \
+             ?name) …)`"
+        )),
+    }
 }
 
 /// The one head of `(deduce HEAD)`.
@@ -160,6 +196,11 @@ fn deduced(part: &Syntax) -> Result<&Syntax, Error> {
 /// `None` for any other form.
 pub(crate) fn read(form: &Syntax) -> Result<Option<Syntax>, Error> {
     Ok(placed(form)?.map(|rule| rule.form))
+}
+
+/// `form`, a `(query …)`, as the later phases read it, or why it is refused.
+pub(crate) fn asked(form: &Syntax) -> Result<Option<Syntax>, Error> {
+    Ok(asks(form)?.map(|query| query.form))
 }
 
 /// Each fact that `head`, the first part of a [`WHILE`] form, concludes: the
@@ -201,6 +242,44 @@ pub(crate) fn lenient(form: &Syntax) -> Cow<'_, Syntax> {
     }
 }
 
+/// Whether `form`, which stands by itself in a text, is a question, which writes
+/// nothing: a fact, `(?t :todo/title ?title)`, or a `(query …)`. It is told by
+/// how it is written, so a use of a macro that comes to one is not.
+pub fn is_question(form: &Syntax) -> bool {
+    form.applies() == Some(ASKED) || crate::phase::ask::stands_alone(form)
+}
+
+/// What `form`, which stands by itself, asks, as the later phases read it: a
+/// fact, [`ASK`], or a rule that is not kept, [`QUERY`]. `None` where it asks
+/// nothing.
+fn asks(form: &Syntax) -> Result<Option<Read>, Error> {
+    // What is said of a question is refused, as of any form that defines
+    // nothing.
+    if let Syntax::Said(inner, said) = form {
+        let said = |read: Read| Read {
+            form: Syntax::Said(Box::new(read.form), said.clone()),
+            from: read.from,
+        };
+        return Ok(asks(inner)?.map(said));
+    }
+    if form.applies() == Some(ASKED) {
+        let read = concluding(form, form.operand())?;
+        return Ok(read.map(|read| Read {
+            form: match read.form {
+                Syntax::Application(_, operand) => {
+                    Syntax::Application(Box::new(Syntax::Reference(QUERY.into())), operand)
+                }
+                form => form,
+            },
+            from: read.from,
+        }));
+    }
+    Ok(crate::phase::ask::stands_alone(form).then(|| Read {
+        form: crate::phase::apply(ASK, vec![form.clone()]),
+        from: vec![(vec![Segment::Item(0)], Path::new())],
+    }))
+}
+
 /// The rule `form` is: `None` where it is no `(rule …)`, or one that writes.
 fn placed(form: &Syntax) -> Result<Option<Read>, Error> {
     if let Syntax::Said(inner, said) = form {
@@ -210,7 +289,16 @@ fn placed(form: &Syntax) -> Result<Option<Read>, Error> {
         };
         return Ok(placed(inner)?.map(said));
     }
-    let Some(operand) = form.operand().filter(|_| form.applies() == Some(RULE)) else {
+    concluding(
+        form,
+        form.operand().filter(|_| form.applies() == Some(RULE)),
+    )
+}
+
+/// What `form`, of the parts `operand`, concludes while its conditions hold, a
+/// `(rule …)` or a `(query …)`; `None` for one that writes.
+fn concluding(form: &Syntax, operand: Option<&Parameters>) -> Result<Option<Read>, Error> {
+    let Some(operand) = operand else {
         return Ok(None);
     };
     let Parts {
@@ -224,6 +312,12 @@ fn placed(form: &Syntax) -> Result<Option<Read>, Error> {
     };
     (deduced.iter()).try_for_each(|(_, head)| one_fact(head))?;
     if conditions.is_empty() {
+        if form.applies() == Some(ASKED) {
+            return Err(Error::Refused(format!(
+                "{form} has no condition, and {head} is so whatever is stored: write what it is \
+                 concluded of, `(query (deduce {head}) (?item :grocery/name ?name))`"
+            )));
+        }
         return Err(Error::Refused(format!(
             "{form} has no condition: a rule holds while something does. What always holds is \
              stored, `(assert {head})`"
@@ -312,8 +406,8 @@ fn applied(concluded: Vec<Concluded>, after: &[Placed<'_>]) -> Read {
     }
 }
 
-/// Each `(rule …)` that deduces among the trees of `parsed` as the later phases
-/// read it, with where its parts were written. One that is refused is left as
+/// Each `(rule …)` that deduces among the trees of `parsed`, and each form that
+/// asks, as the later phases read it, with where its parts were written. One that is refused is left as
 /// it is: it is refused where forms are expanded.
 ///
 /// What is then said of the forms is said of the text again by what this gives.
@@ -322,7 +416,11 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
     #[cfg(feature = "repository")]
     let mut texts = BTreeMap::new();
     for tree in &mut parsed.trees {
-        from.push(match placed(tree) {
+        let read = match placed(tree) {
+            Ok(None) => asks(tree),
+            read => read,
+        };
+        from.push(match read {
             Ok(Some(rule)) => {
                 let mut form = rule.form;
                 std::mem::swap(tree, &mut form);
@@ -410,6 +508,7 @@ impl Written {
                 if from.is_empty() || said {
                     keep(path, &[], note.clone());
                 } else if path.is_empty() {
+                    let theirs_alone = note;
                     let mut note = note.clone();
                     // The conclusions are one part.
                     let after = from.iter().filter(
@@ -418,6 +517,13 @@ impl Written {
                     note.order = (0..=after.count())
                         .map(|at| Slot::Item { at, of: None })
                         .collect();
+                    // A form that is one part now, in a word of its own.
+                    for (now, _) in from.iter().filter(|(_, was)| was.is_empty()) {
+                        let mut note = theirs_alone.clone();
+                        note.comments.clear();
+                        note.after = None;
+                        keep(now, &[], note);
+                    }
                     keep(path, &[], note);
                 } else {
                     for (now, was) in from.iter().filter(|(_, was)| path.starts_with(was)) {
@@ -449,10 +555,63 @@ pub(crate) fn premised(operand: &Parameters) -> Error {
     )
 }
 
-/// The `(rule (deduce FACT)… condition…)` that says `form`, one [`read`] gave or
-/// a word of Dialog's own made. `None` where `form` is none.
+/// The word a question was asked with before a fact asked by itself.
+pub(crate) const SELECT: &str = "select";
+
+/// The refusal of `(select …)` of the parts `operand`, with what asks the same.
+pub(crate) fn selected(operand: &Parameters) -> Error {
+    let instead = match operand.items.as_slice() {
+        [] => "a fact asks by itself, `(?item :grocery/name ?name)`".to_string(),
+        [fact] => format!("a fact asks by itself, `{fact}`"),
+        items => format!(
+            "conclude a fact of what it is about, which is not kept, and give it a name that says \
+             what it is: `{}`",
+            crate::phase::apply(crate::syntax::ASK, items.to_vec())
+        ),
+    };
+    Error::Retired("`(select …)`".to_string(), instead)
+}
+
+/// The question that says `items`, the parts of an [`ASK`]: the one fact, or
+/// what the head is of each row of the conditions after it. That row is said of
+/// the first thing a condition is about that the head shows, and where it shows
+/// none, of nothing, in a relation of a made up name.
+fn question(items: &[Syntax]) -> Option<Form> {
+    let (head, conditions) = items.split_first()?;
+    if conditions.is_empty() {
+        return Some(head.form());
+    }
+    let shown = crate::phase::answer::shown(head);
+    let about = conditions.iter().find_map(|condition| {
+        let (subject, ..) = crate::phase::fact_parts(condition)?;
+        subject.filter(|subject| matches!(subject, Syntax::Variable(name) if shown.contains(name)))
+    });
+    let about = about.map_or(Form::symbol("my:row"), Syntax::form);
+    let apply = |operator: Form, parts: Vec<Form>| {
+        Form::Application(
+            Box::new(operator),
+            parts.into_iter().map(Part::Bare).collect(),
+        )
+    };
+    let row = crate::phase::keyword("my/row*").form();
+    let concluded = apply(
+        Form::symbol(DEDUCE),
+        vec![apply(about, vec![row, head.form()])],
+    );
+    let parts = std::iter::once(concluded).chain(conditions.iter().map(Syntax::form));
+    Some(apply(Form::symbol(ASKED), parts.collect()))
+}
+
+/// The `(rule (deduce FACT)… condition…)` or `(query …)` that says `form`, one
+/// [`take`] gave or a word of Dialog's own made. `None` where `form` is none.
 pub(crate) fn written(form: &Syntax) -> Option<Form> {
-    let operand = form.operand().filter(|_| form.applies() == Some(WHILE))?;
+    let word = match form.applies()? {
+        WHILE => RULE,
+        QUERY => ASKED,
+        ASK => return question(&form.operand()?.items),
+        _ => return None,
+    };
+    let operand = form.operand()?;
     let (head, after) = operand.items.split_first()?;
     let deduced = conclusions(head).into_iter().map(|fact| {
         let fact = vec![Part::Bare(fact.form())];
@@ -460,5 +619,5 @@ pub(crate) fn written(form: &Syntax) -> Option<Form> {
     });
     let parts = deduced.chain(after.iter().map(Syntax::form));
     let parts = parts.map(Part::Bare).collect();
-    Some(Form::Application(Box::new(Form::symbol(RULE)), parts))
+    Some(Form::Application(Box::new(Form::symbol(word)), parts))
 }

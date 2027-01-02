@@ -44,27 +44,27 @@ fn it_leads_a_mistake_to_the_line_to_write() -> Result<()> {
         ),
         // Words of another language.
         (
-            "(select [?n] (?p :person/name ?n) (not (?p :person/age _)))",
+            "(query (deduce (?p :my/n ?n)) (?p :person/name ?n) (not (?p :person/age _)))",
             "nothing defines `not`: what must not hold stands in `unless`",
-            "(select [?n] (?p :person/name ?n) (unless (?p :person/age _)))",
+            "(query (deduce (?p :my/n ?n)) (?p :person/name ?n) (unless (?p :person/age _)))",
         ),
         (
-            "(select [?n] (and (?p :person/name ?n) (?p :person/age _)))",
+            "(query (deduce (?p :my/n ?n)) (and (?p :person/name ?n) (?p :person/age _)))",
             "nothing defines `and`: conditions stand one after another",
-            "(select [?n] (?p :person/name ?n) (?p :person/age _))",
+            "(query (deduce (?p :my/n ?n)) (?p :person/name ?n) (?p :person/age _))",
         ),
         (
-            "(select [?n] (or (?p :person/name ?n) (?p :person/label ?n)))",
+            "(query (deduce (?p :my/n* ?n)) (or (?p :person/name ?n) (?p :person/label ?n)))",
             "nothing defines `or`: write a rule for each case",
             "(concept :person/called :the app.person/called :as text)
              (rule (deduce (?p :person/called* ?n)) (?p :person/name ?n))
              (rule (deduce (?p :person/called* ?n)) (?p :person/label ?n))
-             (select [?n] (?p :person/called* ?n))",
+             (query (deduce (?p :my/n* ?n)) (?p :person/called* ?n))",
         ),
         (
-            "(select [?n] (?p :person/age ?n) (> ?n 18))",
+            "(query (deduce (?p :my/n ?n)) (?p :person/age ?n) (> ?n 18))",
             "nothing defines `>`: it stands between what it compares, `(?n > 18)`",
-            "(select [?n] (?p :person/age ?n) (?n > 18))",
+            "(query (deduce (?p :my/n ?n)) (?p :person/age ?n) (?n > 18))",
         ),
         (
             "(view (?p :show/card [:p ?n]) (?p :person/name ?n))",
@@ -99,9 +99,9 @@ fn it_leads_a_mistake_to_the_line_to_write() -> Result<()> {
             "(assert (person:1 :person/name \"Ann\"))",
         ),
         (
-            "(select [?n] (?p person/name ?n))",
+            "(query (deduce (?p :my/n ?n)) (?p person/name ?n))",
             "a relation is written with a colon, `:person/name`",
-            "(select [?n] (?p :person/name ?n))",
+            "(query (deduce (?p :my/n ?n)) (?p :person/name ?n))",
         ),
         (
             "(assert (alice :person/name \"Ann\"))",
@@ -109,9 +109,9 @@ fn it_leads_a_mistake_to_the_line_to_write() -> Result<()> {
             "(assert (person:alice :person/name \"Ann\"))",
         ),
         (
-            "(select [?n] (alice :person/name ?n))",
+            "(query (deduce (person:alice :my/n ?n)) (alice :person/name ?n))",
             "a fact begins with its entity, `person:alice`",
-            "(select [?n] (person:alice :person/name ?n))",
+            "(query (deduce (person:alice :my/n ?n)) (person:alice :person/name ?n))",
         ),
         (
             "(assert (person:1 :person/name 'Ann'))",

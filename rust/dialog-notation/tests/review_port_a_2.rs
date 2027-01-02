@@ -69,9 +69,7 @@ async fn holding() -> Result<Notebook> {
 async fn a_keyed_entry_written_with_a_blank_among_several_relations_answers_the_entry() -> Result<()>
 {
     let mut notebook = holding().await?;
-    let (rows, _) = notebook
-        .submit(r#"(select (?x :t/name ?a :t/at* {"k" _}))"#)
-        .await?;
+    let (rows, _) = notebook.submit(r#"(?x :t/name ?a :t/at* {"k" _})"#).await?;
     assert_eq!(rows, vec![r#"(x:1 :t/name "A" :t/at* {"k" y:1})"#]);
     Ok(())
 }
@@ -84,7 +82,7 @@ async fn a_keyed_entry_written_with_a_blank_among_several_relations_answers_the_
 #[dialog_common::test]
 async fn a_stored_rule_concluding_a_selects_report_does_not_change_its_answer() -> Result<()> {
     let mut notebook = holding().await?;
-    let select = "(select (?x :t/name ?a :t/num ?n))";
+    let select = "(?x :t/name ?a :t/num ?n)";
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
@@ -127,7 +125,7 @@ async fn a_stored_rule_concluding_a_selects_report_does_not_change_its_answer() 
 #[dialog_common::test]
 async fn a_peers_rule_concluding_a_selects_report_does_not_change_its_answer() -> Result<()> {
     let mut notebook = holding().await?;
-    let select = "(select (?x :t/name ?a :t/num ?n))";
+    let select = "(?x :t/name ?a :t/num ?n)";
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
@@ -191,39 +189,36 @@ async fn an_author_cannot_conclude_a_report_relation() -> Result<()> {
 async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
     let mut notebook = holding().await?;
     for (select, expected) in [
-        ("(select (x:1 :t/name ?a))", vec![r#"(x:1 :t/name "A")"#]),
-        ("(select (?x :t/name \"A\"))", vec![r#"(x:1 :t/name "A")"#]),
+        ("(x:1 :t/name ?a)", vec![r#"(x:1 :t/name "A")"#]),
+        ("(?x :t/name \"A\")", vec![r#"(x:1 :t/name "A")"#]),
         (
-            "(select (?x :t/rec {:a 1 ...}))",
+            "(?x :t/rec {:a 1 ...})",
             vec![r#"(x:1 :t/rec {:a 1 :name "R"})"#],
         ),
         (
-            "(select (?x :t/tag* ?v))",
+            "(?x :t/tag* ?v)",
             vec![r#"(x:1 :t/tag* "p")"#, r#"(x:1 :t/tag* "q")"#],
         ),
+        ("(?x :t/at* {?k ?v})", vec![r#"(x:1 :t/at* {"k" y:1})"#]),
         (
-            "(select (?x :t/at* {?k ?v}))",
-            vec![r#"(x:1 :t/at* {"k" y:1})"#],
-        ),
-        (
-            "(select (?x :t/name ?a :t/num 7))",
+            "(?x :t/name ?a :t/num 7)",
             vec![r#"(x:1 :t/name "A" :t/num 7)"#],
         ),
         (
-            "(select (?x :t/name ?a :t/tag* \"p\"))",
+            "(?x :t/name ?a :t/tag* \"p\")",
             vec![r#"(x:1 :t/name "A" :t/tag* "p")"#],
         ),
         (
-            "(select {:x ?x :n (count ?s)} (?x :t/score* _) (?x :t/score* ?s))",
-            vec!["{:x x:1 :n 2}", "{:x x:2 :n 1}"],
+            "(query (deduce (my:row :my/row* {:x ?x :n (count ?s)})) (?x :t/score* _) (?x :t/score* ?s))",
+            vec!["{:n 1 :x x:2}", "{:n 2 :x x:1}"],
         ),
         (
-            "(select {:x ?x :s (distinct ?s)} (?x :t/score* _) (?x :t/score* ?s))",
-            vec!["{:x x:1 :s #{3 4}}", "{:x x:2 :s #{5}}"],
+            "(query (deduce (my:row :my/row* {:x ?x :s (distinct ?s)})) (?x :t/score* _) (?x :t/score* ?s))",
+            vec!["{:s #{3 4} :x x:1}", "{:s #{5} :x x:2}"],
         ),
         (
-            "(select {:x ?x :a ?a} (?x :t/name ?a) (?x :t/num ?n))",
-            vec![r#"{:x x:1 :a "A"}"#, r#"{:x x:2 :a "C"}"#],
+            "(query (deduce (my:row :my/row* {:x ?x :a ?a})) (?x :t/name ?a) (?x :t/num ?n))",
+            vec![r#"{:a "A" :x x:1}"#, r#"{:a "C" :x x:2}"#],
         ),
     ] {
         let (rows, _) = notebook.submit(select).await?;

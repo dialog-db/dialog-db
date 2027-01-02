@@ -60,7 +60,7 @@ async fn answered(text: &str) -> Result<Result<Vec<String>, Error>> {
 /// Each `%` of a text is the layer. What it answers is given.
 const ACCEPTED: &[(&str, &[&str])] = &[
     (
-        "(select (?t :todo/title ?x :in %))",
+        "(?t :todo/title ?x :in %)",
         &[
             r#"(t:1 :todo/title "here")"#,
             r#"(t:1 :todo/title "stored")"#,
@@ -68,7 +68,7 @@ const ACCEPTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "(select (t:1 :todo/title ?x :in %))",
+        "(t:1 :todo/title ?x :in %)",
         &[
             r#"(t:1 :todo/title "here")"#,
             r#"(t:1 :todo/title "stored")"#,
@@ -76,11 +76,11 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ),
     // The value is looked for in each layer.
     (
-        r#"(select (?t :todo/title "stored" :in %))"#,
+        r#"(?t :todo/title "stored" :in %)"#,
         &[r#"(t:1 :todo/title "stored")"#],
     ),
     (
-        "(select (?t :todo/tag* ?x :in %))",
+        "(?t :todo/tag* ?x :in %)",
         &[
             r#"(t:1 :todo/tag* "a")"#,
             r#"(t:1 :todo/tag* "b")"#,
@@ -88,26 +88,26 @@ const ACCEPTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "(select (?t :todo/note* {?k ?x} :in %))",
+        "(?t :todo/note* {?k ?x} :in %)",
         &[
             r#"(t:1 :todo/note* {"k" "here"})"#,
             r#"(t:1 :todo/note* {"k" "stored"})"#,
         ],
     ),
     (
-        "(select (?t :todo/card {:a ?a} :in %))",
+        "(?t :todo/card {:a ?a} :in %)",
         &[
             r#"(t:1 :todo/card {:a "here" :b "b"})"#,
             r#"(t:1 :todo/card {:a "stored" :b "b"})"#,
         ],
     ),
     (
-        "(select {:x ?x} (?t :todo/there true) (?t :todo/title ?x :in %))",
+        "(query (deduce (my:row :my/row* {:x ?x})) (?t :todo/there true) (?t :todo/title ?x :in %))",
         &[r#"{:x "alone"}"#, r#"{:x "here"}"#, r#"{:x "stored"}"#],
     ),
     // What may be missing is where no layer has it, and only there.
     (
-        "(select {:t ?t :x (option ?x)} (?t :todo/there true) (?t :todo/title (option ?x) :in %))",
+        "(query (deduce (my:row :my/row* {:t ?t :x (option ?x)})) (?t :todo/there true) (?t :todo/title (option ?x) :in %))",
         &[
             r#"{:t t:1 :x "here"}"#,
             r#"{:t t:1 :x "stored"}"#,
@@ -118,7 +118,7 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     (
         "(rule (deduce (?t :todo/got* {:title (option ?x)})) (?t :todo/there true)
            (?t :todo/title (option ?x) :in %))
-         (select (?t :todo/got* {:title (option ?x)}))",
+         (?t :todo/got* {:title (option ?x)})",
         &[
             r#"(t:1 :todo/got* {:title "here"})"#,
             r#"(t:1 :todo/got* {:title "stored"})"#,
@@ -127,41 +127,41 @@ const ACCEPTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "(select {:n (count ?x)} (?t :todo/title ?x :in %))",
+        "(query (deduce (my:row :my/row* {:n (count ?x)})) (?t :todo/title ?x :in %))",
         &["{:n 3}"],
     ),
     (
-        "(select {:t ?t :n (count ?x)} (?t :todo/title _ :in _) (?t :todo/title ?x :in %))",
-        &["{:t t:1 :n 2}", "{:t t:2 :n 1}"],
+        "(query (deduce (my:row :my/row* {:t ?t :n (count ?x)})) (?t :todo/title _ :in _) (?t :todo/title ?x :in %))",
+        &["{:n 1 :t t:2}", "{:n 2 :t t:1}"],
     ),
     (
-        "(select {:n ?n} (?t :todo/there true) (?t :todo/tag* ?x :in %) (?n = (count ?x)))",
+        "(query (deduce (my:row :my/row* {:n ?n})) (?t :todo/there true) (?t :todo/tag* ?x :in %) (?n = (count ?x)))",
         &["{:n 3}"],
     ),
     (
-        "(select {:x ?x} (?t :todo/title ?each :in %) (?x = (max ?each)))",
+        "(query (deduce (my:row :my/row* {:x ?x})) (?t :todo/title ?each :in %) (?x = (max ?each)))",
         &[r#"{:x "stored"}"#],
     ),
     (
-        "(select {:tag (max ?x)} (?t :todo/tag* ?x :in %))",
+        "(query (deduce (my:row :my/row* {:tag (max ?x)})) (?t :todo/tag* ?x :in %))",
         &[r#"{:tag "c"}"#],
     ),
     (
-        "(select {:t ?t} (?t :todo/there true) (unless (?t :todo/title _ :in %)))",
+        "(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/there true) (unless (?t :todo/title _ :in %)))",
         &["{:t t:3}"],
     ),
     (
-        r#"(select {:t ?t} (?t :todo/there true) (unless (?t :todo/tag* "c" :in %)))"#,
+        r#"(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/there true) (unless (?t :todo/tag* "c" :in %)))"#,
         &["{:t t:2}", "{:t t:3}"],
     ),
     (
         r#"(rule (deduce (?t :todo/seen "bare")) (?t :todo/there true) (unless (?t :todo/title _ :in %)))
-         (select (?t :todo/seen ?x))"#,
+         (?t :todo/seen ?x)"#,
         &[r#"(t:3 :todo/seen "bare")"#],
     ),
     (
         "(rule (deduce (?t :todo/seen* ?x)) (?t :todo/title ?x :in %))
-         (select (?t :todo/seen* ?x))",
+         (?t :todo/seen* ?x)",
         &[
             r#"(t:1 :todo/seen* "here")"#,
             r#"(t:1 :todo/seen* "stored")"#,
@@ -170,12 +170,12 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ),
     (
         "(rule (deduce (?t :todo/seen (min ?x))) (?t :todo/title ?x :in %))
-         (select (?t :todo/seen ?x))",
+         (?t :todo/seen ?x)",
         &[r#"(t:1 :todo/seen "here")"#, r#"(t:2 :todo/seen "alone")"#],
     ),
     (
         "(rule (deduce (?t :todo/size (count ?x))) (?t :todo/there true) (?t :todo/title ?x :in %))
-         (select (?t :todo/size ?n))",
+         (?t :todo/size ?n)",
         &[
             "(t:1 :todo/size 2)",
             "(t:2 :todo/size 1)",
@@ -185,18 +185,18 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     // What a rule deduces is in a layer, and is found there, by name or not.
     (
         "(rule (deduce (?t :todo/seen* ?x :in :session)) (?t :todo/title ?x))
-         (select (?t :todo/seen* ?x :in %))",
+         (?t :todo/seen* ?x :in %)",
         &[r#"(t:1 :todo/seen* "stored")"#],
     ),
     (
-        "(select (t:1 :todo/view {:html ?h} :in %))",
+        "(t:1 :todo/view {:html ?h} :in %)",
         &[r#"(t:1 :todo/view {:html [:p "stored"]})"#],
     ),
     // A rule that writes, each layer's value a match.
     (
         "(rule (_ :todo/poke! {:item ?t}) (?t :todo/title ?x :in %) (assert (?t :todo/seen* ?x)))
          (:todo/poke! {:item t:1})
-         (select (?t :todo/seen* ?x))",
+         (?t :todo/seen* ?x)",
         &[
             r#"(t:1 :todo/seen* "here")"#,
             r#"(t:1 :todo/seen* "stored")"#,
@@ -206,16 +206,16 @@ const ACCEPTED: &[(&str, &[&str])] = &[
         "(rule (_ :todo/poke! {:item ?t}) (unless (?t :todo/title _ :in %))
            (assert (?t :todo/seen \"none\")))
          (:todo/poke! {:item t:2}) (:todo/poke! {:item t:3})
-         (select (?t :todo/seen ?x))",
+         (?t :todo/seen ?x)",
         &[r#"(t:3 :todo/seen "none")"#],
     ),
     // A retract takes back what is in each layer.
     (
-        "(retract (t:1 :todo/title _ :in %)) (select (?t :todo/title ?x :in ?at))",
+        "(retract (t:1 :todo/title _ :in %)) (?t :todo/title ?x :in ?at)",
         &[r#"(t:2 :todo/title "alone")"#],
     ),
     (
-        r#"(retract (t:1 :todo/tag* "a" :in %)) (select (?t :todo/tag* ?x :in ?at))"#,
+        r#"(retract (t:1 :todo/tag* "a" :in %)) (?t :todo/tag* ?x :in ?at)"#,
         &[r#"(t:1 :todo/tag* "b")"#, r#"(t:1 :todo/tag* "c")"#],
     ),
 ];
@@ -226,7 +226,7 @@ const REFUSED: &[&str] = &[
     "(rule (deduce (?t :todo/seen ?x)) (?t :todo/title ?x :in %))",
     "(view/html (?t :todo/view [:b ?x]) (?t :todo/title ?x :in %))",
     // Under `unless`, which of its values a layer holds.
-    r#"(select {:t ?t} (?t :todo/there true) (unless (?t :todo/title "stored" :in %)))"#,
+    r#"(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/there true) (unless (?t :todo/title "stored" :in %)))"#,
     r#"(rule (deduce (?t :todo/seen "other")) (?t :todo/there true)
        (unless (?t :todo/title "stored" :in %)))"#,
 ];
@@ -331,7 +331,7 @@ async fn holding(stored: &str) -> Result<(Notebook, Entity)> {
 /// The text the rule `stored` is shown in.
 async fn shown(notebook: &mut Notebook, stored: &Entity) -> Result<String> {
     let (rows, _) = notebook
-        .submit(&format!("(select ({stored} :syntax ?form))"))
+        .submit(&format!("({stored} :syntax ?form)"))
         .await?;
     let shown = rows[0]
         .strip_prefix(&format!("({stored} :syntax "))
@@ -350,7 +350,7 @@ async fn it_goes_on_electing_by_a_rule_stored_with_a_blank() -> Result<()> {
     let (mut notebook, stored) = holding(STORED).await?;
     assert_eq!(rule(ELECTS).await?, stored);
 
-    let (mut rows, _) = notebook.submit("(select (?t :todo/seen* ?x))").await?;
+    let (mut rows, _) = notebook.submit("(?t :todo/seen* ?x)").await?;
     rows.sort();
     assert_eq!(
         rows,
@@ -423,8 +423,9 @@ async fn it_reads_an_entry_of_each_layer_beside_a_rule_that_concludes_entries() 
                     ["[x:0 1 7]", "[x:0 2 7]"],
                 ),
             ] {
-                let select =
-                    format!("(select {head} (?x :m/field {{:first ?v}} :in {layer}) {beside})");
+                let select = format!(
+                    "(query (deduce (my:row :my/row* {head})) (?x :m/field {{:first ?v}} :in {layer}) {beside})"
+                );
                 let (mut rows, _) = notebook.submit(&select).await?;
                 rows.sort();
                 assert_eq!(rows, expected, "{rule} {select}");

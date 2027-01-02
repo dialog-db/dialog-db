@@ -53,18 +53,12 @@ fn said(analyzer: &Analyzer, form: &str, premises: &[&str]) -> Vec<(bool, BTreeS
             let back = names.into_iter().map(|(name, other)| (other, name));
             (document, back.collect::<BTreeMap<String, String>>())
         })
-        // A select's first part is what it asks for, and neither an equality
-        // nor a formula is.
+        // An equality and a formula are no questions of their own.
         .filter(|(document, back)| {
             let written = renamed(document, back);
-            ![
-                "(select (?x =",
-                "(select (?y =",
-                "(select (?z =",
-                "(select ({",
-            ]
-            .iter()
-            .any(|start| written.starts_with(start))
+            !["(?x =", "(?y =", "(?z =", "({"]
+                .iter()
+                .any(|start| written.starts_with(start))
         })
         .map(|(document, back)| {
             let plain = back.is_empty();
@@ -76,7 +70,10 @@ fn said(analyzer: &Analyzer, form: &str, premises: &[&str]) -> Vec<(bool, BTreeS
         .collect()
 }
 
-const FORMS: [&str; 2] = ["(select {:p ?p} %)", "(rule (deduce (?p :out/x ?p)) %)"];
+const FORMS: [&str; 2] = [
+    "(query (deduce (my:row :my/row* {:p ?p})) %)",
+    "(rule (deduce (?p :out/x ?p)) %)",
+];
 
 /// The two reads a refusal names, and the types it lists, are the same in
 /// every order and with other names.
@@ -202,7 +199,7 @@ fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Resul
     ];
     for premises in bodies {
         for form in [
-            "(select {:p ?p :q ?q} (?p :w/a ?q) %)",
+            "(query (deduce (my:row :my/row* {:p ?p :q ?q})) (?p :w/a ?q) %)",
             "(rule (deduce (?p :out/x ?p)) (?p :w/a ?q) %)",
         ] {
             let said: BTreeSet<_> = said(&analyzer, form, premises)

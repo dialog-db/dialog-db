@@ -27,15 +27,24 @@ pub fn asking(premises: &str) -> String {
                     None => {}
                 }
             }
-            format!("(select [{}] {premises})", said.join(" "))
+            format!(
+                "(query (deduce (my:row :my/row* [{}])) {premises})",
+                said.join(" ")
+            )
         }
-        _ => format!("(select {premises})"),
+        _ => premises.to_string(),
     }
 }
 
 /// [`asking`]'s rows as the fact each is of.
 pub fn as_facts(rows: Vec<String>) -> Vec<String> {
-    let fact = |row: String| match row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
+    let said = |row: &str| {
+        let whole = row.strip_prefix("(my:row :my/row* ");
+        let list = whole.map_or(Some(row), |row| row.strip_suffix(')'))?;
+        let list = list.strip_prefix('[')?.strip_suffix(']')?;
+        Some(list.to_string())
+    };
+    let fact = |row: String| match said(&row) {
         Some(said) => format!("({said})"),
         None => row,
     };
@@ -68,6 +77,12 @@ fn value(form: &str) -> Option<String> {
         }
         '{' => {
             let parts = forms(inside(form));
+            // A head names its keys: an entry whose key is asked is a pair.
+            if let [key, is] = parts.as_slice()
+                && key.starts_with('?')
+            {
+                return Some(format!("[{} {}]", value(key)?, value(is)?));
+            }
             let entries = parts.chunks(2).filter_map(|entry| match entry {
                 [key, is] => Some(format!("{} {}", value(key)?, value(is)?)),
                 _ => None,
@@ -119,4 +134,28 @@ fn forms(text: &str) -> Vec<&str> {
 /// after it, `#{…}` or a quoted form.
 fn hashed(text: &str, from: Option<usize>, at: usize) -> bool {
     from.is_some_and(|from| matches!(&text[from..at], "#" | "`" | "'"))
+}
+
+/// `(unless read)` where `read` takes a value apart, as a rule and a query say
+/// it: `read` in a rule of its own, and the `unless` of what that concludes of
+/// the variables `said`, its subject the first. A `read` that takes nothing
+/// apart is the `unless` of it alone.
+pub fn unless(read: &str, said: &[&str]) -> (String, String) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let parts = forms(inside(read));
+    if !parts.iter().any(|part| part.starts_with(['{', '['])) {
+        return (String::new(), format!("(unless {read})"));
+    }
+    let mut of = DefaultHasher::new();
+    (read, said).hash(&mut of);
+    let name = format!("apart/r{:x}", of.finish());
+    let (subject, value) = match said {
+        [subject] => (subject, "true".to_string()),
+        [subject, value] => (subject, value.to_string()),
+        _ => panic!("{said:?} names a subject and a value or none"),
+    };
+    let rule = format!(
+        "(concept :{name} :the xyz.{name} :as any) (rule (deduce ({subject} :{name}* {value})) {read})"
+    );
+    (rule, format!("(unless ({subject} :{name}* {value}))"))
 }

@@ -54,8 +54,8 @@ A fact in a channel lasts one **turn**. A turn begins when something arrives, a 
 Afterwards no question finds the command, whichever layer it asks in:
 
 ```clj
-(select (?tap :grocery/toggle ?what :in :channel))
-(select (?tap :grocery/toggle ?what :in _))
+(?tap :grocery/toggle ?what :in :channel)
+(?tap :grocery/toggle ?what :in _)
 ```
 
 Both answer nothing. Three things follow from a command being this short-lived.
@@ -139,7 +139,7 @@ The host does its work, which here is a request to a price service, and then it 
 ```
 
 ```clj
-(select (?item :grocery/price ?cents))
+(?item :grocery/price ?cents)
 ```
 
 ```clj

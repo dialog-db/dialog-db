@@ -204,13 +204,13 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept of the greatest",
-        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (max ?r)}))
+        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best (max {:x ?x :rank ?r} :by ?r)))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:4tfuXkcc3oqMpPECqD9jKzbAFaJi9t2WN6CERBvvAzr3"],
     ),
     (
         "a concept of the least",
-        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (min ?r)}))
+        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best (min {:x ?x :rank ?r} :by ?r)))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:DZzUN9hYZRyjwgvkWHzBZ3p1sZY2bsPjLUbaqo55mb3X"],
     ),
@@ -373,29 +373,22 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        notebook.submit("(select (?t :n/out ?x))").await?.0,
+        notebook.submit("(?t :n/out ?x)").await?.0,
         [r#"(n:1 :n/out "one")"#]
     );
-    assert_eq!(
-        notebook
-            .submit("(select (?t :n/note {:x ?x}))")
-            .await?
-            .0
-            .len(),
-        3
-    );
+    assert_eq!(notebook.submit("(?t :n/note {:x ?x})").await?.0.len(), 3);
     notebook.submit(r#"(assert (:n/go! {:x "one"}))"#).await?;
     assert_eq!(
-        notebook.submit("(select (?t :n/more ?x))").await?.0,
+        notebook.submit("(?t :n/more ?x)").await?.0,
         [r#"(n:1 :n/more "one")"#]
     );
     assert_eq!(
-        notebook.submit("(select (?t :n/heard ?x))").await?.0,
+        notebook.submit("(?t :n/heard ?x)").await?.0,
         [r#"(heard:it :n/heard "one")"#]
     );
 
     // Written again by this build, each is the rule that is stored.
-    let stored = "(select (?rule :rule/source* ?body))";
+    let stored = "(?rule :rule/source* ?body)";
     notebook
         .submit("(concept :rule/source :the dialog.rule/source :as any)")
         .await?;

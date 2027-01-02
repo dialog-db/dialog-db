@@ -210,23 +210,33 @@ async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
             let formula = format!("([?x {c}] {name} ?r)");
             for (read, expected) in [
                 (
-                    format!("(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) {formula})"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) {formula})"
+                    ),
                     ["x:1"],
                 ),
                 (
-                    format!("(select [?p ?r] (?p :r/f2 ?r) {formula} (?p :a/f2 ?x))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) {formula} (?p :a/f2 ?x))"
+                    ),
                     ["x:1"],
                 ),
                 (
-                    format!("(select [?p ?x] (?p :a/f2 ?x) {formula} (?p :r/f2 ?r))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) {formula} (?p :r/f2 ?r))"
+                    ),
                     ["x:1"],
                 ),
                 (
-                    format!("(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) (unless {formula}))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) (unless {formula}))"
+                    ),
                     ["x:2"],
                 ),
                 (
-                    format!("(select [?p ?r] (?p :r/f2 ?r) (unless {formula}) (?p :a/f2 ?x))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) (unless {formula}) (?p :a/f2 ?x))"
+                    ),
                     ["x:2"],
                 ),
             ] {
@@ -268,16 +278,20 @@ async fn it_combines_two_float_reads_exactly() -> Result<()> {
         let formula = format!("([?x ?y] {name} ?r)");
         for (read, expected) in [
             (
-                format!("(select [?p ?x] (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) {formula})"),
-                ["x:1"],
-            ),
-            (
-                format!("(select [?p ?r] (?p :r/f2 ?r) {formula} (?p :b/f2 ?y) (?p :a/f2 ?x))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) {formula})"
+                ),
                 ["x:1"],
             ),
             (
                 format!(
-                    "(select [?p ?x] (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) (unless {formula}))"
+                    "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) {formula} (?p :b/f2 ?y) (?p :a/f2 ?x))"
+                ),
+                ["x:1"],
+            ),
+            (
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) (unless {formula}))"
                 ),
                 ["x:2"],
             ),
@@ -325,23 +339,23 @@ async fn it_chains_float_arithmetic_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?_n) ([?_n 1] math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?_n) ([?_n 1] math-sum ?r))",
             ["x:1"],
         ),
         (
-            "(select [?p ?r] (?p :r/f2 ?r) ([?x 3] math-product ?_n) ([?_n 1] math-sum ?r) (?p :a/f2 ?x))",
+            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) ([?x 3] math-product ?_n) ([?_n 1] math-sum ?r) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?t) ([?t 1] math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?t) ([?t 1] math-sum ?r))",
             ["x:1"],
         ),
         (
-            "(select [?p ?r] (?p :r/f2 ?r) ([?t 1] math-sum ?r) ([?x 3] math-product ?t) (?p :a/f2 ?x))",
+            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) ([?t 1] math-sum ?r) ([?x 3] math-product ?t) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?t) (unless ([?t 1] math-sum ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?t) (unless ([?t 1] math-sum ?r)))",
             ["x:2"],
         ),
     ] {
@@ -472,27 +486,27 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     for (rule, read, expected) in [
         (
             "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ([?x 100] math-sum ?r))",
-            "(select (?p :c/n8-any ?v))",
+            "(?p :c/n8-any ?v)",
             vec!["(x:2 :c/n8-any 120)"],
         ),
         (
             "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ([?x 2] math-product ?r))",
-            "(select (?p :c/rec ?v))",
+            "(?p :c/rec ?v)",
             vec!["x:2"],
         ),
         (
             "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ([?x 100] math-sum ?r))",
-            "(select (?p :c/i8 ?v))",
+            "(?p :c/i8 ?v)",
             vec!["x:3", "x:2"],
         ),
         (
             "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ([?x 100] math-difference ?r))",
-            "(select (?p :c/i8 ?v))",
+            "(?p :c/i8 ?v)",
             vec!["x:1", "x:3"],
         ),
         (
             "(rule (deduce (?p :c/n16 ?r)) (?p :a/n16 ?x) ([?x 10000] math-sum ?r))",
-            "(select (?p :c/n16 ?v))",
+            "(?p :c/n16 ?v)",
             vec!["x:2"],
         ),
     ] {
@@ -551,7 +565,7 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
     let refused = refusals(rule);
     anyhow::ensure!(refused.is_empty(), "{rule}: {refused:?}");
     notebook.submit(rule).await?;
-    let found = rows(&mut notebook, "(select (?p :c/n8-any ?v))")
+    let found = rows(&mut notebook, "(?p :c/n8-any ?v)")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
     assert_eq!(found, ["(x:2 :c/n8-any 120)"], "{found:?}");
@@ -573,9 +587,9 @@ async fn it_keeps_a_float_sum_tied_to_a_float_read_exact() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ([?x 1] math-sum ?a))",
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ([?x 1] math-sum ?a))",
-        "(select [?p ?x] (?p :a/f ?x) (?p :r/f ?a) ([?x 1] math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ([?x 1] math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ([?x 1] math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) ([?x 1] math-sum ?a))",
     ] {
         if refused_at_check(&refusals(read)) {
             continue;
@@ -605,7 +619,7 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
         return Ok(());
     }
     notebook.submit(rule).await?;
-    let found = rows(&mut notebook, "(select (?p :c/n ?v))")
+    let found = rows(&mut notebook, "(?p :c/n ?v)")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
     assert_eq!(
@@ -630,7 +644,7 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
     anyhow::ensure!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let mut wrong = Vec::new();
-    for read in ["(select (?p :c/rec ?v))", "(select (?p :c/rec {:v ?v}))"] {
+    for read in ["(?p :c/rec ?v)", "(?p :c/rec {:v ?v})"] {
         let found = rows(&mut notebook, read)
             .await
             .map_err(|error| anyhow::anyhow!(error))?;
@@ -641,7 +655,7 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
     // A read of `400` is refused at the check, `Error::Refused`, the
     // constant being no `natural8` (a written constant the field's type
     // cannot hold), or answers nothing: only a `400` concluded is wrong.
-    let read = "(select (?p :c/rec {:v 400}))";
+    let read = "(?p :c/rec {:v 400})";
     let refused = refusals(read);
     if !(refused_at_check(&refused) || matches!(refused.as_slice(), [Error::Refused(_)])) {
         let found = rows(&mut notebook, read).await;

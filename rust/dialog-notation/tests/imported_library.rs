@@ -114,10 +114,10 @@ async fn installs_alike<S: PeerSpace>(
     assert_eq!(recorded.count(), 1);
 
     for text in [
-        "(select (?p :page/loud ?t))",
-        "(select (?p :page/seen ?t))",
-        "(select (?p :page/tags ?n))",
-        "(select (?p :page/main ?m))",
+        "(?p :page/loud ?t)",
+        "(?p :page/seen ?t)",
+        "(?p :page/tags ?n)",
+        "(?p :page/main ?m)",
     ] {
         let mut answers = Vec::new();
         for branch in &branches {

@@ -141,7 +141,7 @@ async fn it_reads_every_typed_number_a_claim_takes() -> Result<()> {
                     let text = format!("{} {write}", claims(kind));
                     notebook.submit(&text).await?;
                     notebook.submit("(assert (c:1 :c/on true))").await?;
-                    let read = notebook.submit("(select (?e :c/v ?x))").await?.0;
+                    let read = notebook.submit("(?e :c/v ?x)").await?.0;
                     let [row] = read.as_slice() else {
                         anyhow::bail!("{kind}: {write}: {read:?}");
                     };
@@ -188,7 +188,7 @@ async fn it_writes_nothing_where_a_typed_number_is_refused() -> Result<()> {
                 "{write}: {refused:?}"
             );
             assert!(notebook.submit(&text).await.is_err(), "{write}");
-            for all in ["(select (?e :c/on ?x))", "(select (?e :c/v ?x))"] {
+            for all in ["(?e :c/on ?x)", "(?e :c/v ?x)"] {
                 assert_eq!(notebook.submit(all).await?.0, Vec::<String>::new());
             }
         }
@@ -243,7 +243,7 @@ async fn it_holds_an_entry_of_a_collection_as_the_bare_number_is() -> Result<()>
                         let mut notebook = Notebook::open().await?;
                         notebook.submit(&format!("{claims} {write}")).await?;
                         notebook.submit("(assert (c:1 :c/on true))").await?;
-                        let ask = r#"(select (c:1 :c/v {"a" ?x}))"#;
+                        let ask = r#"(c:1 :c/v {"a" ?x})"#;
                         let read = notebook.submit(ask).await?.0;
                         let row = read.first().map(|row| {
                             row.trim_start_matches(r#"(c:1 :c/v {"a" "#)

@@ -69,29 +69,29 @@ async fn it_finds_the_claim_beside_the_rules_stored_over_it() -> Result<()> {
     here.submit("(assert (x:1 :job/ask :done))").await?;
     let issued: &[(&str, &[&str])] = &[
         (
-            "(select (?x :job/seen ?s))",
+            "(?x :job/seen ?s)",
             &["(mark:1 :job/seen :done)", "(set:1 :job/seen :done)"],
         ),
-        ("(select (?x :job/set* {:to ?s}))", &[]),
-        ("(select (?x :job/mark* ?s))", &[]),
+        ("(?x :job/set* {:to ?s})", &[]),
+        ("(?x :job/mark* ?s)", &[]),
     ];
     answers(&mut here, issued).await?;
     here.submit("(:job/set! {:to :open})").await?;
     let sent: &[(&str, &[&str])] = &[
         (
-            "(select (?x :job/seen ?s))",
+            "(?x :job/seen ?s)",
             &["(mark:1 :job/seen :done)", "(set:1 :job/seen :open)"],
         ),
         (
-            "(select (?x :job/view {:html ?h}))",
+            "(?x :job/view {:html ?h})",
             &[
                 "(mark:1 :job/view {:html [:p :done]})",
                 "(set:1 :job/view {:html [:p :open]})",
             ],
         ),
-        ("(select (?x :job/set* {:to ?s}))", &[]),
-        ("(select (?r :rule/invalid ?why))", &[]),
-        ("(select (?r :rule/warning ?why))", &[]),
+        ("(?x :job/set* {:to ?s})", &[]),
+        ("(?r :rule/invalid ?why)", &[]),
+        ("(?r :rule/warning ?why)", &[]),
     ];
     answers(&mut here, sent).await?;
 
@@ -110,25 +110,22 @@ async fn it_finds_the_claim_beside_the_rules_stored_over_it() -> Result<()> {
         &mut peer,
         &[
             (
-                "(select (?x :job/seen :open))",
+                "(?x :job/seen :open)",
                 &["(mark:1 :job/seen :open)", "(set:1 :job/seen :open)"],
             ),
-            ("(select (?x :job/mark* ?s))", &[]),
+            ("(?x :job/mark* ?s)", &[]),
         ],
     )
     .await?;
 
     for notebook in [&mut here, &mut peer] {
-        let said = notebook
-            .submit("(select (?c :meta/description ?said))")
-            .await?
-            .0;
+        let said = notebook.submit("(?c :meta/description ?said)").await?.0;
         for description in ["How it stands.", "What was seen."] {
             let found = said.iter().filter(|row| row.contains(description));
             assert_eq!(found.count(), 1, "{description} {said:?}");
         }
         for (text, relation) in [
-            ("(select (?x :job/seen :later))", ":job/seen"),
+            ("(?x :job/seen :later)", ":job/seen"),
             ("(assert (x:3 :job/state :later))", ":job/state"),
             ("(:job/mark! :later)", ":job/mark!"),
         ] {
@@ -160,13 +157,13 @@ async fn it_concludes_no_case_the_claim_does_not_list() -> Result<()> {
         &mut notebook,
         &[
             (
-                "(select (?x :wide/state* ?s))",
+                "(?x :wide/state* ?s)",
                 &["(x:4 :wide/state* :later)", "(x:5 :wide/state* :open)"],
             ),
-            ("(select (?x :job/state* ?s))", &["(x:5 :job/state* :open)"]),
-            ("(select (?x :job/seen ?s))", &["(x:5 :job/seen :open)"]),
+            ("(?x :job/state* ?s)", &["(x:5 :job/state* :open)"]),
+            ("(?x :job/seen ?s)", &["(x:5 :job/seen :open)"]),
             (
-                "(select (?x :job/view {:html ?h}))",
+                "(?x :job/view {:html ?h})",
                 &["(x:5 :job/view {:html [:p :open]})"],
             ),
         ],

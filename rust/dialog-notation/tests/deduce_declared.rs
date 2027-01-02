@@ -93,7 +93,7 @@ async fn it_takes_the_concept_the_refusal_names() -> Result<()> {
              (rule (deduce (?p :zork/zork ?n)) (?p :t/name ?n))",
         )
         .await?;
-    let read = "(select (?p :zork/zork ?n))";
+    let read = "(?p :zork/zork ?n)";
     assert_eq!(notebook.submit(read).await?.0, [r#"(t:a :zork/zork "A")"#]);
     let later = dialog_notation::check_on(
         &Analyzer::new()?,
@@ -121,9 +121,7 @@ async fn it_keeps_a_rule_stored_of_a_relation_nothing_declares() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook.submit(core).await?;
     notebook.reopen(&[])?;
-    let (printed, _) = notebook
-        .submit("(select (?r :syntax `(deduce ?m)))")
-        .await?;
+    let (printed, _) = notebook.submit("(?r :syntax `(deduce ?m))").await?;
     let [printed] = printed.as_slice() else {
         panic!("{printed:?}");
     };
@@ -136,20 +134,18 @@ async fn it_keeps_a_rule_stored_of_a_relation_nothing_declares() -> Result<()> {
         .map(|(_, form)| form.strip_suffix(')').unwrap_or(form))
         .expect("a quoted form");
     notebook.submit(form).await?;
-    let (rules, _) = notebook
-        .submit("(select (?r :syntax `(deduce ?m)))")
-        .await?;
+    let (rules, _) = notebook.submit("(?r :syntax `(deduce ?m))").await?;
     assert_eq!(rules.as_slice(), std::slice::from_ref(printed));
 
     notebook
         .submit("(concept :zork/zork :the t.zork/zork :as text)")
         .await?;
     assert_eq!(
-        notebook.submit("(select (?p :zork/zork ?n))").await?.0,
+        notebook.submit("(?p :zork/zork ?n)").await?.0,
         [r#"(t:a :zork/zork "A")"#]
     );
     let (printed, _) = notebook
-        .submit("(select (?r :syntax `(rule (deduce ?h) ?c ...)))")
+        .submit("(?r :syntax `(rule (deduce ?h) ?c ...))")
         .await?;
     assert!(
         matches!(printed.as_slice(), [rule] if rule.contains(":zork/zork")
@@ -230,7 +226,7 @@ fn it_stores_a_view_named_in_full_as_it_did() -> Result<()> {
 async fn it_draws_a_view_named_in_full_through_a_concept() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
-    let stored = "(select (?r :syntax ?form))";
+    let stored = "(?r :syntax ?form)";
     let before = notebook.submit(stored).await?.0;
     notebook
         .submit("(view/html (?p :t.zork/page [:h1 ?n]) (?p :t/name ?n))")
@@ -243,7 +239,7 @@ async fn it_draws_a_view_named_in_full_through_a_concept() -> Result<()> {
         "{new:?}"
     );
     let drawn = notebook
-        .submit("(concept :zork/page :the t.zork/page :as {:html any}) (select (?p :zork/page ?h))")
+        .submit("(concept :zork/page :the t.zork/page :as {:html any}) (?p :zork/page ?h)")
         .await?
         .0;
     assert_eq!(drawn, [r#"(t:a :zork/page {:html [:h1 "A"]})"#]);

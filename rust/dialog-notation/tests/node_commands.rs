@@ -313,7 +313,7 @@ async fn it_reads_a_node_named_only_where_it_is_held() -> Result<()> {
         let (reader, branch) = origin.replica().await?;
         let mut analyzer = Analyzer::new()?;
         analyzer.applied(&check(&analyzer, &format!("{CLAIMS} {claims}")));
-        let page = check(&analyzer, &format!("{rule} (select (?n :node/size ?size))"));
+        let page = check(&analyzer, &format!("{rule} (?n :node/size ?size)"));
         assert_eq!(page.refusals().next(), None, "{rule}");
         let stack = branch.stack().perform(&reader).await?;
         holdings::provide(&stack, reader.clone())?;
@@ -366,7 +366,7 @@ async fn it_fetches_what_a_peers_rule_asks_for_and_goes_on() -> Result<()> {
     let (reader, branch) = origin.replica().await?;
     let mut notebook = Notebook::on(reader.clone(), branch.clone())?;
     notebook.reopen(&[CLAIMS])?;
-    let named = "(select (?l :look/name ?name))";
+    let named = "(?l :look/name ?name)";
     assert_eq!(notebook.submit(named).await?.0.len(), 1);
     let stack = branch.stack().perform(&reader).await?;
     holdings::provide(&stack, reader.clone())?;

@@ -120,7 +120,7 @@ async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
     let mut notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/byline {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t :todo/byline {{:html ?line}})"),
     )?;
     assert_eq!(watched.chains().len(), 1);
     let mut receiver = Receiver::new(&watched)?;
@@ -163,7 +163,7 @@ async fn it_says_two_sibling_repeats_as_two_chains() -> Result<()> {
     let mut notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/apart {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t :todo/apart {{:html ?line}})"),
     )?;
     assert_eq!(watched.chains().len(), 2);
     let mut receiver = Receiver::new(&watched)?;
@@ -198,7 +198,7 @@ async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<
     let mut notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/apart {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t :todo/apart {{:html ?line}})"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     receiver.step(&mut watched, &notebook).await?;
@@ -233,7 +233,7 @@ async fn it_shows_no_row_that_came_and_went_within_a_frame() -> Result<()> {
     let mut notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/apart {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t :todo/apart {{:html ?line}})"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     let before = receiver.step(&mut watched, &notebook).await?;
@@ -307,7 +307,7 @@ async fn it_frames_a_view_as_a_snapshot_then_batches() -> Result<()> {
     let mut notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/byline {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t :todo/byline {{:html ?line}})"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     let first = watched.poll(&notebook.operator).await?;
@@ -337,7 +337,7 @@ async fn it_lays_no_rule_on_the_overlay_to_keep_a_view() -> Result<()> {
     let overlay = notebook.branch.overlay().revision().sequence;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/byline {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t :todo/byline {{:html ?line}})"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     receiver.step(&mut watched, &notebook).await?;
@@ -363,7 +363,7 @@ async fn it_shows_an_overlay_write_in_the_next_frame() -> Result<()> {
     let mut watched = watched(
         &notebook,
         &format!(
-            "{}\n(select (?t :todo/byline {{:html ?line}}))",
+            "{}\n(?t :todo/byline {{:html ?line}})",
             AUTHORED.replace("author* ?name)", "author* ?name :in _)")
         ),
     )?;
@@ -416,10 +416,7 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
            (assert (site:1 :site/at doc:1))"#,
     )
     .await?;
-    let mut watched = watched(
-        &notebook,
-        &format!("{PAGE}\n(select (?s :site/page {{:html ?p}}))"),
-    )?;
+    let mut watched = watched(&notebook, &format!("{PAGE}\n(?s :site/page {{:html ?p}})"))?;
     let mut receiver = Receiver::new(&watched)?;
     receiver.step(&mut watched, &notebook).await?;
     let before = receiver.log.lines().len();
@@ -456,9 +453,7 @@ const ORDER: &str = r#"
 /// What `notebook` shows of the notebook's order after it polls, drawn
 /// as HTML, in the order its rows stand.
 async fn shown_of(notebook: &Notebook) -> Result<String> {
-    let subscription = subscription_of(&format!(
-        "{ORDER}\n(select (?n :notebook/order {{:html ?h}}))"
-    ))?;
+    let subscription = subscription_of(&format!("{ORDER}\n(?n :notebook/order {{:html ?h}})"))?;
     let mut watched = Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut mount = Mount::new(watched.chains().to_vec())?;
     let mut html = HtmlMount::new(
@@ -576,7 +571,7 @@ async fn synced(sync: Merging) -> Result<(Notebook, Notebook)> {
 /// Both claims at `N1` are held by `replica`'s cell.
 async fn both_held(replica: &mut Notebook) -> Result<()> {
     let (held, _) = replica
-        .submit(r#"(select (nb:1 :notebook/blocks* {"N1" ?b}))"#)
+        .submit(r#"(nb:1 :notebook/blocks* {"N1" ?b})"#)
         .await?;
     anyhow::ensure!(held.len() == 2, "both claims held: {held:?}");
     Ok(())
@@ -719,7 +714,7 @@ async fn it_says_a_window_moved_as_rows_that_go_and_come() -> Result<()> {
     )
     .await?;
     let subscription = subscription_of(&format!(
-        "{PAGED}\n{LISTS}\n(select (window:1 :list/page {{:html ?p}}))"
+        "{PAGED}\n{LISTS}\n(window:1 :list/page {{:html ?p}})"
     ))?;
     let mut watched = Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut receiver = Receiver::new(&watched)?;
@@ -754,7 +749,7 @@ async fn costs(view: &str) -> Result<Vec<Vec<Vec<(usize, usize)>>>> {
     let mut notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t {view} {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(?t {view} {{:html ?line}})"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     let mut seen = Vec::new();
@@ -861,7 +856,7 @@ async fn drawn_once(notebook: &Notebook, text: &str) -> Result<String> {
 #[dialog_common::test]
 async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
     let notebook = accounts().await?;
-    let select = format!("{ACCOUNTS}\n(select (?a :account/row {{:html ?row}}))");
+    let select = format!("{ACCOUNTS}\n(?a :account/row {{:html ?row}})");
     let mut watched = watched(&notebook, &select)?;
     let mut receiver = Receiver::new(&watched)?;
     assert_eq!(
@@ -888,7 +883,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
              (view/html (?a :account/then ?row)\n  \
                (?a :account/name ?n :account/retired-at \"{year}\")\n  \
                (?row = [:li ?n]))\n\
-             (select (?a :account/then {{:html ?row}}))"
+             (?a :account/then {{:html ?row}})"
         );
         let mut watched = watched(&notebook, &text)?;
         let mut receiver = Receiver::new(&watched)?;
@@ -936,7 +931,7 @@ async fn it_draws_a_row_only_while_the_field_its_outermost_element_shows_has_a_v
            (assert (blk:2 :blk/label "L2" :blk/tag "y"))"#,
     )
     .await?;
-    let select = format!("{BLOCKS}\n(select (?n :nb/item {{:html ?item}}))");
+    let select = format!("{BLOCKS}\n(?n :nb/item {{:html ?item}})");
     let mut watched = watched(&notebook, &select)?;
     let mut receiver = Receiver::new(&watched)?;
     let check = async |watched: &mut Leveled,
@@ -994,7 +989,7 @@ fn tagged(element: &str) -> String {
       (?n :nb/block* ?b)\n  \
            (?b :blk/label ?l :blk/tag (option ?t))\n  \
            (?item = [:ul ... (distinct [:li {{:data-block ?b}} ?l {element}])]))\n\
-         (select (?n :nb/tagged {{:html ?item}}))"
+         (?n :nb/tagged {{:html ?item}})"
     )
 }
 
@@ -1131,7 +1126,7 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_with_an_empty_many_
            (assert (blk:1 :blk/note* "b"))"#,
     )
     .await?;
-    let select = format!("{NOTED}\n(select (?n :nb/noted {{:html ?item}}))");
+    let select = format!("{NOTED}\n(?n :nb/noted {{:html ?item}})");
     let mut watched = watched(&notebook, &select)?;
     let mut receiver = Receiver::new(&watched)?;
     assert_eq!(
@@ -1175,7 +1170,7 @@ async fn it_carries_an_optional_field_absent_and_back_between_frames() -> Result
     let mut notebook = accounts().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{ACCOUNTS}\n(select (?a :account/row {{:html ?row}}))"),
+        &format!("{ACCOUNTS}\n(?a :account/row {{:html ?row}})"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     let without = "account:ann {n: ann}\n   {r: 2026}\naccount:bob {n: bob}\n";

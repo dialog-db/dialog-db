@@ -305,12 +305,12 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
     for ((layers, ahead), most) in over.into_iter().zip(SEVERAL_WAYS) {
         let mut sums = [[(0, 0, 0); 4]; 5];
         for of in NAMES {
-            let named = format!("(select ({of}:0001 :n/e ?v))");
+            let named = format!("({of}:0001 :n/e ?v)");
             let texts = [
-                "(select (?p :n/e ?v))",
-                "(select (?p :n/i ?v))",
+                "(?p :n/e ?v)",
+                "(?p :n/i ?v)",
                 named.as_str(),
-                &format!(r#"(select (?p :n/e "b{of}"))"#),
+                &format!(r#"(?p :n/e "b{of}")"#),
             ];
             for ((_, rules), sums) in programs.iter().zip(&mut sums) {
                 let costs = costs(of, &rules.replace('~', of), &texts, layers, ahead).await?;
@@ -345,8 +345,7 @@ async fn it_reads_a_cycle_as_another_type_in_the_trips_of_its_own() -> Result<()
     let _alone = simulation::counting().await;
     let claim = "(concept :n/w :the app.n/w :as any)";
     let closing = "(rule (deduce (?p :n/i* ?v)) (?p :n/w* ?v))";
-    let texts =
-        ["(?p :n/w* ?v)", "(id:0001 :n/w* ?v)"].map(|read| format!("{claim} (select {read})"));
+    let texts = ["(?p :n/w* ?v)", "(id:0001 :n/w* ?v)"].map(|read| format!("{claim} {read}"));
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     let mut wrong = Vec::new();
     for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {

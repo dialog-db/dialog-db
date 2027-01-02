@@ -81,7 +81,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                     .submit(&format!(
                         "(concept :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
                          (rule (deduce (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}})) {body})
-                         (select (?d :row/r{at}* ?r))"
+                         (?d :row/r{at}* ?r)"
                     ))
                     .await
                 {
@@ -106,7 +106,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                     .submit(&format!(
                         "(concept :seen/s{at} :the app.seen/s{at} :as text)
                          (rule (deduce (?d :seen/s{at}* ?t)) {body})
-                         (select (?d :seen/s{at}* ?t))"
+                         (?d :seen/s{at}* ?t)"
                     ))
                     .await
                 {
@@ -132,7 +132,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 .submit(&format!(
                     "(concept :row/r{at} :the demo.row/r{at} :as {{:n (option text) :t text}})
                      (rule (deduce (?d :row/r{at}* {{:t ?t :n (option ?n)}})) {body})
-                     (select (?d :row/r{at}* ?r))"
+                     (?d :row/r{at}* ?r)"
                 ))
                 .await
             {
@@ -165,7 +165,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             .submit(&format!(
                 "(concept :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text)}})
                  (rule (deduce (?d :row/r{at}* {{:l ?l :n (option ?n)}})) {body})
-                 (select (?d :row/r{at}* ?r))"
+                 (?d :row/r{at}* ?r)"
             ))
             .await
         {
@@ -209,7 +209,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         }
         for (subject, expected) in asked {
             let rows = match notebook
-                .submit(&format!("(select ({subject} :row/r{at}* ?r))"))
+                .submit(&format!("({subject} :row/r{at}* ?r)"))
                 .await
             {
                 Ok((rows, _)) => rows,
@@ -279,7 +279,7 @@ async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
             .submit(&format!(
                 "(concept :row/r{at} :the demo.row/r{at} :as {{:m (option text) :n (option text) :t text}})
                  (rule (deduce (?d :row/r{at}* {{:t ?t :n (option ?n) :m (option ?m)}})) {title} {body})
-                 (select (?d :row/r{at}* ?r))"
+                 (?d :row/r{at}* ?r)"
             ))
             .await?;
         let documents: BTreeSet<_> = rows
@@ -350,7 +350,7 @@ async fn it_answers_one_optional_read_in_a_free_layer_the_same_in_every_order() 
                 "(concept :row/r{at} :the demo.row/r{at}
                    :as {{:l (option entity) :n (option text) :p entity :t text}})
                  (rule (deduce (?d :row/r{at}* {{:t ?t :n (option ?n) :l (option ?l) :p ?p}})) {body})
-                 (select (?d :row/r{at}* ?r))"
+                 (?d :row/r{at}* ?r)"
             ))
             .await?;
         rows.sort();

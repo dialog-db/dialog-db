@@ -96,7 +96,7 @@ async fn both(bob: &mut Notebook, alice: &mut Notebook, asked: &str) -> Result<V
 #[dialog_common::test]
 async fn it_elects_one_name_on_both_replicas() -> Result<()> {
     let (mut bob, mut alice) = two().await?;
-    let name = "(select (item:3 :grocery/name ?name))";
+    let name = "(item:3 :grocery/name ?name)";
     run(&mut bob, r#"(assert (item:3 :grocery/name "Rye bread"))"#).await?;
     run(&mut alice, r#"(assert (item:3 :grocery/name "Sourdough"))"#).await?;
     assert_eq!(
@@ -115,12 +115,7 @@ async fn it_elects_one_name_on_both_replicas() -> Result<()> {
         elected[0].contains("Rye bread") || elected[0].contains("Sourdough"),
         "{elected:?}"
     );
-    let lines = both(
-        &mut bob,
-        &mut alice,
-        "(select (item:3 :grocery/item ?line))",
-    )
-    .await?;
+    let lines = both(&mut bob, &mut alice, "(item:3 :grocery/item ?line)").await?;
     assert_eq!(lines.len(), 1, "{lines:?}");
 
     run(
@@ -145,12 +140,7 @@ async fn it_ticks_once_what_both_ticked() -> Result<()> {
     run(&mut alice, "(:grocery/toggle! {:item item:3})").await?;
     sync(&mut bob, &mut alice).await?;
     assert_eq!(
-        both(
-            &mut bob,
-            &mut alice,
-            "(select (item:3 :grocery/done ?done))"
-        )
-        .await?,
+        both(&mut bob, &mut alice, "(item:3 :grocery/done ?done)").await?,
         ["(item:3 :grocery/done true)"]
     );
     Ok(())
@@ -168,22 +158,17 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
     run(&mut alice, "(assert (item:3 :grocery/want* 3))").await?;
     sync(&mut bob, &mut alice).await?;
 
-    let one = both(
-        &mut bob,
-        &mut alice,
-        "(select (item:3 :grocery/quantity ?n))",
-    )
-    .await?;
+    let one = both(&mut bob, &mut alice, "(item:3 :grocery/quantity ?n)").await?;
     assert_eq!(one.len(), 1, "{one:?}");
     assert_eq!(
-        both(&mut bob, &mut alice, "(select (item:3 :grocery/want* ?n))").await?,
+        both(&mut bob, &mut alice, "(item:3 :grocery/want* ?n)").await?,
         ["(item:3 :grocery/want* 2)", "(item:3 :grocery/want* 3)"]
     );
     assert_eq!(
         both(
             &mut bob,
             &mut alice,
-            "(select {:want (max ?n)} (item:3 :grocery/want* ?n))"
+            "(query (deduce (my:row :my/row* {:want (max ?n)})) (item:3 :grocery/want* ?n))"
         )
         .await?,
         ["{:want 3}"]
@@ -192,13 +177,13 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
         both(
             &mut bob,
             &mut alice,
-            "(select {:want (min ?n)} (item:3 :grocery/want* ?n))"
+            "(query (deduce (my:row :my/row* {:want (min ?n)})) (item:3 :grocery/want* ?n))"
         )
         .await?,
         ["{:want 2}"]
     );
     assert_eq!(
-        both(&mut bob, &mut alice, "(select (item:3 :grocery/amount ?n))").await?,
+        both(&mut bob, &mut alice, "(item:3 :grocery/amount ?n)").await?,
         ["(item:3 :grocery/amount 3)"]
     );
     Ok(())
@@ -234,7 +219,7 @@ async fn it_keeps_the_shelf_a_person_chose() -> Result<()> {
     pull(&mut alice, &bob).await?;
     run(&mut alice, r#"(assert (item:4 :grocery/name "Butter"))"#).await?;
     run(&mut alice, "(assert (item:4 :grocery/shop shop:bakery))").await?;
-    let shelf = "(select (item:4 :grocery/shelf ?shelf))";
+    let shelf = "(item:4 :grocery/shelf ?shelf)";
     let unsorted = [r#"(item:4 :grocery/shelf "unsorted")"#];
     assert_eq!(run(&mut alice, shelf).await?, unsorted);
     run(&mut alice, r#"(assert (item:4 :grocery/shelf "dairy"))"#).await?;
@@ -248,7 +233,7 @@ async fn it_keeps_the_shelf_a_person_chose() -> Result<()> {
     let dairy = [r#"(item:4 :grocery/shelf "dairy")"#];
     assert_eq!(both(&mut bob, &mut alice, shelf).await?, dairy);
     assert_eq!(
-        both(&mut bob, &mut alice, "(select (?shop :shop/size ?n))").await?,
+        both(&mut bob, &mut alice, "(?shop :shop/size ?n)").await?,
         ["(shop:bakery :shop/size 2)"]
     );
 

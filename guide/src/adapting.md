@@ -49,7 +49,7 @@ Each is a fact of its own, so these are two rules. The first says a food that so
 The list was asked for nothing, and answers:
 
 ```clj
-(select (?item :grocery/item ?line))
+(?item :grocery/item ?line)
 ```
 
 ```clj
