@@ -279,6 +279,7 @@ impl Type {
     }
 
     /// The type with the cases of each choice in it of no rank.
+    #[cfg(feature = "repository")]
     pub(crate) fn of_no_rank(self) -> Type {
         match self {
             Type::Enum(cases) => Type::Enum(cases.unranked()),
@@ -984,6 +985,7 @@ impl Claim {
     }
 
     /// This claim with the cases of each choice in its type of no rank.
+    #[cfg(feature = "repository")]
     pub(crate) fn of_no_rank(self) -> Claim {
         Claim {
             value: self.value.of_no_rank(),
