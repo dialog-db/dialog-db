@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A name nothing defines is refused with the name that may be meant
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+[#2916](https://github.com/dialog-db/dialog-db/pull/2916)
 
 A refusal of a relation no concept declares asks whether a declared one is
 meant, where one alone is near, and shows a concept to declare that fits the
