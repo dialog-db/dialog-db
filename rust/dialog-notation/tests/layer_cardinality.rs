@@ -211,7 +211,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     assert_eq!(rows, [r#"(todo:1 :todo/top* {:label "c"})"#]);
     let mut rows = notebook
         .submit(&format!(
-            "{claims} (select (?t :todo/label* (max ?l) :in ?layer))"
+            "{claims} (select {{:t ?t :l ?l :layer ?layer}} (?t :todo/label* ?each :in ?layer) (?l = (max ?each)))"
         ))
         .await?
         .0;
@@ -219,8 +219,8 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     assert_eq!(
         rows,
         [
-            r#"(todo:1 :todo/label* "b")"#,
-            r#"(todo:1 :todo/label* "c")"#
+            r#"{:t todo:1 :l "b" :layer :memory}"#,
+            r#"{:t todo:1 :l "c" :layer :session}"#
         ]
     );
     Ok(())

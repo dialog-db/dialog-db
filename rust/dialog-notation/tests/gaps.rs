@@ -29,6 +29,10 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 /// A document submitted, nothing said of it.
 async fn submit(notebook: &mut Notebook, text: &str) -> Result<()> {
     let (_, said) = notebook.submit(text).await?;
+    // A second rule for a name is told of: every one of these is meant.
+    let said: Vec<_> = (said.into_iter())
+        .filter(|said| !said.message.contains("already has a rule"))
+        .collect();
     anyhow::ensure!(said.is_empty(), "{text}: {said:?}");
     Ok(())
 }

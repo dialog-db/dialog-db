@@ -200,8 +200,9 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
     ] {
         assert_eq!(replicas.read(select).await?, set(&expected), "{select}");
     }
-    let (rows, _) = replicas.main.submit("(select (?t :k/s* (max ?v)))").await?;
-    assert_eq!(rows, ["(x:1 :k/s* 5)", "(x:2 :k/s* 7)"]);
+    let greatest = "(select {:t ?t :v ?v} (?t :k/s* ?each) (?v = (max ?each)))";
+    let (rows, _) = replicas.main.submit(greatest).await?;
+    assert_eq!(rows, ["{:t x:1 :v 5}", "{:t x:2 :v 7}"]);
     replicas
         .holds(&["(?p :k/w 5)", "(?p :c/v* 3)"], &["x:1"])
         .await?;
