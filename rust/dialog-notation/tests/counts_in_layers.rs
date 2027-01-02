@@ -27,7 +27,7 @@ const CLAIMS: &str = "(concept :t/start :the xyz.t/start :as natural)
     (concept :t/place :the xyz.t/place :as entity)
     (concept :t/edge :the xyz.t/edge :as entity)
     (concept :t/path :the xyz.t/path :as entity)
-    (rule (deduce (?a :t/twice* ?m)) (?a :t/note ?n) ({:of ?n :with ?n} math-sum ?m))";
+    (rule (deduce (?a :t/twice* ?m)) (?a :t/note ?n) ([?n ?n] math-sum ?m))";
 
 struct Replica {
     env: Peer<VolatileSpace, Session>,
@@ -124,39 +124,39 @@ const ENDLESS: [(&str, &str); 6] = [
     // In the layer it reads.
     (
         "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
-         (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
+         (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/count* ?m :in ?l) ([?m 3] math-sum ?n))",
         "(assert (t:2 :t/start* 0))",
     ),
     // The layer read bound, and the head in one.
     (
         "(rule (deduce (?a :t/count* ?n)) (?a :t/start* ?n))
-         (rule (deduce (?a :t/count* ?n)) (?a :t/count* ?m :in ?l) (?a :t/place* ?l) ({:of ?m :with 3} math-sum ?n))",
+         (rule (deduce (?a :t/count* ?n)) (?a :t/count* ?m :in ?l) (?a :t/place* ?l) ([?m 3] math-sum ?n))",
         "(assert (t:2 :t/start* 0)) (assert (t:2 :t/place* :memory))",
     ),
     // A layer a fact names, concluded in.
     (
         "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n) (?a :t/place* ?l))
-         (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/place* ?l) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
+         (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/place* ?l) (?a :t/count* ?m :in ?l) ([?m 3] math-sum ?n))",
         "(assert (t:2 :t/start* 0)) (assert (t:2 :t/place* :memory))",
     ),
     // Two rules through each other, each in the layer the other reads.
     (
         "(rule (deduce (?a :t/count* ?n)) (?a :t/start* ?n))
-         (rule (deduce (?a :t/count* ?n :in :session)) (?a :t/count* ?m :in :memory) ({:of ?m :with 3} math-sum ?n))
-         (rule (deduce (?a :t/count* ?n :in :memory)) (?a :t/count* ?m :in :session) ({:of ?m :with 3} math-sum ?n))",
+         (rule (deduce (?a :t/count* ?n :in :session)) (?a :t/count* ?m :in :memory) ([?m 3] math-sum ?n))
+         (rule (deduce (?a :t/count* ?n :in :memory)) (?a :t/count* ?m :in :session) ([?m 3] math-sum ?n))",
         "(assert (t:2 :t/start* 0))",
     ),
     // The same through two relations, with a layer bound.
     (
         "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
-         (rule (deduce (?a :t/other* ?n :in :session)) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))
+         (rule (deduce (?a :t/other* ?n :in :session)) (?a :t/count* ?m :in ?l) ([?m 3] math-sum ?n))
          (rule (deduce (?a :t/count* ?n :in :memory)) (?a :t/other* ?n :in ?l))",
         "(assert (t:2 :t/start* 0))",
     ),
     // About many things.
     (
         "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
-         (rule (deduce (?b :t/count* ?n :in ?l)) (?a :t/edge* ?b) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
+         (rule (deduce (?b :t/count* ?n :in ?l)) (?a :t/edge* ?b) (?a :t/count* ?m :in ?l) ([?m 3] math-sum ?n))",
         "(assert (t:2 :t/start* 0)) (assert (t:2 :t/edge* t:3)) (assert (t:3 :t/edge* t:2))",
     ),
 ];
@@ -236,7 +236,7 @@ async fn it_answers_whole_a_recursion_through_layers_that_ends() -> Result<()> {
         (assert (t:1 :t/edge* t:3 :in :session)) (assert (t:3 :t/edge* t:4 :in :session))
         (assert (t:0 :t/place* :session))";
     let bounded = "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
-        (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/count* ?m :in ?l) (?m < 300) ({:of ?m :with 1} math-sum ?n))";
+        (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/count* ?m :in ?l) (?m < 300) ([?m 1] math-sum ?n))";
     let starts = "(assert (t:0 :t/start* 0)) (assert (t:0 :t/start* 200 :in :session))";
     for (rules, facts, select, count) in [
         // Round the ring of three in memory, and one way in the session.

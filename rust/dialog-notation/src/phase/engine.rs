@@ -17,7 +17,7 @@
 //! | `Constraint::LessThan`, `AtMost`, `GreaterThan`, `AtLeast` | `(?a < ?b)`, `<=`, `>`, `>=` |
 //! | `Constraint::StartsWith` | `(?a starts-with "p")` |
 //! | `Constraint::TypeOf` | `(text ?a)` |
-//! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
+//! | `Constraint::Coalesce` | `({:value ?a :default ?b} coalesce ?c)` |
 //! | `Constraint::Partition` | `({:of ?a :by PATTERN} PARTITION {:match ?b :rest ?c})`, as the lowering of a rule about syntax says it |
 //! | `Resolver` | `(?n tree-node {:kind ?k …})` |
 
@@ -35,7 +35,7 @@ use crate::syntax::Syntax;
 use dialog_query::formula::name::{respelled, short_of};
 
 use super::primitive::{Fact, Premise, Selector, The};
-use super::{member, option, typed};
+use super::{arguments, member, option, typed};
 
 /// The engine's formula that derives an entity from a record.
 const ENTITY_FROM: &str = "entity-from";
@@ -162,8 +162,13 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                     .iter()
                     .find(|(known, _)| *known == name)
                     .is_some_and(|(_, parts)| parts.len() == 1);
+            let held = |cell: &str| {
+                let mut inputs = inputs.iter();
+                inputs.find_map(|(name, value)| (name == cell).then(|| value.clone()))
+            };
             let input = match (single, inputs.as_slice()) {
                 (true, [(_, one)]) => one.clone(),
+                _ if let Some(written) = arguments::of_cells(&name, held) => written,
                 _ => Syntax::Map(
                     inputs
                         .into_iter()
@@ -203,11 +208,8 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             }
             Constraint::Coalesce(_) => Ok(vec![Premise::Constraint {
                 left: Syntax::Map(vec![
-                    (Syntax::Reference("source".into()), bare(cell("source")?)),
-                    (
-                        Syntax::Reference("fallback".into()),
-                        bare(cell("fallback")?),
-                    ),
+                    (Syntax::Reference("value".into()), bare(cell("source")?)),
+                    (Syntax::Reference("default".into()), bare(cell("fallback")?)),
                 ]),
                 name: "coalesce".into(),
                 right: bare(cell("is")?),
@@ -663,6 +665,11 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
         } => {
             let mut cells = Map::new();
             match input {
+                input if let Some(given) = arguments::in_cells(&premise.form(), input, name)? => {
+                    for (cell, part) in given {
+                        cells.insert(cell.to_string(), value(&part)?);
+                    }
+                }
                 Syntax::Map(entries) => {
                     for (key, part) in entries {
                         let cell = member(key)
@@ -691,17 +698,10 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                 "<" | "<=" | ">" | ">=" => (name.as_str(), "of", "with"),
                 "starts-with" => ("starts-with", "of", "prefix"),
                 "coalesce" => {
-                    let Syntax::Map(entries) = left else {
-                        return Err(Error::Refused(format!(
-                            "{}: coalesce takes a record, `{{:source ?a :fallback ?b}}`",
-                            premise.form()
-                        )));
-                    };
+                    let given = arguments::in_cells(&premise.form(), left, name)?;
                     let mut cells = Map::new();
-                    for (key, part) in entries {
-                        let cell = member(key)
-                            .ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
-                        cells.insert(cell.to_string(), value(part)?);
+                    for (cell, part) in given.into_iter().flatten() {
+                        cells.insert(cell.to_string(), value(&part)?);
                     }
                     cells.insert("is".into(), value(right)?);
                     return serde_json::from_value(json!({ "assert": "coalesce", "where": cells }))

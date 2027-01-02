@@ -532,7 +532,7 @@ fn it_builds_formulas() {
     beside_form(
         vec![age.into(), sum.into()],
         "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})
-         ({:of ?age :with 1} dialog/math-sum ?next)",
+         ([?age 1] dialog/math-sum ?next)",
     );
     // How a decimal is rounded is given to the formula too, though it can do
     // without, and is left out where nothing says it.
@@ -831,7 +831,7 @@ fn it_builds_a_concept_as_its_facts() {
         "(_ dialog/claim-one {:the :demo.person/name :of ?who :is \"Ann\"})
          (_ dialog/claim-one {:the :demo.person/age :of ?who :is (natural32 ?age)})
          (_ dialog/claim-many {:the :demo.person/tag :of ?who :is (option (text ?tag))})
-         ({:source ?tag :fallback \"none\"} dialog/coalesce ?known)",
+         ({:value ?tag :default \"none\"} dialog/coalesce ?known)",
     );
     // Its facts are of one entity, whether the premise names it or not.
     beside(

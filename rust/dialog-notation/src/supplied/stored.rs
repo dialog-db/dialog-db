@@ -1225,21 +1225,19 @@ fn election(is: &Syntax) -> Option<(String, String, String)> {
     }
 }
 
-/// `shown` without each `({:of 1 :by ?n} math-quotient ?0)` the compile puts
+/// `shown` without each `([1 ?n] math-quotient ?0)` the compile puts
 /// beside a quotient by `?n`, and with a number that only the quotient reads,
 /// `(?1 = 3)`, in its place there. `None` where it has none.
 fn unguarded(shown: &Definition) -> Option<Definition> {
     let mut plain = shown.clone();
     let quotient = |premise: &Premise| match premise {
         Premise::Formula {
-            input: Syntax::Map(entries),
+            input: Syntax::Tuple(parts),
             name,
             output,
         } if name == "math-quotient" => {
             let one = Syntax::Constant(Value::UnsignedInt(1));
-            let of_one =
-                (entries.iter()).any(|(key, value)| member(key) == Some("of") && *value == one);
-            Some((of_one, output.clone()))
+            Some((parts.first() == Some(&one), output.clone()))
         }
         _ => None,
     };

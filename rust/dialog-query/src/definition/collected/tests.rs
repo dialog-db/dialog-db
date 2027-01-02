@@ -295,7 +295,7 @@ fn it_has_one_value_for_what_a_gather_names_once() -> anyhow::Result<()> {
         "([?2 1] dialog/= ?9)",
         "(_ dialog/= [?2 1])",
         "(?9 dialog/= {:n ?2})",
-        "({:of ?2 :with 1} dialog/math-sum ?9)",
+        "([?2 1] dialog/math-sum ?9)",
     ] {
         let read = read("list", "?0", "?2");
         let when = format!("({{:of ?2 :per [?0] :when #{{{read} {beside}}}}} dialog/count ?1)");

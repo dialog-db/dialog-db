@@ -15,7 +15,7 @@ fn it_takes_a_name_of_dialogs_in_full_alone() {
         "position",
         "math-new",
     ] {
-        let refused = premise(&format!("({{:of ?0 :with 1}} {name} ?1)"));
+        let refused = premise(&format!("([?0 1] {name} ?1)"));
         assert!(
             matches!(&refused, Err(ReadError::Spelling { .. })),
             "{name}: {refused:?}"

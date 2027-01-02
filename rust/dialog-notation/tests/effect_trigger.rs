@@ -450,10 +450,10 @@ where
     Peer<S, Session>: Writer,
 {
     let counts = r#"(induce {:on :c/done
-          :when #{(?x :c/done _) (?x :o/count ?n) ({:of ?n :with 1} math-sum ?m)}
+          :when #{(?x :c/done _) (?x :o/count ?n) ([?n 1] math-sum ?m)}
           :assert #{(?x :o/count ?m)}} @name :app/count)"#;
     let ring = r#"(rule (?x :o/count ?n) @name :app/ring
-        ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
+        ([?n 1] math-sum ?m) (assert (?x :o/count ?m)))"#;
     let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
     let count = "(select (?x :o/count ?n))";
 
@@ -502,7 +502,7 @@ where
   (unless (?x :order/shipping ?a)) (assert (?x :order/shipping ?a)))";
     // Counts each firing.
     let counts = "(induce {:on :order/ready
-          :when #{(?x :order/ready {:address ?a}) (?x :order/shipped ?n) ({:of ?n :with 1} math-sum ?m)}
+          :when #{(?x :order/ready {:address ?a}) (?x :order/shipped ?n) ([?n 1] math-sum ?m)}
           :assert #{(?x :order/shipped ?m)}} @name :app/count)";
     let ready = format!("{on_ready}\n{counts}");
     let paid = |x: &str| format!("(assert ({x} :order/paid true))");
