@@ -49,10 +49,9 @@ const BOTH: [&str; 4] = [
 
 /// What of `said` tells of a second rule.
 fn told(said: &[Diagnostic]) -> Vec<String> {
-    let second = said.iter().filter(|said| {
-        said.message
-            .contains("A read finds one value of each subject")
-    });
+    let second = said
+        .iter()
+        .filter(|said| said.message.contains("gets its value from one of them"));
     second.map(|said| said.message.clone()).collect()
 }
 
@@ -111,9 +110,10 @@ async fn it_tells_who_writes_a_second_rule_for_a_name() -> Result<()> {
         };
         assert_eq!(
             said.replace(line, "(uninstall …)"),
-            "`:team/size` has another rule, and both answer now. A read finds one value of each \
-             subject, so some may come from this rule, `(?team :team/size (count ?p))`, and some \
-             from the other. To keep this one alone: `(uninstall …)`"
+            "`:team/size` already has a rule, and both answer now: a subject that both are for \
+             gets its value from one of them. To replace it with this one, \
+             `(?team :team/size (count ?p))`: `(uninstall …)`. If they are for different \
+             subjects, leave both"
         );
         assert_eq!(
             notebook.submit(SIZES).await?.0,
@@ -207,6 +207,7 @@ async fn it_says_nothing_where_no_read_has_to_choose() -> Result<()> {
         (COUNT.to_string(), COUNT.replace("?p", "?person")),
         (COUNT.to_string(), starred(OVER_35)),
         (starred(COUNT), OVER_35.to_string()),
+        (starred(COUNT), starred(OVER_35)),
         (of("team:red", COUNT), of("team:blue", COUNT)),
         (open.to_string(), named.to_string()),
     ] {

@@ -220,9 +220,10 @@ second such rule stood beside the first as any other rule does.
 A name without a star says that there is one value, so a second rule for it is
 told of, when it is saved:
 
-> `:team/size` has another rule, and both answer now. A read finds one value of
-> each subject, so some may come from this rule, `(?team :team/size (count ?p))`,
-> and some from the other. To keep this one alone: `(uninstall deduce:1:…)`
+> `:team/size` already has a rule, and both answer now: a subject that both are
+> for gets its value from one of them. To replace it with this one, `(?team
+> :team/size (count ?p))`: `(uninstall deduce:1:…)`. If they are for different
+> subjects, leave both
 
 What this changes for you:
 

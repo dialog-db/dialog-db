@@ -77,14 +77,19 @@ impl Ruled {
             0 => String::new(),
             more => format!(", and {more} more"),
         };
-        let (has, answer, them) = match others.len() {
-            1 => ("another rule".to_string(), "both", "the other"),
-            many => (format!("{many} other rules"), "all of them", "the others"),
+        let (has, both, of_both, it) = match others.len() {
+            1 => ("a rule".to_string(), "both", "both are", "it"),
+            many => (
+                format!("{many} rules"),
+                "all of them",
+                "several are",
+                "them",
+            ),
         };
         format!(
-            "`:{name}` has {has}, and {answer} answer now. A read finds one value of each \
-             subject, so some may come from this rule, `{shown}`, and some from {them}. To keep \
-             this one alone: {}{more}",
+            "`:{name}` already has {has}, and {both} answer now: a subject that {of_both} for gets \
+             its value from one of them. To replace {it} with this one, `{shown}`: {}{more}. If \
+             they are for different subjects, leave {both}",
             named.join(" ")
         )
     }
@@ -93,9 +98,9 @@ impl Ruled {
     fn with(&self, earlier: &str) -> String {
         let Ruled { name, shown, .. } = self;
         format!(
-            "two rules of this text are for `:{name}`, and both answer: `{earlier}` and \
-             `{shown}`. A read finds one value of each subject, so some may come from one rule \
-             and some from the other. To have one answer, write one rule"
+            "two rules of this text are for `:{name}`, `{earlier}` and `{shown}`, and both \
+             answer: a subject that both are for gets its value from one of them. If that is not \
+             meant, write one rule. If they are for different subjects, leave both"
         )
     }
 }
