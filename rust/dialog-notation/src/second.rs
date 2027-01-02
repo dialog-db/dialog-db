@@ -15,7 +15,9 @@
 //! and says so itself (`crate::view::synced`), nor of a rule that is written
 //! again as it stands.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "repository")]
+use std::collections::BTreeSet;
 
 use dialog_corpus::Entity;
 
@@ -30,6 +32,7 @@ use crate::view::shape::is_view;
 use crate::written::Segment;
 
 /// The most rules a warning names: a peer stores as many as it likes.
+#[cfg(feature = "repository")]
 const NAMED: usize = 8;
 
 /// A fact a rule of a document concludes under a name that says one value.
@@ -65,6 +68,7 @@ fn apart(one: &Fact, other: &Fact) -> bool {
 
 impl Ruled {
     /// What is said of it beside the rules `others`, which are in force.
+    #[cfg(feature = "repository")]
     fn beside(&self, others: &BTreeSet<&Entity>) -> String {
         let Ruled { name, shown, .. } = self;
         let named = others.iter().take(NAMED);

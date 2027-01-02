@@ -2893,8 +2893,8 @@ pub(crate) fn calls(
 
 /// The first view of `shapes` that `tree` writes: that it asserts,
 /// retracts or concludes. A list or a record a rule builds is written as any
-/// relation is, and is read beside what its rule concludes. What it reads it reads of the rules a shape is
-/// stored as.
+/// relation is, and is read beside what its rule concludes. What it reads it
+/// reads of the rules a shape is stored as.
 pub(crate) fn written_by<'a>(
     tree: &Syntax,
     shapes: &'a BTreeMap<String, Shaped>,
