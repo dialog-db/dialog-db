@@ -167,8 +167,7 @@ async fn it_keeps_a_fact_in_the_session_and_reads_it_only_there() -> Result<()> 
 /// layer holds one, and a retraction takes it from every layer.
 #[dialog_common::test]
 async fn it_reads_in_any_layer_and_says_which() -> Result<()> {
-    let (_, mut bob) = list().await?;
-    run(&mut bob, HERE).await?;
+    let (mut bob, _) = list().await?;
     run(
         &mut bob,
         "(assert (app:grocery :grocery/here shop:bakery :in :session))",
@@ -176,7 +175,7 @@ async fn it_reads_in_any_layer_and_says_which() -> Result<()> {
     .await?;
     let any = "(select (app:grocery :grocery/here ?shop :in _))";
     let which = "(select {:shop ?shop :layer ?layer} (app:grocery :grocery/here ?shop :in ?layer))";
-    let none = "(select ?app (?app :shop/name _) (unless (?app :grocery/here _ :in _)))";
+    let none = "(select [?app] (?app :shop/name _) (unless (?app :grocery/here _ :in _)))";
     assert_eq!(
         run(&mut bob, any).await?,
         ["(app:grocery :grocery/here shop:bakery)"]
@@ -201,7 +200,7 @@ async fn it_reads_in_any_layer_and_says_which() -> Result<()> {
             "(app:grocery :grocery/here shop:market)"
         ]
     );
-    assert_eq!(run(&mut bob, none).await?, ["shop:bakery"]);
+    assert_eq!(run(&mut bob, none).await?, ["[shop:bakery]"]);
 
     run(&mut bob, "(assert (app:grocery :grocery/here shop:bakery))").await?;
     assert_eq!(run(&mut bob, any).await?.len(), 2);
