@@ -32,9 +32,10 @@ fn reported(document: &str) -> Result<Vec<(String, dialog_corpus::Value)>> {
     let checked = dialog_notation::compiler::check(&analyzer, document);
     let mut found = Vec::new();
     for step in checked.steps() {
-        if let Step::Query(query) = step
-            && let Some(rule) = &query.rule
-        {
+        let Step::Query(query) = step else {
+            continue;
+        };
+        for rule in query.rules().iter() {
             for (name, field) in rule.conclusion().with().iter() {
                 let is = match &*name.to_string() {
                     name if name.ends_with('0') => dialog_corpus::Value::String("Z".into()),
@@ -84,7 +85,7 @@ async fn a_peers_report_facts_change_no_constrained_or_unless_select() -> Result
         ),
         (
             r#"(query (deduce (my:row :my/row* {:x ?x :a ?a})) (?x :t/name ?a) (unless (?x :t/num 7)))"#,
-            vec![r#"{:x x:2 :a "C"}"#],
+            vec![r#"{:a "C" :x x:2}"#],
         ),
         (
             r#"(?x :t/name "A" :t/num ?n)"#,

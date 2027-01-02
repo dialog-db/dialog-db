@@ -311,7 +311,7 @@ fn it_accepts_what_a_refusal_of_several_values_proposes() -> Result<()> {
         ),
         (
             "(query (deduce (my:row :my/row* {:p ?p})) (?p :post/title _) (?p :post/tag* ?t) (?n count ?t))",
-            "`(?n = (count ?t))`",
+            "`(?l :list/item* ?t) (?n = (count ?t))`",
             "(query (deduce (my:row :my/row* {:p ?p})) (?p :post/title _) (?p :post/tag* ?t) (?n = (count ?t)))",
         ),
         (

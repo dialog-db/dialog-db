@@ -77,6 +77,12 @@ fn value(form: &str) -> Option<String> {
         }
         '{' => {
             let parts = forms(inside(form));
+            // A head names its keys: an entry whose key is asked is a pair.
+            if let [key, is] = parts.as_slice()
+                && key.starts_with('?')
+            {
+                return Some(format!("[{} {}]", value(key)?, value(is)?));
+            }
             let entries = parts.chunks(2).filter_map(|entry| match entry {
                 [key, is] => Some(format!("{} {}", value(key)?, value(is)?)),
                 _ => None,

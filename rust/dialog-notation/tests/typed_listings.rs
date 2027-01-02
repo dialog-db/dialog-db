@@ -761,7 +761,7 @@ fn it_tells_listings_of_a_blank_apart() -> Result<()> {
             assert!(checked.refusals().next().is_none(), "{form}");
             identities.extend(checked.steps().iter().filter_map(|step| match step {
                 Step::Deduce(rule) => Some(rule.this().to_string()),
-                Step::Query(query) => query.rule.as_ref().map(|rule| rule.this().to_string()),
+                Step::Query(query) => query.rules().last().map(|rule| rule.this().to_string()),
                 _ => None,
             }));
         }

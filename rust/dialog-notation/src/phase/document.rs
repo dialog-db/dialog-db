@@ -1227,7 +1227,7 @@ fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
     };
     let of_a_fact = operand.items.first().is_some_and(concludes);
     match word.as_deref() {
-        Some("select") => operand.items.iter_mut().for_each(read),
+        Some(ASK) => operand.items.iter_mut().for_each(read),
         Some(WHILE | "deduce" | "induce") if of_a_fact => {
             operand.items.iter_mut().skip(1).for_each(read);
         }

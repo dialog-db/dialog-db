@@ -218,7 +218,7 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
         ),
         (
             "(query (deduce (my:row :my/row* {:x ?x :a ?a})) (?x :t/name ?a) (?x :t/num ?n))",
-            vec![r#"{:x x:1 :a "A"}"#, r#"{:x x:2 :a "C"}"#],
+            vec![r#"{:a "A" :x x:1}"#, r#"{:a "C" :x x:2}"#],
         ),
     ] {
         let (rows, _) = notebook.submit(select).await?;

@@ -35,6 +35,8 @@ use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
 use dialog_query::formula::name::{engine, respelled};
+#[cfg(feature = "repository")]
+use dialog_query::proposition::shaped::{Selected, Shaped};
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
@@ -849,6 +851,33 @@ fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryA
             let of = of(Some(read.of()), read.of().name());
             named
                 .then(|| fact(read.the().clone(), of, is))
+                .into_iter()
+                .collect()
+        }
+        // What a rule reads by a record's fields, or one entry of a collection.
+        Proposition::Shaped(shaped) => {
+            let Shaped::Read(read) = &**shaped else {
+                return Vec::new();
+            };
+            let the = match (&read.the, &read.key) {
+                (Selected::Relation(the @ dialog_query::Term::Constant(_)), None) => {
+                    Some(the.clone())
+                }
+                (
+                    Selected::Collection(dialog_query::The::Collection { domain, .. }),
+                    Some(dialog_query::Term::Constant(Value::String(key))),
+                ) => format!("{domain}/{key}")
+                    .parse::<dialog_query::Relation>()
+                    .ok()
+                    .map(dialog_query::Term::from),
+                _ => None,
+            };
+            let of = of(Some(&read.of), read.of.name());
+            let is = match &read.is {
+                Pattern::Term(is @ dialog_query::Term::Constant(_)) => is.clone(),
+                _ => dialog_query::Term::var("is"),
+            };
+            the.map(|the| fact(the, of, is))
                 .into_iter()
                 .collect()
         }

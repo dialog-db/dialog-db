@@ -67,14 +67,14 @@ const FEW_OF_MANY: &str = r#"
     (concept :o/row :the xyz.o/row :as {:k integer :b text})
     (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (w:1 :w/pre ?p) (?i :i/v "on") (?i :i/key ?k) (?i :i/body ?b))
-    (query (deduce (my:row :my/row* {:i ?i :k ?k})) (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
+    (query (deduce (?i :my/row* {:k ?k})) (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The same rows, by a query that begins with the few.
 const FEW_FIRST: &str = r#"
     (concept :o/row :the xyz.o/row :as {:k integer :b text})
     (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))
-    (query (deduce (my:row :my/row* {:i ?i})) (?i :i/v "on") (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
+    (query (deduce (?i :my/row* ?k)) (?i :i/v "on") (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items of the lists in a window over the lists.
 const LISTS: &str = r#"

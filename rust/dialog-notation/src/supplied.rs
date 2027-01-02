@@ -228,6 +228,8 @@ fn expansion(tree: &Value) -> Output {
             match (misplaced.first(), Words::new().expanded(&form)) {
                 (Some(said), _) => refused(code(said), said.message.clone(), &said.path[1..]),
                 (_, Ok(None)) => (Vec::new(), Vec::new()),
+                // A fact by itself asks, as a `query` does.
+                _ if crate::phase::ask::stands_alone(&form) => (Vec::new(), Vec::new()),
                 (_, Ok(Some((core, claim)))) => match claim
                     .into_iter()
                     .chain([core.form()])

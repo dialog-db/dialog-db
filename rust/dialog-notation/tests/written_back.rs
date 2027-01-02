@@ -37,7 +37,7 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/form :the app.task/form :as any)";
 
 /// Forms that come back as they are, part for part and name for name.
-const WRITTEN: [&str; 37] = [
+const WRITTEN: [&str; 35] = [
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name) (deduce (?task :task/tag* ?words)) (?task :task/note ?words))",
     "(rule (?task :task/name ?name) (deduce (?task :task/title ?name :task/done true)))",
     "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",

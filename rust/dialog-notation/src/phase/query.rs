@@ -155,6 +155,19 @@ impl Concluded {
     }
 }
 
+/// Whether `value`, which a query concludes, holds a `_` where a value stands.
+/// What a word of the head takes, `(count _)`, is the word's to refuse.
+fn blank(value: &Syntax) -> bool {
+    match value {
+        Syntax::Blank => true,
+        Syntax::Map(entries) if !crate::select::is_empty_set(value) => {
+            entries.iter().any(|(key, value)| blank(key) || blank(value))
+        }
+        Syntax::Tuple(items) => items.iter().any(blank),
+        _ => false,
+    }
+}
+
 /// The relations that `facts` are of, each once.
 fn concluded(
     facts: &[&Syntax],
@@ -177,6 +190,17 @@ fn concluded(
                 Error::Refused(format!(
                     "{fact} names what it concludes in full, and a query keeps nothing under an \
                      attribute: give it a short name, `:{short}`"
+                )),
+            ));
+        }
+        if let Some(value) = fact.operand().and_then(|operand| operand.items.get(1))
+            && blank(value)
+        {
+            return Err((
+                Path::new(),
+                Error::Refused(format!(
+                    "{fact} is what the query concludes, and `_` is no value: write a variable a \
+                     condition binds, or leave it out"
                 )),
             ));
         }

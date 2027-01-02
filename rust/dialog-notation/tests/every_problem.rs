@@ -118,7 +118,7 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
 }
 
 /// Problems of several kinds in one form are each said: a formula there is
-/// not, and a value read as two types, which took turns by the order.
+/// not, and a relation. Of what types there are is asked once all reads.
 #[dialog_common::test]
 fn it_says_problems_of_several_kinds() -> Result<()> {
     assert_refused(
@@ -129,7 +129,7 @@ fn it_says_problems_of_several_kinds() -> Result<()> {
             "(?c :no/a ?n)",
             "(frobnicate ?c)",
         ],
-        &["(?h != ?n)", "(?h :c/tag x:1)", ":no/a", "(frobnicate ?c)"],
+        &["(?h != ?n)", ":no/a", "(frobnicate ?c)"],
     )
 }
 
@@ -484,7 +484,7 @@ fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
     Ok(())
 }
 
-/// A fact that does not read is said beside what else is wrong, in a select
+/// A fact that does not read is said beside what else is wrong, in a query
 /// as in a rule.
 #[dialog_common::test]
 fn it_says_a_fact_that_does_not_read_beside_the_others() -> Result<()> {
@@ -496,6 +496,11 @@ fn it_says_a_fact_that_does_not_read_beside_the_others() -> Result<()> {
             "(?c :c/nick ?k)",
             "(?c :no/a ?x)",
         ],
-        &[":c/m", ":c/n", "(?c :c/nick ?k)", ":no/a"],
+        &[
+            "(?c :c/t ?t :c/m)",
+            "(?c :c/t ?u :c/n)",
+            "(?c :c/nick ?k)",
+            ":no/a",
+        ],
     )
 }

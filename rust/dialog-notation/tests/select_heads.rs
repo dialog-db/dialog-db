@@ -11,6 +11,9 @@ use dialog_notation::view::shape::ShapeError;
 mod session;
 use session::Notebook;
 
+#[path = "support/row.rs"]
+mod row;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -59,8 +62,8 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
         (
             "(query (deduce (my:row :my/row* {:query :items :item ?i :name ?n})) (?i :g/name ?n) (?i :g/pos 3))",
             &[
-                r#"{:query :items :item item:3 :name "Oat"}"#,
-                r#"{:query :items :item item:4 :name "Oat"}"#,
+                r#"{:item item:3 :name "Oat" :query :items}"#,
+                r#"{:item item:4 :name "Oat" :query :items}"#,
             ],
         ),
         (
@@ -77,7 +80,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
         ),
         (
             r#"(query (deduce (my:row :my/row* {:a [1 ?n {:b ?i}] :s #{?n} "k" true})) (?i :g/name ?n) (?i :g/pos 1))"#,
-            &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
+            &[r#"{:a [1 "Rye" {:b item:2}] :k true :s #{"Rye"}}"#],
         ),
         (
             "(query (deduce (my:row :my/row* {:x ?x})) (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
@@ -128,7 +131,7 @@ async fn it_gathers_for_each_of_the_other_variables() -> Result<()> {
         (
             "(query (deduce (my:row :my/row* {:most (max ?p) :least (min ?p) :names (distinct ?n)}))
                (?i :g/pos ?p) (?i :g/name ?n))",
-            &[r#"{:most 3 :least 1 :names #{"Oat" "Rye"}}"#],
+            &[r#"{:least 1 :most 3 :names #{"Oat" "Rye"}}"#],
         ),
     ])
     .await
@@ -323,8 +326,8 @@ async fn it_spreads_rows_by_their_key() -> Result<()> {
         (
             "(query (deduce (my:row :my/row* {:n ?n :all (list ?n :by ?p) :of (count ?i)})) (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
-                r#"{:n "Oat" :all ["Oat" "Oat" "Oat"] :of 3}"#,
-                r#"{:n "Rye" :all ["Rye"] :of 1}"#,
+                r#"{:all ["Oat" "Oat" "Oat"] :n "Oat" :of 3}"#,
+                r#"{:all ["Rye"] :n "Rye" :of 1}"#,
             ],
         ),
     ])
@@ -446,7 +449,7 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
         }
         for (standing, (select, expected)) in standing.iter_mut().zip(&both) {
             let answers = standing.poll(&env).await?.context("a first answer")?;
-            let rows: Vec<String> = answers.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = answers.iter().map(row::value).collect();
             assert_eq!(rows, std::slice::from_ref(expected), "live: {select}");
         }
         for (select, expected) in &both {
@@ -593,7 +596,7 @@ async fn it_follows_what_changes() -> Result<()> {
         ] {
             notebook.submit(change).await?;
             if let Some(answers) = standing.poll(&env).await? {
-                held = answers.iter().map(ToString::to_string).collect();
+                held = answers.iter().map(row::value).collect();
                 held.sort();
             }
             let asked = notebook.submit(select).await?.0;
@@ -616,7 +619,7 @@ async fn it_refuses_a_select_a_macro_writes() -> Result<()> {
     let used = r#"(app/tagged ?n "b")"#;
     let mut notebook = held().await?;
     for old in [
-        "(select (?i :g/name ?n))",
+        "(select (?n :g/tag* ?tag))",
         "(select {:item ?i :name ?n} (?i :g/name ?n) (?i :g/tag* ?tag))",
     ] {
         let why = refused(&mut notebook, &macros(old)).await?;

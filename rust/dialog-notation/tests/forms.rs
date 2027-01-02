@@ -331,7 +331,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
                ([?c 1] math-sum ?more) (?more < 10))"
         )
         .await?,
-        ["{:i item:1 :c 2}"]
+        ["{:c 2 :i item:1}"]
     );
     assert_eq!(
         rows(
