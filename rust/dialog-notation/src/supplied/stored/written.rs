@@ -24,8 +24,8 @@ use crate::pattern::{bounded, replaced};
 use crate::phase::claim::is_open;
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::Definition;
-use crate::phase::{apply, written_type};
-use crate::primitive::TYPES;
+use crate::phase::{apply, wrapped, written_type};
+use crate::primitive::{QUOTE, TYPES};
 use crate::rule::Taken;
 use crate::supplied::ungathered::ungathered;
 use crate::supplied::{asked, html, parts};
@@ -86,6 +86,7 @@ impl Sources {
 
 impl Claims {
     fn map(&self, stored: Definition, written: &Syntax) -> Option<SourceMap> {
+        let written = &sealed(written);
         let held = parts(&stored.form());
         let spelled = spellings(tidy(stored));
         let spelled: Vec<Rule> = (spelled.iter())
@@ -118,15 +119,15 @@ impl Claims {
             let Some((places, names)) = aligned(to, parts, self) else {
                 continue;
             };
-            let names = names.into_iter().map(|(shown, written)| Name {
+            let names = names.into_iter().map(|(shown, written)| {
                 // `?0` is how `?~0` is shown.
-                stored: match held.contains(&shown) {
-                    true => shown,
-                    false => format!("~{shown}"),
-                },
-                written,
+                let stored = [format!("~{shown}"), shown];
+                let stored = stored.into_iter().rev().find(|name| held.contains(name))?;
+                Some(Name { stored, written })
             });
-            let map = SourceMap::named(names).ok()?;
+            // A commit refuses a map that names what the rule does not hold, and
+            // the rule with it, which is worth more than how it was written.
+            let map = SourceMap::named(names.collect::<Option<Vec<Name>>>()?).ok()?;
             let order = grouped(written, tied, places).filter(|order| !is_shown_order(order));
             let map = map.ordered(order.unwrap_or_default());
             let shown = self.as_written(to, &map);
@@ -146,7 +147,7 @@ impl Claims {
         let mut parts = Vec::new();
         let mut names = BTreeMap::new();
         for part in rule.parts() {
-            let form = part.form()?;
+            let form = sealed(&part.form()?);
             for name in crate::supplied::parts(&form) {
                 if let Some(written) = named(&name) {
                     names.insert(name, Syntax::Variable(written.to_string()));
@@ -180,7 +181,45 @@ impl Claims {
         let mut form = apply(RULE, items);
         let mut blanks = map.blanks().iter();
         name_blanks(&mut form, &mut blanks);
-        Some(form)
+        Some(unsealed(&form))
+    }
+}
+
+/// `tree` with each variable in a quote as the symbol it is, `?who` of
+/// `'(call ?who)`: a name in a value is none of the rule's, whatever the rule
+/// calls its own. [`unsealed`] takes it back.
+pub(super) fn sealed(tree: &Syntax) -> Syntax {
+    if wrapped(tree, QUOTE).is_some() {
+        let mut names = Vec::new();
+        tree.mentioned(&mut names);
+        let symbol = |name: String| {
+            let symbol = Syntax::Reference(format!("?{name}"));
+            (name, symbol)
+        };
+        return replaced(tree, &names.into_iter().map(symbol).collect());
+    }
+    each_changed(tree, &sealed)
+}
+
+fn unsealed(tree: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Reference(name) => match name.strip_prefix('?') {
+            Some(name) => Syntax::Variable(name.to_string()),
+            None => tree.clone(),
+        },
+        _ => each_changed(tree, &unsealed),
+    }
+}
+
+/// `tree` with each tree in it, the key of an entry too, as `each` has it.
+fn each_changed(tree: &Syntax, each: &dyn Fn(&Syntax) -> Syntax) -> Syntax {
+    match asked::within(tree, each) {
+        Syntax::Map(entries) => Syntax::Map(
+            (entries.into_iter())
+                .map(|(key, value)| (each(&key), value))
+                .collect(),
+        ),
+        changed => changed,
     }
 }
 
