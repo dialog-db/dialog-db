@@ -1192,8 +1192,29 @@ fn elected(shown: &Definition) -> Option<Definition> {
         let Some((_, value)) = entries.iter_mut().find(|(_, value)| *value == by) else {
             continue;
         };
-        *value = apply(&word, vec![by]);
-        plain.assert[at].is = Syntax::Map(entries);
+        *value = apply(&word, vec![by.clone()]);
+        // A field gathers for itself, so it says which record is picked only
+        // where no other field can differ between them.
+        let apart = (entries.iter()).any(|(_, held)| {
+            let mut shown = Vec::new();
+            held.variables(&mut shown);
+            let of = &plain.assert[at].of;
+            (shown.into_iter().map(Syntax::Variable)).any(|name| name != by && name != *of)
+        });
+        plain.assert[at].is = match apart {
+            false => Syntax::Map(entries),
+            true => match plain.when[premise].clone() {
+                Premise::Constraint { left, right, .. } => {
+                    let whole = if matches!(left, Syntax::Map(_)) {
+                        left
+                    } else {
+                        right
+                    };
+                    apply(&word, vec![whole, keyword("by"), by])
+                }
+                _ => continue,
+            },
+        };
         plain.when.remove(premise);
     }
     (plain.form() != shown.form()).then_some(plain)

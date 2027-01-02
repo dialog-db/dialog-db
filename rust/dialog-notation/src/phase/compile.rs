@@ -887,6 +887,14 @@ fn shaped(
     if fact.selector != Selector::One && !lists(&value) {
         return Ok(None);
     }
+    // One with the greatest or the least of something in a field is gathered by
+    // its rule too, and no page draws it.
+    if let Syntax::Map(entries) = &value
+        && (entries.iter()).any(|(_, held)| spread::Gather::elected(held).is_some())
+        && !lists(&value)
+    {
+        return Ok(None);
+    }
     // A form after a backtick is built and taken apart by the engine: a
     // variable stands in its place, and a premise says it is the form.
     let mut forms = Vec::new();
