@@ -653,7 +653,7 @@ pub(in crate::view) mod tests {
             (concept :list/card :the app.list.card :as {text entity})
             (concept :entry/view :the app.list.card/entry :as {:html any})
             (concept :list/view :the app.list/view :as {:html any})
-            (view/html (?l :list/view [:section [:h1 ?n] [:ul ... {?k [:li ?t]}]])
+            (view/html (?l :list/view [:section [:h1 ?n] [:ul ... (list [:li ?t] :by ?k)]])
               (?l :list/name ?n) (?l :list/card {?k ?c}) (?c :list/name ?t))
             (view/html (?l :entry/view [:p ?n]) (?l :list/name ?n))
             "#;

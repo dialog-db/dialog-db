@@ -78,7 +78,10 @@ pub const REST: &str = "...";
 /// the reader gives for the two.
 pub(crate) fn rest_of(part: &Syntax) -> Option<&Syntax> {
     match part {
-        Syntax::Application(operator, operand) if dots(operator) && operand.terms.is_empty() => {
+        Syntax::Application(operator, operand)
+            if (dots(operator) || crate::view::shape::spread::is_ordered(part))
+                && operand.terms.is_empty() =>
+        {
             match operand.items.as_slice() {
                 [form] => Some(form),
                 _ => None,
@@ -1010,7 +1013,7 @@ fn present(pattern: &Syntax) -> &Syntax {
 }
 
 /// Whether `key` is the key that takes a map's other entries, `...`.
-fn dots(key: &Syntax) -> bool {
+pub(crate) fn dots(key: &Syntax) -> bool {
     matches!(key, Syntax::Reference(name) if name == REST)
 }
 

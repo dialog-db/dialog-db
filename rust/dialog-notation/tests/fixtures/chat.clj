@@ -212,9 +212,9 @@
   (?view = [:section {:class "chat-channel-view"}
              [:h2 "#" ?name]
              [:ol {:class "chat-log"}
-               ... {?k [:li {:class "chat-line" :data-key ?k}
+               ... (list [:li {:class "chat-line" :data-key ?k}
                       [:span {:class "chat-author"} ?author]
-                      [:span {:class "chat-text"} ?x]]}]]))
+                      [:span {:class "chat-text"} ?x]] :by ?k)]]))
 
 ; CHANGED: the old fixture's second way to page, sapling's, asked one
 ; query once for each segment with that segment's keys as constants, so a
