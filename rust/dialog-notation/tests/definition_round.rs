@@ -356,7 +356,7 @@ fn it_takes_a_shaped_rule_round() {
         (concept :list/item :the xyz.list.item :as {position entity})
         (concept :item/name :the xyz.item/name :as text)
         (concept :list/shown :the xyz.list/shown :as any)
-        (rule (deduce (?l :list/shown {:title ?title :items [... {?at {:name ?name}}]}))
+        (rule (deduce (?l :list/shown {:title ?title :items (list {:name ?name} :by ?at)}))
           (?l :list/title ?title) (?l :list/item* {?at ?i}) (?i :item/name ?name))";
     let checked = check(&Analyzer::new().expect("an analyzer"), text);
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());

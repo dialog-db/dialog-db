@@ -5147,6 +5147,19 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         TypeError::NegatedPattern { premise } => {
             Error::NegatedPattern(premise, crate::phase::negated::IN_TWO.into())
         }
+        // A variable after `...` that the engine finds to hold no collection.
+        TypeError::TypeInference { reason } => {
+            let heads = read.fields.iter().filter_map(|field| match &field.term {
+                Term::Struct(head) => Some(head),
+                _ => None,
+            });
+            let mut taken = heads.flat_map(crate::view::shape::spread::taken);
+            let scattered = taken.find(|name| reason.contains(&format!("variable ?{name} ")));
+            match scattered {
+                Some(name) => crate::view::shape::ShapeError::Scattered(name.into()).into(),
+                None => refused("the rule", TypeError::TypeInference { reason }),
+            }
+        }
         error => refused("the rule", error),
     }
 }

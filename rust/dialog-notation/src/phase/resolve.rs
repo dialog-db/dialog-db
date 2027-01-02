@@ -5746,7 +5746,7 @@ pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<
                 Error::Refused(format!(
                     "{one} and {two} are both read of one relation in one premise of `unless`, and it \
                      holds one value a subject: they never hold together, so the `unless` leaves \
-                     nothing out. Two premises, `(unless A B)`, leave out where either holds"
+                     nothing out. Two of them, `(unless A) (unless B)`, leave out where either holds"
                 )),
             ));
         }

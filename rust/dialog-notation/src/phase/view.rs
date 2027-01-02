@@ -3888,7 +3888,8 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.
 pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
-    // The row a spread holds, `(distinct ROW)` and `{?at ROW}`.
+    // The row a spread holds, `(distinct ROW)`, `(list ROW :by ?at)`, and
+    // `{?at ROW}` as a list is read.
     let row = |held: &Syntax| match held {
         Syntax::Map(entries) => {
             let entries = entries.iter();
@@ -3897,6 +3898,14 @@ pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
         }
         _ if let Some(row) = super::wrapped(held, "distinct") => {
             Ok(super::apply("distinct", vec![events(row)?]))
+        }
+        Syntax::Application(operator, operand)
+            if held.applies() == Some(crate::primitive::LIST)
+                && crate::primitive::by(held).is_some() =>
+        {
+            let mut operand = operand.clone();
+            operand.items[0] = events(&operand.items[0])?;
+            Ok(Syntax::Application(operator.clone(), operand))
         }
         _ => events(held),
     };
@@ -3937,6 +3946,9 @@ pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
                             })
                             .collect::<Result<_, Error>>()?,
                     ),
+                    (1.., _) if let Some(rows) = undotted(item) => {
+                        return Err(ShapeError::Undotted(rows).into());
+                    }
                     _ => events(item)?,
                 });
             }
@@ -3944,6 +3956,21 @@ pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
         }
         other => Ok(other.clone()),
     }
+}
+
+/// The list or the set of elements `part` of an element is, as it is written,
+/// where no `...` stands before it: `(list [:li ?t] :by ?at)`, read as a tuple
+/// of its rows, or `(distinct [:li ?t])`.
+fn undotted(part: &Syntax) -> Option<String> {
+    use crate::view::shape::spread;
+    let list = match part {
+        Syntax::Tuple(items) => match items.as_slice() {
+            [rows] => spread::parts(rows).is_some_and(|(_, key)| key.is_some()),
+            _ => false,
+        },
+        _ => matches!(super::wrapped(part, "distinct"), Some(Syntax::Tuple(_))),
+    };
+    list.then(|| part.to_string())
 }
 
 /// The kind of event a handler under `:{name}` binds, `click` of

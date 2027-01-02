@@ -144,9 +144,9 @@ pub const VARIANT: &str = "variant";
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
 
-/// The fold that lists what it folds in an order, which a rule names in a
-/// premise, `(?titles = (list {:of ?t :order ?at}))`; and what a stored rule
-/// gathers ordered rows by, `({…} dialog/list ?rows)`.
+/// What gathers rows in an order, `(list ?t :by ?at)`, in the head of a rule,
+/// of a select or of a view; and what a stored rule gathers them by, `({…}
+/// dialog/list ?rows)`.
 pub const LIST: &str = "list";
 
 /// A term: what stands where a value does.
@@ -452,31 +452,18 @@ pub(crate) const FITS: &str = "as";
 /// The folds that go by something, `:by`.
 const ORDERED: [&str; 2] = ["max", "min"];
 
-/// Why `node`, a list, is refused: ordered rows are a spread, `[... {?at ?x}]`.
+/// Why `node`, a list, is refused where a fold of one value is read.
 pub(crate) fn list_in_place(node: &Syntax) -> String {
-    let operand = node.operand();
-    let items = operand.map_or(&[][..], |operand| &operand.items);
-    let held = |name: &str| match items {
-        [Syntax::Map(entries)] => entries
-            .iter()
-            .find(|(key, _)| crate::phase::member(key) == Some(name))
-            .map(|(_, held)| held),
-        _ => None,
-    };
-    let (of, order) = match (items, by_of(items)) {
-        (_, Some((of, order))) => (Some(of), Some(order)),
-        ([Syntax::Map(entries)], _) => match entries.as_slice() {
-            [(key @ Syntax::Variable(_), of)] => (Some(of), Some(key)),
-            _ => (held("of"), held("order")),
-        },
-        _ => (items.first(), operand.and_then(|it| it.terms.get("order"))),
-    };
-    let said = |held: Option<&Syntax>, else_: &str| held.map_or(else_.into(), Syntax::to_string);
-    format!(
-        "{node} is no value: write what is listed in the order of its key, `[... {{{} {}}}]`",
-        said(order, "?at"),
-        said(of, "?x")
-    )
+    match by(node) {
+        Some(_) => format!(
+            "{node} gathers a list, which stands in the head of a rule, of a select or of a view: \
+             conclude it in a rule of its own and read that here"
+        ),
+        None => format!(
+            "{node} says no order: a list is `(list ?x :by ?at)`, and what has no order is a set, \
+             `(distinct ?x)`"
+        ),
+    }
 }
 
 /// `items`, of the fold `node`, without what its value has to be, and that,
@@ -521,6 +508,13 @@ pub(crate) fn said_to_fit(node: &Syntax) -> Option<&Syntax> {
         }),
         _ => None,
     }
+}
+
+/// What `node` is of and what it goes by, `(list ?t :by ?at)`, where it says
+/// both and no more.
+pub(crate) fn by(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    let operand = node.operand()?;
+    by_of(&operand.items).filter(|_| operand.terms.is_empty())
 }
 
 /// What a fold holding `items` is of, and what stands after its `:by`.

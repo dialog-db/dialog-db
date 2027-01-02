@@ -40,7 +40,7 @@ const KINDS: [(&str, &str); 11] = [
     ("(count ?item)", "(?item :i/tag* :x)"),
     ("(distinct ?a)", "(?item :i/amt* ?a) (?a > 2)"),
     ("(max ?a)", "(?item :i/amt* ?a) (?a > 2)"),
-    ("[... {?at ?item}]", "(?item :i/at ?at) (?at > 50)"),
+    ("(list ?item :by ?at)", "(?item :i/at ?at) (?at > 50)"),
     (
         "?n",
         "(?item :i/amt* ?a) (?a > 2) (?n = (count ?item)) (?n > 1)",
@@ -54,7 +54,7 @@ const KINDS: [(&str, &str); 11] = [
         "(?item :i/tag* ?g)",
     ),
     (
-        "[... {?at {:i ?item :amts (distinct ?a)}}]",
+        "(list {:i ?item :amts (distinct ?a)} :by ?at)",
         "(?item :i/at ?at) (?at > 50) (?item :i/amt* ?a)",
     ),
 ];
