@@ -144,14 +144,14 @@ fn it_says_what_to_write() -> Result<()> {
             "(rule (deduce (?p :o/one ?r)) (?p :p/name ?n) (?p :p/age ?a) \
              ([?n ?a] text-concatenate ?r))",
             "?a is a text in one place and a number in another, and no value is both",
-            "(rule (deduce (?p :o/one ?r)) (?p :p/name ?n) (?p :p/nick ?a) \
-             ([?n ?a] text-concatenate ?r))",
+            "(rule (deduce (?p :o/one ?r)) (?p :p/name ?n) \
+             ([?n ?n] text-concatenate ?r))",
         ),
         (
             "(rule (deduce (?t :my/size ?c)) (?p :p/team ?t) (?c = (count ?p)))",
-            "(?t :my/size ?c) concludes `:my/size`",
+            "(?t :my/size (count ?p)) concludes `:my/size`",
             "(concept :my/size :the app.my/size :as natural) \
-             (rule (deduce (?t :my/size ?c)) (?p :p/team ?t) (?c = (count ?p)))",
+             (rule (deduce (?t :my/size ?c)) (_ :p/team ?t) (?p :p/team ?t) (?c = (count ?p)))",
         ),
         (
             "(view/html (?p :o/page [:p {:z 1 ... ?r}]) (?p :p/note ?r))",

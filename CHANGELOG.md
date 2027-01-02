@@ -222,6 +222,13 @@ What this changes for you:
   `:in session`, `(?p :person/phone _)` of a keyed collection, `:syntax-form`
   read as a fact, a fact with `_` or a variable nothing gives a value, and a
   `select` of a fact that names no subject are each told with what to write.
+- So are a member a record doesn't have, a relation no concept declares in a
+  rule that counts, two kinds of value read into one variable, and a record or a
+  set with `...` right after the tag in a view's markup.
+- `(unless (?p :person/address {:city "Oslo"}))` is refused as before, and no
+  longer told to name the record first, `(?address = {:city "Oslo"})`. That is
+  only the record with no other member, so a person in Oslo with a street was
+  let through. It says to ask for it in a rule of its own.
 - `starts-with` is no longer listed among the formulas, as no rule can say it.
   The refusal shows `text-like`.
 - What is refused stays the same.
