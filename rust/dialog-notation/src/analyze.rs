@@ -255,6 +255,7 @@ impl State {
             })
             .collect();
         let mut diagnostics: Vec<Diagnostic> = refused.into_values().flatten().collect();
+        crate::meant::advise(&mut diagnostics, &trees, &self.relations, &self.words);
         diagnostics.extend(warned);
         (primitives, diagnostics)
     }
@@ -2138,7 +2139,11 @@ mod tests {
         };
         assert_eq!(refused.severity(), Severity::Error);
         assert!(matches!(&refused.refusal, Some(Error::Unknown(_))));
-        assert_eq!(refused.path, vec![Segment::Item(1), Segment::Item(2)]);
+        assert_eq!(
+            refused.path,
+            vec![Segment::Item(1), Segment::Item(2), Segment::Operator]
+        );
+        assert_eq!(refused.message, "nothing defines `nonesuch`");
         assert_eq!(refused.form.as_ref(), parse("(nonesuch ?x)")?.first());
         assert!(analysis.analyzed.is_empty());
         Ok(())
@@ -2176,10 +2181,14 @@ mod tests {
             matches!(&several.refusal, Some(Error::Unknown(said)) if said.starts_with("(all ")),
             "{several:?}"
         );
-        assert_eq!(several.path, vec![Segment::Item(2)], "{several:?}");
+        assert_eq!(
+            several.path,
+            vec![Segment::Item(2), Segment::Operator],
+            "{several:?}"
+        );
         assert_eq!(
             written.span(&several.path).map(|span| span.start),
-            Some(Point { line: 3, column: 0 })
+            Some(Point { line: 3, column: 1 })
         );
         assert!(matches!(
             &unknown.refusal,
