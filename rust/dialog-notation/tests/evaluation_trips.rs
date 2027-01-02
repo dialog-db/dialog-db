@@ -1960,7 +1960,7 @@ async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
     for (value, reads, held) in [
         (
             "{:v ?v :many (count ?x)}",
-            "(?t :k7/v ?v) (?t :k8/v ?x)",
+            "(?t :k7/v ?v) (?t :k8/v* ?x)",
             "{:many 0 :v ",
         ),
         (

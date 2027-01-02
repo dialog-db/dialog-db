@@ -218,6 +218,8 @@ mod gaps;
 mod gathered_cycles;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "gathers_one.rs"]
+mod gathers_one;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
 #[path = "guide_adapting.rs"]

@@ -463,7 +463,8 @@ async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()>
     let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v) (?lo <= ?v)";
     let greatest = format!(
         "{pinned} (concept :o/row :the demo.o/row :as {{:v any}})
-                                     (rule (deduce (?x :o/row* {{:v (max ?v)}})) {body})"
+                                     (rule (deduce (?x :o/row* {{:v (max ?v)}}))
+                                       (e:0 :g/a ?lo :in ?l) (?x :d/a* ?v) (?lo <= ?v))"
     );
     let every = format!(
         "{pinned} (concept :o/row :the demo.o/row :as {{:v natural}})

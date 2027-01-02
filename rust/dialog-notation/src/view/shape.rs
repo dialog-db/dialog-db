@@ -3991,7 +3991,7 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
 
 /// What `premises` determine from `fixed`: `fixed`, and every variable
 /// a premise fixes from them, again until nothing more is fixed.
-pub(super) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
+pub(crate) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
     let mut fixed = fixed.clone();
     loop {
         let before = fixed.len();
@@ -4071,6 +4071,103 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
                 bare(held, into);
             }
         }
+    }
+}
+
+/// What a head gathers, `(count ?x)`.
+pub(crate) struct Gathered {
+    /// How: `count`, `distinct`, `max` or `min`.
+    pub word: String,
+    /// What is gathered, as it is said: of a record chosen by a field of it, the
+    /// field.
+    pub of: Syntax,
+    /// The variables of all that is gathered.
+    pub names: Vec<String>,
+    /// The variables that stand beside it, for each of which it is gathered: in
+    /// what the head says, and in each row of a spread it is in. None of a
+    /// greatest or a least, which chooses the whole it stands in.
+    pub beside: BTreeSet<String>,
+}
+
+/// Each gather `value`, what a head says, holds.
+pub(crate) fn gathers_of(value: &Syntax) -> Vec<Gathered> {
+    let mut found = Vec::new();
+    // One whose spreads are no spreads is refused as that, where it is laid out.
+    if let Ok(value) = spread::collapsed(value) {
+        gathers_in(&value, &BTreeSet::from_iter(beside(&value)), &mut found);
+    }
+    found
+}
+
+fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>) {
+    if let Some((word, of)) = gather_of(tree) {
+        into.push(Gathered {
+            word: word.to_string(),
+            of: match crate::primitive::listed(tree) {
+                Some((Syntax::Map(_), by)) => by.clone(),
+                _ => of.clone(),
+            },
+            names: names(of),
+            beside: match word {
+                "max" | "min" => BTreeSet::new(),
+                _ => shown.clone(),
+            },
+        });
+        return;
+    }
+    if let Some((row, key)) = spread::parts(tree) {
+        let mut shown = shown.clone();
+        shown.extend(key.map(str::to_string));
+        shown.extend(beside(row));
+        return gathers_in(row, &shown, into);
+    }
+    match tree {
+        form if crate::phase::is_data(form) => {}
+        Syntax::Application(_, operand) => {
+            let held = operand.items.iter().chain(operand.terms.values());
+            held.for_each(|held| gathers_in(held, shown, into));
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, value)| gathers_in(value, shown, into)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| gathers_in(item, shown, into)),
+        _ => {}
+    }
+}
+
+/// The word and what is gathered of `tree`, a gather as it is written or as
+/// the node it is read as.
+fn gather_of(tree: &Syntax) -> Option<(&str, &Syntax)> {
+    let Syntax::Application(_, operand) = tree else {
+        return None;
+    };
+    let word = match spread::Gather::of(tree) {
+        Some(gather) => gather.word(),
+        None => tree.applies()?,
+    };
+    let of = match (word, operand.items.as_slice()) {
+        ("max" | "min", _) => crate::primitive::picked(tree)?,
+        ("count" | DISTINCT, [of]) if operand.terms.is_empty() => of,
+        _ => return None,
+    };
+    Some((word, of))
+}
+
+/// The variables `tree` shows outside what it gathers and its spreads.
+fn beside(tree: &Syntax) -> Vec<String> {
+    if gather_of(tree).is_some() || spread::is_rows(tree) {
+        return Vec::new();
+    }
+    match tree {
+        Syntax::Application(_, operand) if !crate::phase::is_data(tree) => {
+            let held = operand.items.iter().chain(operand.terms.values());
+            held.flat_map(beside).collect()
+        }
+        Syntax::Map(entries) => (entries.iter())
+            .flat_map(|(key, value)| names(key).into_iter().chain(beside(value)))
+            .collect(),
+        Syntax::Tuple(items) => items.iter().flat_map(beside).collect(),
+        other => names(other),
     }
 }
 

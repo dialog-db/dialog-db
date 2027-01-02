@@ -5,6 +5,10 @@
 //! them is the last: a read of one value shows one, and the others stay stored.
 //! A text that says so is refused where it is checked. A rule that is stored
 //! already, or that a peer wrote, runs, and this tells of it.
+//!
+//! The other way round, a rule that counts what it can find one value of says
+//! `1` of each, where its author all but certainly meant every one
+//! ([`GathersOne`]).
 
 use super::Warning;
 use crate::Cardinality;
@@ -16,12 +20,14 @@ use crate::formula::query::FormulaQuery;
 use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
-use crate::rule::InductiveRule;
+use crate::reduce::Aggregator;
+use crate::rule::{DeductiveRule, InductiveRule};
 use crate::term::Term;
 use crate::types::{Any, Typed};
 use dialog_corpus::is_channel;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::iter;
 
 /// A relation a rule writes as one value, of an entity it may find several
 /// values for.
@@ -45,6 +51,32 @@ impl Display for SeveralWritten {
 impl From<SeveralWritten> for Warning {
     fn from(several: SeveralWritten) -> Self {
         Warning::SeveralWritten(several)
+    }
+}
+
+/// A gather of a rule that has one value to gather for each thing it concludes:
+/// the count, the set, the greatest or the least of one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GathersOne {
+    /// How it gathers.
+    pub by: Aggregator,
+    /// The relation the value is read from, where a premise reads it.
+    pub of: Option<String>,
+}
+
+impl Display for GathersOne {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        write!(f, "gathers-one: `{}`", self.by)?;
+        if let Some(the) = &self.of {
+            write!(f, " of {the}")?;
+        }
+        f.write_str(" gathers one value at most, as this rule reads one for each thing")
+    }
+}
+
+impl From<GathersOne> for Warning {
+    fn from(one: GathersOne) -> Self {
+        Warning::GathersOne(one)
     }
 }
 
@@ -92,6 +124,55 @@ impl InductiveRule {
             }
         }
         several
+    }
+}
+
+impl DeductiveRule {
+    /// Each `count`, `distinct`, `max` and `min` of this rule and of the steps
+    /// that work out what it gathers, where what the group says settles the
+    /// value gathered. One that is settled without the group, a constant say, is
+    /// none of them. Nor is one of a rule that is not judged, as
+    /// [`InductiveRule::several_written`] is not.
+    pub fn gathers_one(&self) -> Vec<GathersOne> {
+        let rules = iter::once(self).chain(self.steps());
+        rules.flat_map(DeductiveRule::gathers_one_itself).collect()
+    }
+
+    fn gathers_one_itself(&self) -> Vec<GathersOne> {
+        let Some(reduce) = self.reducer() else {
+            return Vec::new();
+        };
+        let premises: Vec<&Proposition> = (self.analysis().premises())
+            .filter_map(|premise| match premise {
+                Premise::Assert(read) => Some(read),
+                Premise::Unless(_) => None,
+            })
+            .collect();
+        if !premises.iter().all(|read| is_judged(read)) {
+            return Vec::new();
+        }
+        let group = settled(reduce.groups.iter().cloned().collect(), &premises);
+        let anywhere = settled(Known::new(), &premises);
+        (reduce.entries.iter())
+            .filter(|entry| {
+                matches!(
+                    entry.aggregator,
+                    Aggregator::Count
+                        | Aggregator::CountDistinct
+                        | Aggregator::Distinct
+                        | Aggregator::Max
+                        | Aggregator::Min
+                )
+            })
+            .filter_map(|entry| {
+                let name = entry.input.name()?;
+                let one = group.contains(name) && !anywhere.contains(name);
+                one.then(|| GathersOne {
+                    by: entry.aggregator,
+                    of: (self.analysis().premises()).find_map(|read| super::reads(read, name)),
+                })
+            })
+            .collect()
     }
 }
 

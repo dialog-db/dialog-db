@@ -502,6 +502,7 @@ impl Error {
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::SeveralWritten(a, b, instead) => Error::SeveralWritten(a, b, instead),
+            Error::GathersOne(a, b, c) => Error::GathersOne(a, say(&b), say(&c)),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
@@ -1540,6 +1541,18 @@ pub enum Error {
         one = .2.one
     )]
     SeveralWritten(String, String, Box<Instead>),
+    /// A head that gathers what it can find one value of alone: the word, what
+    /// it gathers, and the condition that finds it with its star, empty where no
+    /// condition reads it.
+    #[error(
+        "({0} {1}) gathers one value at most: what it gathers is read by a name with no `*`, which \
+         gives one value for each thing the head is of{star}. Where one is meant, write {1} in its place",
+        star = match .2.is_empty() {
+            true => String::new(),
+            false => format!(". To gather each of them, write {}", .2),
+        }
+    )]
+    GathersOne(String, String, String),
     /// A rule, or a document, that says two values of one entity under a name
     /// with no star, which says one: the name and the two. What a rule writes and what a document writes is written at
     /// once, so neither is the later.

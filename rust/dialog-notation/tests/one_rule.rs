@@ -819,8 +819,8 @@ async fn it_keeps_a_made_value_that_says_something_else_in_its_place() -> Result
             "(rule (deduce (?t :out/v true)) (?t :c/card {:name \"a\"}))",
         ),
         (
-            "(rule (deduce (?t :out/v (count ?w))) (?t :c/b _) (?t :c/b ?b) (?w = [?b 1]))",
-            "(rule (deduce (?t :out/v (count ?b))) (?t :c/b _) (?t :c/b ?b))",
+            "(rule (deduce (?t :out/v (count ?w))) (?t :c/b _) (?t :c/b* ?b) (?w = [?b 1]))",
+            "(rule (deduce (?t :out/v (count ?b))) (?t :c/b _) (?t :c/b* ?b))",
         ),
         (
             "(rule (?t :c/go! ?o) (?w = [?o 1]) (retract (?t :c/other ?w)))",
@@ -1044,7 +1044,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let claims = "(concept :o/a :the xyz.o/a :as any) (concept :o/b :the xyz.o/b :as any) (concept :o/n :the xyz.o/n :as any) (concept :o/page :the xyz.o/page :as any)
         (concept :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
-    let gathered = "(rule (deduce (?t :k/all {:k ?k :all (FOLD ?p)})) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
+    let gathered = r#"(rule (deduce (?t :k/all {:k "s" :all (FOLD ?p)})) (?t :c/b _) (?t :c/b* ?k) (?t :c/other* ?p) (?k = ?p))"#;
     let tied = "(deduce {:when #{(?t :c/b ?b) (?t :c/s ?s) (?t :c/other* ?o) (?b = ?s)}
                          :assert #{(?t :o/a ?b) (?t :o/b ?s) (?t :o/n (count ?o))}})";
     let fixed = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?o) (?b = "x")}
@@ -1084,18 +1084,18 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
             gathered.replace("FOLD", "distinct"),
             "(select (?t :k/all ?r))",
             &[
-                r#"(t:1 :k/all {:all #{"x"} :k "x"})"#,
-                r#"(t:2 :k/all {:all #{} :k "x"})"#,
-                r#"(t:3 :k/all {:all #{} :k "q"})"#,
+                r#"(t:1 :k/all {:all #{"x"} :k "s"})"#,
+                r#"(t:2 :k/all {:all #{} :k "s"})"#,
+                r#"(t:3 :k/all {:all #{} :k "s"})"#,
             ],
         ),
         (
             gathered.replace("FOLD", "count"),
             "(select (?t :k/all ?r))",
             &[
-                r#"(t:1 :k/all {:all 1 :k "x"})"#,
-                r#"(t:2 :k/all {:all 0 :k "x"})"#,
-                r#"(t:3 :k/all {:all 0 :k "q"})"#,
+                r#"(t:1 :k/all {:all 1 :k "s"})"#,
+                r#"(t:2 :k/all {:all 0 :k "s"})"#,
+                r#"(t:3 :k/all {:all 0 :k "s"})"#,
             ],
         ),
         (tied.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),

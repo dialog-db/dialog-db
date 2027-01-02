@@ -283,7 +283,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
 fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
     let analyzer = analyzer()?;
     let quotient = "({:of ?q :by 2} math-quotient ?n)";
-    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n ?q)", quotient])?;
+    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n* ?q)", quotient])?;
     let premises = |read: &'static str| ["(?c :c/n ?q)", quotient, read, "(?n = ?a)"];
     for (out, read, bound) in [
         ("f", "(?c :c/t ?a)", "text"),
@@ -307,7 +307,8 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
             assert_mistyped(&analyzer, &form, &premises(read), &write, bound)?;
         }
     }
-    assert_accepted(&analyzer, &fold("f"), &premises("(?c :c/f ?a)"))
+    let each = ["(?c :c/n* ?q)", quotient, "(?c :c/f* ?a)", "(?n = ?a)"];
+    assert_accepted(&analyzer, &fold("f"), &each)
 }
 
 /// A variable is checked by all that ties bind its class to, at whatever
@@ -539,14 +540,14 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
         ("i", "f", vec!["[x:1 3]", "[x:4 -4]"]),
     ] {
         let premises = [
-            format!("(?c :c/{a} ?a)"),
-            format!("(?c :c/{b} ?b)"),
+            format!("(?c :c/{a}* ?a)"),
+            format!("(?c :c/{b}* ?b)"),
             "(?n = ?a)".to_string(),
             "(?n = ?b)".to_string(),
         ];
         let far = [
-            format!("(?c :c/{a} ?n)"),
-            format!("(?c :c/{b} ?b)"),
+            format!("(?c :c/{a}* ?n)"),
+            format!("(?c :c/{b}* ?b)"),
             "(?n = ?m)".to_string(),
             "(?m = ?b)".to_string(),
         ];
@@ -592,7 +593,7 @@ fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
 fn it_checks_an_equality_with_a_list_alike_on_either_side() -> Result<()> {
     let analyzer = analyzer()?;
     for tie in ["(?x = [1 2])", "([1 2] = ?x)"] {
-        let tied = [tie, "(?c :c/n ?n)"];
+        let tied = [tie, "(?c :c/n* ?n)"];
         assert_accepted(&analyzer, &fold("n"), &tied)?;
         let summed = [tie, "({:of ?x :with 1} math-sum ?n)", "(?c :c/n ?m)"];
         assert_mistyped(

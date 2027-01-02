@@ -388,7 +388,7 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
             [
                 select("[?t ?x ?y]"),
                 select("{:t ?t :most (max ?x)}"),
-                select("{:t ?t :many (count ?x) :all (distinct ?y)}"),
+                select("{:t ?t :many (count ?x) :all (distinct ?x)}"),
                 select("[?t ?y [... {?x ?x}]]"),
             ],
         ),

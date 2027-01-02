@@ -2045,6 +2045,7 @@ mod tests {
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::SeveralWritten(..) => "several-written",
+            Error::GathersOne(..) => "gathers-one",
             Error::TwoWritten(..) => "two-written",
             Error::ElectsOne(..) => "elects-one",
             Error::Unranked(..) => "unranked",

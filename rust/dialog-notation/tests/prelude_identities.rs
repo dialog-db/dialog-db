@@ -223,7 +223,9 @@ const SHAPES: &[Shape] = &[
 /// The rules `text` compiles to beside [`CLAIMS`], in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let analyzer = Analyzer::new()?;
+    // Two of them pick among what a name with no star gives, which a person's
+    // text is refused for (`gathers_one`) and a rule stored before is not.
+    let analyzer = Analyzer::new()?.for_migration();
     let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);

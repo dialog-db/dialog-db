@@ -437,6 +437,12 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
                 _ => refused.push(refusal),
             }
         }
+        for refusal in gathers_one(core, &primitive) {
+            match relations.moving() {
+                true => warnings.push(refusal.1.to_string()),
+                false => refused.push(refusal),
+            }
+        }
     }
     Refusals::gathered(refused)?;
     Ok(Resolved {
@@ -458,15 +464,7 @@ fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
     let undetermined = several.undetermined.into_iter().filter_map(|(at, hole)| {
         let (subject, relation, _) = parts(at)?;
         let name = relation.to_string();
-        let mut every = core.assert[at].form.clone();
-        if let Syntax::Application(operator, operand) = &mut every {
-            let starred = super::keyword(crate::with_star(&name).trim_start_matches(':'));
-            match (subject, operand.items.first_mut()) {
-                (Some(_), Some(relation)) => *relation = starred,
-                _ => **operator = starred,
-            }
-        }
-        let every = every.to_string();
+        let every = starred_fact(&core.assert[at].form, &crate::with_star(&name))?.to_string();
         let subject = subject.map_or("?each".to_string(), ToString::to_string);
         let one = format!("({subject} :app/one (max ?{hole}))");
         let error = Error::SeveralWritten(name, hole, Box::new(Instead { every, one }));
@@ -478,6 +476,92 @@ fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
         Some((value(at), error))
     });
     undetermined.chain(constants).collect()
+}
+
+/// The gathers of `core`, resolved as `primitive`, that have one value to gather
+/// ([`super::compile::gathers_one`]).
+fn gathers_one(core: &Core, primitive: &Definition) -> Vec<Refusal> {
+    let Ok(found) = super::compile::gathers_one(primitive) else {
+        return Vec::new();
+    };
+    let found = found.into_iter().map(|(at, word, gathered)| {
+        let of = crate::view::shape::names(&gathered);
+        let mut read = core.when.iter().map(|member| &member.form);
+        let starred = read.find_map(|form| read_starred(form, &of));
+        let error = Error::GathersOne(word, gathered.to_string(), starred.unwrap_or_default());
+        (core.assert[at].written(&[Segment::Item(1)]), error)
+    });
+    found.collect()
+}
+
+/// `premise` with the star its relation lacks, where its value reads one of
+/// `names`: what gives each value, in place of one.
+fn read_starred(premise: &Syntax, names: &[String]) -> Option<String> {
+    let (_, relation, value) = fact_parts(premise)?;
+    let plain = relation.as_label().filter(|name| !name.contains('*'))?;
+    let read = crate::view::shape::names(&value);
+    if super::formula_parts(premise).is_some() || !read.iter().any(|name| names.contains(name)) {
+        return None;
+    }
+    let starred = crate::with_star(&format!(":{plain}"));
+    starred_fact(premise, &starred).map(|form| form.to_string())
+}
+
+/// `error`, a gather of one value ([`Error::GathersOne`]), in the variables of
+/// `written`. The rule a gather is lifted into ([`super::fold::lift`]) names what it
+/// gathers `?v`, whatever its author names it in `(?n = (count ?t))` or in
+/// `(select (?p :post/tag (count ?n)))`.
+pub(super) fn gathers_as_written(error: Error, written: &Syntax) -> Error {
+    let Error::GathersOne(word, of, _) = &error else {
+        return error;
+    };
+    let Some(operand) = written.operand() else {
+        return error;
+    };
+    let gathers = |value: &Syntax| {
+        let mut gathers = crate::view::shape::gathers_of(value).into_iter();
+        gathers.find(|gathered| gathered.word == *word)
+    };
+    // What a select's head gathers is named as its author does.
+    let head = operand.items.first().filter(|head| !super::is_fact(head));
+    let in_head = head.and_then(gathers);
+    if of != "?v" || in_head.is_some_and(|gathered| gathered.of.to_string() == *of) {
+        return error;
+    }
+    let gathered = operand.items.iter().find_map(|part| {
+        if let Some(named) = super::fold::names_a_gather(part) {
+            let read = [named.of.clone()];
+            let read = || (operand.items.iter()).find_map(|part| read_starred(part, &read));
+            return (named.word == word).then(|| {
+                (
+                    Syntax::Variable(named.of.clone()),
+                    read().unwrap_or_default(),
+                )
+            });
+        }
+        let (_, relation, value) = fact_parts(part)?;
+        let starred = starred_fact(part, &crate::with_star(&relation.to_string()))?;
+        Some((gathers(&value)?.of, starred.to_string()))
+    });
+    match gathered {
+        Some((of, starred)) => Error::GathersOne(word.clone(), of.to_string(), starred),
+        None => error,
+    }
+}
+
+/// `fact` under the relation `name`.
+fn starred_fact(fact: &Syntax, name: &str) -> Option<Syntax> {
+    let (subject, ..) = fact_parts(fact)?;
+    let starred = super::keyword(name.trim_start_matches(':'));
+    let mut fact = fact.clone();
+    let Syntax::Application(operator, operand) = &mut fact else {
+        return None;
+    };
+    match (subject, operand.items.first_mut()) {
+        (Some(_), Some(relation)) => *relation = starred,
+        _ => **operator = starred,
+    }
+    Some(fact)
 }
 
 /// What is wrong with the parts of `core` taken together, each of its

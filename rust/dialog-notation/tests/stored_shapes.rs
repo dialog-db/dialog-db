@@ -1004,47 +1004,47 @@ async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            "?v",
+            " ?v",
             r#"[{:r ["Eggs" "Milk"]}]"#,
             r#"[{:r ["Eggs" "Milk" "Tea"]}]"#,
         ),
         (
             "[... (distinct ?t)]",
             "(distinct ?v)",
-            "?v",
+            "* ?v",
             r#"#{{:r ["Eggs" "Milk"]}}"#,
             r#"#{{:r ["Eggs" "Milk" "Tea"]}}"#,
         ),
-        ("[... (distinct ?t)]", "(count ?v)", "?v", "1", "1"),
+        ("[... (distinct ?t)]", "(count ?v)", "* ?v", "1", "1"),
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            "{:r ?v}",
+            " {:r ?v}",
             r#"[["Eggs" "Milk"]]"#,
             r#"[["Eggs" "Milk" "Tea"]]"#,
         ),
         (
             "[... (distinct ?t)]",
             "?v",
-            "?v",
+            " ?v",
             r#"{:r ["Eggs" "Milk"]}"#,
             r#"{:r ["Eggs" "Milk" "Tea"]}"#,
         ),
         (
             "(distinct ?t)",
             "[... (distinct ?v)]",
-            "?v",
+            " ?v",
             r#"[{:r #{"Eggs" "Milk"}}]"#,
             r#"[{:r #{"Eggs" "Milk" "Tea"}}]"#,
         ),
         (
             "(count ?t)",
             "[... (distinct ?v)]",
-            "?v",
+            " ?v",
             "[{:r 2}]",
             "[{:r 3}]",
         ),
-        ("(count ?t)", "(distinct ?v)", "{:r ?v}", "#{2}", "#{3}"),
+        ("(count ?t)", "(distinct ?v)", "* {:r ?v}", "#{2}", "#{3}"),
     ];
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
@@ -1061,7 +1061,7 @@ async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
                 ),
                 format!(
                     "(rule (deduce (?l :list/read {{:got {second}}}))
-                       (?l :list/name _) (?l :list/shape {read}))"
+                       (?l :list/name _) (?l :list/shape{read}))"
                 ),
             ];
             if swapped {

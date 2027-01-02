@@ -920,8 +920,9 @@ impl Analyzer {
     /// release ran. A rule that writes several values under a name with no star
     /// ([`Error::SeveralWritten`](crate::Error::SeveralWritten)) goes on
     /// writing them: the check says so as a warning, with the line that keeps
-    /// each of them, where it refuses a person's text. That one refusal is
-    /// relaxed and no other: two constants under one name
+    /// each of them, where it refuses a person's text. So does one that gathers
+    /// what it finds one of ([`Error::GathersOne`](crate::Error::GathersOne)).
+    /// Those two refusals are relaxed and no other: two constants under one name
     /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) and all else the check
     /// refuses are refused.
     pub fn for_migration(mut self) -> Self {
