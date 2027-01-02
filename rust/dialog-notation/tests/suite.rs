@@ -224,6 +224,8 @@ mod gathered_cycles;
 mod gathered_keys;
 #[path = "gathered_of_a_gathered.rs"]
 mod gathered_of_a_gathered;
+#[path = "gathers_one.rs"]
+mod gathers_one;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
 #[path = "guide_adapting.rs"]
@@ -509,6 +511,8 @@ mod query_word;
 mod quoted_symbols;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "ranked_choices.rs"]
+mod ranked_choices;
 #[path = "record_reads.rs"]
 mod record_reads;
 #[path = "record_trips.rs"]
@@ -685,8 +689,6 @@ mod unless_parts;
 mod unless_trips;
 #[path = "unplaced.rs"]
 mod unplaced;
-#[path = "unranked_listing.rs"]
-mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

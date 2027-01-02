@@ -282,7 +282,10 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
         .into_iter()
         .enumerate()
         {
-            let select = format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {premises})");
+            let each = premises
+                .replace(":c/a ", ":c/a* ")
+                .replace(":c/g ", ":c/g* ");
+            let select = format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {each})");
             let rows = answered(&mut notebook, "", &select).await?;
             assert_eq!(rows, Some(vec![format!("[c:1 {sent}]")]), "{select}");
             let page = format!(
@@ -323,7 +326,8 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
     for (definition, select, row) in [
         (
             String::new(),
-            format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {premises})"),
+            "(query (deduce (my:row :my/row* [?c (max ?n)])) (?c :c/float* ?n) (?c :c/integer ?b) (?n <= ?b) (?n >= ?b))"
+                .into(),
             "[c:1 3]",
         ),
         (

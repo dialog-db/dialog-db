@@ -495,3 +495,127 @@ async fn it_reads_a_list_of_a_derived_field_in_few_trips() -> Result<()> {
     assert!(dearer.is_empty(), "{dearer:#?}");
     Ok(())
 }
+
+/// One relation read as a choice, whose cases have the order written, and as
+/// any entity, which has the alphabet's.
+/// The cases of `:s/state` and their places, written out.
+const PLACES: &str = "{:of [[0 :open] [1 :doing] [2 :done]]}";
+
+const RANKED_CLAIMS: &str = "
+(concept :s/state :the eg.s/state :as #[:open :doing :done])
+(concept :s/word :the eg.s/state :as entity)
+(concept :s/goal :the eg.s/goal :as #[:open :doing :done])
+(concept :s/aim :the eg.s/goal :as entity)
+(concept :s/team :the eg.s/team :as entity)
+(concept :s/title :the eg.s/title :as natural)
+(concept :g/most-0 :the eg.g/most-0 :as #[:open :doing :done])
+(rule (deduce (?g :g/most-0 (max ?s))) (?x :s/team ?g) (?x :s/state ?s))
+(concept :g/last-0 :the eg.g/last-0 :as entity)
+(rule (deduce (?g :g/last-0 (max ?s))) (?x :s/team ?g) (?x :s/word ?s))
+(concept :g/most-1 :the eg.g/most-1 :as #[:open :doing :done])
+(rule (deduce (?g :g/most-1 (max ?s))) (?x :s/team ?g) (?x :s/state ?s))
+(concept :g/last-1 :the eg.g/last-1 :as entity)
+(rule (deduce (?g :g/last-1 (max ?s))) (?x :s/team ?g) (?x :s/word ?s))
+(concept :g/most-2 :the eg.g/most-2 :as #[:open :doing :done])
+(rule (deduce (?g :g/most-2 (max ?s))) (?x :s/team ?g) (?x :s/state ?s))
+(concept :g/last-2 :the eg.g/last-2 :as entity)
+(rule (deduce (?g :g/last-2 (max ?s))) (?x :s/team ?g) (?x :s/word ?s))
+";
+
+/// What ranks a choice waits for no more trips, and asks for no more blocks,
+/// than what goes by the alphabet: the order is in the question or the rule.
+///
+/// A rule is read by its name, a hash, and which block that is in is chance:
+/// a block and a trip more or less. So each rule is there under three names,
+/// and the least of them is compared.
+#[tokio::test(start_paused = true)]
+async fn it_ranks_a_choice_in_as_many_trips_as_any_entity() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut changes = Changes::new();
+    for n in 0..SIZE {
+        let state = |n: usize| ["open:", "doing:", "done:"][n % 3].parse();
+        for (the, is) in [
+            ("eg.s/state", Value::Entity(state(n)?)),
+            ("eg.s/goal", Value::Entity(state(n / 3)?)),
+            ("eg.s/team", Value::Entity(entity(SIZE + n % 9)?)),
+            ("eg.s/title", Value::UnsignedInt(n as u128)),
+        ] {
+            changes.associate_in(layer(0)?, the.parse()?, entity(n)?, is, Cardinality::One);
+        }
+    }
+    let site = served(RANKED_CLAIMS, vec![changes]).await?;
+    let team = entity(SIZE)?;
+    let mut dearer = Vec::new();
+    for (ranked, plain) in [
+        (
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/state ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+        ),
+        (
+            format!("(query (deduce (my:row :my/row* [?x ?s])) (?x :s/team {team}) (?x :s/state ?s) (?s >= :done))"),
+            format!("(query (deduce (my:row :my/row* [?x ?s])) (?x :s/team {team}) (?x :s/word ?s) (?s >= :done))"),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/state ?s) (?x :s/title ?n) (unless (?s > :doing)))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (unless (?s > :doing)))".to_string(),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?x])) (?x :s/state ?s) (?x :s/goal ?g) (?s < ?g))".to_string(),
+            "(query (deduce (my:row :my/row* [?x])) (?x :s/word ?s) (?x :s/aim ?g) (?s < ?g))".to_string(),
+        ),
+        (
+            format!("(query (deduce (my:row :my/row* [?x])) (?x :s/team {team}) (?x :s/state ?s) (?x :s/goal ?g) (?s < ?g))"),
+            format!("(query (deduce (my:row :my/row* [?x])) (?x :s/team {team}) (?x :s/word ?s) (?x :s/aim ?g) (?s < ?g))"),
+        ),
+        (
+            format!("(query (deduce (my:row :my/row* [?x])) ({team} :s/goal ?g) (?x :s/state ?s) (?s < ?g))"),
+            format!("(query (deduce (my:row :my/row* [?x])) ({team} :s/aim ?g) (?x :s/word ?s) (?s < ?g))"),
+        ),
+        // A table asked for one of its rows says which facts are asked for.
+        (
+            format!(
+                "(query (deduce (my:row :my/row* [?x ?n])) ({PLACES} collection-member [2 ?s]) (?x :s/state ?s) (?x :s/title ?n))"
+            ),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+        ),
+        (
+            format!(
+                "(query (deduce (my:row :my/row* [?x ?n])) ({PLACES} collection-member [?r ?s]) (?r = 2) (?x :s/state ?s) (?x :s/title ?n))"
+            ),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [... (list ?n :by ?s)])) (?x :s/state ?s) (?x :s/title ?n))".to_string(),
+            "(query (deduce (my:row :my/row* [... (list ?s :by ?n)])) (?x :s/state ?s) (?x :s/title ?n))".to_string(),
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:m (max ?s)})) (?x :s/state ?s))".to_string(),
+            "(query (deduce (my:row :my/row* {:m (distinct ?s)})) (?x :s/state ?s))".to_string(),
+        ),
+    ] {
+        for ahead in [false, true] {
+            let (_, one) = Replica::of(&site, ahead).await?.read(&ranked).await?;
+            let (_, other) = Replica::of(&site, ahead).await?.read(&plain).await?;
+            if one.trips > other.trips || one.blocks > other.blocks {
+                dearer.push((ranked.clone(), ahead, one, other));
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:#?}");
+
+    for subject in ["?g".to_string(), team.to_string()] {
+        for ahead in [false, true] {
+            let mut least = [u64::MAX; 2];
+            for n in 0..3 {
+                for (least, name) in least.iter_mut().zip(["most", "last"]) {
+                    let asked = format!("({subject} :g/{name}-{n} ?s)");
+                    let (_, cost) = Replica::of(&site, ahead).await?.read(&asked).await?;
+                    *least = cost.trips.min(*least);
+                }
+            }
+            let [ranked, plain] = least;
+            assert!(ranked <= plain, "{subject}, {ahead}: {ranked} > {plain}");
+        }
+    }
+    Ok(())
+}

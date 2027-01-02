@@ -343,7 +343,8 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             let folded = match body.contains("option") {
                 true => Vec::new(),
                 false => {
-                    let fold = format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {body})");
+                    let each = body.replace(":c/n ", ":c/n* ").replace(":c/i ", ":c/i* ");
+                    let fold = format!("(query (deduce (my:row :my/row* [?c (max ?n)])) {each})");
                     notebook.submit(&fold).await?.0
                 }
             };

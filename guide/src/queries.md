@@ -148,6 +148,8 @@ A value can be a set itself, and a pattern takes it apart by its members. `#{?a 
 
 A set has no order, so each of the two is `?a` once. With one written out, `#{"flour" ?b}`, there is one answer. `#{"flour" ... ?rest}` is met by a set of any size that has `"flour"` in it, and `?rest` is the set of the others.
 
+`collection-member` gives each member, or each item of a tuple, a row of its own: `(?tags collection-member ?tag)`. A record there is read as in a fact, so `(?tags collection-member {:name ?name})` takes every member with a `:name`, whatever else it holds.
+
 ## What may be missing
 
 A pattern asks for a fact, so an item without that fact is not in the answer. Bread and flour have no `:grocery/done`:

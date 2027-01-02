@@ -131,12 +131,12 @@ async fn it_picks_beside_a_rule_of_another_entry() -> Result<()> {
 #[dialog_common::test]
 async fn it_sets_aside_a_pick_on_a_loop() -> Result<()> {
     let itself = vec![
-        "(rule (deduce (?p :app/top (max ?t))) (?p :app/top ?t))",
+        "(rule (deduce (?p :app/top (max ?t))) (?p :app/top* ?t))",
         BESIDE,
     ];
     let through = vec![
         r#"(rule (deduce (?p :app/top (max ?t))) (?p :app/best* {"q" ?t}))"#,
-        r#"(rule (deduce (?p :app/best* {"q" ?t})) (?p :app/top ?t))"#,
+        r#"(rule (deduce (?p :app/best* {"q" ?t})) (?p :app/top* ?t))"#,
         BESIDE,
     ];
     for rules in [itself, through] {

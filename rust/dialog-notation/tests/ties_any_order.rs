@@ -202,10 +202,11 @@ fn it_checks_a_tie_and_a_direct_read_alike() -> Result<()> {
     let analyzer = analyzer()?;
     for (at, (a, _)) in TYPES.iter().enumerate() {
         for (b, _) in &TYPES[at + 1..] {
-            let read = [format!("(?c :c/{a} ?n)"), format!("(?c :c/{b} ?n)")];
+            // What is gathered is of each that is held.
+            let read = [format!("(?c :c/{a}* ?n)"), format!("(?c :c/{b}* ?n)")];
             let tied = [
-                format!("(?c :c/{a} ?a)"),
-                format!("(?c :c/{b} ?b)"),
+                format!("(?c :c/{a}* ?a)"),
+                format!("(?c :c/{b}* ?b)"),
                 "(?n = ?a)".to_string(),
                 "(?n = ?b)".to_string(),
             ];
@@ -284,7 +285,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
 fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
     let analyzer = analyzer()?;
     let quotient = "([?q 2] math-quotient ?n)";
-    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n ?q)", quotient])?;
+    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n* ?q)", quotient])?;
     let premises = |read: &'static str| ["(?c :c/n ?q)", quotient, read, "(?n = ?a)"];
     for (out, read, bound) in [
         ("f", "(?c :c/t ?a)", "text"),
@@ -308,7 +309,8 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
             assert_mistyped(&analyzer, &form, &premises(read), &write, bound)?;
         }
     }
-    assert_accepted(&analyzer, &fold("f"), &premises("(?c :c/f ?a)"))
+    let each = ["(?c :c/n* ?q)", quotient, "(?c :c/f* ?a)", "(?n = ?a)"];
+    assert_accepted(&analyzer, &fold("f"), &each)
 }
 
 /// A variable is checked by all that ties bind its class to, at whatever
@@ -325,26 +327,32 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
         "(?n = ?m)",
         "(?m = ?b)",
     ];
+    // What is gathered is of each that is held.
+    let mut each = chain;
+    (each[0], each[1]) = ("(?c :c/f* ?a)", "(?c :c/i* ?b)");
     for out in ["f", "i"] {
-        assert_accepted(&analyzer, &fold(out), &chain)?;
+        assert_accepted(&analyzer, &fold(out), &each)?;
         assert_accepted(&analyzer, &send(out), &chain)?;
     }
     // Read itself as an integer and tied to a natural, it is a natural.
     let read = ["(?c :c/i ?n)", "(?c :c/n ?a)", "(?n = ?a)"];
     assert_accepted(&analyzer, &send("i"), &read)?;
     assert_accepted(&analyzer, &send("n"), &read)?;
-    assert_accepted(&analyzer, &fold("n"), &read)?;
+    let each = ["(?c :c/i* ?n)", "(?c :c/n* ?a)", "(?n = ?a)"];
+    assert_accepted(&analyzer, &fold("n"), &each)?;
     for (at, (a, _)) in TYPES.iter().enumerate() {
         for (b, _) in &TYPES[at + 1..] {
-            let direct = format!("(?c :c/{a} ?n) (?c :c/{b} ?n)");
-            let far = format!("(?c :c/{a} ?n) (?n = ?m) (?m = ?l) (?l = ?b) (?c :c/{b} ?b)");
+            let direct = "(?c :c/A ?n) (?c :c/B ?n)";
+            let far = "(?c :c/A ?n) (?n = ?m) (?m = ?l) (?l = ?b) (?c :c/B ?b)";
             for out in ["n", "i", "f", "g", "t"] {
-                for form in [fold(out), send(out)] {
+                for (form, star) in [(fold(out), "*"), (send(out), "")] {
                     let said = |premises: &str| -> Result<Option<String>> {
-                        let found = refusal(&analyzer, &form.replace('%', premises))?;
+                        let premises = premises.replace(":c/A", &format!(":c/{a}{star}"));
+                        let premises = premises.replace(":c/B", &format!(":c/{b}{star}"));
+                        let found = refusal(&analyzer, &form.replace('%', &premises))?;
                         Ok(found.map(|(_, message)| message))
                     };
-                    assert_eq!(said(&direct)?, said(&far)?, "{a} and {b}: {form}");
+                    assert_eq!(said(direct)?, said(far)?, "{a} and {b}: {form}");
                 }
             }
         }
@@ -539,14 +547,14 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
         ("i", "f", vec!["[x:1 3]", "[x:4 -4]"]),
     ] {
         let premises = [
-            format!("(?c :c/{a} ?a)"),
-            format!("(?c :c/{b} ?b)"),
+            format!("(?c :c/{a}* ?a)"),
+            format!("(?c :c/{b}* ?b)"),
             "(?n = ?a)".to_string(),
             "(?n = ?b)".to_string(),
         ];
         let far = [
-            format!("(?c :c/{a} ?n)"),
-            format!("(?c :c/{b} ?b)"),
+            format!("(?c :c/{a}* ?n)"),
+            format!("(?c :c/{b}* ?b)"),
             "(?n = ?m)".to_string(),
             "(?m = ?b)".to_string(),
         ];
@@ -595,7 +603,7 @@ fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
 fn it_checks_an_equality_with_a_list_alike_on_either_side() -> Result<()> {
     let analyzer = analyzer()?;
     for tie in ["(?x = [1 2])", "([1 2] = ?x)"] {
-        let tied = [tie, "(?c :c/n ?n)"];
+        let tied = [tie, "(?c :c/n* ?n)"];
         assert_accepted(&analyzer, &fold("n"), &tied)?;
         let summed = [tie, "([?x 1] math-sum ?n)", "(?c :c/n ?m)"];
         assert_mistyped(

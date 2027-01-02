@@ -2141,13 +2141,13 @@ async fn a_definition_of_one_member_answers_as_what_it_reads_does() -> Result<()
 (rule (deduce (?t :h/d ?{value})) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
 (rule (deduce (?t :h/e ?{other})) (?t :h/d ?{other} :in _))
 (concept :k/a :the demo.k/a :as {{:n any}})
-(rule (deduce (?t :k/a {{:n (max ?n)}})) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
+(rule (deduce (?t :k/a {{:n (max ?n)}})) (?t :n/w* ?n :in _) (?t :n/z* _ :in _))
 (concept :k/b :the demo.k/b :as {{:n any}})
 (rule (deduce (?t :k/b {{:n ?n}})) (?t :k/a {{:n ?n}} :in _))
 (concept :k/c :the demo.k/c :as {{:n any}})
 (rule (deduce (?t :k/c {{:n ?n}})) (?t :k/b {{:n ?n}} :in _))
 (concept :k/d :the demo.k/d :as {{:n any}})
-(rule (deduce (?t :k/d {{:n (min ?n)}})) (?t :h/b ?n :in _))
+(rule (deduce (?t :k/d {{:n (min ?n)}})) (?t :h/b* ?n :in _))
 (concept :k/e :the demo.k/e :as {{:n any}})
 (rule (deduce (?t :k/e {{:n ?n}})) (?t :k/d {{:n ?n}} :in _))"#
                 ),
@@ -2661,7 +2661,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
             true,
         ),
         (
-            format!("{SCORES}\n(?b :board/best {{:best (count ?n)}})"),
+            format!("{SCORES}\n(?b :board/best* {{:best (count ?n)}})"),
             false,
         ),
     ] {

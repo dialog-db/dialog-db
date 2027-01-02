@@ -571,7 +571,7 @@ async fn it_refuses_a_concept_that_gathers_from_itself() -> Result<()> {
         &mut notebook,
         "(concept :todo/loop :the xyz.todo/loop :as {:x any}) (rule (deduce (?t :todo/loop {:x (distinct ?x)}))
            (?t :todo/title _)
-           (?t :todo/loop ?x))",
+           (?t :todo/loop* ?x))",
     )
     .await;
     assert!(

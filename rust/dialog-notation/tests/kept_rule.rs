@@ -68,7 +68,7 @@ const RULES: [(&str, &[&str]); 16] = [
         &["3", "4"],
     ),
     (
-        "(deduce {:when #{(?e :c/v ?v) (?e :c/w ?w)} \
+        "(deduce {:when #{(?e :c/v* ?v) (?e :c/w ?w)} \
          :assert #{(?e :o/m (count ?v)) (?e :o/m (count ?v))}})",
         &["1"],
     ),

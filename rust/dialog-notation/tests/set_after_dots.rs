@@ -152,3 +152,61 @@ async fn it_compares_a_tuple_with_the_collection_read_beside_it() -> Result<()> 
     }
     Ok(())
 }
+
+/// `(?u = #{9 ... ?list})` is the set a head `#{9 ... ?list}` is, of a tuple as
+/// of a set, in whatever order the conditions stand. Where `?u` is read, what
+/// `...` takes of it is a set.
+#[dialog_common::test]
+async fn it_makes_a_set_of_a_tuple_in_a_condition_as_in_a_head() -> Result<()> {
+    let mut notebook = open().await?;
+    let facts = r#"
+        (concept :l/part :the demo.l/part :as any)
+        (concept :l/all :the demo.l/all :as any)
+        (assert (l:1 :l/part ["b" "a" "b"])) (assert (l:2 :l/part #{"b" 9})) (assert (l:3 :l/part []))
+        (assert (l:4 :l/part "a")) (assert (l:5 :l/part {:a 1}))
+        (assert (u:1 :l/all #{9 "a" "b"})) (assert (u:2 :l/all #{9}))"#;
+    answers(&mut notebook, facts).await?;
+    let made = [r#"[l:1 #{"a" "b" 9}]"#, r#"[l:2 #{"b" 9}]"#, "[l:3 #{9}]"];
+    for select in [
+        "(query (deduce (my:row :my/row* [?l ?u])) (?l :l/part ?part) (?u = #{9 ... ?part}))",
+        "(query (deduce (my:row :my/row* [?l ?u])) (#{9 ... ?part} = ?u) (?l :l/part ?part))",
+        "(query (deduce (my:row :my/row* [?l ?u])) (?u = ?v) (?l :l/part ?part) (?v = #{9 ... ?part}))",
+    ] {
+        assert_eq!(answers(&mut notebook, select).await?, made, "{select}");
+    }
+    // Inside another value too.
+    let inside = "(query (deduce (my:row :my/row* [?u])) (l:1 :l/part ?part) (?u = {:in [1 #{9 ... ?part}]}))";
+    assert_eq!(
+        answers(&mut notebook, inside).await?,
+        [r#"[{:in [1 #{"a" "b" 9}]}]"#]
+    );
+    let taken =
+        "(query (deduce (my:row :my/row* [?u ?part])) (?u :l/all ?all) (?all = #{9 ... ?part}))";
+    assert_eq!(
+        answers(&mut notebook, taken).await?,
+        [r#"[u:1 #{"a" "b"}]"#, "[u:2 #{}]"]
+    );
+    // A rule with the set in its head and one with it in a condition, asked for
+    // every one and for one set.
+    for rule in [
+        "(rule (deduce (?l :o/a #{9 ... ?part})) (?l :l/part ?part))",
+        "(rule (deduce (?l :o/a ?u)) (?l :l/part ?part) (?u = #{9 ... ?part}))",
+    ] {
+        let mut notebook = open().await?;
+        answers(&mut notebook, facts).await?;
+        answers(&mut notebook, rule).await?;
+        assert_eq!(
+            answers(&mut notebook, "(?l :o/a ?u)").await?,
+            [
+                r#"(l:1 :o/a #{"a" "b" 9})"#,
+                r#"(l:2 :o/a #{"b" 9})"#,
+                "(l:3 :o/a #{9})",
+            ]
+        );
+        assert_eq!(
+            answers(&mut notebook, r#"(?l :o/a #{"a" "b" 9})"#).await?,
+            [r#"(l:1 :o/a #{"a" "b" 9})"#]
+        );
+    }
+    Ok(())
+}

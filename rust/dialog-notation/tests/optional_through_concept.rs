@@ -286,6 +286,17 @@ const CONCLUDING: [(&str, &str); 5] = [
     ),
 ];
 
+/// `rule` of `body`. One that picks reads every value it picks from.
+fn with_body(rule: &str, body: &str) -> String {
+    let picks = rule.contains("(max ?y)");
+    let names = [":c/opt ", ":todo/flag ", ":todo/raw "];
+    let names = names.iter().filter(|_| picks);
+    let body = names.fold(body.to_string(), |body, name| {
+        body.replace(name, &format!("{}* ", name.trim_end()))
+    });
+    rule.replace("BODY", &body)
+}
+
 /// The claims of the rules above, over [`DEFINED`] and [`TODOS`].
 const CONCLUDED: &str = r#"
     (concept :todo/raw :the app.todo/raw :as any)
@@ -306,7 +317,7 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
     let before = notebook.branch.revision();
     for (rule, _) in CONCLUDING {
         for body in OPTIONAL {
-            let rule = rule.replace("BODY", body);
+            let rule = with_body(rule, body);
             let checked = notebook.check(&rule);
             let refusals: Vec<_> = checked
                 .refusals()
@@ -342,7 +353,7 @@ async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
     notebook
         .submit(
             "(concept :c/read :the concept.c/read :as {:x any :y (option text)}) (rule (deduce (?t :c/read (max {:x ?x :y (option ?y)} :by ?x)))
-               (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
+               (?t :todo/title* ?x) (?t :todo/flag (option ?y)))",
         )
         .await?;
     let mut rows = notebook.submit("(?t :c/read ?v)").await?.0;
@@ -360,7 +371,7 @@ async fn it_takes_what_the_refusal_of_a_missing_field_says_to_write() -> Result<
             for document in [DEFINED, TODOS, CONCLUDED] {
                 notebook.submit(document).await?;
             }
-            let advised = rule.replace("BODY", &format!("{body} (text ?y)"));
+            let advised = with_body(rule, &format!("{body} (text ?y)"));
             notebook.submit(&advised).await?;
         }
     }
@@ -382,7 +393,7 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
                 for document in [DEFINED, TODOS, CONCLUDED] {
                     notebook.submit(document).await?;
                 }
-                let rule = rule.replace("BODY", &format!("{body} {held}"));
+                let rule = with_body(rule, &format!("{body} {held}"));
                 notebook.submit(&rule).await?;
                 notebook
                     .submit(r#"(assert (t:1 :todo/go! "x")) (assert (t:2 :todo/go! "x"))"#)
@@ -409,7 +420,7 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
         // it for: what a release before this check stored.
         let body = "(?t :c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})
                     (?t :todo/flag ?y)";
-        let taken = rule.replace("BODY", body);
+        let taken = with_body(rule, body);
         let checked = main.check(&taken);
         let mut stored = other.branch.transaction();
         let mut stripped = 0;

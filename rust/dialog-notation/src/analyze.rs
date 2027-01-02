@@ -555,7 +555,8 @@ fn holds(tree: &Syntax, part: &Syntax) -> bool {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state (#[:done :todo] ?state))`, or a member of its
-/// record, of any relation the fact says: in a premise of a definition, of
+/// record, of any relation the fact says, or that is a premise itself,
+/// `(#[:done :todo] ?state)`: in a premise of a definition, of
 /// a view or of a select, within `unless` there, and in the `:when` of a
 /// definition written by its clauses. In a head, a write or a
 /// macro's clause the same form types no read.
@@ -569,6 +570,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
         }
     }
     fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        if crate::phase::listing(written).is_some() {
+            return found.push(written);
+        }
         let Syntax::Application(_, operand) = written else {
             return;
         };
@@ -927,13 +931,22 @@ impl Analyzer {
     }
 
     /// This analyzer, for the texts a program makes of the rules an earlier
-    /// release ran. A rule that writes several values under a name with no star
-    /// ([`Error::SeveralWritten`](crate::Error::SeveralWritten)) goes on
-    /// writing them: the check says so as a warning, with the line that keeps
-    /// each of them, where it refuses a person's text. That one refusal is
-    /// relaxed and no other: two constants under one name
-    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) and all else the check
-    /// refuses are refused.
+    /// release ran. What such a rule did it goes on doing where the check
+    /// refuses only what a person writes anew, and the check says so as a
+    /// warning. Three refusals are relaxed so:
+    ///
+    /// - several values written under a name with no star
+    ///   ([`Error::SeveralWritten`](crate::Error::SeveralWritten)), told with the
+    ///   line that keeps each of them;
+    /// - a comparison of two types that are never ordered
+    ///   ([`Error::Unordered`](crate::Error::Unordered)), which answers nothing
+    ///   and under `unless` leaves nothing out;
+    /// - a gather of what it finds one of
+    ///   ([`Error::GathersOne`](crate::Error::GathersOne)), which is told with the
+    ///   line that finds each.
+    ///
+    /// All else the check refuses is refused, two constants under one name
+    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) among it.
     pub fn for_migration(mut self) -> Self {
         self.state.relations.move_rules();
         self.edition = Edition::next();

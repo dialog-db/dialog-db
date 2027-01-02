@@ -215,6 +215,15 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         submitted
     }
 
+    /// Read the branch with a new analyzer for the texts a migration makes of
+    /// an older release's rules.
+    #[allow(dead_code)]
+    pub fn moving(&mut self) -> Result<()> {
+        self.reopen(&[])?;
+        self.analyzer = self.analyzer.clone().for_migration();
+        Ok(())
+    }
+
     /// Read the branch with a new analyzer, told of `documents`, which the
     /// branch holds, in their order.
     #[allow(dead_code)]

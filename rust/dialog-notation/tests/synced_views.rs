@@ -2425,8 +2425,8 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
 #[dialog_common::test]
 async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
     let folds = [
-        "(rule (deduce (?l :list/many (count ?v))) (?l :list/view _) (?l :list/view ?v))",
-        "(rule (deduce (?l :list/many (max ?v))) (?l :list/view {:html ?v}))",
+        "(rule (deduce (?l :list/many (count ?v))) (?l :list/view _) (?l :list/view* ?v))",
+        "(rule (deduce (?l :list/many (max ?v))) (?l :list/view* {:html ?v}))",
     ];
     for fold in folds {
         let origin = Origin::new().await?;

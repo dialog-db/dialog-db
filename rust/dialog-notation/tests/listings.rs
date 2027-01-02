@@ -302,6 +302,14 @@ fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
     Ok(())
 }
 
+/// `listing` and the one with the case `:huge` alone, as a refusal names both:
+/// each in the order it was written, whatever order the reads are in.
+fn beside_huge(listing: &str) -> [String; 2] {
+    let mut both = [listing.to_string(), "#[:huge]".to_string()];
+    both.sort();
+    both
+}
+
 /// A member whose reads list no case in common can hold no value, so the
 /// concept is refused saying so, the same in every order of its premises.
 #[dialog_common::test]
@@ -315,7 +323,7 @@ fn it_refuses_a_member_whose_reads_list_no_common_case() -> Result<()> {
                 matches!(
                     &refused,
                     Some(Error::Disjoint(_, member, read))
-                        if member == ":a" && *read == ["#[:done :todo]", "#[:huge]"]
+                        if member == ":a" && *read == beside_huge(&listing)
                 ),
                 "{concept}: {refused:?}"
             );
@@ -344,7 +352,7 @@ fn it_refuses_a_variable_two_concepts_list_no_common_case_for() -> Result<()> {
                     Some(Error::Disjoint(read, name, listings))
                         if read == "(?x :c/huge* ?v)"
                             && name == "?v"
-                            && *listings == ["#[:done :todo]", "#[:huge]"]
+                            && *listings == beside_huge(&listing)
                 ),
                 "{rule}: {refused:?}"
             );

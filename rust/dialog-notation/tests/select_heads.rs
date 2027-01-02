@@ -168,7 +168,7 @@ async fn it_shows_and_asks_what_a_condition_counts() -> Result<()> {
         // One more gathers in the head, of what the condition does not count.
         (
             "(query (deduce (my:row :my/row* [?i ?c (distinct ?p)]))
-               (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c < 2) (?i :g/pos ?p))",
+               (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c < 2) (?i :g/pos* ?p))",
             &["[item:1 1 #{2}]", "[item:3 0 #{3}]", "[item:4 0 #{3}]"],
         ),
         (
@@ -340,15 +340,15 @@ async fn it_spreads_rows_by_their_key() -> Result<()> {
 async fn it_refuses_a_select_showing_what_to_write() -> Result<()> {
     let mut notebook = held().await?;
     for (select, written, rows) in [
-        ("(select (?i :g/name ?n))", "(?i :g/name ?n)", 4),
-        ("(select (_ :g/name \"Oat\"))", "(_ :g/name \"Oat\")", 3),
+        ("(?i :g/name ?n)", "(?i :g/name ?n)", 4),
+        ("(_ :g/name \"Oat\")", "(_ :g/name \"Oat\")", 3),
         (
-            "(select {:i ?i :most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            "(query (deduce (my:row :my/row* {:i ?i :most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
             "(query (deduce (?i :my/row* {:i ?i :most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
+            "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
             "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
             2,
         ),
@@ -438,7 +438,7 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
         let asks = |read: &str| {
             format!("(query (deduce (my:row :my/row* [?i {word}])) (?i :g/pos 1) (?i {read} ?x))")
         };
-        let both = [(asks(":g/tag*"), tags), (asks(":g/name"), names)];
+        let both = [(asks(":g/tag*"), tags), (asks(":g/name*"), names)];
         let both = both.map(|(select, held)| (select, format!("[item:2 {held}]")));
         let mut notebook = held().await?;
         let live = Live::new(notebook.branch.clone());
@@ -619,8 +619,8 @@ async fn it_refuses_a_select_a_macro_writes() -> Result<()> {
     let used = r#"(app/tagged ?n "b")"#;
     let mut notebook = held().await?;
     for old in [
-        "(select (?n :g/tag* ?tag))",
-        "(select {:item ?i :name ?n} (?i :g/name ?n) (?i :g/tag* ?tag))",
+        "(?n :g/tag* ?tag)",
+        "(query (deduce (my:row :my/row* {:item ?i :name ?n})) (?i :g/name ?n) (?i :g/tag* ?tag))",
     ] {
         let why = refused(&mut notebook, &macros(old)).await?;
         assert!(matches!(why, Error::Retired(..)), "{why:?}");

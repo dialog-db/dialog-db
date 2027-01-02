@@ -4596,7 +4596,12 @@ impl Scope {
                 let of = self.term(subject()?, Some(kind))?;
                 // The engine reads a type check's type as a variable of
                 // that type carries it, not by its name.
-                let is = crate::phase::engine::kind_json(kind)?;
+                let is = match formula.at("cases") {
+                    Some(Term::Struct(said)) => {
+                        crate::phase::engine::listed_json(&Type::of_cell(said)?)?
+                    }
+                    _ => crate::phase::engine::kind_json(kind)?,
+                };
                 Ok(json!({ "assert": "type", "where": { "of": of, "is": is } }))
             }
             // A read of a tree's node, or of a key's parts, by its cells:
