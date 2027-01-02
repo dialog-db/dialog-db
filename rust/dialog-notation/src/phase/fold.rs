@@ -174,34 +174,54 @@ pub(crate) fn named(
 /// as written ([`relation`]). Gives each domain renamed and what it is
 /// renamed to. A rule that does not compile keeps its name: its form is
 /// refused where it is compiled.
+///
+/// A fold may read another, the number of those as old as `?top`, the
+/// greatest age. Its name is made from what it reads, so the one it reads is
+/// renamed before it, and in it.
 pub(crate) fn renamed_by_rule(laid: &mut [Syntax]) -> Vec<(String, String)> {
+    let mut names: Vec<(usize, String)> = (laid.iter().enumerate())
+        .filter_map(|(at, tree)| Some((at, domains(tree)?.0)))
+        .collect();
     let mut renamed = Vec::new();
-    for tree in laid.iter_mut() {
-        let steps = super::compile::compiled_with(
-            tree,
-            &Default::default(),
-            crate::phase::compile::Lowers::Now,
-        );
-        let Some(crate::Step::Deduce(rule)) = steps.ok().and_then(|steps| steps.into_iter().next())
-        else {
+    while !names.is_empty() {
+        // Two that read each other are no fold the branch takes: either first.
+        let reads_none = |(at, own): &(usize, String)| {
+            !names
+                .iter()
+                .any(|(_, other)| other != own && reads_domain(&laid[*at], other))
+        };
+        let next = names.iter().position(reads_none).unwrap_or_default();
+        let (at, _) = names.remove(next);
+        let Some((from, to)) = domains(&laid[at]) else {
             continue;
         };
-        let concluded = rule
-            .concluded()
-            .first()
-            .map(|field| field.the().to_string())
-            .filter(|the| is_folded(the));
-        let Some((from, to)) = concluded.zip(dialog_query::notation::fold::name(&rule)) else {
-            continue;
-        };
-        let domain = |the: &str| the.split_once('/').map(|(domain, _)| domain.to_string());
-        let Some((from, to)) = domain(&from).zip(domain(&to)) else {
-            continue;
-        };
-        *tree = redomained(std::mem::replace(tree, Syntax::Blank), &from, &to);
+        for tree in laid.iter_mut() {
+            *tree = redomained(std::mem::replace(tree, Syntax::Blank), &from, &to);
+        }
         renamed.push((from, to));
     }
     renamed
+}
+
+/// The domain of the relation the fold `tree` is concludes, and the one it is
+/// stored under. `None` for a rule that is no fold, or does not compile.
+fn domains(tree: &Syntax) -> Option<(String, String)> {
+    let lowers = crate::phase::compile::Lowers::Now;
+    let steps = super::compile::compiled_with(tree, &Default::default(), lowers).ok()?;
+    let crate::Step::Deduce(rule) = steps.into_iter().next()? else {
+        return None;
+    };
+    let from = (rule.concluded().first())
+        .map(|field| field.the().to_string())
+        .filter(|the| is_folded(the))?;
+    let to = dialog_query::notation::fold::name(&rule)?;
+    let domain = |the: &str| the.split_once('/').map(|(domain, _)| domain.to_string());
+    domain(&from).zip(domain(&to))
+}
+
+/// Whether `tree` names a relation of `domain`.
+fn reads_domain(tree: &Syntax, domain: &str) -> bool {
+    redomained(tree.clone(), domain, "") != *tree
 }
 
 /// `tree` with each fold in `renamed` read by the name it is stored
