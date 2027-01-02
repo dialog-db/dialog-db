@@ -394,8 +394,9 @@ async fn it_names_the_greatest_and_the_least_in_a_premise() -> Result<()> {
     Ok(())
 }
 
-/// A word that gathers means nothing where a premise reads a value: the
-/// premise ends as one with a word that nobody knows.
+/// A word that gathers means nothing where a fact that is read says a value, in
+/// a rule and in a select, whatever else the fact says: it ends as one with a
+/// word that nobody knows.
 #[dialog_common::test]
 fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
     let refused = |premise: &str, word: &str| -> Result<Vec<String>> {
@@ -405,6 +406,10 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
             format!("(rule (deduce (?p :out/one ?n)) {TITLE} {premise})"),
             format!("(select {{:p ?p}} {TITLE} {premise})"),
         ];
+        // A select of one fact, which says all it asks.
+        if !premise.contains("unless") {
+            forms.push(format!("(select {premise})"));
+        }
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {
             forms.push(format!(
@@ -426,6 +431,9 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
     for premise in [
         "(?p :post/tag* (WORD ?n))",
         "(?p :post/entry* {_ (WORD ?n)})",
+        "(?p :post/title _ :post/tag* (WORD ?n))",
+        "(?p :post/tag* (WORD ?n) :post/title _)",
+        "(?p :post/tag* (WORD ?n) :in :session)",
         "(?p :post/mark ?n) (unless (?p :post/mark* (WORD ?n)))",
     ] {
         let unknown = refused(premise, "boo")?;

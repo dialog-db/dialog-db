@@ -468,7 +468,8 @@ async fn it_refuses_what_is_no_one_fact() -> Result<()> {
         for (form, answer) in answered(&format!("(unless {unless})")).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
             assert!(
-                matches!(&error, Some(Ok(Error::Unsupported(_)))),
+                matches!(&error, Some(Ok(Error::Refused(said)))
+                    if said.contains("(distinct #{3}) is not a term")),
                 "{form}: {unless}: {error:?}"
             );
         }

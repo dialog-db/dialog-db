@@ -3939,7 +3939,7 @@ impl Scope {
                 Ok(result)
             }
             Term::Fold { apply, .. } => Err(Error::Refused(format!(
-                "({apply} …) is a fold, and stands in a field of a head that derives, or as the term of a read in a premise, `(?s :rel ({apply} ?n))`, which binds ?n: not here"
+                "({apply} …) gathers in what a rule concludes or a select answers, and after `=`, as in `(?all = ({apply} ?each))`: not here"
             ))),
             _ => Err(Error::Refused("not a term".into())),
         }
@@ -6046,7 +6046,7 @@ mod tests {
             assert!(
                 matches!(
                     steps(written),
-                    Err(Error::Refused(said)) if said.contains("stands in a field of a head that derives, or as the term of a read")
+                    Err(Error::Refused(said)) if said.contains("gathers in what a rule concludes or a select answers, and after `=`")
                 ),
                 "{written}"
             );
