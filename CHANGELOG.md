@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A page composed of views is checked with half the work at a program's start
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2864](https://github.com/dialog-db/dialog-db/pull/2864).
 
 Before a page is drawn, the check compiles every view it places, each after
 those inside it. A view composed of many did the same work several times: the
