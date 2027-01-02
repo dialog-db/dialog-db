@@ -4165,13 +4165,17 @@ pub(crate) fn of_any<'a>(premises: &'a [Syntax], beside: &[String]) -> Vec<&'a S
 }
 
 /// How many values `term`, what a read holds, names by themselves: each part of a
-/// record or a tuple, and of one in it, but `_`.
+/// record or a tuple, and of one in it, but `_`, typed or not.
 fn parts(term: &Syntax) -> usize {
     match term {
         Syntax::Blank => 0,
         Syntax::Map(entries) => entries.iter().map(|(_, value)| parts(value)).sum(),
         Syntax::Tuple(items) => items.iter().map(parts).sum(),
-        _ => wrapper(term).map_or(1, |(_, held, _)| parts(held)),
+        _ => {
+            let wrapped = wrapper(term).map(|(_, held, _)| held);
+            let typed = || crate::phase::written_type(term).map(|(_, held)| held);
+            wrapped.or_else(typed).map_or(1, parts)
+        }
     }
 }
 

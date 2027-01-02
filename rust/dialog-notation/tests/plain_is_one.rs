@@ -236,6 +236,8 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_what_a_record_of_any_entity_gives() -> Result<()> {
     let person = "(concept :p/person :the demo.p/person :as {:name text :friend entity})
+        (concept :p/member :the demo.p/member :as {:name text :as #[:owner :guest]})
+        (rule (deduce (?f :p/member {:name ?n :as :guest})) (?f :p/name ?n))
         (concept :p/pair :the demo.p/pair :as any)
         (rule (deduce (?f :p/person {:name ?n :friend ?p})) (?f :p/name ?n) (?f :p/friend ?p))
         (rule (deduce (?f :p/pair [?n ?p])) (?f :p/name ?n) (?f :p/friend ?p))";
@@ -261,6 +263,9 @@ fn it_refuses_what_a_record_of_any_entity_gives() -> Result<()> {
         "(?p :p/person {:friend ?f :name ?n})",
         "(?p :p/friend ?f) (?f :p/pair [?n _])",
         "(_ :p/person {:name ?n})",
+        "(_ :p/person {:name ?n :friend _})",
+        "(_ :p/member {:name ?n :as _})",
+        "(_ :p/pair [?n _])",
         "(_ :p/name ?n)",
     ] {
         let rule = format!("{person}\n(rule (_ :c/go! {{:p ?p}}) {read} (assert (?p :o/t ?n)))");
