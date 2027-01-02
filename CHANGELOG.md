@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: a comparison that can never hold is refused
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2884](https://github.com/dialog-db/dialog-db/pull/2884).
 
 ```clj
 (select [?title]
