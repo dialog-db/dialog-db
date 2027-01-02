@@ -501,7 +501,7 @@ read row by row.
 
 #### Compatibility and migration
 
-- **A record read out of a set** (#PRNUM). Nothing stored is rewritten. A rule that
+- **A record read out of a set** (#2897). Nothing stored is rewritten. A rule that
   was stored with `{:a ?x}` in `collection-member` takes the members that hold
   nothing else, as before, on every release; one saved now says `... _` there, which
   an earlier build of this release reads the same.
@@ -1197,7 +1197,7 @@ Why: the value says nothing of the row, so what has it is the same for each.
 
 ### What is read out of a set is read as a fact is, and a condition makes the set a head makes
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+[#2897](https://github.com/dialog-db/dialog-db/pull/2897)
 
 A record in what a formula gives takes one that holds more, as the record a fact is
 read through does: `(?tags collection-member {:name ?name})` takes the member
