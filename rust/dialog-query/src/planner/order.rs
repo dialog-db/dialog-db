@@ -13,8 +13,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::replace;
 
 use super::feasibility::Needs;
-use super::{Exhausted, Looks, Planner, RelativeBound, range_keys};
-use super::{Waits, awaits_relative_bound, compared};
+use super::{AWAITED_RANGE_COST, Exhausted, Looks, Planner, RelativeBound, range_keys};
+use super::{Waits, awaits_relative_bound, compared, members, supplying};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::attribute::The;
 use crate::error::TypeError;
@@ -35,9 +35,18 @@ const ALTOGETHER: usize = 4 * AHEAD;
 /// How many premises the plan of a body looks at together to tell what waits
 /// for a range ([`Waits`]). Each turn tells it anew, for each read a range
 /// moves, so a body of a hundred windows over lists would take a second to
-/// plan. Past this the plan goes on as if no range moved a cost. One window in
-/// a body of some four hundred premises stays below it.
+/// plan. Past this each such read is taken after every other that can run while
+/// it waits for a bound ([`Windows`]). One window in a body of some four hundred
+/// premises stays below it.
 const WAITED: usize = 1 << 19;
+
+fn waited() -> usize {
+    #[cfg(test)]
+    if let Some(set) = looks::set() {
+        return set;
+    }
+    WAITED
+}
 
 /// How many premises may tie before they are told apart by structure, to
 /// go on from one of each that are alike and not from every one.
@@ -95,15 +104,15 @@ impl Costs<'_> {
     }
 
     /// What the premise at `index`, which needs `needs`, costs where
-    /// `bound` is bound, moved for what `waits`, and what it then binds. A
-    /// comparison of two variables narrows a read where the plan is `ranging`.
+    /// `bound` is bound, moved for what `waits` and by what is `relative` to
+    /// it, and what it then binds.
     fn of(
         &self,
         index: usize,
         needs: &Needs,
         bound: &Environment,
         waits: Option<&Waits>,
-        ranging: bool,
+        relative: Option<&[RelativeBound]>,
     ) -> Offer {
         let premise = &self.premises[index];
         // A value of a thousand variables is asked again as each is bound.
@@ -119,7 +128,6 @@ impl Costs<'_> {
         }
         let narrowed = narrowed_cost(premise, bound, self.proved)
             .or_else(|| self.proved.and_then(|_| keyed_cost(premise, bound)));
-        let relative = self.relative.filter(|_| ranging);
         // A read that a constant also narrows keeps that cost where it is
         // lower: the run-time range only adds to it.
         let cost = match (relative_cost(premise, bound, relative), narrowed) {
@@ -136,6 +144,19 @@ impl Costs<'_> {
         let waits = awaited.is_some_and(|layer| !bound.contains(layer));
         Offer::Costs(Price { waits, cost }, binds)
     }
+}
+
+/// What bounds the reads a range moves, told once for a plan that looked at
+/// [all it may](WAITED) to tell it at each turn.
+struct Windows {
+    /// The comparisons that bound the key of each premise.
+    ranges: Vec<Vec<RelativeBound>>,
+    /// Those of them whose other side can come to be bound without the read
+    /// of the premise, which waits for them. The other side of the rest is
+    /// found in the entries the premise itself reads.
+    awaited: Vec<Vec<RelativeBound>>,
+    /// The premises each variable bounds the key of.
+    bounded: HashMap<String, Vec<usize>>,
 }
 
 /// A premise a plan takes: its place among the body's, what it costs there,
@@ -181,7 +202,7 @@ struct Way {
     bound: Environment,
     /// How many premises were taken.
     turn: usize,
-    /// Whether a range still moves what the premises cost ([`WAITED`]).
+    /// Whether what waits for a range is told anew at each turn ([`WAITED`]).
     ranging: bool,
     /// How many premises may still be looked at to tell what waits.
     looks: Looks,
@@ -194,9 +215,9 @@ struct Way {
 /// takes it without looking at the others that cost the same. A body of
 /// thousands may be one such tie at each step.
 ///
-/// Only for a body whose costs no range moves: what a turn binds then changes
-/// what a premise sorts by only where it holds a variable of it, or binds the
-/// other side of a comparison that holds one.
+/// Only for a plan that is not `ranging`: what a turn binds then changes what a
+/// premise sorts by only where it holds a variable of it, or binds the other
+/// side of a comparison that holds one.
 struct Ready {
     /// What each premise is sorted by, where it can run.
     keys: Vec<Option<Key>>,
@@ -362,6 +383,8 @@ pub(super) struct Order<'a> {
     kinds: OnceCell<Vec<usize>>,
     /// The variables each is compared with, and by how many comparisons.
     compared: OnceCell<HashMap<&'a str, HashMap<&'a str, usize>>>,
+    /// What bounds the reads a range moves ([`windows`](Self::windows)).
+    windows: OnceCell<Windows>,
     /// How many premises the ties may still look at ([`ALTOGETHER`]).
     left: Cell<usize>,
     /// Go on from every premise tied and to the end of the body, with
@@ -391,6 +414,7 @@ impl<'a> Order<'a> {
             places: OnceCell::new(),
             kinds: OnceCell::new(),
             compared: OnceCell::new(),
+            windows: OnceCell::new(),
             left: Cell::new(ALTOGETHER),
             #[cfg(test)]
             exhaustive: exhaustive::on(),
@@ -420,13 +444,13 @@ impl<'a> Order<'a> {
             bound: self.scope.clone(),
             turn: 0,
             ranging: self.ranges > 0,
-            looks: Looks(WAITED),
+            looks: Looks(waited()),
             ready: None,
         };
         if !way.ranging {
             way.ready = self.ready(&way.bound);
         }
-        self.ask(&mut way, 0..self.needs.len());
+        self.ask(&mut way, 0..self.needs.len(), &[]);
         let mut order = Vec::with_capacity(self.needs.len());
         let mut rivals = None;
         while let Some((mut index, price)) = self.next(&mut way) {
@@ -861,7 +885,7 @@ impl<'a> Order<'a> {
             }
             let mut bound = way.bound.clone();
             bound.absorb(&shared);
-            let Offer::Costs(later, _) = self.cost(at, &bound, None, false) else {
+            let Offer::Costs(later, _) = self.cost(at, &bound) else {
                 return;
             };
             match groups.iter_mut().find(|(binds, _, _)| *binds == shared) {
@@ -1149,15 +1173,75 @@ impl<'a> Order<'a> {
                 }
             }
         }
+        let bounded = self.bounded(way, &binds);
         match held {
             Some(held) if !way.ranging => {
                 let open = self.opened(way, &held);
-                self.ask(way, held.into_iter());
+                let others = bounded.iter().copied();
+                let others = others.filter(|at| held.binary_search(at).is_err());
+                let among: Vec<usize> = held.iter().copied().chain(others).collect();
+                self.ask(way, among.into_iter(), &bounded);
                 self.sort_enabling(way, &open);
             }
-            _ => self.ask(way, 0..self.needs.len()),
+            _ => self.ask(way, 0..self.needs.len(), &bounded),
         }
         binds
+    }
+
+    /// The premises whose key a variable of `binds` bounds, which cost less
+    /// now though they hold none of it, in a plan that does not ask all.
+    fn bounded(&self, way: &Way, binds: &Environment) -> Vec<usize> {
+        if way.ranging || self.costs.relative.is_none() {
+            return Vec::new();
+        }
+        let bounded = &self.windows().bounded;
+        let found = binds.iter().filter_map(|name| bounded.get(name));
+        let mut found: Vec<usize> = found.flatten().copied().collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// What bounds the reads a range moves, by what is bound before the plan.
+    /// Where that takes too many looks as well, every bound is waited for.
+    fn windows(&self) -> &Windows {
+        self.windows.get_or_init(|| {
+            let premises = self.costs.premises;
+            let mut by_key: HashMap<&str, Vec<&RelativeBound>> = HashMap::new();
+            for range in self.costs.relative.into_iter().flatten() {
+                by_key.entry(&range.key).or_default().push(range);
+            }
+            let open: Vec<usize> = (0..premises.len()).collect();
+            let mut looks = Looks(WAITED);
+            let mut windows = Windows {
+                ranges: Vec::with_capacity(premises.len()),
+                awaited: Vec::with_capacity(premises.len()),
+                bounded: HashMap::new(),
+            };
+            for (index, premise) in premises.iter().enumerate() {
+                let ranges: Vec<RelativeBound> = range_keys(premise)
+                    .filter_map(|key| by_key.get(key))
+                    .flatten()
+                    .map(|range| (*range).clone())
+                    .collect();
+                let (_, values) = members(premise).unwrap_or_default();
+                let mut awaited = ranges.clone();
+                awaited.retain(|RelativeBound { other, .. }| {
+                    let (needs, scope) = (&self.needs, self.scope);
+                    !matches!(
+                        supplying(other, index, &values, needs, &open, scope, &mut looks),
+                        Ok(suppliers) if suppliers.is_empty()
+                    )
+                });
+                for range in &ranges {
+                    let bounded = windows.bounded.entry(range.other.clone()).or_default();
+                    bounded.push(index);
+                }
+                windows.ranges.push(ranges);
+                windows.awaited.push(awaited);
+            }
+            windows
+        })
     }
 
     /// The one side still open of each comparison among `held`, whose other
@@ -1194,27 +1278,33 @@ impl<'a> Order<'a> {
     }
 
     /// What the premise at `index` costs where `bound` is bound
-    /// ([`Costs::of`]).
-    fn cost(
-        &self,
-        index: usize,
-        bound: &Environment,
-        waits: Option<&Waits>,
-        ranging: bool,
-    ) -> Offer {
+    /// ([`Costs::of`]), in a plan that is not `ranging`.
+    fn cost(&self, index: usize, bound: &Environment) -> Offer {
         let needs = &self.needs[index];
-        self.costs.of(index, needs, bound, waits, ranging)
+        if self.costs.relative.is_none() {
+            return self.costs.of(index, needs, bound, None, None);
+        }
+        let windows = self.windows();
+        let ranges = Some(windows.ranges[index].as_slice());
+        let mut offer = self.costs.of(index, needs, bound, None, ranges);
+        let premise = &self.costs.premises[index];
+        if let Offer::Costs(price, _) = &mut offer
+            && awaits_relative_bound(premise, bound, &windows.awaited[index])
+        {
+            price.cost = price.cost.saturating_add(AWAITED_RANGE_COST);
+        }
+        offer
     }
 
     /// Ask again what each of `among` still to plan costs where `way` has
-    /// come to: of those that hold a variable its last turn bound, or of all
-    /// where the body has a range.
-    fn ask(&self, way: &mut Way, among: impl Iterator<Item = usize>) {
+    /// come to: of those that hold a variable its last turn bound, of those
+    /// whose key it `bounded`, or of all where the plan is ranging.
+    fn ask(&self, way: &mut Way, among: impl Iterator<Item = usize>, bounded: &[usize]) {
         // Where a range is, every premise still to plan is asked.
         let all = way.ranging;
         let open = |way: &Way, at: usize| {
             let Offered { offer, since } = &way.offers[at];
-            !matches!(offer, Offer::Taken) && (all || *since == way.turn)
+            !matches!(offer, Offer::Taken) && (all || *since == way.turn || bounded.contains(&at))
         };
         let Costs {
             premises,
@@ -1248,7 +1338,13 @@ impl<'a> Order<'a> {
             }
             #[cfg(test)]
             asked::note();
-            way.offers[at].offer = self.cost(at, &way.bound, waits.as_ref(), way.ranging);
+            way.offers[at].offer = match way.ranging {
+                true => {
+                    let (needs, bound) = (&self.needs[at], &way.bound);
+                    self.costs.of(at, needs, bound, waits.as_ref(), relative)
+                }
+                false => self.cost(at, &way.bound),
+            };
             if let Some(ready) = &mut way.ready {
                 let key = self.key(&way.offers, &way.bound, at, ready);
                 ready.set(at, key);
@@ -1349,6 +1445,29 @@ pub(super) mod limit {
     }
 }
 
+/// Planning with another limit than [`WAITED`], in this thread.
+#[cfg(test)]
+mod looks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SET: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn set() -> Option<usize> {
+        SET.with(Cell::get)
+    }
+
+    /// What `work` gives where a plan looks at up to `premises` to tell what
+    /// waits for a range.
+    pub fn planning<Done>(premises: usize, work: impl FnOnce() -> Done) -> Done {
+        SET.with(|set| set.set(Some(premises)));
+        let done = work();
+        SET.with(|set| set.set(None));
+        done
+    }
+}
+
 /// How many times planning asked a premise what it costs, in this thread.
 #[cfg(test)]
 pub(super) mod asked {
@@ -1388,8 +1507,10 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::super::Conjunction;
-    use super::super::Planner;
-    use super::{SHORT, asked, exhaustive, limit};
+    use super::super::{Planner, relative_ranges};
+    use super::{SHORT, asked, exhaustive, limit, looks};
+    use crate::definition::text::value;
+    use crate::definition::{Lowered, NamedDefinition};
     use crate::rule::DeduceDescriptor;
     use crate::type_system::unifier::{FEW, few};
     use crate::{DeductiveRule, Environment, Premise, Proposition, Value};
@@ -2100,33 +2221,50 @@ mod tests {
         }
     }
 
-    /// A body of more windows over lists than a plan tells the order of, each
-    /// by what it waits for, is planned all the same: every premise once, and
-    /// where what it needs is bound.
+    /// Of a body of windows over lists, each bounded by a fact of another
+    /// entity than the list is of, no list is read while its bound is still to
+    /// be read: neither where the plan tells at each turn what waits, nor from
+    /// where that takes too many looks. Every premise is planned once, where
+    /// what it needs is bound.
     #[dialog_common::test]
     fn it_plans_a_body_of_many_windows() {
-        let mut when = field(0, 0, "this", "out");
-        let windows = 60;
-        for at in 0..windows {
-            let (low, key, entry) = (format!("l{at}"), format!("k{at}"), format!("e{at}"));
-            when.extend(field(0, at + 1, "this", &low));
-            when.push(json!({
-                "assert": { "with": { "log": {
-                    "the": { "domain": format!("test.log{at}"), "keyed": "dictionary" },
-                    "as": "text:"
-                } } },
-                "where": { "this": var("this"), "log": { "the": var(&key), "is": var(&entry) } }
-            }));
-            let sides = json!({ "of": var(&low), "with": var(&key) });
-            when.push(json!({ "assert": "<", "where": sides }));
-        }
-        let rule = compiled(&when, &[]).expect("a rule");
-        let premises = rule.analysis().premises.len();
-        assert_eq!(premises, when.len());
-        let plan = rule.plan(&Environment::new());
-        assert_eq!(plan.steps.len(), premises);
-        for step in &plan.steps {
-            assert!(step.as_premise().feasible(step.env()).is_ok());
+        for (windows, most) in [(1, super::WAITED), (1, 0), (12, 0), (60, super::WAITED)] {
+            let mut when = String::from("(_ dialog/claim-one {:the :a/z :of ?0 :is ?1})");
+            for at in 0..windows {
+                let [holder, list, key, entry, low] = [2, 3, 4, 5, 6].map(|it| it + 5 * at);
+                when += &format!(
+                    "(_ dialog/claim-one {{:the :a/list{at} :of ?{holder} :is ?{list}}})
+                     (_ dialog/claim-one
+                        {{:the {{:domain :a.log{at} :name ?{key}}} :of ?{list} :is ?{entry}}})
+                     (_ dialog/claim-one {{:the :a/low{at} :of ?0 :is ?{low}}})
+                     (?{low} dialog/< ?{key})"
+                );
+            }
+            let head = "(_ dialog/claim-one {:the :c/d :of ?0 :is true})";
+            let text = format!("(deduce {{:version \"1\" :when #{{{when}}} :assert #{{{head}}}}})");
+            let named = NamedDefinition::of(&value(&text)).expect("a definition");
+            let Ok(Lowered::Deduce(rule)) = named.lower() else {
+                panic!("a rule that deduces");
+            };
+            let premises = rule.analysis().premises.clone();
+            let ranges = relative_ranges(&premises).expect("comparisons");
+            let mut this = Environment::new();
+            this.add("this");
+            for scope in [&Environment::new(), &this] {
+                let plan = looks::planning(most, || rule.plan(scope));
+                assert_eq!(plan.steps.len(), premises.len());
+                let mut lists = 0;
+                for step in &plan.steps {
+                    let premise = step.as_premise();
+                    assert!(premise.feasible(step.env()).is_ok());
+                    lists += super::range_keys(&premise).count();
+                    assert!(
+                        !super::awaits_relative_bound(&premise, step.env(), &ranges),
+                        "of {windows} windows, {premise} is read before its bound"
+                    );
+                }
+                assert_eq!(lists, windows);
+            }
         }
     }
 }
