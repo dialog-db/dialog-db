@@ -221,11 +221,11 @@ themselves. Each of these is done once now, or not at all.
 
 What this changes for you:
 
-- A page composed of views shows sooner after a start. In Tonk, all of whose
-  hub is one such page, the list of 13 spaces shows 0.32 s sooner (1,986 ms for
-  2,307), and the settings 0.23 s (1,906 for 2,138). Nested displays show the
-  list after 1,671 and the settings after 1,714, and finish the settings no
-  sooner. Pages of nested displays take as long as before.
+- A page composed of views shows sooner after a start. With Tonk's pages composed
+  so, the list of 13 spaces shows after 1,848 ms for 2,130, and the settings
+  after 1,871 for 2,188. Made of nested displays instead, the list shows after
+  1,611 and the settings are whole no sooner. Pages of nested displays take as
+  long as before.
 - `Branch::rule_of(entity, body)` is new: the rule that a stored definition is,
   compiled once for its caller and for the reads of the branch.
 - Nothing else: the same answers and refusals, the same fetches, and no stored
