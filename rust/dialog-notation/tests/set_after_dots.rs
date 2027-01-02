@@ -364,7 +364,7 @@ async fn it_finds_two_sets_that_share_what_is_left() -> Result<()> {
         ),
         (
             format!("(select [?l ?it] {premises} (?rest collection-member ?it))"),
-            vec!["[l:1 8]", "[l:1 9]", r#"[l:1 "a"]"#, r#"[l:2 "a"]"#],
+            vec![r#"[l:1 "a"]"#, "[l:1 8]", "[l:1 9]", r#"[l:2 "a"]"#],
         ),
         (
             "(select [?l ?made] (?l :l/one #{9 ... ?rest}) (?made = #{8 ... ?rest}))".into(),
