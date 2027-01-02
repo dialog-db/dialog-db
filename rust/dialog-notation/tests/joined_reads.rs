@@ -656,3 +656,29 @@ async fn it_runs_a_stored_rule_whose_comparison_never_holds() -> Result<()> {
     }
     Ok(())
 }
+
+/// A member of a value of no type said may be of any type, so a comparison
+/// of it is taken, on either side and under `unless`, and answers of what it
+/// can order. The comparison is no fact that says the value is an entity.
+#[dialog_common::test]
+async fn it_compares_a_member_of_no_type_said() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :a/card :the xyz.a/card :as any)\n\
+             (assert (p:1 :a/card {:v 3})) (assert (p:2 :a/card {:v 1}))\n\
+             (assert (p:3 :a/card {:v \"b\"}))",
+        )
+        .await?;
+    for (compared, expected) in [
+        ("(?x > 2)", 1),
+        ("(2 < ?x)", 1),
+        ("(?x > \"a\")", 1),
+        ("(unless (?x > 2))", 2),
+    ] {
+        let asked = format!("(select [?p ?x] (?p :a/card {{:v ?x}}) {compared})");
+        let (rows, _) = notebook.submit(&asked).await?;
+        assert_eq!(rows.len(), expected, "{compared}: {rows:?}");
+    }
+    Ok(())
+}
