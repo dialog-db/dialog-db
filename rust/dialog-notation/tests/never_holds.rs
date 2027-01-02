@@ -239,11 +239,7 @@ fn it_names_two_number_types_in_one_order() -> Result<()> {
             "(?n :n/nat ?k)",
             "(?k = 1)",
         ],
-        vec![
-            "(?n :n/int ?k)",
-            "(?n :n/f ?k)",
-            "({:of ?k :with 1} math-sum _)",
-        ],
+        vec!["(?n :n/int ?k)", "(?n :n/f ?k)", "([?k 1] math-sum _)"],
         vec!["(?n :n/int ?k)", "(?n :n/t ?k)"],
     ] {
         for form in FORMS {

@@ -96,7 +96,7 @@ const NUMBERS: &str = "(concept :t/base :the app.t/base :as natural)\n\
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_an_optional_read() -> Result<()> {
     let one = "(rule (deduce (?t :t/q* ?v)) (?t :t/base _) (?t :t/p (option ?u)) \
-               ({:source ?u :fallback 0} coalesce ?v))";
+               ({:value ?u :default 0} coalesce ?v))";
     let other = "(rule (deduce (?t :t/p (count ?v))) (?t :t/base _) (?t :t/q* ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }
@@ -183,7 +183,7 @@ async fn it_answers_a_depth_counted_on_from_one_value_or_from_several() -> Resul
         let rules = format!(
             "(rule (deduce (?t {depth} 0)) (?t :t/top true))\n\
              (rule (deduce (?t {depth} ?d)) (?t :t/up ?u) (?u {depth} ?p) \
-             ({{:of ?p :with 1}} math-sum ?d))"
+             ([?p 1] math-sum ?d))"
         );
         let all = answering(claim, &rules, &format!("(select (?t {depth} ?d))")).await?;
         assert_eq!(all, 4, "{depth}");
