@@ -208,6 +208,31 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A row that moves keeps the focus of whoever is working in it
+
+[#2868](https://github.com/dialog-db/dialog-db/pull/2868), for [#2867](https://github.com/dialog-db/dialog-db/issues/2867).
+
+In a list in the order of a value, `... (list ?row :by ?name)`, an item that
+is renamed may move. The page's applier (`applier.js`) took its row out of the
+page and put it back, which ends the focus and the selection in it. It now moves
+the row without taking it out where the browser can (`moveBefore`), and gives
+back what the move cost where it can't, as `BrowserHost` does.
+
+What this changes for you:
+
+- A person goes on typing in a row that moves: the focus, the selection and how
+  far a text area is scrolled stay.
+- Where the browser has `moveBefore`, a field that is half typed in no longer
+  fires `change` because its row moved. Elsewhere, and directly under a mount
+  root that is a stand-in without that method, it still does.
+- A row that is told to stand where it stands is left alone, so a custom element
+  in it is not disconnected. One in a row that does move still is, unless it has
+  a `connectedMoveCallback` and the browser has `moveBefore`.
+- The operations a host sends are the same, and so is the version of their
+  contract.
+
+Why: someone else's rename must not interrupt what a person is typing.
+
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).

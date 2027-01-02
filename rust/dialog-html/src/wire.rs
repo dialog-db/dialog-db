@@ -67,7 +67,10 @@
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is
-//!   moved, keeping what it holds.
+//!   moved, keeping what it holds and what a person is doing in it: the
+//!   focus, a selection, how far a text area is scrolled. It is moved without
+//!   leaving the page where the page can (`moveBefore`). One that stands
+//!   there already is not touched.
 //! - **`Remove { id, dropped }`**: take the node `id` out of the page,
 //!   with everything under it, and forget each id of `dropped`, `id` and
 //!   every node under it.
