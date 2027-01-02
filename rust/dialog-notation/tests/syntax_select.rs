@@ -1,6 +1,6 @@
-//! What a `(select …)` reads is expanded by the rules about syntax, its
-//! pattern and its premises, as the premises of a rule are. A premise that
-//! two rules expand differently means either: the select gives one answer,
+//! What a query reads is expanded by the rules about syntax, as the premises
+//! of a rule are, and so is a fact asked by itself. A premise that two rules
+//! expand differently means either: the query gives one answer,
 //! each row of it once.
 //!
 //! The rules are evaluated the way `SYNTAX_EVAL` chooses.

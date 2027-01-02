@@ -3,9 +3,9 @@
 //! A concept reads rows from claims and other concepts, and gathers a
 //! field of its head: `(distinct ?x)` is the set of the values `?x` takes
 //! over the premises only it names, `#{}` for none, and `(count ?x)` how
-//! many. Asking is `(select …)`. Each test is a claim of
+//! many. Each test is a claim of
 //! design/macros/design-queries.md, with the answers its tables give,
-//! read through a concept now that `query` is removed.
+//! read through a concept.
 
 #![allow(deprecated)]
 

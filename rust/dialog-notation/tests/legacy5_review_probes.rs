@@ -532,7 +532,7 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     Ok(())
 }
 
-/// Re-review 4's `(select (?p :a/f2 _) (unless (?p :a/f2 0)))`, which
+/// Re-review 4's `(?p :a/f2 _) (unless (?p :a/f2 0))`, which
 /// #1049 refuses for its `_`, asked with a variable: a peer's `-0.0` is
 /// zero, so `unless` of `0` leaves it out.
 #[dialog_common::test]

@@ -769,7 +769,7 @@ async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() ->
         .flat_map(|rule| reads.map(|read| (rule, read)))
     {
         let mut notebook = installed(claims, &[inherited, from, near]).await?;
-        let query = notebook.select(&format!("(select (?d :doc/note* {read})"))?;
+        let query = notebook.select(&format!("(?d :doc/note* {read}"))?;
         let mut live = notebook.branch.subscribe(query.select.clone());
         live.poll(&notebook.operator).await?;
         let mut keys = BTreeSet::new();

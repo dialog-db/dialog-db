@@ -2337,12 +2337,12 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
         row.replace(')', "})")
     };
     for (select, rows, warns) in [
-        ("?n))", vec![two], true),
-        ("?n :in memory:a))", vec![one], false),
-        ("?n :in _))", vec![one, two], true),
-        ("?n :in ?l))", vec![one, two], true),
+        ("?n)", vec![two], true),
+        ("?n :in memory:a)", vec![one], false),
+        ("?n :in _)", vec![one, two], true),
+        ("?n :in ?l)", vec![one, two], true),
     ] {
-        let climb = format!("(select (?t :todo/climb* {select}");
+        let climb = format!("(?t :todo/climb* {select}");
         let concept = climb.replace(":todo/climb* ?n", ":todo/placed* {:at ?n}");
         let mut reads: Vec<(String, Vec<String>)> =
             vec![(climb, rows.iter().map(|row| row.to_string()).collect())];

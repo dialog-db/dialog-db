@@ -187,9 +187,9 @@ async fn operands() -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// Whether `(query (deduce (my:row :my/row* premises)) (unless formula))` is exactly the complement
-/// of `(query (deduce (my:row :my/row* premises)) formula)` among `(select premises)`; a mistake
-/// is pushed to `wrong`.
+/// Whether what `premises` and `(unless formula)` find is exactly the
+/// complement of what `premises` and `formula` do among what `premises` find
+/// alone; a mistake is pushed to `wrong`.
 async fn complement(
     notebook: &mut Notebook,
     premises: &str,

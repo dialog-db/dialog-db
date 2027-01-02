@@ -101,7 +101,7 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
     Ok(())
 }
 
-/// The subjects `(query (deduce (my:row :my/row* premises)) extra)` answers, or what refused it.
+/// The subjects a query of `premises` and `extra` answers, or what refused it.
 async fn answered(
     notebook: &mut Notebook,
     premises: &str,

@@ -312,7 +312,7 @@ async fn it_draws_what_a_view_gathers_over_several_reads_in_every_program() -> R
         (concept :team/view :the app.team/view :as {:html any})
     "#;
     const LED: &str = "(?p :person/team ?team) (?p :person/age ?a)";
-    const ASKED: &str = "(select (?team :team/view {:html ?html}))";
+    const ASKED: &str = "(?team :team/view {:html ?html})";
     let team = |name: &str, shown: &str| format!("(team:{name} :team/view {{:html [:p {shown}]}})");
     let cases = [
         ("?m", "(?m = (max ?a))", ("20", "40"), "50"),

@@ -716,9 +716,9 @@ async fn it_reads_a_record_alike_with_a_backtick_and_without() -> Result<()> {
         ("(?x :t/record `{:a 1})", "(?x :t/record {:a 1})", 2),
         ("(?x :t/record `{:a ?a})", "(?x :t/record {:a ?a})", 2),
     ] {
-        let rows = answers(&mut notebook, &format!("(select {marked})")).await?;
+        let rows = answers(&mut notebook, &format!("{marked}")).await?;
         assert_eq!(rows.len(), found, "{marked}: {rows:?}");
-        let same = answers(&mut notebook, &format!("(select {bare})")).await?;
+        let same = answers(&mut notebook, &format!("{bare}")).await?;
         assert_eq!(rows, same, "{marked}");
         let rule = |premise: &str| format!("(rule (deduce (?x :t/rest 1)) {premise})");
         assert_eq!(names(&rule(marked))?, names(&rule(bare))?, "{marked}");
@@ -736,7 +736,9 @@ async fn it_reads_a_record_alike_with_a_backtick_and_without() -> Result<()> {
             0,
         ),
     ] {
-        let select = |premises: &str| format!("(select [?x] (?x :t/word _) {premises})");
+        let select = |premises: &str| {
+            format!("(query (deduce (my:row :my/row* [?x])) (?x :t/word _) {premises})")
+        };
         let rows = answers(&mut notebook, &select(marked)).await?;
         assert_eq!(rows.len(), found, "{marked}: {rows:?}");
         assert_eq!(rows, answers(&mut notebook, &select(bare)).await?);
@@ -789,14 +791,18 @@ async fn it_reads_exactly_a_record_where_it_is_one() -> Result<()> {
         ("(?x :t/form `{1 _})", vec!["[x:5]", "[x:6]"]),
         ("(?x :t/form `{1 2})", vec!["[x:5]", "[x:6]"]),
     ] {
-        let rows = answers(&mut notebook, &format!("(select [?x] {premises})")).await?;
+        let rows = answers(
+            &mut notebook,
+            &format!("(query (deduce (my:row :my/row* [?x])) {premises})"),
+        )
+        .await?;
         assert_eq!(rows, found, "{premises}");
     }
     // What is written is the record it says and no more.
     notebook
         .submit("(rule (deduce (?x :t/word `{:n ?a})) (?x :t/form `{:a ?a}))")
         .await?;
-    let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+    let rows = answers(&mut notebook, "(?x :t/word _)").await?;
     assert_eq!(rows, ["(x:1 :t/word {:n 1})", "(x:2 :t/word {:n 1})"]);
     Ok(())
 }
@@ -816,9 +822,9 @@ async fn it_keeps_a_stored_rule_that_reads_exactly_a_record() -> Result<()> {
             ),
         ])
         .await?;
-        let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+        let rows = answers(&mut notebook, "(?x :t/word _)").await?;
         assert_eq!(rows, ["(x:1 :t/word 1)"], "{record}");
-        let forms = answers(&mut notebook, "(select (_ :syntax ?form))").await?;
+        let forms = answers(&mut notebook, "(_ :syntax ?form)").await?;
         let shown: Vec<&String> = (forms.iter())
             .filter(|form| form.contains("xyz.t/word") && !form.contains("'(concept"))
             .collect();

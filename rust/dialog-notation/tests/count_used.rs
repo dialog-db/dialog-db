@@ -310,11 +310,13 @@ async fn it_takes_the_greatest_for_a_variable_like_any_other() -> Result<()> {
         let when = format!("{LED} {named} (?held :list/item* ?top)");
         let shown = |top: &str| vec![format!("{{:board b:1 :held l:1 :top {top}}}")];
         let expected = [shown(first), shown(then), shown(first)];
-        let select = format!("(select {{:board ?b :held ?held :top ?top}} {when})");
+        let select = format!(
+            "(query (deduce (my:row :my/row* {{:board ?b :held ?held :top ?top}})) {when})"
+        );
         assert_eq!(answers("", &select).await?, expected, "{select}");
 
         let rule = format!("(rule (deduce (?b :out/one* {{:held ?held :top ?top}})) {when})");
-        let concluded = "(select {:board ?b :held ?held :top ?top} \
+        let concluded = "(query (deduce (my:row :my/row* {:board ?b :held ?held :top ?top})) \
                          (?b :out/one* {:held ?held :top ?top}))";
         assert_eq!(answers(&rule, concluded).await?, expected, "{rule}");
     }

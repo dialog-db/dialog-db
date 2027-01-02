@@ -268,7 +268,7 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
         .iter()
         .position(|step| matches!(step, Step::Query(_)));
     assert_eq!(subscribed, 1, "the select has the shape's subscription");
-    assert!(select < shaped, "and stands where it is written");
+    assert!(shaped > select, "and stands where it is written");
 
     accepted(&Analyzer::new()?, &boards_with(BUSY))?;
     Ok(())

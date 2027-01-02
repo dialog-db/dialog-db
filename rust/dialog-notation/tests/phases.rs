@@ -537,8 +537,8 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
             "(?f :syntax-expansion* `42)",
         ),
         (
-            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `(select ?a))",
-            "(?f :syntax-expansion* `(select ?a))",
+            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `?a)",
+            "(?f :syntax-expansion* `?a)",
         ),
     ] {
         let both = driven_refusals(&format!("{}\n{use_}", rule(several))).await?;
@@ -549,8 +549,8 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
             .submit(&format!("{}\n{use_}", rule(several)))
             .await
             .map_err(|error| error.downcast::<Error>());
-        // A form may stand for a select beside a write, and both are done.
-        if single.contains("(select") {
+        // A form may stand for a question beside a write, and both are done.
+        if single.ends_with("`?a)") {
             assert_eq!((&both, &one), (&Vec::new(), &Vec::new()));
             let row = "(item:1 :grocery/done true)".to_string();
             assert!(

@@ -229,7 +229,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
     Ok(())
 }
 
-/// The row of `item`, as `(select …)` reports it: the fold of the
+/// The row of `item`, as a question reports it: the fold of the
 /// view's subscription.
 async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
     let found = notebook.submit("(?i :grocery/row {:html ?h})").await?.0;

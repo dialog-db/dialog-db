@@ -43,7 +43,7 @@ fn holds(operator: &str, ordering: Ordering) -> bool {
     }
 }
 
-/// The subjects `(select (?p <attribute> ?v) (?v <operator> <literal>))`
+/// The subjects `(?p <attribute> ?v) (?v <operator> <literal>)`
 /// (or `(unless (?v = <literal>))` for `"unless="`) answers, sorted.
 async fn answered(
     notebook: &mut Notebook,
