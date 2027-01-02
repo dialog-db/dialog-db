@@ -1096,6 +1096,10 @@ What this changes for you:
 - `[9 ... ?set]` in a rule, a select or a view gives the members. It was accepted
   and answered nothing.
 - `#{9 ... (distinct ?x)}` is taken. It was refused.
+- A condition `(?all = [9 ... ?rest])`, and a fact `(?l :l/all [9 ... ?rest])`,
+  holds of a set that another condition reads as `?rest`, whatever order the
+  conditions stand in. Where no other reads `?rest`, it is the tuple of the items,
+  as before.
 - A `select` shows `#{9 ... ?set}` filled. It printed the name of a variable it had
   made.
 

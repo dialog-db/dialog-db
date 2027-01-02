@@ -639,6 +639,27 @@ impl Pattern {
         }
     }
 
+    /// The variables that stand after `...` in a tuple of this pattern, each
+    /// of which is one tuple where the pattern takes a value apart.
+    pub(crate) fn tuple_runs<'a>(&'a self, runs: &mut Vec<&'a str>) {
+        match self {
+            Pattern::Map(map) => {
+                for (_, pattern) in &map.0.entries {
+                    pattern.tuple_runs(runs);
+                }
+            }
+            Pattern::List(list) => {
+                for pattern in list.0.items.iter().chain(list.after()) {
+                    pattern.tuple_runs(runs);
+                }
+                if list.is_tuple() && list.each().is_none() {
+                    runs.extend(list.run().and_then(Term::name));
+                }
+            }
+            Pattern::Term(_) | Pattern::Set(_) => {}
+        }
+    }
+
     /// Every leaf of this pattern beside its place: what tells one place
     /// of the pattern from another, whatever its variables are called.
     ///
