@@ -8,6 +8,8 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::compile::{Query, premised};
+#[cfg(feature = "inspect")]
+use crate::compile::{Step, compile};
 use crate::syntax::{Parameters, Syntax};
 
 /// Why a condition is in a layer.
@@ -128,12 +130,24 @@ impl Layered<'_> {
     /// fields bind is bound as its premise binds it, so a level selects
     /// it by an equality, which holds of no absent value and drops the
     /// row of an instance not drawn.
+    ///
+    /// Of its premises alone: a level folds them, and asks no rule for them.
     pub(crate) fn query_keyed(
         &self,
         layer: usize,
         entity: Option<&Value>,
         keyed: &BTreeSet<String>,
     ) -> Result<Query, Error> {
+        premised(&self.form_keyed(layer, entity, keyed)?)
+    }
+
+    /// The select that [`query_keyed`](Self::query_keyed) compiles.
+    fn form_keyed(
+        &self,
+        layer: usize,
+        entity: Option<&Value>,
+        keyed: &BTreeSet<String>,
+    ) -> Result<Syntax, Error> {
         let at = self
             .layers
             .get(layer)
@@ -220,19 +234,17 @@ impl Layered<'_> {
             )));
             items.extend(premises);
         }
-        let rule = Syntax::Application(
+        Ok(Syntax::Application(
             Box::new(Syntax::Reference("rule".into())),
             Parameters {
                 items,
                 ..Parameters::default()
             },
-        );
-        premised(&rule)
+        ))
     }
 
-    /// The query of `layer` as [`query_keyed`](Self::query_keyed) makes
-    /// it, a rule over its conditions and a select of what the rule
-    /// derives: read through the rule, its rows are a derivation of the
+    /// The query of `layer`, a rule over its conditions and a select of what
+    /// the rule derives: read through the rule, its rows are a derivation of the
     /// layer's own, apart from the premises a level folds
     /// ([`keyed_level_query`](super::lower::keyed_level_query)). Read a
     /// row with [`row`](Self::row).
@@ -243,7 +255,13 @@ impl Layered<'_> {
         entity: Option<&Value>,
         keyed: &BTreeSet<String>,
     ) -> Result<Query, Error> {
-        self.query_keyed(layer, entity, keyed)
+        match compile(&self.form_keyed(layer, entity, keyed)?)?.as_slice() {
+            [Step::Query(query)] => Ok((**query).clone()),
+            other => Err(Error::Refused(format!(
+                "layer {layer} compiles to {} steps, not one query",
+                other.len()
+            ))),
+        }
     }
 
     /// A match of `query`, the query of `layer` ([`query`](Self::query)),

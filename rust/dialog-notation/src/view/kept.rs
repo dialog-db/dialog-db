@@ -236,10 +236,6 @@ fn weight(entry: &impl Debug) -> usize {
     }
 }
 
-fn weight_of(part: &dyn Debug) -> usize {
-    weight(&part)
-}
-
 /// What one form compiled to.
 #[derive(Debug)]
 struct Entry {
@@ -267,7 +263,9 @@ impl Entry {
     /// that reaches it, and is weighed once.
     fn weight(&self) -> usize {
         let shapes = self.by.values().chain(&self.shaped);
-        let shapes: usize = shapes.map(|shaped| shaped.weight(&weight_of)).sum();
+        let shapes: usize = shapes
+            .map(|shaped| shaped.weight(|shaped| weight(shaped)))
+            .sum();
         weight(&self.form) + shapes
     }
 
@@ -344,10 +342,10 @@ mod tests {
 
     use super::{
         Entry, FORMS_HELD, Kept, MOST, ReadRules, Stored, compiled, derives_entities, form_of,
-        stored, take_read, was_read, weight, weight_of,
+        stored, take_read, was_read, weight,
     };
     use crate::phase::compile::{Lowers, Shapes};
-    use crate::view::shape::{Shaped, rule_weight, shapes_reached};
+    use crate::view::shape::{Shaped, shapes_reached};
     use crate::{Analyzer, Error, Step, Syntax};
     use dialog_query::DeductiveRule;
 
@@ -527,60 +525,29 @@ mod tests {
         Ok(())
     }
 
-    /// A card of `lists` lists, no two alike, which would be gathered once.
-    fn lists(lists: usize) -> Result<(Vec<Syntax>, Shapes), Error> {
-        let lists: String = (0..lists)
-            .map(|at| format!("[:ul ... (distinct [:li ?g {at}])]"))
-            .collect();
-        views(&format!(
-            r#"
-            (concept :card/title :the app.card/title :as text)
-            (concept :card/tag :the app.card/tag :as text)
-            (concept :card/view :the app.card/view :as {{:html any}})
-            (view/html (?c :card/view [:li ?t {lists}]) (?c :card/title ?t) (?c :card/tag* ?g))
-            "#
-        ))
-    }
-
     /// A list is levels and rules of its own, so a view of many holds far more
     /// than its text says.
     #[test]
     fn it_weighs_a_view_by_the_rules_and_levels_of_its_lists() -> Result<(), Error> {
-        let of = |many: usize| -> Result<(usize, usize), Error> {
-            let (views, shapes) = lists(many)?;
+        let of = |lists: usize| -> Result<(usize, usize), Error> {
+            // No two alike, which would be gathered once.
+            let lists: String = (0..lists)
+                .map(|at| format!("[:ul ... (distinct [:li ?g {at}])]"))
+                .collect();
+            let (views, shapes) = views(&format!(
+                r#"
+                (concept :card/title :the app.card/title :as text)
+                (concept :card/tag :the app.card/tag :as text)
+                (concept :card/view :the app.card/view :as {{:html any}})
+                (view/html (?c :card/view [:li ?t {lists}]) (?c :card/title ?t) (?c :card/tag* ?g))
+                "#
+            ))?;
             let text = views[0].to_string().len();
             Ok((entry(&views[0], "app.card/view", &shapes).weight(), text))
         };
         let ((one, _), (many, text)) = (of(1)?, of(16)?);
-        assert!(many > 6 * one, "{many} for sixteen, {one} for one");
+        assert!(many > 8 * one, "{many} for sixteen, {one} for one");
         assert!(many > 32 * text, "{many} for a text of {text}");
-        Ok(())
-    }
-
-    /// A rule weighs by its definition about what it does written out, which is
-    /// what the room for the kept is counted in ([`weight`]).
-    #[test]
-    fn it_weighs_a_rule_by_its_definition() -> Result<(), Error> {
-        let long = format!("?ct \"{}\"", "a".repeat(1 << 14));
-        for (_, shapes) in [
-            forms("?ct")?,
-            forms("[:b {:class \"one\"} [:i ?ct]]")?,
-            forms(&long)?,
-            lists(1)?,
-            lists(16)?,
-            lists(64)?,
-        ] {
-            for (name, shaped) in &shapes {
-                for stored in &shaped.stored {
-                    let by = rule_weight(&stored.rule, &weight_of);
-                    let written = weight(&stored.rule);
-                    assert!(
-                        2 * by > written && by < 2 * written,
-                        "{name}: {by}, {written}"
-                    );
-                }
-            }
-        }
         Ok(())
     }
 
